@@ -47,6 +47,7 @@
   <div class="card oa-cat{{ '' if c.sent else ' oa-unsent' }}" data-cat="{{ c.id }}" data-name="{{ c.name }}" data-source="{{ c.source }}" data-renamed="{{ 1 if c.renamed else 0 }}" data-made="{{ 1 if c.made else 0 }}" data-hay="{{ (c.name ~ ' ' ~ c.source) | lower }}">
     <div class="card-head oa-head">
       <button class="btn btn-sm btn-icon oa-tog" data-act="toggle" aria-expanded="false" aria-label="Show or hide what is in {{ c.name }}">{{ icon('expand') }}</button>
+      <div class="oa-headmain">
       <span class="oa-name">{{ c.name }}</span><span class="cnt tip-plain" data-tip="How many channels an IPTV player is sent in this category.">{{ c.sent }}</span>
       {% if c.range %}<span class="oa-range tip-plain" data-tip="The channel numbers an IPTV player shows for this category.">{{ c.range }}</span>{% endif %}
       {%- if c.renamed or c.shares_name or not c.sent %}<span class="oa-notes">
@@ -54,6 +55,7 @@
         {%- if c.shares_name %}{{ badge('b-warn', 'Shares a name', 'Another category is sent under this name too, so an IPTV player shows two folders it cannot tell apart. Rename one of them.') }}{% endif %}
         {%- if not c.sent %}{{ badge('b-abort', 'Not sent', 'Nothing in it is on the output right now, so an IPTV player is not sent this category. It keeps its place for when something is.' if c['items'] else 'Nothing is in it, so an IPTV player is not sent this category.') }}{% endif %}
       </span>{% endif %}
+      </div>
       {% if c.recorded %}
       <div class="card-head-actions oa-acts">
         <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ c.name }}">{{ icon('more') }}</button>

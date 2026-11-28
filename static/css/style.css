@@ -5098,14 +5098,17 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .of-pager-n { color: var(--text-muted); font-size: var(--fs-sm); margin-right: 4px; }
 
 /* The Arrange page (templates/iptv_output_arrange.html, mockup 67, dev/changelog/1800). A
-   category is a card whose head wraps, so a long provider name and its menu both fit a phone.
-   Its name is not .card-head h2, which upper-cases: this is a name a player shows exactly as
-   written. */
+   category is a card whose head is three pieces on one line: the toggle, what it says (which
+   wraps inside itself, so a long provider name and its badges fit a phone) and the menu, which
+   stays at the end of the line - measured at 375px, a head that wrapped as a whole put the menu
+   alone on a second line under eight of eighteen names. Its name is not .card-head h2, which
+   upper-cases: this is a name a player shows exactly as written. */
 .gd-sections > .oa-cat { margin-top: 10px; }
-.oa-head { flex-wrap: wrap; justify-content: flex-start; gap: 8px 10px; }
+.oa-head { flex-wrap: nowrap; justify-content: flex-start; gap: 8px 10px; }
+.oa-headmain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; flex: 1 1 auto; min-width: 0; }
 .oa-head .oa-name { font-size: var(--fs-base); font-weight: 600; color: var(--text); overflow-wrap: anywhere; min-width: 0; }
 .oa-range { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.oa-tog { padding: 4px 6px; }
+.oa-tog { padding: 4px 6px; flex: none; }
 .oa-tog .icon { transition: transform .15s; }
 .oa-cat.open .oa-tog .icon { transform: rotate(90deg); }
 .oa-cat:not(.open) > .card-head { border-bottom: none; }
@@ -5240,8 +5243,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .of-num, .of-sw, .of-prev { width: auto; }
   .of-tools .search { max-width: none; }
   /* A category's menu stays at the end of its head's line rather than taking a line of its
-     own, as .card-head-actions does at this width. */
-  .oa-head .oa-acts { width: auto; margin-left: auto; }
+     own, as .card-head and .card-head-actions do at this width. */
+  .card-head.oa-head { flex-wrap: nowrap; }
+  .oa-head .oa-acts { width: auto; margin-left: auto; flex: none; }
   /* The notice's button goes under its sentence, which had a word or two to a line beside it. */
   .of-addr { flex-direction: column; }
 }
