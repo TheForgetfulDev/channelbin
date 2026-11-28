@@ -219,5 +219,104 @@ class ArrangeScriptTests(unittest.TestCase):
             {'method': 'POST', 'path': '/api/iptv-output/arrange/fine', 'body': {}}])
 
 
+LOGIN_HARNESS = os.path.join(REPO, 'tests', 'support', 'iptv_output_arrange_login_page.mjs')
+_OBSERVED_LOGIN = {}
+
+
+@unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
+class ArrangeLoginScriptTests(unittest.TestCase):
+    """The page's login view (DESIGN-output-feed.md 16.6, 16.10, dev/changelog/1804): Mom has
+    her own name for Alpha, Charlie in News, and Sport first; Locals is a category the owner
+    made."""
+
+    def setUp(self):
+        if _OBSERVED_LOGIN:
+            self.obs = _OBSERVED_LOGIN
+            return
+        t = make_test_app(csrf=False)
+        try:
+            t.sandbox_config({'integrations': {'output_feed': {'enabled': True}}})
+            add_login('tv', 'tv-secret', name='TV')
+            mom = add_login('mom', 'mom-secret', name='Mom').id
+            account = make_account('Acct')
+            for n, (name, cat) in enumerate((('Alpha', 'News'), ('Bravo', 'News'), ('Charlie', 'Sport'),
+                                             ('Echo', 'Sport')), start=1):
+                make_channel(account, name=name, in_guide=True, category_name=cat).guide_sort_order = n
+            db.session.commit()
+            output_arrangement.reconcile()
+            output_arrangement.mark_fine()
+            output_arrangement.make_category('Locals')
+            item = {}
+            from app.database import Channel
+            for ch in Channel.query.all():
+                item[ch.name] = OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(ch.id)).one().id
+            cat = {c.source_name: c.id for c in OutputCategory.query.all() if c.source_name}
+            output_arrangement.rename_item(item['Alpha'], 'Mom News', mom)
+            output_arrangement.move_item(item['Charlie'], cat['News'], 'bottom', None, mom)
+            output_arrangement.move_category(cat['Sport'], 'top', None, mom)
+            everyone = t.client.get('/iptv-output/arrange').get_data(as_text=True)
+            login = t.client.get(f'/iptv-output/arrange?login={mom}').get_data(as_text=True)
+            ids = {'mom': mom, 'charlie': item['Charlie'], 'news': cat['News'], 'bravo': item['Bravo']}
+        finally:
+            t.cleanup()
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, html in (('page.html', everyone), ('login.html', login)):
+                with open(os.path.join(tmp, name), 'w', encoding='utf-8') as fh:
+                    fh.write(html)
+            proc = subprocess.run([shutil.which('node'), LOGIN_HARNESS, tmp, REPO], capture_output=True,
+                                  text=True, cwd=REPO, timeout=120)
+        if proc.returncode != 0:
+            raise AssertionError(f'harness failed:\n{proc.stdout}\n{proc.stderr[-4000:]}')
+        _OBSERVED_LOGIN.update(json.loads(proc.stdout), ids=ids)
+        self.obs = _OBSERVED_LOGIN
+
+    def test_no_script_errors(self):
+        self.assertEqual(self.obs['errors'], [])
+
+    def test_picking_a_login_swaps_in_its_version_and_keeps_it_in_the_address(self):
+        mom = self.obs['ids']['mom']
+        self.assertEqual(self.obs['pick_requests'],
+                         [{'method': 'GET', 'path': f'/iptv-output/arrange?login={mom}', 'body': None}])
+        self.assertEqual(self.obs['address'], f'?login={mom}')
+        self.assertEqual(self.obs['list_login'], str(mom))
+        self.assertNotIn('differs', self.obs['chips_everyone'])
+        self.assertIn('differs', self.obs['chips_login'])
+
+    def test_the_differs_chip(self):
+        self.assertIn('Alpha', self.obs['differs_rows'])
+        self.assertIn('Charlie', self.obs['differs_rows'])
+        self.assertNotIn('Bravo', self.obs['differs_rows'])
+
+    def test_a_rename_for_the_login(self):
+        self.assertIn("The name Mom's IPTV player shows for it. Everyone else keeps \"Bravo\".", self.obs['rename_body'])
+        self.assertEqual(self.obs['rename_buttons'], ['Cancel', 'Save'], 'no own name yet, so no way back')
+        bravo, mom = self.obs['ids']['bravo'], self.obs['ids']['mom']
+        self.assertEqual(self.obs['rename_posts'], [{'method': 'POST', 'path': f'/api/iptv-output/arrange/items/{bravo}/name',
+                                                     'body': {'name': 'Bravo for Mom', 'login': mom}}])
+        self.assertEqual(self.obs['rename_toast'], "Sent to Mom's player as Bravo for Mom. Kept for Mom only.")
+
+    def test_moves_and_put_backs_name_the_login(self):
+        ids = self.obs['ids']
+        self.assertEqual(self.obs['cat_up'], [{'method': 'POST', 'path': f"/api/iptv-output/arrange/categories/{ids['news']}/move",
+                                               'body': {'place': 'top', 'login': ids['mom']}}])
+        back = f"/api/iptv-output/arrange/logins/{ids['mom']}/back"
+        self.assertEqual(self.obs['item_back'], [{'method': 'POST', 'path': back,
+                                                  'body': {'what': 'item-category', 'id': ids['charlie'], 'login': ids['mom']}}])
+        self.assertEqual(self.obs['back_cats'], [{'method': 'POST', 'path': back,
+                                                  'body': {'what': 'categories', 'id': None, 'login': ids['mom']}}])
+        self.assertEqual(self.obs['back_all_title'], 'Put everything back for Mom')
+        self.assertEqual(self.obs['back_all'], [{'method': 'POST', 'path': back,
+                                                 'body': {'what': 'all', 'id': None, 'login': ids['mom']}}])
+
+    def test_delete_is_everyones_and_says_so(self):
+        self.assertFalse(self.obs['delete_modal'])
+        self.assertEqual(self.obs['delete_posts'], [])
+        self.assertIn('Arrange for Everyone to do it.', self.obs['delete_toast'])
+
+    def test_back_to_everyone(self):
+        self.assertEqual(self.obs['address_everyone'], '')
+        self.assertEqual(self.obs['chip_after_everyone'], 'all')
+
+
 if __name__ == '__main__':
     unittest.main()

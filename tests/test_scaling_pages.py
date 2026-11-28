@@ -319,6 +319,35 @@ def _seed_arrange(n):
     db.session.commit()
 
 
+#: The login _seed_arrange_login() arranges, at a fixed id so the page's address is fixed.
+ARRANGED_LOGIN_ID = 4242
+
+
+def _seed_arrange_login(n):
+    """_seed_arrange with one login that has something of its own everywhere it can: a name for
+    every other item and every category, every other item in another category, its own category
+    order and its own order inside every category (the Arrange page's login view,
+    dev/changelog/1804)."""
+    import json
+    from app.database import (OutputCategory, OutputFeedLogin, OutputItem, OutputLoginCategory,
+                              OutputLoginItem)
+    _seed_arrange(n)
+    cats = [c.id for c in OutputCategory.query.order_by(OutputCategory.id)]
+    db.session.add(OutputFeedLogin(id=ARRANGED_LOGIN_ID, name='Mom', username='mom', password='mom',
+                                   category_order=json.dumps(cats[::-1])))
+    by_cat = {}
+    for i, item in enumerate(OutputItem.query.order_by(OutputItem.id).all()):
+        moved = cats[(cats.index(item.category_id) + 1) % len(cats)] if i % 2 else None
+        db.session.add(OutputLoginItem(login_id=ARRANGED_LOGIN_ID, item_id=item.id,
+                                       name=f'Mom name {i}' if i % 2 == 0 else None, category_id=moved))
+        by_cat.setdefault(moved or item.category_id, []).append(item.id)
+    for cat_id in cats:
+        db.session.add(OutputLoginCategory(login_id=ARRANGED_LOGIN_ID, category_id=cat_id,
+                                           name=f'Mom folder {cat_id}',
+                                           item_order=json.dumps(by_cat.get(cat_id, [])[::-1])))
+    db.session.commit()
+
+
 def _seed_iptv_output(n):
     """The IPTV Output page at its widest: the guide scope with its sports channels and n
     picture-in-picture channels, n lines of Recent plays, n IPTV players watching n different channels
@@ -1379,6 +1408,12 @@ class PageScalingTests(unittest.TestCase):
         """The Arrange page: every category and every row the output lists, with both names
         (dev/changelog/1800)."""
         self._assert_row_independent(_seed_arrange, '/iptv-output/arrange',
+                                     configure=_enable_output_feed_wide)
+
+    def test_iptv_output_arrange_page_for_a_login(self):
+        """The Arrange page's view of one login, with something of its own on every row
+        (dev/changelog/1804): its own rows are read once, never per row."""
+        self._assert_row_independent(_seed_arrange_login, f'/iptv-output/arrange?login={ARRANGED_LOGIN_ID}',
                                      configure=_enable_output_feed_wide)
 
     def test_output_feed_playlist(self):

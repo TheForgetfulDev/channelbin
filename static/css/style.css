@@ -5122,6 +5122,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .oa-acts { flex-wrap: nowrap; gap: 4px; }
 .oa-acts .btn-icon { padding: 5px 7px; }
 .oa-rowacts { display: inline-flex; align-items: center; white-space: nowrap; }
+/* "Arranging for": Everyone or one login (16.6, dev/changelog/1804), at the start of the bar. */
+.oa-for { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--fs-md); }
+.oa-for select.form-control { width: auto; min-width: 11rem; height: var(--ctl-h); }
 
 /* The accounts table: every column starts at its heading's left edge, and the columns sit
    together at the left in place of spreading across the card. */
@@ -5255,6 +5258,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .oa-head .oa-acts { width: auto; margin-left: auto; flex: none; }
   /* The arrows are thumb targets on a phone. */
   .oa-acts .btn-icon { padding: 9px 11px; }
+  /* The login picker takes the bar's width, so a long login name is not cut. */
+  .oa-for { width: 100%; }
+  .oa-for select.form-control { flex: 1 1 auto; min-width: 0; }
   /* The notice's button goes under its sentence, which had a word or two to a line beside it. */
   .of-addr { flex-direction: column; }
 }

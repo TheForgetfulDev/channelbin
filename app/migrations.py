@@ -4289,6 +4289,38 @@ def _m159_output_arrangement(conn, cur):
     conn.commit()
 
 
+def _m160_output_login_arrangement(conn, cur):
+    """output_feed_logins.category_order, output_login_categories, output_login_items: what one
+    IPTV output login has of its own in the arrangement, only where it differs from everyone's
+    (DESIGN-output-feed.md 16.6, dev/changelog/1804).
+
+    No backfill and no obligation to register (dev/changelog/686): NULL and no row are "follows
+    everyone's", which is what every login had before this step. Re-runnable from the top: the
+    ADD COLUMN asks PRAGMA table_info first and the tables are IF NOT EXISTS."""
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(output_feed_logins)').fetchall()}
+    if cols and 'category_order' not in cols:
+        cur.execute('ALTER TABLE output_feed_logins ADD COLUMN category_order TEXT')
+    cur.executescript("""
+        CREATE TABLE IF NOT EXISTS output_login_categories (
+            id INTEGER NOT NULL PRIMARY KEY,
+            login_id INTEGER NOT NULL REFERENCES output_feed_logins (id),
+            category_id INTEGER NOT NULL REFERENCES output_categories (id),
+            name VARCHAR(100),
+            item_order TEXT,
+            CONSTRAINT uq_output_login_category UNIQUE (login_id, category_id)
+        );
+        CREATE TABLE IF NOT EXISTS output_login_items (
+            id INTEGER NOT NULL PRIMARY KEY,
+            login_id INTEGER NOT NULL REFERENCES output_feed_logins (id),
+            item_id INTEGER NOT NULL REFERENCES output_items (id),
+            name VARCHAR(100),
+            category_id INTEGER REFERENCES output_categories (id),
+            CONSTRAINT uq_output_login_item UNIQUE (login_id, item_id)
+        );
+    """)
+    conn.commit()
+
+
 #: epg_sources as of step 148: owner_account_id nullable, owner_provider_id beside it and
 #: exactly one of the two set, is_account_guide. Frozen here, compiled from the model at the
 #: time; the rebuild test holds step 148's output to this text, and the column list after
@@ -5182,6 +5214,8 @@ SCHEMA_MIGRATIONS = [
           'one its playlist stopped listing', _m158_channel_replacements),
     (159, 'output_categories + output_items: the IPTV output\'s categories with fixed ids, and where '
           'each channel sits in them', _m159_output_arrangement),
+    (160, 'output_feed_logins.category_order + output_login_categories + output_login_items: what '
+          'one IPTV output login has of its own in the arrangement', _m160_output_login_arrangement),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

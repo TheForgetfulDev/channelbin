@@ -4134,6 +4134,10 @@ class OutputFeedLogin(db.Model):
     # Whether its player is told a refusal's whole sentence rather than only its kind. Never on
     # the public port (routes/output_feed.py::live, dev/changelog/1770, 1781).
     full_refusals   = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    # Its own order of the output's categories, as a JSON list of OutputCategory ids; NULL follows
+    # everyone's (DESIGN-output-feed.md 16.6, dev/changelog/1804). Written only by
+    # app/output_arrangement.py.
+    category_order  = db.Column(db.Text)
 
 
 #: How an output category came to exist (OutputCategory.origin).
@@ -4189,6 +4193,34 @@ class OutputItem(db.Model):
     name             = db.Column(db.String(100))
     placed_auto      = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
     created_at       = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class OutputLoginCategory(db.Model):
+    """What one IPTV output login has of its own for one category (DESIGN-output-feed.md 16.6):
+    its name, and its whole order inside the category as a JSON list of OutputItem ids. NULL
+    follows everyone's; a row whose every field is NULL is deleted by the write that emptied it.
+    Written only by app/output_arrangement.py."""
+    __tablename__ = 'output_login_categories'
+    __table_args__ = (db.UniqueConstraint('login_id', 'category_id', name='uq_output_login_category'),)
+    id          = db.Column(db.Integer, primary_key=True)
+    login_id    = db.Column(db.Integer, db.ForeignKey('output_feed_logins.id'), nullable=False)
+    category_id = db.Column(db.Integer, db.ForeignKey('output_categories.id'), nullable=False)
+    name        = db.Column(db.String(100))
+    item_order  = db.Column(db.Text)
+
+
+class OutputLoginItem(db.Model):
+    """What one IPTV output login has of its own for one arranged item (16.6): its name (a
+    channel's or group's only) and the category it is in. NULL follows everyone's; a row whose
+    every field is NULL is deleted by the write that emptied it. Written only by
+    app/output_arrangement.py."""
+    __tablename__ = 'output_login_items'
+    __table_args__ = (db.UniqueConstraint('login_id', 'item_id', name='uq_output_login_item'),)
+    id          = db.Column(db.Integer, primary_key=True)
+    login_id    = db.Column(db.Integer, db.ForeignKey('output_feed_logins.id'), nullable=False)
+    item_id     = db.Column(db.Integer, db.ForeignKey('output_items.id'), nullable=False)
+    name        = db.Column(db.String(100))
+    category_id = db.Column(db.Integer, db.ForeignKey('output_categories.id'))
 
 
 class SportsTeam(db.Model):
