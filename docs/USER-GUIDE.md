@@ -458,6 +458,13 @@ player that takes those, for the login picked at its top. Put a channel in the T
 refresh. To keep a channel in your TV Guide but off the player, turn its switch off in the
 page's channel list; turn it back on and the player gets the same channel it had before.
 
+To change what a player calls something, press **Arrange** on the channel list. That page shows
+the list as a player gets it, category by category, and **Rename** in a channel's, a channel
+group's or a category's menu gives it a name for the IPTV output only: every player shows that
+name at its next refresh, while your TV Guide, recordings and the rest of ChannelBin keep the real
+one. The IPTV Output page shows "Sent as ..." under a renamed channel. ChannelBin's own channels
+(sports, Up next and picture-in-picture) keep their names, but their categories can be renamed.
+
 A recording always wins. In the default **Proxy** mode ChannelBin holds the provider connection
 for the IPTV player, and when a recording needs it a group or sports channel moves to another of its
 channels that has a connection free. With nowhere to go, or on any other channel, the player is cut and

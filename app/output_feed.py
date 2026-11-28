@@ -1076,6 +1076,17 @@ class FeedRow:
     # The output category it is in (output_arrangement.arrange()): the `category_id` a player is
     # sent and caches. 0 until arranged.
     category_id: int = 0
+    # The name an IPTV player is sent (output_arrangement.arrange()): the owner's output name
+    # for the channel or group, else `name`. The answers a player gets send it, and the owner's
+    # pages show it beside `name`; `name` stays the real one, which everything else reads
+    # (DESIGN-output-feed.md 16.7).
+    sent_name: str = ''
+    # The output_items row it is placed by, 0 when none is recorded.
+    item_id: int = 0
+
+    def __post_init__(self):
+        if not self.sent_name:
+            self.sent_name = self.name
 
     @property
     def offered(self) -> bool:
@@ -1411,7 +1422,7 @@ def live_streams_payload(rows, base_url: str, login: FeedLogin) -> list:
     out = []
     for row in rows:
         out.append({
-            'num': row.num, 'name': row.name, 'stream_type': 'live', 'stream_id': row.feed_id,
+            'num': row.num, 'name': row.sent_name, 'stream_type': 'live', 'stream_id': row.feed_id,
             'stream_icon': logo_url(row, base_url, login),
             'epg_channel_id': str(row.feed_id), 'added': '0', 'is_adult': '0',
             'category_id': str(row.category_id), 'category_ids': [row.category_id],
@@ -1456,7 +1467,7 @@ def m3u_text(rows, base_url: str, login: FeedLogin) -> str:
     lines = ['#EXTM3U']
     for row in rows:
         logo = logo_url(row, base_url, login)
-        name = row.name.replace('\n', ' ').replace('"', "'")
+        name = row.sent_name.replace('\n', ' ').replace('"', "'")
         category = row.category.replace('\n', ' ').replace('"', "'")
         lines.append(f'#EXTINF:-1 tvg-id="{row.feed_id}" tvg-name="{name}" tvg-logo="{logo}" '
                      f'group-title="{category}",{name}')
@@ -1488,7 +1499,7 @@ def xmltv_lines(rows, cfg=None, now: Optional[datetime] = None, accounts: Option
     yield '<tv generator-info-name="ChannelBin">\n'
     feed_ids_by_channel: dict = {}
     for row in rows:
-        yield (f'  <channel id="{row.feed_id}"><display-name>{xml_escape(row.name)}'
+        yield (f'  <channel id="{row.feed_id}"><display-name>{xml_escape(row.sent_name)}'
                f'</display-name></channel>\n')
         if row.listings_channel_id is not None:
             feed_ids_by_channel.setdefault(row.listings_channel_id, []).append(row.feed_id)

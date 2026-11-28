@@ -5097,6 +5097,24 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .of-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .of-pager-n { color: var(--text-muted); font-size: var(--fs-sm); margin-right: 4px; }
 
+/* The Arrange page (templates/iptv_output_arrange.html, mockup 67, dev/changelog/1800). A
+   category is a card whose head wraps, so a long provider name and its menu both fit a phone.
+   Its name is not .card-head h2, which upper-cases: this is a name a player shows exactly as
+   written. */
+.gd-sections > .oa-cat { margin-top: 10px; }
+.oa-head { flex-wrap: wrap; justify-content: flex-start; gap: 8px 10px; }
+.oa-head .oa-name { font-size: var(--fs-base); font-weight: 600; color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+.oa-range { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.oa-tog { padding: 4px 6px; }
+.oa-tog .icon { transition: transform .15s; }
+.oa-cat.open .oa-tog .icon { transform: rotate(90deg); }
+.oa-cat:not(.open) > .card-head { border-bottom: none; }
+.oa-cat:not(.open) > .card-body { display: none; }
+/* A category no player is sent right now: dimmed the way an off row is. */
+.oa-cat.oa-unsent .oa-name, .oa-cat.oa-unsent .cnt { opacity: .55; }
+.oa-notes { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+.rl-prog .s.oa-notes { display: flex; margin-top: 3px; }
+
 /* The accounts table: every column starts at its heading's left edge, and the columns sit
    together at the left in place of spreading across the card. */
 .of-acct th, .of-acct td { text-align: left; }
@@ -5221,6 +5239,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .of-conn .k { flex-basis: 100%; }
   .of-num, .of-sw, .of-prev { width: auto; }
   .of-tools .search { max-width: none; }
+  /* A category's menu stays at the end of its head's line rather than taking a line of its
+     own, as .card-head-actions does at this width. */
+  .oa-head .oa-acts { width: auto; margin-left: auto; }
   /* The notice's button goes under its sentence, which had a word or two to a line beside it. */
   .of-addr { flex-direction: column; }
 }

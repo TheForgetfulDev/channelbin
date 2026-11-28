@@ -489,8 +489,9 @@
       byCat.get(r.category).push(r);
     });
     // A search matches the category too, since a provider's category names its channels.
-    const rowHtml = (r) => `<label class="check-row" data-hay="${escHtml(`${r.name} ${r.category}`.toLowerCase())}">`
+    const rowHtml = (r) => `<label class="check-row" data-hay="${escHtml(`${r.name} ${r.sent_as || ''} ${r.category}`.toLowerCase())}">`
       + `<input type="checkbox" value="${r.id}"${picked.has(r.id) ? ' checked' : ''}> <span>${escHtml(r.name)}`
+      + `${r.sent_as ? ` <span class="text-muted">sent as ${escHtml(r.sent_as)}</span>` : ''}`
       + `${r.swapped ? ' <span class="text-muted">and its swapped copy</span>' : ''}`
       + `${r.off ? ` <span class="text-warning">${escHtml(r.off)}</span>` : ''}</span></label>`;
     const list = Array.from(byCat, ([cat, rows]) => `<div data-lu-cat><div class="of-lu-head">${escHtml(cat)}</div>`
