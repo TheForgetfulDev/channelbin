@@ -88,6 +88,19 @@ class ArrangePageConformanceTests(unittest.TestCase):
         self.assertNotIn('fetch(', js.replace('jsonFetch(', ''))
         self.assertIn('buildModal(', js)
         self.assertIn('swapFromServer(', js)
+        self.assertIn('confirmModal(', js, 'forgetting a category asks first, in the shared dialog')
+
+    def test_moving_controls(self):
+        """A category's arrows are icon buttons from the registry, beside its menu; making a
+        category is a toolbar button (dev/changelog/1802, mockup 67)."""
+        heads = re.findall(r'<div class="card-head-actions oa-acts">(.*?)</div>\s*</div>\s*<div class="card-body">',
+                           self.html, re.S)
+        self.assertEqual(len(heads), 2)
+        for head in heads:
+            self.assertRegex(head, r'<button class="btn btn-sm btn-icon" data-act="cat-up"[^>]*>\s*<svg class="icon" data-icon="move-up"')
+            self.assertRegex(head, r'<button class="btn btn-sm btn-icon" data-act="cat-down"[^>]*>\s*<svg class="icon" data-icon="move-down"')
+        tools = self.html.split('id="oa-tools"')[1].split('id="oa-list"')[0]
+        self.assertRegex(tools, r'<button class="btn" data-act="cat-new">\s*<svg class="icon" data-icon="add"')
 
 
 if __name__ == '__main__':

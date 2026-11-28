@@ -5,7 +5,7 @@
 {#  The Arrange page (mockup 67, dev/docs/DESIGN-output-feed.md 16.10, dev/changelog/1800): the
     IPTV output's list as a player gets it, categories in order with their channels, and the
     name each is sent as. Every value comes from output_arrangement_view.arrange_context(), a
-    fixed number of queries. static/js/iptv-output-arrange.js saves a name and swaps #oa-bar,
+    fixed number of queries. static/js/iptv-output-arrange.js saves a change and swaps #oa-bar,
     #oa-chips and #oa-list for the server's render, so this template stays the one renderer.
     Categories render closed and nothing filtered: the script opens and filters. #}
 
@@ -19,14 +19,21 @@
   <a class="btn" href="{{ url_for('iptv_output.page') }}">{{ icon('back') }} IPTV Output</a>
 </div>
 {% call page_about() %}
-  <p>This is the list an IPTV player gets from ChannelBin, in the order it gets it: the categories from top to bottom, and the channels inside each. Give a channel, a channel group or a category another name here, and every IPTV player shows that name the next time it refreshes its channel list. Your TV Guide and the rest of ChannelBin keep the real names.</p>
-  <p>Channel numbers count from 1 down this list. A category with nothing on the output in it is not sent. A league's numbered sports channels are one row here. ChannelBin names its own channels (sports, Up next and picture-in-picture), so those keep their names; their categories can be renamed.</p>
+  <p>This is the list an IPTV player gets from ChannelBin, in the order it gets it: the categories from top to bottom, and the channels inside each. Change the order of the categories, move a channel to another category, make a category of your own, or give a channel, a channel group or a category another name. Every IPTV player picks the change up the next time it refreshes its channel list. Your TV Guide and the rest of ChannelBin keep the real names and their own order.</p>
+  <p>Channel numbers count from 1 down this list. A category with nothing on the output in it is not sent. A league's numbered sports channels are one row here and move together. ChannelBin names its own channels (sports, Up next and picture-in-picture), so those keep their names; their categories can be renamed.</p>
 {% endcall %}
 
 <div class="gd-statezone" id="oa-bar">
   {% if unrecorded %}
   <div class="notice notice-warn notice-act"><div><strong>{{ unrecorded }} channel{{ ' has' if unrecorded == 1 else 's have' }} no place recorded on the output.</strong> Something that added {{ 'it' if unrecorded == 1 else 'them' }} did not record where {{ 'it goes' if unrecorded == 1 else 'they go' }}, which is a bug in ChannelBin. Until then {{ 'it is' if unrecorded == 1 else 'they are' }} listed at the end of the category {{ 'it arrives' if unrecorded == 1 else 'they arrive' }} in. Any change you save records {{ 'it' if unrecorded == 1 else 'them' }} too.</div><div class="notice-btns"><button class="btn btn-sm" data-act="record">Record {{ 'its place' if unrecorded == 1 else 'their places' }}</button></div></div>
   {% endif %}
+  {% if counts.auto %}
+  {% set one = counts.auto == 1 %}
+  <div class="notice notice-info notice-act" id="oa-auto"><div><strong>{{ counts.auto }} thing{{ ' was' if one else 's were' }} placed automatically.</strong> A new channel goes to the end of the category it arrives in, and a new category goes to the end of the list. Move {{ 'it' if one else 'them' }}, or say {{ 'it is' if one else 'they are' }} fine where {{ 'it is' if one else 'they are' }}.</div><div class="notice-btns"><button class="btn btn-sm" data-act="show" data-show="auto">Show {{ 'it' if one else 'them' }}</button><button class="btn btn-sm" data-act="all-fine">{{ 'It is' if one else 'They are' }} fine</button></div></div>
+  {% endif %}
+  {% for c in gone %}
+  <div class="notice notice-warn" data-gone="{{ c.id }}"><div><strong>{{ c.gone_text }}</strong> Nothing moved: {% if c.sent %}what is in it stays in it, and players still see it as "{{ c.name }}".{% elif c.held %}what is in it stays in it, though none of it is on the output right now, so players are not sent it.{% else %}it is empty, and you can forget it from its menu.{% endif %}</div></div>
+  {% endfor %}
   <div class="gd-actionbar">
     <span class="gd-ab-msg" id="oa-msg">{{ sent }} channel{{ '' if sent == 1 else 's' }} in {{ sent_categories }} categor{{ 'y' if sent_categories == 1 else 'ies' }} on the output.</span>
   </div>
@@ -35,22 +42,26 @@
 <div class="toolbar of-tools" id="oa-tools">
   <input class="search" id="oa-q" type="search" placeholder="Search channels and categories" aria-label="Search channels and categories">
   <div class="rl-filter" id="oa-chips">
-    {% for key, label in (('all', 'All'), ('renamed', 'Renamed'), ('off', 'Off the output')) %}
+    {% for key, label in (('all', 'All'), ('auto', 'Placed automatically'), ('renamed', 'Renamed'), ('off', 'Off the output')) %}
     <button class="chip{{ ' active' if key == 'all' else '' }}" data-act="show" data-show="{{ key }}">{{ label }}<span class="n">{{ counts[key] }}</span></button>
     {% endfor %}
   </div>
   <button class="btn" data-act="fold">Open all</button>
+  <button class="btn" data-act="cat-new">{{ icon('add') }} New category</button>
 </div>
 
 <div class="gd-sections" id="oa-list" data-name-max="{{ name_max }}">
   {% for c in categories %}
-  <div class="card oa-cat{{ '' if c.sent else ' oa-unsent' }}" data-cat="{{ c.id }}" data-name="{{ c.name }}" data-source="{{ c.source }}" data-renamed="{{ 1 if c.renamed else 0 }}" data-made="{{ 1 if c.made else 0 }}" data-hay="{{ (c.name ~ ' ' ~ c.source) | lower }}">
+  <div class="card oa-cat{{ '' if c.sent else ' oa-unsent' }}" data-cat="{{ c.id }}" data-name="{{ c.name }}" data-source="{{ c.source }}" data-renamed="{{ 1 if c.renamed else 0 }}" data-made="{{ 1 if c.made else 0 }}" data-recorded="{{ 1 if c.recorded else 0 }}" data-sent="{{ c.sent }}" data-held="{{ c.held }}" data-auto="{{ 1 if c.auto else 0 }}" data-hay="{{ (c.name ~ ' ' ~ c.source) | lower }}">
     <div class="card-head oa-head">
       <button class="btn btn-sm btn-icon oa-tog" data-act="toggle" aria-expanded="false" aria-label="Show or hide what is in {{ c.name }}">{{ icon('expand') }}</button>
       <div class="oa-headmain">
       <span class="oa-name">{{ c.name }}</span><span class="cnt tip-plain" data-tip="How many channels an IPTV player is sent in this category.">{{ c.sent }}</span>
       {% if c.range %}<span class="oa-range tip-plain" data-tip="The channel numbers an IPTV player shows for this category.">{{ c.range }}</span>{% endif %}
-      {%- if c.renamed or c.shares_name or not c.sent %}<span class="oa-notes">
+      {%- if c.auto or c.made or c.gone or c.renamed or c.shares_name or not c.sent %}<span class="oa-notes">
+        {%- if c.auto %}{{ badge('b-auto', 'Placed automatically', 'Put at the end of the list when it first had a channel. Move it, or pick "It is fine here" in its menu.') }}{% endif %}
+        {%- if c.made %}{{ badge('b-abort', 'Made by you', 'A category you made. It holds only what you move into it.') }}{% endif %}
+        {%- if c.gone %}{{ badge('b-warn', c.gone, c.gone_text ~ (' What is in it stays in it until you move it.' if c.held else ' It is empty, so you can forget it from its menu.')) }}{% endif %}
         {%- if c.renamed %}{{ badge('b-sched', 'Renamed', 'It arrives as "' ~ c.source ~ '". Players show your name.') }}{% endif %}
         {%- if c.shares_name %}{{ badge('b-warn', 'Shares a name', 'Another category is sent under this name too, so an IPTV player shows two folders it cannot tell apart. Rename one of them.') }}{% endif %}
         {%- if not c.sent %}{{ badge('b-abort', 'Not sent', 'Nothing in it is on the output right now, so an IPTV player is not sent this category. It keeps its place for when something is.' if c['items'] else 'Nothing is in it, so an IPTV player is not sent this category.') }}{% endif %}
@@ -58,10 +69,17 @@
       </div>
       {% if c.recorded %}
       <div class="card-head-actions oa-acts">
+        <button class="btn btn-sm btn-icon" data-act="cat-up" aria-label="Move {{ c.name }} up"{{ ' disabled' if c.first else '' }}>{{ icon('move-up') }}</button>
+        <button class="btn btn-sm btn-icon" data-act="cat-down" aria-label="Move {{ c.name }} down"{{ ' disabled' if c.last else '' }}>{{ icon('move-down') }}</button>
         <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ c.name }}">{{ icon('more') }}</button>
           <div class="menu pop-left">
             <button class="menu-item" data-act="cat-rename">Rename</button>
             {% if c.renamed %}<button class="menu-item" data-act="cat-clear">Use the name it arrives with</button>{% endif %}
+            {% if not c.first %}<button class="menu-item" data-act="cat-top">Move to the top</button>{% endif %}
+            {% if not c.last %}<button class="menu-item" data-act="cat-bottom">Move to the bottom</button>{% endif %}
+            {% if c.auto %}<button class="menu-item" data-act="cat-fine">It is fine here</button>{% endif %}
+            {% if c.made %}<button class="menu-item danger" data-act="cat-delete">Delete</button>{% endif %}
+            {% if c.forgettable %}<button class="menu-item danger" data-act="cat-forget">Forget this category</button>{% endif %}
           </div></span>
       </div>
       {% endif %}
@@ -73,23 +91,32 @@
         <thead><tr><th class="tip-plain" data-tip="The channel number the IPTV player shows.&#10;It counts down this list, only what is on the output.">#</th><th>Channel</th><th></th></tr></thead>
         <tbody>
           {% for it in c['items'] %}
-          <tr{{ ' class="of-off"' | safe if it.off else '' }} data-item="{{ it.id }}" data-name="{{ it.name }}" data-real="{{ it.real }}" data-renamed="{{ 1 if it.renamed else 0 }}" data-state="{{ it.state }}" data-hay="{{ it.hay }}">
+          <tr{{ ' class="of-off"' | safe if it.off else '' }} data-item="{{ it.id }}" data-name="{{ it.name }}" data-real="{{ it.real }}" data-renamed="{{ 1 if it.renamed else 0 }}" data-state="{{ it.state }}" data-auto="{{ 1 if it.auto else 0 }}" data-hay="{{ it.hay }}">
             <td data-label="#" class="of-num">{{ it.num }}</td>
             <td data-label="Channel" class="rl-prog"><span class="t{{ ' tip-plain' if it.tip else '' }}"{% if it.tip %} data-tip="{{ it.tip }}"{% endif %}>{{ it.name }}</span><span class="s">{{ it.kind_text }}</span>
-              {%- if it.renamed %}<span class="s">In ChannelBin: {{ it.real }}</span><span class="s oa-notes">{{ badge('b-sched', 'Renamed', 'Every IPTV player shows this name. ChannelBin\'s own pages keep the real one.') }}</span>{% endif %}
-              {%- if it.off %}<span class="s">{{ it.off }}</span>{% endif %}</td>
+              {%- if it.renamed %}<span class="s">In ChannelBin: {{ it.real }}</span>{% endif %}
+              {%- if it.home_id %}<span class="s">It arrived in {{ it.home_name }}.</span>{% endif %}
+              {%- if it.refiled %}<span class="s text-warning">Your IPTV provider now files it under "{{ it.refiled }}". It stays here until you move it.</span>{% endif %}
+              {%- if it.off %}<span class="s">{{ it.off }}</span>{% endif %}
+              {%- if it.auto or it.renamed %}<span class="s oa-notes">
+                {%- if it.auto %}{{ badge('b-auto', 'Placed automatically', 'Put at the end of the category it arrives in when it was added. Move it, or pick "It is fine here" in its menu.') }}{% endif %}
+                {%- if it.renamed %}{{ badge('b-sched', 'Renamed', 'Every IPTV player shows this name. ChannelBin\'s own pages keep the real one.') }}{% endif %}
+              </span>{% endif %}</td>
             <td data-label="" class="of-prev">{% if it.id %}<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ it.name }}">{{ icon('more') }}</button>
               <div class="menu pop-left">
                 {% if it.renamable %}<button class="menu-item" data-act="item-rename">Rename</button>
                 {%- else %}<button class="menu-item disabled" data-act="item-rename" aria-disabled="true" data-why="ChannelBin names its own channels, so this one keeps its name. Its category can be renamed.">Rename (ChannelBin names this one)</button>{% endif %}
                 {% if it.renamed %}<button class="menu-item" data-act="item-clear">Use the real name</button>{% endif %}
+                <button class="menu-item" data-act="item-move">Move to...</button>
+                {% if it.home_id %}<button class="menu-item" data-act="item-home" data-home="{{ it.home_id }}">Put back in {{ it.home_name }}</button>{% endif %}
+                {% if it.auto %}<button class="menu-item" data-act="item-fine">It is fine here</button>{% endif %}
               </div></span>{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table></div>
       {% else %}
-      <p class="card-note">Nothing on the output is in it right now.</p>
+      <p class="card-note">Nothing on the output is in it right now.{% if c.made %} Move a channel here with Move to... in the channel's menu.{% endif %}</p>
       {% endif %}
     </div>
   </div>

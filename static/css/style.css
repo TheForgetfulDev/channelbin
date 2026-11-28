@@ -5117,6 +5117,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .oa-cat.oa-unsent .oa-name, .oa-cat.oa-unsent .cnt { opacity: .55; }
 .oa-notes { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
 .rl-prog .s.oa-notes { display: flex; margin-top: 3px; }
+/* The move arrows and the menu, kept on one line at the end of a category's head. */
+.oa-acts { flex-wrap: nowrap; gap: 4px; }
+.oa-acts .btn-icon { padding: 5px 7px; }
 
 /* The accounts table: every column starts at its heading's left edge, and the columns sit
    together at the left in place of spreading across the card. */
@@ -5235,6 +5238,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 @media (max-width: 480px) {
   .pip-ch { flex-direction: column; }
   .pip-thumb { width: 100%; max-width: 16rem; }
+  /* The Arrange page's notice with two buttons puts them under its sentence. */
+  #oa-bar .notice-act { flex-direction: column; }
 }
 
 @media (max-width: 960px) {
@@ -5246,6 +5251,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
      own, as .card-head and .card-head-actions do at this width. */
   .card-head.oa-head { flex-wrap: nowrap; }
   .oa-head .oa-acts { width: auto; margin-left: auto; flex: none; }
+  /* The arrows are thumb targets on a phone. */
+  .oa-acts .btn-icon { padding: 9px 11px; }
   /* The notice's button goes under its sentence, which had a word or two to a line beside it. */
   .of-addr { flex-direction: column; }
 }

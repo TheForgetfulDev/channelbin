@@ -48,9 +48,11 @@ class ArrangeScriptTests(unittest.TestCase):
             charlie = make_channel(account, name='Charlie', in_guide=True, category_name='Sports')
             charlie.guide_sort_order = 3
             charlie.on_output = False
-            db.session.add(PipChannel(name='Two games'))
+            db.session.add(PipChannel(name='Two games', on_output=False))
             db.session.commit()
             output_arrangement.reconcile()
+            # A category of the owner's own, empty, after ChannelBin's.
+            locals_id = output_arrangement.make_category('Locals')['id']
             # A channel a write path did not record, for the page's notice and its button.
             make_channel(account, name='Delta', in_guide=True, category_name='Movies').guide_sort_order = 4
             OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_FEED,
@@ -59,7 +61,10 @@ class ArrangeScriptTests(unittest.TestCase):
             db.session.commit()
             ids = {'bravo': OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(bravo.id)).one().id,
                    'alpha': OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(alpha.id)).one().id,
-                   'news': OutputCategory.query.filter_by(source_name='US| NEWS').one().id}
+                   'news': OutputCategory.query.filter_by(source_name='US| NEWS').one().id,
+                   'sports': OutputCategory.query.filter_by(source_name='Sports').one().id,
+                   'channelbin': OutputCategory.query.filter_by(source_name=feed.UP_NEXT_CATEGORY).one().id,
+                   'locals': locals_id}
             with self.assertLogs('app.output_arrangement', level='WARNING'):
                 html = t.client.get('/iptv-output/arrange').get_data(as_text=True)
         finally:
@@ -84,7 +89,7 @@ class ArrangeScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['open_after_toggle'], ['Sports'])
         self.assertEqual(self.obs['toggle_expanded'], 'true')
         self.assertEqual(self.obs['fold_text_after_toggle'], 'Open all')
-        self.assertEqual(self.obs['open_after_open_all'], ['News', 'Sports', 'ChannelBin', 'Movies'])
+        self.assertEqual(self.obs['open_after_open_all'], ['News', 'Sports', 'ChannelBin', 'Locals', 'Movies'])
 
     def test_search_and_chip(self):
         self.assertEqual(self.obs['searched_rows'], ['Alpha'], 'the real name finds the renamed row')
@@ -92,7 +97,7 @@ class ArrangeScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['searched_open'], ['News'])
         self.assertTrue(self.obs['none_shown'])
         self.assertEqual(self.obs['renamed_rows'], ['Alpha'])
-        self.assertEqual(self.obs['off_rows'], ['Charlie'], 'switched off, not merely unsent')
+        self.assertEqual(self.obs['off_rows'], ['Charlie', 'Two games'], 'switched off, not merely unsent')
         self.assertEqual(self.obs['open_after_filters'], ['Sports'], 'clearing a filter puts back what was open')
 
     def test_renaming_a_channel(self):
@@ -136,6 +141,54 @@ class ArrangeScriptTests(unittest.TestCase):
         self.assertEqual(refused['posts'], [{'method': 'POST', 'path': url, 'body': {'name': 'Sports'}}])
         self.assertTrue(refused['modal_open'], 'a refused name leaves the dialog open to fix it')
         self.assertEqual(refused['toast'], 'Refused by the server.')
+
+    def _move(self, cat, body):
+        return [{'method': 'POST', 'path': f"/api/iptv-output/arrange/categories/{self.obs['ids'][cat]}/move",
+                 'body': body}]
+
+    def test_a_categorys_arrows_step_past_what_is_not_sent(self):
+        """News and Sports are sent, ChannelBin (its one channel off) and Locals (empty) are
+        not: an arrow moves past the next one a player is sent, else one place
+        (dev/changelog/1802)."""
+        ids = self.obs['ids']
+        self.assertEqual(self.obs['down_news'], self._move('news', {'place': 'after', 'after': ids['sports']}))
+        self.assertEqual(self.obs['down_sports'], self._move('sports', {'place': 'after', 'after': ids['channelbin']}))
+        self.assertEqual(self.obs['up_locals'], self._move('locals', {'place': 'after', 'after': ids['news']}))
+        self.assertEqual(self.obs['up_sports'], self._move('sports', {'place': 'top'}))
+        self.assertEqual(self.obs['top_locals'], self._move('locals', {'place': 'top'}))
+
+    def test_arrows_post_nothing_while_filtering_and_say_why(self):
+        self.assertEqual(self.obs['filtered_arrow'], [])
+        self.assertIn('Clear the search and the filter to move things', self.obs['filtered_toast'])
+
+    def test_move_to(self):
+        self.assertEqual(self.obs['move_cats'], ['News', 'Sports', 'ChannelBin', 'Locals'],
+                         'a category not recorded yet is no place to move to')
+        self.assertEqual(self.obs['move_at_here'], ['At the bottom', 'At the top', 'After Charlie'], 'not after itself')
+        self.assertEqual(self.obs['move_at_news'], ['At the bottom', 'At the top', 'After Alpha'])
+        ids = self.obs['ids']
+        self.assertEqual(self.obs['move_posts'][0], {
+            'method': 'POST', 'path': f"/api/iptv-output/arrange/items/{ids['bravo']}/move",
+            'body': {'category': ids['news'], 'place': 'after', 'after': ids['alpha']}})
+        self.assertTrue(self.obs['move_closed'])
+
+    def test_a_new_category(self):
+        self.assertEqual(self.obs['new_blank'], [])
+        self.assertEqual(self.obs['new_posts'][0], {
+            'method': 'POST', 'path': '/api/iptv-output/arrange/categories',
+            'body': {'name': 'Kids', 'place': 'after', 'after': self.obs['ids']['sports']}})
+
+    def test_deleting_an_empty_category_you_made(self):
+        self.assertFalse(self.obs['delete_has_select'])
+        self.assertIn('Locals has nothing in it.', self.obs['delete_body'])
+        self.assertEqual(self.obs['delete_posts'][0], {
+            'method': 'POST', 'path': f"/api/iptv-output/arrange/categories/{self.obs['ids']['locals']}/delete",
+            'body': {'to': 'home'}})
+
+    def test_fine_where_it_is(self):
+        self.assertEqual(self.obs['fine_posts'], [
+            {'method': 'POST', 'path': f"/api/iptv-output/arrange/items/{self.obs['ids']['bravo']}/fine", 'body': {}},
+            {'method': 'POST', 'path': '/api/iptv-output/arrange/fine', 'body': {}}])
 
 
 if __name__ == '__main__':

@@ -1083,6 +1083,9 @@ class FeedRow:
     sent_name: str = ''
     # The output_items row it is placed by, 0 when none is recorded.
     item_id: int = 0
+    # The category name it arrives with now (output_arrangement.arrange()), which `category`
+    # replaced with the one it is placed in: the Arrange page says when the two differ.
+    arrives_in: str = ''
 
     def __post_init__(self):
         if not self.sent_name:

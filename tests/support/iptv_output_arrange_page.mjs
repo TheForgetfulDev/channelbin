@@ -143,5 +143,68 @@ await click(modalButton('Save'));
 await wait(40);
 out.cat_refused = { posts: since(mark), modal_open: Boolean(modal()), toast: toast() };
 await click(modalButton('Cancel'));
+REFUSE.clear();
+
+/* A category's arrows step past the categories a player is not sent; with none sent that way
+   they move one place. While a search is on they say why and post nothing. */
+const arrow = async (name, act) => {
+  const m = requests.length;
+  await click(card(name).querySelector(`[data-act="${act}"]`));
+  await wait(40);
+  return since(m).filter((r) => r.method === 'POST');
+};
+out.down_news = await arrow('News', 'cat-down');
+out.down_sports = await arrow('Sports', 'cat-down');
+out.up_locals = await arrow('Locals', 'cat-up');
+out.up_sports = await arrow('Sports', 'cat-up');
+out.top_locals = await arrow('Locals', 'cat-top');
+type(q, 'bravo');
+out.filtered_arrow = await arrow('Sports', 'cat-down');
+out.filtered_toast = toast();
+type(q, '');
+
+/* Move to...: every recorded category, and "Where in it" follows the category picked. */
+mark = requests.length;
+await click(row('Bravo').querySelector('[data-act="item-move"]'));
+const sel = (id) => modal().querySelector(id);
+const opts = (id) => Array.from(sel(id).options).map((o) => o.textContent.trim());
+out.move_cats = opts('#oa-move-cat');
+out.move_at_here = opts('#oa-move-at');
+const pick = (id, value) => { sel(id).value = value; sel(id).dispatchEvent(new w.Event('change', { bubbles: true })); };
+pick('#oa-move-cat', card('News').dataset.cat);
+out.move_at_news = opts('#oa-move-at');
+pick('#oa-move-at', Array.from(sel('#oa-move-at').options).find((o) => o.textContent.includes('Alpha')).value);
+await click(modalButton('Move'));
+await wait(40);
+out.move_posts = since(mark);
+out.move_closed = !modal();
+
+/* New category: a name and a place in the list. A blank name posts nothing. */
+mark = requests.length;
+await click(d.querySelector('[data-act="cat-new"]'));
+await click(modalButton('Make it'));
+out.new_blank = since(mark);
+sel('#oa-new-name').value = ' Kids ';
+sel('#oa-new-at').value = `after:${card('Sports').dataset.cat}`;
+await click(modalButton('Make it'));
+await wait(40);
+out.new_posts = since(mark);
+
+/* Deleting a category you made, with nothing in it: no destination to pick. */
+mark = requests.length;
+await click(card('Locals').querySelector('[data-act="cat-delete"]'));
+out.delete_has_select = Boolean(sel('#oa-del-to'));
+out.delete_body = modal().querySelector('.modal-body').textContent.replace(/\s+/g, ' ').trim();
+await click(modalButton('Delete'));
+await wait(40);
+out.delete_posts = since(mark);
+
+/* "It is fine here" and "They are fine". */
+mark = requests.length;
+await click(row('Bravo').querySelector('[data-act="item-fine"]'));
+await wait(40);
+await click(d.querySelector('[data-act="all-fine"]'));
+await wait(40);
+out.fine_posts = since(mark).filter((r) => r.method === 'POST');
 
 console.log(JSON.stringify(out));

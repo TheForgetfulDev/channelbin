@@ -465,6 +465,16 @@ name at its next refresh, while your TV Guide, recordings and the rest of Channe
 one. The IPTV Output page shows "Sent as ..." under a renamed channel. ChannelBin's own channels
 (sports, Up next and picture-in-picture) keep their names, but their categories can be renamed.
 
+The same page sets where things go. The arrows on a category move it up or down the list, past
+any category a player is not sent; **Move to the top** and **Move to the bottom** are in its menu.
+**Move to...** in a channel's menu puts it in another category, at the place you pick, and
+**Put back in ...** returns it to the one it arrived in. **New category** makes one of your own;
+a player is sent it once something in it is on the output, and **Delete** in its menu asks where
+its channels go. A channel or category that appears later goes to the end of its category or of
+the list and is marked **Placed automatically** until you move it or pick **It is fine here**. If
+your IPTV provider stops sending a category, nothing moves: the page says so, and once nothing is
+in it you can **Forget this category**. A league's numbered sports channels move as one row.
+
 A recording always wins. In the default **Proxy** mode ChannelBin holds the provider connection
 for the IPTV player, and when a recording needs it a group or sports channel moves to another of its
 channels that has a connection free. With nowhere to go, or on any other channel, the player is cut and

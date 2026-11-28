@@ -92,6 +92,110 @@ def arrange_category_name(category_id):
     return jsonify({'success': True, **done})
 
 
+def _where(data):
+    """(place, after) from a move's body: `place` one of output_arrangement.PLACES, and with
+    "after" the id it goes after. Anything else is a 400 the caller answers with."""
+    from ..output_arrangement import PLACE_AFTER, PLACES
+    place = data.get('place')
+    if place not in PLACES:
+        return None, None, (jsonify({'error': f'Say where to put it: place is one of {", ".join(PLACES)}'}), 400)
+    after = data.get('after')
+    if place == PLACE_AFTER and (not isinstance(after, int) or isinstance(after, bool)):
+        return None, None, (jsonify({'error': 'Say which one it goes after: after is an id'}), 400)
+    return place, after if place == PLACE_AFTER else None, None
+
+
+def _arranged(fn, *args, what=''):
+    """Run one of output_arrangement's moves and answer in the envelope: a Refused is the
+    route's answer with its status. The after-request hook drops the kept answers."""
+    from ..output_arrangement import Refused
+    try:
+        done = fn(*args)
+    except Refused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    if what:
+        log.info('IPTV output: %s', what.format(**(done if isinstance(done, dict) else {})))
+    return jsonify({'success': True, **(done if isinstance(done, dict) else {'cleared': done})})
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/categories', methods=['POST'])
+def arrange_category_make():
+    """Make a category of the owner's own (DESIGN-output-feed.md 16.2)."""
+    from ..output_arrangement import make_category
+    data = request.get_json(silent=True) or {}
+    name, bad = _typed_name(data)
+    if bad:
+        return bad
+    place, after, bad = _where(data)
+    if bad:
+        return bad
+    return _arranged(make_category, name, place, after, what='made the category "{name}"')
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/move', methods=['POST'])
+def arrange_category_move(category_id):
+    """Put a category first, last or after another in the list everyone gets."""
+    from ..output_arrangement import move_category
+    place, after, bad = _where(request.get_json(silent=True) or {})
+    if bad:
+        return bad
+    return _arranged(move_category, category_id, place, after, what='moved the category "{name}"')
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/delete', methods=['POST'])
+def arrange_category_delete(category_id):
+    """Delete a category the owner made; `to` is where what is in it goes: "home", each back to
+    the category it arrived in, or a category id."""
+    from ..output_arrangement import TO_HOME, delete_category
+    to = (request.get_json(silent=True) or {}).get('to', TO_HOME)
+    if to != TO_HOME and (not isinstance(to, int) or isinstance(to, bool)):
+        return jsonify({'error': 'Say where what is in it goes: "home" or a category id'}), 400
+    return _arranged(delete_category, category_id, to,
+                     what=f'deleted category {category_id}, moving ' + '{moved} item(s) out of it')
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/forget', methods=['POST'])
+def arrange_category_forget(category_id):
+    """Forget an arrived category nothing arrives in or is in any more (16.2)."""
+    from ..output_arrangement import forget_category
+    return _arranged(forget_category, category_id, what='forgot the category "{source}"')
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/items/<int:item_id>/move', methods=['POST'])
+def arrange_item_move(item_id):
+    """Put a channel, group or league's channels in a category, at a place in it."""
+    from ..output_arrangement import move_item
+    data = request.get_json(silent=True) or {}
+    category_id = data.get('category')
+    if not isinstance(category_id, int) or isinstance(category_id, bool):
+        return jsonify({'error': 'Say which category: category is an id'}), 400
+    place, after, bad = _where(data)
+    if bad:
+        return bad
+    return _arranged(move_item, item_id, category_id, place, after,
+                     what=f'moved item {item_id} to ' + '"{category}"')
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/items/<int:item_id>/fine', methods=['POST'])
+def arrange_item_fine(item_id):
+    """The owner says an item placed automatically is fine where it is (16.4)."""
+    from ..output_arrangement import mark_fine
+    return _arranged(lambda: mark_fine(item_id=item_id))
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/fine', methods=['POST'])
+def arrange_category_fine(category_id):
+    from ..output_arrangement import mark_fine
+    return _arranged(lambda: mark_fine(category_id=category_id))
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/fine', methods=['POST'])
+def arrange_all_fine():
+    """Everything placed automatically is fine where it is."""
+    from ..output_arrangement import mark_fine
+    return _arranged(mark_fine)
+
+
 @iptv_output_bp.route('/api/iptv-output/rows/<int:feed_id>', methods=['POST'])
 def set_row(feed_id):
     """Take one channel or group off the output, or put it back. A play of a row that went
