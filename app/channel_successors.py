@@ -1108,9 +1108,9 @@ def group_stranded_view(group_id, bounds=None) -> dict:
     _load_accounts(olds + [m for rows in props.values() for m, _ in rows])
     return {c.id: {
         'account': _account_name(c),
-        # The start of the sync that found it unlisted (last_sync_bounds()), not
-        # Account.last_sync_at, which a later failed sync can move.
-        'account_synced': iso_or_none(bounds.get(c.account_id)),
+        # When the sync that found it unlisted finished: last_sync_bounds() is that same
+        # sync, joined on this column, and the Replacements page names this time too.
+        'account_synced': iso_or_none(c.account.last_sync_at) if c.account else None,
         'last_seen': iso_or_none(c.last_seen_at),
         'matches': [{'id': m.id, 'name': m.name, 'account': _account_name(m)}
                     for m, _ in props.get(c.id, [])],
