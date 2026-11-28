@@ -113,6 +113,27 @@ class ArrangePageConformanceTests(unittest.TestCase):
             self.assertRegex(cell, r'data-act="item-down"[^>]*>\s*<svg class="icon" data-icon="move-down"')
             self.assertIn('<span class="menu-wrap">', cell)
 
+    def test_arranging_for_a_login(self):
+        """"Arranging for" is a select on the bar, before its sentence, with Everyone first; a
+        login's own marks are the paused badge, its way back on the bar is a small button, and
+        each login on the IPTV Output page links to its version from its menu
+        (DESIGN-output-feed.md 16.10, mockup 67, dev/changelog/1804)."""
+        bar = self.html.split('<div class="gd-actionbar">')[1].split('</div>')[0]
+        self.assertRegex(bar, r'^\s*<label class="oa-for">Arranging for <select class="form-control" id="oa-who"')
+        self.assertRegex(bar, r'<option value="" selected>Everyone</option>')
+        self.assertLess(bar.index('oa-for'), bar.index('gd-ab-msg'))
+        from app.database import OutputCategory, OutputFeedLogin
+        login = OutputFeedLogin.query.one().id
+        cat = OutputCategory.query.filter_by(source_name='Sports').one().id
+        output_arrangement.move_category(cat, 'top', None, login)
+        output_arrangement.rename_category(cat, 'Games', login)
+        db.session.remove()
+        h = self.t.client.get(f'/iptv-output/arrange?login={login}').get_data(as_text=True)
+        self.assertRegex(h, r'<span class="badge b-paused tip-plain" data-tip="[^"]*">Own name for Main login</span>')
+        self.assertRegex(h, r'<div class="gd-ab-actions">\s*<button class="btn btn-sm" data-act="back-cats">')
+        page = self.t.client.get('/iptv-output').get_data(as_text=True)
+        self.assertRegex(page, rf'<a class="menu-item" href="/iptv-output/arrange\?login={login}">Arrange for this login')
+
 
 if __name__ == '__main__':
     unittest.main()

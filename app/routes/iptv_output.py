@@ -37,9 +37,32 @@ def page():
 @iptv_output_bp.route('/iptv-output/arrange')
 def arrange_page():
     """The Arrange page: the output's list as a player gets it, where its names are set
-    (DESIGN-output-feed.md 16.10, dev/changelog/1800)."""
+    (DESIGN-output-feed.md 16.10, dev/changelog/1800); `?login=<id>` is one login's version
+    (16.6, dev/changelog/1804). A login that is gone shows everyone's, and the page says so."""
     from ..output_arrangement_view import arrange_context
-    return render_template('iptv_output_arrange.html', **arrange_context(load_config()))
+    login_id = request.args.get('login', type=int)
+    return render_template('iptv_output_arrange.html', **arrange_context(load_config(), login_id))
+
+
+def _login_of(data):
+    """The `login` of an arrangement write's body: absent or null for everyone, else a login id.
+    Anything else is a 400 the caller answers with."""
+    login_id = data.get('login') if isinstance(data, dict) else None
+    if login_id is not None and (not isinstance(login_id, int) or isinstance(login_id, bool)):
+        return None, (jsonify({'error': 'Say which login: login is an id, or null for everyone'}), 400)
+    return login_id, None
+
+
+def _everyone_only(data):
+    """A 409 for a change that is everyone's alone (deleting or forgetting a category, "It is fine
+    here", putting a channel back where it arrived) when the body names a login, so a page that
+    offered it for a login cannot make it happen for everyone by mistake."""
+    login_id, bad = _login_of(data)
+    if bad:
+        return bad
+    if login_id is not None:
+        return jsonify({'error': 'This changes it for every login. Arrange for Everyone to do it.'}), 409
+    return None
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/record', methods=['POST'])
@@ -63,32 +86,39 @@ def _typed_name(data):
 
 @iptv_output_bp.route('/api/iptv-output/arrange/items/<int:item_id>/name', methods=['POST'])
 def arrange_item_name(item_id):
-    """Set or clear the name an IPTV player is sent for a channel or group. Nothing else in
-    ChannelBin reads it (16.7); the after-request hook drops the kept answers."""
+    """Set or clear the name an IPTV player is sent for a channel or group, for everyone or with
+    `login` for that login alone. Nothing else in ChannelBin reads it (16.7); the after-request
+    hook drops the kept answers."""
     from ..output_arrangement import Refused, rename_item
-    name, bad = _typed_name(request.get_json(silent=True) or {})
+    data = request.get_json(silent=True) or {}
+    name, bad = _typed_name(data)
+    login_id, bad = (None, bad) if bad else _login_of(data)
     if bad:
         return bad
     try:
-        done = rename_item(item_id, name)
+        done = rename_item(item_id, name, login_id)
     except Refused as exc:
         return jsonify({'error': exc.message}), exc.status
-    log.info('IPTV output: %s is sent as "%s"', done['real'], done['name'])
+    log.info('IPTV output: %s is sent as "%s"%s', done['real'], done['name'],
+             f' to login {login_id}' if login_id is not None else '')
     return jsonify({'success': True, **done})
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/name', methods=['POST'])
 def arrange_category_name(category_id):
-    """Set or clear the name an IPTV player is sent for a category."""
+    """Set or clear the name an IPTV player is sent for a category, for everyone or one login."""
     from ..output_arrangement import Refused, rename_category
-    name, bad = _typed_name(request.get_json(silent=True) or {})
+    data = request.get_json(silent=True) or {}
+    name, bad = _typed_name(data)
+    login_id, bad = (None, bad) if bad else _login_of(data)
     if bad:
         return bad
     try:
-        done = rename_category(category_id, name)
+        done = rename_category(category_id, name, login_id)
     except Refused as exc:
         return jsonify({'error': exc.message}), exc.status
-    log.info('IPTV output: category %d is sent as "%s"', category_id, done['name'])
+    log.info('IPTV output: category %d is sent as "%s"%s', category_id, done['name'],
+             f' to login {login_id}' if login_id is not None else '')
     return jsonify({'success': True, **done})
 
 
@@ -134,20 +164,28 @@ def arrange_category_make():
 
 @iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/move', methods=['POST'])
 def arrange_category_move(category_id):
-    """Put a category first, last or after another in the list everyone gets."""
+    """Put a category first, last or after another in the list everyone gets, or with `login` in
+    that login's own order (16.6)."""
     from ..output_arrangement import move_category
-    place, after, bad = _where(request.get_json(silent=True) or {})
+    data = request.get_json(silent=True) or {}
+    place, after, bad = _where(data)
+    login_id, bad = (None, bad) if bad else _login_of(data)
     if bad:
         return bad
-    return _arranged(move_category, category_id, place, after, what='moved the category "{name}"')
+    return _arranged(move_category, category_id, place, after, login_id,
+                     what='moved the category "{name}"' + (f' for login {login_id}' if login_id is not None else ''))
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/delete', methods=['POST'])
 def arrange_category_delete(category_id):
     """Delete a category the owner made; `to` is where what is in it goes: "home", each back to
-    the category it arrived in, or a category id."""
+    the category it arrived in, or a category id. Everyone's alone."""
     from ..output_arrangement import TO_HOME, delete_category
-    to = (request.get_json(silent=True) or {}).get('to', TO_HOME)
+    data = request.get_json(silent=True) or {}
+    bad = _everyone_only(data)
+    if bad:
+        return bad
+    to = data.get('to', TO_HOME)
     if to != TO_HOME and (not isinstance(to, int) or isinstance(to, bool)):
         return jsonify({'error': 'Say where what is in it goes: "home" or a category id'}), 400
     return _arranged(delete_category, category_id, to,
@@ -156,44 +194,73 @@ def arrange_category_delete(category_id):
 
 @iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/forget', methods=['POST'])
 def arrange_category_forget(category_id):
-    """Forget an arrived category nothing arrives in or is in any more (16.2)."""
+    """Forget an arrived category nothing arrives in or is in any more (16.2). Everyone's alone."""
     from ..output_arrangement import forget_category
+    bad = _everyone_only(request.get_json(silent=True) or {})
+    if bad:
+        return bad
     return _arranged(forget_category, category_id, what='forgot the category "{source}"')
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/items/<int:item_id>/move', methods=['POST'])
 def arrange_item_move(item_id):
-    """Put a channel, group or league's channels in a category, at a place in it."""
+    """Put a channel, group or league's channels in a category, at a place in it, for everyone or
+    with `login` for that login alone (16.6)."""
     from ..output_arrangement import move_item
     data = request.get_json(silent=True) or {}
     category_id = data.get('category')
     if not isinstance(category_id, int) or isinstance(category_id, bool):
         return jsonify({'error': 'Say which category: category is an id'}), 400
     place, after, bad = _where(data)
+    login_id, bad = (None, bad) if bad else _login_of(data)
     if bad:
         return bad
-    return _arranged(move_item, item_id, category_id, place, after,
-                     what=f'moved item {item_id} to ' + '"{category}"')
+    return _arranged(move_item, item_id, category_id, place, after, login_id,
+                     what=f'moved item {item_id} to ' + '"{category}"'
+                     + (f' for login {login_id}' if login_id is not None else ''))
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/items/<int:item_id>/fine', methods=['POST'])
 def arrange_item_fine(item_id):
-    """The owner says an item placed automatically is fine where it is (16.4)."""
+    """The owner says an item placed automatically is fine where it is (16.4). Everyone's alone."""
     from ..output_arrangement import mark_fine
+    bad = _everyone_only(request.get_json(silent=True) or {})
+    if bad:
+        return bad
     return _arranged(lambda: mark_fine(item_id=item_id))
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/fine', methods=['POST'])
 def arrange_category_fine(category_id):
     from ..output_arrangement import mark_fine
+    bad = _everyone_only(request.get_json(silent=True) or {})
+    if bad:
+        return bad
     return _arranged(lambda: mark_fine(category_id=category_id))
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/fine', methods=['POST'])
 def arrange_all_fine():
-    """Everything placed automatically is fine where it is."""
+    """Everything placed automatically is fine where it is. Everyone's alone."""
     from ..output_arrangement import mark_fine
+    bad = _everyone_only(request.get_json(silent=True) or {})
+    if bad:
+        return bad
     return _arranged(mark_fine)
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/logins/<int:login_id>/back', methods=['POST'])
+def arrange_login_back(login_id):
+    """Put one of a login's differences back to everyone's, or all of them (16.6): `what` is one
+    of output_arrangement.BACKS and `id` the item or category it is about."""
+    from ..output_arrangement import BACK_ALL, BACK_CATEGORIES, put_back
+    data = request.get_json(silent=True) or {}
+    what = data.get('what')
+    target = data.get('id')
+    if what not in (BACK_ALL, BACK_CATEGORIES) and (not isinstance(target, int) or isinstance(target, bool)):
+        return jsonify({'error': 'Say which channel or category: id is an id'}), 400
+    return _arranged(put_back, login_id, what, target,
+                     what=f'put back {what} {target or ""} for login {login_id}')
 
 
 @iptv_output_bp.route('/api/iptv-output/rows/<int:feed_id>', methods=['POST'])
@@ -687,13 +754,17 @@ def login_accounts(login_id):
 def delete_login(login_id):
     """Delete a login and end its plays. Its lines in Recent plays keep its username. Deleting
     the last one turns the output off, as adding the first one does: an output that is on with no
-    login lets nobody in, and its page has no switch to turn it off (dev/changelog/1781)."""
+    login lets nobody in, and its page has no switch to turn it off (dev/changelog/1781). What
+    it had of its own in the arrangement goes in the same commit (DESIGN-output-feed.md 16.6)."""
+    from ..output_arrangement import forget_login
+
     @retry_on_locked()
     def _delete():
         row = db.session.get(OutputFeedLogin, login_id)
         if row is None:
             return None
         username = row.username
+        forget_login(row.id)
         db.session.delete(row)
         db.session.commit()
         return username

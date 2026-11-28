@@ -214,7 +214,7 @@ class DeletingACategoryTests(_CategoriesCase):
 
     def test_back_to_where_each_arrived(self):
         r = self.delete(self.made)
-        self.assertEqual(r.get_json(), {'success': True, 'moved': 2})
+        self.assertEqual(r.get_json(), {'success': True, 'moved': 2, 'logins_moved': 0})
         self.assertIsNone(db.session.get(OutputCategory, self.made))
         self.assertEqual(self.item(self.alpha).category_id, self.cat('News').id)
         self.assertEqual(self.item(self.charlie).category_id, self.cat('Sport').id)

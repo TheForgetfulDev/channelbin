@@ -18,19 +18,28 @@ An item is what moves as one piece: a feed row, or all of a league's numbered sp
   and `mark_fine()` are the owner's moves (16.2, 16.4).
 - `backfill()` discharges migration 159 once, from today's order.
 
+One login can have its own version (16.6, dev/changelog/1804): the renames and the two moves take
+a `login_id` and then store only what differs from everyone's, in `output_login_items`,
+`output_login_categories` and `OutputFeedLogin.category_order`; `put_back()` removes one
+difference; `forget_login()` all of them. `Arrangement` is the one reader of the whole thing,
+everyone's and a login's, for arrange(), the writes and the Arrange page alike.
+
 An item's category is fixed when it is placed. A provider renaming or dropping a category moves
 nothing (16.2)."""
 
+import json
 import logging
 import unicodedata
 from datetime import datetime, timedelta
 
+from sqlalchemy import or_
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from . import db
 from .database import (OUTPUT_BUILTIN_CHANNELBIN, OUTPUT_BUILTIN_UNCATEGORIZED,
                        OUTPUT_CATEGORY_ARRIVED, OUTPUT_CATEGORY_MADE, OUTPUT_ITEM_FEED,
-                       OUTPUT_ITEM_LEAGUE, OutputCategory, OutputItem)
+                       OUTPUT_ITEM_LEAGUE, OutputCategory, OutputFeedLogin, OutputItem,
+                       OutputLoginCategory, OutputLoginItem)
 from .db_utils import retry_on_locked
 from .fmt_utils import counted
 
@@ -82,6 +91,189 @@ def renamable(kind: str) -> bool:
     if kind in (of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP):
         return False
     raise ValueError(f'unknown feed row kind {kind!r}')
+
+
+# ── Reading it: everyone's, and one login's ────────────────────────────────────────────────
+
+def merge_order(stored: list, present: list) -> list:
+    """A stored order against what is there now (16.6): an id `present` no longer has is
+    skipped, and one `stored` does not name goes right after the nearest id ahead of it in
+    `present` that is already placed, or first when there is none. `present` is everyone's
+    order of the same list, so a channel or category added later lands where everyone has it,
+    with no write to any login."""
+    have = set(present)
+    out, seen = [], set()
+    for x in stored:
+        if x in have and x not in seen:
+            out.append(x)
+            seen.add(x)
+    for i, x in enumerate(present):
+        if x in seen:
+            continue
+        at = 0
+        for j in range(i - 1, -1, -1):
+            if present[j] in seen:
+                at = out.index(present[j]) + 1
+                break
+        out.insert(at, x)
+        seen.add(x)
+    return out
+
+
+def _id_list(raw, what: str):
+    """A stored JSON list of ids, or None for "follows everyone's". A value that does not read
+    as one is logged and read as None, so a damaged row costs the login its own order and never
+    its channels."""
+    if raw is None:
+        return None
+    try:
+        ids = json.loads(raw)
+        if not isinstance(ids, list):
+            raise ValueError('not a list')
+        return [int(i) for i in ids]
+    except (TypeError, ValueError) as exc:
+        log.warning('IPTV output: %s cannot be read (%s), so it follows everyone\'s order', what, exc)
+        return None
+
+
+class Arrangement:
+    """The stored arrangement, loaded once: everyone's categories and items, and with `login_id`
+    that login's own rows (16.5, 16.6). It answers, for that login, the order of the categories,
+    the order inside each, the category each item is in and the names; without a login, for
+    everyone. Two queries, three more with a login, none per row.
+
+    A login row that names a category or item that is gone is read as following everyone's, so
+    nothing here needs a write to stay right after a delete."""
+
+    def __init__(self, login_id=None):
+        self.cats = {c.id: c for c in OutputCategory.query.all()}
+        self.items = {i.id: i for i in OutputItem.query.all()}
+        self.login_id = login_id
+        self.login = None
+        self.cat_order = None
+        self.own_cats = {}
+        self.own_items = {}
+        if login_id is not None:
+            self.login = db.session.get(OutputFeedLogin, login_id)
+            if self.login is not None:
+                self.cat_order = _id_list(self.login.category_order,
+                                          f'the category order of login {self.login.username}')
+            # login_id is UNIQUE with category_id, and with item_id.
+            self.own_cats = {r.category_id: r for r in OutputLoginCategory.query.filter_by(login_id=login_id)}
+            self.own_items = {r.item_id: r for r in OutputLoginItem.query.filter_by(login_id=login_id)}
+        self._groups = None
+
+    def changed(self) -> None:
+        """Forget what was worked out, after a write changed a loaded row."""
+        self._groups = None
+
+    # Categories
+    def everyone_cat_ids(self) -> list:
+        return [c.id for c in sorted(self.cats.values(), key=lambda c: (c.position, c.id))]
+
+    def cat_ids(self) -> list:
+        everyone = self.everyone_cat_ids()
+        return everyone if self.cat_order is None else merge_order(self.cat_order, everyone)
+
+    def own_cat_name(self, cat_id: int):
+        own = self.own_cats.get(cat_id)
+        return own.name if own is not None else None
+
+    def cat_name(self, cat) -> str:
+        """What the login is sent the category as: its own name, else everyone's."""
+        return self.own_cat_name(cat.id) or category_name(cat)
+
+    # Items
+    def own_cat_of(self, item):
+        """The category the login has `item` in apart from everyone, or None."""
+        own = self.own_items.get(item.id)
+        if own is None or own.category_id is None or own.category_id not in self.cats:
+            return None
+        return own.category_id
+
+    def cat_of(self, item) -> int:
+        own = self.own_cat_of(item)
+        return item.category_id if own is None else own
+
+    def own_item_name(self, item):
+        own = self.own_items.get(item.id)
+        return own.name if own is not None else None
+
+    def item_name(self, item, real):
+        """What the login is sent a channel or group as: its own name, else everyone's output
+        name, else `real`."""
+        return self.own_item_name(item) or item.name or real
+
+    def _grouped(self) -> tuple:
+        if self._groups is None:
+            ordered = sorted(self.items.values(), key=lambda i: (i.position, i.id))
+            everyone, here = {}, {}
+            for item in ordered:
+                everyone.setdefault(item.category_id, []).append(item.id)
+                here.setdefault(self.cat_of(item), []).append(item)
+            self._groups = (everyone, here)
+        return self._groups
+
+    def everyone_in(self, cat_id: int) -> list:
+        """Everyone's order inside a category: item ids."""
+        return list(self._grouped()[0].get(cat_id, []))
+
+    def present_in(self, cat_id: int) -> list:
+        """Everyone's order of what the login has in a category: without what it moved out, and
+        with what only it has there last, since those have no place in everyone's order of it."""
+        here = self._grouped()[1].get(cat_id, [])
+        return ([i.id for i in here if i.category_id == cat_id]
+                + [i.id for i in here if i.category_id != cat_id])
+
+    def stored_order_in(self, cat_id: int):
+        own = self.own_cats.get(cat_id)
+        if own is None:
+            return None
+        return _id_list(own.item_order, f'login {self.login_id}\'s order inside category {cat_id}')
+
+    def order_in(self, cat_id: int) -> list:
+        """The login's order inside a category: its stored list against what is there now. An
+        item only the login has there that the list does not name goes last, since it has no
+        place in everyone's order of the category to follow (16.6)."""
+        present = self.present_in(cat_id)
+        stored = self.stored_order_in(cat_id)
+        if stored is None:
+            return present
+        named = set(stored)
+        last = [iid for iid in present if iid not in named and self.items[iid].category_id != cat_id]
+        return merge_order(stored, [iid for iid in present if iid not in set(last)]) + last
+
+    def moved_for_login(self, item) -> bool:
+        """Whether the login has `item` in another category than everyone has it: what the page
+        marks. A login's stored category that everyone's has since caught up with still holds it
+        there for the login (a later move for everyone does not reach it) but is not shown as
+        somewhere else."""
+        own = self.own_cat_of(item)
+        return own is not None and own != item.category_id
+
+    def has_own(self) -> bool:
+        """Whether the login has anything of its own."""
+        return self.cat_order is not None or bool(self.own_cats) or bool(self.own_items)
+
+
+def login_has_own(row) -> bool:
+    """Whether an OutputFeedLogin has anything of its own in the arrangement: what puts its id in
+    its catalog answers' key (output_feed.login_key(), 16.8), so every login nobody customized
+    still shares one. One query, on top of the row the caller already read."""
+    if row.category_order is not None:
+        return True
+    cats = db.session.query(OutputLoginCategory.id).filter(OutputLoginCategory.login_id == row.id).exists()
+    items = db.session.query(OutputLoginItem.id).filter(OutputLoginItem.login_id == row.id).exists()
+    return bool(db.session.query(or_(cats, items)).scalar())
+
+
+def logins_with_own() -> set:
+    """The ids of the logins with a name, category or order inside a category of their own: two
+    queries for every login at once, for a page that lists them. A login whose only difference
+    is its category order is not among them; the caller has its row and reads
+    `category_order` itself."""
+    ids = {i for (i,) in db.session.query(OutputLoginCategory.login_id).distinct()}
+    return ids | {i for (i,) in db.session.query(OutputLoginItem.login_id).distinct()}
 
 
 # ── Names ──────────────────────────────────────────────────────────────────────────────────
@@ -144,10 +336,60 @@ def _real_name(item) -> str:
     return row.name
 
 
-def rename_item(item_id: int, name) -> dict:
+#: A login's change to an item or category that refers to a login that was deleted meanwhile.
+_NO_LOGIN = 'That login no longer exists.'
+
+
+def _check_login(login_id) -> None:
+    """Raises Refused when `login_id` names no login. Inside the caller's retried unit."""
+    if db.session.get(OutputFeedLogin, login_id) is None:
+        raise Refused(_NO_LOGIN, 404)
+
+
+def _own_item_row(arr: Arrangement, item_id: int):
+    own = arr.own_items.get(item_id)
+    if own is None:
+        own = OutputLoginItem(login_id=arr.login_id, item_id=item_id)
+        db.session.add(own)
+        arr.own_items[item_id] = own
+    return own
+
+
+def _own_cat_row(arr: Arrangement, cat_id: int):
+    own = arr.own_cats.get(cat_id)
+    if own is None:
+        own = OutputLoginCategory(login_id=arr.login_id, category_id=cat_id)
+        db.session.add(own)
+        arr.own_cats[cat_id] = own
+    return own
+
+
+def _drop_empty(arr: Arrangement) -> None:
+    """Delete the login's rows whose every field is NULL (16.3): no row means "follows
+    everyone's"."""
+    for key, own in list(arr.own_items.items()):
+        if own.name is None and own.category_id is None:
+            if own.id is not None:
+                db.session.delete(own)
+            else:
+                db.session.expunge(own)
+            del arr.own_items[key]
+    for key, own in list(arr.own_cats.items()):
+        if own.name is None and own.item_order is None:
+            if own.id is not None:
+                db.session.delete(own)
+            else:
+                db.session.expunge(own)
+            del arr.own_cats[key]
+    arr.changed()
+
+
+def rename_item(item_id: int, name, login_id=None) -> dict:
     """Give a channel's or group's item the name an IPTV player is sent, or clear it with None
-    so the player gets the real name again. A name equal to the real one stores nothing. Its own
-    commit; the route's after-request hook drops the kept answers. Raises Refused."""
+    so the player gets the real name again. A name equal to the real one stores nothing. With
+    `login_id` the name is that login's alone, and None (or everyone's name) puts it back to
+    everyone's (16.6). Its own commit; the route's after-request hook drops the kept answers.
+    Raises Refused."""
     name = _clean(name)
 
     @retry_on_locked()
@@ -156,30 +398,66 @@ def rename_item(item_id: int, name) -> dict:
         if item is None:
             raise Refused('That channel has no place on the IPTV output any more.', 404)
         real = _real_name(item)
-        item.name = None if name is None or name == real else name
+        if login_id is None:
+            item.name = None if name is None or name == real else name
+            db.session.commit()
+            return {'name': item.name or real, 'real': real, 'renamed': item.name is not None}
+        _check_login(login_id)
+        arr = Arrangement(login_id)
+        everyone = item.name or real
+        _own_item_row(arr, item.id).name = None if name is None or name == everyone else name
+        _drop_empty(arr)
         db.session.commit()
-        return {'name': item.name or real, 'real': real, 'renamed': item.name is not None}
+        own = arr.own_item_name(item)
+        return {'name': own or everyone, 'real': real, 'everyone': everyone, 'renamed': own is not None}
 
     return _rename_and_commit()
 
 
-def category_name_taken(name: str, cats, except_id=None):
+def category_name_taken(name: str, cats, except_id=None, login_names=()):
     """The category other than `except_id` that a player could not tell apart from one called
-    `name` (16.7): one sent under that name, or arriving under it. None when there is none."""
+    `name` (16.7): one sent under that name, or arriving under it, or one a login's own name in
+    `login_names` ((category id, name) pairs) calls that. None when there is none."""
     key = source_key(name)
+    by_id = {c.id: c for c in cats}
     for cat in cats:
         if cat.id == except_id:
             continue
         if source_key(category_name(cat)) == key or (cat.source_key is not None and cat.source_key == key):
             return cat
+    for cat_id, own in login_names:
+        if cat_id != except_id and own and source_key(own) == key and cat_id in by_id:
+            return by_id[cat_id]
     return None
 
 
-def rename_category(category_id: int, name) -> dict:
+def _taken_text(other, arr=None) -> str:
+    shown = arr.cat_name(other) if arr is not None else category_name(other)
+    return (f'Another category is already called "{shown}", or arrives with that name, so an IPTV '
+            'player could not tell the two apart.')
+
+
+def _check_everyone_name(name: str, cats, except_id=None) -> None:
+    """Raises Refused when a category name typed for everyone could be told apart from another
+    category by no player: by everyone's names and the names they arrive with, then by every
+    login's own names (16.7)."""
+    other = category_name_taken(name, cats, except_id=except_id)
+    if other is not None:
+        raise Refused(_taken_text(other), 409)
+    theirs = [(r.category_id, r.name) for r in
+              OutputLoginCategory.query.filter(OutputLoginCategory.name.isnot(None))]
+    if any(cid != except_id and source_key(own) == source_key(name) for cid, own in theirs):
+        raise Refused(f'A login has its own name "{name}" for another category, so its IPTV player '
+                      'could not tell the two apart.', 409)
+
+
+def rename_category(category_id: int, name, login_id=None) -> dict:
     """Give a category the name an IPTV player is sent, or clear it with None so it is sent
     under the name it arrives with. A name another category has, or arrives with, is refused,
-    after the same normalizing as a category's identity. A category the owner made has no name
-    to go back to, so it cannot be cleared. Its own commit. Raises Refused."""
+    after the same normalizing as a category's identity; one typed for everyone is also checked
+    against every login's own names, and one typed for a login against that login's own. A
+    category the owner made has no name to go back to, so it cannot be cleared for everyone; for
+    a login None goes back to everyone's name (16.6, 16.7). Its own commit. Raises Refused."""
     name = _clean(name)
 
     @retry_on_locked()
@@ -189,15 +467,27 @@ def rename_category(category_id: int, name) -> dict:
         if cat is None:
             raise Refused('That category is not on the IPTV output any more.', 404)
         if cat.origin == OUTPUT_CATEGORY_MADE:
-            if name is None:
+            if name is None and login_id is None:
                 raise Refused('A category you made needs a name.')
         elif cat.origin != OUTPUT_CATEGORY_ARRIVED:
             raise ValueError(f'unknown output category origin {cat.origin!r}')
+        if login_id is not None:
+            _check_login(login_id)
+            arr = Arrangement(login_id)
+            if name is not None:
+                mine = [(cid, own.name) for cid, own in arr.own_cats.items()]
+                other = category_name_taken(name, cats, except_id=cat.id, login_names=mine)
+                if other is not None:
+                    raise Refused(_taken_text(other, arr), 409)
+            everyone = category_name(cat)
+            _own_cat_row(arr, cat.id).name = None if name is None or name == everyone else name
+            _drop_empty(arr)
+            db.session.commit()
+            own = arr.own_cat_name(cat.id)
+            return {'name': own or everyone, 'source': cat.source_name or '', 'everyone': everyone,
+                    'renamed': own is not None}
         if name is not None:
-            other = category_name_taken(name, cats, except_id=cat.id)
-            if other is not None:
-                raise Refused(f'Another category is already called "{category_name(other)}", or arrives '
-                              'with that name, so an IPTV player could not tell the two apart.', 409)
+            _check_everyone_name(name, cats, except_id=cat.id)
         cat.name = None if name is None or name == cat.source_name else name
         db.session.commit()
         return {'name': category_name(cat), 'source': cat.source_name or '',
@@ -240,20 +530,33 @@ def _renumber(rows_by_id: dict, order: list) -> None:
     """Write each row's `position` as its index in `order`: one pass, one commit by the caller,
     however long the list (16.3)."""
     for n, row_id in enumerate(order):
-        row = rows_by_id[row_id]
-        if row.position != n:
-            row.position = n
+        placed = rows_by_id[row_id]
+        if placed.position != n:
+            placed.position = n
 
 
 def _sorted_categories() -> list:
     return sorted(OutputCategory.query.all(), key=lambda c: (c.position, c.id))
 
 
-def move_category(category_id: int, place: str, after=None) -> dict:
+def move_category(category_id: int, place: str, after=None, login_id=None) -> dict:
     """Put a category first, last, or right after another in the list everyone gets. Moving it
-    clears its "placed automatically" mark (16.4). Its own commit. Raises Refused."""
+    clears its "placed automatically" mark (16.4). With `login_id` the order is that login's
+    alone: its whole list is stored, or nothing when the move leaves it exactly as everyone's
+    (16.6), and the mark stays, since everyone's place for it is unchanged. Its own commit.
+    Raises Refused."""
     @retry_on_locked()
     def _move_and_commit():
+        if login_id is not None:
+            _check_login(login_id)
+            arr = Arrangement(login_id)
+            cat = arr.cats.get(category_id)
+            if cat is None:
+                raise Refused('That category is not on the IPTV output any more.', 404)
+            order = _placed(arr.cat_ids(), cat.id, place, after)
+            arr.login.category_order = None if order == arr.everyone_cat_ids() else json.dumps(order)
+            db.session.commit()
+            return {'name': arr.cat_name(cat), 'own': arr.login.category_order is not None}
         cats = _sorted_categories()
         by_id = {c.id: c for c in cats}
         cat = by_id.get(category_id)
@@ -267,11 +570,16 @@ def move_category(category_id: int, place: str, after=None) -> dict:
     return _move_and_commit()
 
 
-def move_item(item_id: int, category_id: int, place: str, after=None) -> dict:
+def move_item(item_id: int, category_id: int, place: str, after=None, login_id=None) -> dict:
     """Put an item in a category, first, last or right after another item there: another
     category than the one it is in, or the same one to change its place. Its home, the category
     it arrived in, is kept, so it can be put back. Moving it clears its "placed automatically"
-    mark. Its own commit. Raises Refused."""
+    mark. Its own commit. Raises Refused.
+
+    With `login_id` it is that login's alone (16.6): the item's category for the login (nothing
+    when it is everyone's), and the destination's whole order for the login (nothing when it
+    comes out as everyone's). Nothing is stored for the category it left: its list is everyone's
+    without an item that is not there."""
     @retry_on_locked()
     def _move_and_commit():
         item = db.session.get(OutputItem, item_id)
@@ -280,6 +588,10 @@ def move_item(item_id: int, category_id: int, place: str, after=None) -> dict:
         dest = db.session.get(OutputCategory, category_id)
         if dest is None:
             raise Refused('That category is not on the IPTV output any more.', 404)
+        if login_id is not None:
+            done = _move_item_for_login(item, dest, place, after, login_id)
+            db.session.commit()
+            return done
         there = (OutputItem.query.filter(OutputItem.category_id == dest.id)
                  .order_by(OutputItem.position, OutputItem.id).all())
         by_id = {i.id: i for i in there}
@@ -294,6 +606,29 @@ def move_item(item_id: int, category_id: int, place: str, after=None) -> dict:
     return _move_and_commit()
 
 
+def _move_item_for_login(item, dest, place: str, after, login_id: int) -> dict:
+    """move_item()'s login half, inside its retried unit, which commits."""
+    _check_login(login_id)
+    arr = Arrangement(login_id)
+    item = arr.items[item.id]
+    left = arr.cat_of(item)
+    # order_in(dest) holds the item when the login has it there already, and _placed() takes
+    # it out before putting it back.
+    order = _placed(arr.order_in(dest.id), item.id, place, after)
+    _own_item_row(arr, item.id).category_id = None if dest.id == item.category_id else dest.id
+    arr.changed()
+    present = arr.present_in(dest.id)
+    full = merge_order(order, present)
+    _own_cat_row(arr, dest.id).item_order = None if full == present else json.dumps(full)
+    # The category it left: its stored order is not rewritten, but when taking the item out
+    # leaves it exactly as everyone's, this write is what makes it so, and nothing stays stored.
+    if left != dest.id and arr.stored_order_in(left) is not None:
+        if arr.order_in(left) == arr.present_in(left):
+            arr.own_cats[left].item_order = None
+    _drop_empty(arr)
+    return {'category': arr.cat_name(dest), 'own': arr.moved_for_login(item)}
+
+
 def make_category(name, place: str = PLACE_BOTTOM, after=None) -> dict:
     """Make a category of the owner's own, at `place` in the list. It holds only what is moved
     into it, and a player is sent it once something in it is on the output (16.2). Its name is
@@ -305,10 +640,7 @@ def make_category(name, place: str = PLACE_BOTTOM, after=None) -> dict:
     @retry_on_locked()
     def _make_and_commit():
         cats = _sorted_categories()
-        other = category_name_taken(name, cats)
-        if other is not None:
-            raise Refused(f'A category is already called "{category_name(other)}", or arrives with '
-                          'that name, so an IPTV player could not tell the two apart.', 409)
+        _check_everyone_name(name, cats)
         cat = OutputCategory(origin=OUTPUT_CATEGORY_MADE, name=name, position=len(cats),
                              created_at=datetime.utcnow())
         db.session.add(cat)
@@ -332,6 +664,88 @@ def _rehome(cat_id: int, items) -> None:
     for item in items:
         if item.home_category_id == cat_id:
             item.home_category_id = item.category_id
+
+
+def _forget_category_for_logins(cat_id: int) -> int:
+    """A category is going: delete every login's own name and order for it, and send every item
+    a login had moved into it back to everyone's category for it (16.6). A login's category
+    order that names it needs no write: merge_order() skips an id that is gone, and the id is
+    never reused. Mutates without committing. How many items went back."""
+    OutputLoginCategory.query.filter(OutputLoginCategory.category_id == cat_id).delete(synchronize_session=False)
+    moved = OutputLoginItem.query.filter(OutputLoginItem.category_id == cat_id).all()
+    for own in moved:
+        own.category_id = None
+        if own.name is None:
+            db.session.delete(own)
+    return len(moved)
+
+
+def _forget_items_for_logins(item_ids) -> None:
+    """Items are going: delete every login's own rows for them. Mutates without committing. An
+    order list that names one needs no write (merge_order() skips it; ids are never reused)."""
+    ids = sorted(set(item_ids))
+    if ids:
+        OutputLoginItem.query.filter(OutputLoginItem.item_id.in_(ids)).delete(synchronize_session=False)
+
+
+def forget_login(login_id: int) -> None:
+    """Delete everything a login had of its own, inside the unit that deletes the login (16.6).
+    Its category order goes with its row. Mutates without committing."""
+    OutputLoginCategory.query.filter(OutputLoginCategory.login_id == login_id).delete(synchronize_session=False)
+    OutputLoginItem.query.filter(OutputLoginItem.login_id == login_id).delete(synchronize_session=False)
+
+
+#: What put_back() takes back for a login: one difference each, or all of them (16.6).
+BACK_ITEM_NAME = 'item-name'
+BACK_ITEM_CATEGORY = 'item-category'
+BACK_CATEGORY_NAME = 'category-name'
+BACK_CATEGORY_ORDER = 'category-order'      # the order inside one category
+BACK_CATEGORIES = 'categories'              # the order of the categories
+BACK_ALL = 'all'
+BACKS = (BACK_ITEM_NAME, BACK_ITEM_CATEGORY, BACK_CATEGORY_NAME, BACK_CATEGORY_ORDER,
+         BACK_CATEGORIES, BACK_ALL)
+
+
+def put_back(login_id: int, what: str, target_id=None) -> dict:
+    """Take one of a login's differences back to everyone's: an item's name or category, a
+    category's name or the order inside it (`target_id` names the item or category), the order
+    of the categories, or with BACK_ALL everything. Putting back something already everyone's
+    changes nothing. Its own commit. Raises Refused."""
+    if what not in BACKS:
+        raise Refused(f'Say what to put back: one of {", ".join(BACKS)}.')
+
+    @retry_on_locked()
+    def _back_and_commit():
+        _check_login(login_id)
+        arr = Arrangement(login_id)
+        if what == BACK_ALL:
+            arr.login.category_order = None
+            forget_login(login_id)
+            db.session.commit()
+            return {'login': arr.login.name or arr.login.username}
+        if what == BACK_CATEGORIES:
+            arr.login.category_order = None
+        elif what in (BACK_ITEM_NAME, BACK_ITEM_CATEGORY):
+            diff = arr.own_items.get(target_id)
+            if diff is not None:
+                if what == BACK_ITEM_NAME:
+                    diff.name = None
+                else:
+                    diff.category_id = None
+        elif what in (BACK_CATEGORY_NAME, BACK_CATEGORY_ORDER):
+            diff = arr.own_cats.get(target_id)
+            if diff is not None:
+                if what == BACK_CATEGORY_NAME:
+                    diff.name = None
+                else:
+                    diff.item_order = None
+        else:
+            raise ValueError(f'unknown put-back {what!r}')
+        _drop_empty(arr)
+        db.session.commit()
+        return {'login': arr.login.name or arr.login.username}
+
+    return _back_and_commit()
 
 
 def delete_category(category_id: int, to=TO_HOME) -> dict:
@@ -366,9 +780,10 @@ def delete_category(category_id: int, to=TO_HOME) -> dict:
             item.position = placer.item_end.get(dest.id, 0)
             placer.item_end[dest.id] = item.position + 1
         _rehome(cat.id, items)
+        logins_moved = _forget_category_for_logins(cat.id)
         db.session.delete(cat)
         db.session.commit()
-        return {'moved': len(held)}
+        return {'moved': len(held), 'logins_moved': logins_moved}
 
     return _delete_and_commit()
 
@@ -392,9 +807,13 @@ def forget_category(category_id: int) -> dict:
         items = {(i.item_kind, i.item_id): i for i in OutputItem.query.all()}
         if any(i.category_id == cat.id for i in items.values()):
             raise Refused('Something is still in it. Move it out first.', 409)
+        if OutputLoginItem.query.filter(OutputLoginItem.category_id == cat.id).first() is not None:
+            raise Refused('A login has something moved into it. Move it out while arranging for that '
+                          'login first.', 409)
         if any(name is not None and source_key(name) == cat.source_key for _key, name in _arrivals(items)):
             raise Refused('Something on the output still arrives in it, so it would come straight back.', 409)
         _rehome(cat.id, items.values())
+        _forget_category_for_logins(cat.id)
         db.session.delete(cat)
         db.session.commit()
         return {'source': cat.source_name or ''}
@@ -608,6 +1027,7 @@ def reconcile(now: datetime = None) -> int:
     def _reconcile_and_commit():
         placer = _Placer(now or datetime.utcnow())
         gone = _gone_items(placer.items)
+        _forget_items_for_logins(item.id for item in gone)
         for item in gone:
             del placer.items[(item.item_kind, item.item_id)]
             db.session.delete(item)
@@ -679,21 +1099,23 @@ def forget_items(feed_ids=(), league_ids=()) -> None:
     finds as a second net."""
     from .output_feed import forget_lineup_ids, lineup_key
     keys = sorted({lineup_key(f) for f in feed_ids})
-    if keys:
-        OutputItem.query.filter(OutputItem.item_kind == OUTPUT_ITEM_FEED,
-                                OutputItem.item_id.in_(keys)).delete(synchronize_session=False)
-        forget_lineup_ids(keys)
     leagues = sorted(set(league_ids))
-    if leagues:
-        OutputItem.query.filter(OutputItem.item_kind == OUTPUT_ITEM_LEAGUE,
-                                OutputItem.item_id.in_(leagues)).delete(synchronize_session=False)
+    for kind, ids in ((OUTPUT_ITEM_FEED, keys), (OUTPUT_ITEM_LEAGUE, leagues)):
+        if not ids:
+            continue
+        going = OutputItem.query.filter(OutputItem.item_kind == kind, OutputItem.item_id.in_(ids))
+        _forget_items_for_logins(i for (i,) in going.with_entities(OutputItem.id))
+        going.delete(synchronize_session=False)
+    if keys:
+        forget_lineup_ids(keys)
 
 
 def carry_item(old_feed_id: int, new_feed_id: int) -> None:
     """A channel's guide row moved to another channel (a Re-point, a duplicate removed with
     transfer): the new one takes the old one's place on the output, so its number and folder
-    stay what the player had. When the new one already has a place, the owner arranged it, so
-    that one is kept and the old one's is deleted (DESIGN-output-feed.md 16.1). Mutates without
+    stay what the player had; the logins' own rows name the item, not the channel, so they come
+    along. When the new one already has a place, the owner arranged it, so that one is kept and
+    the old one's is deleted with its logins' rows (DESIGN-output-feed.md 16.1). Mutates without
     committing: called inside the move's own unit."""
     from .output_feed import lineup_key
     old_key, new_key = lineup_key(old_feed_id), lineup_key(new_feed_id)
@@ -701,6 +1123,7 @@ def carry_item(old_feed_id: int, new_feed_id: int) -> None:
     if old is None:
         return
     if OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_FEED, item_id=new_key).first() is not None:
+        _forget_items_for_logins([old.id])
         db.session.delete(old)
     else:
         old.item_id = new_key
@@ -719,13 +1142,15 @@ def _next_category_id(cats: dict) -> int:
     return max(seq or 0, max(cats, default=0)) + 1
 
 
-def arrange(rows: list) -> list:
+def arrange(rows: list, login_id=None) -> list:
     """catalog()'s rows, unnumbered, in the stored arrangement (16.5): each row's `category` and
     `category_id` are its item's category's, its `sent_name` the owner's output name for a
     channel or group (else its real `name`, which is left alone), its `item_id` its item's, its
     `arrives_in` the category name it arrived with (what `category` held), categories in their order, items in theirs, and a
     row keeps its place inside its item (a league's numbered channels in number order, a
-    picture-in-picture channel's swapped copy after it). Two queries, none per row.
+    picture-in-picture channel's swapped copy after it). Two queries, none per row; with
+    `login_id`, that login's version (16.6): its own category, names and orders where it has
+    them, everyone's elsewhere, three queries more.
 
     It never writes. A row with no item is a write path that missed reconcile(): it goes at the
     end of the category it arrives in, and a category with no row goes at the end of the list
@@ -733,13 +1158,17 @@ def arrange(rows: list) -> list:
     answer is not kept (output_feed.answer_not_kept()) and a WARNING names each row, so the
     next ask, after any write, comes out recorded."""
     from .output_feed import answer_not_kept
-    cats = {c.id: c for c in OutputCategory.query.all()}
-    items = {(i.item_kind, i.item_id): i for i in OutputItem.query.all()}
+    arr = Arrangement(login_id)
+    cats = arr.cats
+    items = {(i.item_kind, i.item_id): i for i in arr.items.values()}
     by_key = {c.source_key: c for c in cats.values() if c.source_key is not None}
-    cat_end = max((c.position for c in cats.values()), default=-1) + 1
-    item_end = {}
-    for item in items.values():
-        item_end[item.category_id] = max(item_end.get(item.category_id, 0), item.position + 1)
+    cat_rank = {cid: n for n, cid in enumerate(arr.cat_ids())}
+    item_rank, item_end = {}, {}
+    for cid in cat_rank:
+        order = arr.order_in(cid)
+        item_rank.update((iid, n) for n, iid in enumerate(order))
+        item_end[cid] = len(order)
+    cat_end = len(cat_rank)
     provisional = {}
     next_id = None
     spots = {}
@@ -750,16 +1179,16 @@ def arrange(rows: list) -> list:
         spot = spots.get(key)
         if spot is None:
             item = items.get(key)
-            cat = cats.get(item.category_id) if item is not None else None
+            cat = cats.get(arr.cat_of(item)) if item is not None else None
             if cat is not None:
-                spot = (cat.position, cat.id, item.position, item.id, category_name(cat),
-                        item.name if renamable(row.kind) else None)
+                spot = (cat_rank[cat.id], cat.id, item_rank[item.id], item.id, arr.cat_name(cat),
+                        arr.item_name(item, None) if renamable(row.kind) else None)
             else:
                 unrecorded.append(f'{row.name} ({row.feed_id})')
                 arrived = _arrived_as(row.category)
                 cat = by_key.get(source_key(arrived))
                 if cat is not None:
-                    cat_pos, cat_id, name = cat.position, cat.id, category_name(cat)
+                    cat_pos, cat_id, name = cat_rank[cat.id], cat.id, arr.cat_name(cat)
                 else:
                     if source_key(arrived) not in provisional:
                         if next_id is None:

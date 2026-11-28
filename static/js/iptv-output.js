@@ -447,7 +447,7 @@
     const ok = await confirmModal({
       title: `Delete ${tr.dataset.name}'s login?`,
       message: `The username ${tr.dataset.user} stops working, and its IPTV player is refused the next time it asks for anything.`,
-      consequence: `Its lines in Recent plays stay.${n ? ` ${players(n)} watching on it right now ${n === 1 ? 'is' : 'are'} cut.` : ''}${last ? ' It is the last login, so the IPTV output is turned off too.' : ''} To stop it for a while instead, turn it off.`,
+      consequence: `Its lines in Recent plays stay.${tr.dataset.arranged ? ' The names, categories and orders arranged for it alone go.' : ''}${n ? ` ${players(n)} watching on it right now ${n === 1 ? 'is' : 'are'} cut.` : ''}${last ?' It is the last login, so the IPTV output is turned off too.' : ''} To stop it for a while instead, turn it off.`,
       confirmLabel: 'Delete',
       danger: true,
     });

@@ -354,6 +354,10 @@ class FeedLogin:
     # (relays_for, routes/output_feed.py::live, dev/changelog/1781).
     provider_direct: bool = False
     full_refusals: bool = False
+    # Whether it has anything of its own in the output's arrangement
+    # (output_arrangement.login_has_own(), DESIGN-output-feed.md 16.8, dev/changelog/1804): only
+    # then are its catalog answers arranged for it and kept apart from everyone's.
+    arranged: bool = False
 
     def offers(self, feed_id: int) -> bool:
         """Whether `feed_id` is one of this login's channels."""
@@ -373,6 +377,7 @@ class FeedLogin:
 
 def _feed_login_of(row, counts: tuple) -> FeedLogin:
     """`row`'s FeedLogin, with `counts` (_login_generation()) as they were before it was read."""
+    from .output_arrangement import login_has_own
     generation, lineup_generation, accounts_generation = counts
     return FeedLogin(row.username, row.password, feed_login_id=row.id, name=row.name or '',
                      max_streams=max(1, int(row.max_streams or 1)),
@@ -381,7 +386,7 @@ def _feed_login_of(row, counts: tuple) -> FeedLogin:
                      lineup_generation=lineup_generation.get(row.id, 0), accounts=accounts_of(row),
                      accounts_generation=accounts_generation.get(row.id, 0),
                      provider_direct=bool(row.provider_direct),
-                     full_refusals=bool(row.full_refusals))
+                     full_refusals=bool(row.full_refusals), arranged=login_has_own(row))
 
 
 def _login_generation() -> tuple:
@@ -1233,7 +1238,8 @@ def _group_lead(group, members, latest_by_channel, blocked):
     return next((m.channel for m in group.memberships), None)
 
 
-def catalog(cfg=None, everything: bool = False, login: Optional[FeedLogin] = None) -> list:
+def catalog(cfg=None, everything: bool = False, login: Optional[FeedLogin] = None,
+            arrange_for: Optional[int] = None) -> list:
     """Every feed row in the output's arrangement (output_arrangement.arrange(),
     DESIGN-output-feed.md 16): categories in their order, each one's channels in theirs, every
     row carrying its category's fixed id. The rows are built in the guide's order - the in-guide
@@ -1256,11 +1262,19 @@ def catalog(cfg=None, everything: bool = False, login: Optional[FeedLogin] = Non
     and the rows it leaves out (FeedLogin.excluded, dev/changelog/1787) before the numbering, so each login's channels are numbered 1 to n with no gaps; a feed id
     is the row's whatever the login. It also leaves out what the login's own accounts would
     (FeedLogin.accounts, left_out_for_login(), dev/changelog/1765). Ignored with `everything`,
-    which is the owner's view."""
+    which is the owner's view. A login with anything of its own in the arrangement
+    (FeedLogin.arranged) gets its own version, arranged before the narrowing and the numbering
+    (DESIGN-output-feed.md 16.5, 16.6).
+
+    `arrange_for`, a login id, is the Arrange page's view of one login: every row, as with
+    `everything`, in that login's arrangement."""
     from .output_arrangement import arrange
     fcfg = feed_config(cfg)
     accounts = None if everything or login is None else login.accounts
-    rows = arrange(guide_rows(fcfg, plays=everything, accounts=accounts) + _own_rows(everything, fcfg))
+    if arrange_for is None and login is not None and not everything and login.arranged:
+        arrange_for = login.feed_login_id
+    rows = arrange(guide_rows(fcfg, plays=everything, accounts=accounts) + _own_rows(everything, fcfg),
+                   arrange_for)
     if accounts is not None:
         for row in rows:
             row.left_out = left_out_for_login(row, accounts)
@@ -1678,8 +1692,10 @@ def forget_answers() -> None:
 
 def login_key(login: FeedLogin) -> tuple:
     """What a catalog answer depends on about the login that asked: its lineup, the rows it
-    leaves out and its accounts. Every login nobody narrowed shares one key."""
-    return (login.lineup, login.excluded, login.accounts)
+    leaves out, its accounts, and its own arrangement (None for one with nothing of its own, else
+    its id; DESIGN-output-feed.md 16.8). Every login nobody narrowed or arranged shares one key."""
+    return (login.lineup, login.excluded, login.accounts,
+            login.feed_login_id if login.arranged else None)
 
 
 # ── Picking what a feed id plays ───────────────────────────────────────────────────────────

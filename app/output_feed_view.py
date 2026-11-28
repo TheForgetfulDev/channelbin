@@ -844,7 +844,9 @@ def _logins(sessions, rows, accounts: dict) -> list:
     for s in sessions:
         if s.feed_login_id is not None:
             playing[s.feed_login_id] = playing.get(s.feed_login_id, 0) + 1
+    from .output_arrangement import logins_with_own
     existing = {output_feed.lineup_key(r.feed_id) for r in rows}
+    arranged = logins_with_own()
     out = []
     for row in OutputFeedLogin.query.order_by(db.func.lower(OutputFeedLogin.name),
                                               OutputFeedLogin.id).all():
@@ -857,7 +859,9 @@ def _logins(sessions, rows, accounts: dict) -> list:
                 'everything': lineup is None and not left_out, 'left_out': left_out,
                 'own_accounts': own is not None,
                 'provider_direct': bool(row.provider_direct),
-                'full_refusals': bool(row.full_refusals)}
+                'full_refusals': bool(row.full_refusals),
+                # Anything of its own on the Arrange page (dev/changelog/1804).
+                'own_arrangement': row.id in arranged or row.category_order is not None}
         if own is not None:
             names = sorted((accounts[a].name for a in own if a in accounts), key=str.lower)
             view['accounts_text'] = join_labels(names) if names else 'None'
