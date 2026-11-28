@@ -163,6 +163,28 @@ out.filtered_arrow = await arrow('Sports', 'cat-down');
 out.filtered_toast = toast();
 type(q, '');
 
+/* A channel's arrows inside its category step past the channels a player is not sent (Charlie
+   is off); top and bottom from its menu. While a search is on they post nothing. */
+const rowAct = async (name, act) => {
+  const m = requests.length;
+  await click(row(name).querySelector(`[data-act="${act}"]`));
+  await wait(40);
+  return since(m).filter((r) => r.method === 'POST');
+};
+out.item_down_bravo = await rowAct('Bravo', 'item-down');
+out.item_up_echo = await rowAct('Echo', 'item-up');
+out.item_down_charlie = await rowAct('Charlie', 'item-down');
+out.item_up_charlie = await rowAct('Charlie', 'item-up');
+out.item_top_echo = await rowAct('Echo', 'item-top');
+out.item_bottom_bravo = await rowAct('Bravo', 'item-bottom');
+out.item_up_disabled = row('Bravo').querySelector('[data-act="item-up"]').disabled;
+out.item_down_disabled = row('Echo').querySelector('[data-act="item-down"]').disabled;
+type(q, 'echo');
+if (d.getElementById('app-toast')) d.getElementById('app-toast').textContent = '';
+out.item_filtered = await rowAct('Echo', 'item-up');
+out.item_filtered_toast = toast();
+type(q, '');
+
 /* Move to...: every recorded category, and "Where in it" follows the category picked. */
 mark = requests.length;
 await click(row('Bravo').querySelector('[data-act="item-move"]'));

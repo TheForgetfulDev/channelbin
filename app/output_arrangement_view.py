@@ -113,7 +113,7 @@ def _item_view(rows: list, item, cats: dict) -> dict:
         'num': _span([r.num for r in offered]) or '-', 'state': state, 'off': off,
         'auto': bool(item is not None and item.placed_auto),
         'home_id': home.id if moved else 0, 'home_name': category_name(home) if moved else '',
-        'refiled': refiled,
+        'refiled': refiled, 'first': False, 'last': False,
         'tip': '\n'.join(r.name + ('' if r.offered else ' (not listed now)') for r in rows) if len(rows) > 1 else '',
         'hay': ' '.join({sent, real} | {r.name for r in rows}).lower(),
     }
@@ -177,6 +177,11 @@ def arrange_context(cfg: dict) -> dict:
 def _category_view(cat, groups: list, counts: dict, ctx: dict, cat_id: int = 0, name: str = '') -> dict:
     items = [_item_view(rows, ctx['items'].get(key) if isinstance(key, int) else None, ctx['cats'])
              for key, rows in groups]
+    # The ends of a category's order, for its rows' arrows: only a recorded item can move, so an
+    # unrecorded one (which arrange() put at the end) is no end.
+    recorded = [it for it in items if it['id']]
+    for n, it in enumerate(recorded):
+        it['first'], it['last'] = n == 0, n == len(recorded) - 1
     for it in items:
         counts['all'] += 1
         counts['auto'] += 1 if it['auto'] else 0

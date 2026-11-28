@@ -5117,9 +5117,11 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .oa-cat.oa-unsent .oa-name, .oa-cat.oa-unsent .cnt { opacity: .55; }
 .oa-notes { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
 .rl-prog .s.oa-notes { display: flex; margin-top: 3px; }
-/* The move arrows and the menu, kept on one line at the end of a category's head. */
+/* The move arrows and the menu, kept on one line at the end of a category's head and of a
+   channel's row. */
 .oa-acts { flex-wrap: nowrap; gap: 4px; }
 .oa-acts .btn-icon { padding: 5px 7px; }
+.oa-rowacts { display: inline-flex; align-items: center; white-space: nowrap; }
 
 /* The accounts table: every column starts at its heading's left edge, and the columns sit
    together at the left in place of spreading across the card. */

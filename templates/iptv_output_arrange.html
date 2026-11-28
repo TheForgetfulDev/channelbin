@@ -19,7 +19,7 @@
   <a class="btn" href="{{ url_for('iptv_output.page') }}">{{ icon('back') }} IPTV Output</a>
 </div>
 {% call page_about() %}
-  <p>This is the list an IPTV player gets from ChannelBin, in the order it gets it: the categories from top to bottom, and the channels inside each. Change the order of the categories, move a channel to another category, make a category of your own, or give a channel, a channel group or a category another name. Every IPTV player picks the change up the next time it refreshes its channel list. Your TV Guide and the rest of ChannelBin keep the real names and their own order.</p>
+  <p>This is the list an IPTV player gets from ChannelBin, in the order it gets it: the categories from top to bottom, and the channels inside each. Change the order of the categories and of the channels inside each, move a channel to another category, make a category of your own, or give a channel, a channel group or a category another name. Every IPTV player picks the change up the next time it refreshes its channel list. Your TV Guide and the rest of ChannelBin keep the real names and their own order.</p>
   <p>Channel numbers count from 1 down this list. A category with nothing on the output in it is not sent. A league's numbered sports channels are one row here and move together. ChannelBin names its own channels (sports, Up next and picture-in-picture), so those keep their names; their categories can be renamed.</p>
 {% endcall %}
 
@@ -102,15 +102,20 @@
                 {%- if it.auto %}{{ badge('b-auto', 'Placed automatically', 'Put at the end of the category it arrives in when it was added. Move it, or pick "It is fine here" in its menu.') }}{% endif %}
                 {%- if it.renamed %}{{ badge('b-sched', 'Renamed', 'Every IPTV player shows this name. ChannelBin\'s own pages keep the real one.') }}{% endif %}
               </span>{% endif %}</td>
-            <td data-label="" class="of-prev">{% if it.id %}<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ it.name }}">{{ icon('more') }}</button>
+            <td data-label="" class="of-prev">{% if it.id %}<span class="oa-acts oa-rowacts">
+              <button class="btn btn-sm btn-icon" data-act="item-up" aria-label="Move {{ it.name }} up"{{ ' disabled' if it.first else '' }}>{{ icon('move-up') }}</button>
+              <button class="btn btn-sm btn-icon" data-act="item-down" aria-label="Move {{ it.name }} down"{{ ' disabled' if it.last else '' }}>{{ icon('move-down') }}</button>
+              <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ it.name }}">{{ icon('more') }}</button>
               <div class="menu pop-left">
                 {% if it.renamable %}<button class="menu-item" data-act="item-rename">Rename</button>
                 {%- else %}<button class="menu-item disabled" data-act="item-rename" aria-disabled="true" data-why="ChannelBin names its own channels, so this one keeps its name. Its category can be renamed.">Rename (ChannelBin names this one)</button>{% endif %}
                 {% if it.renamed %}<button class="menu-item" data-act="item-clear">Use the real name</button>{% endif %}
                 <button class="menu-item" data-act="item-move">Move to...</button>
+                {% if not it.first %}<button class="menu-item" data-act="item-top">Move to the top of {{ c.name }}</button>{% endif %}
+                {% if not it.last %}<button class="menu-item" data-act="item-bottom">Move to the bottom of {{ c.name }}</button>{% endif %}
                 {% if it.home_id %}<button class="menu-item" data-act="item-home" data-home="{{ it.home_id }}">Put back in {{ it.home_name }}</button>{% endif %}
                 {% if it.auto %}<button class="menu-item" data-act="item-fine">It is fine here</button>{% endif %}
-              </div></span>{% endif %}</td>
+              </div></span></span>{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>

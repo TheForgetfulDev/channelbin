@@ -159,6 +159,27 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     return moveCatTo(card, j === 0 ? { place: 'top' } : { place: 'after', after: Number(list[j - 1].dataset.cat) });
   }
 
+  // A channel's arrows inside its category, the same way: past the next channel a player is
+  // sent, stepping over any that are off the output or not listed now (dev/changelog/1803).
+  const moveItemTo = (tr, where) => saved(`/api/iptv-output/arrange/items/${tr.dataset.item}/move`,
+    { category: Number(tr.closest('.oa-cat').dataset.cat), ...where });
+
+  function stepItem(tr, dir) {
+    if (filtering()) {
+      showToast('Clear the search and the filter to move things: an arrow steps past what they hide.', { type: 'info' });
+      return null;
+    }
+    const list = itemRows(tr.closest('.oa-cat'));
+    const i = list.indexOf(tr);
+    let j = i + dir;
+    for (let k = i + dir; k >= 0 && k < list.length; k += dir) {
+      if (list[k].dataset.state === 'sent') { j = k; break; }
+    }
+    if (j < 0 || j >= list.length || j === i) return null;
+    if (dir > 0) return moveItemTo(tr, { place: 'after', after: Number(list[j].dataset.item) });
+    return moveItemTo(tr, j === 0 ? { place: 'top' } : { place: 'after', after: Number(list[j - 1].dataset.item) });
+  }
+
   // The "Where in it" choices for a category's card: first, last, or after each item in it.
   function placeOptions(card, exceptId) {
     const rows = card ? itemRows(card).filter((tr) => tr.dataset.item !== exceptId) : [];
@@ -273,6 +294,10 @@ ${held ? `<select class="form-control" id="oa-del-to" aria-label="Where what is 
     'cat-forget': (t) => forgetCat(t.closest('.oa-cat')),
     'cat-fine': (t) => saved(`/api/iptv-output/arrange/categories/${t.closest('.oa-cat').dataset.cat}/fine`, {}),
     'item-move': (t) => askMove(t.closest('tr')),
+    'item-up': (t) => stepItem(t.closest('tr'), -1),
+    'item-down': (t) => stepItem(t.closest('tr'), 1),
+    'item-top': (t) => moveItemTo(t.closest('tr'), { place: 'top' }),
+    'item-bottom': (t) => moveItemTo(t.closest('tr'), { place: 'bottom' }),
     'item-home': (t) => {
       const tr = t.closest('tr');
       return saved(`/api/iptv-output/arrange/items/${tr.dataset.item}/move`,

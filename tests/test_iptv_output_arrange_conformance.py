@@ -102,6 +102,17 @@ class ArrangePageConformanceTests(unittest.TestCase):
         tools = self.html.split('id="oa-tools"')[1].split('id="oa-list"')[0]
         self.assertRegex(tools, r'<button class="btn" data-act="cat-new">\s*<svg class="icon" data-icon="add"')
 
+    def test_a_rows_moving_controls(self):
+        """A channel's arrows are the same icon buttons, on one line with its menu in the row's
+        last cell (dev/changelog/1803, mockup 67)."""
+        cells = re.findall(r'<td data-label="" class="of-prev">(.*?)</td>', self.html, re.S)
+        self.assertEqual(len(cells), 2)
+        for cell in cells:
+            self.assertRegex(cell, r'^<span class="oa-acts oa-rowacts">\s*<button class="btn btn-sm btn-icon" '
+                                   r'data-act="item-up"[^>]*>\s*<svg class="icon" data-icon="move-up"')
+            self.assertRegex(cell, r'data-act="item-down"[^>]*>\s*<svg class="icon" data-icon="move-down"')
+            self.assertIn('<span class="menu-wrap">', cell)
+
 
 if __name__ == '__main__':
     unittest.main()

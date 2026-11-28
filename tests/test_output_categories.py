@@ -364,6 +364,85 @@ class ThePageTests(_CategoriesCase):
         self.assertIn('data-act="item-move"', alpha_row)
 
 
+class OrderInsideACategoryTests(_CategoriesCase):
+    """The order of the channels inside a category, set with a row's arrows and its menu's top
+    and bottom (dev/changelog/1803, issue 81): numbers follow it 1 to n, feed ids and the TV
+    Guide's order do not move."""
+
+    def stream_ids(self):
+        return [(s['num'], s['name'], int(s['stream_id']))
+                for s in self.get('/player_api.php', action='get_live_streams').get_json()]
+
+    def playlist_names(self):
+        m3u = self.get('/get.php', type='m3u_plus').get_data(as_text=True)
+        return [line.rsplit(',', 1)[1] for line in m3u.splitlines() if line.startswith('#EXTINF')]
+
+    def test_the_player_numbers_follow_it_and_feed_ids_stay(self):
+        news = self.cat('News').id
+        self.assertEqual(self.stream_ids(), [(1, 'Alpha', self.alpha), (2, 'Bravo', self.bravo),
+                                             (3, 'Charlie', self.charlie), (4, 'Movies', self.group)])
+        r = self.move_item(self.item(self.bravo).id, news, place='top')
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(self.stream_ids(), [(1, 'Bravo', self.bravo), (2, 'Alpha', self.alpha),
+                                             (3, 'Charlie', self.charlie), (4, 'Movies', self.group)])
+        self.assertEqual(self.playlist_names(), ['Bravo', 'Alpha', 'Charlie', 'Movies'])
+        self.move_item(self.item(self.bravo).id, news, place='bottom')
+        self.assertEqual([n for _num, n, _id in self.stream_ids()], ['Alpha', 'Bravo', 'Charlie', 'Movies'])
+        self.move_item(self.item(self.alpha).id, news, place='after', after=self.item(self.bravo).id)
+        self.assertEqual([n for _num, n, _id in self.stream_ids()], ['Bravo', 'Alpha', 'Charlie', 'Movies'])
+
+    def test_the_tv_guide_order_is_not_touched(self):
+        """Decision 1: the output has its own order; guide_sort_order is never written here."""
+        db.session.remove()
+        before = {c.id: c.guide_sort_order for c in Channel.query.all()}
+        self.move_item(self.item(self.bravo).id, self.cat('News').id, place='top')
+        db.session.remove()
+        self.assertEqual({c.id: c.guide_sort_order for c in Channel.query.all()}, before)
+
+    def test_a_channel_out_of_the_guide_keeps_its_place(self):
+        """A stored item the page does not list (out of the guide) keeps its place among the
+        others, so turning it back on puts it where it was."""
+        news = self.cat('News').id
+        _kind, alpha_id = feed.decode_feed_id(self.alpha)
+        db.session.get(Channel, alpha_id).in_guide = False
+        db.session.commit()
+        self.move_item(self.item(self.bravo).id, news, place='top')
+        db.session.get(Channel, alpha_id).in_guide = True
+        db.session.commit()
+        self.assertEqual([n for _num, n, _id in self.stream_ids()][:2], ['Bravo', 'Alpha'])
+
+    def test_a_move_after_a_channel_that_left_is_refused_and_writes_nothing(self):
+        """The page was loaded, then the channel to go after left the category: 409, and the
+        order stays as it was."""
+        news, sport = self.cat('News').id, self.cat('Sport').id
+        charlie = self.item(self.charlie).id
+        self.move_item(charlie, news, place='bottom')
+        self.move_item(charlie, sport, place='bottom')
+        r = self.move_item(self.item(self.alpha).id, news, place='after', after=charlie)
+        self.assertEqual(r.status_code, 409)
+        self.assertIn('Reload the page', r.get_json()['error'])
+        self.assertEqual([n for _num, n, _id in self.stream_ids()], ['Alpha', 'Bravo', 'Charlie', 'Movies'])
+
+    def test_the_rows_arrows_and_menu(self):
+        page = self.page()
+        alpha_row = page.split('data-real="Alpha"')[1].split('</tr>')[0]
+        bravo_row = page.split('data-real="Bravo"')[1].split('</tr>')[0]
+        charlie_row = page.split('data-real="Charlie"')[1].split('</tr>')[0]
+        up = lambda row: row.split('data-act="item-up"')[1].split('>')[0]  # noqa: E731
+        down = lambda row: row.split('data-act="item-down"')[1].split('>')[0]  # noqa: E731
+        self.assertIn('disabled', up(alpha_row), 'the first channel of a category cannot go up')
+        self.assertNotIn('disabled', down(alpha_row))
+        self.assertNotIn('disabled', up(bravo_row))
+        self.assertIn('disabled', down(bravo_row), 'the last channel of a category cannot go down')
+        self.assertIn('disabled', up(charlie_row))
+        self.assertIn('disabled', down(charlie_row), 'alone in its category, it goes nowhere')
+        self.assertNotIn('data-act="item-top"', alpha_row)
+        self.assertIn('data-act="item-bottom">Move to the bottom of News', alpha_row)
+        self.assertIn('data-act="item-top">Move to the top of News', bravo_row)
+        self.assertNotIn('data-act="item-bottom"', bravo_row)
+        self.assertIn('aria-label="Move Alpha up"', alpha_row)
+
+
 class AMoveEndsNoPlayTests(_CategoriesCase):
     def test_moves_end_no_play(self):
         """16.8: an arrangement change moves no stream and ends no play."""

@@ -48,18 +48,22 @@ class ArrangeScriptTests(unittest.TestCase):
             charlie = make_channel(account, name='Charlie', in_guide=True, category_name='Sports')
             charlie.guide_sort_order = 3
             charlie.on_output = False
+            echo = make_channel(account, name='Echo', in_guide=True, category_name='Sports')
+            echo.guide_sort_order = 4
             db.session.add(PipChannel(name='Two games', on_output=False))
             db.session.commit()
             output_arrangement.reconcile()
             # A category of the owner's own, empty, after ChannelBin's.
             locals_id = output_arrangement.make_category('Locals')['id']
             # A channel a write path did not record, for the page's notice and its button.
-            make_channel(account, name='Delta', in_guide=True, category_name='Movies').guide_sort_order = 4
+            make_channel(account, name='Delta', in_guide=True, category_name='Movies').guide_sort_order = 5
             OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_FEED,
                                        item_id=feed.feed_id_for_channel(alpha.id)).one().name = 'Alpha'
             OutputCategory.query.filter_by(source_name='US| NEWS').one().name = 'News'
             db.session.commit()
             ids = {'bravo': OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(bravo.id)).one().id,
+                   'charlie': OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(charlie.id)).one().id,
+                   'echo': OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(echo.id)).one().id,
                    'alpha': OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(alpha.id)).one().id,
                    'news': OutputCategory.query.filter_by(source_name='US| NEWS').one().id,
                    'sports': OutputCategory.query.filter_by(source_name='Sports').one().id,
@@ -161,10 +165,34 @@ class ArrangeScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['filtered_arrow'], [])
         self.assertIn('Clear the search and the filter to move things', self.obs['filtered_toast'])
 
+    def _item_move(self, item, body):
+        return [{'method': 'POST', 'path': f"/api/iptv-output/arrange/items/{self.obs['ids'][item]}/move",
+                 'body': dict(category=self.obs['ids']['sports'], **body)}]
+
+    def test_a_channels_arrows_step_past_what_is_not_sent(self):
+        """Sports holds Bravo (sent), Charlie (off) and Echo (sent): an arrow moves past the next
+        channel a player is sent, else one place; top and bottom come from the menu
+        (dev/changelog/1803)."""
+        ids = self.obs['ids']
+        self.assertEqual(self.obs['item_down_bravo'], self._item_move('bravo', {'place': 'after', 'after': ids['echo']}))
+        self.assertEqual(self.obs['item_up_echo'], self._item_move('echo', {'place': 'top'}))
+        self.assertEqual(self.obs['item_down_charlie'],
+                         self._item_move('charlie', {'place': 'after', 'after': ids['echo']}))
+        self.assertEqual(self.obs['item_up_charlie'], self._item_move('charlie', {'place': 'top'}))
+        self.assertEqual(self.obs['item_top_echo'], self._item_move('echo', {'place': 'top'}))
+        self.assertEqual(self.obs['item_bottom_bravo'], self._item_move('bravo', {'place': 'bottom'}))
+        self.assertTrue(self.obs['item_up_disabled'], 'the first channel of a category cannot go up')
+        self.assertTrue(self.obs['item_down_disabled'], 'the last channel of a category cannot go down')
+
+    def test_a_channels_arrows_post_nothing_while_filtering(self):
+        self.assertEqual(self.obs['item_filtered'], [])
+        self.assertIn('Clear the search and the filter to move things', self.obs['item_filtered_toast'])
+
     def test_move_to(self):
         self.assertEqual(self.obs['move_cats'], ['News', 'Sports', 'ChannelBin', 'Locals'],
                          'a category not recorded yet is no place to move to')
-        self.assertEqual(self.obs['move_at_here'], ['At the bottom', 'At the top', 'After Charlie'], 'not after itself')
+        self.assertEqual(self.obs['move_at_here'], ['At the bottom', 'At the top', 'After Charlie', 'After Echo'],
+                         'not after itself')
         self.assertEqual(self.obs['move_at_news'], ['At the bottom', 'At the top', 'After Alpha'])
         ids = self.obs['ids']
         self.assertEqual(self.obs['move_posts'][0], {
