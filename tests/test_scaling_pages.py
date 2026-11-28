@@ -304,6 +304,21 @@ def _seed_pip_feed(n):
     db.session.commit()
 
 
+def _seed_arrange(n):
+    """_seed_pip_feed with every row placed, half the channels and every category given an
+    output name of its own (the Arrange page, dev/changelog/1800)."""
+    from app import output_arrangement
+    from app.database import OutputCategory, OutputItem
+    _seed_pip_feed(n)
+    output_arrangement.reconcile()
+    for i, item in enumerate(OutputItem.query.order_by(OutputItem.id).all()):
+        if i % 2 == 0:
+            item.name = f'Output name {i}'
+    for cat in OutputCategory.query.all():
+        cat.name = f'Folder {cat.id}'
+    db.session.commit()
+
+
 def _seed_iptv_output(n):
     """The IPTV Output page at its widest: the guide scope with its sports channels and n
     picture-in-picture channels, n lines of Recent plays, n IPTV players watching n different channels
@@ -1360,6 +1375,12 @@ class PageScalingTests(unittest.TestCase):
                                      prepare=_relays_stopped_after,
                                      configure=_enable_output_feed_wide)
 
+    def test_iptv_output_arrange_page(self):
+        """The Arrange page: every category and every row the output lists, with both names
+        (dev/changelog/1800)."""
+        self._assert_row_independent(_seed_arrange, '/iptv-output/arrange',
+                                     configure=_enable_output_feed_wide)
+
     def test_output_feed_playlist(self):
         self._assert_row_independent(_seed_guide_scope, '/get.php?username=tv&password=tv',
                                      configure=_enable_output_feed)
@@ -1575,6 +1596,7 @@ COVERED = {
     'setup.get_started': 'test_get_started_page',
     'output_feed.player_api': 'test_output_feed_catalog',
     'iptv_output.page': 'test_iptv_output_page',
+    'iptv_output.arrange_page': 'test_iptv_output_arrange_page',
     'output_feed.get_php': 'test_output_feed_playlist',
     'output_feed.xmltv': 'test_output_feed_xmltv',
 }

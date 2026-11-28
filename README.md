@@ -660,8 +660,9 @@ and it answers the same way in either case, so a switch left off looks exactly l
 ## IPTV output
 
 ChannelBin can be an Xtream Codes source itself. Turn the IPTV output on and an IPTV player such as
-TiviMate adds ChannelBin as an account the way it adds a provider - and then sees exactly the
-TV Guide: every channel and group in it, filed by category in the guide's order, with the guide's own listings,
+TiviMate adds ChannelBin as an account the way it adds a provider - and then sees your TV
+Guide: every channel and group in it, filed by category, with the guide's own listings and any
+names you give them for the player,
 instead of the provider's twenty-thousand-channel list. A group plays as one channel, from the
 member ChannelBin would record from right now, and moves to another member mid-stream if that
 one dies.
@@ -677,7 +678,9 @@ Go to the **IPTV Output** page, under Channels & guide:
    the M3U and XMLTV addresses from the same card.
 
 The page lists every channel the player gets, with a switch to take one off the output while it
-stays in your TV Guide.
+stays in your TV Guide. Its **Arrange** button opens the list as a player gets it, where a
+channel, a channel group or a category can be given a name for the IPTV output only; the rest of
+ChannelBin keeps the real name.
 
 Three ways the stream can reach the IPTV player, chosen by **How the IPTV player gets the stream**:
 

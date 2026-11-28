@@ -13,20 +13,22 @@ An item is what moves as one piece: a feed row, or all of a league's numbered sp
 - `forget_items()` deletes an item inside the unit that deletes the row it names, since channel,
   group and league ids are reused.
 - `carry_item()` hands a channel's place to the channel its guide row moved to.
+- `rename_item()` and `rename_category()` set or clear the owner's output name (16.7, dev/changelog/1800).
 - `backfill()` discharges migration 159 once, from today's order.
 
 An item's category is fixed when it is placed. A provider renaming or dropping a category moves
 nothing (16.2)."""
 
 import logging
+import unicodedata
 from datetime import datetime, timedelta
 
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from . import db
 from .database import (OUTPUT_BUILTIN_CHANNELBIN, OUTPUT_BUILTIN_UNCATEGORIZED,
-                       OUTPUT_CATEGORY_ARRIVED, OUTPUT_ITEM_FEED, OUTPUT_ITEM_LEAGUE,
-                       OutputCategory, OutputItem)
+                       OUTPUT_CATEGORY_ARRIVED, OUTPUT_CATEGORY_MADE, OUTPUT_ITEM_FEED,
+                       OUTPUT_ITEM_LEAGUE, OutputCategory, OutputItem)
 from .db_utils import retry_on_locked
 from .fmt_utils import counted
 
@@ -67,6 +69,139 @@ def item_key(row) -> tuple:
 def category_name(cat) -> str:
     """What a category is sent as: the owner's name, else the one it arrived with."""
     return cat.name or cat.source_name or ''
+
+
+def renamable(kind: str) -> bool:
+    """Whether a feed row of this kind can be given an output name: a channel and a group can;
+    ChannelBin's own channels keep their generated names (16.7)."""
+    from . import output_feed as of
+    if kind in (of.KIND_CHANNEL, of.KIND_GROUP):
+        return True
+    if kind in (of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP):
+        return False
+    raise ValueError(f'unknown feed row kind {kind!r}')
+
+
+# ── Names ──────────────────────────────────────────────────────────────────────────────────
+
+#: The longest output name, the width of the `name` columns (16.7).
+NAME_MAX = 100
+
+
+class Refused(Exception):
+    """A change to the arrangement that cannot be made, said in words for the page. `status` is
+    the HTTP status the route answers with."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+def name_problem(name) -> str:
+    """Why `name` cannot be an output name, '' when it can (16.7). The playlist line carries a
+    name inside double quotes and one line per channel, so neither a quote nor a line break may
+    reach it; the other control characters and the Unicode line and paragraph separators go with
+    them, since a player may split a line on those too."""
+    if not isinstance(name, str) or not name.strip():
+        return 'Type a name.'
+    if len(name.strip()) > NAME_MAX:
+        return f'A name can be at most {NAME_MAX} characters.'
+    if any(unicodedata.category(ch) in ('Cc', 'Zl', 'Zp') for ch in name):
+        return 'A name cannot have a line break or a tab in it.'
+    if '"' in name:
+        return 'A name cannot have a double quote (") in it: the playlist file an IPTV player reads cannot carry one.'
+    return ''
+
+
+def _clean(name):
+    """`name` checked and trimmed, or None to clear. Raises Refused."""
+    if name is None:
+        return None
+    problem = name_problem(name)
+    if problem:
+        raise Refused(problem)
+    return name.strip()
+
+
+def _real_name(item) -> str:
+    """The name ChannelBin itself uses for a channel's or group's item. Raises Refused for an
+    item that cannot be renamed, or whose row is gone."""
+    from . import output_feed as of
+    from .database import Channel, ChannelGroup
+    if item.item_kind == OUTPUT_ITEM_LEAGUE:
+        raise Refused('A league\'s numbered sports channels keep the names ChannelBin gives them.')
+    if item.item_kind != OUTPUT_ITEM_FEED:
+        raise ValueError(f'unknown output item kind {item.item_kind!r}')
+    kind, row_id = of.decode_feed_id(item.item_id)
+    if not renamable(kind):
+        raise Refused('ChannelBin names its own channels, so this one keeps its name.')
+    row = db.session.get(Channel if kind == of.KIND_CHANNEL else ChannelGroup, row_id)
+    if row is None:
+        raise Refused('That channel is not in the TV Guide any more.', 404)
+    return row.name
+
+
+def rename_item(item_id: int, name) -> dict:
+    """Give a channel's or group's item the name an IPTV player is sent, or clear it with None
+    so the player gets the real name again. A name equal to the real one stores nothing. Its own
+    commit; the route's after-request hook drops the kept answers. Raises Refused."""
+    name = _clean(name)
+
+    @retry_on_locked()
+    def _rename_and_commit():
+        item = db.session.get(OutputItem, item_id)
+        if item is None:
+            raise Refused('That channel has no place on the IPTV output any more.', 404)
+        real = _real_name(item)
+        item.name = None if name is None or name == real else name
+        db.session.commit()
+        return {'name': item.name or real, 'real': real, 'renamed': item.name is not None}
+
+    return _rename_and_commit()
+
+
+def category_name_taken(name: str, cats, except_id=None):
+    """The category other than `except_id` that a player could not tell apart from one called
+    `name` (16.7): one sent under that name, or arriving under it. None when there is none."""
+    key = source_key(name)
+    for cat in cats:
+        if cat.id == except_id:
+            continue
+        if source_key(category_name(cat)) == key or (cat.source_key is not None and cat.source_key == key):
+            return cat
+    return None
+
+
+def rename_category(category_id: int, name) -> dict:
+    """Give a category the name an IPTV player is sent, or clear it with None so it is sent
+    under the name it arrives with. A name another category has, or arrives with, is refused,
+    after the same normalizing as a category's identity. A category the owner made has no name
+    to go back to, so it cannot be cleared. Its own commit. Raises Refused."""
+    name = _clean(name)
+
+    @retry_on_locked()
+    def _rename_and_commit():
+        cats = OutputCategory.query.all()
+        cat = next((c for c in cats if c.id == category_id), None)
+        if cat is None:
+            raise Refused('That category is not on the IPTV output any more.', 404)
+        if cat.origin == OUTPUT_CATEGORY_MADE:
+            if name is None:
+                raise Refused('A category you made needs a name.')
+        elif cat.origin != OUTPUT_CATEGORY_ARRIVED:
+            raise ValueError(f'unknown output category origin {cat.origin!r}')
+        if name is not None:
+            other = category_name_taken(name, cats, except_id=cat.id)
+            if other is not None:
+                raise Refused(f'Another category is already called "{category_name(other)}", or arrives '
+                              'with that name, so an IPTV player could not tell the two apart.', 409)
+        cat.name = None if name is None or name == cat.source_name else name
+        db.session.commit()
+        return {'name': category_name(cat), 'source': cat.source_name or '',
+                'renamed': cat.name is not None and cat.origin == OUTPUT_CATEGORY_ARRIVED}
+
+    return _rename_and_commit()
 
 
 # ── What the output could list ─────────────────────────────────────────────────────────────
@@ -353,7 +488,9 @@ def _next_category_id(cats: dict) -> int:
 
 def arrange(rows: list) -> list:
     """catalog()'s rows, unnumbered, in the stored arrangement (16.5): each row's `category` and
-    `category_id` are its item's category's, categories in their order, items in theirs, and a
+    `category_id` are its item's category's, its `sent_name` the owner's output name for a
+    channel or group (else its real `name`, which is left alone), its `item_id` its item's,
+    categories in their order, items in theirs, and a
     row keeps its place inside its item (a league's numbered channels in number order, a
     picture-in-picture channel's swapped copy after it). Two queries, none per row.
 
@@ -382,7 +519,8 @@ def arrange(rows: list) -> list:
             item = items.get(key)
             cat = cats.get(item.category_id) if item is not None else None
             if cat is not None:
-                spot = (cat.position, cat.id, item.position, item.id, category_name(cat))
+                spot = (cat.position, cat.id, item.position, item.id, category_name(cat),
+                        item.name if renamable(row.kind) else None)
             else:
                 unrecorded.append(f'{row.name} ({row.feed_id})')
                 arrived = _arrived_as(row.category)
@@ -399,13 +537,15 @@ def arrange(rows: list) -> list:
                     cat_pos, cat_id, name = provisional[source_key(arrived)]
                 position = item_end.get(cat_id, 0)
                 item_end[cat_id] = position + 1
-                spot = (cat_pos, cat_id, position, 0, name)
+                spot = (cat_pos, cat_id, position, 0, name, None)
             spots[key] = spot
         keyed.append((spot[:4], index, row, spot))
     keyed.sort(key=lambda k: (k[0], k[1]))
     for _order, _index, row, spot in keyed:
         row.category_id = spot[1]
         row.category = spot[4]
+        row.item_id = spot[3]
+        row.sent_name = spot[5] or row.name
     if unrecorded:
         answer_not_kept()
         log.warning('IPTV output: %s on the channel list had no place recorded, so a write path '

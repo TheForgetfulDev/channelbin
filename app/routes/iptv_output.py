@@ -34,6 +34,64 @@ def page():
                                                            request.args, proxy))
 
 
+@iptv_output_bp.route('/iptv-output/arrange')
+def arrange_page():
+    """The Arrange page: the output's list as a player gets it, where its names are set
+    (DESIGN-output-feed.md 16.10, dev/changelog/1800)."""
+    from ..output_arrangement_view import arrange_context
+    return render_template('iptv_output_arrange.html', **arrange_context(load_config()))
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/record', methods=['POST'])
+def arrange_record():
+    """Record the place of whatever the output lists that has none (output_arrangement.reconcile()):
+    the Arrange page's button for the bug path where a write missed it (16.4)."""
+    from ..output_arrangement import reconcile
+    return jsonify({'success': True, 'written': reconcile()})
+
+
+def _typed_name(data):
+    """The `name` of a rename's body: a string, or None to go back to the real one. Anything else
+    is a 400 the caller answers with."""
+    if not isinstance(data, dict) or 'name' not in data:
+        return None, (jsonify({'error': 'Send a name, or null to clear it'}), 400)
+    name = data['name']
+    if name is not None and not isinstance(name, str):
+        return None, (jsonify({'error': 'Send the name as text, or null to clear it'}), 400)
+    return name, None
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/items/<int:item_id>/name', methods=['POST'])
+def arrange_item_name(item_id):
+    """Set or clear the name an IPTV player is sent for a channel or group. Nothing else in
+    ChannelBin reads it (16.7); the after-request hook drops the kept answers."""
+    from ..output_arrangement import Refused, rename_item
+    name, bad = _typed_name(request.get_json(silent=True) or {})
+    if bad:
+        return bad
+    try:
+        done = rename_item(item_id, name)
+    except Refused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    log.info('IPTV output: %s is sent as "%s"', done['real'], done['name'])
+    return jsonify({'success': True, **done})
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/name', methods=['POST'])
+def arrange_category_name(category_id):
+    """Set or clear the name an IPTV player is sent for a category."""
+    from ..output_arrangement import Refused, rename_category
+    name, bad = _typed_name(request.get_json(silent=True) or {})
+    if bad:
+        return bad
+    try:
+        done = rename_category(category_id, name)
+    except Refused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    log.info('IPTV output: category %d is sent as "%s"', category_id, done['name'])
+    return jsonify({'success': True, **done})
+
+
 @iptv_output_bp.route('/api/iptv-output/rows/<int:feed_id>', methods=['POST'])
 def set_row(feed_id):
     """Take one channel or group off the output, or put it back. A play of a row that went

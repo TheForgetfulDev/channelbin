@@ -287,6 +287,9 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
     `how` is how a play of it is delivered, said only in mixed mode, where rows differ."""
     view = {'feed_id': row.feed_id, 'kind': row.kind, 'kind_text': KIND_TEXT[row.kind],
             'name': row.name, 'category': row.category, 'num': row.num or '-',
+            # The name a player is sent when the owner gave it another (DESIGN-output-feed.md
+            # 16.7): the page names the row by its real name and says this under it.
+            'sent_as': row.sent_name if row.sent_name != row.name else '',
             'is_sports': row.kind == output_feed.KIND_SPORTS,
             'is_up_next': row.kind == output_feed.KIND_UP_NEXT,
             'is_pip': row.kind == output_feed.KIND_PIP, 'pip': None,
@@ -444,7 +447,7 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
     else:
         why = view['problem'] if row.kind in (output_feed.KIND_GROUP, output_feed.KIND_UP_NEXT) else ''
         view['preview'] = {'channel': None, 'feed': row.feed_id, 'why': why}
-    view['hay'] = ' '.join(x for x in (row.name, row.category,
+    view['hay'] = ' '.join(x for x in (row.name, view['sent_as'], row.category,
                                         (view['plays'] or {}).get('name', '')) if x).lower()
     return view
 
@@ -905,7 +908,8 @@ def lineup_choices(cfg: dict, lineup, accounts=None, excluded=frozenset()) -> di
             off = f'Not on the output now: {why}'
         else:
             off = ''
-        by_key[key] = {'id': key, 'name': r.name, 'category': r.category, 'num': r.num,
+        by_key[key] = {'id': key, 'name': r.name, 'sent_as': r.sent_name if r.sent_name != r.name else '',
+                       'category': r.category, 'num': r.num,
                        'off': off, 'swapped': False}
         choices.append(by_key[key])
     if lineup is not None:
