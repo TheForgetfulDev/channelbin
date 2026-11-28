@@ -14,6 +14,8 @@ An item is what moves as one piece: a feed row, or all of a league's numbered sp
   group and league ids are reused.
 - `carry_item()` hands a channel's place to the channel its guide row moved to.
 - `rename_item()` and `rename_category()` set or clear the owner's output name (16.7, dev/changelog/1800).
+- `move_category()`, `move_item()`, `make_category()`, `delete_category()`, `forget_category()`
+  and `mark_fine()` are the owner's moves (16.2, 16.4).
 - `backfill()` discharges migration 159 once, from today's order.
 
 An item's category is fixed when it is placed. A provider renaming or dropping a category moves
@@ -202,6 +204,237 @@ def rename_category(category_id: int, name) -> dict:
                 'renamed': cat.name is not None and cat.origin == OUTPUT_CATEGORY_ARRIVED}
 
     return _rename_and_commit()
+
+
+# ── Moving ─────────────────────────────────────────────────────────────────────────────────
+
+#: Where a move puts something in its list: first, last, or right after a named one.
+PLACE_TOP = 'top'
+PLACE_BOTTOM = 'bottom'
+PLACE_AFTER = 'after'
+PLACES = (PLACE_TOP, PLACE_BOTTOM, PLACE_AFTER)
+
+#: A move that names a row the page showed and the database no longer has.
+_CHANGED = 'The list changed since the page was loaded. Reload the page and try again.'
+
+
+def _placed(order: list, moving: int, place: str, after) -> list:
+    """`order`, a list of ids, with `moving` taken out and put back at `place`. Raises Refused
+    for a place it does not know or an `after` that is not in the list."""
+    rest = [x for x in order if x != moving]
+    if place == PLACE_TOP:
+        at = 0
+    elif place == PLACE_BOTTOM:
+        at = len(rest)
+    elif place == PLACE_AFTER:
+        if after not in rest:
+            raise Refused(_CHANGED, 409)
+        at = rest.index(after) + 1
+    else:
+        raise Refused(f'Say where to put it: one of {", ".join(PLACES)}.')
+    rest.insert(at, moving)
+    return rest
+
+
+def _renumber(rows_by_id: dict, order: list) -> None:
+    """Write each row's `position` as its index in `order`: one pass, one commit by the caller,
+    however long the list (16.3)."""
+    for n, row_id in enumerate(order):
+        row = rows_by_id[row_id]
+        if row.position != n:
+            row.position = n
+
+
+def _sorted_categories() -> list:
+    return sorted(OutputCategory.query.all(), key=lambda c: (c.position, c.id))
+
+
+def move_category(category_id: int, place: str, after=None) -> dict:
+    """Put a category first, last, or right after another in the list everyone gets. Moving it
+    clears its "placed automatically" mark (16.4). Its own commit. Raises Refused."""
+    @retry_on_locked()
+    def _move_and_commit():
+        cats = _sorted_categories()
+        by_id = {c.id: c for c in cats}
+        cat = by_id.get(category_id)
+        if cat is None:
+            raise Refused('That category is not on the IPTV output any more.', 404)
+        _renumber(by_id, _placed([c.id for c in cats], cat.id, place, after))
+        cat.placed_auto = False
+        db.session.commit()
+        return {'name': category_name(cat)}
+
+    return _move_and_commit()
+
+
+def move_item(item_id: int, category_id: int, place: str, after=None) -> dict:
+    """Put an item in a category, first, last or right after another item there: another
+    category than the one it is in, or the same one to change its place. Its home, the category
+    it arrived in, is kept, so it can be put back. Moving it clears its "placed automatically"
+    mark. Its own commit. Raises Refused."""
+    @retry_on_locked()
+    def _move_and_commit():
+        item = db.session.get(OutputItem, item_id)
+        if item is None:
+            raise Refused('That channel has no place on the IPTV output any more.', 404)
+        dest = db.session.get(OutputCategory, category_id)
+        if dest is None:
+            raise Refused('That category is not on the IPTV output any more.', 404)
+        there = (OutputItem.query.filter(OutputItem.category_id == dest.id)
+                 .order_by(OutputItem.position, OutputItem.id).all())
+        by_id = {i.id: i for i in there}
+        by_id[item.id] = item
+        order = _placed([i.id for i in there], item.id, place, after)
+        item.category_id = dest.id
+        _renumber(by_id, order)
+        item.placed_auto = False
+        db.session.commit()
+        return {'category': category_name(dest), 'home': item.category_id == item.home_category_id}
+
+    return _move_and_commit()
+
+
+def make_category(name, place: str = PLACE_BOTTOM, after=None) -> dict:
+    """Make a category of the owner's own, at `place` in the list. It holds only what is moved
+    into it, and a player is sent it once something in it is on the output (16.2). Its name is
+    checked as a rename is. Its own commit. Raises Refused."""
+    name = _clean(name)
+    if name is None:
+        raise Refused('Type a name.')
+
+    @retry_on_locked()
+    def _make_and_commit():
+        cats = _sorted_categories()
+        other = category_name_taken(name, cats)
+        if other is not None:
+            raise Refused(f'A category is already called "{category_name(other)}", or arrives with '
+                          'that name, so an IPTV player could not tell the two apart.', 409)
+        cat = OutputCategory(origin=OUTPUT_CATEGORY_MADE, name=name, position=len(cats),
+                             created_at=datetime.utcnow())
+        db.session.add(cat)
+        db.session.flush()
+        by_id = {c.id: c for c in cats}
+        by_id[cat.id] = cat
+        _renumber(by_id, _placed([c.id for c in cats], cat.id, place, after))
+        db.session.commit()
+        return {'id': cat.id, 'name': name}
+
+    return _make_and_commit()
+
+
+#: delete_category()'s destination that sends each item back to the category it arrived in.
+TO_HOME = 'home'
+
+
+def _rehome(cat_id: int, items) -> None:
+    """Every item whose home is the category about to go takes the category it is in now as its
+    home, so "put back where it arrived" never names a row that is gone (16.6)."""
+    for item in items:
+        if item.home_category_id == cat_id:
+            item.home_category_id = item.category_id
+
+
+def delete_category(category_id: int, to=TO_HOME) -> dict:
+    """Delete a category the owner made. What is in it goes to the end of `to`, a category id,
+    or with TO_HOME each item back to the category it arrived in; an item whose home is this
+    one, or is gone, goes to the built-in Uncategorized category. An arrived category is never
+    deleted: forget_category() is its way out. Its own commit. Raises Refused."""
+    @retry_on_locked()
+    def _delete_and_commit():
+        placer = _Placer(datetime.utcnow())
+        cats = {c.id: c for c in OutputCategory.query.all()}
+        cat = cats.get(category_id)
+        if cat is None:
+            raise Refused('That category is not on the IPTV output any more.', 404)
+        if cat.origin == OUTPUT_CATEGORY_ARRIVED:
+            raise Refused('Only a category you made can be deleted. One that arrives can be forgotten '
+                          'once nothing arrives in it and nothing is in it.')
+        if cat.origin != OUTPUT_CATEGORY_MADE:
+            raise ValueError(f'unknown output category origin {cat.origin!r}')
+        target = None
+        if to != TO_HOME:
+            target = cats.get(to)
+            if target is None or target.id == cat.id:
+                raise Refused(_CHANGED, 409)
+        items = list(placer.items.values())
+        held = sorted((i for i in items if i.category_id == cat.id), key=lambda i: (i.position, i.id))
+        for item in held:
+            dest = target or cats.get(item.home_category_id)
+            if dest is None or dest.id == cat.id:
+                dest = placer.category(_arrived_as(''), auto=True)
+            item.category_id = dest.id
+            item.position = placer.item_end.get(dest.id, 0)
+            placer.item_end[dest.id] = item.position + 1
+        _rehome(cat.id, items)
+        db.session.delete(cat)
+        db.session.commit()
+        return {'moved': len(held)}
+
+    return _delete_and_commit()
+
+
+def forget_category(category_id: int) -> dict:
+    """Forget an arrived category that holds nothing and that nothing on the output arrives in
+    any more (16.2), for everyone. If its name arrives again later it is a new row with a new
+    id. The two built-in categories and the owner's own are never forgotten. Its own commit.
+    Raises Refused."""
+    @retry_on_locked()
+    def _forget_and_commit():
+        cat = db.session.get(OutputCategory, category_id)
+        if cat is None:
+            raise Refused('That category is not on the IPTV output any more.', 404)
+        if cat.origin == OUTPUT_CATEGORY_MADE:
+            raise Refused('A category you made is deleted, not forgotten.')
+        if cat.origin != OUTPUT_CATEGORY_ARRIVED:
+            raise ValueError(f'unknown output category origin {cat.origin!r}')
+        if cat.builtin is not None:
+            raise Refused('ChannelBin keeps this category. It can be renamed or moved.')
+        items = {(i.item_kind, i.item_id): i for i in OutputItem.query.all()}
+        if any(i.category_id == cat.id for i in items.values()):
+            raise Refused('Something is still in it. Move it out first.', 409)
+        if any(name is not None and source_key(name) == cat.source_key for _key, name in _arrivals(items)):
+            raise Refused('Something on the output still arrives in it, so it would come straight back.', 409)
+        _rehome(cat.id, items.values())
+        db.session.delete(cat)
+        db.session.commit()
+        return {'source': cat.source_name or ''}
+
+    return _forget_and_commit()
+
+
+def mark_fine(item_id: int = None, category_id: int = None) -> int:
+    """The owner says something placed automatically is fine where it is: clear the mark on one
+    item, one category, or with neither on all of them (16.4). How many marks it cleared. Its
+    own commit."""
+    @retry_on_locked()
+    def _clear_and_commit():
+        if item_id is not None:
+            rows = [r for r in [db.session.get(OutputItem, item_id)] if r is not None]
+        elif category_id is not None:
+            rows = [r for r in [db.session.get(OutputCategory, category_id)] if r is not None]
+        else:
+            rows = (OutputItem.query.filter(OutputItem.placed_auto.is_(True)).all()
+                    + OutputCategory.query.filter(OutputCategory.placed_auto.is_(True)).all())
+        cleared = 0
+        for row in rows:
+            if row.placed_auto:
+                row.placed_auto = False
+                cleared += 1
+        db.session.commit()
+        return cleared
+
+    return _clear_and_commit()
+
+
+def sent_names_now() -> tuple:
+    """(provider keys, league keys): the source keys of every category name a provider's channel
+    list has right now, whether or not the channel is in the guide, and of every league's name.
+    An arrived category whose key is in neither is no longer sent (16.2). Two queries; the first
+    reads ix_channels_category_name."""
+    from .database import Channel, SportsLeague
+    provider = {source_key(n) for (n,) in db.session.query(Channel.category_name).distinct() if n}
+    leagues = {source_key(n) for (n,) in db.session.query(SportsLeague.name) if n}
+    return provider, leagues
 
 
 # ── What the output could list ─────────────────────────────────────────────────────────────
@@ -489,8 +722,8 @@ def _next_category_id(cats: dict) -> int:
 def arrange(rows: list) -> list:
     """catalog()'s rows, unnumbered, in the stored arrangement (16.5): each row's `category` and
     `category_id` are its item's category's, its `sent_name` the owner's output name for a
-    channel or group (else its real `name`, which is left alone), its `item_id` its item's,
-    categories in their order, items in theirs, and a
+    channel or group (else its real `name`, which is left alone), its `item_id` its item's, its
+    `arrives_in` the category name it arrived with (what `category` held), categories in their order, items in theirs, and a
     row keeps its place inside its item (a league's numbered channels in number order, a
     picture-in-picture channel's swapped copy after it). Two queries, none per row.
 
@@ -542,6 +775,7 @@ def arrange(rows: list) -> list:
         keyed.append((spot[:4], index, row, spot))
     keyed.sort(key=lambda k: (k[0], k[1]))
     for _order, _index, row, spot in keyed:
+        row.arrives_in = _arrived_as(row.category)
         row.category_id = spot[1]
         row.category = spot[4]
         row.item_id = spot[3]
