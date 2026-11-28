@@ -467,6 +467,9 @@ one. The IPTV Output page shows "Sent as ..." under a renamed channel. ChannelBi
 
 The same page sets where things go. The arrows on a category move it up or down the list, past
 any category a player is not sent; **Move to the top** and **Move to the bottom** are in its menu.
+A channel's arrows move it up or down inside its category the same way, past any channel a player
+is not sent, and its menu has **Move to the top of ...** and **Move to the bottom of ...**. Channel
+numbers count from 1 down the list in the order you set, ChannelBin's own channels included.
 **Move to...** in a channel's menu puts it in another category, at the place you pick, and
 **Put back in ...** returns it to the one it arrived in. **New category** makes one of your own;
 a player is sent it once something in it is on the output, and **Delete** in its menu asks where
