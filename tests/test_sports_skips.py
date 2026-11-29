@@ -300,8 +300,8 @@ class PageAndRoutesTests(unittest.TestCase):
 
 
 class BetaMarkTests(unittest.TestCase):
-    """EPG Manager, Sports Schedules and IPTV Output say they are still being built, in their titles
-    and on their menu items (dev/changelog/1635)."""
+    """EPG Manager, Sports Schedules, IPTV Output and AI MCP say they are still being built, in
+    their titles and on their menu items (dev/changelog/1635, 1815)."""
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
@@ -312,11 +312,12 @@ class BetaMarkTests(unittest.TestCase):
         db.session.commit()
         self.league_id = league.id
 
-    def test_each_page_has_the_mark_in_its_title_and_the_menu_has_three(self):
+    def test_each_page_has_the_mark_in_its_title_and_the_menu_has_four(self):
         mark = re.compile(r'<span class="badge b-sched tip-plain beta-mark" data-tip="([^"]+) is in beta\. Still being '
                           r'built\. Some parts do not work yet, and how it works may change often\.">Beta</span>')
         for url, name in (('/epg-manager', 'EPG Manager'), ('/sports', 'Sports Schedules'),
-                          (f'/sports/{self.league_id}', 'Sports Schedules'), ('/iptv-output', 'IPTV Output')):
+                          (f'/sports/{self.league_id}', 'Sports Schedules'), ('/iptv-output', 'IPTV Output'),
+                          ('/ai-mcp', 'AI MCP')):
             r = self.t.client.get(url)
             self.assertEqual(r.status_code, 200, url)
             html = r.get_data(as_text=True)
@@ -324,10 +325,10 @@ class BetaMarkTests(unittest.TestCase):
             head = head[:head.index('</h1>')]
             self.assertEqual(mark.findall(head), [name], url)
             menu = mark.findall(html[:html.index('<div class="page-head">')])
-            self.assertEqual(set(menu), {'EPG Manager', 'IPTV Output', 'Sports Schedules'}, url)
-            self.assertEqual(len(menu), 3 * menu.count('EPG Manager'), 'each menu item has its pill wherever the menu is drawn')
+            self.assertEqual(set(menu), {'EPG Manager', 'IPTV Output', 'Sports Schedules', 'AI MCP'}, url)
+            self.assertEqual(len(menu), 4 * menu.count('EPG Manager'), 'each menu item has its pill wherever the menu is drawn')
         html = self.t.client.get('/').get_data(as_text=True)
-        self.assertEqual(set(mark.findall(html)), {'EPG Manager', 'IPTV Output', 'Sports Schedules'},
+        self.assertEqual(set(mark.findall(html)), {'EPG Manager', 'IPTV Output', 'Sports Schedules', 'AI MCP'},
                          'a page not being built has only the menu items')
         head = html[html.index('<div class="page-head">'):]
         self.assertNotIn('beta-mark', head[:head.index('</h1>')])

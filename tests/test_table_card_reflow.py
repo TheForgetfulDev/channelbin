@@ -310,6 +310,9 @@ class OptInTests(unittest.TestCase):
         registered = {'templates/tags.html', 'templates/jobs.html', 'templates/rule_detail.html',
                       'templates/sports_league.html',
                       'templates/iptv_output.html',
+                      # Both its tables; every cell's data-label is checked by
+                      # tests/test_ai_mcp_page_conformance.py.
+                      'templates/ai_mcp.html',
                       # One table per category with something in it; every cell's data-label
                       # is checked by tests/test_iptv_output_arrange_conformance.py.
                       'templates/iptv_output_arrange.html',

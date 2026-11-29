@@ -812,17 +812,15 @@ def api_settings_ha_api_key():
     password there is nothing for the caller to confirm (it's generated, not typed), and
     no 'current key' check - this single-user app's Settings page is already the trust
     boundary (the same visitor could already rewrite post_script and run code)."""
-    from werkzeug.security import generate_password_hash
-    import secrets
+    from ..auth import new_api_key
     log = logging.getLogger(__name__)
 
-    api_key = secrets.token_hex(32)
+    api_key, key_hash = new_api_key()
     with config_write_lock:
         cfg, file_cfg = load_for_edit()
         had_key = bool((cfg.get('integrations', {}).get('home_assistant', {})
                         .get('api_key_hash') or '').strip())
-        set_nested(file_cfg, 'integrations.home_assistant.api_key_hash',
-                   generate_password_hash(api_key))
+        set_nested(file_cfg, 'integrations.home_assistant.api_key_hash', key_hash)
         save_config(file_cfg)
 
     log.info('Home Assistant integration API key was %s', 'regenerated' if had_key else 'generated')

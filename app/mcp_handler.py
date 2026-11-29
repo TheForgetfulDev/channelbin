@@ -25,7 +25,8 @@ import mcp.types as types
 from mcp.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
-from . import mcp_tools
+from . import mcp_history, mcp_tools
+from .database import MCP_READ, MCP_TOOL_FAILED
 from .routes.ai_mcp import error_response
 from .version import __version__
 
@@ -76,15 +77,26 @@ def build_server(key_scope: str) -> Server:
         # cannot call.
         if tool is None or not mcp_tools.allowed(tool, key_scope):
             log.warning('MCP: refused a call to %r with a %s key', params.name, key_scope)
-            return _error_result(f'No tool named {params.name!r} is available.')
+            told = f'No tool named {params.name!r} is available.'
+            mcp_history.record(MCP_TOOL_FAILED, address=request.remote_addr,
+                               tool=str(params.name)[:64], detail=told)
+            return _error_result(told)
+        arguments = dict(params.arguments or {})
+        asked = mcp_history.describe_arguments(arguments, mcp_tools.scrubber())
         try:
-            return _text_result(tool.run(dict(params.arguments or {})))
+            result = _text_result(tool.run(arguments))
         except (mcp_tools.ToolArgumentError, mcp_tools.ToolUnavailable) as exc:
-            return _error_result(str(exc))
+            told = str(exc)
         except Exception as exc:  # noqa: BLE001 - one tool's defect must reach the log and the client, not the transport
             log.exception('MCP: the %s tool failed', tool.name)
-            return _error_result(f'ChannelBin could not answer: {type(exc).__name__}: '
-                                 f'{mcp_tools.scrubber()(str(exc))}. The details are in its log.')
+            told = (f'ChannelBin could not answer: {type(exc).__name__}: '
+                    f'{mcp_tools.scrubber()(str(exc))}. The details are in its log.')
+        else:
+            mcp_history.record(MCP_READ, address=request.remote_addr, tool=tool.name, detail=asked)
+            return result
+        mcp_history.record(MCP_TOOL_FAILED, address=request.remote_addr, tool=tool.name,
+                           detail=f'{told} Asked: {asked}' if asked else told)
+        return _error_result(told)
 
     return Server('channelbin', version=__version__, title='ChannelBin',
                   instructions=mcp_tools.INSTRUCTIONS,

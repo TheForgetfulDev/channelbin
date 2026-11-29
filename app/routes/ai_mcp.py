@@ -18,9 +18,12 @@ deliberate, the consumer is an MCP client.
 """
 import json
 import logging
+import sys
 
 from flask import Blueprint, Response, abort, g, request
 
+from .. import database as dbm
+from .. import mcp_history
 from ..auth import api_key_ok
 from ..config import load_config
 from ..mcp_tools import SCOPES
@@ -72,8 +75,15 @@ def _gate():
     origin = request.headers.get('Origin')
     if origin is not None and not _same_origin(origin):
         log.warning('MCP: refused a request from origin %r', origin)
+        mcp_history.record(dbm.MCP_REFUSED_ORIGIN, address=request.remote_addr,
+                           detail=origin[:200])
         return error_response(403, 'Requests from another site are not accepted.')
-    if not api_key_ok(cfg, _bearer_token()):
+    token = _bearer_token()
+    if not api_key_ok(cfg, token):
+        # The History tells the two apart: an AI app sending none is set up wrong, one sending
+        # a wrong one has an old key. The AI app hears one answer for both.
+        mcp_history.record(dbm.MCP_REFUSED_KEY, address=request.remote_addr,
+                           detail='Wrong key' if token else 'No key sent')
         # One answer for a missing key, a wrong one and no key stored - the login gate's
         # precedent (app/routes/auth.py).
         resp = error_response(401, 'Invalid or missing API key.')
@@ -103,6 +113,7 @@ def endpoint():
         resp = error_response(405, 'This MCP server has no session to end.')
         resp.headers['Allow'] = 'GET, POST'
         return resp
+    first_load = 'app.mcp_handler' not in sys.modules
     try:
         from .. import mcp_handler
     except ImportError as exc:
@@ -112,8 +123,32 @@ def endpoint():
         if isinstance(exc, ModuleNotFoundError) and exc.name == 'mcp':
             log.error('MCP: the server is on, but the mcp package is not installed. Install '
                       'requirements.txt and restart ChannelBin.')
+            mcp_history.record(dbm.MCP_LOAD_FAILED, address=request.remote_addr,
+                               detail='The mcp package is not installed. Install '
+                                      'requirements.txt and restart ChannelBin.')
             return error_response(503, 'ChannelBin\'s MCP support is not installed.')
         log.exception('MCP: the server is on, but its code could not be loaded')
+        mcp_history.record(dbm.MCP_LOAD_FAILED, address=request.remote_addr,
+                           detail=f'{exc}. The details are in ChannelBin\'s log.')
         return error_response(503, f'ChannelBin\'s MCP support could not be loaded: {exc}. '
                                    'The details are in its log.')
-    return mcp_handler.respond(g.mcp_key_scope)
+    if first_load:
+        mcp_history.record(dbm.MCP_LOADED, address=request.remote_addr)
+    resp = mcp_handler.respond(g.mcp_key_scope)
+    _note_connect(resp)
+    return resp
+
+
+def _note_connect(resp):
+    """An `initialize` the SDK answered is an AI app opening a connection and naming itself
+    (clientInfo), which the History shows; nothing after it in the protocol carries the name.
+    Read from the body the SDK was handed, and never trusted for anything but the line."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or body.get('method') != 'initialize':
+        return
+    answer = resp.get_json(silent=True) if resp.status_code == 200 else None
+    if not isinstance(answer, dict) or 'result' not in answer:
+        return
+    info = (body.get('params') or {}).get('clientInfo') or {}
+    name = ' '.join(str(info.get(k) or '').strip() for k in ('name', 'version')).strip()
+    mcp_history.record(dbm.MCP_CONNECTED, address=request.remote_addr, client=name[:100])

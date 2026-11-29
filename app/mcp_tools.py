@@ -52,6 +52,8 @@ class ToolUnavailable(Exception):
 class Tool:
     name: str
     title: str
+    #: One line for a person, on the AI MCP page's list of what an AI app can read.
+    summary: str
     #: Written for a model choosing between tools: what it answers, not how it works.
     description: str
     #: JSON Schema for the arguments.
@@ -127,6 +129,7 @@ def _alerts_tool() -> Tool:
     return Tool(
         name='alerts',
         title='Alerts',
+        summary='The alerts on the Alerts page, read and unread.',
         description=(
             'ChannelBin\'s alerts, newest first: problems it found and things it wants the '
             'user to know, such as a recording that failed, an IPTV provider that stopped '
@@ -405,6 +408,7 @@ def _recording_tools() -> list:
     list_tool = Tool(
         name='list_recordings',
         title='List recordings',
+        summary='What is scheduled, recording, finished or failed, and when.',
         description=(
             'ChannelBin\'s recordings, newest first by start time: what is scheduled, '
             'recording now, finished, failed or cancelled, with the channel, IPTV provider '
@@ -442,6 +446,7 @@ def _recording_tools() -> list:
     story_tool = Tool(
         name='recording_story',
         title='Recording story',
+        summary='Everything that happened during one recording, in order, and why it ended the way it did.',
         description=(
             'Why one recording turned out the way it did. Returns ChannelBin\'s own plain '
             'account of what went wrong and what it did about it ("what_happened", the same '
@@ -487,6 +492,7 @@ def _support_summary_tool() -> Tool:
     return Tool(
         name='support_summary',
         title='Support summary',
+        summary='What a support bundle says about your setup and settings, with passwords and stream addresses taken out.',
         description=(
             'What ChannelBin\'s support bundle gathers for troubleshooting, already scrubbed, '
             'in sections: "about" (ChannelBin and Python versions, platform, whether it runs '
@@ -745,6 +751,7 @@ def _search_guide_tool() -> Tool:
     return Tool(
         name='search_guide',
         title='Search the TV guide',
+        summary='Programs and channels, through the same search as the Search page.',
         description=(
             'Searches the user\'s TV guide and channels with the same search ChannelBin\'s '
             'Channels page uses. looking_for "programs" (the default) finds showings: each '
@@ -865,6 +872,7 @@ def _channel_health_tool() -> Tool:
     return Tool(
         name='channel_health',
         title='Channel health',
+        summary="Each channel's health score and how its last health check went.",
         description=(
             'Whether channels are working: finds channels by name (and the groups of '
             'channels carrying one feed, with the member serving now) and returns each one\'s '
@@ -982,6 +990,7 @@ def _account_status_tool() -> Tool:
     return Tool(
         name='account_status',
         title='IPTV provider account status',
+        summary='Whether each account is working, with its last sync and how its connections are used.',
         description=(
             'The state of each IPTV provider account: whether its last sync worked and the '
             'error if not, when it syncs next, connections in use of its maximum, when the '
@@ -1090,6 +1099,7 @@ def _epg_findings_tool() -> Tool:
     return Tool(
         name='epg_findings',
         title='Guide (EPG) findings',
+        summary="Why a channel has no guide or the wrong one, from the EPG Manager's checks.",
         description=(
             'Why channels have no guide or the wrong one. For each IPTV provider account, the '
             'findings ChannelBin\'s EPG check stored about its guide sources: channels with no '
@@ -1193,6 +1203,7 @@ def _recent_log_tool() -> Tool:
     return Tool(
         name='recent_log',
         title='Recent log',
+        summary="Recent lines from ChannelBin's log, with stream addresses cut out.",
         description=(
             'ChannelBin\'s application log, oldest first: what it was doing, warnings and '
             'errors, with the time, level, the part of ChannelBin that wrote it (source, such '

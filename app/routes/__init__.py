@@ -19,6 +19,7 @@ from .channel_hide_rules import channel_hide_rules_bp
 from .auth import auth_bp
 from .ha import ha_bp
 from .ai_mcp import mcp_bp
+from .ai_mcp_page import ai_mcp_page_bp
 from .output_feed import output_feed_bp
 from .preview import preview_bp
 from .auto_rules import auto_rules_bp
@@ -62,4 +63,5 @@ def register_blueprints(app):
     app.register_blueprint(setup_bp)
     app.register_blueprint(epg_manager_bp)
     app.register_blueprint(iptv_output_bp)
+    app.register_blueprint(ai_mcp_page_bp)
     app.register_blueprint(replacements_bp)
