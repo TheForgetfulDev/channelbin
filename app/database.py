@@ -163,6 +163,10 @@ RECORDING_REPOINTED                 = 'RECORDING_REPOINTED'
 # (app/seat_moves.py, dev/changelog/1611). extra_data names both channels and accounts and the
 # health tier the new one was taken from.
 RECORDING_MOVED_FOR_CONNECTION      = 'RECORDING_MOVED_FOR_CONNECTION'
+# A SCHEDULED single-channel recording of a game moved before it started: its own channel failed
+# the game check and another channel carrying the game passed (app/game_check.py,
+# dev/changelog/1805). extra_data names both channels and accounts and the passing test.
+RECORDING_MOVED_AFTER_CHECK         = 'RECORDING_MOVED_AFTER_CHECK'
 # The record-start refresh of Recording.metadata_description/_category/_rating found the
 # program's listing again and at least one value had moved since the recording was
 # scheduled - the provider revised the synopsis, re-genred it, or re-rated it. Logged only
@@ -326,7 +330,9 @@ FILE_MOVE_FAILED       = 'FILE_MOVE_FAILED'
 SCRIPT_EXECUTED        = 'SCRIPT_EXECUTED'
 # Pre-recording health check (DESIGN-prerecord-checks.md §3-4): a channel_tester run fired
 # a lead time before this recording's start_time, testing the channel (or would-be group
-# member) that will actually record. Logged on the recording being protected.
+# member) that will actually record. Logged on the recording being protected. A recording of
+# a game gets the game check instead (app/game_check.py, dev/changelog/1805): one event per
+# pass over the game's channels, extra_data['kind'] == 'game' and a turn per channel.
 PRE_CHECK_PASSED       = 'PRE_CHECK_PASSED'
 PRE_CHECK_FAILED       = 'PRE_CHECK_FAILED'
 PRE_CHECK_SKIPPED      = 'PRE_CHECK_SKIPPED'
@@ -574,6 +580,7 @@ EVENT_LABELS = {
     RECORDING_RULE_RELEASED: 'No longer follows its rule',
     RECORDING_REPOINTED: 'Moved to another copy of the channel',
     RECORDING_MOVED_FOR_CONNECTION: 'Moved to a channel with a free connection',
+    RECORDING_MOVED_AFTER_CHECK: 'Moved to a channel that passed its check',
     RECORDING_METADATA_REFRESHED: 'Description updated from the guide',
     RECORDING_METADATA_REFRESH_SKIPPED: 'Description kept as you set it',
     RECORDING_METADATA_EDITED: 'Description edited',

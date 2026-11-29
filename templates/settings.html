@@ -671,6 +671,15 @@
            'If the tester is busy with another run when a pre-check would fire, retry after this many minutes (if there\'s still time before the recording starts). 0 = skip instead of retry.', pc.get('retry_minutes', 5), tier='advanced') }}
         {{ field_number('channel_testing.pre_check.min_margin_seconds', 'Pre-check minimum margin (seconds)',
            'Extra slack required beyond the worst-case test duration before a pre-check is allowed to run - guarantees it releases the connection slot before the recording needs it.', pc.get('min_margin_seconds', 60), tier='advanced') }}
+        {% set gc = ct.get('game_check', {}) %}
+        {{ field_bool('channel_testing.game_check.enabled', 'Check a game\'s channels before recording it',
+           'Before a recording of a game, check the channels carrying it: the recording\'s own channel first, then the others in the order the recording would move to them. A recording on a single channel whose channel fails moves to one that worked before it starts; a group recording picks its channel by health score when it starts, which the check feeds. A game recording gets this check instead of the pre-recording check above, and uses its retry delay and margin.', gc.get('enabled', True), tier='advanced') }}
+        {{ field_number('channel_testing.game_check.lead_minutes', 'Game check lead time (minutes)',
+           'How long before a game recording\'s start to check its channels. When too few work, it checks once more 20 minutes before the start.', gc.get('lead_minutes', 120), tier='advanced') }}
+        {{ field_number('channel_testing.game_check.passing_wanted', 'Working channels to find',
+           'Stop checking once this many of the game\'s channels have worked, each on a different account: one to start on, the rest to move to.', gc.get('passing_wanted', 2), tier='advanced') }}
+        {{ field_number('channel_testing.game_check.max_checks', 'Most checks per pass',
+           'The most channels one pass checks. Each check holds one of the account\'s connections for about a minute.', gc.get('max_checks', 6), tier='advanced') }}
       </div>
       {% set win = ct.get('window', {}) %}
       <div data-sub="window">

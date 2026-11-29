@@ -50,9 +50,13 @@ class RecordingSideJobTests(unittest.TestCase):
 
         items = self._items()
         self.assertNotIn(f'precheck_{rec.id}', items)
-        lines = items[f'start_{rec.id}'].get('pending_lines', [])
-        self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith('pre-recording check '))
+        self.assertNotIn(f'gamecheck_{rec.id}', items)
+        # Every recording also arms the game check, which checks anything only for a game
+        # (dev/changelog/1805), and its line says so.
+        lines = sorted(items[f'start_{rec.id}'].get('pending_lines', []))
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith('game check, if it is of a game, '))
+        self.assertTrue(lines[1].startswith('pre-recording check '))
 
     def test_retry_and_resume_are_lines_on_the_active_recordings_row(self):
         from app import scheduler as sched

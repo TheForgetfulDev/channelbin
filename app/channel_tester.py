@@ -1080,7 +1080,8 @@ def _save_job_final_status(app, job_id: int, completed: bool):
 _PRE_CHECK_OVERHEAD_SECONDS = 60
 
 
-def _pre_check_skip(app, recording_id: int, rec_name: Optional[str], reason: str):
+def _pre_check_skip(app, recording_id: int, rec_name: Optional[str], reason: str,
+                    extra: Optional[dict] = None):
     """Log PRE_CHECK_SKIPPED on the recording naming why - every skip path in run_pre_check
     funnels through here so a silently-skipped pre-check is never indistinguishable from a
     passed one (DESIGN-prerecord-checks.md §4).
@@ -1097,12 +1098,78 @@ def _pre_check_skip(app, recording_id: int, rec_name: Optional[str], reason: str
     with app.app_context():
         @retry_on_locked()
         def _commit():
-            add_recording_event(recording_id, PRE_CHECK_SKIPPED, detail=reason)
+            add_recording_event(recording_id, PRE_CHECK_SKIPPED, detail=reason, extra=extra)
             db.session.commit()
         _commit()
 
     log.info('run_pre_check: recording %s (%d) skipped - %s',
              rec_name or '?', recording_id, reason)
+
+
+
+def _pre_check_budget(ct_cfg: dict) -> tuple:
+    """(worst_case, min_margin, retry_minutes): one check's worst-case length in seconds from
+    the resolved global settings (a check before a recording has no HealthCheckProfile of its
+    own), the slack required beyond it before the recording starts, and the tester-busy retry
+    cadence. Shared by run_pre_check and run_game_check (DESIGN-prerecord-checks.md §3)."""
+    pc_cfg = ct_cfg.get('pre_check', {})
+    connect_retries = ct_cfg.get('connect_retries', 2)
+    connect_timeout = ct_cfg.get('connect_timeout_seconds', 15)
+    retry_delay = ct_cfg.get('connect_retry_delay_seconds', 10)
+    test_duration = ct_cfg.get('test_duration_seconds', config_default('channel_testing.test_duration_seconds'))
+    worst_case = ((1 + connect_retries) * connect_timeout
+                  + connect_retries * retry_delay
+                  + test_duration + _PRE_CHECK_OVERHEAD_SECONDS)
+    return worst_case, pc_cfg.get('min_margin_seconds', 60), pc_cfg.get('retry_minutes', 5)
+
+
+def _game_check_covers(rec, cfg: dict) -> bool:
+    """True when the game check is on and has already checked a channel for `rec`: it walks the
+    recording's own channel first, so a pre-check would test it twice. Read from the tests it
+    stamped, never from whether the recording is of a game - a game check that found no game
+    then, was skipped or was never armed has checked nothing, and the pre-check runs as before."""
+    from .database import ChannelTest
+    from .game_check import settings
+    return bool(settings(cfg)['enabled']) and ChannelTest.query.filter_by(
+        pre_check_recording_id=rec.id).first() is not None
+
+
+def _group_check_target(rec, recording_id: int, ct_cfg: dict) -> Optional[int]:
+    """The member a group recording's start would pick right now, for a check before it starts
+    (run_pre_check, run_game_check), honoring the busy-member skip rule
+    (app/recorder.py::start_recording mirrors this exact shape). None when no member qualifies."""
+    from .channel_groups import (recording_members, pick_best_member,
+                                 format_eligible_members,
+                                 DEFAULT_FAILING_STREAK_THRESHOLD)
+    from .recorder import _busy_channel_ids
+    from .routes.channel_tests import _latest_tests_by_channel
+    members = recording_members(rec.group.memberships)
+    # Blocks are asked about at the recording's START, not now: a block
+    # set on this recording begins when it does, and this runs minutes
+    # ahead of it (dev/changelog/1151).
+    from .account_blocks import blocked_account_ids, split_blocked
+    unblocked, _ = split_blocked(members, blocked_account_ids(
+        {ch.account_id for ch in members}, at=rec.start_time))
+    members = unblocked or members
+    # A recording of one game, as record start narrows it
+    # (recorder.game_members(), dev/changelog/1690).
+    from .recorder import game_members
+    by_game = game_members(rec, members)
+    members = by_game.preferred(by_game.members) or members
+    latest_by_channel = _latest_tests_by_channel([ch.id for ch in members])
+    # The format lock filters here too, or this pre-checks a member
+    # record start would have skipped - the shape this block promises
+    # to mirror (DESIGN-channel-groups-model.md 5).
+    members = format_eligible_members(rec.group, members,
+                                      latest_by_channel).members
+    busy_ids = _busy_channel_ids(recording_id)
+    streak_threshold = ct_cfg.get(
+        'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
+    best = (pick_best_member(members, latest_by_channel, exclude_ids=busy_ids,
+                             streak_threshold=streak_threshold)
+            or pick_best_member(members, latest_by_channel,
+                                streak_threshold=streak_threshold))
+    return best.id if best is not None else None
 
 
 def run_pre_check(app, recording_id: int):
@@ -1154,19 +1221,15 @@ def run_pre_check(app, recording_id: int):
         if not enabled:
             log.debug('run_pre_check: disabled for recording %d, no-op', recording_id)
             return
+        if _game_check_covers(rec, cfg):
+            log.debug('run_pre_check: recording %d is of a game; its game check covers it',
+                      recording_id)
+            return
 
         # Step 3: margin guard - must provably vacate the connection slot before
         # rec.start_time. Worst-case test duration from the resolved global settings
         # (a pre-check has no HealthCheckProfile of its own).
-        connect_retries = ct_cfg.get('connect_retries', 2)
-        connect_timeout = ct_cfg.get('connect_timeout_seconds', 15)
-        retry_delay = ct_cfg.get('connect_retry_delay_seconds', 10)
-        test_duration = ct_cfg.get('test_duration_seconds', config_default('channel_testing.test_duration_seconds'))
-        min_margin = pc_cfg.get('min_margin_seconds', 60)
-        retry_minutes = pc_cfg.get('retry_minutes', 5)
-        worst_case = ((1 + connect_retries) * connect_timeout
-                      + connect_retries * retry_delay
-                      + test_duration + _PRE_CHECK_OVERHEAD_SECONDS)
+        worst_case, min_margin, retry_minutes = _pre_check_budget(ct_cfg)
 
         now = datetime.utcnow()
         margin = (rec.start_time - now).total_seconds()
@@ -1204,38 +1267,7 @@ def run_pre_check(app, recording_id: int):
                 # (dev/changelog/679).
                 try:
                     if rec.group_id is not None and rec.group is not None:
-                        from .channel_groups import (recording_members, pick_best_member,
-                                                     format_eligible_members,
-                                                     DEFAULT_FAILING_STREAK_THRESHOLD)
-                        from .recorder import _busy_channel_ids
-                        from .routes.channel_tests import _latest_tests_by_channel
-                        members = recording_members(rec.group.memberships)
-                        # Blocks are asked about at the recording's START, not now: a block
-                        # set on this recording begins when it does, and this runs minutes
-                        # ahead of it (dev/changelog/1151).
-                        from .account_blocks import blocked_account_ids, split_blocked
-                        unblocked, _ = split_blocked(members, blocked_account_ids(
-                            {ch.account_id for ch in members}, at=rec.start_time))
-                        members = unblocked or members
-                        # A recording of one game, as record start narrows it
-                        # (recorder.game_members(), dev/changelog/1690).
-                        from .recorder import game_members
-                        by_game = game_members(rec, members)
-                        members = by_game.preferred(by_game.members) or members
-                        latest_by_channel = _latest_tests_by_channel([ch.id for ch in members])
-                        # The format lock filters here too, or this pre-checks a member
-                        # record start would have skipped - the shape this block promises
-                        # to mirror (DESIGN-channel-groups-model.md 5).
-                        members = format_eligible_members(rec.group, members,
-                                                          latest_by_channel).members
-                        busy_ids = _busy_channel_ids(recording_id)
-                        streak_threshold = ct_cfg.get(
-                            'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
-                        best = (pick_best_member(members, latest_by_channel, exclude_ids=busy_ids,
-                                                 streak_threshold=streak_threshold)
-                                or pick_best_member(members, latest_by_channel,
-                                                    streak_threshold=streak_threshold))
-                        channel_id = best.id if best is not None else None
+                        channel_id = _group_check_target(rec, recording_id, ct_cfg)
                     else:
                         channel_id = rec.channel_id
                 except Exception:
@@ -1329,6 +1361,247 @@ def run_pre_check(app, recording_id: int):
 
     if skip_reason is not None:
         _pre_check_skip(app, recording_id, rec_name, skip_reason)
+
+
+def run_game_check(app, recording_id: int):
+    """Check a recorded game's channels before it starts (app/game_check.py, dev/changelog/1805):
+    the channel the recording would start on, then the game's channels in the order it would move
+    along them, until channel_testing.game_check.passing_wanted have worked on different
+    accounts, max_checks have run, the connection has to be left free for the start, or a person
+    presses Stop. Each check is a normal ChannelTest stamped with the recording it protects. One
+    PRE_CHECK_* event per pass names every channel's turn (game_check.pass_event()). A
+    single-channel recording whose own channel failed moves to the first that worked. A first
+    pass that found too few working channels - or found the recording not yet of a game - arms
+    one more pass game_check.LAST_PASS_LEAD before the start.
+
+    A run of the tester like a pre-check (run kind 'pre_check', the same guards and margin), so
+    it never runs beside another tester run and never takes a connection a recording or an IPTV
+    viewer holds (run_channel_test). Called on a thread of its own from scheduler.py's
+    gamecheck_<id> job: a pass can hold the tester for several minutes. Short-lived app
+    contexts around each step and none across a test, for run_pre_check's reason."""
+    from . import game_check as gc
+    from .database import REC_STATUS_SCHEDULED, Recording
+
+    skip_reason = None
+    cands = []
+
+    # ── Phase 1: load the recording, run every guard, list the channels ─────────
+    with app.app_context():
+        from . import db
+        from .config import load_config
+        from .sports_data import event_game_name
+        from .sports_match import recording_live_game
+
+        rec = db.session.get(Recording, recording_id)
+        if rec is None or rec.status != REC_STATUS_SCHEDULED:
+            log.info('run_game_check: recording %d missing or not SCHEDULED, skipping', recording_id)
+            return
+        cfg = load_config()
+        ct_cfg = cfg.get('channel_testing', {})
+        opts = gc.settings(cfg)
+        if not opts['enabled']:
+            log.debug('run_game_check: disabled, recording %d left alone', recording_id)
+            return
+        start = rec.start_time
+        now = datetime.utcnow()
+        last = gc.is_last_pass(start, now)
+        event = recording_live_game(rec)
+        if event is None:
+            # A recording can be linked to its game after this fired (a snapshot or a match that
+            # arrives later), so a first pass looks once more before the start.
+            if not last and start - gc.LAST_PASS_LEAD > now:
+                from .scheduler import reschedule_game_check
+                reschedule_game_check(recording_id, start - gc.LAST_PASS_LEAD)
+            log.debug('run_game_check: recording %d is of no game played live', recording_id)
+            return
+        game, event_id = event_game_name(event), event.id
+        rec_name, group_id, own_id = rec.name, rec.group_id, rec.channel_id
+        wanted, max_checks = int(opts['passing_wanted']), int(opts['max_checks'])
+        worst_case, min_margin, retry_minutes = _pre_check_budget(ct_cfg)
+        wait_seconds = float(ct_cfg.get('wait_between_channels_seconds',
+                                        config_default('channel_testing.wait_between_channels_seconds')))
+        base_extra = {'kind': 'game', 'event_id': event_id, 'last_pass': last}
+        start_id = None
+
+        margin = (start - now).total_seconds()
+        if margin < worst_case + min_margin:
+            skip_reason = (f'Not enough time before the recording starts to check the channels '
+                           f'carrying {game} (need about {int(worst_case + min_margin)} s, '
+                           f'have {int(max(margin, 0))} s).')
+        else:
+            with _lock:
+                busy = _state.is_running
+                if not busy:
+                    _reset_run_state(run_kind='pre_check', pre_check_recording_id=recording_id,
+                                     label=f'game check for recording {recording_id}')
+            if busy:
+                retry_at = now + timedelta(minutes=retry_minutes) if retry_minutes else None
+                if (retry_at is not None
+                        and (start - retry_at).total_seconds() >= worst_case + min_margin):
+                    from .scheduler import reschedule_game_check
+                    reschedule_game_check(recording_id, retry_at)
+                    log.info('run_game_check: recording %d - tester busy, retrying at %s',
+                             recording_id, retry_at)
+                    return
+                skip_reason = (f'The tester was busy with another run and no time was left to wait '
+                               f'for it, so the channels carrying {game} were not checked.')
+            else:
+                # Guarded because the run is registered: a raise here would carry
+                # is_running=True and the admission ticket out with no teardown
+                # (dev/changelog/679).
+                try:
+                    start_id = (_group_check_target(rec, recording_id, ct_cfg)
+                                if group_id is not None and rec.group is not None else own_id)
+                    cands = gc.candidates(rec, start_id, cfg, now)
+                except Exception:
+                    log.exception("run_game_check: recording %d - could not list the game's "
+                                  'channels', recording_id)
+                    cands = []
+                    skip_reason = f'Could not work out which channels carry {game}.'
+                if not cands and skip_reason is None:
+                    skip_reason = gc.skip_words(gc.Pass())
+                if skip_reason is not None:
+                    _end_run()
+                else:
+                    with _lock:
+                        _state.total_channels = min(len(cands), max_checks)
+
+    if skip_reason is not None:
+        _pre_check_skip(app, recording_id, rec_name, skip_reason, extra=base_extra)
+        return
+
+    # ── Phase 2: the checks - no outer app context ──────────────────────────────
+    p = gc.Pass()
+    refused = set()
+    checked_accounts = set()
+    try:
+        for cand in cands:
+            if len(p.working_accounts()) >= wanted:
+                break
+            if _is_stop_requested():
+                p.stop = gc.STOP_STOPPED
+                break
+            if cand.recent_pass:
+                p.turns.append(gc.Turn(cand, gc.OUTCOME_RECENT))
+                continue
+            if cand.account_id in refused:
+                continue
+            if p.checked() >= max_checks:
+                p.stop = gc.STOP_MAX_CHECKS
+                break
+            if cand.account_id in checked_accounts and wait_seconds > 0:
+                # One account's connection just closed: give the provider the pause a health
+                # check gives it before it is asked to open another.
+                _interruptible_sleep(wait_seconds)
+                if _is_stop_requested():
+                    p.stop = gc.STOP_STOPPED
+                    break
+            if (start - datetime.utcnow()).total_seconds() < worst_case + min_margin:
+                p.stop = gc.STOP_TIME
+                break
+            test_id = run_channel_test(app, cand.channel_id)
+            if test_id is None:
+                refused.add(cand.account_id)
+                p.turns.append(gc.Turn(cand, gc.OUTCOME_REFUSED, _refusal_words(app, cand)))
+                continue
+            checked_accounts.add(cand.account_id)
+            p.turns.append(_game_check_turn(app, cand, test_id, recording_id, cfg))
+            with _lock:
+                _state.completed_channels += 1
+        if len(p.working_accounts()) >= wanted:
+            p.stop = gc.STOP_ENOUGH
+    finally:
+        _end_run()
+
+    # ── Phase 3: the event, a last pass, the move ───────────────────────────────
+    # Read the recording again: an edit, a cancel or a delete may have landed during the pass,
+    # and what was read before it must not re-arm a job they removed or replaced.
+    with app.app_context():
+        from . import db
+        from .database import add_recording_event
+        from .db_utils import retry_on_locked
+        from .tz_utils import format_local
+
+        now_rec = db.session.get(Recording, recording_id, populate_existing=True)
+        if now_rec is None:
+            log.info('run_game_check: recording %d was deleted during its check', recording_id)
+            return
+        unchanged = now_rec.status == REC_STATUS_SCHEDULED and now_rec.start_time == start
+        next_at = None
+        if (unchanged and p.stop != gc.STOP_STOPPED and len(p.working_accounts()) < wanted
+                and not last):
+            second = start - gc.LAST_PASS_LEAD
+            if second > datetime.utcnow():
+                from .scheduler import reschedule_game_check
+                reschedule_game_check(recording_id, second)
+                next_at = f'at {format_local(second, "day_datetime")}'
+        moves = group_id is None and own_id is not None
+        event_type, detail = gc.pass_event(p, game, wanted, max_checks, next_at, start_id, moves)
+        extra = {**base_extra, 'stop': p.stop,
+                 'turns': [{'channel_id': t.candidate.channel_id,
+                            'account_id': t.candidate.account_id,
+                            'outcome': t.outcome, 'test_id': t.test_id} for t in p.turns]}
+
+        @retry_on_locked()
+        def _note_pass():
+            add_recording_event(recording_id, event_type, detail=detail, extra=extra)
+            db.session.commit()
+        _note_pass()
+        log.info('run_game_check: recording %s (%d) - %s', rec_name, recording_id, detail)
+
+        if moves and unchanged:
+            target = gc.move_target(p, own_id)
+            if target is not None:
+                gc.move_recording(recording_id, own_id, target, cfg)
+
+
+def _refusal_words(app, cand) -> str:
+    """Why run_channel_test took no connection for `cand`: the user's switch or block when one
+    applies, else a full account (its other refusal, a channel gone, has no account to name)."""
+    with app.app_context():
+        from . import db
+        from .account_blocks import blocked_reason
+        from .account_links import unusable_reason
+        from .database import Channel
+        if db.session.get(Channel, cand.channel_id) is None:
+            return 'the channel is gone'
+        why = (unusable_reason(cand.account_id, cand.account_name)
+               or blocked_reason(cand.account_id, cand.account_name))
+        return why or 'its account had no connection free'
+
+
+def _game_check_turn(app, cand, test_id: int, recording_id: int, cfg: dict):
+    """What one finished check came to, with the test stamped as the recording's."""
+    from . import game_check as gc
+    from .database import Channel, ChannelTest, TEST_STATUS_COMPLETED, TEST_STATUS_FAILED
+    from .db_utils import retry_on_locked
+    with app.app_context():
+        from . import db
+        from .health_score import channel_failing_reason
+
+        @retry_on_locked()
+        def _stamp():
+            t = db.session.get(ChannelTest, test_id)
+            if t is None:
+                return None
+            t.pre_check_recording_id = recording_id
+            db.session.commit()
+            return t.status, t.error_detail
+        found = _stamp()
+        if found is None:
+            return gc.Turn(cand, gc.OUTCOME_CANCELLED, 'its result was not kept', test_id)
+        status, error = found
+        if status == TEST_STATUS_COMPLETED:
+            return gc.Turn(cand, gc.OUTCOME_PASSED, '', test_id)
+        if status == TEST_STATUS_FAILED:
+            test = db.session.get(ChannelTest, test_id)
+            channel = db.session.get(Channel, cand.channel_id)
+            reason = (channel_failing_reason(test, channel, cfg)
+                      if channel is not None and test is not None else None) or error or ''
+            return gc.Turn(cand, gc.OUTCOME_FAILED, reason, test_id)
+        # CANCELLED: a recording took the connection mid-check, or a person pressed Stop. Not
+        # the channel's verdict.
+        return gc.Turn(cand, gc.OUTCOME_CANCELLED, error or '', test_id)
 
 
 def run_single_channel_test(app, channel_id: int) -> Optional[int]:

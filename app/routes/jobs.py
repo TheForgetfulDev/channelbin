@@ -39,10 +39,13 @@ def _run_now_supported_jobs() -> frozenset:
 # recording's row, and the statuses its row is rendered for.
 _RECORDING_SIDE_JOBS = {
     'precheck': ('pre-recording check', 'Pre-recording check'),
+    # Armed for every recording and decided when it fires (app/game_check.py), so its line
+    # says it only checks anything for a game.
+    'gamecheck': ('game check, if it is of a game,', 'Game check'),
     'retry': ('dead-stream retry', 'Dead-stream retry'),
     'resume': ('resumes', 'Resume'),
 }
-_RECORDING_JOB_RE = re.compile(r'^(?:start|stop|precheck|retry|resume)_\d+$')
+_RECORDING_JOB_RE = re.compile(r'^(?:start|stop|precheck|gamecheck|retry|resume)_\d+$')
 
 # Known recurring jobs (non-sync): the name, where its settings are, and one line on
 # what it does - a first-time user met "Maintenance Window Dispatch" and "Search Index
@@ -475,7 +478,7 @@ def _build_job_list():
     other_jobs: list = []
 
     for job in raw_jobs:
-        m = re.match(r'^(precheck|retry|resume)_(\d+)$', job.id)
+        m = re.match(r'^(precheck|gamecheck|retry|resume)_(\d+)$', job.id)
         if m:
             side_jobs.append((m.group(1), int(m.group(2)), job))
             continue
