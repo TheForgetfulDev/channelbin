@@ -2031,6 +2031,7 @@ def recording_detail(recording_id):
         find_airing_url=find_airing_url,
         meta_panel=_metadata_panel(rec, cfg),
         sports=_sports_panel(rec, now, cfg),
+        game_channels=_game_channels_card(rec),
         profiles=profiles,  # _record_modal.html + GUIDE_CONFIG.profiles expect this name
         blocked_accounts=_recording_block_labels(rec.id),
         # What a single-channel recording does if its account is full at start, and which
@@ -2054,6 +2055,21 @@ def _sports_panel(rec, now, cfg):
     from ..sports_view import recording_context
     from ..tz_utils import get_display_tz, is_24h
     return recording_context(rec, now, get_display_tz(), is_24h(), cfg)
+
+
+def _game_channels_card(rec):
+    """{'event_id', 'one'} for the Channels for this game card (dev/changelog/1806, mockup 68)
+    while a recording of a game as it is played is scheduled or recording, else None. The list
+    itself is fetched by the card's script: it costs a search, and the page refreshes itself."""
+    from ..database import SportsLeague
+    from ..sports_match import recording_live_game
+    from ..sports_view import event_noun
+    if rec.status not in (REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS):
+        return None
+    event = recording_live_game(rec)
+    if event is None:
+        return None
+    return {'event_id': event.id, 'one': event_noun(db.session.get(SportsLeague, event.league_id), event)}
 
 
 @recordings_bp.route('/recordings/<int:recording_id>/sports-image/<role>')

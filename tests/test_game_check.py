@@ -30,8 +30,8 @@ from app import scheduler as sched  # noqa: E402
 from app.database import (PRE_CHECK_FAILED, PRE_CHECK_PASSED, PRE_CHECK_SKIPPED,  # noqa: E402
                           RECORDING_MOVED_AFTER_CHECK, REC_STATUS_IN_PROGRESS,
                           REC_STATUS_SCHEDULED, AccountBlock,
-                          ChannelTest, Recording, RecordingEvent, SportsEvent, SportsFollow,
-                          SportsLeague)
+                          ChannelTest, Recording, RecordingEvent, RecordingSports, SportsEvent,
+                          SportsFollow, SportsLeague)
 
 TITLE = 'PFL Racing'
 
@@ -43,6 +43,7 @@ class _Game(unittest.TestCase):
     lead = timedelta(hours=2)
     game_check = {}
     wait = 0
+    check_games = 'recorded'   # every league's answer (sports_times.check_games)
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
@@ -56,7 +57,8 @@ class _Game(unittest.TestCase):
                                 'connect_retry_delay_seconds': 0, 'test_duration_seconds': 1,
                                 'wait_between_channels_seconds': self.wait,
                                 'pre_check': {'min_margin_seconds': 5, 'retry_minutes': 5},
-                                'game_check': dict(self.game_check)}})
+                                'game_check': dict(self.game_check)},
+            'sports_data': {'game_times': {'check_games': self.check_games}}})
         self.now = datetime.utcnow().replace(second=0, microsecond=0)
         self.race = self.now + self.lead
         league = SportsLeague(tsdb_id=9201, name='Pretend Racing', sport='Motorsport',
@@ -516,6 +518,296 @@ class PauseTests(_Game):
             self.run_check(rid)
         self.assertEqual(self.checked, [lone.id, twin.id, other.id])
         sleep.assert_called_once_with(30.0)
+
+
+class SelectsTests(unittest.TestCase):
+    """Which games a league's check_games answer checks before they start (dev/changelog/1806)."""
+
+    def test_every_answer(self):
+        cases = {  # (recorded, on_output) -> checked
+            'all': {(False, False): True, (True, False): True, (False, True): True},
+            'recorded': {(False, False): False, (True, False): True, (False, True): False},
+            'recorded_output': {(False, False): False, (True, False): True, (False, True): True},
+            'output': {(False, False): False, (True, False): False, (False, True): True,
+                       (True, True): True},
+            'off': {(False, False): False, (True, False): False, (False, True): False,
+                    (True, True): False},
+        }
+        for rule, table in cases.items():
+            for (recorded, on_output), want in table.items():
+                with self.subTest(rule=rule, recorded=recorded, on_output=on_output):
+                    self.assertIs(game_check.selects(rule, recorded, on_output), want)
+
+    def test_an_unknown_answer_is_an_error_not_a_quiet_no(self):
+        with self.assertRaises(ValueError):
+            game_check.selects('sometimes', True, True)
+
+
+class LeagueRuleTests(_Game):
+    """A recorded game is checked only when its league's answer takes recorded games."""
+    check_games = 'output'
+
+    def test_a_league_that_checks_only_output_games_skips_a_recorded_one_and_says_why(self):
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        self.run_check(rid)
+        self.assertEqual(self.checked, [])
+        skipped = self.events(rid, PRE_CHECK_SKIPPED)
+        self.assertEqual(len(skipped), 1)
+        self.assertIn('checks games on the IPTV output', skipped[0].detail)
+        self.assertEqual(ChannelTest.query.filter_by(pre_check_recording_id=rid).count(), 0)
+
+
+class EventPassTests(_Game):
+    """A game's channels checked when a person asks, with no recording (dev/changelog/1806)."""
+
+    def start(self, **kw):
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test):
+            found = channel_tester.start_game_check(self.t.app, self.event.id, wait=True, **kw)
+        db.session.expire_all()
+        return found
+
+    def test_it_walks_the_games_order_and_keeps_what_it_found_on_the_game(self):
+        lone, wide = self.supercars()
+        self.verdicts[wide[0].id] = 'FAILED'
+        self.assertIsNone(self.start())
+        self.assertEqual(self.checked[:1], [wide[0].id])   # the healthiest of the wide listing first
+        ev = db.session.get(SportsEvent, self.event.id)
+        self.assertIsNotNone(ev.channel_check_at)
+        last = game_check.last_pass(ev)
+        self.assertIn('when asked', last['summary'])
+        self.assertTrue(last['manual'])
+        self.assertIsNone(last['recording_id'])
+        self.assertTrue(all(t.pre_check_recording_id is None for t in ChannelTest.query.all()))
+
+    def test_a_busy_tester_is_a_refusal_that_says_so(self):
+        self.supercars()
+        with channel_tester._lock:
+            channel_tester._state.is_running = True
+            channel_tester._state.run_kind = 'one_off'
+        found = self.start()
+        self.assertTrue(found.busy)
+        self.assertIn('A manual channel test is using the tester', found.words)
+        self.assertEqual(self.checked, [])
+
+    def test_a_game_no_channel_carries_is_a_refusal_and_frees_the_tester(self):
+        found = self.start()
+        self.assertFalse(found.busy)
+        self.assertIn('No channel carrying the game could be checked', found.words)
+        self.assertFalse(channel_tester.is_running())
+
+    def test_asked_for_a_recording_it_moves_one_whose_channel_failed(self):
+        lone, wide = self.supercars()
+        rid = self.recording(lone)
+        self.verdicts[lone.id] = 'FAILED'
+        self.assertIsNone(self.start(recording_id=rid))
+        rec = db.session.get(Recording, rid)
+        self.assertEqual(rec.channel_id, wide[0].id)
+        self.assertEqual(len(self.events(rid, RECORDING_MOVED_AFTER_CHECK)), 1)
+        self.assertTrue(self.events(rid, PRE_CHECK_PASSED))
+        self.assertEqual(game_check.last_pass(db.session.get(SportsEvent, self.event.id))['recording_id'], rid)
+
+
+class ChannelListTests(_Game):
+    """What the game's channel list shows (dev/changelog/1806)."""
+
+    def test_the_games_order_with_the_reason_a_channel_is_left_out(self):
+        lone, wide = self.supercars()
+        wide[1].test_enabled = False
+        make_channel_test(wide[0], all_null=False, status='COMPLETED', resolution='1920x1080', fps=50.0,
+                          test_started_at=self.now, test_ended_at=self.now)
+        db.session.commit()
+        listed = game_check.channel_list(self.event, {}, datetime.utcnow())
+        ids = [c['id'] for c in listed['channels']]
+        self.assertEqual(ids[:3], [w.id for w in wide])
+        self.assertIn(lone.id, ids)
+        by_id = {c['id']: c for c in listed['channels']}
+        self.assertEqual(by_id[wide[1].id]['out'], 'Health checks are off for this channel.')
+        self.assertEqual(by_id[wide[0].id]['latest']['status'], 'COMPLETED')
+        self.assertEqual(by_id[wide[0].id]['latest']['resolution'], '1920x1080')
+        self.assertTrue(by_id[wide[0].id]['latest']['at'].endswith('Z'))
+        self.assertIsNone(by_id[lone.id]['latest'])
+
+    def test_a_recordings_own_channel_comes_first(self):
+        lone, wide = self.supercars()
+        rid = self.recording(lone)
+        listed = game_check.channel_list(self.event, {}, datetime.utcnow(), db.session.get(Recording, rid))
+        self.assertEqual(listed['channels'][0]['id'], lone.id)
+        self.assertTrue(listed['channels'][0]['own'])
+
+    def test_the_route_answers_and_a_busy_tester_is_a_409(self):
+        lone, _wide = self.supercars()
+        client = self.t.app.test_client()
+        got = client.get(f'/api/sports/events/{self.event.id}/channels').get_json()
+        self.assertTrue(got['success'])
+        self.assertIn('Nothing checks these channels on its own', got['plan'])
+        self.assertEqual(got['max_checks'], 6)
+        self.assertIsNone(got['running'])
+        with channel_tester._lock:
+            channel_tester._state.is_running = True
+            channel_tester._state.run_kind = 'one_off'
+        r = client.post(f'/api/sports/events/{self.event.id}/check', json={})
+        self.assertEqual(r.status_code, 409)
+        self.assertIn('using the tester', r.get_json()['error'])
+        rid = self.recording(lone)
+        r = client.get(f'/api/sports/events/{self.event.id}/channels?recording={rid}')
+        self.assertEqual(r.get_json()['channels'][0]['id'], lone.id)
+
+    def test_the_recording_page_has_the_card_while_scheduled_and_not_once_finished(self):
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        client = self.t.app.test_client()
+        html = client.get(f'/recordings/{rid}').get_data(as_text=True)
+        self.assertIn(f'id="gc-card" data-event="{self.event.id}" data-recording="{rid}"', html)
+        self.assertIn('Channels for this race', html)
+        self.assertIn('js/game-channels.js', html)
+        from app.database import REC_STATUS_COMPLETED
+        db.session.get(Recording, rid).status = REC_STATUS_COMPLETED
+        db.session.commit()
+        db.session.remove()
+        self.assertNotIn('id="gc-card"', client.get(f'/recordings/{rid}').get_data(as_text=True))
+
+    def test_a_recording_of_another_game_is_refused(self):
+        lone, _wide = self.supercars()
+        other = self.channel('Elsewhere')
+        rid = self.recording(other)
+        db.session.get(Recording, rid).program_title = 'Something else'
+        db.session.commit()
+        r = self.t.app.test_client().get(f'/api/sports/events/{self.event.id}/channels?recording={rid}')
+        self.assertEqual(r.status_code, 400)
+
+
+class DueEventsTests(_Game):
+    """The automatic check of games nobody records (dev/changelog/1806)."""
+    check_games = 'all'
+
+    def due(self):
+        from app.config import load_config
+        return [e.id for e in game_check.due_events(load_config(), datetime.utcnow())]
+
+    def test_an_unrecorded_game_inside_its_lead_is_due_once(self):
+        self.supercars()
+        self.event.guide_start = self.now + timedelta(minutes=90)
+        db.session.commit()
+        self.assertEqual(self.due(), [self.event.id])
+        game_check.note_event_pass(self.event.id, 'checked', None, manual=False)
+        self.assertEqual(self.due(), [])
+
+    def test_a_game_outside_its_lead_or_about_to_start_is_not(self):
+        self.supercars()
+        for start in (self.now + timedelta(hours=3), self.now + timedelta(minutes=3)):
+            self.event.guide_start = start
+            db.session.commit()
+            self.assertEqual(self.due(), [], start)
+
+    def test_a_recorded_game_is_its_recordings_own_check(self):
+        lone, _wide = self.supercars()
+        self.event.guide_start = self.now + timedelta(minutes=90)
+        rid = self.recording(lone)
+        db.session.add(RecordingSports(recording_id=rid, tsdb_event_id=self.event.tsdb_id,
+                                       league_name='Pretend Racing', event_name=self.event.name,
+                                       strength='strong', airing='first', reason='x',
+                                       linked_at=self.now, updated_at=self.now))
+        db.session.commit()
+        self.assertEqual(self.due(), [])
+
+
+class DueEventsRuleTests(_Game):
+    check_games = 'recorded'
+
+    def test_a_league_that_checks_recorded_games_has_no_unrecorded_game_due(self):
+        self.supercars()
+        self.event.guide_start = self.now + timedelta(minutes=90)
+        db.session.commit()
+        from app.config import load_config
+        self.assertEqual(game_check.due_events(load_config(), datetime.utcnow()), [])
+
+
+class SweepTests(_Game):
+    """The sweep's thread (scheduler._game_check_sweep_work, dev/changelog/1806)."""
+    check_games = 'all'
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, sched, '_app', sched._app)
+        sched._app = self.t.app
+        self.supercars()
+        self.event.guide_start = self.now + timedelta(minutes=90)
+        db.session.commit()
+
+    def sweep(self, refusals=None, raises=False, wanted_soon=False):
+        calls = []
+
+        def fake(app, event_id, **kw):
+            calls.append(event_id)
+            if raises:
+                raise RuntimeError('boom')
+            return (refusals or {}).get(event_id)
+
+        with mock.patch.object(channel_tester, 'start_game_check', side_effect=fake), \
+             mock.patch.object(sched, '_tester_wanted_soon', return_value=wanted_soon):
+            sched._game_sweep_busy = True
+            sched._game_check_sweep_work()
+        db.session.expire_all()
+        return calls
+
+    def test_a_due_game_is_checked_and_the_flag_is_given_back(self):
+        self.assertEqual(self.sweep(), [self.event.id])
+        self.assertFalse(sched._game_sweep_busy)
+
+    def test_a_game_with_nothing_to_check_is_noted_so_it_is_not_asked_again(self):
+        refusal = channel_tester.GameCheckRefusal('No channel carrying the game could be checked.')
+        self.sweep({self.event.id: refusal})
+        self.assertIn('No channel carrying', game_check.last_pass(db.session.get(SportsEvent, self.event.id))['summary'])
+
+    def test_a_busy_tester_ends_the_sweep_and_notes_nothing(self):
+        refusal = channel_tester.GameCheckRefusal('A manual channel test is using the tester.', busy=True)
+        self.sweep({self.event.id: refusal})
+        self.assertIsNone(db.session.get(SportsEvent, self.event.id).channel_check_at)
+
+    def test_a_raise_is_noted_on_its_game_and_the_flag_given_back(self):
+        self.sweep(raises=True)
+        self.assertIn('could not run', game_check.last_pass(db.session.get(SportsEvent, self.event.id))['summary'])
+        self.assertFalse(sched._game_sweep_busy)
+
+    def test_a_recordings_check_due_soon_holds_the_sweep_back(self):
+        self.assertEqual(self.sweep(wanted_soon=True), [])
+
+
+class CheckNowTests(_Game):
+    """A person's Check channels for a recording (dev/changelog/1806)."""
+
+    def start(self, rid):
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test):
+            found = channel_tester.start_game_check(self.t.app, self.event.id, recording_id=rid, wait=True)
+        db.session.expire_all()
+        return found
+
+    def test_a_persons_check_is_not_stamped_as_the_recordings(self):
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        self.assertIsNone(self.start(rid))
+        self.assertTrue(self.checked)
+        self.assertEqual(ChannelTest.query.filter_by(pre_check_recording_id=rid).count(), 0)
+
+    def test_a_running_recordings_own_channel_is_left_out(self):
+        lone, wide = self.supercars()
+        rid = self.recording(lone)
+        db.session.get(Recording, rid).status = REC_STATUS_IN_PROGRESS
+        db.session.commit()
+        self.assertIsNone(self.start(rid))
+        self.assertNotIn(lone.id, self.checked)
+        self.assertEqual(self.checked[0], wide[0].id)
+
+    def test_a_post_naming_a_recording_of_another_game_is_refused(self):
+        lone, _wide = self.supercars()
+        other = self.channel('Elsewhere')
+        rid = self.recording(other)
+        db.session.get(Recording, rid).program_title = 'Something else'
+        db.session.commit()
+        r = self.t.app.test_client().post(f'/api/sports/events/{self.event.id}/check', json={'recording_id': rid})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.checked, [])
 
 
 class ThreadTests(unittest.TestCase):

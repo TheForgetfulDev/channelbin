@@ -106,6 +106,11 @@ def _noun(league, events=()) -> tuple:
     return sports_words.noun(league.sport, matchup)
 
 
+def event_many(league, event) -> str:
+    """What several such events are called in prose: games, matches, races or events."""
+    return _noun(league, [event])[1] if league is not None else sports_words.GAME[1]
+
+
 def event_noun(league, event) -> str:
     """What one event is called in prose: game, match, race or event."""
     return _noun(league, [event])[0] if league is not None else sports_words.GAME[0]
@@ -915,23 +920,36 @@ def wait_example(hours: int, h24: bool) -> tuple:
     return f'{clock(game)} on Sunday', f'{clock(at)} on {day}'
 
 
+def _check_how() -> dict:
+    """How the check of a game's channels runs, from Settings, for the check row's words:
+    {'lead': '2 hours', 'wanted': 2, 'max': 6}. One config read, per page."""
+    from .config import load_config
+    from .fmt_utils import length_words
+    from .game_check import settings
+    opts = settings(load_config())
+    return {'lead': length_words(timedelta(minutes=int(opts['lead_minutes']))),
+            'wanted': int(opts['passing_wanted']), 'max': int(opts['max_checks'])}
+
+
 def times_card(league, one, many, rules, keep_days, followed_since, now, h24) -> dict:
     """What a league page's Game time settings card draws (app/sports_times.py, mockup 58): the
     league's own answers, the default beside them, the answer in force, and the measured record."""
-    from .sports_times import GO, GO_BY_LABELS, MAX_COVER_BOTH_MINUTES, MAX_WAIT_HOURS
+    from .sports_times import CHECK, GO, GO_BY_LABELS, MAX_COVER_BOTH_MINUTES, MAX_WAIT_HOURS, check_labels
     rule = rules.of(league.tsdb_id)
     record = _record_notice(league, one, many, keep_days, followed_since, now)
     sunday, example = wait_example(rule.wait_hours, h24)
-    return {'heading': f'{one.capitalize()} time settings', 'own': rule.own, 'rule': rule,
+    return {'heading': f'{one.capitalize()} time settings', 'own': rule.own, 'rule': rule, 'many': many,
             'default': rules.default, 'labels': GO_BY_LABELS, 'record': record,
             'show_record': not (record['asks'] and not rule.uses_default), 'sunday': sunday, 'example': example,
-            'max_cover_both': MAX_COVER_BOTH_MINUTES, 'max_wait': MAX_WAIT_HOURS, 'go': GO}
+            'max_cover_both': MAX_COVER_BOTH_MINUTES, 'max_wait': MAX_WAIT_HOURS, 'go': GO,
+            'check_labels': check_labels(one, many), 'check': CHECK, 'check_how': _check_how()}
 
 
 def default_times_card(leagues, rules, h24) -> dict:
     """Sports Schedules' Game time settings card: the default every league goes by, and the leagues
     with their own choice named beside it."""
-    from .sports_times import GO, GO_BY_LABELS, MAX_COVER_BOTH_MINUTES, MAX_WAIT_HOURS
+    from .sports_times import (CHECK, GO, GO_BY_LABELS, MAX_COVER_BOTH_MINUTES, MAX_WAIT_HOURS, check_labels,
+                               check_phrase)
     by_tsdb = {str(lg.tsdb_id): lg.name for lg in leagues}
     named = []
     for tsdb_id, own in sorted(rules.overrides().items(), key=lambda kv: by_tsdb.get(kv[0], kv[0]).lower()):
@@ -939,14 +957,16 @@ def default_times_card(leagues, rules, h24) -> dict:
             continue
         bits = ([GO_BY_LABELS[own['go_by']]] if 'go_by' in own else []) + (
             [f"up to {counted(own['cover_both_minutes'], 'minute')}"] if 'cover_both_minutes' in own else []) + (
-            [f"from {counted(own['wait_hours'], 'hour')} before"] if 'wait_hours' in own else [])
+            [f"from {counted(own['wait_hours'], 'hour')} before"] if 'wait_hours' in own else []) + (
+            [check_phrase(own['check_games'])] if 'check_games' in own else [])
         named.append(f'{by_tsdb[tsdb_id]} ({", ".join(bits)})')
     sunday, example = wait_example(rules.default.wait_hours, h24)
-    return {'rule': rules.default, 'own': {}, 'labels': GO_BY_LABELS,
+    return {'rule': rules.default, 'own': {}, 'labels': GO_BY_LABELS, 'many': 'games',
             'overrides': (f'Leagues with their own choice: {"; ".join(named)}.' if named
                           else 'No league has its own choice.'),
             'sunday': sunday, 'example': example,
-            'max_cover_both': MAX_COVER_BOTH_MINUTES, 'max_wait': MAX_WAIT_HOURS, 'go': GO}
+            'max_cover_both': MAX_COVER_BOTH_MINUTES, 'max_wait': MAX_WAIT_HOURS, 'go': GO,
+            'check_labels': check_labels(), 'check': CHECK, 'check_how': _check_how()}
 
 
 def _upcoming_note(league, many, horizon_days) -> str:
@@ -1494,9 +1514,9 @@ def channel_now(event_id, cfg=None) -> tuple:
     the member the group would start on (output_feed.sports_member_now() with no allowlist); the
     play walks the same order with the blocks and the IPTV output's allowlist, as a tune-in does.
 
-    `go` is the channel page to open when there is one answer to give - the two agree, or no sports
-    channel would play it at all - and nothing else needs saying; otherwise the page shows both and
-    why. Reads only: no seat, no admission ticket, no row."""
+    The game's channel list (static/js/game-channels.js, dev/changelog/1806) shows `record`, `play`
+    and `footnote` above the rows. `go` and `toast` are the one-answer jump the button made before
+    then, kept in the payload for the API. Reads only: no seat, no admission ticket, no row."""
     from flask import url_for
     from . import auto_rules as ar
     from . import output_feed, sports_feed

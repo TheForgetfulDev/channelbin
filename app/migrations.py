@@ -4321,6 +4321,18 @@ def _m160_output_login_arrangement(conn, cur):
     conn.commit()
 
 
+def _m161_sports_channel_check(conn, cur):
+    """sports_events.channel_check_at and channel_check: the last check of a game's channels and
+    what it found (app/game_check.py, dev/changelog/1806). No backfill and no obligation to
+    register (dev/changelog/686): NULL is "never checked", true of every game before this step.
+    Re-runnable from the top."""
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(sports_events)').fetchall()}
+    for column, kind in (('channel_check_at', 'DATETIME'), ('channel_check', 'TEXT')):
+        if cols and column not in cols:
+            cur.execute(f'ALTER TABLE sports_events ADD COLUMN {column} {kind}')
+    conn.commit()
+
+
 #: epg_sources as of step 148: owner_account_id nullable, owner_provider_id beside it and
 #: exactly one of the two set, is_account_guide. Frozen here, compiled from the model at the
 #: time; the rebuild test holds step 148's output to this text, and the column list after
@@ -5216,6 +5228,8 @@ SCHEMA_MIGRATIONS = [
           'each channel sits in them', _m159_output_arrangement),
     (160, 'output_feed_logins.category_order + output_login_categories + output_login_items: what '
           'one IPTV output login has of its own in the arrangement', _m160_output_login_arrangement),
+    (161, 'sports_events.channel_check_at + channel_check: the last check of a game\'s channels',
+     _m161_sports_channel_check),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

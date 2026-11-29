@@ -302,13 +302,21 @@ broadcast** takes it back to its own time, which is the "start early by" minutes
 mode the waiting screen ends on its own and you tune in again when the game is on.
 
 **Channel it would use.** Beside Record on a league's page, and beside Start broadcast on the IPTV
-Output page, this button shows which of your channels ChannelBin would record a game from, and
-play it from on its sports channel, if the game started right now. When both are the same
-channel, or nothing on your IPTV output would play the game, it takes you to the recording's
-channel page and says so there. When they differ, or there is
-something to say (the IPTV output may not use that account, only a replay is left, a recording
-is already scheduled somewhere else), it shows both, each with its account, and why. It is
-greyed out until your guide lists the game.
+Output page, this button opens the game's channels. At the top it says which of your channels
+ChannelBin would record the game from, and play it from on its sports channel, if the game
+started right now, and why when the two differ or there is something to say (the IPTV output may
+not use that account, a recording is already scheduled somewhere else). Below that is every
+channel carrying the game, in the order a recording would start on them and move along them if
+one stopped working, each with its health and its latest check: worked, failed and why, or never
+checked. **Check channels** checks them now, down the list until enough have worked on different
+accounts. It is greyed out until your guide lists the game. A scheduled or running recording of a
+game has the same list on its page, with **Check now**.
+
+**Checking a game's channels before it starts.** Each league's Game time settings card has
+**Check channels before**: every game, the games you record (the default), the games you record
+and the games on your IPTV output, the games on your IPTV output, or none. ChannelBin checks the
+chosen games' channels a while before they start (how long is in Settings, under Health Checks),
+using only connections nothing else is using.
 
 **If a sport is not matching, please tell me.** Matching depends on how each provider's guide
 words each sport, and I can only see my own providers. A league whose wording ChannelBin does

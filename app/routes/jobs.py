@@ -92,6 +92,9 @@ RECURRING_META = {
     'sports_worker': ('Sports Schedules', '/sports',
                       'Keeps the schedules of the leagues you follow up to date, one call at a '
                       'time. Only here while something is followed.'),
+    'game_check_sweep': ('Game Channel Check', '/sports',
+                         "Checks the channels of games nobody records, when the game's league "
+                         'checks them before they start. Only here while something is followed.'),
     # The one-shot a sync, a guide import or a schedule update queues (app/scheduler.py::queue_sports_match).
     'sports_match': ('Sports Schedules match', '/sports',
                      'Finds the games you follow in the new listings and channel names.'),

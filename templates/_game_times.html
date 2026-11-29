@@ -42,5 +42,26 @@
            value="{{ t.own.get('wait_hours', '') if league else rule.wait_hours }}"{% if league %} placeholder="{{ t.default.wait_hours }}"{% endif %}>
   </div></div></div>
   {%- endif %}
+  {#- Which games get their channels checked before they start (app/game_check.py,
+      dev/changelog/1806, mockup 68): a row of this card so it moves with it. -#}
+  {%- set ck = t.check %}
+  <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">Check channels before</span></div>
+    <div class="fl-desc">
+      {%- if rule.check_games == ck.ALL %}Every {{ one }}.
+      {%- elif rule.check_games == ck.RECORDED %}Only the {{ t.many }} you record.
+      {%- elif rule.check_games == ck.RECORDED_OUTPUT %}The {{ t.many }} you record, and the {{ t.many }} a sports channel on your IPTV output will play.
+      {%- elif rule.check_games == ck.OUTPUT %}Only the {{ t.many }} a sports channel on your IPTV output will play.
+      {%- elif rule.check_games == ck.OFF %}None. Check channels in a {{ one }}'s channel list still checks them when you press it.
+      {%- endif %} {{ t.check_how.lead | capitalize }} before a {{ one }}, ChannelBin checks the channels carrying it in the order a recording would start on them and move along them, until {{ t.check_how.wanted }} have worked on different accounts or {{ t.check_how.max }} have been checked. Each check takes a free connection on one account while it runs, never one a recording or an IPTV player is using.</div>
+    {%- if league and rule.checks_by_default %}<div class="fl-default">The default for every league is set on {{ sports_link }}. How far ahead and how many checks are in Settings, under Health Checks.</div>
+    {%- elif not league %}<div class="fl-default">How far ahead and how many checks are in Settings, under Health Checks, where checks before a {{ one }} can be turned off for every league.</div>{% endif %}
+  </div><div class="fr-side"><div class="fr-ctl">
+    <select data-gt-field="check_games" aria-label="Check channels before">
+      {%- if league %}<option value=""{{ ' selected' if rule.checks_by_default else '' }}>Default ({{ t.check_labels[t.default.check_games] }})</option>{% endif %}
+      {%- for value, label in t.check_labels.items() %}
+      <option value="{{ value }}"{{ ' selected' if (league and t.own.get('check_games') == value) or (not league and rule.check_games == value) else '' }}>{{ label }}</option>
+      {%- endfor %}
+    </select>
+  </div></div></div>
 </div>
 {%- endmacro %}

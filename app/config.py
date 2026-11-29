@@ -1017,6 +1017,9 @@ _DEFAULTS = {
             'go_by': 'tsdb',              # tsdb | guide | both
             'cover_both_minutes': 90,     # under both: starts this far apart or closer are one recording
             'wait_hours': 24,             # go by the listing until this close to a game
+            # Which games get their channels checked before they start (app/game_check.py,
+            # dev/changelog/1806): all | recorded | recorded_output | output | off.
+            'check_games': 'recorded',
             'leagues': {},                # league id -> only the answers that league changed
         },
         # The words and lengths that keep a guide listing from counting as a league's game or race,

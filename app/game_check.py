@@ -104,36 +104,117 @@ def candidates(rec, first_id: Optional[int], cfg: dict, now: datetime) -> List[C
     is off, one on an account blocked when the recording starts (the check would open the
     connection the block keeps free, and the recording cannot use it anyway), and one on an
     account whose hosts or logins are all switched off. A few queries and one search."""
-    from . import db
-    from .account_blocks import blocked_account_ids
-    from .account_links import unusable_reasons
-    from .database import Account, Channel, TEST_STATUS_COMPLETED
     from .recorder import game_failover_channels
-    from .routes.channel_tests import _latest_tests_by_channel
     found = game_failover_channels(rec, now=now, cfg=cfg)
-    channels = list(found.channels)
-    if first_id is not None:
-        first = db.session.get(Channel, first_id)
-        channels = [c for c in channels if c.id != first_id]
-        if first is not None:
-            channels.insert(0, first)
-    channels = [c for c in channels if c.test_enabled]
-    accounts = {c.account_id for c in channels}
-    out_of_use = blocked_account_ids(accounts, at=rec.start_time) | set(unusable_reasons(accounts))
-    channels = [c for c in channels if c.account_id not in out_of_use]
+    return [r.candidate for r in _screen(_first(found.channels, first_id), rec.start_time, now)
+            if not r.out]
+
+
+def event_candidates(event, cfg: dict, now: datetime, exclude_ids=frozenset()) -> List[Candidate]:
+    """The channels to check for a game nobody's recording is being checked for: the game's
+    channels in the order a recording of it would start on them and move along them
+    (recorder.event_failover_channels()), left out as candidates() leaves them out, blocks read
+    as of now. `exclude_ids` are left out too (the channel a running recording holds)."""
+    from .recorder import event_failover_channels
+    found = event_failover_channels(event, exclude_ids=exclude_ids, now=now, cfg=cfg)
+    return [r.candidate for r in _screen(found.channels, now, now) if not r.out]
+
+
+def _first(channels, first_id):
+    """`channels` with `first_id`'s channel moved, or added, to the front."""
+    from . import db
+    from .database import Channel
+    if first_id is None:
+        return list(channels)
+    rest = [c for c in channels if c.id != first_id]
+    first = db.session.get(Channel, first_id)
+    return ([first] if first is not None else []) + rest
+
+
+@dataclass
+class Row:
+    """One channel of a game's list: the Candidate a check would try, and why it is left out
+    when it is ('' when it is not)."""
+    channel: object
+    candidate: Candidate
+    out: str = ''
+
+
+def _screen(channels, at: datetime, now: datetime) -> List[Row]:
+    """`channels` as Rows, in order, each with why a check leaves it out: its own test switch off,
+    its account blocked at `at`, or its account's hosts or logins all switched off. A fixed handful
+    of queries."""
+    from . import db
+    from .account_blocks import blocked_account_ids, blocked_reason
+    from .account_links import unusable_reason, unusable_reasons
+    from .database import Account, TEST_STATUS_COMPLETED
+    from .routes.channel_tests import _latest_tests_by_channel
+    channels = [c for c in channels if c is not None]
     if not channels:
         return []
+    accounts = {c.account_id for c in channels}
     names = dict(db.session.query(Account.id, Account.name).filter(
-        Account.id.in_({c.account_id for c in channels if c.account_id is not None})))
+        Account.id.in_({a for a in accounts if a is not None})))
+    blocked = blocked_account_ids(accounts, at=at)
+    unusable = set(unusable_reasons(accounts))
+    why_account = {}
+    for a in blocked | unusable:
+        name = names.get(a) or f'account {a}'
+        why_account[a] = (unusable_reason(a, name) if a in unusable else blocked_reason(a, name, at=at)) or \
+            f'{name} cannot be used right now'
     latest = _latest_tests_by_channel([c.id for c in channels])
     out = []
     for c in channels:
         t = latest.get(c.id)
         recent = (t is not None and t.status == TEST_STATUS_COMPLETED
                   and (t.test_ended_at or t.test_started_at) >= now - RECENT_PASS)
-        out.append(Candidate(c.id, c.name, c.account_id,
-                             names.get(c.account_id) or f'account {c.account_id}', recent))
+        cand = Candidate(c.id, c.name, c.account_id, names.get(c.account_id) or f'account {c.account_id}', recent)
+        if not c.test_enabled:
+            why = 'Health checks are off for this channel.'
+        elif c.account_id in why_account:
+            why = f'Not checked: {why_account[c.account_id]}.'
+        else:
+            why = ''
+        out.append(Row(c, cand, why))
     return out
+
+
+def selects(rule: str, recorded: bool, on_output: bool) -> bool:
+    """Whether a league answering `rule` (sports_times.CHECK_*) has a game's channels checked
+    before it starts, for a game that is `recorded` and/or played by a sports channel on the IPTV
+    output (`on_output`). Every answer is named."""
+    from .sports_times import CHECK_ALL, CHECK_OFF, CHECK_OUTPUT, CHECK_RECORDED, CHECK_RECORDED_OUTPUT
+    if rule == CHECK_ALL:
+        return True
+    if rule == CHECK_RECORDED:
+        return recorded
+    if rule == CHECK_RECORDED_OUTPUT:
+        return recorded or on_output
+    if rule == CHECK_OUTPUT:
+        return on_output
+    if rule == CHECK_OFF:
+        return False
+    raise ValueError(f'a check_games answer selects() does not name: {rule!r}')
+
+
+def on_output_ids(events, cfg: dict) -> set:
+    """The ids of `events` a sports channel on the IPTV output plays: the output is on and a
+    served league or team channel carries the game (sports_feed.carriers(), the reading Channel
+    it would use gives the play side). Three queries at most."""
+    from . import output_feed, sports_feed
+    events = list(events)
+    if not events or not output_feed.is_enabled(output_feed.feed_config(cfg)):
+        return set()
+    return set(sports_feed.carriers(sports_feed.served_channels(), events))
+
+
+def rule_for(event, cfg: dict) -> str:
+    """The check_games answer of `event`'s league."""
+    from . import db
+    from .database import SportsLeague
+    from .sports_times import Rules
+    league = db.session.get(SportsLeague, event.league_id)
+    return Rules(cfg).of(league.tsdb_id if league is not None else None).check_games
 
 
 def _label(c: Candidate) -> str:
@@ -173,11 +254,12 @@ def _stop_words(p: Pass, wanted: int, max_checks: int) -> str:
 
 
 def summary(p: Pass, game: str, wanted: int, max_checks: int, next_pass_at: Optional[str],
-            tail: str = '') -> str:
+            tail: str = '', when: str = 'before the recording') -> str:
     """The event detail for a pass: each channel's turn, what it means for the recording, why it
-    ended, and when it checks again."""
+    ended, and when it checks again. `when` says which check it was ("before the recording",
+    "when asked", "before it starts")."""
     if p.turns:
-        parts = [f'Checked the channels carrying {game} before the recording: '
+        parts = [f'Checked the channels carrying {game} {when}: '
                  + '; '.join(_turn_words(t) for t in p.turns) + '.']
     else:
         parts = [skip_words(p)]
@@ -198,7 +280,7 @@ def skip_words(p: Pass) -> str:
 
 
 def pass_event(p: Pass, game: str, wanted: int, max_checks: int, next_pass_at: Optional[str],
-               start_id: Optional[int], moves: bool) -> tuple:
+               start_id: Optional[int], moves: bool, when: str = 'before the recording') -> tuple:
     """(event type, detail) for a pass. PASSED says the recording will start on a channel that
     worked, or on one nothing found wrong while others worked; FAILED that its channel failed with
     nowhere to move it, or that every channel checked failed; SKIPPED that nothing was learned
@@ -221,7 +303,7 @@ def pass_event(p: Pass, game: str, wanted: int, max_checks: int, next_pass_at: O
         event_type = PRE_CHECK_FAILED
     else:
         event_type = PRE_CHECK_SKIPPED
-    return event_type, summary(p, game, wanted, max_checks, next_pass_at, tail)
+    return event_type, summary(p, game, wanted, max_checks, next_pass_at, tail, when)
 
 
 def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict) -> bool:
@@ -277,3 +359,242 @@ def move_target(p: Pass, own_id: int) -> Optional[Turn]:
         if t.candidate.channel_id != own_id:
             return t
     return None
+
+
+# ---------------------------------------------------------------------------
+# A game's last check, and its channel list (dev/changelog/1806, mockup 68)
+# ---------------------------------------------------------------------------
+
+def note_event_pass(event_id: int, words: str, recording_id: Optional[int], manual: bool):
+    """Keep the last check of a game's channels on its SportsEvent: when it ended and what it
+    found, for the game's channel list and for the automatic check, which checks a game once.
+    The only writer of SportsEvent.channel_check_at / channel_check."""
+    import json
+    from . import db
+    from .database import SportsEvent
+    from .db_utils import retry_on_locked
+
+    @retry_on_locked()
+    def _note():
+        event = db.session.get(SportsEvent, event_id)
+        if event is None:
+            return
+        event.channel_check_at = datetime.utcnow()
+        event.channel_check = json.dumps({'summary': words, 'recording_id': recording_id,
+                                          'manual': bool(manual)})
+        db.session.commit()
+    _note()
+
+
+def last_pass(event) -> Optional[dict]:
+    """{'at', 'summary', 'recording_id', 'manual'} for the game's last check, or None."""
+    import json
+    if event is None or event.channel_check_at is None:
+        return None
+    try:
+        found = json.loads(event.channel_check or '{}')
+    except ValueError:
+        found = {}
+    return {'at': event.channel_check_at, 'summary': found.get('summary') or '',
+            'recording_id': found.get('recording_id'), 'manual': bool(found.get('manual'))}
+
+
+def _short_error(text: str) -> str:
+    """A tester error's first clause, as a list row has room for."""
+    head = (text or '').split(': Connection failed')[0].split('. ')[0].strip()
+    return head if len(head) <= 110 else head[:107].rstrip() + '...'
+
+
+def _test_json(t) -> Optional[dict]:
+    """A channel's latest health check as the list draws it. `at` is UTC with a Z."""
+    if t is None:
+        return None
+    at = t.test_ended_at or t.test_started_at
+    return {'status': t.status, 'at': f'{at.isoformat()}Z' if at else None,
+            'resolution': t.resolution, 'fps': t.fps, 'error': _short_error(t.error_detail)}
+
+
+def channel_list(event, cfg: dict, now: datetime, rec=None) -> dict:
+    """What a game's channel list shows (the dialog behind Channel it would use, and the
+    recording page's card): the game's channels in the order a recording starts on them and moves
+    along them - for `rec`, its own order (game_failover_channels(), its channel first), else the
+    game's (event_failover_channels()) - each with its account, its group, its health score, its
+    latest health check and why a check would leave it out. One search and a fixed handful of
+    queries, whatever the count."""
+    from . import db
+    from .channel_groups import effective_score
+    from .database import Account, ChannelGroup, ChannelGroupMember
+    from .recorder import event_failover_channels, game_failover_channels
+    from .routes.channel_tests import _latest_tests_by_channel
+    if rec is not None:
+        found = game_failover_channels(rec, now=now, cfg=cfg)
+        channels = _first(found.channels, rec.channel_id if rec.group_id is None else None)
+        rows = _screen(channels, rec.start_time, now)
+    else:
+        found = event_failover_channels(event, now=now, cfg=cfg)
+        rows = _screen(found.channels, now, now)
+    ids = [r.channel.id for r in rows]
+    accounts = {a.id: a for a in Account.query.filter(
+        Account.id.in_({r.channel.account_id for r in rows if r.channel.account_id is not None}))} if rows else {}
+    groups = {}
+    if ids:
+        for gid, cid, name in (db.session.query(ChannelGroupMember.group_id, ChannelGroupMember.channel_id,
+                                                ChannelGroup.name)
+                               .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
+                               .filter(ChannelGroupMember.channel_id.in_(ids))
+                               .order_by(ChannelGroupMember.group_id)):
+            groups.setdefault(cid, (gid, name))
+    latest = _latest_tests_by_channel(ids)
+    out = []
+    for r in rows:
+        c = r.channel
+        a = accounts.get(c.account_id)
+        g = groups.get(c.id)
+        out.append({
+            'id': c.id, 'name': c.name, 'category': c.category_name or '',
+            'url': f'/channels/{c.id}',
+            'account': ({'id': a.id, 'name': a.name, 'color': a.color, 'url': f'/accounts/{a.id}'}
+                        if a is not None else None),
+            'group': {'id': g[0], 'name': g[1], 'url': f'/channel-groups/{g[0]}'} if g else None,
+            'health': None if c.health_score is None else round(effective_score(c)),
+            'latest': _test_json(latest.get(c.id)), 'out': r.out,
+            'own': rec is not None and c.id == rec.channel_id,
+        })
+    return {'game': found.game, 'channels': out}
+
+
+# ---------------------------------------------------------------------------
+# The automatic check of games nobody records (dev/changelog/1806)
+# ---------------------------------------------------------------------------
+
+#: How often the scheduler looks for games nobody records that their league checks.
+SWEEP_EVERY = timedelta(minutes=10)
+#: A game starting sooner than this is not started on: a pass could not finish before it.
+SWEEP_TOO_LATE = timedelta(minutes=5)
+
+
+def game_start(event) -> Optional[datetime]:
+    """When a game starts for the check: its guide start when the guide lists it, else
+    TheSportsDB's."""
+    return event.guide_start or event.start_at
+
+
+def due_events(cfg: dict, now: datetime) -> list:
+    """The games whose channels the automatic check should look at now, soonest first: followed
+    (a person's or a rule's follow, a team follow narrowing it), starting within
+    channel_testing.game_check.lead_minutes and more than SWEEP_TOO_LATE away, not postponed, not
+    checked since its lead began, with no scheduled or running recording (a recorded game is its
+    recording's own check, run_game_check), and selected by its league's check_games answer as a
+    game nobody records. Empty when checks before a game are off. A fixed handful of queries."""
+    from sqlalchemy import or_
+    from . import db
+    from .database import (REC_STATUS_IN_PROGRESS, REC_STATUS_SCHEDULED, Recording,
+                           RecordingSports, SportsEvent, SportsLeague)
+    from .sports_feed import follow_scope
+    from .sports_times import Rules
+    opts = settings(cfg)
+    if not opts['enabled']:
+        return []
+    lead = timedelta(minutes=int(opts['lead_minutes']))
+    lo, hi = now + SWEEP_TOO_LATE, now + lead
+    events = SportsEvent.query.filter(
+        or_(SportsEvent.guide_start.between(lo, hi),
+            SportsEvent.guide_start.is_(None) & SportsEvent.start_at.between(lo, hi))).all()
+    events = [e for e in events if not e.postponed and (s := game_start(e)) is not None and lo <= s <= hi
+              and (e.channel_check_at is None or e.channel_check_at < s - lead)]
+    if not events:
+        return []
+    scope = follow_scope()
+    events = [e for e in events if e.league_id in scope and (
+        scope[e.league_id][0] or e.home_team_id in scope[e.league_id][1]
+        or e.away_team_id in scope[e.league_id][1])]
+    recorded = {tsdb for (tsdb,) in db.session.query(RecordingSports.tsdb_event_id)
+                .join(Recording, Recording.id == RecordingSports.recording_id)
+                .filter(RecordingSports.removed_at.is_(None),
+                        Recording.status.in_((REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS)),
+                        RecordingSports.tsdb_event_id.in_({e.tsdb_id for e in events}))} if events else set()
+    events = [e for e in events if e.tsdb_id not in recorded]
+    if not events:
+        return []
+    rules = Rules(cfg)
+    leagues = {lg.id: lg.tsdb_id for lg in SportsLeague.query.filter(
+        SportsLeague.id.in_({e.league_id for e in events}))}
+    shown = on_output_ids(events, cfg)
+    out = [e for e in events if selects(rules.of(leagues.get(e.league_id)).check_games,
+                                        recorded=False, on_output=e.id in shown)]
+    return sorted(out, key=game_start)
+
+
+# ---------------------------------------------------------------------------
+# What the channel list says above the rows (dev/changelog/1806)
+# ---------------------------------------------------------------------------
+
+def held_recording_ids(event) -> list:
+    """Ids of the scheduled or running recordings of `event` (its RecordingSports link)."""
+    from . import db
+    from .database import REC_STATUS_IN_PROGRESS, REC_STATUS_SCHEDULED, Recording, RecordingSports
+    return [rid for (rid,) in db.session.query(Recording.id)
+            .join(RecordingSports, RecordingSports.recording_id == Recording.id)
+            .filter(RecordingSports.tsdb_event_id == event.tsdb_id, RecordingSports.removed_at.is_(None),
+                    Recording.status.in_((REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS)))]
+
+
+def plan_words(event, one: str, cfg: dict, tz=None, many: str = None) -> str:
+    """Whether ChannelBin checks this game's channels on its own before it starts, and why or why
+    not: the switch in Settings, its league's check_games answer, and whether it is recorded or on
+    the IPTV output. Every answer named."""
+    from .fmt_utils import length_words
+    from .sports_times import (CHECK_ALL, CHECK_OFF, CHECK_OUTPUT, CHECK_RECORDED, CHECK_RECORDED_OUTPUT,
+                               check_phrase)
+    from .tz_utils import format_local
+    many = many or f'{one}s'
+    opts = settings(cfg)
+    if not opts['enabled']:
+        return (f'Checks before a {one} are off in Settings, under Health Checks, so nothing checks '
+                f'these channels on its own. Check channels checks them now.')
+    rule = rule_for(event, cfg)
+    if rule == CHECK_OFF:
+        return f'Its league {check_phrase(rule, one, many)} before they start. Check channels checks them now.'
+    recorded = bool(held_recording_ids(event))
+    on_output = event.id in on_output_ids([event], cfg)
+    if not selects(rule, recorded, on_output):
+        return (f'Nothing checks these channels on its own: its league {check_phrase(rule, one, many)}, and '
+                f'this {one} is not one of them. Check channels checks them now.')
+    recorded_why = f', and you record this {one}'
+    output_why = ', and a sports channel on your IPTV output will play it'
+    if rule == CHECK_ALL:
+        why = ''
+    elif rule == CHECK_RECORDED:
+        why = recorded_why
+    elif rule == CHECK_OUTPUT:
+        why = output_why
+    elif rule == CHECK_RECORDED_OUTPUT:
+        why = recorded_why if recorded else output_why
+    else:
+        raise ValueError(f'a check_games answer plan_words() does not name: {rule!r}')
+    lead = timedelta(minutes=int(opts['lead_minutes']))
+    start = game_start(event)
+    at = f', at {format_local(start - lead, "weekday_time", tz=tz)}' if start is not None else ''
+    return (f'ChannelBin checks these channels on its own {length_words(lead)} before the {one} '
+            f'starts{at}: its league {check_phrase(rule, one, many)}{why}.')
+
+
+def running_pass(event_id: int, recording_ids) -> Optional[dict]:
+    """{'channel_id', 'done', 'total'} while a check of this game's channels holds the tester -
+    a game check of it, or a recording's own check of one of `recording_ids` - else None."""
+    from .channel_tester import get_status
+    s = get_status()
+    if not s['is_running']:
+        return None
+    if s['run_kind'] == 'game_check':
+        mine = s.get('game_check_event_id') == event_id
+    elif s['run_kind'] == 'pre_check':
+        mine = s.get('pre_check_recording_id') in set(recording_ids)
+    elif s['run_kind'] in ('job', 'one_off', 'stream_check'):
+        mine = False
+    else:
+        raise ValueError(f'a tester run kind running_pass() does not name: {s["run_kind"]!r}')
+    if not mine:
+        return None
+    return {'channel_id': s.get('current_channel_id'), 'done': s.get('completed_channels') or 0,
+            'total': s.get('total_channels') or 0}

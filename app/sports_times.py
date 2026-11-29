@@ -21,8 +21,12 @@ Read by every automated surface: the sports channels on the output feed
 event-channel pick (auto_rules_sports.event_pick), where the wait holds only while the guide lists the
 game (dev/changelog/1660). A recording made from the TV Guide or by hand keeps the times it was given.
 
-Stored in config.yaml under sports_data.game_times: `go_by`, `cover_both_minutes` and `wait_hours`
-for the default, and `leagues`, keyed by TheSportsDB's league id, holding only the answers a league
+The same per-league answers hold which of a league's games get their channels checked before they
+start (`check_games`, dev/changelog/1806): the checking is app/game_check.py's, and this is only
+where the choice is kept, beside the game-time answers on the same card.
+
+Stored in config.yaml under sports_data.game_times: `go_by`, `cover_both_minutes`, `wait_hours` and
+`check_games` for the default, and `leagues`, keyed by TheSportsDB's league id, holding only the answers a league
 changed. Written only through set_default(), set_league() and forget_league(), each under
 config_write_lock across its whole read-modify-write.
 """
@@ -49,8 +53,33 @@ GO = {'TSDB': GO_TSDB, 'GUIDE': GO_GUIDE, 'BOTH': GO_BOTH}
 MAX_COVER_BOTH_MINUTES = 13 * 60
 MAX_WAIT_HOURS = 30 * 24
 
+#: Which of a league's games get their channels checked before they start (game_check.selects()).
+CHECK_ALL = 'all'
+CHECK_RECORDED = 'recorded'
+CHECK_RECORDED_OUTPUT = 'recorded_output'
+CHECK_OUTPUT = 'output'
+CHECK_OFF = 'off'
+CHECK_GAMES = (CHECK_ALL, CHECK_RECORDED, CHECK_RECORDED_OUTPUT, CHECK_OUTPUT, CHECK_OFF)
+#: The answers by name, for a template to compare against rather than a re-typed word.
+CHECK = {'ALL': CHECK_ALL, 'RECORDED': CHECK_RECORDED, 'RECORDED_OUTPUT': CHECK_RECORDED_OUTPUT,
+         'OUTPUT': CHECK_OUTPUT, 'OFF': CHECK_OFF}
+
+
+def check_labels(one: str = 'game', many: str = 'games') -> dict:
+    """The answers as a league page's choices, in the league's own word (game, match, race)."""
+    return {CHECK_ALL: f'Every {one}', CHECK_RECORDED: f'Recorded {many}',
+            CHECK_RECORDED_OUTPUT: f'Recorded {many} and {many} on the IPTV output',
+            CHECK_OUTPUT: f'{many.capitalize()} on the IPTV output', CHECK_OFF: "Don't check"}
+
+
+def check_phrase(rule: str, one: str = 'game', many: str = 'games') -> str:
+    """An answer inside a sentence about a league ("NFL (checks recorded games)")."""
+    return {CHECK_ALL: f'checks every {one}', CHECK_RECORDED: f'checks recorded {many}',
+            CHECK_RECORDED_OUTPUT: f'checks recorded {many} and {many} on the IPTV output',
+            CHECK_OUTPUT: f'checks {many} on the IPTV output', CHECK_OFF: f'checks no {many}'}[rule]
+
 _PATH = 'sports_data.game_times'
-_FIELDS = ('go_by', 'cover_both_minutes', 'wait_hours')
+_FIELDS = ('go_by', 'cover_both_minutes', 'wait_hours', 'check_games')
 
 
 @dataclass(frozen=True)
@@ -59,6 +88,7 @@ class Rule:
     go_by: str
     cover_both_minutes: int
     wait_hours: int
+    check_games: str = CHECK_RECORDED
     own: dict = field(default_factory=dict)   # the league's own answers, only those it changed
 
     @property
@@ -73,6 +103,10 @@ class Rule:
     def uses_default(self) -> bool:
         return 'go_by' not in self.own
 
+    @property
+    def checks_by_default(self) -> bool:
+        return 'check_games' not in self.own
+
 
 def _section(cfg: dict) -> dict:
     return (cfg.get('sports_data') or {}).get('game_times') or {}
@@ -84,6 +118,8 @@ def _clean(raw: dict) -> dict:
     out = {}
     if raw.get('go_by') in GO_BY:
         out['go_by'] = raw['go_by']
+    if raw.get('check_games') in CHECK_GAMES:
+        out['check_games'] = raw['check_games']
     for key, top in (('cover_both_minutes', MAX_COVER_BOTH_MINUTES), ('wait_hours', MAX_WAIT_HOURS)):
         value = raw.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= top:
@@ -107,7 +143,8 @@ class Rules:
         d = self.default
         return Rule(go_by=own.get('go_by', d.go_by),
                     cover_both_minutes=own.get('cover_both_minutes', d.cover_both_minutes),
-                    wait_hours=own.get('wait_hours', d.wait_hours), own=dict(own))
+                    wait_hours=own.get('wait_hours', d.wait_hours),
+                    check_games=own.get('check_games', d.check_games), own=dict(own))
 
     def overrides(self) -> dict:
         """{TheSportsDB league id (str): its own answers}, only leagues that changed one."""
@@ -235,6 +272,10 @@ def problem(changes: dict, league: bool) -> str:
         if key == 'go_by':
             if value not in GO_BY:
                 return 'Choose TheSportsDB, Your guide or Cover both.'
+            continue
+        if key == 'check_games':
+            if value not in CHECK_GAMES:
+                return f'Choose one of: {", ".join(check_labels().values())}.'
             continue
         top = MAX_COVER_BOTH_MINUTES if key == 'cover_both_minutes' else MAX_WAIT_HOURS
         unit = 'minutes' if key == 'cover_both_minutes' else 'hours'
