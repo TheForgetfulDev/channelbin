@@ -358,7 +358,7 @@
              style="--pct: {{ ((health_check.completed_channels / health_check.total_channels * 100) | int) if health_check.total_channels else 0 }}%">
           <span class="d-title">
             <span class="d-name">{{ health_check.name }}</span>
-            <span class="d-meta">{% if health_check.kind == 'on_demand' %}On demand{% elif health_check.kind == 'pre_check' %}Pre-check{% elif health_check.kind == 'stream_check' %}Stream check{% elif health_check.kind == 'guide' %}Guide channels{% else %}{{ health_check.kind }}{% endif %}</span>
+            <span class="d-meta">{% if health_check.kind == 'on_demand' %}On demand{% elif health_check.kind == 'pre_check' %}Pre-check{% elif health_check.kind == 'stream_check' %}Stream check{% elif health_check.kind == 'game_check' %}Game check{% elif health_check.kind == 'guide' %}Guide channels{% else %}{{ health_check.kind }}{% endif %}</span>
           </span>
           <span class="d-cell d-badge">{# b-running: a health check running is not an alarm (dev/changelog/816). #}{{ m.status_badge('b-running', 'RUNNING', pulse=true, id='hc-status-badge') }}</span>
           {#- The estimate rides in the Elapsed cell rather than taking a seventh column:

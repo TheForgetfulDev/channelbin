@@ -367,6 +367,26 @@ def get_active_run_summary():
         # Test now on a channel page: the channel page is its surface, not this widget.
         return None
 
+    if status['run_kind'] == 'game_check':
+        # A check of a game's channels with no recording (dev/changelog/1806): its surface is the
+        # game's channel list on its league page.
+        from ..database import SportsEvent
+        from ..sports_data import event_game_name
+        event = db.session.get(SportsEvent, status.get('game_check_event_id') or 0)
+        if event is None:
+            return None
+        return {
+            'active': True,
+            'kind': 'game_check',
+            'name': f'Game check: {event_game_name(event)}',
+            'detail_url': url_for('sports.league_page', league_id=event.league_id),
+            'completed_channels': status['completed_channels'],
+            'total_channels': status['total_channels'] or 1,
+            'run_started_at': status['run_started_at'],
+            'eta_seconds': status['eta_seconds'],
+            'tested_count': 0, 'pass_count': 0, 'warn_count': 0, 'fail_count': 0,
+        }
+
     job = db.session.get(OnDemandTestJob, status.get('current_job_id') or 0)
     if job is None:
         return None

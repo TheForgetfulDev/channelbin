@@ -533,6 +533,69 @@ def event_channel_now(event_id):
     return jsonify(payload), status
 
 
+@sports_bp.route('/api/sports/events/<int:event_id>/channels')
+def event_channels(event_id):
+    """A game's channel list (dev/changelog/1806, mockup 68): its channels in the order a
+    recording starts on them and moves along them, each with its health and latest check, the last
+    check of them and whether one is running. `?recording=<id>` gives that recording's order (its
+    channel first). Reads only; Channel it would use's answer is /channel-now."""
+    from ..database import Recording, SportsEvent, SportsLeague
+    from ..sports_match import recording_live_game
+    from ..config import load_config
+    from datetime import datetime
+    from .. import game_check as gc
+    event = db.session.get(SportsEvent, event_id)
+    if event is None:
+        return jsonify({'error': 'That game is no longer stored.'}), 404
+    rec = None
+    rid = request.args.get('recording', type=int)
+    if rid is not None:
+        rec = db.session.get(Recording, rid)
+        found = recording_live_game(rec) if rec is not None else None
+        if found is None or found.id != event.id:
+            return jsonify({'error': 'That recording is not of this game.'}), 400
+    cfg = load_config()
+    league = db.session.get(SportsLeague, event.league_id)
+    one = sports_view.event_noun(league, event)
+    listed = gc.channel_list(event, cfg, datetime.utcnow(), rec)
+    last = gc.last_pass(event)
+    opts = gc.settings(cfg)
+    held = gc.held_recording_ids(event)
+    return jsonify({
+        'success': True, 'game': listed['game'], 'one': one, 'channels': listed['channels'],
+        'plan': gc.plan_words(event, one, cfg, many=sports_view.event_many(league, event)),
+        'last': ({'at': f"{last['at'].isoformat()}Z", 'summary': last['summary'], 'manual': last['manual']}
+                 if last else None),
+        'running': gc.running_pass(event.id, held + ([rec.id] if rec is not None else [])),
+        'wanted': int(opts['passing_wanted']), 'max_checks': int(opts['max_checks']),
+    })
+
+
+@sports_bp.route('/api/sports/events/<int:event_id>/check', methods=['POST'])
+def check_event_channels(event_id):
+    """Check channels (dev/changelog/1806): check a game's channels now, in its list's order, on a
+    thread of its own. `recording_id` checks for that recording, as its own check before it starts
+    would. 409 with the reason when nothing could start (the tester is busy, no channel can be
+    checked)."""
+    from flask import current_app
+    from ..channel_tester import start_game_check
+    data = request.get_json(silent=True) or {}
+    rid = data.get('recording_id')
+    if rid is not None and (not isinstance(rid, int) or isinstance(rid, bool)):
+        return jsonify({'error': 'recording_id must be a number.'}), 400
+    if rid is not None:
+        from ..database import Recording
+        from ..sports_match import recording_live_game
+        rec = db.session.get(Recording, rid)
+        found = recording_live_game(rec) if rec is not None else None
+        if found is None or found.id != event_id:
+            return jsonify({'error': 'That recording is not of this game.'}), 400
+    refusal = start_game_check(current_app._get_current_object(), event_id, recording_id=rid, manual=True)
+    if refusal is not None:
+        return jsonify({'error': refusal.words}), 409
+    return jsonify({'success': True})
+
+
 @sports_bp.route('/api/sports/events/<int:event_id>/wrong', methods=['POST'])
 def mark_wrong(event_id):
     """Mark listings a wrong match for this event (`wrong: true`), or undo it."""

@@ -2851,22 +2851,36 @@ def game_failover_channels(rec, exclude_ids=frozenset(), now=None, cfg=None) -> 
     wider one. A listing must still be on and start no later than GAME_LISTING_LOOK_AHEAD past
     the recording's program start or now, whichever is later: one starting later shows
     something else first. `exclude_ids` are left out. One search plus a few queries."""
-    from .auto_rules import PICK_EVENT, PICK_LIVE, game_sources
-    from .channel_groups import member_eager_options
-    from .database import ChannelGroup
-    from .sports_data import event_game_name
     from .sports_match import recording_live_game
     event = recording_live_game(rec)
     if event is None:
         return GameChannels()
+    return event_failover_channels(event, rec.program_start_time or rec.start_time, rec.stop_time,
+                                   exclude_ids, now, cfg)
+
+
+def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(), now=None,
+                            cfg=None) -> GameChannels:
+    """game_failover_channels()' answer for a game, with or without a recording of it: `start` is
+    when the recording's program starts (None: the game's channels as of now), `stop` when the
+    recording stops (None: no end). The game's channel list and the check of a game nobody records
+    read this, so a list, a check and a recording's failover walk one order (dev/changelog/1806).
+    With no `start`, the game's own start stands in for it (the guide's, else TheSportsDB's)."""
+    from .auto_rules import PICK_EVENT, PICK_LIVE, game_sources
+    from .channel_groups import member_eager_options
+    from .database import ChannelGroup
+    from .sports_data import event_game_name
     game = event_game_name(event)
     now = now or datetime.utcnow()
     found = game_sources(event.id, now, cfg)
     if found is None or found.pick.kind not in (PICK_LIVE, PICK_EVENT):
         return GameChannels(event, game)
-    horizon = max(now, rec.program_start_time or rec.start_time or now) + GAME_LISTING_LOOK_AHEAD
+    if start is None:
+        # No recording: the game's channels as of its start, the guide's when it lists the game.
+        start = event.guide_start or event.start_at
+    horizon = max(now, start or now) + GAME_LISTING_LOOK_AHEAD
     showings = [s for s in found.sources
-                if s.start <= horizon and s.stop > now and s.start < rec.stop_time]
+                if s.start <= horizon and s.stop > now and (stop is None or s.start < stop)]
     group_ids = sorted({s.group_id for s in showings if s.group_id is not None})
     groups = ({g.id: g for g in ChannelGroup.query.options(*member_eager_options())
                .filter(ChannelGroup.id.in_(group_ids))} if group_ids else {})

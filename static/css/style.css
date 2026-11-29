@@ -4955,6 +4955,36 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .sp-chan .sp-cname { min-width: 0; overflow-wrap: anywhere; }
 .sp-ename .sp-why { display: block; margin: 2px 0 0; }
 
+/* A game's channel list (static/js/game-channels.js, dev/changelog/1806, mockup 68): the dialog
+   behind Channel it would use and the recording page's card. A plain table that restacks per row
+   on a phone in both places, rather than .tbl-cards, which the dialog's table opts out of. */
+.gc-dialog { max-width: 880px; }
+.gc-tbl { width: 100%; }
+.gc-tbl td { vertical-align: top; }
+.gc-tbl .gc-n { color: var(--text-faint); font-family: var(--font-mono); font-size: var(--fs-sm); width: 2.2rem; }
+.gc-tbl .gc-ch { min-width: 0; overflow-wrap: anywhere; }
+.gc-tbl .gc-ch .s, .gc-tbl .gc-check .s { display: block; color: var(--text-muted); font-size: var(--fs-xs); margin-top: 2px; }
+.gc-tbl .gc-check { font-size: var(--fs-sm); }
+.gc-tbl .gc-act { text-align: right; white-space: nowrap; }
+.gc-marks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+/* A channel no check will try (tests off, account blocked) stays in the order, dimmed. */
+.gc-tbl tr.gc-out .gc-ch > a, .gc-tbl tr.gc-out .h-mini { opacity: .55; }
+.gc-tbl tr.gc-now { background: var(--accent-soft); }
+.gc-more { margin-top: 8px; }
+.gc-plan { color: var(--text-muted); font-size: var(--fs-sm); margin: 0 0 10px; }
+.gc-progress { color: var(--accent-text); font-size: var(--fs-sm); margin: 0 0 10px; }
+@media (max-width: 960px) {
+  .gc-tbl thead { display: none; }
+  .gc-tbl, .gc-tbl tbody, .gc-tbl tr, .gc-tbl td { display: block; width: auto; }
+  .gc-tbl tr { display: grid; grid-template-columns: 2.2rem 1fr auto; gap: 2px 8px; padding: 8px 0; border-top: 1px solid var(--border-soft); }
+  .gc-tbl td { border: none; padding: 0; }
+  .gc-tbl .gc-n { grid-row: 1 / span 3; }
+  .gc-tbl .gc-ch { grid-column: 2 / 4; }
+  .gc-tbl .gc-health { grid-column: 2; }
+  .gc-tbl .gc-check { grid-column: 2 / 4; }
+  .gc-tbl .gc-act { grid-column: 3; grid-row: 2; }
+}
+
 /* Matching your guide: the league's names and its categories (design 5.1, 5.2). Its explainer runs
    the card's width, not the 78ch a short note gets. */
 .sp-wide .card-note { max-width: none; }

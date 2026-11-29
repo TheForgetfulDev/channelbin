@@ -2799,6 +2799,96 @@ def schedule_sports_worker(app):
                  id=SPORTS_WORKER_JOB_ID, replace_existing=True, coalesce=True, max_instances=1)
     elif not wanted and existing is not None:
         _scheduler.remove_job(SPORTS_WORKER_JOB_ID)
+    # The automatic check of games nobody records lives and dies with the worker: with nothing
+    # followed there are no games to check (dev/changelog/1806).
+    from .game_check import SWEEP_EVERY
+    sweep = _scheduler.get_job(GAME_CHECK_SWEEP_JOB_ID)
+    if wanted and sweep is None:
+        _add_job(func=_game_check_sweep_job, trigger='interval',
+                 seconds=int(SWEEP_EVERY.total_seconds()), id=GAME_CHECK_SWEEP_JOB_ID,
+                 replace_existing=True, coalesce=True, max_instances=1)
+    elif not wanted and sweep is not None:
+        _scheduler.remove_job(GAME_CHECK_SWEEP_JOB_ID)
+
+
+GAME_CHECK_SWEEP_JOB_ID = 'game_check_sweep'
+_game_sweep_lock = threading.Lock()
+_game_sweep_busy = False
+
+
+def _game_check_sweep_job():
+    """Look for games nobody records whose league checks them (game_check.due_events()) and
+    check each in turn, soonest first, on a thread of its own: a pass can hold the tester for
+    minutes, and the scheduler's pool is what starts recordings. One such thread at a time; a
+    sweep that finds one still working leaves the games to it and the next sweep."""
+    global _game_sweep_busy
+    with _game_sweep_lock:
+        if _game_sweep_busy:
+            return
+        _game_sweep_busy = True
+    try:
+        threading.Thread(target=_game_check_sweep_work, daemon=True, name='game-check-sweep').start()
+    except Exception:
+        with _game_sweep_lock:
+            _game_sweep_busy = False
+        raise
+
+
+#: Job ids whose runs take the tester and matter more than a game nobody records: a recording's
+#: own checks, and the health checks.
+_TESTER_JOB_PREFIXES = ('gamecheck_', 'precheck_', 'od_job_')
+#: How far ahead such a job holds the sweep back: about one pass of six checks.
+_TESTER_JOB_AHEAD = timedelta(minutes=10)
+
+
+def _tester_wanted_soon() -> bool:
+    """Whether a recording's check or a health check is due within _TESTER_JOB_AHEAD, so the
+    sweep should leave the tester free for it rather than start another game."""
+    from datetime import timezone
+    horizon = datetime.now(timezone.utc) + _TESTER_JOB_AHEAD
+    for job in _scheduler.get_jobs():
+        if job.id.startswith(_TESTER_JOB_PREFIXES) and job.next_run_time is not None \
+                and job.next_run_time <= horizon:
+            return True
+    return False
+
+
+def _game_check_sweep_work():
+    """The sweep's thread: each due game checked and its result kept on it (a game none of whose
+    channels can be checked is noted too, so it is not asked again). The tester being busy ends
+    the sweep; the next one tries again while the game is still inside its lead."""
+    global _game_sweep_busy
+    from . import game_check as gc
+    from .channel_tester import start_game_check
+    try:
+        with _app.app_context():
+            from .config import load_config
+            due = [(e.id, gc.game_start(e)) for e in gc.due_events(load_config(), datetime.utcnow())]
+        for event_id, _start in due:
+            if _tester_wanted_soon():
+                log.info('Game check sweep: a recording\'s check or a health check is due soon, so '
+                         'the rest wait for the next sweep')
+                break
+            try:
+                refusal = start_game_check(_app, event_id, manual=False, wait=True)
+            except Exception as exc:
+                log.exception('Game check sweep: event %d raised', event_id)
+                with _app.app_context():
+                    gc.note_event_pass(event_id, f'The check could not run: {exc}', None, manual=False)
+                continue
+            if refusal is None:
+                continue
+            if refusal.busy:
+                log.info('Game check sweep: %s', refusal.words)
+                break
+            with _app.app_context():
+                gc.note_event_pass(event_id, refusal.words, None, manual=False)
+            log.info('Game check sweep: event %d - %s', event_id, refusal.words)
+    except Exception:
+        log.exception('Game check sweep raised')
+    finally:
+        with _game_sweep_lock:
+            _game_sweep_busy = False
 
 
 def _sports_worker_job():

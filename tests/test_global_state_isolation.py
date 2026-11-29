@@ -94,6 +94,7 @@ RESET = {
 # entry names a live resource: clearing the registry would orphan the thread, child
 # process or queue it tracks, which is worse than the leak it would prevent.
 ALLOWED = {
+    ('app/scheduler.py', '_game_sweep_busy'): 'set only while a game check sweep thread runs; that thread clears it in its own finally (dev/changelog/1806)',
     ('app/accounts.py', '_sync_threads'): 'a running sync thread deregisters itself in its own finally',
     ('app/accounts.py', '_sync_stop_events'): 'paired with _sync_threads; clearing loses the only handle that can stop a live sync',
     ('app/accounts.py', '_sync_locks'): 'clearing would let a second sync start against an account already syncing',

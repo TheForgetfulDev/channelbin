@@ -4357,6 +4357,12 @@ class SportsEvent(db.Model):
     # week cannot bring it back. Written by that person's button and nothing else; the schedule update never touches it.
     live_now_at      = db.Column(db.DateTime)
     live_now_until   = db.Column(db.DateTime)
+    # The last check of the game's channels (app/game_check.py, dev/changelog/1806): when it
+    # ended, and what it found in words, JSON {summary, recording_id, manual}. Written only by
+    # game_check.note_event_pass(); the automatic check of a game nobody records reads the time
+    # so it checks a game once, and the game's channel list shows both.
+    channel_check_at = db.Column(db.DateTime)
+    channel_check    = db.Column(db.Text)
 
 
 # A match's strength, kind and airing (DESIGN-sports-data.md 6, 9).

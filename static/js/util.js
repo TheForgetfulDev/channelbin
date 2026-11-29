@@ -551,6 +551,17 @@ function fmtHhmm(hhmm, hour12 = displayHour12()) {
   return `${h % 12 || 12}:${m[2]} ${h < 12 ? 'AM' : 'PM'}`;
 }
 
+// How long ago an instant was, for a line like a channel's latest check: 'just now', '12 min
+// ago', '3 h ago', 'yesterday', then the day in the display timezone ('on Oct 25').
+function fmtAgo(date, now = new Date()) {
+  const d = now - date;
+  if (d < 2 * 60000) return 'just now';
+  if (d < 3600000) return `${Math.round(d / 60000)} min ago`;
+  if (d < 20 * 3600000) return `${Math.round(d / 3600000)} h ago`;
+  if (d < 40 * 3600000) return 'yesterday';
+  return `on ${fmtDateTz(date, { month: 'short', day: 'numeric' })}`;
+}
+
 // Date parts in the display timezone. Defaults to the long day form the guide's readout
 // and day picker use; pass Intl options for any other shape.
 function fmtDateTz(date, opts) {

@@ -221,6 +221,25 @@ class StoredAnswersTests(unittest.TestCase):
         self.assertEqual(rules.default.wait_hours, 24)
         self.assertEqual(rules.of('4387').go_by, st.GO_BOTH)
 
+    def test_which_games_are_checked_is_a_league_answer_with_a_default(self):
+        """check_games (dev/changelog/1806): recorded games by default, a league's own answer, None
+        back to the default, and a bad answer refused."""
+        self.assertEqual(st.Rules().default.check_games, st.CHECK_RECORDED)
+        st.set_league(4387, {'check_games': st.CHECK_OUTPUT})
+        r = st.Rules().of(4387)
+        self.assertEqual(r.check_games, st.CHECK_OUTPUT)
+        self.assertFalse(r.checks_by_default)
+        self.assertEqual(st.Rules().of(4328).check_games, st.CHECK_RECORDED)
+        st.set_default({'check_games': st.CHECK_ALL})
+        self.assertEqual(st.Rules().of(4328).check_games, st.CHECK_ALL)
+        st.set_league(4387, {'check_games': None})
+        self.assertTrue(st.Rules().of(4387).checks_by_default)
+        with self.assertRaises(ValueError) as cm:
+            st.set_league(4387, {'check_games': 'sometimes'})
+        self.assertIn('Every game', str(cm.exception))
+        self.assertEqual(st.Rules({'sports_data': {'game_times': {'check_games': 'x'}}}).default.check_games,
+                         st.CHECK_RECORDED)
+
 
 
 class PagesTests(unittest.TestCase):
@@ -253,6 +272,19 @@ class PagesTests(unittest.TestCase):
 
     def put(self, url, body):
         return self.client.put(url, json=body)
+
+    def test_the_card_carries_which_games_are_checked_and_saves_it(self):
+        """The check_games row is in the Game time settings card (mockup 68), saved by its route."""
+        html = self.page(f'/sports/{self.nba.id}')
+        self.assertIn('data-gt-field="check_games"', html)
+        self.assertIn('<option value="" selected>Default (Recorded games)</option>', html)
+        self.assertIn('Only the games you record.', html)
+        r = self.put(f'/api/sports/leagues/{self.nba.id}/game-times', {'check_games': 'all'})
+        self.assertEqual(r.status_code, 200)
+        html = self.page(f'/sports/{self.nba.id}')
+        self.assertIn('<option value="all" selected>Every game</option>', html)
+        self.assertIn('NBA (checks every game)', self.page('/sports'))
+        self.assertEqual(self.put(f'/api/sports/leagues/{self.nba.id}/game-times', {'check_games': 'x'}).status_code, 400)
 
     def test_a_league_page_has_the_card_on_the_default_with_its_record_as_advice(self):
         html = self.page(f'/sports/{self.nba.id}')
