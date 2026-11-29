@@ -237,6 +237,16 @@ def classify(test, signals) -> str:
     return OUT_NO_DATA
 
 
+def stored_outcome(test) -> str:
+    """classify() for a test that ran earlier, whose raw signals are gone: read from the
+    row's own masked error text, which carries ffmpeg's error line and the placeholder-clip
+    verdict. A test that hung says so only when its text says it timed out, so it can read
+    as OUT_NO_DATA where classify() would have said OUT_NO_ANSWER. Pure."""
+    from .channel_tester import PLACEHOLDER_DETAIL, TestSignals
+    detail = (test.error_detail or '') if test is not None else ''
+    return classify(test, TestSignals(stderr=detail, placeholder=PLACEHOLDER_DETAIL in detail))
+
+
 def judge(outcomes, sample_size: int) -> Optional[str]:
     """The verdict on the account from its channels' outcomes; None when nothing was actually
     tested, which is a check still owed rather than a result.
@@ -389,6 +399,19 @@ def view(check: Optional[AccountStreamCheck], now: Optional[datetime] = None) ->
 def latest(account_id: int) -> Optional[AccountStreamCheck]:
     return (AccountStreamCheck.query.filter_by(account_id=account_id)
             .order_by(AccountStreamCheck.id.desc()).first())
+
+
+def latest_by_account(account_ids) -> dict:
+    """{account_id: its newest AccountStreamCheck} for each of `account_ids` ever checked, in
+    one query: the largest id per account, the same row latest() picks."""
+    account_ids = list(account_ids)
+    if not account_ids:
+        return {}
+    newest = (db.session.query(db.func.max(AccountStreamCheck.id))
+              .filter(AccountStreamCheck.account_id.in_(account_ids))
+              .group_by(AccountStreamCheck.account_id))
+    return {c.account_id: c for c in
+            AccountStreamCheck.query.filter(AccountStreamCheck.id.in_(newest.scalar_subquery()))}
 
 
 def result_entry(channel_id, name, category, test, outcome) -> dict:

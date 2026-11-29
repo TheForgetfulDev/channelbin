@@ -272,14 +272,22 @@ def channel_search_api():
     # separately from GET /search/counts once it wants them. Default true (compute inline)
     # keeps every existing caller - other pages linking in, the tests - byte-identical.
     want_counts = request.args.get('counts', '1') != '0'
-    want_facets = True
 
     # FIRST, before the probe and well before the queue: registering this request's seq is
     # what lets the requests already queued or scanning for this page find out they have
     # been superseded. Register it late and they keep the slot for exactly as long as the
     # registration is delayed.
     abandoned = _supersession(LANE_ROWS)
+    body, status = row_search(state, want_counts=want_counts, abandoned=abandoned)
+    return jsonify(body), status
 
+
+def row_search(state, want_counts=True, abandoned=None):
+    """The row search behind `GET /api/channels/search`, as `(body, status)`: the endpoint's
+    JSON body and its HTTP status. The MCP server's search tools (app/mcp_tools.py) call it
+    too, so they get the same slot, time budget, declines and failure sentences as the page,
+    never a search of their own."""
+    want_facets = True
     cfg = load_config()
     # Resolved FIRST, and without a built context, because it decides three things: whether
     # this request queues at all, which budget it gets, and what a failure says. Probing it
@@ -333,7 +341,7 @@ def channel_search_api():
             result = search(state, ctx, want_counts=want_counts, want_facets=want_facets)
             rows = build_rows(result, state, ctx)
     except SearchStateError as exc:
-        return jsonify({'error': str(exc)}), 400
+        return {'error': str(exc)}, 400
     except QueryAbandoned:
         return _superseded(state, degraded, LANE_ROWS)
     except ConcurrencyGateTimeout as exc:
@@ -341,7 +349,7 @@ def channel_search_api():
     except QueryDeadlineExceeded as exc:
         return _timed_out(state, degraded, exc, budget, timing.get('waited', 0.0))
 
-    return jsonify({
+    return {
         'success': True,
         'grain': state.grain,
         'rows': rows,
@@ -390,7 +398,7 @@ def channel_search_api():
         # The state as this engine understood it, so the page can put it in the address bar
         # and other surfaces can link straight back into the same search.
         'query_string': urlencode(state.to_params()),
-    })
+    }, 200
 
 
 def _optional_aggregate(kind, state, run, when_declined, lane):
@@ -446,7 +454,7 @@ def _optional_aggregate(kind, state, run, when_declined, lane):
                               report=timing) as ctx:
                 return _answered(run(state, ctx))
         except SearchStateError as exc:
-            return jsonify({'error': str(exc)}), 400
+            return {'error': str(exc)}, 400
         except QueryAbandoned:
             return _superseded(state, degraded, lane)
         except ConcurrencyGateTimeout as exc:
@@ -466,13 +474,13 @@ def _optional_aggregate(kind, state, run, when_declined, lane):
     # 0 means "never attempt" - an operator's off switch, and the lever a test uses to reach
     # this branch deterministically instead of racing a real timeout.
     if not budget:
-        return jsonify(declined)
+        return declined, 200
     try:
         with _search_slot(cfg, degraded, budget, state, wait_for_slot=not degraded,
                           abandoned=abandoned) as ctx:
             return _answered(run(state, ctx))
     except SearchStateError as exc:
-        return jsonify({'error': str(exc)}), 400
+        return {'error': str(exc)}, 400
     except QueryAbandoned:
         # Ahead of the declined branch below on purpose: "the page moved on" and "this was
         # too expensive to answer" are different facts, and only the second one is a decline.
@@ -480,14 +488,14 @@ def _optional_aggregate(kind, state, run, when_declined, lane):
     except (ConcurrencyGateTimeout, QueryDeadlineExceeded) as exc:
         log.info('Declined the %s aggregate after %gs because %s: %s (grain=%s q=%r)',
                  kind, budget, reason, exc, state.grain, state.q)
-        return jsonify(declined)
+        return declined, 200
 
 
 def _answered(payload):
     """An aggregate that DID come back. `declined_reason` is stated as empty rather than
     omitted, for the same reason `declined` itself always ships: absent-vs-empty is a
     distinction this page has already been bitten by once, and one is enough."""
-    return jsonify({'success': True, 'declined': [], 'declined_reason': '', **payload})
+    return {'success': True, 'declined': [], 'declined_reason': '', **payload}, 200
 
 
 @channel_search_bp.route('/api/channels/search/counts')
@@ -502,7 +510,15 @@ def channel_search_counts_api():
         state = SearchState.from_params(request.args)
     except SearchStateError as exc:
         return jsonify({'error': str(exc)}), 400
+    body, status = counts_search(state)
+    return jsonify(body), status
 
+
+def counts_search(state):
+    """The counts behind `GET /api/channels/search/counts`, as `(body, status)`. The MCP
+    server's search tools call it after row_search(), as the page does. Needs a request
+    context: `_optional_aggregate` reads the request's sid/seq, and a request without them
+    (an MCP call's) is never superseded."""
     def run(state, ctx):
         hidden, total, pages, groups, matched = search_counts(state, ctx)
         return {'total': total, 'pages': pages, 'standing_hidden': hidden,
@@ -566,8 +582,7 @@ def _superseded(state, reason, lane):
     log.info('Search superseded by a newer %s request from the same page, work cancelled '
              '(grain=%s q=%r page=%d)%s',
              lane, state.grain, state.q, state.page, f': {reason}' if reason else '')
-    return jsonify({'error': (
-        'This search was superseded by a newer one from the same page.')}), 409
+    return {'error': 'This search was superseded by a newer one from the same page.'}, 409
 
 
 def _too_busy(state, reason, exc, budget):
@@ -591,11 +606,11 @@ def _too_busy(state, reason, exc, budget):
                 'never started (grain=%s q=%r page=%d)%s',
                 exc.seconds, budget, exc.limit, state.grain, state.q, state.page,
                 f': {reason}' if reason else '')
-    return jsonify({'error': (
+    return {'error': (
         f'The search index is being rebuilt, so this search has to scan instead - and '
         f'{"another one is" if exc.limit == 1 else f"{exc.limit} of those are"} already '
         f'running. It waited {exc.seconds:g}s for a turn and never started. Results are '
-        f'still correct once the rebuild finishes - try again in a minute.')}), 503
+        f'still correct once the rebuild finishes - try again in a minute.')}, 503
 
 
 def _timed_out(state, reason, exc, budget, waited=0.0):
@@ -636,7 +651,7 @@ def _timed_out(state, reason, exc, budget, waited=0.0):
     else:
         message = (f'Search timed out after {budget}s.{queued} Try a narrower search, or '
                    f'try again in a moment.')
-    return jsonify({'error': message}), 503
+    return {'error': message}, 503
 
 
 @channel_search_bp.route('/api/channels/airings/<int:epg_id>/record-context')

@@ -1027,6 +1027,63 @@ def _build_log_tail(want=None, clock_note=_BUNDLE_CLOCK_NOTE):
     return note + '\n'.join(kept_lines) + '\n'
 
 
+def log_records(want, keep=None, contains=None) -> dict:
+    """dvr.log's application records for the MCP server's recent_log tool (app/mcp_tools.py):
+    read across the rotated files as the bundle's tail is, routine noise dropped, each kept
+    message through the bundle's sanitizer with names real, as support_summary() hands them
+    out. `keep(record)` sees a record's raw ts, level and source and says whether it is
+    wanted; `contains` is matched, ignoring case, against the sanitized message only, so a
+    search can never confirm text the sanitizer took out. The last `want` matches, oldest
+    first.
+
+    {'records': [{'ts', 'level', 'source', 'message'}], 'matched', 'scanned',
+    'noise_dropped', 'files', 'oldest_scanned', 'problem'}: `ts` is the process's local clock
+    as written; `problem` says why nothing could be read, None when the file was read.
+    """
+    from .config import load_config
+    from .routes.logs import _parse_lines
+    out = {'records': [], 'matched': 0, 'scanned': 0, 'noise_dropped': 0, 'files': [],
+           'oldest_scanned': None, 'problem': None}
+    cfg = load_config()
+    logging_cfg = cfg.get('logging', {})
+    log_path = logging_cfg.get('file')
+    if not log_path:
+        out['problem'] = ('logging.file is unset, so ChannelBin logs to stdout and keeps no '
+                          'log file to read')
+        return out
+    account_rows = _accounts_or_refuse()
+    try:
+        raw_lines, files = _read_log_lines(log_path, logging_cfg.get('backup_count') or 0)
+    except OSError as exc:
+        out['problem'] = _Sanitizer(account_rows, include_names=True).text(
+            f'could not read {log_path}: {exc}')
+        return out
+    sanitizer = _Sanitizer(account_rows, include_names=True,
+                           logins=_logins_or_refuse(cfg, '\n'.join(raw_lines)))
+    records = _parse_lines(raw_lines)
+    needle = (contains or '').lower()
+    matched = []
+    for record in records:
+        if _is_noise_record(record['source'], record['message']):
+            out['noise_dropped'] += 1
+            continue
+        if keep is not None and not keep(record):
+            continue
+        if needle:
+            record['message'] = sanitizer.text(record['message'])
+            if needle not in record['message'].lower():
+                continue
+        matched.append(record)
+    kept = matched[-want:] if want else []
+    if not needle:
+        # Only what is returned is sanitized when nothing searches the text.
+        for record in kept:
+            record['message'] = sanitizer.text(record['message'])
+    out.update(records=kept, matched=len(matched), scanned=len(records), files=files,
+               oldest_scanned=records[0]['ts'] if records else None)
+    return out
+
+
 def _accounts_or_refuse():
     """Every account, or a RuntimeError: without the list there is no way to sweep account
     names out of free text, so the caller must not build anything."""

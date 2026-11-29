@@ -79,7 +79,7 @@ def build_server(key_scope: str) -> Server:
             return _error_result(f'No tool named {params.name!r} is available.')
         try:
             return _text_result(tool.run(dict(params.arguments or {})))
-        except mcp_tools.ToolArgumentError as exc:
+        except (mcp_tools.ToolArgumentError, mcp_tools.ToolUnavailable) as exc:
             return _error_result(str(exc))
         except Exception as exc:  # noqa: BLE001 - one tool's defect must reach the log and the client, not the transport
             log.exception('MCP: the %s tool failed', tool.name)
