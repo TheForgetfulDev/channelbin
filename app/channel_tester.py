@@ -37,6 +37,10 @@ log = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 
+#: What a test's error_detail carries when the provider served its "channel offline" clip.
+#: stream_check.stored_outcome() reads a stored test's kind of failure from it.
+PLACEHOLDER_DETAIL = 'Provider placeholder clip'
+
 
 @dataclass
 class TestSignals:
@@ -2443,7 +2447,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                     connected = False
                     status = TEST_STATUS_FAILED
                     placeholder_msg = (
-                        f'Provider placeholder clip: this URL serves a finite '
+                        f'{PLACEHOLDER_DETAIL}: this URL serves a finite '
                         f'{source_duration:.0f}s file, not a live stream - the provider is '
                         f'answering with its "channel offline" clip')
                     error_detail = ((error_detail + '; ' + placeholder_msg)

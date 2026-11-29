@@ -98,7 +98,7 @@ def _recording_summary():
     }
 
 
-def _account_status_summary(cfg):
+def _account_status_summary(cfg, fmt=iso_or_none):
     """total/ok/error account counts, plus one entry per account for the integration's
     per-account devices, keyed on id so a rename never breaks an automation.
 
@@ -107,7 +107,8 @@ def _account_status_summary(cfg):
     from next_sync_map(), never the stored column, which goes stale when a sync is deferred
     (dev/changelog/941). Connections in use are one registry read for every account.
     last_error is masked on the way out even though the sync stores it masked: it leaves
-    the box here, and the account's own URLs are secret in full."""
+    the box here, and the account's own URLs are secret in full. `fmt` writes each time; the
+    MCP server's account_status tool passes one that writes the user's zone."""
     from ..accounts import next_sync_map
     from .. import connection_limits as connlim
 
@@ -125,13 +126,13 @@ def _account_status_summary(cfg):
             'name': a.name,
             'type': a.account_type,
             'status': a.status,
-            'last_sync_at': iso_or_none(a.last_sync_at),
-            'next_sync_at': iso_or_none(next_sync.get(a.id)),
+            'last_sync_at': fmt(a.last_sync_at),
+            'next_sync_at': fmt(next_sync.get(a.id)),
             'last_error': mask_account_urls_in_text(a.last_error, a.m3u_url, a.epg_url,
                                                     a.base_url),
             'channel_count': a.channel_count or 0,
             'hidden_channel_count': a.hidden_channel_count or 0,
-            'provider_exp_date': iso_or_none(a.provider_exp_date),
+            'provider_exp_date': fmt(a.provider_exp_date),
             'connections_in_use': in_use.get(a.id, 0),
             'max_connections': limits[a.id],
         } for a in accounts],

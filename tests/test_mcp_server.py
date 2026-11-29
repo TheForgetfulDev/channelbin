@@ -12,7 +12,7 @@ import sys
 import textwrap
 import threading
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from werkzeug.security import generate_password_hash
@@ -29,7 +29,8 @@ from app.database import (
 from tests.support.app import make_test_app
 from tests.support.csrf import csrf_token
 from tests.support.seed import (
-    make_account, make_channel, make_group, make_recording, make_segment,
+    make_account, make_channel, make_channel_test, make_epg_entry, make_epg_source, make_group,
+    make_recording, make_segment,
 )
 
 KEY = 'a-generated-mcp-key'
@@ -306,7 +307,9 @@ class ProtocolTests(_McpApp):
 
         tools = self.rpc('tools/list', msg_id=2).get_json()['result']['tools']
         self.assertEqual([t['name'] for t in tools],
-                         ['alerts', 'list_recordings', 'recording_story', 'support_summary'])
+                         ['alerts', 'list_recordings', 'recording_story', 'support_summary',
+                          'search_guide', 'channel_health', 'account_status', 'epg_findings',
+                          'recent_log'])
         for tool in tools:
             self.assertIs(tool['annotations']['readOnlyHint'], True, tool['name'])
 
@@ -793,6 +796,397 @@ class SupportSummaryTests(_RecordingToolApp):
         meta = json.loads(zipfile.ZipFile(io.BytesIO(build_support_bundle())).read('meta.json'))
         self.assertIn('filesystem_check', meta)
         self.assertEqual(meta['redactions']['mode'], 'names pseudonymized')
+
+
+class _GuideToolApp(_RecordingToolApp):
+    """A channel whose stream URL carries a login, and a second account."""
+
+    def setUp(self):
+        super().setUp()
+        self.ch.stream_url = STREAM_URL
+        self.other = make_account(name='Second Provider')
+        self.other_ch = make_channel(self.other, name='WXYZ News East')
+        db.session.commit()
+
+
+class SearchGuideTests(_GuideToolApp):
+    """search_guide goes through the Channels page's engine (dev/changelog/1813)."""
+
+    def test_programs_with_channel_account_times_and_a_link(self):
+        self.t.sandbox_config({**_mcp_cfg(), 'display': {'timezone': 'America/Chicago'}})
+        start = (datetime.utcnow() + timedelta(hours=2)).replace(second=0, microsecond=0)
+        make_epg_entry(self.ch, title='Rangers at Bruins', start_time=start,
+                       description='Hockey night')
+        make_epg_entry(self.ch, title='Cooking Today', start_time=start + timedelta(hours=1))
+        db.session.commit()
+        out = self.tool('search_guide', {'query': 'rangers'})
+        self.assertEqual(out['timezone'], 'America/Chicago')
+        self.assertEqual((out['total'], out['count'], out['has_more']), (1, 1, False))
+        row = out['programs'][0]
+        self.assertEqual((row['title'], row['channel'], row['account']),
+                         ('Rangers at Bruins', 'WXYZ News', 'Acme IPTV'))
+        self.assertTrue(row['start'].endswith(('-06:00', '-05:00')), row['start'])
+        self.assertEqual(datetime.fromisoformat(row['start']),
+                         start.replace(tzinfo=timezone.utc))
+        self.assertIn('/channels?', out['open_in_channelbin'])
+        self.assertIn('q=rangers', out['open_in_channelbin'])
+
+    def test_a_time_window_in_the_users_zone(self):
+        self.t.sandbox_config({**_mcp_cfg(), 'display': {'timezone': 'America/Chicago'}})
+        # 2099-01-15 18:00 UTC is 12:00 in Chicago.
+        make_epg_entry(self.ch, title='Noon Show', start_time=datetime(2099, 1, 15, 18, 0))
+        make_epg_entry(self.ch, title='Evening Show', start_time=datetime(2099, 1, 16, 1, 0))
+        db.session.commit()
+        out = self.tool('search_guide', {'since': '2099-01-15T11:30',
+                                         'until': '2099-01-15T12:30'})
+        self.assertEqual([r['title'] for r in out['programs']], ['Noon Show'])
+        self.assertEqual(out['programs'][0]['start'], '2099-01-15T12:00:00-06:00')
+
+    def test_on_now(self):
+        make_epg_entry(self.ch, title='Airing Now', offset_minutes=-10)
+        make_epg_entry(self.ch, title='Later On', offset_minutes=120)
+        db.session.commit()
+        out = self.tool('search_guide', {'when': ['on_now']})
+        self.assertEqual([r['title'] for r in out['programs']], ['Airing Now'])
+        self.assertTrue(out['programs'][0]['on_now'])
+
+    def test_channels_by_name_and_an_account_filter(self):
+        out = self.tool('search_guide', {'query': 'wxyz', 'looking_for': 'channels'})
+        self.assertEqual(sorted(r['name'] for r in out['channels']),
+                         ['WXYZ News', 'WXYZ News East'])
+        only = self.tool('search_guide', {'query': 'wxyz', 'looking_for': 'channels',
+                                          'account': 'second provider'})
+        self.assertEqual([r['name'] for r in only['channels']], ['WXYZ News East'])
+        self.assertEqual(only['channels'][0]['account'], 'Second Provider')
+
+    def test_channels_keeps_group_rows(self):
+        """A group row the engine counted in the total comes back, apart from the channels."""
+        make_group(name='WXYZ Group', members=[self.ch, self.other_ch])
+        db.session.commit()
+        out = self.tool('search_guide', {'query': 'wxyz', 'looking_for': 'channels'})
+        self.assertEqual([g['name'] for g in out['groups']], ['WXYZ Group'])
+        self.assertEqual(out['count'], len(out['channels']) + len(out['groups']))
+        self.assertEqual(out['total'], out['count'])
+
+    def test_paging(self):
+        for i in range(3):
+            make_epg_entry(self.ch, title=f'Match {i}', offset_minutes=60 * (i + 1))
+        db.session.commit()
+        first = self.tool('search_guide', {'query': 'match', 'limit': 2})
+        self.assertEqual((first['total'], first['count'], first['has_more']), (3, 2, True))
+        last = self.tool('search_guide', {'query': 'match', 'limit': 2, 'page': 2})
+        self.assertEqual((last['count'], last['has_more']), (1, False))
+
+    def test_bad_arguments_name_themselves(self):
+        for args, word in (({'looking_for': 'shows'}, 'looking_for'),
+                           ({'when': ['tonight']}, 'when'),
+                           ({'looking_for': 'channels', 'when': ['today']}, 'programs only'),
+                           ({'account': 'Nobody'}, 'Acme IPTV'),
+                           ({'since': 'tomorrow night'}, 'since'),
+                           ({'when': ['tomorrow'], 'since': '2099-01-15T20:00'}, 'not both')):
+            result = self.call('search_guide', args)
+            self.assertTrue(result['isError'], args)
+            self.assertIn(word, result['content'][0]['text'])
+
+    def test_a_search_that_could_not_run_says_why(self):
+        """The route core's 503 sentence reaches the AI app as the tool's error, never as an
+        empty answer it would read as "nothing on"."""
+        with mock.patch('app.routes.channel_search.row_search',
+                        return_value=({'error': 'Search timed out after 15s.'}, 503)):
+            result = self.call('search_guide', {'query': 'news'})
+        self.assertTrue(result['isError'])
+        # The route's own sentence, not the generic answer for a tool that broke.
+        self.assertEqual(result['content'][0]['text'], 'Search timed out after 15s.')
+
+    def test_no_stream_url_leaves(self):
+        make_epg_entry(self.ch, title='Late News', offset_minutes=30)
+        db.session.commit()
+        for args in ({'query': 'news'}, {'query': 'wxyz', 'looking_for': 'channels'}):
+            text = json.dumps(self.call('search_guide', args))
+            self.assertIn('WXYZ News', text)
+            for secret in ('s3cretpw', 'stream.example', 'example.test/live'):
+                self.assertNotIn(secret, text, args)
+
+
+class ChannelHealthTests(_GuideToolApp):
+    """channel_health hands the AI app how a check failed, not just that it did
+    (dev/changelog/1813)."""
+
+    def _check(self, channel, **kw):
+        kw.setdefault('test_started_at', datetime.utcnow() - timedelta(hours=1))
+        test = make_channel_test(channel, all_null=False, **kw)
+        db.session.commit()
+        return test
+
+    def test_how_each_check_failed(self):
+        refused = make_channel(self.acc, name='Sports One')
+        offline = make_channel(self.acc, name='Sports Two')
+        played = make_channel(self.acc, name='Sports Three')
+        make_channel(self.acc, name='Sports Four')
+        refused.health_score, played.health_score = 12.0, 91.0
+        self._check(refused, connected=False, error_detail=(
+            f'No data received after 2 connection attempts: Connection failed - ffmpeg exited '
+            f'with error: {STREAM_URL}: Server returned 403 Forbidden (exit code 1)'))
+        self._check(offline, connected=False, error_detail=(
+            'Provider placeholder clip: this URL serves a finite 600s file, not a live '
+            'stream'))
+        self._check(played, status='COMPLETED', connected=True, resolution='1280x720', fps=30.0)
+        out = self.tool('channel_health', {'channel': 'sports'})
+        by_name = {c['name']: c for c in out['channels']}
+        self.assertEqual(by_name['Sports One']['latest_check']['outcome'], 'refused')
+        self.assertEqual(by_name['Sports One']['latest_check']['result'], 'FAIL')
+        self.assertEqual(by_name['Sports Two']['latest_check']['outcome'], 'offline_clip')
+        self.assertEqual(by_name['Sports Three']['latest_check']['outcome'], 'played')
+        self.assertEqual(by_name['Sports Three']['latest_check']['result'], 'PASS')
+        self.assertEqual(by_name['Sports Three']['health_band'], 'Great')
+        self.assertIsNone(by_name['Sports Four']['latest_check'])
+        self.assertIsNone(by_name['Sports Four']['health_score'])
+        self.assertEqual(by_name['Sports Four']['health_band'], 'Never tested')
+        detail = by_name['Sports One']['latest_check']['detail']
+        self.assertIn('403 Forbidden', detail)
+        self.assertNotIn('s3cretpw', json.dumps(out))
+
+    def test_a_group_row_names_its_serving_member(self):
+        make_group(name='WXYZ Group', members=[self.ch, self.other_ch])
+        db.session.commit()
+        out = self.tool('channel_health', {'channel': 'wxyz'})
+        self.assertEqual([g['name'] for g in out['groups']], ['WXYZ Group'])
+        self.assertEqual(out['groups'][0]['members'], 2)
+
+    def test_channel_is_required(self):
+        result = self.call('channel_health', {})
+        self.assertTrue(result['isError'])
+        self.assertIn('channel', result['content'][0]['text'])
+
+    def test_queries_do_not_grow_with_the_rows(self):
+        from tests.support.iocount import IOCounter, all_engines
+
+        def count():
+            with IOCounter(all_engines()) as c:
+                self.call('channel_health', {'channel': 'probe', 'limit': 50})
+            return c.queries
+
+        for i in range(2):
+            self._check(make_channel(self.acc, name=f'Probe {i}'), connected=False)
+        db.session.remove()
+        # The first search fills channel_search's tag-to-channels cache with one query.
+        count()
+        db.session.remove()
+        small = count()
+        for i in range(15):
+            acc = make_account(name=f'Probe Provider {i}')
+            self._check(make_channel(acc, name=f'Probe X{i}'), connected=False)
+        db.session.remove()
+        self.assertEqual(count(), small)
+
+
+class StoredOutcomeTests(unittest.TestCase):
+    """stream_check.stored_outcome() reads a stored test's kind of failure (dev/changelog/1813)."""
+
+    def _test(self, **kw):
+        from types import SimpleNamespace
+        kw.setdefault('status', 'FAILED')
+        kw.setdefault('connected', False)
+        kw.setdefault('error_detail', None)
+        return SimpleNamespace(**kw)
+
+    def test_outcomes(self):
+        from app.stream_check import stored_outcome
+        cases = (
+            (self._test(), 'no_data'),
+            (self._test(error_detail='ffmpeg exited with error: Server returned 404 Not Found'),
+             'not_found'),
+            (self._test(error_detail='x; Provider placeholder clip: this URL serves'),
+             'offline_clip'),
+            (self._test(status='CANCELLED'), 'interrupted'),
+            (self._test(status='COMPLETED', connected=True, error_detail='Low bitrate'),
+             'played'),
+            (None, 'not_run'),
+        )
+        for test, want in cases:
+            self.assertEqual(stored_outcome(test), want, test)
+
+
+class AccountStatusTests(_GuideToolApp):
+    """account_status (dev/changelog/1813)."""
+
+    def test_sync_error_masked_stream_check_and_block(self):
+        from app import account_blocks
+        from app.database import AccountStreamCheck, STREAM_CHECK_DONE
+        from app.stream_check import VERDICT_LOGIN_REFUSED
+        self.acc.status = 'ERROR'
+        self.acc.last_error = f'Could not fetch {PATH_TOKEN_URL}: 401'
+        self.acc.last_sync_at = datetime(2026, 1, 15, 18, 0)
+        db.session.add(AccountStreamCheck(
+            account_id=self.acc.id, trigger='manual', status=STREAM_CHECK_DONE,
+            verdict='works', finished_at=datetime(2026, 1, 1)))
+        db.session.add(AccountStreamCheck(
+            account_id=self.acc.id, trigger='manual', status=STREAM_CHECK_DONE,
+            verdict=VERDICT_LOGIN_REFUSED, finished_at=datetime(2026, 1, 15, 18, 5),
+            results=json.dumps([{'channel_id': self.ch.id, 'name': 'WXYZ News',
+                                 'outcome': 'refused', 'detail': f'{STREAM_URL}: 401'}])))
+        db.session.commit()
+        account_blocks.add_account_block(self.acc.id, datetime.utcnow() + timedelta(hours=2))
+        self.t.sandbox_config({**_mcp_cfg(), 'display': {'timezone': 'America/Chicago'}})
+        out = self.tool('account_status')
+        self.assertEqual(out['all_accounts'], {'total': 2, 'sync_ok': 1, 'sync_failed': 1})
+        acme = next(a for a in out['accounts'] if a['name'] == 'Acme IPTV')
+        self.assertEqual(acme['sync_status'], 'ERROR')
+        self.assertEqual(acme['last_sync'], '2026-01-15T12:00:00-06:00')
+        self.assertIn('401', acme['last_sync_error'])
+        check = acme['stream_check']
+        self.assertEqual(check['verdict'], VERDICT_LOGIN_REFUSED)
+        self.assertIn('refused the login', check['headline'])
+        self.assertEqual(check['channels'][0]['outcome'], 'refused')
+        self.assertEqual(len(acme['kept_off_by_user']), 1)
+        block = acme['kept_off_by_user'][0]
+        self.assertTrue(block['now'])
+        self.assertTrue(block['until'].endswith(('-06:00', '-05:00')), block['until'])
+        self.assertIn('last_7_days', acme)
+        text = json.dumps(out)
+        for secret in ('Zq9TokenAbc77', 's3cretpw'):
+            self.assertNotIn(secret, text)
+
+    def test_queries_do_not_grow_with_the_accounts(self):
+        from app.database import AccountStreamCheck, STREAM_CHECK_DONE
+        from tests.support.iocount import IOCounter, all_engines
+
+        def count():
+            with IOCounter(all_engines()) as c:
+                self.call('account_status')
+            return c.queries
+
+        def seed(n, start):
+            for i in range(n):
+                acc = make_account(name=f'Scale Provider {start + i}')
+                db.session.add(AccountStreamCheck(account_id=acc.id, trigger='manual',
+                                                  status=STREAM_CHECK_DONE, verdict='works'))
+            db.session.commit()
+
+        seed(1, 0)
+        count()
+        db.session.remove()
+        small = count()
+        seed(12, 1)
+        db.session.remove()
+        self.assertEqual(count(), small)
+
+    def test_one_account_by_name(self):
+        out = self.tool('account_status', {'account': 'Second Provider'})
+        self.assertEqual([a['name'] for a in out['accounts']], ['Second Provider'])
+        self.assertIsNone(out['accounts'][0]['stream_check'])
+        self.assertEqual(out['all_accounts']['total'], 2)
+
+
+class EpgFindingsTests(_GuideToolApp):
+    """epg_findings (dev/changelog/1813)."""
+
+    def test_stored_findings_in_words_and_one_channels_guide(self):
+        from app.database import EpgFinding, EPG_FINDING_NAME_MATCHES
+        source = make_epg_source(self.acc, name='Main Guide')
+        db.session.add(EpgFinding(account_id=self.acc.id, source_id=source.id,
+                                  kind=EPG_FINDING_NAME_MATCHES, count=7,
+                                  detail=json.dumps({'guided': 0, 'disagree': 0}),
+                                  found_at=datetime(2026, 1, 15, 18, 0)))
+        make_epg_entry(self.ch, title='Soon', offset_minutes=30)
+        db.session.commit()
+        out = self.tool('epg_findings', {'channel_id': self.ch.id})
+        self.assertEqual([a['account'] for a in out['accounts']], ['Acme IPTV'])
+        finding = out['accounts'][0]['findings'][0]
+        self.assertEqual((finding['source'], finding['kind']), ('Main Guide',
+                                                                 EPG_FINDING_NAME_MATCHES))
+        self.assertIn('7 channels with no guide', finding['finding'])
+        channel = out['channel']
+        self.assertEqual((channel['name'], channel['listings_next_24_hours']), ('WXYZ News', 1))
+        self.assertEqual([s['source'] for s in channel['sources']], ['Main Guide'])
+
+    def test_every_account_without_arguments(self):
+        out = self.tool('epg_findings')
+        self.assertEqual(sorted(a['account'] for a in out['accounts']),
+                         ['Acme IPTV', 'Second Provider'])
+        self.assertTrue(all(a['findings'] == [] for a in out['accounts']))
+
+    def test_an_unknown_channel_points_at_search(self):
+        result = self.call('epg_findings', {'channel_id': 999999})
+        self.assertTrue(result['isError'])
+        self.assertIn('search_guide', result['content'][0]['text'])
+
+
+class RecentLogTests(_RecordingToolApp):
+    """recent_log reads dvr.log through the support bundle's sanitizer
+    (support_bundle.log_records(), dev/changelog/1813)."""
+
+    def setUp(self):
+        super().setUp()
+        self.log_path = os.path.join(self.t._tmpdir, 'recent.log')
+        lines = [
+            '2026-01-15 03:00:00,000 [INFO] werkzeug: GET /api/nav-status',
+            '2026-01-15 03:00:01,000 [INFO] app.scheduler: Guide refresh started',
+            f'2026-01-15 03:00:02,000 [WARNING] app.accounts: Acme IPTV: could not fetch '
+            f'{PATH_TOKEN_URL}',
+            '2026-01-15 03:00:03,000 [ERROR] app.recorder: Recording 4 failed',
+            'Traceback (most recent call last):',
+            '  RuntimeError: boom',
+            '2026-01-15 04:00:00,000 [INFO] app.recorder: Recording 5 started',
+        ]
+        with open(self.log_path, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        cfg = _mcp_cfg()
+        cfg['logging'] = {'file': self.log_path}
+        self.t.sandbox_config(cfg)
+
+    def test_records_oldest_first_noise_dropped_urls_cut(self):
+        out = self.tool('recent_log')
+        self.assertEqual([r['source'] for r in out['records']],
+                         ['app.scheduler', 'app.accounts', 'app.recorder', 'app.recorder'])
+        self.assertIn('RuntimeError: boom', out['records'][2]['message'])
+        text = json.dumps(out)
+        self.assertNotIn('Zq9TokenAbc77', text)
+        self.assertNotIn('nav-status', text)
+        self.assertIn('Acme IPTV', text)
+
+    def test_level_source_and_contains(self):
+        self.assertEqual([r['level'] for r in self.tool('recent_log',
+                                                         {'min_level': 'WARNING'})['records']],
+                         ['WARNING', 'ERROR'])
+        self.assertEqual(len(self.tool('recent_log', {'source': 'app.recorder'})['records']), 2)
+        self.assertEqual(len(self.tool('recent_log', {'contains': 'GUIDE REFRESH'})['records']),
+                         1)
+
+    def test_contains_cannot_find_what_was_scrubbed(self):
+        """A search for a secret the sanitizer removed matches nothing, so the AI app cannot
+        use the search to confirm one."""
+        self.assertEqual(self.tool('recent_log', {'contains': 'Zq9TokenAbc77'})['matched'], 0)
+
+    def test_times_in_the_users_zone_and_a_window(self):
+        """dvr.log is stamped in the process's local clock; the tool converts it."""
+        with mock.patch.dict(os.environ, {'TZ': 'UTC'}):
+            import time
+            time.tzset()
+            self.addCleanup(time.tzset)
+            self.t.sandbox_config({**_mcp_cfg(), 'logging': {'file': self.log_path},
+                                   'display': {'timezone': 'America/Chicago'}})
+            out = self.tool('recent_log', {'since': '2026-01-14T21:30',
+                                           'until': '2026-01-14T22:30'})
+        # 04:00 UTC is 22:00 the day before in Chicago.
+        self.assertEqual([r['message'] for r in out['records']], ['Recording 5 started'])
+        self.assertEqual(out['records'][0]['time'], '2026-01-14T22:00:00-06:00')
+
+    def test_a_cap_says_how_many_matched(self):
+        out = self.tool('recent_log', {'limit': 1})
+        self.assertEqual((out['count'], out['matched']), (1, 4))
+        self.assertEqual(out['records'][0]['message'], 'Recording 5 started')
+        self.assertIn('4 records matched', out['note'])
+
+    def test_no_log_file_says_so(self):
+        self.t.sandbox_config({**_mcp_cfg(), 'logging': {'file': ''}})
+        out = self.tool('recent_log')
+        self.assertIn('logging.file is unset', out['problem'])
+
+    def test_a_bad_level_names_the_choices(self):
+        result = self.call('recent_log', {'min_level': 'LOUD'})
+        self.assertTrue(result['isError'])
+        self.assertIn('WARNING', result['content'][0]['text'])
 
 
 if __name__ == '__main__':
