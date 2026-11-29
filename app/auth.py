@@ -18,6 +18,7 @@ from collections import deque, namedtuple
 from datetime import datetime, timedelta
 
 from flask import current_app, g, jsonify, redirect, request, session, url_for
+from werkzeug.security import check_password_hash
 
 from .fmt_utils import length_words
 from .proxy_trust import parse_address
@@ -31,12 +32,13 @@ ALWAYS_OPEN = {'auth.login', 'auth.logout', 'static'}
 
 # Blueprints that enforce their own independent authentication in their own
 # before_request (e.g. routes/ha.py's X-API-Key gate for Home Assistant's polling
-# requests, which has no browser to carry a session cookie). Bypassed here by blueprint
+# requests, which has no browser to carry a session cookie; routes/ai_mcp.py's bearer key
+# for an AI app). Bypassed here by blueprint
 # name rather than by adding every one of its endpoints to ALWAYS_OPEN, so a route added
 # to that blueprint later inherits the bypass automatically instead of silently also
 # requiring a browser login on top of its own gate. Never add a blueprint here whose own
 # gate is not deny-by-default - this bypass trusts it completely.
-SELF_GATED_BLUEPRINTS = {'ha', 'output_feed'}
+SELF_GATED_BLUEPRINTS = {'ha', 'output_feed', 'mcp'}
 
 # The source key for the standing "enabled but no password" alert. One constant, not the
 # observing path's name, so startup and every settings save address the same row rather
@@ -99,6 +101,19 @@ def gate_active(auth_cfg: dict) -> bool:
     too (CLAUDE.md 'one flag, one meaning' - these are deliberately two conditions, not
     one variable). Never lock the owner out because the hash went missing."""
     return bool(auth_cfg.get('enabled')) and bool(auth_cfg.get('password_hash'))
+
+
+def api_key_ok(section_cfg: dict, supplied: str) -> bool:
+    """An integration's API key, for the self-gated blueprints (the Home Assistant API, the
+    MCP server). Same two-condition shape as gate_active(): 'enabled' alone proves nothing
+    without a stored key to check against, and a stored key without 'enabled' must not
+    authenticate either. check_password_hash compares in constant time."""
+    if not section_cfg.get('enabled'):
+        return False
+    api_key_hash = (section_cfg.get('api_key_hash') or '').strip()
+    if not api_key_hash or not supplied:
+        return False
+    return check_password_hash(api_key_hash, supplied)
 
 
 def gate_enabled_without_password(auth_cfg: dict) -> bool:

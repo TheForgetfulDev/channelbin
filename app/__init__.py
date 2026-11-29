@@ -173,6 +173,12 @@ def create_app(config_overrides=None, start_scheduler=True):
     # this is read once here, at app build time.
     app.config['SESSION_COOKIE_SECURE'] = bool(auth_cfg.get('cookie_secure'))
     csrf.init_app(app)
+    # The one CSRF exemption (CLAUDE.md, CSRF). The MCP route never reads the session cookie -
+    # its only credential is a bearer key in a header, which another site's page cannot attach
+    # without a CORS preflight the route never grants - so a token check there guards nothing
+    # and would refuse every AI app (app/routes/ai_mcp.py, dev/changelog/1811).
+    from .routes.ai_mcp import mcp_bp
+    csrf.exempt(mcp_bp)
 
     from .auth import wants_json as _wants_json
     from .profile_posters import MAX_REQUEST_BYTES

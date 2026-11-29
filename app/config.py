@@ -136,6 +136,7 @@ RESTART_REQUIRED_KEYS = {
 # copy on the dev box still carries it until app/__init__.py::_move_main_output_login runs.
 _SENSITIVE_EXACT_PATHS = {'flask.secret_key', 'auth.password_hash',
                           'integrations.home_assistant.api_key_hash',
+                          'integrations.mcp.api_key_hash',
                           'integrations.output_feed.password'}
 
 # One fixed mask string rendered by every settings READ surface for a sensitive leaf, and
@@ -560,6 +561,18 @@ _DEFAULTS = {
         'home_assistant': {
             'enabled': False,
             'api_key_hash': '',           # werkzeug scrypt hash - NEVER the plaintext
+        },
+        # The MCP server: an AI app the user already runs (Claude Code, LM Studio and the like)
+        # reads ChannelBin's data through it (app/routes/ai_mcp.py, dev/docs/DESIGN-ai-mcp.md).
+        # Off means not loaded: nothing imports the mcp package until a request arrives with
+        # this on, so turning it on needs no restart; turning it off stops it answering at
+        # once, and the memory the package took comes back at the next restart.
+        'mcp': {
+            'enabled': False,
+            'api_key_hash': '',           # werkzeug scrypt hash - NEVER the plaintext
+            # What the key may do: 'read' or 'read_write' (app/mcp_tools.py::SCOPES). Carried
+            # from the first key so write tools need no re-issued keys; only read tools exist.
+            'api_key_scope': 'read',
         },
         # The output feed: ChannelBin as an Xtream/M3U/XMLTV source an IPTV player adds as an
         # account, serving the TV Guide's channels and groups (app/output_feed.py,

@@ -276,6 +276,17 @@ integrations:
   home_assistant:
     enabled: false
     api_key_hash: ''
+  # The MCP server: lets an MCP app you already use (Claude Code is the one checked so far) read
+  # your ChannelBin's alerts, read-only, at http://<this server>:<port>/api/mcp with the header
+  # "Authorization: Bearer <key>". Off by default, and nothing of it is loaded until it is
+  # turned on. Turning it off stops it answering at once; the memory it used comes back at the
+  # next restart. No restart needed for any of these.
+  mcp:
+    enabled: false
+    # A hash of the key, never the key itself. Pick a long random key, then make its hash with:
+    #   python3 -c "from werkzeug.security import generate_password_hash as h; print(h('THE-KEY'))"
+    api_key_hash: ''
+    api_key_scope: read     # read (only read tools exist so far) or read_write
   # The output feed: ChannelBin as an Xtream Codes source an IPTV player (TiviMate and the like)
   # adds as an account. The player then sees the TV Guide - every channel and group in it
   # that was not taken off the output, with the guide's listings - and a group plays as one

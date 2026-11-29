@@ -20,6 +20,11 @@ from tests.support.app import make_test_app  # noqa: E402
 
 _MUTATING = {'POST', 'PUT', 'DELETE', 'PATCH'}
 
+#: The one CSRF exemption: the MCP route's only credential is a bearer key in a header and it
+#: never reads the session cookie (app/routes/ai_mcp.py, dev/changelog/1811). Its own refusals
+#: without that key are tests/test_mcp_server.py's.
+_CSRF_EXEMPT_ENDPOINTS = {'mcp.endpoint'}
+
 
 class CsrfSweepTests(unittest.TestCase):
     """CSRF is active (make_test_app does NOT disable it). Fire every mutating rule with
@@ -57,7 +62,7 @@ class CsrfSweepTests(unittest.TestCase):
         offenders = []
         for rule in self.t.app.url_map.iter_rules():
             methods = (rule.methods or set()) & _MUTATING
-            if not methods:
+            if not methods or rule.endpoint in _CSRF_EXEMPT_ENDPOINTS:
                 continue
             path = self._concrete_path(rule)
             method = 'POST' if 'POST' in methods else sorted(methods)[0]
@@ -68,6 +73,10 @@ class CsrfSweepTests(unittest.TestCase):
             if resp.status_code in (200, 404, 500):
                 offenders.append(f'{method} {path} -> {resp.status_code}')
         self.assertEqual(offenders, [], f'mutating routes not rejected without CSRF: {offenders}')
+
+    def test_every_exempt_endpoint_exists(self):
+        endpoints = {rule.endpoint for rule in self.t.app.url_map.iter_rules()}
+        self.assertEqual(_CSRF_EXEMPT_ENDPOINTS - endpoints, set())
 
 
 class CsrfEnvelopeTests(unittest.TestCase):

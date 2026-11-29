@@ -26,7 +26,7 @@ from ..channel_search import OTHER_NEW, OTHER_REMOVED
 from ..database import Alert, IgnoredAlertPattern
 from ..config import load_config
 from ..db_utils import retry_on_locked
-from ..tz_utils import format_local
+from ..tz_utils import format_local, get_display_tz, is_24h
 
 alerts_bp = Blueprint('alerts', __name__)
 
@@ -120,9 +120,9 @@ def _is_active_problem(a: Alert) -> bool:
     return a.dismissed_at is None and is_self_clearing(a.alert_type)
 
 
-def _alert_to_dict(a: Alert) -> dict:
+def _alert_to_dict(a: Alert, tz, h24: bool) -> dict:
     def _fmt(dt):
-        return format_local(dt, 'iso_datetime', none_value=None)
+        return format_local(dt, 'iso_datetime', none_value=None, tz=tz, h24=h24)
 
     link = _resolve_alert_link(a)
     return {
@@ -206,19 +206,31 @@ def alert_center():
                            early_fail_window=load_config()['watchdog']['early_fail_window_seconds'])
 
 
-@alerts_bp.route('/api/alerts')
-def api_alerts():
-    unread_only     = request.args.get('unread_only') == '1'
-    include_dismissed = request.args.get('include_dismissed') == '1'
-    limit           = min(request.args.get('limit', 100, type=int), 500)
+#: The most alerts one read returns, and how many when the caller does not say.
+ALERTS_LIMIT_MAX = 500
+ALERTS_LIMIT_DEFAULT = 100
 
+
+def alert_rows(unread_only: bool = False, include_dismissed: bool = False,
+               limit: int = ALERTS_LIMIT_DEFAULT) -> list:
+    """Alerts newest first, as `/api/alerts` returns them - the one query behind that route
+    and the MCP server's `alerts` tool (app/mcp_tools.py)."""
+    limit = max(1, min(limit, ALERTS_LIMIT_MAX))
     q = Alert.query.order_by(Alert.created_at.desc())
     if not include_dismissed:
         q = q.filter(Alert.dismissed_at.is_(None))
     if unread_only:
         q = q.filter(Alert.read_at.is_(None))
-    alerts = q.limit(limit).all()
-    return jsonify([_alert_to_dict(a) for a in alerts])
+    tz, h24 = get_display_tz(), is_24h()
+    return [_alert_to_dict(a, tz, h24) for a in q.limit(limit).all()]
+
+
+@alerts_bp.route('/api/alerts')
+def api_alerts():
+    return jsonify(alert_rows(
+        unread_only=request.args.get('unread_only') == '1',
+        include_dismissed=request.args.get('include_dismissed') == '1',
+        limit=request.args.get('limit', ALERTS_LIMIT_DEFAULT, type=int)))
 
 
 #: The banner's order, worst first. INFO is absent on purpose: it never reaches the banner
