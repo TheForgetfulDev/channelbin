@@ -5,6 +5,82 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.52.0 - 2026-11-29
+
+Arrange the IPTV output the way you want it, for everyone or for one login, and replace a
+channel your playlist dropped with the one that took its place. Game recordings check their
+channels before they start and move to another channel when one dies. Also hardening for the
+IPTV output's logins and public port.
+
+**Added**
+
+- A new Arrange page for the IPTV output. Give a channel, a channel group or a category a name
+  for the output only: every IPTV player shows it in the channel list, the categories, the
+  playlist and the guide, while the rest of ChannelBin keeps the real name.
+- The Arrange page also sets where things sit: move a category up or down, move a channel or
+  group into another category, make and delete categories of your own, and set the order of
+  the channels inside each category. The channel numbers players get follow your order; the TV
+  Guide keeps its own. A category keeps the same id after any change, so players don't lose
+  track of it. (#81)
+- One login can have its own arrangement: its own names, categories and order. It keeps only
+  what differs, so it follows everyone's arrangement everywhere else, and each difference can
+  be put back on its own.
+- A login can get every channel except the ones you pick, so a channel added to the output later
+  reaches it without editing the login.
+- Your own IPTV output login is now one row on the renamed Logins card, moved there with the
+  same username and password, so no TV has to be set up again. It has its own stream limit, and
+  two switches that only apply on the web UI's port: play straight from your IPTV provider at
+  home, and be told the whole reason a play is refused.
+- A Replacements page lists each channel a group or the guide still holds that the account's
+  last sync stopped listing, beside the channel carrying the same stream. Accepting one puts the
+  new channel in the old one's place in every group with the same switches, carries over the old
+  one's settings, and can count the old channel's health history. The menu and the Dashboard
+  show how many are waiting, channel and group pages and the TV Guide mark these channels,
+  channel search can filter on them, and an IPTV player with the old channel saved plays the
+  new one.
+- Two hours before a game recording, ChannelBin checks the channel it will start on and the
+  other channels carrying the game, in the order it would move along them, and checks again 20
+  minutes before if too few work. A recording whose own channel failed moves before it starts.
+- Channel it would use now opens a game's channel list: every channel carrying the game in
+  order, with its health score and latest check, and a Check channels button. A game
+  recording's page shows the same list. Each league chooses which of its games are checked on
+  their own.
+- Each league chooses the quality its games are recorded at and played at on the IPTV output,
+  on its Game time settings card. (#154)
+- A login can carry the host names of the reseller who sold it, and its streams go out on its
+  own host on every account holding it, so one account can stream through logins from two
+  resellers. A login's host that stops answering is flagged on every account holding it.
+
+**Changed**
+
+- Trusting a reverse proxy is set per port: the web UI and the IPTV output's public port each
+  have their own switch, and Settings takes a list of your proxy's addresses. A proxy that works
+  today keeps working after the upgrade, and ChannelBin flags the setup while the list is empty.
+  Wrong logins from many addresses at once raise an alarm on the IPTV Output page.
+- Each lockout after repeated wrong passwords is longer than the last for the same address,
+  from 5 minutes up to 24 hours, on the web login and the IPTV output. The IPTV Output page says
+  how long each address is out for and clears one address at a time.
+- An IPTV player on any login but your own is told only what kind of refusal it got, not the
+  full reason, which can name your pages, settings and folders.
+- A support bundle leaves out every IPTV output login's username and every internet address.
+- The IPTV output's guide, playlist and channel list are built at most once a minute for each
+  login's channels, so many players asking at once no longer slow every page.
+
+**Fixed**
+
+- A game recording whose channel dies moves to the next channel showing the game live, in or
+  out of a channel group, and no recording gives up on a dead stream while its window is still
+  open. (#152)
+- A stream that slows to a trickle counts as stalled: an IPTV output play moves to another
+  channel instead of holding a frozen picture, and a recording restarts its segment. (#153)
+- A player's HEAD request on a stream address no longer starts a play that holds a provider
+  connection.
+- The access log no longer shows an IPTV output login on redirects, wrong logins, missing
+  pages and other answers that were not a plain success.
+- An over-long id in a stream or logo address is refused instead of answering with an error.
+- Removing duplicate channels keeps each group member's switches and place.
+- The menus on an account's Hosts, Logins and EPG sources tables use the normal font.
+
 ## 0.51.0 - 2026-11-26
 
 The IPTV output can be shared: logins for other people, each with its own channels and
