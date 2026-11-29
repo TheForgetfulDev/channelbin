@@ -580,6 +580,24 @@ class EventPassTests(_Game):
         self.assertIsNone(last['recording_id'])
         self.assertTrue(all(t.pre_check_recording_id is None for t in ChannelTest.query.all()))
 
+    def test_the_run_names_the_channel_it_is_checking(self):
+        """dev/docs/BUGS.md 2026-11-28 10:11 PM: the list's progress line and its Checking now badge
+        read the tester's current channel, which a game check never set."""
+        lone, wide = self.supercars()
+        seen = []
+
+        def fake(app, channel_id, *a, **kw):
+            seen.append((channel_id, channel_tester.get_status()['current_channel_id'],
+                         game_check.running_pass(self.event.id, [])))
+            return self._fake_test(app, channel_id)
+
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake):
+            channel_tester.start_game_check(self.t.app, self.event.id, wait=True)
+        self.assertTrue(seen)
+        for channel_id, current, running in seen:
+            self.assertEqual(current, channel_id)
+            self.assertEqual(running['channel_id'], channel_id)
+
     def test_a_busy_tester_is_a_refusal_that_says_so(self):
         self.supercars()
         with channel_tester._lock:

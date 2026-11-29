@@ -1577,7 +1577,16 @@ def _game_check_walk(app, cands, wanted: int, max_checks: int, wait_seconds: flo
         if out_of_time is not None and out_of_time():
             p.stop = gc.STOP_TIME
             break
+        # The channel under test, as every other run kind sets it: the game's channel list and
+        # the health checks' widget name it from here (dev/docs/BUGS.md 2026-11-28 10:11 PM).
+        with _lock:
+            _state.current_phase = 'testing'
+            _state.current_channel_id = cand.channel_id
+            _state.current_channel_name = cand.name
+        _append_log('INFO', f'Game check: {cand.name} ({cand.account_name})')
         test_id = run_channel_test(app, cand.channel_id)
+        with _lock:
+            _state.current_channel_id = None
         if test_id is None:
             refused.add(cand.account_id)
             p.turns.append(gc.Turn(cand, gc.OUTCOME_REFUSED, _refusal_words(app, cand)))
