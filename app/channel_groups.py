@@ -1959,6 +1959,16 @@ def format_eligible_members(group, members, latest_by_channel) -> FormatSelectio
     reference = group.locked_format_key if group is not None else None
     if reference is None or not group_manages_format(group):
         return FormatSelection(list(members), [], False, None)
+    return filter_by_format(members, reference, latest_by_channel)
+
+
+def filter_by_format(members, reference, latest_by_channel) -> FormatSelection:
+    """format_eligible_members()' filter for any `reference` format key, a group's lock or a
+    league's quality choice for a game (app/game_quality.py): `members` measured at another
+    format are dropped, an untested one is never dropped, and zero survivors is the override
+    (the unfiltered list back, override=True). None filters nothing. Pure/DB-free."""
+    if reference is None:
+        return FormatSelection(list(members), [], False, None)
     keep, dropped = [], []
     for ch in members:
         key = format_key(latest_by_channel.get(ch.id))

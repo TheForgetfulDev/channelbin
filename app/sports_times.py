@@ -23,10 +23,12 @@ game (dev/changelog/1660). A recording made from the TV Guide or by hand keeps t
 
 The same per-league answers hold which of a league's games get their channels checked before they
 start (`check_games`, dev/changelog/1806): the checking is app/game_check.py's, and this is only
-where the choice is kept, beside the game-time answers on the same card.
+where the choice is kept, beside the game-time answers on the same card. So are the quality a game
+is recorded at and played at on the IPTV output (`record_quality`/`record_format`,
+`output_quality`/`output_format`, dev/changelog/1807), which app/game_quality.py applies.
 
 Stored in config.yaml under sports_data.game_times: `go_by`, `cover_both_minutes`, `wait_hours` and
-`check_games` for the default, and `leagues`, keyed by TheSportsDB's league id, holding only the answers a league
+`check_games`, the two quality answers and their formats for the default, and `leagues`, keyed by TheSportsDB's league id, holding only the answers a league
 changed. Written only through set_default(), set_league() and forget_league(), each under
 config_write_lock across its whole read-modify-write.
 """
@@ -78,8 +80,50 @@ def check_phrase(rule: str, one: str = 'game', many: str = 'games') -> str:
             CHECK_RECORDED_OUTPUT: f'checks recorded {many} and {many} on the IPTV output',
             CHECK_OUTPUT: f'checks {many} on the IPTV output', CHECK_OFF: f'checks no {many}'}[rule]
 
+#: The quality a game is recorded at, or played at on the IPTV output (app/game_quality.py): no
+#: format preference, one of a channel group's four format strategies (channel_groups.FORMAT_STRATEGIES,
+#: the same words), or one format a person chose (`*_format`).
+QUALITY_HEALTHIEST = 'healthiest'
+QUALITY_HIGHEST_RESOLUTION = 'highest_resolution'
+QUALITY_HIGHEST_BITRATE = 'highest_bitrate'
+QUALITY_MOST_CHANNELS = 'most_channels'
+QUALITY_BALANCED = 'balanced'
+QUALITY_FORMAT = 'format'
+QUALITIES = (QUALITY_HEALTHIEST, QUALITY_HIGHEST_RESOLUTION, QUALITY_HIGHEST_BITRATE, QUALITY_MOST_CHANNELS,
+             QUALITY_BALANCED, QUALITY_FORMAT)
+QUALITY_LABELS = {QUALITY_HEALTHIEST: 'Healthiest channel', QUALITY_HIGHEST_RESOLUTION: 'Highest resolution',
+                  QUALITY_HIGHEST_BITRATE: 'Highest bitrate', QUALITY_MOST_CHANNELS: 'Most channels',
+                  QUALITY_BALANCED: 'Balanced', QUALITY_FORMAT: 'A format you choose'}
+#: The answers by name, for a template to compare against rather than a re-typed word.
+QUALITY = {'HEALTHIEST': QUALITY_HEALTHIEST, 'HIGHEST_RESOLUTION': QUALITY_HIGHEST_RESOLUTION,
+           'HIGHEST_BITRATE': QUALITY_HIGHEST_BITRATE, 'MOST_CHANNELS': QUALITY_MOST_CHANNELS,
+           'BALANCED': QUALITY_BALANCED, 'FORMAT': QUALITY_FORMAT}
+#: The two sides a quality answer is for.
+SIDE_RECORD = 'record'
+SIDE_OUTPUT = 'output'
+SIDES = (SIDE_RECORD, SIDE_OUTPUT)
+
+
+def format_text(key) -> str:
+    """A format key (channel_groups.format_key: resolution, rounded fps) as config.yaml stores it,
+    "1920x1080@60"."""
+    return f'{key[0]}@{key[1]}'
+
+
+def parse_format(text):
+    """config.yaml's "1920x1080@60" as a format key, or None when it is not one."""
+    if not isinstance(text, str) or '@' not in text:
+        return None
+    res, _, fps = text.partition('@')
+    w, x, h = res.partition('x')
+    if not (x and w.isdecimal() and h.isdecimal() and fps.isdecimal() and int(fps) > 0):
+        return None
+    return (res, int(fps))
+
+
 _PATH = 'sports_data.game_times'
-_FIELDS = ('go_by', 'cover_both_minutes', 'wait_hours', 'check_games')
+_FIELDS = ('go_by', 'cover_both_minutes', 'wait_hours', 'check_games', 'record_quality', 'record_format',
+           'output_quality', 'output_format')
 
 
 @dataclass(frozen=True)
@@ -89,6 +133,10 @@ class Rule:
     cover_both_minutes: int
     wait_hours: int
     check_games: str = CHECK_RECORDED
+    record_quality: str = QUALITY_HEALTHIEST
+    record_format: object = None              # a format key under QUALITY_FORMAT, else None
+    output_quality: str = QUALITY_HEALTHIEST
+    output_format: object = None
     own: dict = field(default_factory=dict)   # the league's own answers, only those it changed
 
     @property
@@ -107,6 +155,17 @@ class Rule:
     def checks_by_default(self) -> bool:
         return 'check_games' not in self.own
 
+    def quality(self, side: str) -> str:
+        """The quality answer for `side` (SIDE_RECORD or SIDE_OUTPUT)."""
+        return {SIDE_RECORD: self.record_quality, SIDE_OUTPUT: self.output_quality}[side]
+
+    def quality_format(self, side: str):
+        """The format key chosen for `side` under QUALITY_FORMAT, else None."""
+        return {SIDE_RECORD: self.record_format, SIDE_OUTPUT: self.output_format}[side]
+
+    def quality_by_default(self, side: str) -> bool:
+        return f'{side}_quality' not in self.own
+
 
 def _section(cfg: dict) -> dict:
     return (cfg.get('sports_data') or {}).get('game_times') or {}
@@ -120,6 +179,11 @@ def _clean(raw: dict) -> dict:
         out['go_by'] = raw['go_by']
     if raw.get('check_games') in CHECK_GAMES:
         out['check_games'] = raw['check_games']
+    for side in SIDES:
+        if raw.get(f'{side}_quality') in QUALITIES:
+            out[f'{side}_quality'] = raw[f'{side}_quality']
+        if parse_format(raw.get(f'{side}_format')) is not None:
+            out[f'{side}_format'] = raw[f'{side}_format']
     for key, top in (('cover_both_minutes', MAX_COVER_BOTH_MINUTES), ('wait_hours', MAX_WAIT_HOURS)):
         value = raw.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= top:
@@ -134,21 +198,38 @@ class Rules:
     def __init__(self, cfg: dict = None):
         section = _section(cfg if cfg is not None else load_config())
         base = {k: config_default(f'{_PATH}.{k}') for k in _FIELDS}
-        self.default = Rule(**{**base, **_clean(section)})
+        self.default = _rule({**base, **_clean(section)}, {})
         # YAML reads an unquoted 4387 as an int, and the writer stores '4387': keyed by the string.
         self._own = {str(k): _clean(v) for k, v in (section.get('leagues') or {}).items() if isinstance(v, dict)}
 
     def of(self, league_tsdb_id) -> Rule:
         own = self._own.get(str(league_tsdb_id)) or {}
         d = self.default
-        return Rule(go_by=own.get('go_by', d.go_by),
-                    cover_both_minutes=own.get('cover_both_minutes', d.cover_both_minutes),
-                    wait_hours=own.get('wait_hours', d.wait_hours),
-                    check_games=own.get('check_games', d.check_games), own=dict(own))
+        values = {k: own.get(k, getattr(d, k)) for k in ('go_by', 'cover_both_minutes', 'wait_hours', 'check_games')}
+        for side in SIDES:
+            # A quality and its format go together: a league that chose its own quality chose its
+            # own format with it, and one on the default follows the default's format too.
+            if f'{side}_quality' in own:
+                values[f'{side}_quality'] = own[f'{side}_quality']
+                values[f'{side}_format'] = own.get(f'{side}_format')
+            else:
+                values[f'{side}_quality'] = d.quality(side)
+                values[f'{side}_format'] = format_text(d.quality_format(side)) if d.quality_format(side) else None
+        return _rule(values, own)
 
     def overrides(self) -> dict:
         """{TheSportsDB league id (str): its own answers}, only leagues that changed one."""
         return {k: dict(v) for k, v in self._own.items() if v}
+
+
+def _rule(values: dict, own: dict) -> Rule:
+    """A Rule from stored answers, the formats parsed into keys and dropped where the quality is not
+    QUALITY_FORMAT (a format left behind by an earlier choice means nothing)."""
+    values = dict(values)
+    for side in SIDES:
+        key = parse_format(values.get(f'{side}_format'))
+        values[f'{side}_format'] = key if values.get(f'{side}_quality') == QUALITY_FORMAT else None
+    return Rule(**values, own=dict(own))
 
 
 # ---------------------------------------------------------------------------
@@ -277,11 +358,30 @@ def problem(changes: dict, league: bool) -> str:
             if value not in CHECK_GAMES:
                 return f'Choose one of: {", ".join(check_labels().values())}.'
             continue
+        if key.endswith('_quality'):
+            if value not in QUALITIES:
+                return f'Choose one of: {", ".join(QUALITY_LABELS.values())}.'
+            continue
+        if key.endswith('_format'):
+            if value is not None and parse_format(value) is None:
+                return 'Choose a format from the list.'
+            continue
         top = MAX_COVER_BOTH_MINUTES if key == 'cover_both_minutes' else MAX_WAIT_HOURS
         unit = 'minutes' if key == 'cover_both_minutes' else 'hours'
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= top:
             return f'Give a whole number of {unit} from 0 to {top}.'
     return ''
+
+
+def _with_formats(changes: dict) -> dict:
+    """`changes` with a side's format cleared whenever its quality changes to anything but
+    QUALITY_FORMAT, or goes back to the default: a format belongs to the choice that named it."""
+    out = dict(changes)
+    for side in SIDES:
+        q = f'{side}_quality'
+        if q in changes and changes[q] != QUALITY_FORMAT and f'{side}_format' not in changes:
+            out[f'{side}_format'] = None
+    return out
 
 
 def set_default(changes: dict) -> Rule:
@@ -291,7 +391,7 @@ def set_default(changes: dict) -> Rule:
         raise ValueError(why)
     with config_write_lock:
         _cfg, file_cfg = load_for_edit()
-        for key, value in changes.items():
+        for key, value in _with_formats(changes).items():
             set_nested(file_cfg, f'{_PATH}.{key}', value)
         save_config(file_cfg)
     return Rules().default
@@ -322,7 +422,7 @@ def set_league(league_tsdb_id, changes: dict) -> Rule:
         leagues = {str(k): dict(v) for k, v in (_section(file_cfg).get('leagues') or {}).items()
                    if isinstance(v, dict)}
         own = leagues.get(key, {})
-        for field_name, value in changes.items():
+        for field_name, value in _with_formats(changes).items():
             if value is None:
                 own.pop(field_name, None)
             else:

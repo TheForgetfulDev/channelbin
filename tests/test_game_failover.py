@@ -284,5 +284,182 @@ class PlayTests(_Game):
         self.assertIsNone(play.member)
 
 
+class _Quality(_Game):
+    """A league's recording and IPTV output quality over the game's channels (app/game_quality.py,
+    dev/changelog/1807): the lone channel and the first wide one measured at 720p, the other two
+    at 1080p."""
+
+    def measured(self, ch, res, fps):
+        from tests.support.seed import make_channel_test
+        make_channel_test(ch, all_null=False, status='COMPLETED', resolution=res, fps=fps,
+                          bitrate_kbps=4000)
+        db.session.commit()
+
+    def setUp(self):
+        super().setUp()
+        self.lone, self.wide = self.supercars()
+        for ch in (self.lone, self.wide[0]):
+            self.measured(ch, '1280x720', 59.94)
+        for ch in self.wide[1:]:
+            self.measured(ch, '1920x1080', 59.94)
+
+    def quality(self, **answers):
+        self.t.sandbox_config({'sports_data': {'game_times': answers}})
+
+
+class QualityFailoverTests(_Quality):
+
+    def test_highest_resolution_passes_over_a_channel_measured_smaller(self):
+        self.quality(record_quality='highest_resolution')
+        rid = self.recording(self.lone)
+        moved, rec = self.fail_over(rid)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.wide[1].id, 'the 720p channel ahead of it is passed over')
+        [move] = self.moves(rid)
+        self.assertEqual(move['quality']['format'], '1920x1080@60')
+        self.assertEqual(move['quality']['passed_channel_ids'], [self.wide[0].id])
+        detail = RecordingEvent.query.filter_by(recording_id=rid, event_type=GROUP_FAILOVER).one().detail
+        self.assertIn("passed over 1 channel measured in another format than 1920x1080 @ 60", detail)
+
+    def test_no_format_preference_takes_the_order_as_it_is(self):
+        rid = self.recording(self.lone)
+        moved, rec = self.fail_over(rid)
+        self.assertEqual(rec.channel_id, self.wide[0].id)
+        self.assertEqual(self.moves(rid)[0]['quality']['passed_channel_ids'], [])
+
+    def test_a_chosen_format_nobody_carries_takes_the_best_anyway_and_says_so(self):
+        self.quality(record_quality='format', record_format='3840x2160@50')
+        rid = self.recording(self.lone)
+        moved, rec = self.fail_over(rid)
+        self.assertTrue(moved, 'zero survivors is an override, never a stop')
+        self.assertEqual(rec.channel_id, self.wide[0].id)
+        detail = RecordingEvent.query.filter_by(recording_id=rid, event_type=GROUP_FAILOVER).one().detail
+        self.assertIn('no channel left is in 3840x2160 @ 50', detail)
+        self.assertTrue(self.moves(rid)[0]['quality']['override'])
+
+    def test_a_recording_that_has_captured_keeps_its_format(self):
+        """Once a segment is probed the recording's pin holds its format, whatever the league's
+        quality now lands on (CLAUDE.md channel-group rules: a recording does not change format mid-run)."""
+        from tests.support.seed import make_segment
+        self.quality(record_quality='highest_resolution')
+        rid = self.recording(self.lone)
+        make_segment(db.session.get(Recording, rid), self.lone, self.now - timedelta(minutes=5), self.now,
+                     segment_number=1, probe_resolution='1280x720', probe_fps=59.94)
+        db.session.commit()
+        moved, rec = self.fail_over(rid)
+        self.assertEqual(rec.channel_id, self.wide[0].id, 'the 720p channel, in the format it started in')
+        self.assertFalse(self.moves(rid)[0]['pin_override'])
+        self.assertEqual(self.moves(rid)[0]['quality']['passed_channel_ids'], [])
+
+    def test_a_channel_its_group_passes_over_is_passed_over_here_too(self):
+        """The walk takes a group's channels directly, so the group's own format setting is read:
+        a channel it would never pick is passed over (dev/changelog/1807)."""
+        from tests.support.seed import make_channel_test
+        small = self.channel('CBS 29', 100)
+        big = self.channel('CBS 31', 10)
+        make_channel_test(small, all_null=False, status='COMPLETED', resolution='1280x720', fps=59.94)
+        make_channel_test(big, all_null=False, status='COMPLETED', resolution='1920x1080', fps=59.94)
+        make_group('Eagles CBS', members=[small, big], format_strategy='highest_resolution',
+                   format_resolution='1920x1080', format_fps=60)
+        db.session.commit()
+        for c in (small, big):
+            self.lists(c, self.wide_start, hours=3.5)
+        rid = self.recording(self.lone)
+        moved, rec = self.fail_over(rid)
+        self.assertIn(small.id, self.moves(rid)[0]['quality']['passed_channel_ids'])
+
+    def test_a_channel_never_checked_is_never_passed_over(self):
+        self.quality(record_quality='highest_resolution')
+        fresh = self.channel('Sport 7', 90)
+        self.lists(fresh, self.wide_start, hours=3.5)
+        rid = self.recording(self.lone)
+        moved, rec = self.fail_over(rid)
+        self.assertNotEqual(rec.channel_id, self.wide[0].id)
+        self.assertNotIn(fresh.id, self.moves(rid)[0]['quality']['passed_channel_ids'])
+
+
+class QualityPlayTests(_Quality):
+
+    def quality(self, **answers):
+        # One sandbox write: a second one replaces the first.
+        self.t.sandbox_config({'sports_data': {'game_times': answers},
+                               'integrations': {'output_feed': {'enabled': True, 'username': 'u',
+                                                                'password': 'p', 'mode': 'redirect'}}})
+
+    def play(self, **kw):
+        import app.output_feed as feed
+        from app.config import load_config
+        return feed.resolve_game_play(self.event, self.league, 1, 'race', load_config(), now=self.now, **kw)
+
+    def test_the_output_quality_passes_over_a_channel_in_another_format(self):
+        self.quality(output_quality='highest_resolution')
+        play = self.play()
+        self.assertEqual(play.member.id, self.wide[1].id)
+        self.assertIn('Not the first choice: 2 earlier channels measured in another format', play.picked)
+
+    def test_the_recording_quality_leaves_the_play_alone(self):
+        self.quality(record_quality='highest_resolution')
+        self.assertEqual(self.play().member.id, self.lone.id)
+
+    def test_with_nothing_in_the_format_usable_the_game_is_still_on(self):
+        self.quality(output_quality='highest_resolution')
+        play = self.play(exclude_ids=frozenset(ch.id for ch in self.wide[1:]))
+        self.assertEqual(play.member.id, self.lone.id)
+        self.assertIn('so this plays the best of them anyway', play.picked)
+
+
+class QualityListTests(_Quality):
+    """The game's channel list and Channel it would use say what the league's quality does
+    (dev/changelog/1807, mockup 69)."""
+
+    def test_the_list_names_each_side_and_marks_what_it_passes_over(self):
+        self.quality(record_quality='highest_resolution')
+        body = self.t.client.get(f'/api/sports/events/{self.event.id}/channels').get_json()
+        q = body['quality']
+        self.assertEqual((q['record']['choice'], q['record']['format']), ('highest_resolution', '1920x1080 @ 60'))
+        self.assertIn('the largest picture of 2 formats', q['record']['words'])
+        self.assertEqual(q['output']['choice'], 'healthiest')
+        self.assertIn('Chosen per league', q['settings'])
+        passed = {c['id']: c['passed'] for c in body['channels']}
+        self.assertIn('measured 1280x720 @ 60', passed[self.wide[0].id]['record'])
+        self.assertNotIn('output', passed[self.wide[0].id])
+        self.assertEqual(passed[self.wide[1].id], {})
+        self.assertIn('A check counts only channels in 1920x1080 @ 60', body['plan'])
+
+    def test_channel_it_would_use_says_a_passed_over_start_moves_after_the_check(self):
+        self.quality(record_quality='highest_resolution')
+        body = self.t.client.get(f'/api/sports/events/{self.event.id}/channel-now').get_json()
+        rec = body['record']
+        self.assertIsNotNone(rec['channel'], rec.get('why'))
+        self.assertEqual(rec['channel']['id'], self.lone.id, 'Record starts on the lone listing')
+        self.assertIn("which the league's recording quality (Highest resolution: 1920x1080 @ 60) passes over",
+                      rec['note'])
+        self.assertIn('the check before the game moves a recording', rec['note'])
+
+
+class GroupFormatOrderTests(_Game):
+    """A game's channels list a channel group's in the group's own order: the channels its format
+    setting keeps first, the ones it passes over after (dev/docs/BUGS.md 2026-11-29 @ 12:05:58 AM).
+    Prod's Saints at Bengals listed the 720p channels of a group locked to 1080p first."""
+
+    def test_a_group_s_channels_its_format_setting_passes_over_come_after_the_ones_it_keeps(self):
+        from tests.support.seed import make_channel_test
+        small = self.channel('CBS 29', 100)
+        big = self.channel('CBS 31', 90)
+        make_channel_test(small, all_null=False, status='COMPLETED', resolution='1280x720', fps=59.94)
+        make_channel_test(big, all_null=False, status='COMPLETED', resolution='1920x1080', fps=59.94)
+        make_group('Eagles CBS', members=[small, big], format_strategy='highest_resolution',
+                   format_resolution='1920x1080', format_fps=60)
+        db.session.commit()
+        for ch in (small, big):
+            self.lists(ch, self.lead_start)
+        found = recorder.event_failover_channels(self.event, now=self.now)
+        ids = [ch.id for ch in found.channels]
+        self.assertLess(ids.index(big.id), ids.index(small.id), 'the healthier 720p channel is not first')
+        self.assertEqual(found.group_passed[small.id], ('Eagles CBS', ('1920x1080', 60)))
+        self.assertNotIn(big.id, found.group_passed)
+        self.assertTrue({small.id, big.id} <= found.group_ids)
+
+
 if __name__ == '__main__':
     unittest.main()

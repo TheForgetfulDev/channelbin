@@ -379,7 +379,8 @@ def _game_time_changes(data: dict, league: bool) -> dict:
     sports_times.problem() to name."""
     out = {}
     for key, value in data.items():
-        if league and value in ('', None):
+        if (league or key.endswith('_format')) and value in ('', None):
+            # On Sports Schedules an empty format is "none chosen yet" (dev/changelog/1807).
             out[key] = None
         elif key in ('cover_both_minutes', 'wait_hours') and isinstance(value, str) and value.strip().isdecimal():
             out[key] = int(value.strip())
@@ -563,7 +564,17 @@ def event_channels(event_id):
     held = gc.held_recording_ids(event)
     return jsonify({
         'success': True, 'game': listed['game'], 'one': one, 'channels': listed['channels'],
-        'plan': gc.plan_words(event, one, cfg, many=sports_view.event_many(league, event)),
+        # The league's two quality choices over this game's channels (app/game_quality.py,
+        # dev/changelog/1807), and where they are set.
+        'quality': ({**listed['quality'],
+                     'settings': (f"Chosen per league, on {league.name if league else 'its league'}'s "
+                                  f"{one} time settings card. A channel group's channels follow the group's "
+                                  'own format setting.')}
+                    if listed['quality'] else None),
+        'plan': gc.plan_words(event, one, cfg, many=sports_view.event_many(league, event))
+        + (f" A check counts only channels in {listed['quality']['record']['format']}, the format a recording "
+           f"would take: it looks for {int(opts['passing_wanted'])} of those on different accounts."
+           if listed['quality'] and listed['quality']['record']['format'] else ''),
         'last': ({'at': f"{last['at'].isoformat()}Z", 'summary': last['summary'], 'manual': last['manual']}
                  if last else None),
         'running': gc.running_pass(event.id, held + ([rec.id] if rec is not None else [])),

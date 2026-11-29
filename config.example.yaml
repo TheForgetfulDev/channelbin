@@ -580,6 +580,10 @@ sports_data:                             # the schedules on the Sports Schedules
     cover_both_minutes: 90               # under both: starts this far apart or closer are one recording
     wait_hours: 24                       # go by the listing until this close to a game
     check_games: recorded                # whose channels are checked before they start: all, recorded, recorded_output, output or off
+    record_quality: healthiest           # the quality a game is recorded at: healthiest, highest_resolution, highest_bitrate, most_channels, balanced or format
+    record_format: null                  # under format: the one to record at, as 1920x1080@60
+    output_quality: healthiest           # the same choice for a sports channel on the IPTV output
+    output_format: null                  # under format: the one to play at
     leagues: {}                          # TheSportsDB league id -> its own answers, set on its league page
   skip_words:                            # words and lengths that keep a listing from counting as a game or race
     leagues: {}                          # TheSportsDB league id -> its added/removed words and lengths, set on its league page

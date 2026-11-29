@@ -1537,7 +1537,7 @@ def run_game_check(app, recording_id: int):
         if moves and unchanged:
             target = gc.move_target(p, own_id)
             if target is not None:
-                gc.move_recording(recording_id, own_id, target, cfg)
+                gc.move_recording(recording_id, own_id, target, cfg, p)
 
 
 def _game_check_walk(app, cands, wanted: int, max_checks: int, wait_seconds: float,
@@ -1548,13 +1548,26 @@ def _game_check_walk(app, cands, wanted: int, max_checks: int, wait_seconds: flo
     person presses Stop. A channel that passed within game_check.RECENT_PASS is counted, not
     checked; an account that refuses a connection is skipped with its other channels; a second
     check on one account waits the health checks' pause first. Each test is stamped with
-    `recording_id` (None for a game nobody's recording is being checked for)."""
+    `recording_id` (None for a game nobody's recording is being checked for).
+
+    Under a league's recording quality (`cands.judge`, game_check.PassJudge, dev/changelog/1807)
+    only a channel that worked in the format it lands on counts toward `wanted`, and that format is
+    worked out again after each check, in an app context of its own. A choice that compares formats
+    (PassJudge.compares) spends the whole `max_checks` instead of stopping at `wanted`."""
     from . import game_check as gc
     p = gc.Pass()
+    judge = getattr(cands, 'judge', None)
+
+    def _judge():
+        if judge is not None:
+            with app.app_context():
+                p.quality = judge.refresh()
+
+    _judge()
     refused = set()
     checked_accounts = set()
     for cand in cands:
-        if len(p.working_accounts()) >= wanted:
+        if len(p.working_accounts()) >= wanted and not (judge is not None and judge.compares):
             break
         if _is_stop_requested():
             p.stop = gc.STOP_STOPPED
@@ -1593,6 +1606,7 @@ def _game_check_walk(app, cands, wanted: int, max_checks: int, wait_seconds: flo
             continue
         checked_accounts.add(cand.account_id)
         p.turns.append(_game_check_turn(app, cand, test_id, recording_id, cfg))
+        _judge()
         with _lock:
             _state.completed_channels += 1
     if len(p.working_accounts()) >= wanted:
@@ -1676,7 +1690,9 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
                     return (begins - datetime.utcnow()).total_seconds() < worst_case + min_margin
                 out_of_time = _late
             else:
-                cands = [c for c in gc.candidates(rec, None, cfg, now) if c.channel_id != own_id]
+                listed = gc.candidates(rec, None, cfg, now)
+                cands = gc.CandidateList(c for c in listed if c.channel_id != own_id)
+                cands.judge = listed.judge
         except Exception:
             # Guarded because the run is registered: a raise here would carry is_running and the
             # admission ticket out with no teardown (dev/changelog/679).
@@ -1757,7 +1773,7 @@ def _finish_game_check(app, event_id, recording_id, game, p, wanted, max_checks,
     if still:
         target = gc.move_target(p, own_id)
         if target is not None:
-            gc.move_recording(recording_id, own_id, target, cfg)
+            gc.move_recording(recording_id, own_id, target, cfg, p)
 
 
 def _refusal_words(app, cand) -> str:

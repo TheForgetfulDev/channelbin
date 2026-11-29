@@ -1827,8 +1827,11 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
                              f'none of those listings is one Record would pick for it')
             return play
     blocked = blocked_account_ids_now()
+    from .game_quality import SIDE_OUTPUT, choice_for
+    quality, report = choice_for(found.event, SIDE_OUTPUT, cfg), {}
     play.member, why, source = (_sports_member(sources, blocked, allowed, exclude_ids,
-                                               live=True, viewer_id=viewer_id)
+                                               live=True, viewer_id=viewer_id, quality=quality, report=report,
+                                               cfg=cfg)
                                 if sources else (None, None, None))
     if play.member is None and found.ended:
         # Every channel listing the game now failed or cannot be used: a channel whose listing of
@@ -1837,7 +1840,8 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
         later = game_sources(found.event.id, now, cfg, listings=found.ended)
         if later is not None and later.sources:
             member, later_why, _source = _sports_member(later.sources, blocked, allowed, exclude_ids,
-                                                        live=True, viewer_id=viewer_id)
+                                                        live=True, viewer_id=viewer_id, quality=quality,
+                                                        cfg=cfg)
             if member is not None:
                 play.member = member
                 play.picked = (f'No channel whose guide lists {game} now could be used, so this is one '
@@ -1853,11 +1857,30 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
     if play.member is None:
         play.why_none = sports_drop_words(why, game, named=found.named is not None)
         play.own_accounts = why == _DROP_LOGIN
+    elif report.get('override') or report.get('skipped'):
+        play.picked = quality_words(report)
     elif picked.why is not None:
         # The reason is the first choice's; a play that walked past it says that instead.
         play.picked = (picked.why.text if source is sources[0]
                        else 'Not the first choice: an earlier channel in the order could not be used.')
     return play
+
+
+def quality_words(report: dict) -> str:
+    """What the league's IPTV output quality did to a play's pick (_sports_member()'s `report`), or
+    '' when it did nothing."""
+    from .fmt_utils import counted
+    verdict = report.get('verdict')
+    if verdict is None:
+        return ''
+    if report.get('override'):
+        return (f"No channel that could be used is in {verdict.format_words()}, the league's IPTV output "
+                f'quality ({verdict.choice.label}), so this plays the best of them anyway.')
+    skipped = report.get('skipped') or []
+    if skipped:
+        return (f'Not the first choice: {counted(len(skipped), "earlier channel")} measured in another format '
+                f"than {verdict.format_words()}, the league's IPTV output quality ({verdict.choice.label}).")
+    return ''
 
 
 def resolve_game_play(event, league, feed_id: int, label: str, cfg: dict, exclude_ids=frozenset(),
@@ -1902,18 +1925,18 @@ def sports_drop_words(why: str, game: str, named: bool = False) -> str:
     }[why]
 
 
-def sports_member_now(sources, blocked, allowed) -> tuple:
+def sports_member_now(sources, blocked, allowed, quality=None, report=None, cfg=None) -> tuple:
     """(the channel a sports channel's play would take right now from `sources` - game_sources()'
     order - or None, the _DROP_* that says why none, and the showing it came from - a group's when
     the channel is a group's member). The tune-in's own walk with nothing yet
     failed, so a page can ask "what would play" without a play (dev/changelog/1639). `allowed` None
     leaves the IPTV output's account allowlist out, which is the member a recording of a group
-    would start on. Reads only."""
-    return _sports_member(sources, blocked, allowed, frozenset())
+    would start on. `quality` and `report` are _sports_member()'s. Reads only."""
+    return _sports_member(sources, blocked, allowed, frozenset(), quality=quality, report=report, cfg=cfg)
 
 
 def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
-                   viewer_id=None) -> tuple:
+                   viewer_id=None, quality=None, report=None, cfg=None) -> tuple:
     """(the first channel down `sources` - auto_rules._Showing in game_sources()' order - that
     this play may use, or None; the _DROP_* that says why none could, else ''; and the showing it
     came from, or None). A group counts once, at its first showing. A fixed handful of queries,
@@ -1922,8 +1945,15 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     `live` is a play's own pick: inside a group it prefers a member on an account with a
     connection free for the play (_viewer_standing), as a recording's start does. Off, a page
     asking what would play is told the member a recording would start on with every account
-    free. The order between sources is game_sources()' either way - the order Record takes."""
-    from .channel_groups import member_eager_options, serving_member
+    free. The order between sources is game_sources()' either way - the order Record takes.
+
+    `quality` is the league's IPTV output quality (game_quality.Choice, dev/changelog/1807): a
+    single channel measured in another format than the one it lands on over these channels is
+    passed over, a channel group choosing by its own format setting. When nothing usable is left
+    the walk goes again without it, so the game is still on. `report`, a dict when handed one, is
+    filled with 'verdict' (game_quality.Verdict or None), 'skipped' (the channels passed over
+    before the answer) and 'override' (the answer came from that second walk)."""
+    from .channel_groups import member_eager_options
     from .database import Channel, ChannelGroup
     from .routes.channel_tests import _latest_tests_by_channel
     group_ids = sorted({s.group_id for s in sources if s.group_id is not None})
@@ -1936,7 +1966,30 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     standing = (_viewer_standing({m.channel.account_id for g in groups.values() for m in g.memberships
                                   if m.channel is not None}, viewer_id)
                 if live and groups else None)
-    drops, seen = set(), set()
+    verdict = None
+    if quality is not None and quality.filters:
+        from .game_quality import judge, load_window
+        members_of = [m.channel for g in groups.values() for m in g.memberships if m.channel is not None]
+        everyone = list(singles.values()) + members_of
+        verdict = judge(quality, everyone, latest, frozenset(c.id for c in members_of),
+                        load_window([c.id for c in everyone], quality, cfg))
+    found = _sports_walk(sources, groups, singles, latest, blocked, allowed, exclude_ids, standing,
+                         verdict.passed_ids if verdict is not None else frozenset())
+    if report is not None:
+        report.update(verdict=verdict, skipped=found[3], override=False)
+    if found[0] is None and found[3]:
+        found = _sports_walk(sources, groups, singles, latest, blocked, allowed, exclude_ids, standing,
+                             frozenset())
+        if report is not None:
+            report['override'] = found[0] is not None
+    return found[:3]
+
+
+def _sports_walk(sources, groups, singles, latest, blocked, allowed, exclude_ids, standing, passed) -> tuple:
+    """_sports_member()'s walk down `sources` once: (member or None, the _DROP_* why, its showing,
+    the single channels in `passed` it went past)."""
+    from .channel_groups import serving_member
+    drops, seen, skipped = set(), set(), []
     for s in sources:
         key = ('group', s.group_id) if s.group_id is not None else ('channel', s.channel_id)
         if key in seen:
@@ -1962,7 +2015,7 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
                 if member is not None:
                     break
             if member is not None:
-                return member, '', s
+                return member, '', s, skipped
             drops.add(_DROP_FAILED)
             continue
         ch = singles.get(s.channel_id)
@@ -1975,12 +2028,18 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
             drops.add(_drop_allowed(allowed))
         elif ch.id in exclude_ids:
             drops.add(_DROP_FAILED)
+        elif ch.id in passed:
+            # Usable, but in another format than the league's IPTV output quality: the walk
+            # comes back to it only when nothing in that format can be used.
+            skipped.append(ch)
         else:
-            return ch, '', s
+            return ch, '', s, skipped
+    if skipped:
+        return None, '', None, skipped
     for why in (_DROP_FAILED, _DROP_LOGIN, _DROP_ALLOWED, _DROP_BLOCKED, _DROP_OTHER_GAME, _DROP_RECORDING,
                 _DROP_GONE):
         if why in drops:
-            return None, why, None
+            return None, why, None, skipped
     raise ValueError('_sports_member was handed no sources')
 
 
