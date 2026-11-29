@@ -393,6 +393,10 @@ def api_settings_field():
         # Per stereo pair since dev/changelog/1184: a 5.1 source gets three times this.
         'recording.post_process.audio_bitrate_kbps': (32, 320),
         'channel_testing.window.dispatch_interval_minutes': (1, None),
+        # A pass that wants no working channel, or may make no check, is the switch turned off.
+        'channel_testing.game_check.passing_wanted': (1, None),
+        'channel_testing.game_check.max_checks': (1, None),
+        'channel_testing.game_check.lead_minutes': (1, None),
         'sports_data.call_spacing_seconds': (8, None),  # sports_data.MIN_WAIT_SECONDS
         'sports_data.call_jitter_seconds': (0, None),
         'sports_data.horizon_days': (1, 90),

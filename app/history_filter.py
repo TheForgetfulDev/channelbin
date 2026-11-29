@@ -60,6 +60,7 @@ RECORDING_BUCKETS = {
     dbm.GROUP_FAILOVER: 'stream', dbm.RECORDING_HOST_ROLLED: 'stream',
     dbm.RECORDING_LOGIN_REFUSED: 'stream', dbm.RECORDING_REPOINTED: 'stream',
     dbm.RECORDING_MOVED_FOR_CONNECTION: 'stream',
+    dbm.RECORDING_MOVED_AFTER_CHECK: 'stream',
     dbm.RECORDING_URL_RERESOLVED: 'stream', dbm.FAST_DELIVERY_DETECTED: 'stream',
     dbm.CAPTURE_PACING_ENABLED: 'stream', dbm.CAPTURE_VIDEO_STOPPED: 'stream',
     dbm.CAPTURE_VIDEO_RESUMED: 'stream', dbm.SEGMENT_DISCARDED: 'stream',

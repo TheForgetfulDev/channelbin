@@ -57,6 +57,7 @@ SAMPLE_IDS = {
     ('schedule_dead_stream_retry', "f'retry_{recording_id}'"): ['retry_{rec}'],
     ('_schedule_precheck_job', "f'precheck_{recording_id}'"): ['precheck_{rec}'],
     ('reschedule_precheck', "f'precheck_{recording_id}'"): ['precheck_{rec}'],
+    ('reschedule_game_check', "f'gamecheck_{recording_id}'"): ['gamecheck_{rec}'],
     ('reschedule_recording_start', "f'start_{recording_id}'"): ['start_{rec}'],
     ('reschedule_recording_resume', "f'resume_{recording_id}'"): ['resume_{live}'],
     ('reschedule_recording_stop', "f'stop_{recording_id}'"): ['stop_{rec}'],
@@ -161,7 +162,7 @@ class EveryScheduledJobIsNamedTests(unittest.TestCase):
         row_ids = {item['id'] for item in items}
         # A recording's stop and side jobs are lines on its row, and the running one's row
         # is named for its state, so those ids are not rows of their own.
-        on_recording_rows = {f'stop_{rec.id}', f'precheck_{rec.id}', f'retry_{rec.id}',
+        on_recording_rows = {f'stop_{rec.id}', f'precheck_{rec.id}', f'gamecheck_{rec.id}', f'retry_{rec.id}',
                              f'stop_{live.id}', f'resume_{live.id}'}
         self.assertIn(f'active_{live.id}', row_ids)
         for job_id in sorted(ids - on_recording_rows):

@@ -395,7 +395,10 @@ def schedule_recording(app, recording_id: int, start_time: datetime, stop_time: 
         id=f'stop_{recording_id}',
         replace_existing=True,
     )
-    _schedule_precheck_job(recording_id, start_time)
+    from .config import load_config
+    cfg = load_config()
+    _schedule_precheck_job(recording_id, start_time, cfg)
+    _schedule_game_check_job(recording_id, start_time, cfg)
     log.info('Scheduled recording %d: start=%s stop=%s', recording_id, start_time, stop_time)
 
 
@@ -468,7 +471,7 @@ def unschedule_recording(recording_id: int):
     _clear_job_error('start', recording_id)
     _clear_job_error('stop', recording_id)
     for job_id in (f'start_{recording_id}', f'stop_{recording_id}', f'precheck_{recording_id}',
-                   f'retry_{recording_id}', f'resume_{recording_id}'):
+                   f'gamecheck_{recording_id}', f'retry_{recording_id}', f'resume_{recording_id}'):
         remove_job_if_exists(job_id)
     _release_unstarted_seat(recording_id)
 
@@ -529,15 +532,14 @@ def _dead_stream_retry_job(recording_id):
         fire_dead_stream_retry(_app, recording_id)
 
 
-def _schedule_precheck_job(recording_id: int, start_time: datetime):
+def _schedule_precheck_job(recording_id: int, start_time: datetime, cfg: dict):
     """Register precheck_<id> at start_time - pre_check.lead_minutes (DESIGN-prerecord-
     checks.md §3). Registered unconditionally, enabled-or-not - the enable decision happens
     at fire time from a fresh load_config(), same runtime-read pattern as the retention job,
     so toggling the feature applies to already-scheduled recordings with no job surgery. If
     the lead has already passed, register at now instead - the margin guard inside
     run_pre_check decides at fire time whether it's still viable."""
-    from .config import load_config
-    lead = load_config().get('channel_testing', {}).get('pre_check', {}).get('lead_minutes', 15)
+    lead = cfg.get('channel_testing', {}).get('pre_check', {}).get('lead_minutes', 15)
     run_date = start_time - timedelta(minutes=lead)
     now = datetime.utcnow()
     if run_date < now:
@@ -568,6 +570,50 @@ def reschedule_precheck(recording_id: int, run_date: datetime):
         run_date=run_date,
         args=[recording_id],
         id=f'precheck_{recording_id}',
+        replace_existing=True,
+    )
+
+
+def _schedule_game_check_job(recording_id: int, start_time: datetime, cfg: dict):
+    """Register gamecheck_<id> at start_time - game_check.lead_minutes (app/game_check.py,
+    dev/changelog/1805). Registered for every recording, as precheck_<id> is: whether the
+    recording is of a game, and whether the check is on, is decided when it fires, so a
+    recording linked to a game after it was scheduled is checked too. A lead already passed
+    registers it at now; the margin guard decides whether it is still viable."""
+    from .game_check import settings
+    lead = settings(cfg)['lead_minutes']
+    run_date = max(start_time - timedelta(minutes=int(lead)), datetime.utcnow())
+    reschedule_game_check(recording_id, run_date)
+
+
+def _game_check_job(recording_id):
+    # A thread of its own: one pass can hold the tester for several minutes, and the
+    # scheduler's pool is what starts recordings.
+    threading.Thread(target=_run_game_check_logged, args=(recording_id,), daemon=True,
+                     name=f'game-check-{recording_id}').start()
+
+
+def _run_game_check_logged(recording_id):
+    """run_game_check on its thread, a raise logged where the log and its alerts see it rather
+    than lost to stderr (the bare-thread case dev/changelog/722 fixed for Test now)."""
+    from .channel_tester import run_game_check
+    try:
+        run_game_check(_app, recording_id)
+    except Exception:
+        log.exception('Recording %d: its game check raised', recording_id,
+                      extra={'recording_id': recording_id})
+
+
+def reschedule_game_check(recording_id: int, run_date: datetime):
+    """(Re-)register gamecheck_<id> at run_date: its first pass, a tester-busy retry, or the
+    last pass before the start. replace_existing keeps one pending job under the id
+    unschedule_recording removes."""
+    _add_job(
+        func=_game_check_job,
+        trigger='date',
+        run_date=run_date,
+        args=[recording_id],
+        id=f'gamecheck_{recording_id}',
         replace_existing=True,
     )
 

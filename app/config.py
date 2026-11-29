@@ -960,6 +960,17 @@ _DEFAULTS = {
             'retry_minutes': 5,           # tester-busy retry cadence (0 = skip instead of retry)
             'min_margin_seconds': 60,     # extra slack required beyond worst-case test duration
         },
+        # Checking a recorded game's channels before it starts (app/game_check.py,
+        # dev/changelog/1805): the recording's own channel, then the game's channels in the
+        # order it would move along them. On by default - it is what keeps a game recording
+        # off a dead channel nobody had checked. It shares pre_check's retry_minutes and
+        # min_margin_seconds, and a game recording gets this check instead of pre_check's.
+        'game_check': {
+            'enabled': True,
+            'lead_minutes': 120,          # first pass this long before recording start
+            'passing_wanted': 2,          # stop once this many have worked, each on its own account
+            'max_checks': 6,              # the most checks one pass makes
+        },
         # Maintenance window for recurring health checks marked recur_use_window=True
         # (app/check_window.py): the dispatcher runs them back-to-back inside this
         # display-timezone clock range instead of at an exact time, so they can never
