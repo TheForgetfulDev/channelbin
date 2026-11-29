@@ -13,12 +13,13 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import secrets
 import threading
 from collections import deque, namedtuple
 from datetime import datetime, timedelta
 
 from flask import current_app, g, jsonify, redirect, request, session, url_for
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from .fmt_utils import length_words
 from .proxy_trust import parse_address
@@ -114,6 +115,13 @@ def api_key_ok(section_cfg: dict, supplied: str) -> bool:
     if not api_key_hash or not supplied:
         return False
     return check_password_hash(api_key_hash, supplied)
+
+
+def new_api_key() -> tuple:
+    """(key, hash) for an integration's API key (the Home Assistant API, the MCP server): the key
+    goes to the user once and is never stored or logged; only the hash is kept."""
+    key = secrets.token_hex(32)
+    return key, generate_password_hash(key)
 
 
 def gate_enabled_without_password(auth_cfg: dict) -> bool:

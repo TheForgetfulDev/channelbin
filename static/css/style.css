@@ -1680,9 +1680,11 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .clone-type-opt input[type=radio] { accent-color: var(--accent); margin-right: 4px; }
 
 /* A notice whose text sits beside an action button rather than above it. The text takes the
-   width, so the button sits at the right edge however short the sentence is. */
-.notice-act { display: flex; align-items: flex-start; gap: 12px; }
-.notice-act > :first-child { flex: 1; min-width: 0; }
+   width, so the button sits at the right edge however short the sentence is. When the text
+   would get narrower than its basis the button wraps under it: without the wrap a phone
+   squeezed the text to a 71px column beside a long button (dev/docs/BUGS.md 2026-11-29). */
+.notice-act { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+.notice-act > :first-child { flex: 1 1 14rem; min-width: 0; }
 .notice-act > .btn, .notice-act > .notice-btns { flex-shrink: 0; }
 .notice-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 
@@ -5110,6 +5112,23 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .of-conn .v { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--fs-md); overflow-wrap: anywhere; }
 .of-conn .a { flex: none; display: flex; gap: 6px; }
 .of-conn-foot { margin-top: 10px; }
+
+/* A file or a command to paste as written, with its Copy button at the top right
+   (templates/ai_mcp.html, mockup 70, dev/changelog/1815). Wraps rather than scrolling, so a
+   phone shows all of it; the right padding keeps the text clear of the button. */
+.code-snip { position: relative; margin: 8px 0 6px; }
+.code-snip pre {
+  margin: 0; padding: 10px 12px; padding-right: 5.5rem; background: var(--bg2);
+  border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
+  font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.55; color: var(--text);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.code-snip .btn { position: absolute; top: 6px; right: 6px; }
+
+/* The AI MCP page (templates/ai_mcp.html): the IPTV Output page's shell; these are what it adds.
+   The key, the one time it is shown, is an .of-conn row inside a notice. */
+.ai-key-once .of-conn { border-bottom: none; padding: 8px 0 2px; }
+@media (min-width: 961px) { .ai-when { width: 1%; white-space: nowrap; color: var(--text-muted); } }
 
 /* The channel list's tools sit inside the card, so the toolbar's page margins come off. */
 .of-tools { margin: 8px 0 10px; }

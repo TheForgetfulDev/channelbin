@@ -121,7 +121,9 @@ def _times(n: int) -> str:
     return 'once' if n == 1 else f'{n} times'
 
 
-def _address(cfg: dict, host_url: str) -> dict:
+def address(cfg: dict, host_url: str) -> dict:
+    """Where a connect detail points: ChannelBin's address from Settings when set, else the
+    address the page was opened on, and which of the three that is (ADDRESS_*)."""
     stored = public_url(cfg)
     base = stored or host_url.rstrip('/')
     if stored:
@@ -1049,10 +1051,10 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
     views = [_row_view(r, accounts, blocked, allowed, sports, carrying, watching, now, tz, h24, window, fcfg,
                        described)
              for r in rows]
-    address = _address(cfg, host_url)
+    where = address(cfg, host_url)
     max_viewers = int(fcfg.get('max_viewers') or 1)
     logins = _logins(output_feed.live_sessions() if state == STATE_ON else [], rows, accounts)
-    connect = _connect(logins, address['base'])
+    connect = _connect(logins, where['base'])
     public = _public(fcfg, connect['server'], tz, h24)
     # The public port relays every play on it, whatever the mode (dev/changelog/1761).
     public_relays = public['serving'] and mode != output_feed.MODE_PROXY
@@ -1066,8 +1068,8 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
                         or any(not login['provider_direct'] for login in logins)),
         'redirects_some': output_feed.redirects_some(fcfg),
         'dormant': state != STATE_ON, 'mask': MASK_SENTINEL, 'bounds': output_feed.SETTING_BOUNDS,
-        'address': address, 'proxy': proxy, 'channels_per_page': CHANNELS_PER_PAGE,
-        'address_notice': {'hidden': address['state'] == ADDRESS_UNSET and address_notice_hidden(),
+        'address': where, 'proxy': proxy, 'channels_per_page': CHANNELS_PER_PAGE,
+        'address_notice': {'hidden': where['state'] == ADDRESS_UNSET and address_notice_hidden(),
                            'pref': ADDRESS_NOTICE_PREF, 'version': ADDRESS_NOTICE_VERSION},
         'connect': connect,
         'public': public,

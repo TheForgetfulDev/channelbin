@@ -59,13 +59,13 @@ NAV_LABELS = [
     'Get started',
     'Dashboard', 'TV Guide', 'Search', 'Recordings',
     'Channel Groups', 'Hide Channels', 'Tags', 'EPG Manager', 'Sports Schedules', 'IPTV Output',
-    'Accounts', 'Auto-record', 'Recording Profiles', 'Health Check Profiles',
+    'Accounts', 'Auto-record', 'Recording Profiles', 'Health Check Profiles', 'AI MCP',
     'Alerts', 'Readiness', 'Jobs', 'Logs', 'Maintenance', 'Settings',
 ]
 
 # The folding sections, in order: (key, heading, the labels of the links inside).
 NAV_SECTIONS = [
-    ('setup', 'Setup', ['Accounts', 'Auto-record', 'Recording Profiles', 'Health Check Profiles']),
+    ('setup', 'Setup', ['Accounts', 'Auto-record', 'Recording Profiles', 'Health Check Profiles', 'AI MCP']),
     ('system', 'System', ['Alerts', 'Readiness', 'Jobs', 'Logs', 'Maintenance', 'Settings']),
 ]
 # The one section that does not fold (dev/changelog/1372).

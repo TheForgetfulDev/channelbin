@@ -283,8 +283,8 @@ integrations:
   # next restart. No restart needed for any of these.
   mcp:
     enabled: false
-    # A hash of the key, never the key itself. Pick a long random key, then make its hash with:
-    #   python3 -c "from werkzeug.security import generate_password_hash as h; print(h('THE-KEY'))"
+    # A hash of the key, never the key itself. The AI MCP page under Setup generates the key,
+    # shows it once and saves this; it turns the server on and off there too.
     api_key_hash: ''
     api_key_scope: read     # read (only read tools exist so far) or read_write
   # The output feed: ChannelBin as an Xtream Codes source an IPTV player (TiviMate and the like)

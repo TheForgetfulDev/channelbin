@@ -4908,6 +4908,27 @@ def _m109_default_4k_tag(conn, cur):
     log.info('Added the built-in 4k tag')
 
 
+def _m162_mcp_events(conn, cur):
+    """mcp_events: what AI apps asked the MCP server for, what it refused, and what was changed
+    on the AI MCP page (app/mcp_history.py, dev/changelog/1815). No backfill: nothing was kept
+    before this. Re-runnable from the top: IF NOT EXISTS."""
+    cur.executescript("""
+        CREATE TABLE IF NOT EXISTS mcp_events (
+            id INTEGER NOT NULL PRIMARY KEY,
+            kind VARCHAR(16) NOT NULL,
+            at DATETIME NOT NULL,
+            first_at DATETIME NOT NULL,
+            address VARCHAR(64) NOT NULL DEFAULT '',
+            client VARCHAR(100) NOT NULL DEFAULT '',
+            tool VARCHAR(64) NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT '',
+            count INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE INDEX IF NOT EXISTS ix_mcp_events_at ON mcp_events (at);
+    """)
+    conn.commit()
+
+
 SCHEMA_MIGRATIONS = [
     (1,'baseline: pre-versioning additive migrations + backfills', _m001_baseline),
     (2, 'recordings: program_title/program_sub_title snapshot columns + backfill', _m002_program_title),
@@ -5230,6 +5251,7 @@ SCHEMA_MIGRATIONS = [
           'one IPTV output login has of its own in the arrangement', _m160_output_login_arrangement),
     (161, 'sports_events.channel_check_at + channel_check: the last check of a game\'s channels',
      _m161_sports_channel_check),
+    (162, 'mcp_events: the AI MCP page\'s History', _m162_mcp_events),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

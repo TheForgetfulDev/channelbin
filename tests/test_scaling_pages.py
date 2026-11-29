@@ -405,6 +405,28 @@ def _enable_output_feed_wide(t):
     ensure_login('tv', 'tv')
 
 
+def _seed_mcp_history(n):
+    """The AI MCP page's History, n lines of every kind (dev/changelog/1815)."""
+    from datetime import datetime, timedelta
+    from app import database as dbm
+    now = datetime.utcnow()
+    rows = []
+    for i in range(n):
+        for j, kind in enumerate(dbm.MCP_EVENT_KINDS):
+            at = now - timedelta(minutes=i * 20 + j)
+            rows.append(dbm.McpEvent(kind=kind, at=at, first_at=at, address=f'10.0.0.{i % 250}',
+                                     client='claude-code 2.1.214', tool='recording_story',
+                                     detail='recording_id: 88', count=1 + i % 3))
+    db.session.add_all(rows)
+    db.session.commit()
+
+
+def _enable_mcp(t):
+    from werkzeug.security import generate_password_hash
+    t.sandbox_config({'integrations': {'mcp': {'enabled': True,
+                                               'api_key_hash': generate_password_hash('k')}}})
+
+
 def _seed_sports_feed(n):
     """The guide scope, plus ChannelBin's own sports channels on the output feed: a league followed
     whole with its numbered channels on, n teams each with its channel on, and n games each listed
@@ -1397,6 +1419,10 @@ class PageScalingTests(unittest.TestCase):
         self._assert_row_independent(_seed_pip_feed, '/api/iptv-output/pip/pickers',
                                      configure=_enable_output_feed)
 
+    def test_ai_mcp_page(self):
+        """The AI MCP page with every History line shown, of every kind (dev/changelog/1815)."""
+        self._assert_row_independent(_seed_mcp_history, '/ai-mcp?shown=5000', configure=_enable_mcp)
+
     def test_iptv_output_page(self):
         """The feed's own page: every guide row with what it plays from, who is watching
         with the program on now, Recent plays and the accounts (dev/changelog/1526)."""
@@ -1631,6 +1657,7 @@ COVERED = {
     'setup.get_started': 'test_get_started_page',
     'output_feed.player_api': 'test_output_feed_catalog',
     'iptv_output.page': 'test_iptv_output_page',
+    'ai_mcp_page.page': 'test_ai_mcp_page',
     'iptv_output.arrange_page': 'test_iptv_output_arrange_page',
     'output_feed.get_php': 'test_output_feed_playlist',
     'output_feed.xmltv': 'test_output_feed_xmltv',

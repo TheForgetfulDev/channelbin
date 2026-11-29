@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% from "_macros.html" import beta_mark, page_about, history_chips %}
+{% block title %}AI MCP - ChannelBin{% endblock %}
+
+{#  The MCP server's own page under Setup (mockup 70, dev/changelog/1815), on the IPTV Output
+    page's shell. Every value comes from routes/ai_mcp_page.py::page(); static/js/ai-mcp.js
+    swaps #ai-state, #ai-key and #ai-history for the server's render after an action, so this
+    template stays the one renderer. No key is ever in this page's source: a new key reaches
+    the page only in the answer that generated it. #}
+
+{% block content %}
+<div class="page-head">
+  <h1>AI MCP {{ beta_mark('AI MCP') }}</h1>
+</div>
+{% call page_about() %}
+  <p>Connect an AI app you already use, like Claude or LM Studio, and ask it about your ChannelBin in plain words: "why did last night's recording fail?", "is ESPN working on any of my accounts?", "when is the Rangers game on?" The AI app asks, and ChannelBin answers from its own records. ChannelBin has no AI of its own and sends nothing anywhere by itself.</p>
+  <p>The AI app can only read. It cannot schedule, cancel or change anything, and it never sees your IPTV provider logins, passwords or stream addresses.</p>
+  <p>This works through MCP, the standard way AI apps connect to other programs. It is off until you turn it on, and nothing of it is loaded until then.</p>
+{% endcall %}
+
+<div class="gd-statezone" id="ai-state" data-on="{{ '1' if on else '' }}" data-has-key="{{ '1' if has_key else '' }}" data-loaded="{{ '1' if loaded else '' }}">
+  {% if not has_key %}
+  <div class="notice-banner notice-banner-warn of-banner">{{ icon('warning', 'of-banner-i') }}
+    <div class="notice-banner-body"><div class="notice-banner-title">AI apps cannot connect yet</div><div class="notice-banner-sub">Generate a key first. It is the password your AI app uses to reach ChannelBin. After that you can turn this on.</div></div>
+    <button class="btn btn-primary" data-act="key-generate">Generate a key</button></div>
+  {% elif not on %}
+  <div class="notice-banner notice-banner-warn of-banner">{{ icon('warning', 'of-banner-i') }}
+    <div class="notice-banner-body"><div class="notice-banner-title">AI MCP is turned off</div><div class="notice-banner-sub">No AI app can connect. Your key is kept, and works again when you turn this on.{% if loaded %} It stopped answering the moment it was turned off. The memory it was using, about {{ memory_mb }} MB, comes back the next time ChannelBin restarts.{% endif %}</div></div>
+    <button class="btn btn-primary" data-act="power" data-to="on">Turn on</button></div>
+  {% else %}
+  {% if bad_scope is not none %}
+  <div class="notice notice-bad"><div><strong>Every request is refused: the key's scope in config.yaml is "{{ bad_scope }}".</strong> It has to be "read" or "read_write" (integrations.mcp.api_key_scope). Until it is, no AI app gets an answer, whatever key it sends.</div></div>
+  {% endif %}
+  {% if load_failed %}
+  <div class="notice notice-bad"><div><strong>Every request is refused: the MCP code could not load.</strong> {{ load_failed.detail }}</div></div>
+  {% endif %}
+  {% if refusals %}
+  <div class="notice notice-warn"><div><strong>{{ refusals.count }} request{{ '' if refusals.count == 1 else 's' }} in the last hour {{ 'was' if refusals.count == 1 else 'were' }} refused for a missing or wrong key</strong>, the last from {{ refusals.address }} at {{ refusals.at | local_time_only }}. If that is your AI app, it has an old key or none: paste in the current one, or generate a new key if you no longer have it. The History says which.</div></div>
+  {% endif %}
+  <div class="gd-actionbar">
+    <span class="badge b-done">On</span>
+    <span class="gd-ab-msg">An AI app with your key can connect. {% if last %}Last request {{ last.at | time_ago }}, from {{ last.address }}: {{ last_words }}{% else %}No AI app has connected in the last {{ keep_days }} days.{% endif %}</span>
+    <div class="gd-ab-actions"><button class="btn btn-sm" data-act="power" data-to="off">Turn off</button></div>
+  </div>
+  {% endif %}
+</div>
+
+<div class="gd-sections" id="ai-sections">
+  <div class="card" id="ai-key">
+    <div class="card-head"><h2>Key</h2><div class="card-head-actions">
+      {% if has_key %}
+      <button class="btn btn-sm" data-act="key-generate">Generate a new key</button><button class="btn btn-sm btn-danger-outline" data-act="key-delete">Delete key</button>
+      {% else %}
+      <button class="btn btn-sm" data-act="key-generate">{{ icon('add') }}Generate a key</button>
+      {% endif %}
+    </div></div>
+    <div class="card-body">
+      {% if has_key %}
+      <p class="card-note" data-key-stored>A key is set. ChannelBin keeps only a scrambled copy that can check it, so it cannot show it again. If you have lost it, generate a new key; the old one stops working at once.</p>
+      <p class="card-note">With this key an AI app can read, and change nothing.</p>
+      {% else %}
+      <p class="card-note">None yet. Your AI app sends the key with every request, and ChannelBin answers nothing without it. Generate one here, then paste it into your AI app with the details below.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card" id="ai-connect" data-placeholder="{{ placeholder }}">
+    <div class="card-head"><h2>Connect your AI app</h2></div>
+    <div class="card-body">
+      <p class="card-note">Pick the app you use. Each one is set up a little differently.</p>
+      {% if address.state == address_states.localhost %}
+      <div class="notice notice-warn notice-act"><div><strong>ChannelBin's address is not set, and this page was opened at localhost.</strong> That address only works on this computer, so an AI app on another computer cannot use the details below. Set ChannelBin's address to the one this computer has on your network.</div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='flask.public_url') }}">Set ChannelBin's address {{ icon('forward') }}</a></div>
+      {% elif address.state != address_states.set %}
+      <div class="notice notice-info notice-act"><div><strong>ChannelBin's address is not set.</strong> Until it is, these details use the address this page was opened on, <strong>{{ address.base }}</strong>.</div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='flask.public_url') }}">Set ChannelBin's address {{ icon('forward') }}</a></div>
+      {% endif %}
+      <div class="tabs of-tabs" role="tablist">
+        {% for c in clients %}<button class="tab{{ ' active' if loop.first else '' }}" role="tab" aria-selected="{{ 'true' if loop.first else 'false' }}" data-act="tab" data-tab="{{ c.id }}">{{ c.name }}</button>{% endfor %}
+      </div>
+      {% for c in clients %}
+      <div class="of-conn-pane" role="tabpanel" data-pane="{{ c.id }}"{{ ' hidden' if not loop.first else '' }}>
+        <p class="card-note">{{ c.note }}</p>
+        {% if c.snippet %}
+        <div class="code-snip"><pre data-copy-value data-keyed>{{ c.snippet }}</pre><button class="btn btn-sm" data-act="copy" data-label="{{ 'Command' if c.id == 'claude-code' else 'Settings' }}">{{ icon('copy') }}Copy</button></div>
+        {% endif %}
+        {% for k, v in c.rows or [] %}
+        <div class="of-conn"><span class="k">{{ k }}</span><span class="v" data-copy-value data-keyed>{{ v }}</span>
+          <span class="a"><button class="btn btn-sm" data-act="copy" data-label="{{ k }}">{{ icon('copy') }}Copy</button></span></div>
+        {% endfor %}
+        {% if c.tried %}<p class="card-note">{{ c.tried }}</p>{% endif %}
+      </div>
+      {% endfor %}
+      <p class="card-note of-conn-foot">{% if address.state == address_states.set %}The address is ChannelBin's address from Settings.{% else %}The address is the one this page was opened on, since ChannelBin's address is not set in Settings.{% endif %} <span data-key-note>Put your key where it says {{ placeholder }}. ChannelBin cannot fill it in after the page it was generated on.</span></p>
+      <div class="notice notice-info"><div><strong>claude.ai, ChatGPT and the Claude and ChatGPT phone apps cannot connect.</strong> Their own servers make the connection, not your device, so they cannot reach ChannelBin on your home network, and they sign in a way ChannelBin does not offer. The apps above run on your own computer, so they can.</div></div>
+    </div>
+  </div>
+
+  <div class="card" id="ai-history">
+    <div class="card-head"><h2>History</h2></div>
+    <div class="card-body">
+      <p class="card-note">What AI apps asked for, what was refused and why, and what was changed here. Newest first, kept for {{ keep_days }} days.{% if history_unreached %} This page reaches the newest {{ '{:,}'.format(history_max) }}; {{ '{:,}'.format(history_unreached) }} older line{{ '' if history_unreached == 1 else 's' }} are kept but not shown, and the counts below are of the newest {{ '{:,}'.format(history_max) }}.{% endif %}</p>
+      {% if history_total or chips | length > 1 %}{{ history_chips(chips) }}{% endif %}
+      {% if history %}
+      <div class="table-scroll"><table class="tbl tbl-cards rl-tbl">
+        <thead><tr><th>When</th><th>What</th><th>From</th></tr></thead>
+        <tbody>
+          {% for e in history %}
+          <tr data-kind="{{ e.kind }}">
+            <td data-label="When" class="ai-when">{{ e.at | local_time }}</td>
+            <td data-label="What" class="rl-prog"><span class="t">{% if e.badge %}<span class="badge {{ e.badge[1] }}">{{ e.badge[0] }}</span> {% endif %}{{ e.what }}</span>{% if e.detail %}<span class="s">{{ e.detail }}</span>{% endif %}{% if e.count > 1 %}<span class="s">From {{ e.first_at | local_time }} to {{ e.at | local_time }}.</span>{% endif %}</td>
+            <td data-label="From">{{ e.source }}</td>
+          </tr>
+          {% endfor %}
+        </tbody></table></div>
+      {% if history_more %}
+      <div class="rl-more"><a class="btn btn-sm" data-hist-more="1" href="{{ history_more_url }}">{%- if history_more > history_page %}Show {{ history_page }} more of {{ history_more }}{% else %}Show {{ history_more }} more{% endif -%}</a></div>
+      {% endif %}
+      {% elif history_total %}
+      <p class="card-note">Nothing of that kind in the last {{ keep_days }} days.</p>
+      {% else %}
+      <p class="card-note">Nothing yet. Every request an AI app makes and every change made here will be listed.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card" id="ai-reads">
+    <div class="card-head"><h2>What your AI app can read</h2></div>
+    <div class="card-body">
+      <p class="card-note">Only what is on ChannelBin's own pages already, and nothing else. It cannot change anything: no recordings, rules, channels or settings.</p>
+      <div class="table-scroll"><table class="tbl tbl-cards rl-tbl">
+        <thead><tr><th>It can read</th><th>What that is</th></tr></thead>
+        <tbody>
+          {% for t in tools %}<tr><td data-label="It can read" class="rl-prog"><span class="t">{{ t.title }}</span></td><td data-label="What that is">{{ t.summary }}</td></tr>{% endfor %}
+        </tbody></table></div>
+      <p class="card-note of-conn-foot">It never gets your IPTV provider logins or passwords, stream addresses, ChannelBin's own password, or this key.</p>
+      <p class="card-note">If your AI app uses a model in the cloud, like Claude or Gemini, what it reads here goes to that company with your question, like anything else you type into it. A model running on your own computer, in LM Studio for example, keeps it there.</p>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/ai-mcp.js') }}"></script>
+{% endblock %}

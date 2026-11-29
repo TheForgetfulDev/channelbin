@@ -105,7 +105,7 @@ class OffMeansNotLoadedTests(unittest.TestCase):
         codes = {}
         for method, path in (('get', '/'), ('get', '/alerts'), ('get', '/api/alerts'),
                              ('get', '/api/mcp'), ('post', '/api/mcp'), ('delete', '/api/mcp'),
-                             ('get', '/api/ha/v1/ping'), ('get', '/settings')):
+                             ('get', '/api/ha/v1/ping'), ('get', '/settings'), ('get', '/ai-mcp')):
             codes[method + ' ' + path] = getattr(c, method)(path).status_code
         loaded = sorted(m for m in sys.modules
                         if m in ('mcp', 'mcp_types', 'app.mcp_handler')
@@ -406,7 +406,7 @@ class AlertsToolTests(_McpApp):
         def boom(_args):
             raise RuntimeError(f'Could not fetch {acc.m3u_url}')
 
-        broken = mcp_tools.Tool(name='broken', title='Broken', description='x',
+        broken = mcp_tools.Tool(name='broken', title='Broken', summary='x', description='x',
                                 input_schema={'type': 'object'}, read_only=True, run=boom)
         with mock.patch.dict(mcp_tools.TOOLS, {'broken': broken}), \
                 self.assertLogs('app.mcp_handler', 'ERROR'):
@@ -454,7 +454,7 @@ class ReadOnlyTests(_McpApp):
     def setUp(self):
         super().setUp()
         self.ran = []
-        write = mcp_tools.Tool(name='cancel_everything', title='Cancel', description='x',
+        write = mcp_tools.Tool(name='cancel_everything', title='Cancel', summary='x', description='x',
                                input_schema={'type': 'object'}, read_only=False,
                                run=lambda args: self.ran.append(args) or {})
         patcher = mock.patch.dict(mcp_tools.TOOLS, {'cancel_everything': write})

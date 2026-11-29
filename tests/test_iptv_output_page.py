@@ -247,7 +247,9 @@ class AddressNoticeHideTests(_PageCase):
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                'static', 'css', 'style.css'), encoding='utf-8') as f:
             css = f.read()
-        self.assertRegex(css, r'\.notice-act > :first-child \{ flex: 1;')
+        # Grows to take the width; its basis only decides when a narrow notice wraps the
+        # button under it (dev/docs/BUGS.md 2026-11-29 @ 05:14:26 PM).
+        self.assertRegex(css, r'\.notice-act > :first-child \{ flex: 1( 1 [\d.]+rem)?;')
 
     def test_the_localhost_warning_is_never_hidden(self):
         self.hide(view.ADDRESS_NOTICE_VERSION)

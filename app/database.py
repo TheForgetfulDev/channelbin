@@ -4042,6 +4042,43 @@ class SportsUpNextChannel(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+# What one row of the AI MCP page's History is (McpEvent.kind). Requests an AI app made:
+MCP_CONNECTED      = 'connected'       # an AI app opened a connection; `client` is the name it gave
+MCP_READ           = 'read'            # a tool answered; `tool` names it, `detail` what was asked
+MCP_TOOL_FAILED    = 'tool_failed'     # a tool could not answer; `detail` is what the AI app was told
+MCP_LOADED         = 'loaded'          # the first request after the switch went on loaded the mcp package
+MCP_LOAD_FAILED    = 'load_failed'     # ... and could not; `detail` says why
+MCP_REFUSED_KEY    = 'refused_key'     # no key or a wrong one; one row per address per run, counted
+MCP_REFUSED_ORIGIN = 'refused_origin'  # sent by a page on another site; `detail` is its Origin
+# Changes made on the page:
+MCP_TURNED_ON      = 'turned_on'
+MCP_TURNED_OFF     = 'turned_off'
+MCP_KEY_GENERATED  = 'key_generated'   # the first key, or one after the last was deleted
+MCP_KEY_REPLACED   = 'key_replaced'    # a new key in place of one that worked until then
+MCP_KEY_DELETED    = 'key_deleted'
+MCP_EVENT_KINDS = (MCP_CONNECTED, MCP_READ, MCP_TOOL_FAILED, MCP_LOADED, MCP_LOAD_FAILED,
+                   MCP_REFUSED_KEY, MCP_REFUSED_ORIGIN, MCP_TURNED_ON, MCP_TURNED_OFF,
+                   MCP_KEY_GENERATED, MCP_KEY_REPLACED, MCP_KEY_DELETED)
+
+
+class McpEvent(db.Model):
+    """One line of the AI MCP page's History (app/mcp_history.py, the only writer): a request an
+    AI app made, a refusal, or a change made on the page. Pruned by age. A run of refusals from
+    one address for one reason is one row, `count` of them from `first_at` to `at`, so a stranger
+    guessing keys cannot fill the table. Never holds a key."""
+    __tablename__ = 'mcp_events'
+    __table_args__ = (db.Index('ix_mcp_events_at', 'at'),)
+    id       = db.Column(db.Integer, primary_key=True)
+    kind     = db.Column(db.String(16), nullable=False)
+    at       = db.Column(db.DateTime, nullable=False)
+    first_at = db.Column(db.DateTime, nullable=False)
+    address  = db.Column(db.String(64), nullable=False, default='', server_default=db.text("''"))
+    client   = db.Column(db.String(100), nullable=False, default='', server_default=db.text("''"))
+    tool     = db.Column(db.String(64), nullable=False, default='', server_default=db.text("''"))
+    detail   = db.Column(db.Text, nullable=False, default='', server_default=db.text("''"))
+    count    = db.Column(db.Integer, nullable=False, default=1, server_default=db.text('1'))
+
+
 # What one row of the IPTV output's play log is (OutputFeedPlay.kind).
 FEED_PLAY_ENDED      = 'ended'        # a relayed play that ran and stopped; `reason` says why
 FEED_PLAY_REFUSED    = 'refused'      # a play that never started; `message` says why

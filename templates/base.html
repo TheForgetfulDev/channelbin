@@ -93,6 +93,7 @@
       'rules': ep.startswith('auto_rules.'),
       'recprof': ep.startswith('profiles.'),
       'hcprof': ep.startswith('health_check_profiles.'),
+      'aimcp': ep.startswith('ai_mcp_page.'),
       'alerts': ep.startswith('alerts.'),
       'jobs': ep.startswith('jobs.'),
       'logs': ep.startswith('logs.'),
@@ -131,14 +132,16 @@
     <a class="nav-link{% if on['sports'] %} active{% endif %}" href="{{ url_for('sports.sports_page') }}">{{ icon('nav-sports', 'nav-i') }}<span class="nav-t">Sports Schedules</span>{{ beta_mark('Sports Schedules') }}</a>
     <a class="nav-link{% if on['output'] %} active{% endif %}" href="{{ url_for('iptv_output.page') }}">{{ icon('nav-iptv-output', 'nav-i') }}<span class="nav-t">IPTV Output</span>{{ beta_mark('IPTV Output') }}</a>
     </div>
-    {% call nav_fold('setup', 'Setup', ['Accounts', 'Auto-record', 'Recording Profiles', 'Health Check Profiles'],
-                     on['accounts'] or on['rules'] or on['recprof'] or on['hcprof']) %}
+    {% call nav_fold('setup', 'Setup', ['Accounts', 'Auto-record', 'Recording Profiles', 'Health Check Profiles', 'AI MCP'],
+                     on['accounts'] or on['rules'] or on['recprof'] or on['hcprof'] or on['aimcp']) %}
     <a class="nav-link{% if on['accounts'] %} active{% endif %}" href="{{ url_for('accounts.accounts_list') }}">{{ icon('nav-accounts', 'nav-i') }}<span class="nav-t">Accounts</span></a>
     {# Auto-record rules (DESIGN-autoschedule.md §8). Set up once and left to run, so Setup;
        the Recordings page header links here too. #}
     <a class="nav-link{% if on['rules'] %} active{% endif %}" href="{{ url_for('auto_rules.rules_page') }}">{{ icon('nav-auto-record', 'nav-i') }}<span class="nav-t">Auto-record</span></a>
     <a class="nav-link{% if on['recprof'] %} active{% endif %}" href="{{ url_for('profiles.profiles_list') }}">{{ icon('nav-rec-profiles', 'nav-i') }}<span class="nav-t">Recording Profiles</span></a>
     <a class="nav-link{% if on['hcprof'] %} active{% endif %}" href="{{ url_for('health_check_profiles.health_check_profiles_list') }}">{{ icon('nav-hc-profiles', 'nav-i') }}<span class="nav-t">Health Check Profiles</span></a>
+    {# The MCP server's page (dev/changelog/1815): set up once and left to run, so Setup. #}
+    <a class="nav-link{% if on['aimcp'] %} active{% endif %}" href="{{ url_for('ai_mcp_page.page') }}">{{ icon('nav-ai-mcp', 'nav-i') }}<span class="nav-t">AI MCP</span>{{ beta_mark('AI MCP') }}</a>
     {% endcall %}
     {% call nav_fold('system', 'System', ['Alerts', 'Readiness', 'Jobs', 'Logs', 'Maintenance', 'Settings'],
                      on['alerts'] or on['ready'] or on['jobs'] or on['logs'] or on['maint'] or on['settings']) %}
