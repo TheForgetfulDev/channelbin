@@ -2831,10 +2831,15 @@ def _skipped_game_note(skipped, game) -> str:
 @dataclass
 class GameChannels:
     """game_failover_channels()' answer: the game a recording is of (None when it is of no game
-    played as it airs), its name, and the channels it may move to, in the order to try them."""
+    played as it airs), its name, and the channels it may move to, in the order to try them.
+    `group_ids` are the channels that stand for a channel group's showing, which a league's quality
+    choice leaves to the group (app/game_quality.py); `group_passed` maps a channel its group's own
+    format setting passes over to (group name, the group's format key)."""
     event: object = None
     game: str = ''
     channels: list = field(default_factory=list)
+    group_ids: frozenset = frozenset()
+    group_passed: dict = field(default_factory=dict)
 
 
 def game_failover_channels(rec, exclude_ids=frozenset(), now=None, cfg=None) -> GameChannels:
@@ -2865,10 +2870,17 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     when the recording's program starts (None: the game's channels as of now), `stop` when the
     recording stops (None: no end). The game's channel list and the check of a game nobody records
     read this, so a list, a check and a recording's failover walk one order (dev/changelog/1806).
-    With no `start`, the game's own start stands in for it (the guide's, else TheSportsDB's)."""
+    With no `start`, the game's own start stands in for it (the guide's, else TheSportsDB's).
+
+    A group's channels come in its own order: the ones its format setting keeps first, by whether
+    their guide shows the game and then health, as the group picks them, then the ones it passes over
+    (channel_groups.format_eligible_members(), dev/changelog/1807). Its format setting is applied
+    where the group chooses, so a list that put a passed-over channel first named a start the group
+    would never make, and the check before a game walked it (dev/docs/BUGS.md 2026-11-29 @ 12:05:58 AM)."""
     from .auto_rules import PICK_EVENT, PICK_LIVE, game_sources
-    from .channel_groups import member_eager_options
+    from .channel_groups import format_eligible_members, member_eager_options
     from .database import ChannelGroup
+    from .routes.channel_tests import _latest_tests_by_channel
     from .sports_data import event_game_name
     game = event_game_name(event)
     now = now or datetime.utcnow()
@@ -2887,22 +2899,32 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     single_ids = sorted({s.channel_id for s in showings if s.group_id is None})
     singles = ({c.id: c for c in Channel.query.filter(Channel.id.in_(single_ids))}
                if single_ids else {})
-    out, seen = [], set(exclude_ids)
+    latest = (_latest_tests_by_channel(sorted({m.channel_id for g in groups.values() for m in g.memberships}))
+              if groups else {})
+    out, seen, from_group, group_passed = [], set(exclude_ids), set(), {}
     for s in showings:
         if s.group_id is None:
             picks = [singles.get(s.channel_id)]
         elif s.group_id in groups:
+            group = groups[s.group_id]
             carry = s.carriers or frozenset()
-            picks = sorted((ch for ch in recording_members(groups[s.group_id].memberships)
-                            if s.members is None or ch.id in s.members),
-                           key=lambda ch: (ch.id not in carry, -effective_score(ch)))
+            # A channel already left out (one that failed this run) is dropped before the lock
+            # judges zero survivors, as the group's own failover drops it.
+            ranked = sorted((ch for ch in recording_members(group.memberships)
+                             if (s.members is None or ch.id in s.members) and ch.id not in exclude_ids),
+                            key=lambda ch: (ch.id not in carry, -effective_score(ch)))
+            sel = format_eligible_members(group, ranked, latest)
+            for ch in sel.filtered:
+                group_passed.setdefault(ch.id, (group.name, sel.reference))
+            picks = list(sel.members) + list(sel.filtered)
+            from_group.update(ch.id for ch in picks)
         else:
             continue
         for ch in picks:
             if ch is not None and ch.id not in seen:
                 seen.add(ch.id)
                 out.append(ch)
-    return GameChannels(event, game, out)
+    return GameChannels(event, game, out, frozenset(from_group), group_passed)
 
 
 #: How far past a recording's program start, or now when that is later, a listing of its game may
@@ -3601,6 +3623,16 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     members = [ch for ch in members if _can_seat(ch)]
     latest = _latest_tests_by_channel([ch.id for ch in members])
     pin = recording_format_pin(recording_id)
+    # The league's recording quality chooses the format only until something is captured: after
+    # that the recording keeps the format it started in (its pin). It judges every channel here,
+    # a group's channels too since no group is choosing, and passes over one its group's own format
+    # setting would never pick (app/game_quality.py, dev/changelog/1807).
+    from .game_quality import SIDE_RECORD, Verdict, choice_for, judge, load_window
+    choice = choice_for(found.event, SIDE_RECORD, cfg)
+    quality = (Verdict(choice) if pin is not None else
+               judge(choice, members, latest, frozenset(), load_window([ch.id for ch in members], choice, cfg),
+                     also_passed=frozenset(found.group_passed)))
+    members = [ch for ch in members if not quality.passes(ch.id)]
     members, pin_override = _pin_eligible_members(members, pin, latest)
     streak = cfg.get('channel_testing', {}).get('failing_streak_threshold',
                                                 DEFAULT_FAILING_STREAK_THRESHOLD)
@@ -3648,6 +3680,12 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     if took_streaking:
         detail += (' - it is failing its health checks, but no other channel carrying the game '
                    'is left')
+    if quality.passed:
+        detail += (f' - passed over {counted(len(quality.passed), "channel")} measured in another format '
+                   f"than {quality.format_words()}, the league's recording quality ({choice.label})")
+    elif quality.override:
+        detail += (f" - no channel left is in {quality.format_words()}, the league's recording quality "
+                   f'({choice.label}), so it takes the best of them')
     if pin_override:
         detail += (f' - no channel carrying the game is still recording at {format_label(pin)}, '
                    f'so this recording changes format part-way through rather than stopping here')
@@ -3682,6 +3720,7 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
                                    'took_streaking': took_streaking,
                                    'format_pin': list(pin) if pin else None,
                                    'pin_override': pin_override,
+                                   'quality': quality.extra(),
                                    'demoted': False, 'block_move': False, 'manual': False,
                                    'skipped_no_seat_channel_ids': [ch.id for ch in no_seat],
                                    'skipped_blocked_channel_ids': [

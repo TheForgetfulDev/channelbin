@@ -4863,6 +4863,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .sp-credit { font-size: var(--fs-sm); color: var(--text-faint); margin-top: 16px; }
 /* Sports Schedules' Game time settings card, under the list (mockup 58). */
 .sp-times-default { margin-top: 18px; }
+/* A quality row's two selects: "A format you choose" puts its format under the choice (dev/changelog/1807). */
+.fr-ctl.gt-quality { flex-direction: column; align-items: stretch; }
 .sp-sort { margin-bottom: 8px; }
 /* The Auto-record list's tracks, with room for this list's longest badge and for the next game's
    teams, which are the point of a row. Above the width where its rows turn into cards, so this

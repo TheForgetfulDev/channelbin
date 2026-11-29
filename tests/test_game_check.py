@@ -72,6 +72,7 @@ class _Game(unittest.TestCase):
         db.session.commit()
         self._n = 0
         self.verdicts = {}
+        self.formats = {}          # channel id -> (resolution, fps) a check measures
         self.checked = []
         self.rescheduled = []
 
@@ -119,8 +120,10 @@ class _Game(unittest.TestCase):
             return None
         with app.app_context():
             from app.database import Channel
+            res, fps = self.formats.get(channel_id, (None, None))
             t = make_channel_test(db.session.get(Channel, channel_id), all_null=False, status=verdict,
                                   error_detail='no data received' if verdict == 'FAILED' else None,
+                                  resolution=res, fps=fps,
                                   test_started_at=datetime.utcnow(), test_ended_at=datetime.utcnow())
             db.session.commit()
             return t.id
@@ -215,6 +218,77 @@ class WalkTests(_Game):
         rid = self.recording(lone)
         self.run_check(rid)
         self.assertEqual(set(self.checked), {lone.id, twin.id, other.id})
+
+
+class QualityTests(_Game):
+    """The league's recording quality during the check (app/game_quality.py, dev/changelog/1807):
+    only a channel that worked in the format it lands on counts toward the ones a pass looks for,
+    and a single-channel recording whose own channel worked in a format it passes over moves to
+    one in that format."""
+
+    record_quality = 'highest_resolution'
+    record_format = None
+
+    def setUp(self):
+        super().setUp()
+        self.t.sandbox_config({
+            'display': {'timezone': 'America/New_York', 'time_format': '12h'},
+            'recording': {'live_thumbnail': {'enabled': False}},
+            'channel_testing': {'connect_retries': 0, 'connect_timeout_seconds': 1,
+                                'connect_retry_delay_seconds': 0, 'test_duration_seconds': 1,
+                                'wait_between_channels_seconds': 0,
+                                'pre_check': {'min_margin_seconds': 5, 'retry_minutes': 5}},
+            'sports_data': {'game_times': {'check_games': 'recorded', 'record_quality': self.record_quality,
+                                           'record_format': self.record_format}}})
+        self.lone, self.wide = self.supercars(wide_scores=(80, 60, 40, 20))
+        small, big = ('1280x720', 59.94), ('1920x1080', 59.94)
+        self.formats = {self.lone.id: small, self.wide[0].id: small, self.wide[1].id: big,
+                        self.wide[2].id: big, self.wide[3].id: big}
+
+    def test_only_channels_in_the_chosen_format_count_and_the_recording_moves_to_one(self):
+        rid = self.recording(self.lone)
+        rec = self.run_check(rid)
+        # Healthiest stops after the own channel and Sport 1 (two accounts); Highest resolution can only
+        # rank what it has measured, so it checks every one of the five (under max_checks).
+        self.assertEqual(self.checked, [self.lone.id] + [ch.id for ch in self.wide])
+        self.assertEqual(rec.channel_id, self.wide[1].id)
+        [moved] = self.events(rid, RECORDING_MOVED_AFTER_CHECK)
+        self.assertIn('measured 1280x720 @ 60, which the league\'s recording quality (Highest resolution) '
+                      'passes over', moved.detail)
+        extra = json.loads(moved.extra_data)
+        self.assertEqual((extra['reason'], extra['quality']['format']), ('quality', '1920x1080@60'))
+        [passed] = self.events(rid, PRE_CHECK_PASSED)
+        self.assertIn('"Sport 1" (Account 2) worked, at 1280x720 @ 60, which the league\'s recording quality '
+                      'passes over', passed.detail)
+        self.assertIn('Recording quality - Highest resolution: 1920x1080 @ 60', passed.detail)
+
+    def test_a_failed_own_channel_moves_past_a_working_one_in_another_format(self):
+        self.verdicts[self.lone.id] = 'FAILED'
+        rid = self.recording(self.lone)
+        rec = self.run_check(rid)
+        self.assertEqual(rec.channel_id, self.wide[1].id)
+
+
+class QualityNobodyCarriesTests(QualityTests):
+    """A chosen format no channel carries is an override: nothing is passed over, so the check
+    stops as it would with no preference and the recording stays put."""
+
+    record_quality = 'format'
+    record_format = '3840x2160@50'
+
+    def test_only_channels_in_the_chosen_format_count_and_the_recording_moves_to_one(self):
+        rid = self.recording(self.lone)
+        rec = self.run_check(rid)
+        # It looks for 4K until every channel is measured, then none carries it: the override.
+        self.assertEqual(self.checked, [self.lone.id] + [ch.id for ch in self.wide])
+        self.assertEqual(rec.channel_id, self.lone.id)
+        self.assertEqual(self.events(rid, RECORDING_MOVED_AFTER_CHECK), [])
+
+    def test_a_failed_own_channel_moves_past_a_working_one_in_another_format(self):
+        self.verdicts[self.lone.id] = 'FAILED'
+        rid = self.recording(self.lone)
+        rec = self.run_check(rid)
+        self.assertEqual(rec.channel_id, self.wide[0].id, 'with nothing passed over, the first that worked')
 
 
 class StopTests(_Game):

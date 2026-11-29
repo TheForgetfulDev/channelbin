@@ -63,5 +63,50 @@
       {%- endfor %}
     </select>
   </div></div></div>
+  {#- The quality a game is recorded at and played at on the IPTV output (app/game_quality.py,
+      dev/changelog/1807, mockup 69). `t.quality` is sports_times.QUALITY; Rules only ever holds one
+      of its six answers, so the chain names every state. -#}
+  {%- set q = t.quality %}
+  {%- for side in t.sides %}
+  {%- set choice = rule.quality(side) %}
+  {%- set fmt = rule.quality_format(side) %}
+  {%- set own_choice = t.own.get(side ~ '_quality') %}
+  {%- set name = 'Recording quality' if side == 'record' else 'IPTV output quality' %}
+  {%- set ck = t.check %}
+  <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">{{ name }}</span></div>
+    <div class="fl-desc">
+      {%- if choice == q.HEALTHIEST %}No format preference: {{ 'a recording' if side == 'record' else 'a sports channel on your IPTV output' }} goes by health alone, whatever the picture.
+      {%- else %}
+        {%- if choice == q.HIGHEST_RESOLUTION %}The largest picture measured among the {{ one }}'s channels, the higher frame rate breaking a tie.
+        {%- elif choice == q.HIGHEST_BITRATE %}The format whose channels measured the highest median bitrate.
+        {%- elif choice == q.MOST_CHANNELS %}The format most of the {{ one }}'s measured channels share, so there are the most to move between.
+        {%- elif choice == q.BALANCED %}The highest-bitrate format among those carried by at least 60% as many channels as the most common one.
+        {%- elif choice == q.FORMAT %}{% if fmt %}{{ t.quality_format_label[side] }}.{% else %}The format you choose below.{% endif %}
+        {%- endif %}
+        {%- if side == 'record' %} The check before a {{ one }} looks for channels in it and moves a recording on one channel to one that worked, and a recording whose feed dies before it has captured anything moves to one. Once it has captured something it keeps that format when it moves.
+          {%- if rule.check_games == ck.OUTPUT or rule.check_games == ck.OFF %} This league does not check the {{ t.many }} you record, so a recording is not moved onto this format before it starts.{% endif %}
+          A channel measured in another format is passed over; one never checked is not. If no channel left is in the format, the recording takes the best one anyway and says so. A recording of a channel group follows the group's own format setting.
+        {%- else %} A sports channel on your IPTV output plays a channel in it. A channel measured in another format is passed over; one never checked is not. If no channel it can use is in the format, it plays the best one anyway, so the {{ one }} is still on. A channel group carrying the {{ one }} plays by its own format setting.
+        {%- endif %}
+      {%- endif %}</div>
+    {%- if league and not own_choice %}<div class="fl-default">The default for every league is set on {{ sports_link }}.</div>
+    {%- elif not league %}<div class="fl-default">The formats on offer are the ones health checks have measured on your leagues' {{ t.many }}. A {{ one }}'s channel list shows each channel's latest check.</div>{% endif %}
+  </div><div class="fr-side"><div class="fr-ctl gt-quality">
+    <select data-gt-field="{{ side }}_quality" aria-label="{{ name }}">
+      {%- if league %}<option value=""{{ ' selected' if not own_choice else '' }}>Default ({{ t.quality_labels[t.default.quality(side)] }})</option>{% endif %}
+      {%- for value, label in t.quality_labels.items() %}
+      <option value="{{ value }}"{{ ' selected' if (league and own_choice == value) or (not league and choice == value) else '' }}>{{ label }}</option>
+      {%- endfor %}
+    </select>
+    {%- if choice == q.FORMAT and (not league or own_choice == q.FORMAT) %}
+    <select data-gt-field="{{ side }}_format" aria-label="{{ name }} format">
+      {%- if not fmt %}<option value="" selected>Choose a format</option>{% endif %}
+      {%- for value, label in t.formats %}
+      <option value="{{ value }}"{{ ' selected' if value == t.quality_format_text[side] else '' }}>{{ label }}</option>
+      {%- endfor %}
+    </select>
+    {%- endif %}
+  </div></div></div>
+  {%- endfor %}
 </div>
 {%- endmacro %}

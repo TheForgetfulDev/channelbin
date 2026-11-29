@@ -241,6 +241,33 @@ class StoredAnswersTests(unittest.TestCase):
                          st.CHECK_RECORDED)
 
 
+    def test_the_two_quality_answers_keep_their_format_together(self):
+        """record_quality/output_quality and their formats (dev/changelog/1807): no preference by
+        default, a league's own choice brings its own format, a change of choice drops a format left
+        behind, and a bad answer is refused."""
+        d = st.Rules().default
+        self.assertEqual((d.record_quality, d.output_quality), (st.QUALITY_HEALTHIEST, st.QUALITY_HEALTHIEST))
+        st.set_league(4387, {'record_quality': st.QUALITY_FORMAT, 'record_format': '1920x1080@60'})
+        r = st.Rules().of(4387)
+        self.assertEqual((r.quality('record'), r.quality_format('record')), (st.QUALITY_FORMAT, ('1920x1080', 60)))
+        self.assertEqual(r.quality('output'), st.QUALITY_HEALTHIEST)
+        self.assertFalse(r.quality_by_default('record'))
+        st.set_league(4387, {'record_quality': st.QUALITY_HIGHEST_RESOLUTION})
+        r = st.Rules().of(4387)
+        self.assertNotIn('record_format', r.own, 'a format belongs to the choice that named it')
+        self.assertIsNone(r.quality_format('record'))
+        st.set_default({'output_quality': st.QUALITY_FORMAT, 'output_format': '1280x720@30'})
+        self.assertEqual(st.Rules().of(4328).quality_format('output'), ('1280x720', 30),
+                         'a league on the default follows its format too')
+        st.set_league(4387, {'record_quality': None})
+        self.assertTrue(st.Rules().of(4387).quality_by_default('record'))
+        for changes, says in (({'record_quality': 'best'}, 'Highest resolution'),
+                              ({'output_format': '1080p'}, 'Choose a format')):
+            with self.assertRaises(ValueError) as cm:
+                st.set_league(4387, changes)
+            self.assertIn(says, str(cm.exception))
+        self.assertIsNone(st.parse_format('1920x1080@0'))
+
 
 class PagesTests(unittest.TestCase):
     """The Game time settings cards and their routes (mockup 58)."""
@@ -285,6 +312,41 @@ class PagesTests(unittest.TestCase):
         self.assertIn('<option value="all" selected>Every game</option>', html)
         self.assertIn('NBA (checks every game)', self.page('/sports'))
         self.assertEqual(self.put(f'/api/sports/leagues/{self.nba.id}/game-times', {'check_games': 'x'}).status_code, 400)
+
+    def test_the_card_carries_the_two_quality_rows_and_saves_them(self):
+        """Recording quality and IPTV output quality (dev/changelog/1807, mockup 69): a league row on
+        the default, its own choice saved, A format you choose with its picker, and the default's
+        rows on Sports Schedules."""
+        html = self.page(f'/sports/{self.nba.id}')
+        self.assertIn('data-gt-field="record_quality"', html)
+        self.assertIn('data-gt-field="output_quality"', html)
+        self.assertIn('<option value="" selected>Default (Healthiest channel)</option>', html)
+        self.assertIn('No format preference: a recording goes by health alone', html)
+        self.assertNotIn('data-gt-field="record_format"', html)
+        url = f'/api/sports/leagues/{self.nba.id}/game-times'
+        self.assertEqual(self.put(url, {'output_quality': 'highest_resolution'}).status_code, 200)
+        html = self.page(f'/sports/{self.nba.id}')
+        self.assertIn('<option value="highest_resolution" selected>Highest resolution</option>', html)
+        self.assertIn("The largest picture measured among the game's channels", html)
+        self.assertIn('A sports channel on your IPTV output plays a channel in it.', html)
+        self.assertEqual(self.put(url, {'record_quality': 'format'}).status_code, 200)
+        html = self.page(f'/sports/{self.nba.id}')
+        self.assertIn('data-gt-field="record_format"', html)
+        self.assertIn('<option value="" selected>Choose a format</option>', html)
+        self.assertEqual(self.put(url, {'record_format': '1920x1080@60'}).status_code, 200)
+        html = self.page(f'/sports/{self.nba.id}')
+        self.assertIn('1920x1080 @ 60. The check before a game looks for channels in it', html)
+        self.assertNotIn('does not check the games you record', html)
+        self.assertEqual(self.put(url, {'check_games': 'off'}).status_code, 200)
+        self.assertIn('This league does not check the games you record', self.page(f'/sports/{self.nba.id}'))
+        self.assertIn('1920x1080 @ 60 (no channel measures it now)', html)
+        self.assertIn('NBA (checks no games, records at a format you choose, plays at highest resolution)',
+                      self.page('/sports'))
+        self.assertEqual(self.put(url, {'record_quality': 'best'}).status_code, 400)
+        sports = self.page('/sports')
+        self.assertIn('data-gt-field="record_quality"', sports)
+        self.assertEqual(self.put('/api/sports/game-times', {'record_quality': 'format', 'record_format': ''}).status_code, 200)
+        self.assertIn('<option value="" selected>Choose a format</option>', self.page('/sports'))
 
     def test_a_league_page_has_the_card_on_the_default_with_its_record_as_advice(self):
         html = self.page(f'/sports/{self.nba.id}')

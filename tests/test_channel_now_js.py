@@ -83,6 +83,25 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertIn('would play Local 22', m['text'])
         self.assertIn('A recording of a group picks its channel as it starts.', m['text'])
 
+    def test_the_quality_line_names_each_side_and_a_passed_over_channel_says_why(self):
+        """The league's recording and IPTV output quality (dev/changelog/1807, mockup 69)."""
+        m = self.obs['two']['modal']
+        self.assertIn('Recording quality: Highest resolution: 1920x1080 @ 60', m['text'])
+        self.assertIn('IPTV output quality: Healthiest channel', m['text'])
+        self.assertIn("Chosen per league, on NFL's game time settings card.", m['text'])
+        self.assertIn('Recording passes over: another format', m['text'])
+        self.assertIn('this channel measured 1280x720 @ 60', m['html'])
+        self.assertNotIn('Recording passes over', m['first'], 'the group channel is not marked')
+
+    def test_one_quality_line_when_both_sides_agree(self):
+        text = self.obs['one']['modal']['text']
+        self.assertEqual(text.count('Healthiest channel: no channel is passed over'), 1)
+        self.assertIn('Recording and IPTV output quality: Healthiest channel', text)
+        self.assertNotIn('Recording quality:', text)
+
+    def test_no_quality_in_the_payload_draws_no_line(self):
+        self.assertNotIn('quality:', self.obs['none']['modal']['text'])
+
     def test_names_are_escaped(self):
         html = self.obs['two']['modal']['html']
         self.assertIn('Local &lt;21&gt;', html)

@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 
 from .fmt_utils import counted
+from .sports_times import QUALITY_FORMAT
 
 #: A pass this recent says the same thing a new check would, so it is counted, not repeated.
 RECENT_PASS = timedelta(hours=2)
@@ -63,12 +64,22 @@ class Turn:
 
 @dataclass
 class Pass:
-    """One pass over a recording's game channels."""
+    """One pass over a recording's game channels. `quality` is the league's recording quality as
+    it stood after the last turn (game_quality.Verdict), None under no format preference: a channel
+    it passes over worked, but is not one the pass looks for (dev/changelog/1807)."""
     turns: List[Turn] = field(default_factory=list)
     stop: str = STOP_END
+    quality: object = None
+
+    def passed_over(self, t: Turn) -> bool:
+        return self.quality is not None and self.quality.passes(t.candidate.channel_id)
+
+    def working_any(self) -> List[Turn]:
+        return [t for t in self.turns if t.outcome in (OUTCOME_PASSED, OUTCOME_RECENT)]
 
     def working(self) -> List[Turn]:
-        return [t for t in self.turns if t.outcome in (OUTCOME_PASSED, OUTCOME_RECENT)]
+        """The turns that worked in a format the league's recording quality keeps."""
+        return [t for t in self.working_any() if not self.passed_over(t)]
 
     def working_accounts(self) -> set:
         return {t.candidate.account_id for t in self.working()}
@@ -106,8 +117,10 @@ def candidates(rec, first_id: Optional[int], cfg: dict, now: datetime) -> List[C
     account whose hosts or logins are all switched off. A few queries and one search."""
     from .recorder import game_failover_channels
     found = game_failover_channels(rec, now=now, cfg=cfg)
-    return [r.candidate for r in _screen(_first(found.channels, first_id), rec.start_time, now)
-            if not r.out]
+    out = CandidateList(r.candidate for r in _screen(_first(found.channels, first_id), rec.start_time, now)
+                        if not r.out)
+    out.judge = PassJudge.of(found, cfg)
+    return out
 
 
 def event_candidates(event, cfg: dict, now: datetime, exclude_ids=frozenset()) -> List[Candidate]:
@@ -117,7 +130,63 @@ def event_candidates(event, cfg: dict, now: datetime, exclude_ids=frozenset()) -
     as of now. `exclude_ids` are left out too (the channel a running recording holds)."""
     from .recorder import event_failover_channels
     found = event_failover_channels(event, exclude_ids=exclude_ids, now=now, cfg=cfg)
-    return [r.candidate for r in _screen(found.channels, now, now) if not r.out]
+    # No recording, so no recording quality: the check of a game nobody records stops as it always
+    # has (dev/changelog/1807).
+    return CandidateList(r.candidate for r in _screen(found.channels, now, now) if not r.out)
+
+
+class CandidateList(list):
+    """candidates()' answer: the Candidates in order, and `judge`, the league's recording quality
+    over the game's channels for the walk (PassJudge), None under no format preference and for a
+    game no recording is being checked for."""
+    judge = None
+
+
+class _Id:
+    """A channel as game_quality.judge() reads it: its id. The walk judges outside any query."""
+    __slots__ = ('id',)
+
+    def __init__(self, channel_id):
+        self.id = channel_id
+
+
+class PassJudge:
+    """The league's recording quality during a pass (game_quality, dev/changelog/1807): the format
+    it lands on over every channel carrying the game, worked out again after each check, since a
+    check can measure a larger picture than any before it. `refresh()` reads the tests, so it runs
+    in an app context."""
+
+    def __init__(self, choice, channel_ids, group_passed, cfg):
+        self.choice, self.ids, self.group_passed, self.cfg = choice, list(channel_ids), frozenset(group_passed), cfg
+        self.verdict = None
+
+    @classmethod
+    def of(cls, found, cfg):
+        """A judge for `found` (recorder.GameChannels), or None when there is no game or the league
+        has no format preference for recording."""
+        from .game_quality import SIDE_RECORD, choice_for
+        if found.event is None:
+            return None
+        choice = choice_for(found.event, SIDE_RECORD, cfg)
+        return cls(choice, [c.id for c in found.channels], found.group_passed, cfg) if choice.filters else None
+
+    @property
+    def compares(self) -> bool:
+        """True for a choice that ranks formats against each other (Highest resolution, Highest
+        bitrate, Most channels, Balanced): it can only rank what has been measured, so a pass under
+        it spends its whole max_checks rather than stopping at the first channels that work, which
+        would settle on whatever they happened to measure. A chosen format stops as soon as enough
+        work in it."""
+        from .sports_times import QUALITY_FORMAT
+        return self.choice.quality != QUALITY_FORMAT
+
+    def refresh(self):
+        from .game_quality import judge, load_tests
+        latest, window = load_tests(self.ids, self.choice, self.cfg)
+        # Every channel the walk takes is judged, a group's too: no group is choosing here.
+        self.verdict = judge(self.choice, [_Id(i) for i in self.ids], latest, frozenset(), window,
+                             also_passed=self.group_passed)
+        return self.verdict
 
 
 def _first(channels, first_id):
@@ -221,13 +290,17 @@ def _label(c: Candidate) -> str:
     return f'"{c.name}" ({c.account_name})'
 
 
-def _turn_words(t: Turn) -> str:
-    """One turn in words. Every outcome is named."""
+def _turn_words(t: Turn, p: Pass = None) -> str:
+    """One turn in words. Every outcome is named. A turn that worked in a format the league's
+    recording quality passes over says so."""
     c = t.candidate
+    off = ''
+    if p is not None and p.passed_over(t):
+        off = f", at {_fmt(p.quality.measured_of.get(c.channel_id))}, which the league's recording quality passes over"
     if t.outcome == OUTCOME_PASSED:
-        return f'{_label(c)} worked'
+        return f'{_label(c)} worked{off}'
     if t.outcome == OUTCOME_RECENT:
-        return f'{_label(c)} passed a check in the last {int(RECENT_PASS.total_seconds() // 3600)} hours'
+        return f'{_label(c)} passed a check in the last {int(RECENT_PASS.total_seconds() // 3600)} hours{off}'
     if t.outcome == OUTCOME_FAILED:
         return f'{_label(c)} failed' + (f': {t.reason}' if t.reason else '')
     if t.outcome == OUTCOME_CANCELLED:
@@ -235,6 +308,11 @@ def _turn_words(t: Turn) -> str:
     if t.outcome == OUTCOME_REFUSED:
         return f'{_label(c)} was not checked: {t.reason or "no connection could be taken"}'
     return f'{_label(c)}: {t.outcome}'
+
+
+def _fmt(key) -> str:
+    from .channel_groups import format_label
+    return format_label(key) if key else 'another format'
 
 
 def _stop_words(p: Pass, wanted: int, max_checks: int) -> str:
@@ -248,8 +326,9 @@ def _stop_words(p: Pass, wanted: int, max_checks: int) -> str:
     if p.stop == STOP_STOPPED:
         return 'It stopped when Stop was pressed on the health checks.'
     if p.stop == STOP_END:
+        inside = f' in {p.quality.format_words()}' if p.quality is not None and p.quality.key else ''
         return (f'No other channel carrying the game was left to check, short of the '
-                f'{wanted} on different accounts it looks for.')
+                f'{wanted}{inside} on different accounts it looks for.')
     return f'It stopped ({p.stop}).'
 
 
@@ -260,7 +339,12 @@ def summary(p: Pass, game: str, wanted: int, max_checks: int, next_pass_at: Opti
     "when asked", "before it starts")."""
     if p.turns:
         parts = [f'Checked the channels carrying {game} {when}: '
-                 + '; '.join(_turn_words(t) for t in p.turns) + '.']
+                 + '; '.join(_turn_words(t, p) for t in p.turns) + '.']
+        if p.quality is not None:
+            parts.append(f'Recording quality - {p.quality.words()}')
+            if p.quality.choice.quality != QUALITY_FORMAT:
+                parts.append(f'{p.quality.choice.label} compares the formats of up to '
+                             f'{counted(max_checks, "channel")}, so the check does not stop at the first that work.')
     else:
         parts = [skip_words(p)]
     for extra in (tail, _stop_words(p, wanted, max_checks) if p.turns else ''):
@@ -292,12 +376,18 @@ def pass_event(p: Pass, game: str, wanted: int, max_checks: int, next_pass_at: O
     remedied = moves and start_id is not None and move_target(p, start_id) is not None
     failed_any = any(t.outcome == OUTCOME_FAILED for t in p.turns)
     tail = ''
+    start_off = (moves and start_id is not None and start_outcome in (OUTCOME_PASSED, OUTCOME_RECENT)
+                 and p.quality is not None and p.quality.passes(start_id))
     if start_outcome == OUTCOME_FAILED and not remedied:
         event_type = PRE_CHECK_FAILED
         tail = ('The recording is in a channel group, which picks the channel it starts on by '
                 'health score when it starts.' if not moves else
                 'No other channel carrying the game worked, so the recording stays on it.')
-    elif p.working():
+    elif start_off and not remedied:
+        event_type = PRE_CHECK_PASSED
+        tail = (f'No channel in {p.quality.format_words()} worked, so the recording stays on its own '
+                f'channel in another format.')
+    elif p.working_any():
         event_type = PRE_CHECK_PASSED
     elif failed_any:
         event_type = PRE_CHECK_FAILED
@@ -306,9 +396,10 @@ def pass_event(p: Pass, game: str, wanted: int, max_checks: int, next_pass_at: O
     return event_type, summary(p, game, wanted, max_checks, next_pass_at, tail, when)
 
 
-def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict) -> bool:
+def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict, p: Pass = None) -> bool:
     """Point a SCHEDULED single-channel recording at `target`'s channel, the first that worked,
-    because its own channel `own_id` failed its check, and say so on the recording. True when it
+    because its own channel `own_id` failed its check - or, with `p` saying so, worked in a format
+    the league's recording quality passes over (dev/changelog/1807) - and say so on the recording. True when it
     moved. A conditional UPDATE, as recorder._move_off_full_account's: a start, an edit or a
     cancel that changed the row since the check leaves it as it is now. No seat is taken: the
     start takes one, and moves on again if this account is full then (app/seat_moves.py)."""
@@ -323,9 +414,19 @@ def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict) -> b
         return False
     new_url = normalize_url(ch.stream_url, ch.account, cfg)
     old_label = f'"{old.name}" ({old.account.name if old.account else f"account {old.account_id}"})'
-    detail = (f'Moved from {old_label} to {_label(target.candidate)} before the recording started: '
-              f'{old_label} failed its check, and {_label(target.candidate)}, which carries the same '
-              f'game, worked.')
+    off = p is not None and p.outcome_of(own_id) != OUTCOME_FAILED and p.quality is not None
+    if off:
+        got = p.quality.measured_of.get(target.candidate.channel_id)
+        where = (f'worked in {p.quality.format_words()}' if got == p.quality.key
+                 else 'worked, in a format its check did not measure')
+        detail = (f'Moved from {old_label} to {_label(target.candidate)} before the recording started: '
+                  f"{old_label} measured {_fmt(p.quality.measured_of.get(own_id))}, which the league's "
+                  f'recording quality ({p.quality.choice.label}) passes over, and {_label(target.candidate)}, '
+                  f'which carries the same game, {where}.')
+    else:
+        detail = (f'Moved from {old_label} to {_label(target.candidate)} before the recording started: '
+                  f'{old_label} failed its check, and {_label(target.candidate)}, which carries the same '
+                  f'game, worked.')
 
     @retry_on_locked()
     def _move_and_commit():
@@ -342,7 +443,9 @@ def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict) -> b
         add_recording_event(recording_id, RECORDING_MOVED_AFTER_CHECK, detail=detail,
                             extra={'from_channel_id': own_id, 'from_account_id': old.account_id,
                                    'to_channel_id': ch.id, 'to_account_id': ch.account_id,
-                                   'test_id': target.test_id})
+                                   'test_id': target.test_id,
+                                   'reason': 'quality' if off else 'failed',
+                                   'quality': p.quality.extra() if off else None})
         db.session.commit()
         return True
 
@@ -350,15 +453,23 @@ def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict) -> b
 
 
 def move_target(p: Pass, own_id: int) -> Optional[Turn]:
-    """The channel a single-channel recording moves to before it starts: the first that worked,
-    when its own channel failed its check in this pass. None otherwise - a channel that was only
-    busy or cut off has said nothing about itself."""
-    if p.outcome_of(own_id) != OUTCOME_FAILED:
+    """The channel a single-channel recording moves to before it starts: the first that worked in
+    a format the league's recording quality keeps, when its own channel failed its check in this
+    pass or worked in a format that quality passes over (dev/changelog/1807). None otherwise - a
+    channel that was only busy or cut off has said nothing about itself.
+
+    For a failed own channel, zero survivors is judged over the channels that worked: when none of
+    them is in the format, the first that worked is taken anyway, as a failover's override is. A
+    failed channel measures no format, so it would otherwise count as the one survivor and keep the
+    recording on a channel that does not work."""
+    outcome = p.outcome_of(own_id)
+    off = outcome in (OUTCOME_PASSED, OUTCOME_RECENT) and p.quality is not None and p.quality.passes(own_id)
+    if outcome != OUTCOME_FAILED and not off:
         return None
-    for t in p.working():
-        if t.candidate.channel_id != own_id:
-            return t
-    return None
+    others = [t for t in p.working() if t.candidate.channel_id != own_id]
+    if not others and outcome == OUTCOME_FAILED:
+        others = [t for t in p.working_any() if t.candidate.channel_id != own_id]
+    return others[0] if others else None
 
 
 # ---------------------------------------------------------------------------
@@ -420,7 +531,11 @@ def channel_list(event, cfg: dict, now: datetime, rec=None) -> dict:
     along them - for `rec`, its own order (game_failover_channels(), its channel first), else the
     game's (event_failover_channels()) - each with its account, its group, its health score, its
     latest health check and why a check would leave it out. One search and a fixed handful of
-    queries, whatever the count."""
+    queries, whatever the count.
+
+    Each channel carries `passed`, {side: why} for a side that passes it over: the league's
+    recording or IPTV output quality, or its channel group's own format setting
+    (game_quality, dev/changelog/1807); `quality` is each side's choice in a sentence."""
     from . import db
     from .channel_groups import effective_score
     from .database import Account, ChannelGroup, ChannelGroupMember
@@ -445,6 +560,8 @@ def channel_list(event, cfg: dict, now: datetime, rec=None) -> dict:
                                .order_by(ChannelGroupMember.group_id)):
             groups.setdefault(cid, (gid, name))
     latest = _latest_tests_by_channel(ids)
+    verdicts = _list_verdicts(event if rec is None else found.event, [r.channel for r in rows], latest,
+                              {'record': frozenset(), 'output': found.group_ids}, cfg)
     out = []
     for r in rows:
         c = r.channel
@@ -459,8 +576,42 @@ def channel_list(event, cfg: dict, now: datetime, rec=None) -> dict:
             'health': None if c.health_score is None else round(effective_score(c)),
             'latest': _test_json(latest.get(c.id)), 'out': r.out,
             'own': rec is not None and c.id == rec.channel_id,
+            'passed': _passed_words(c.id, verdicts, found.group_passed),
         })
-    return {'game': found.game, 'channels': out}
+    return {'game': found.game, 'channels': out,
+            'quality': {side: {'choice': v.choice.quality, 'label': v.choice.label, 'words': v.words(),
+                               'format': v.format_words()}
+                        for side, v in verdicts.items()}}
+
+
+def _list_verdicts(event, channels, latest, group_ids, cfg) -> dict:
+    """{side: game_quality.Verdict} for a game's list, on the tests already loaded, `group_ids`
+    per side the channels a group chooses among itself. Empty without a game."""
+    from .game_quality import choice_for, judge, load_window
+    from .sports_times import SIDES
+    if event is None:
+        return {}
+    out = {}
+    for side in SIDES:
+        choice = choice_for(event, side, cfg)
+        out[side] = judge(choice, channels, latest, group_ids[side],
+                          load_window([c.id for c in channels], choice, cfg))
+    return out
+
+
+def _passed_words(channel_id, verdicts, group_passed) -> dict:
+    """{side: why} for a channel a side passes over: its group's own format setting (both sides,
+    since the group chooses its channel for a recording and a play alike), else the league's
+    quality for that side."""
+    from .channel_groups import format_label
+    if channel_id in group_passed:
+        name, key = group_passed[channel_id]
+        v = next(iter(verdicts.values()), None)
+        measured = v.measured_of.get(channel_id) if v is not None else None
+        why = (f'The group "{name}" records and plays at {format_label(key)} (its own format setting)'
+               + (f', and this channel measured {format_label(measured)}.' if measured else '.'))
+        return {side: why for side in ('record', 'output')}
+    return {side: v.channel_words(channel_id) for side, v in verdicts.items() if v.passes(channel_id)}
 
 
 # ---------------------------------------------------------------------------

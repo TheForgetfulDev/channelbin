@@ -931,6 +931,35 @@ def _check_how() -> dict:
             'wanted': int(opts['passing_wanted']), 'max': int(opts['max_checks'])}
 
 
+def _quality_formats(league_ids, rule, now) -> list:
+    """[(stored value, label)] for "A format you choose" (app/game_quality.py, dev/changelog/1807):
+    the formats measured on these leagues' game channels, most channels first, and a format already
+    chosen on either side even when nothing measures it now. Two queries."""
+    from .channel_groups import format_label
+    from .game_quality import measured_formats
+    from .sports_times import SIDES, format_text
+    out = [(format_text(k), f'{format_label(k)} ({counted(n, "channel")} measured)')
+           for k, n in measured_formats(league_ids, now)]
+    known = {v for v, _ in out}
+    for side in SIDES:
+        k = rule.quality_format(side)
+        if k is not None and format_text(k) not in known:
+            out.append((format_text(k), f'{format_label(k)} (no channel measures it now)'))
+            known.add(format_text(k))
+    return out
+
+
+def _quality_bits(rule) -> dict:
+    """What the card's two quality rows need beside the rule."""
+    from .channel_groups import format_label
+    from .sports_times import QUALITY, QUALITY_LABELS, SIDES, format_text
+    return {'quality': QUALITY, 'quality_labels': QUALITY_LABELS, 'sides': SIDES,
+            'quality_format_label': {side: (format_label(rule.quality_format(side)) if rule.quality_format(side) else '')
+                                     for side in SIDES},
+            'quality_format_text': {side: (format_text(rule.quality_format(side)) if rule.quality_format(side) else '')
+                                    for side in SIDES}}
+
+
 def times_card(league, one, many, rules, keep_days, followed_since, now, h24) -> dict:
     """What a league page's Game time settings card draws (app/sports_times.py, mockup 58): the
     league's own answers, the default beside them, the answer in force, and the measured record."""
@@ -942,14 +971,15 @@ def times_card(league, one, many, rules, keep_days, followed_since, now, h24) ->
             'default': rules.default, 'labels': GO_BY_LABELS, 'record': record,
             'show_record': not (record['asks'] and not rule.uses_default), 'sunday': sunday, 'example': example,
             'max_cover_both': MAX_COVER_BOTH_MINUTES, 'max_wait': MAX_WAIT_HOURS, 'go': GO,
-            'check_labels': check_labels(one, many), 'check': CHECK, 'check_how': _check_how()}
+            'check_labels': check_labels(one, many), 'check': CHECK, 'check_how': _check_how(),
+            'formats': _quality_formats([league.id], rule, now), **_quality_bits(rule)}
 
 
 def default_times_card(leagues, rules, h24) -> dict:
     """Sports Schedules' Game time settings card: the default every league goes by, and the leagues
     with their own choice named beside it."""
-    from .sports_times import (CHECK, GO, GO_BY_LABELS, MAX_COVER_BOTH_MINUTES, MAX_WAIT_HOURS, check_labels,
-                               check_phrase)
+    from .sports_times import (CHECK, GO, GO_BY_LABELS, MAX_COVER_BOTH_MINUTES, MAX_WAIT_HOURS, QUALITY_LABELS,
+                               check_labels, check_phrase)
     by_tsdb = {str(lg.tsdb_id): lg.name for lg in leagues}
     named = []
     for tsdb_id, own in sorted(rules.overrides().items(), key=lambda kv: by_tsdb.get(kv[0], kv[0]).lower()):
@@ -958,7 +988,9 @@ def default_times_card(leagues, rules, h24) -> dict:
         bits = ([GO_BY_LABELS[own['go_by']]] if 'go_by' in own else []) + (
             [f"up to {counted(own['cover_both_minutes'], 'minute')}"] if 'cover_both_minutes' in own else []) + (
             [f"from {counted(own['wait_hours'], 'hour')} before"] if 'wait_hours' in own else []) + (
-            [check_phrase(own['check_games'])] if 'check_games' in own else [])
+            [check_phrase(own['check_games'])] if 'check_games' in own else []) + (
+            [f"records at {QUALITY_LABELS[own['record_quality']].lower()}"] if 'record_quality' in own else []) + (
+            [f"plays at {QUALITY_LABELS[own['output_quality']].lower()}"] if 'output_quality' in own else [])
         named.append(f'{by_tsdb[tsdb_id]} ({", ".join(bits)})')
     sunday, example = wait_example(rules.default.wait_hours, h24)
     return {'rule': rules.default, 'own': {}, 'labels': GO_BY_LABELS, 'many': 'games',
@@ -966,7 +998,9 @@ def default_times_card(leagues, rules, h24) -> dict:
                           else 'No league has its own choice.'),
             'sunday': sunday, 'example': example,
             'max_cover_both': MAX_COVER_BOTH_MINUTES, 'max_wait': MAX_WAIT_HOURS, 'go': GO,
-            'check_labels': check_labels(), 'check': CHECK, 'check_how': _check_how()}
+            'check_labels': check_labels(), 'check': CHECK, 'check_how': _check_how(),
+            'formats': _quality_formats([lg.id for lg in leagues], rules.default, datetime.utcnow()),
+            **_quality_bits(rules.default)}
 
 
 def _upcoming_note(league, many, horizon_days) -> str:
@@ -1506,6 +1540,36 @@ def record_offer(event_id, cfg=None) -> tuple:
             'channel': {'id': ch.id, 'default_profile_id': profile.id if profile is not None else None}}, 200
 
 
+def _record_quality_note(event, member, sources, cfg) -> str:
+    """Why a recording starting on single channel `member` would not stay there, when the league's
+    recording quality passes it over (app/game_quality.py, dev/changelog/1807): the check before the
+    game moves it to a channel in that format that worked, when its league checks recorded games.
+    '' when the quality keeps it."""
+    from . import game_check as gc
+    from .channel_groups import format_label
+    from .database import Channel
+    from .game_quality import SIDE_RECORD, choice_for, judge_channels
+    choice = choice_for(event, SIDE_RECORD, cfg)
+    if not choice.filters:
+        return ''
+    # The game's channels as the check judges them (recorder.event_failover_channels()): its single
+    # channels and the channels with Recording on of each group carrying it, every one judged.
+    from .database import ChannelGroupMember
+    group_ids = {s.group_id for s in sources if s.group_id is not None}
+    in_groups = {cid for (cid,) in db.session.query(ChannelGroupMember.channel_id).filter(
+        ChannelGroupMember.group_id.in_(group_ids), ChannelGroupMember.recording_enabled.is_(True))} if group_ids else set()
+    ids = sorted({s.channel_id for s in sources if s.group_id is None} | {member.id} | in_groups)
+    channels = Channel.query.filter(Channel.id.in_(ids)).all()
+    verdict = judge_channels(choice, channels, frozenset(), cfg)
+    if not verdict.passes(member.id):
+        return ''
+    head = (f"It measured {format_label(verdict.measured_of[member.id])}, which the league's recording quality "
+            f'({choice.label}: {verdict.format_words()}) passes over')
+    if gc.selects(gc.rule_for(event, cfg), recorded=True, on_output=False):
+        return f'{head}, so the check before the game moves a recording to a channel in that format that worked.'
+    return f'{head}, and its league does not check recorded games before they start, so a recording stays on it.'
+
+
 def channel_now(event_id, cfg=None) -> tuple:
     """(payload, HTTP status) for "Channel it would use" on one game (dev/changelog/1639): the
     channel a recording of it would start on if it started now, and the channel its sports channel
@@ -1574,7 +1638,9 @@ def channel_now(event_id, cfg=None) -> tuple:
                                  f'{_record_drop_words(why)}.')
         else:
             record.update(chosen(member.id, showing.group_id, showing.group_name or ''))
-        record['note'] = ' '.join(notes)
+            if showing.group_id is None:
+                notes.append(_record_quality_note(event, member, found.sources, cfg))
+        record['note'] = ' '.join(n for n in notes if n)
     else:
         raise ValueError(f'a GamePick kind channel_now does not name: {pick.kind!r}')
 
@@ -1602,8 +1668,14 @@ def channel_now(event_id, cfg=None) -> tuple:
                            'those listings is one Record would pick for it.')
         elif play_pick in (ar.PICK_LIVE, ar.PICK_EVENT):
             named = play_pick == ar.PICK_EVENT
+            from .game_quality import SIDE_OUTPUT, choice_for
+            report = {}
             member, why, source = output_feed.sports_member_now(sources, blocked,
-                                                                output_feed.allowed_account_ids(fcfg))
+                                                                output_feed.allowed_account_ids(fcfg),
+                                                                quality=choice_for(event, SIDE_OUTPUT, cfg),
+                                                                report=report, cfg=cfg)
+            if member is not None and (report.get('skipped') or report.get('override')):
+                play['note'] = output_feed.quality_words(report)
             if member is None:
                 play['why'] = ('A sports channel would have nothing to play: '
                                f'{output_feed.sports_drop_words(why, game, named=named)}.')

@@ -1020,6 +1020,14 @@ _DEFAULTS = {
             # Which games get their channels checked before they start (app/game_check.py,
             # dev/changelog/1806): all | recorded | recorded_output | output | off.
             'check_games': 'recorded',
+            # The quality a game is recorded at and played at on the IPTV output, chosen the way a
+            # channel group's format setting is (app/game_quality.py, dev/changelog/1807):
+            # healthiest | highest_resolution | highest_bitrate | most_channels | balanced | format.
+            # Under `format`, the *_format key names it as "1920x1080@60".
+            'record_quality': 'healthiest',
+            'record_format': None,
+            'output_quality': 'healthiest',
+            'output_format': None,
             'leagues': {},                # league id -> only the answers that league changed
         },
         # The words and lengths that keep a guide listing from counting as a league's game or race,

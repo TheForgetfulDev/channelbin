@@ -6,7 +6,10 @@
        answer since dev/changelog/1639, beside GET .../channels).
      - The recording page's Channels for this game card (#gc-card), that recording's own order.
    While a check of the game holds the tester the open list asks again every few seconds; nothing
-   else redraws it. */
+   else redraws it.
+   The league's recording and IPTV output quality (app/game_quality.py, dev/changelog/1807, mockup
+   69): a line naming what each lands on (gcQuality), and a badge on a channel one of them, or its
+   channel group's own format setting, passes over (gcPassed). */
 
 const GC_POLL_MS = 2500;
 const GC_TOP = 12;
@@ -45,6 +48,17 @@ function gcHealth(score) {
   return `<span class="h-mini ${healthBandCss(score)} tip-plain" data-tip="${escHtml(tip)}">${escHtml(score == null ? 'Never tested' : `${healthBandName(score)} · ${score}`)}</span>`;
 }
 
+// A channel's `passed` ({record, output}: each the sentence saying why that side passes it over)
+// as one badge naming the side, its tooltip the reasons.
+function gcPassed(c) {
+  const p = c.passed || {};
+  if (!p.record && !p.output) return '';
+  const tip = [p.record, p.output && p.output !== p.record ? p.output : ''].filter(Boolean).join(' ');
+  const label = p.record && p.output ? 'Passed over: another format'
+    : p.record ? 'Recording passes over: another format' : 'IPTV output passes over: another format';
+  return `<span class="badge hb-none tip-plain" data-tip="${escHtml(tip)}">${escHtml(label)}</span>`;
+}
+
 // The list's table. `marks` maps a channel id to the badges it carries; `expanded` shows every row.
 function gcTable(data, marks, expanded) {
   const rows = expanded ? data.channels : data.channels.slice(0, GC_TOP);
@@ -52,9 +66,10 @@ function gcTable(data, marks, expanded) {
     const sub = [c.category, c.group ? `of the group ${c.group.name}` : ''].filter(Boolean).join(' · ');
     const preview = typeof previewButton === 'function' ? previewButton({ channelId: c.id, name: c.name }) : '';
     const now = data.running && data.running.channel_id === c.id;
+    const allMarks = (marks[c.id] || '') + gcPassed(c);
     return `<tr class="${c.out ? 'gc-out' : ''}${now ? ' gc-now' : ''}">
       <td class="gc-n">${i + 1}</td>
-      <td class="gc-ch"><a class="name-link" href="${escHtml(c.url)}">${escHtml(c.name)}</a> ${c.account ? accountPill(c.account) : ''}${sub ? `<span class="s">${escHtml(sub)}</span>` : ''}${c.out ? `<span class="s">${escHtml(c.out)}</span>` : ''}${marks[c.id] ? `<span class="gc-marks">${marks[c.id]}</span>` : ''}</td>
+      <td class="gc-ch"><a class="name-link" href="${escHtml(c.url)}">${escHtml(c.name)}</a> ${c.account ? accountPill(c.account) : ''}${sub ? `<span class="s">${escHtml(sub)}</span>` : ''}${c.out ? `<span class="s">${escHtml(c.out)}</span>` : ''}${allMarks ? `<span class="gc-marks">${allMarks}</span>` : ''}</td>
       <td class="gc-health">${gcHealth(c.health)}</td>
       <td class="gc-check">${gcCheckCell(c, data.running)}</td>
       <td class="gc-act">${preview}</td></tr>`;
@@ -75,11 +90,22 @@ function gcStatus(data) {
   return `<p class="sp-intro">These channels have not been checked for this ${escHtml(data.one)}.</p>`;
 }
 
+// The quality each side is taken at: one line when both say the same, then where it is chosen.
+function gcQuality(data) {
+  const q = data.quality;
+  if (!q || !q.record || !q.output) return '';
+  const line = (label, side) => `<p class="sp-intro">${escHtml(label)} ${escHtml(side.words)}</p>`;
+  const lines = q.record.words === q.output.words
+    ? line('Recording and IPTV output quality:', q.record)
+    : line('Recording quality:', q.record) + line('IPTV output quality:', q.output);
+  return `${lines}${q.settings ? `<p class="sp-why">${escHtml(q.settings)}</p>` : ''}`;
+}
+
 function gcBody(data, answer, marks, expanded) {
   if (!data.channels.length) {
     return `<p class="sp-intro">No channel in your guide carries this ${escHtml(data.one)} live right now, so there is nothing to list or check.</p>${answer || ''}`;
   }
-  return `${answer || ''}${gcStatus(data)}<p class="gc-plan">${escHtml(data.plan)}</p>${gcTable(data, marks, expanded)}`;
+  return `${answer || ''}${gcQuality(data)}${gcStatus(data)}<p class="gc-plan">${escHtml(data.plan)}</p>${gcTable(data, marks, expanded)}`;
 }
 
 // The answer to "which channel would it use", from /channel-now, as the dialog's first lines.

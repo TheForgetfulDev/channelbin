@@ -54,9 +54,19 @@ const ANSWERS = {
 };
 let checking = 0;   // polls left while event 1's check runs
 const LISTS = {
+  // 1 carries two quality sides that say the same thing: one line (dev/changelog/1807).
   1: () => list(Array.from({ length: 14 }, (_, i) => row(11 + i)),
-    checking > 0 ? { running: { channel_id: 12, done: 1, total: 6 } } : {}),
-  2: () => list([row(21, { name: 'Local <21>', group: { id: 5, name: 'Locals', url: '/groups/5' } }), row(22)]),
+    { ...(checking > 0 ? { running: { channel_id: 12, done: 1, total: 6 } } : {}),
+      quality: { record: { choice: 'healthiest', label: 'Healthiest channel', words: 'Healthiest channel: no channel is passed over for its format.', format: '' },
+        output: { choice: 'healthiest', label: 'Healthiest channel', words: 'Healthiest channel: no channel is passed over for its format.', format: '' },
+        settings: '' } }),
+  // 2 carries the league's two quality choices (dev/changelog/1807): different words per side, and
+  // Local 22 passed over for recording only.
+  2: () => list([row(21, { name: 'Local <21>', group: { id: 5, name: 'Locals', url: '/groups/5' } }),
+    row(22, { passed: { record: 'A recording takes 1920x1080 @ 60 for this game (Highest resolution), and this channel measured 1280x720 @ 60.' } })],
+  { quality: { record: { choice: 'highest_resolution', label: 'Highest resolution', words: 'Highest resolution: 1920x1080 @ 60, the largest picture of 2 formats.', format: '1920x1080 @ 60' },
+    output: { choice: 'healthiest', label: 'Healthiest channel', words: 'Healthiest channel: no channel is passed over for its format.', format: '' },
+    settings: "Chosen per league, on NFL's game time settings card." } }),
   3: () => list([]),
 };
 
