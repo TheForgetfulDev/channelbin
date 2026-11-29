@@ -15,9 +15,9 @@ own JS.
 import logging
 
 from flask import Blueprint, jsonify, request
-from werkzeug.security import check_password_hash
 
 from .. import db
+from ..auth import api_key_ok
 from ..config import load_config
 from ..fmt_utils import iso_or_none
 from ..url_utils import mask_account_urls_in_text
@@ -33,23 +33,11 @@ log = logging.getLogger(__name__)
 ha_bp = Blueprint('ha', __name__)
 
 
-def _ha_key_ok(ha_cfg: dict, supplied: str) -> bool:
-    """Same two-condition shape as auth.gate_active(): 'enabled' alone proves nothing
-    without a stored key to check against, and a stored key without 'enabled' must not
-    authenticate either - each is checked, not inferred from the other."""
-    if not ha_cfg.get('enabled'):
-        return False
-    api_key_hash = (ha_cfg.get('api_key_hash') or '').strip()
-    if not api_key_hash or not supplied:
-        return False
-    return check_password_hash(api_key_hash, supplied)
-
-
 @ha_bp.before_request
 def _require_api_key():
     ha_cfg = (load_config().get('integrations') or {}).get('home_assistant') or {}
     supplied = request.headers.get('X-API-Key') or ''
-    if not _ha_key_ok(ha_cfg, supplied):
+    if not api_key_ok(ha_cfg, supplied):
         # Never distinguish "integration disabled" / "no key set" / "wrong key" in the
         # response - same generic-failure precedent as the login gate (app/routes/auth.py).
         return jsonify({'error': 'Invalid or missing API key'}), 401
