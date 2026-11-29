@@ -61,6 +61,49 @@ class MockupsRouteTests(unittest.TestCase):
             self.assertNotIn(support, primary_section)
             self.assertIn(support, rest)
 
+    def test_a_mockup_not_committed_yet_is_listed_and_served_from_its_link(self):
+        # dev/mockups/wip/<name>/ holds links into another checkout (dev/changelog/1814): the
+        # listing names each linked page in its own section with the checkout's name, serves
+        # it through the link, and skips a link whose target is gone and any support file.
+        t = make_test_app(extra_overrides={'flask': {'serve_mockups': True}})
+        self.addCleanup(t.cleanup)
+        elsewhere = os.path.join(t._tmpdir, 'other-checkout')
+        os.makedirs(elsewhere)
+        with open(os.path.join(elsewhere, '70-new-page.html'), 'w') as fh:
+            fh.write('<html><head><title>Mockup 70 - A new page (round 1)</title></head></html>')
+        served = os.path.join(t._tmpdir, 'mockups')
+        slot = os.path.join(served, 'wip', 'my-slot')
+        os.makedirs(slot)
+        with open(os.path.join(served, '05-old.html'), 'w') as fh:
+            fh.write('<title>Mockup 05 - Old page</title>')
+        os.symlink(os.path.join(elsewhere, '70-new-page.html'), os.path.join(slot, '70-new-page.html'))
+        os.symlink(os.path.join(elsewhere, '71-gone.html'), os.path.join(slot, '71-gone.html'))
+        os.symlink(os.path.join(elsewhere, '70-new-page.html'), os.path.join(slot, '70-body.part.html'))
+        with mock.patch.object(mockups_mod, 'MOCKUPS_DIR', served):
+            c = t.app.test_client()
+            body = c.get('/mockups/').get_data(as_text=True)
+            page = c.get('/mockups/wip/my-slot/70-new-page.html')
+            self.assertEqual(page.status_code, 200)
+            self.assertIn('A new page (round 1)', page.get_data(as_text=True))
+            self.assertEqual(c.get('/mockups/wip/my-slot/71-gone.html').status_code, 404)
+        wip, _, committed = body.partition('<h2>Committed</h2>')
+        self.assertIn('In progress, not committed yet', wip)
+        self.assertIn('href="wip/my-slot/70-new-page.html"', wip)
+        self.assertIn('my-slot', wip)
+        self.assertIn('A new page (round 1)', wip)
+        self.assertNotIn('71-gone.html', body)
+        self.assertNotIn('70-body.part.html', wip)
+        self.assertIn('05-old.html', committed)
+        self.assertNotIn('05-old.html', wip)
+
+    def test_no_in_progress_section_without_any(self):
+        t = make_test_app(extra_overrides={'flask': {'serve_mockups': True}})
+        self.addCleanup(t.cleanup)
+        with mock.patch.object(mockups_mod, 'MOCKUPS_DIR', t._tmpdir):
+            body = t.app.test_client().get('/mockups/').get_data(as_text=True)
+        self.assertNotIn('In progress', body)
+        self.assertNotIn('<h2>Committed</h2>', body)
+
 
 if __name__ == '__main__':
     unittest.main()

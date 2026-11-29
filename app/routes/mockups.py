@@ -6,7 +6,12 @@ folder is tracked in git (not gitignored - dev/changelog/449) and holds standalo
 mockups iterated on during design work; serving it here means reviewing them in the browser
 instead of downloading each file. GET-only, read-only:
 no CSRF surface, no DB writes.
+
+dev/mockups/wip/<name>/ (gitignored) holds links to mockups still being built in another
+checkout of this repository, one folder per checkout, so one can be reviewed here before it is
+committed. They are listed in a section of their own; a link whose target is gone is skipped.
 """
+import logging
 import os
 import re
 from datetime import datetime
@@ -14,6 +19,8 @@ from datetime import datetime
 from flask import Blueprint, abort, render_template_string, send_from_directory
 
 from ..config import resolve_app_path
+
+log = logging.getLogger(__name__)
 
 mockups_bp = Blueprint('mockups', __name__)
 
@@ -32,6 +39,10 @@ _DESC_STRIP_RES = (
     re.compile(r'^channelbin\s*-\s*', re.I),
     re.compile(r'^mockup\s*\d*\s*[-—]\s*', re.I),
 )
+
+
+# The not-yet-committed mockups (see the module docstring).
+_IN_PROGRESS = 'wip'
 
 
 def _is_primary_mockup(name):
@@ -75,10 +86,24 @@ _LISTING = """<!doctype html>
   .mockup a { font-weight: 600; font-size: 1.02rem; }
   .mockup .desc { color: #c2c6cc; margin-top: .2rem; }
   .mockup .date { color: #767c84; font-size: .82rem; margin-top: .2rem; }
+  .mockup .where { color: #c9a227; font-size: .82rem; margin-left: .4rem; }
 </style>
 </head>
 <body>
   <h1>dev/mockups/</h1>
+  {% if in_progress %}
+  <h2>In progress, not committed yet</h2>
+  <ul class="mockups">
+    {% for m in in_progress %}
+    <li class="mockup">
+      <a href="{{ m.href }}">{{ m.name }}</a> <span class="where">{{ m.where }}</span>
+      {% if m.desc %}<div class="desc">{{ m.desc }}</div>{% endif %}
+      <div class="date">{{ m.date }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  <h2>Committed</h2>
+  {% endif %}
   {% if mockups %}
   <ul class="mockups">
     {% for m in mockups %}
@@ -137,7 +162,36 @@ def index():
     mockups.sort(key=lambda m: m['num'])
 
     return render_template_string(_LISTING, mockups=mockups, files=files,
-                                  has_devnav=_DEVNAV in files)
+                                  in_progress=_in_progress(), has_devnav=_DEVNAV in files)
+
+
+def _in_progress():
+    root = os.path.join(MOCKUPS_DIR, _IN_PROGRESS)
+    found = []
+    try:
+        folders = [e for e in os.scandir(root) if e.is_dir(follow_symlinks=False)]
+    except FileNotFoundError:
+        return found
+    for folder in folders:
+        try:
+            entries = list(os.scandir(folder.path))
+        except OSError as exc:
+            log.warning('Mockups: could not list %s: %s', folder.path, exc)
+            continue
+        for entry in entries:
+            # is_file() follows the link, so one whose target is gone is left out.
+            if not _is_primary_mockup(entry.name) or not entry.is_file():
+                continue
+            found.append({
+                'name': entry.name,
+                'href': f'{_IN_PROGRESS}/{folder.name}/{entry.name}',
+                'where': folder.name,
+                'num': int(_PRIMARY_RE.match(entry.name).group(1)),
+                'desc': _mockup_description(entry.path),
+                'date': datetime.fromtimestamp(entry.stat().st_mtime).strftime('%Y-%m-%d'),
+            })
+    found.sort(key=lambda m: (m['num'], m['where']))
+    return found
 
 
 @mockups_bp.route('/mockups/<path:filename>')
