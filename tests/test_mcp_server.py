@@ -20,10 +20,17 @@ from werkzeug.security import generate_password_hash
 from app import config as cfgmod
 from app import db, mcp_tools
 from app.auth import api_key_ok
-from app.database import Alert
+from app.database import (
+    CANCEL_DURING_CAPTURE, DIAGNOSTICS, FAILURE_DEAD_STREAM_DETECTED, REC_STATUS_ABORTED,
+    REC_STATUS_COMPLETED, REC_STATUS_IN_PROGRESS, REC_STATUS_SCHEDULED,
+    RECORDING_RETRY_SCHEDULED, CAPTURE_COMPLETE, SEGMENT_STARTED,
+    RESTART_ATTEMPTED, STALL_DETECTED, Alert, add_recording_event,
+)
 from tests.support.app import make_test_app
 from tests.support.csrf import csrf_token
-from tests.support.seed import make_account
+from tests.support.seed import (
+    make_account, make_channel, make_group, make_recording, make_segment,
+)
 
 KEY = 'a-generated-mcp-key'
 LEGACY = '2025-11-25'   # what Claude Code 2.1.214 sends (dev/changelog/1811)
@@ -298,8 +305,10 @@ class ProtocolTests(_McpApp):
         self.assertEqual(self.rpc('notifications/initialized', msg_id=None).status_code, 202)
 
         tools = self.rpc('tools/list', msg_id=2).get_json()['result']['tools']
-        self.assertEqual([t['name'] for t in tools], ['alerts'])
-        self.assertIs(tools[0]['annotations']['readOnlyHint'], True)
+        self.assertEqual([t['name'] for t in tools],
+                         ['alerts', 'list_recordings', 'recording_story', 'support_summary'])
+        for tool in tools:
+            self.assertIs(tool['annotations']['readOnlyHint'], True, tool['name'])
 
     def test_modern_request_needs_no_handshake(self):
         meta = {'io.modelcontextprotocol/protocolVersion': MODERN,
@@ -408,6 +417,22 @@ class AlertsToolTests(_McpApp):
         self.assertTrue(result['isError'])
 
 
+class WritesNothingTests(_McpApp):
+    def test_a_tool_call_leaves_the_iptv_output_alone(self):
+        """dev/docs/BUGS.md 2026-11-29 @ 01:21 PM: the output feed's after-request hook read
+        every POST as a write, so each MCP tool call ran the output arrangement's reconcile and
+        dropped the IPTV output's kept answers. A real write still does both."""
+        from app import output_arrangement, output_feed
+        with mock.patch.object(output_feed, 'forget_answers') as forget, \
+                mock.patch.object(output_arrangement, 'reconcile_guarded') as reconcile:
+            self.call('alerts')
+            self.rpc('tools/list')
+            self.assertEqual((forget.call_count, reconcile.call_count), (0, 0))
+            self.client.post('/api/alerts/read_all',
+                             headers={'X-CSRFToken': csrf_token(self.client)})
+            self.assertEqual((forget.call_count, reconcile.call_count), (1, 1))
+
+
 class AlertsLimitTests(_McpApp):
     ENABLED = False
 
@@ -449,6 +474,325 @@ class ReadOnlyTests(_McpApp):
         self.assertTrue(mcp_tools.allowed(alerts, 'read_write'))
         self.assertFalse(mcp_tools.allowed(alerts, 'admin'))
         self.assertFalse(mcp_tools.allowed(write, 'read_write'))
+
+
+PATH_TOKEN_URL = 'http://provider.example/Zq9TokenAbc77/playlist.m3u'
+STREAM_URL = 'http://stream.example/live/bob/s3cretpw/101.ts'
+
+
+def _done_recording(channel, name='Evening news', hours_ago=3, **kw):
+    """A COMPLETED one-hour recording with one segment covering its window."""
+    start = datetime.utcnow() - timedelta(hours=hours_ago)
+    stop = start + timedelta(hours=1)
+    kw.setdefault('recorded_duration_seconds', 3590.0)
+    rec = make_recording(status=REC_STATUS_COMPLETED, name=name, channel_id=channel.id,
+                         url=STREAM_URL, start_time=start, stop_time=stop, **kw)
+    make_segment(rec, channel, start, stop, segment_number=1, content_duration_seconds=3590.0)
+    return rec
+
+
+class _RecordingToolApp(_McpApp):
+    def setUp(self):
+        super().setUp()
+        self.acc = make_account(name='Acme IPTV')
+        self.acc.m3u_url = PATH_TOKEN_URL
+        self.ch = make_channel(self.acc, name='WXYZ News')
+        db.session.commit()
+
+    def tool(self, name, arguments=None):
+        result = self.call(name, arguments)
+        self.assertFalse(result.get('isError'), result)
+        return result['structuredContent']
+
+
+class ListRecordingsTests(_RecordingToolApp):
+    """list_recordings (dev/docs/DESIGN-ai-mcp.md 3.1)."""
+
+    def test_rows_newest_first_with_channel_account_and_labeled_durations(self):
+        older = _done_recording(self.ch, name='Older', hours_ago=30)
+        newer = _done_recording(self.ch, name='Newer', hours_ago=3)
+        db.session.commit()
+        out = self.tool('list_recordings')
+        self.assertEqual(out['timezone'], 'America/New_York')
+        self.assertEqual([r['id'] for r in out['recordings']], [newer.id, older.id])
+        row = out['recordings'][0]
+        self.assertEqual((row['channel'], row['account']), ('WXYZ News', 'Acme IPTV'))
+        self.assertEqual(row['durations'], {
+            'scheduled_window': 3600.0, 'window_as_run': 3600.0, 'program': None,
+            'captured': 3600.0, 'file_video': 3590.0, 'capture_gap': 0.0, 'downtime': 0.0})
+
+    def test_status_filter_and_shown_as(self):
+        _done_recording(self.ch)
+        cancelled = make_recording(status=REC_STATUS_ABORTED, channel_id=self.ch.id,
+                                   cancel_reason=CANCEL_DURING_CAPTURE)
+        db.session.commit()
+        out = self.tool('list_recordings', {'status': [REC_STATUS_ABORTED]})
+        self.assertEqual([r['id'] for r in out['recordings']], [cancelled.id])
+        row = out['recordings'][0]
+        self.assertEqual((row['status'], row['status_shown_as'], row['cancel_reason']),
+                         ('ABORTED', 'CANCELLED', CANCEL_DURING_CAPTURE))
+
+    def test_every_status_lists_with_a_word_and_no_capture_numbers_before_it_is_over(self):
+        for status in mcp_tools.REC_STATUSES:
+            make_recording(status=status, channel_id=self.ch.id)
+        db.session.commit()
+        rows = self.tool('list_recordings', {'limit': 100})['recordings']
+        self.assertEqual(sorted(r['status'] for r in rows), sorted(mcp_tools.REC_STATUSES))
+        for row in rows:
+            self.assertTrue(row['status_shown_as'], row['status'])
+            if row['status'] == REC_STATUS_SCHEDULED:
+                self.assertIsNone(row['durations']['captured'])
+                self.assertIsNone(row['durations']['capture_gap'])
+
+    def test_the_window_overlaps_the_span(self):
+        """A recording that started before `since` and ran into it is in."""
+        now = datetime.utcnow().replace(microsecond=0)
+        across = make_recording(status=REC_STATUS_COMPLETED, channel_id=self.ch.id,
+                                start_time=now - timedelta(hours=5),
+                                stop_time=now - timedelta(hours=3))
+        make_recording(status=REC_STATUS_COMPLETED, channel_id=self.ch.id,
+                       start_time=now - timedelta(hours=9), stop_time=now - timedelta(hours=8))
+        db.session.commit()
+        since = (now - timedelta(hours=4)).isoformat() + 'Z'
+        out = self.tool('list_recordings', {'since': since})
+        self.assertEqual([r['id'] for r in out['recordings']], [across.id])
+
+    def test_paging_says_how_many_and_whether_there_are_more(self):
+        for i in range(5):
+            _done_recording(self.ch, name=f'r{i}', hours_ago=10 + i)
+        db.session.commit()
+        first = self.tool('list_recordings', {'limit': 2})
+        self.assertEqual((first['total'], first['count'], first['has_more']), (5, 2, True))
+        last = self.tool('list_recordings', {'limit': 2, 'offset': 4})
+        self.assertEqual((last['count'], last['has_more']), (1, False))
+
+    def test_a_partial_recording_carries_its_note(self):
+        _done_recording(self.ch, recorded_duration_seconds=1200.0,
+                        gave_up_reason=FAILURE_DEAD_STREAM_DETECTED, dead_stream_retry_count=2)
+        db.session.commit()
+        note = self.tool('list_recordings')['recordings'][0]['note']
+        self.assertIn('stopped trying before the stop time', note)
+
+    def test_bad_arguments_name_themselves(self):
+        for args, word in (({'status': ['BROKEN']}, 'status'), ({'since': 'last night'}, 'since'),
+                           ({'limit': 0}, 'limit'),
+                           ({'since': '2026-11-29T10:00', 'until': '2026-11-29T09:00'}, 'since')):
+            result = self.call('list_recordings', args)
+            self.assertTrue(result['isError'], args)
+            self.assertIn(word, result['content'][0]['text'])
+
+    def test_no_stream_url_or_account_url_leaves(self):
+        """The account URL inside a name is masked. Recording.url and the channel's stream
+        URL reach no field today, so those assertions hold the line for a field added later
+        rather than guard code that exists."""
+        rec = _done_recording(self.ch, name=f'Grabbed from {PATH_TOKEN_URL}')
+        db.session.commit()
+        text = json.dumps(self.call('list_recordings'))
+        self.assertIn(f'"id": {rec.id}', text)
+        for secret in ('s3cretpw', 'Zq9TokenAbc77', 'stream.example', self.ch.stream_url):
+            self.assertNotIn(secret, text)
+
+    def test_queries_do_not_grow_with_the_rows(self):
+        from tests.support.iocount import IOCounter, all_engines
+
+        def count():
+            with IOCounter(all_engines()) as c:
+                self.call('list_recordings', {'limit': 100})
+            return c.queries
+
+        for i in range(2):
+            _done_recording(self.ch, name=f'a{i}', hours_ago=5 + i)
+        db.session.commit()
+        # A fresh session each time, so a channel's account or a row's group already in the
+        # identity map cannot hide a lazy load.
+        db.session.remove()
+        small = count()
+        for i in range(20):
+            acc = make_account(name=f'Provider {i}')
+            ch = make_channel(acc, name=f'Channel {i}')
+            grp = make_group(name=f'Group {i}', members=[ch])
+            _done_recording(ch, name=f'b{i}', hours_ago=20 + i, group_id=grp.id)
+        db.session.commit()
+        db.session.remove()
+        self.assertEqual(count(), small)
+
+    def test_times_are_in_the_users_zone_with_the_offset(self):
+        """Output carries the display zone's offset, and a since with no offset is read in
+        that zone, not as UTC."""
+        self.t.sandbox_config({**_mcp_cfg(), 'display': {'timezone': 'America/Chicago'}})
+        # 2026-01-15 18:00 UTC is 12:00 in Chicago (UTC-6).
+        rec = make_recording(status=REC_STATUS_COMPLETED, channel_id=self.ch.id,
+                             start_time=datetime(2026, 1, 15, 18, 0),
+                             stop_time=datetime(2026, 1, 15, 19, 0))
+        db.session.commit()
+        # 12:30-13:30 Chicago is 18:30-19:30 UTC and overlaps the recording; read as UTC it
+        # would end hours before the recording starts.
+        out = self.tool('list_recordings', {'since': '2026-01-15T12:30',
+                                            'until': '2026-01-15T13:30'})
+        self.assertEqual(out['timezone'], 'America/Chicago')
+        self.assertEqual([r['id'] for r in out['recordings']], [rec.id])
+        self.assertEqual(out['recordings'][0]['start'], '2026-01-15T12:00:00-06:00')
+
+
+class RecordingStoryTests(_RecordingToolApp):
+    """recording_story (dev/docs/DESIGN-ai-mcp.md 3.1)."""
+
+    def _troubled(self):
+        rec = _done_recording(self.ch, total_stall_count=2, total_restart_count=1)
+        base = rec.start_time
+        events = [
+            (SEGMENT_STARTED, 'Recording started', None, None),
+            (STALL_DETECTED, 'No data for 30s', 1, None),
+            (RESTART_ATTEMPTED, f'Restarting capture of {PATH_TOKEN_URL}', 1, None),
+            (DIAGNOSTICS, 'capture stderr', 1, {
+                'kind': 'capture_stderr',
+                'stderr_tail': 'x' * 3000 + f'\n{STREAM_URL}: Server returned 403 Forbidden'}),
+            (RESTART_ATTEMPTED, 'Restarting again', 1, None),
+            (CAPTURE_COMPLETE, 'Done', None, None),
+        ]
+        for i, (kind, detail, seg, extra) in enumerate(events):
+            evt = add_recording_event(rec.id, kind, detail=detail, segment_number=seg,
+                                      extra=extra)
+            evt.timestamp = base + timedelta(seconds=i)
+        db.session.commit()
+        return rec
+
+    def test_plain_account_events_in_order_and_segments(self):
+        rec = self._troubled()
+        out = self.tool('recording_story', {'recording_id': rec.id})
+        self.assertEqual(out['recording']['id'], rec.id)
+        self.assertTrue(any('stopped delivering video 2 times' in line
+                            for line in out['what_happened']), out['what_happened'])
+        self.assertEqual([e['type'] for e in out['events']], [
+            SEGMENT_STARTED, STALL_DETECTED, RESTART_ATTEMPTED, DIAGNOSTICS,
+            RESTART_ATTEMPTED, CAPTURE_COMPLETE])
+        self.assertEqual(out['event_count'], 6)
+        seg = out['segments'][0]
+        self.assertEqual((seg['number'], seg['channel'], seg['account']),
+                         (1, 'WXYZ News', 'Acme IPTV'))
+        self.assertIn('403 Forbidden', seg['ffmpeg_error'])
+
+    def test_urls_are_masked_and_a_long_stderr_tail_keeps_its_end(self):
+        rec = self._troubled()
+        out = self.tool('recording_story', {'recording_id': rec.id})
+        text = json.dumps(out)
+        for secret in ('s3cretpw', 'Zq9TokenAbc77'):
+            self.assertNotIn(secret, text)
+        tail = out['events'][3]['extra']['stderr_tail']
+        self.assertTrue(tail.startswith('['), tail[:40])
+        self.assertIn('characters cut', tail)
+        self.assertTrue(tail.endswith('403 Forbidden'))
+        self.assertLessEqual(len(tail), mcp_tools.EXTRA_TEXT_MAX + 40)
+
+    def test_a_long_timeline_keeps_its_start_and_end_and_says_so(self):
+        rec = _done_recording(self.ch)
+        for i in range(10):
+            evt = add_recording_event(rec.id, STALL_DETECTED, detail=f'event {i}')
+            evt.timestamp = rec.start_time + timedelta(seconds=i)
+        db.session.commit()
+        out = self.tool('recording_story', {'recording_id': rec.id, 'max_events': 4})
+        self.assertEqual([e['detail'] for e in out['events']],
+                         ['event 0', 'event 1', 'event 8', 'event 9'])
+        self.assertEqual(out['events_left_out'], 6)
+        self.assertIn('6 events', out['events_note'])
+
+    def test_a_live_recording_says_when_its_alert_clears_as_the_page_does(self):
+        start = datetime.utcnow() - timedelta(minutes=30)
+        rec = make_recording(status=REC_STATUS_IN_PROGRESS, channel_id=self.ch.id,
+                             start_time=start, stop_time=start + timedelta(hours=2))
+        add_recording_event(rec.id, RECORDING_RETRY_SCHEDULED, detail='waiting',
+                            extra={'streak': 3}).timestamp = start + timedelta(minutes=5)
+        make_segment(rec, self.ch, start + timedelta(minutes=10), start + timedelta(minutes=20),
+                     segment_number=2)
+        db.session.commit()
+        with mock.patch('app.alerts.recording_retrying_alert_open', return_value=True):
+            lines = self.tool('recording_story', {'recording_id': rec.id})['what_happened']
+        self.assertTrue(any('alert clears by itself' in line for line in lines), lines)
+
+    def test_an_unknown_id_points_at_list_recordings(self):
+        result = self.call('recording_story', {'recording_id': 99999})
+        self.assertTrue(result['isError'])
+        self.assertIn('list_recordings', result['content'][0]['text'])
+
+    def test_recording_id_is_required(self):
+        result = self.call('recording_story', {})
+        self.assertTrue(result['isError'])
+        self.assertIn('recording_id', result['content'][0]['text'])
+
+
+class SupportSummaryTests(_RecordingToolApp):
+    """support_summary: the bundle's pieces through its own sanitizer
+    (app/support_bundle.py::support_summary)."""
+
+    def setUp(self):
+        super().setUp()
+        self.log_path = os.path.join(self.t._tmpdir, 'summary.log')
+        with open(self.log_path, 'w') as f:
+            f.write('2026-01-01 00:00:00,000 [INFO] werkzeug: GET /api/nav-status\n')
+            f.write(f'2026-01-01 00:00:01,000 [WARNING] app.accounts: Acme IPTV: could not '
+                    f'fetch {PATH_TOKEN_URL} from 8.8.8.8\n')
+            f.write('2026-01-01 00:00:02,000 [INFO] app.recorder: Recording 4 started\n')
+        cfg = _mcp_cfg()
+        cfg['logging'] = {'file': self.log_path}
+        self.t.sandbox_config(cfg)
+
+    def test_every_section_by_default(self):
+        out = self.tool('support_summary')
+        self.assertEqual([k for k in out if k != 'timezone'],
+                         ['about', 'readiness', 'settings', 'output_feed', 'log'])
+        self.assertIn('app_version', out['about'])
+        self.assertEqual(out['about']['redactions']['mode'], 'names included')
+        self.assertIn('UTC', out['output_feed']['note'])
+        self.assertIsInstance(out['readiness'], str)
+
+    def test_log_is_noise_filtered_scrubbed_and_keeps_real_names(self):
+        out = self.tool('support_summary', {'sections': ['log']})
+        self.assertEqual(list(out), ['timezone', 'log'])
+        log_text = out['log']
+        self.assertIn('Recording 4 started', log_text)
+        self.assertNotIn('nav-status', log_text)
+        self.assertIn('Acme IPTV', log_text)
+        self.assertNotIn('Zq9TokenAbc77', log_text)
+        self.assertNotIn('8.8.8.8', log_text)
+        # The zip's wording names files a tool answer does not have.
+        self.assertIn('about.log_clock', log_text)
+        self.assertNotIn('meta.json', log_text)
+
+    def test_log_records_caps_the_tail(self):
+        out = self.tool('support_summary', {'sections': ['log'], 'log_records': 1})
+        self.assertIn('Recording 4 started', out['log'])
+        self.assertNotIn('could not fetch', out['log'])
+
+    def test_settings_mask_the_key(self):
+        settings = self.tool('support_summary', {'sections': ['settings']})['settings']
+        stored = settings['integrations']['mcp']['api_key_hash']
+        self.assertNotIn('scrypt', stored)
+        self.assertNotIn('pbkdf2', stored)
+
+    def test_a_section_that_fails_is_named_and_the_rest_return(self):
+        with mock.patch('app.readiness.evaluate', side_effect=RuntimeError('boom')), \
+                self.assertLogs('app.support_bundle', 'ERROR'):
+            out = self.tool('support_summary', {'sections': ['readiness', 'log']})
+        self.assertIn('boom', out['errors']['readiness'])
+        self.assertIn('Recording 4 started', out['log'])
+
+    def test_a_bad_section_names_the_choices(self):
+        result = self.call('support_summary', {'sections': ['recordings']})
+        self.assertTrue(result['isError'])
+        self.assertIn('about', result['content'][0]['text'])
+
+    def test_the_zip_is_unchanged_by_the_seam(self):
+        """A characterization of the zip after the seam; tests/test_support_bundle.py is the
+        real guard on its contents."""
+        import io
+        import zipfile
+        from app.support_bundle import build_support_bundle
+        names = zipfile.ZipFile(io.BytesIO(build_support_bundle())).namelist()
+        self.assertIn('meta.json', names)
+        self.assertIn('dvr.log', names)
+        meta = json.loads(zipfile.ZipFile(io.BytesIO(build_support_bundle())).read('meta.json'))
+        self.assertIn('filesystem_check', meta)
+        self.assertEqual(meta['redactions']['mode'], 'names pseudonymized')
 
 
 if __name__ == '__main__':

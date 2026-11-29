@@ -815,15 +815,10 @@ def _channel_aggregate():
     return total, rows
 
 
-def _redaction_disclosure(sanitizer):
-    """What this bundle withheld and what it did not, stated in the bundle itself.
-
-    Product principle 1: a filtered artifact must never present itself as the whole
-    truth. A reader who finds 'account 2' where a name should be needs to know it was
-    pseudonymized rather than empty, and a reader who trusts the sweep needs to know
-    where it stops.
-    """
-    home = {
+def _sweep_disclosure(sanitizer):
+    """What the sweeps that run in both modes withheld: home-directory usernames, IPTV
+    output logins and internet addresses."""
+    return {
         'home_directory_usernames_swept': sanitizer.home_dirs_swept,
         'home_directory_note': (
             f'The user name in every /home/<name> or /Users/<name> path is replaced with '
@@ -845,6 +840,17 @@ def _redaction_disclosure(sanitizer):
             'with <address N>, the same N for the same address throughout the bundle, in both '
             'modes. Home-network, loopback and other non-public addresses are kept.'),
     }
+
+
+def _redaction_disclosure(sanitizer):
+    """What this bundle withheld and what it did not, stated in the bundle itself.
+
+    Product principle 1: a filtered artifact must never present itself as the whole
+    truth. A reader who finds 'account 2' where a name should be needs to know it was
+    pseudonymized rather than empty, and a reader who trusts the sweep needs to know
+    where it stops.
+    """
+    home = _sweep_disclosure(sanitizer)
     if sanitizer.include_names:
         return {
             'mode': 'names included at the user\'s request',
@@ -871,7 +877,8 @@ def _redaction_disclosure(sanitizer):
     }
 
 
-def _build_meta(sanitizer, statter):
+def _install_facts():
+    """The version, platform and host facts, shared by meta.json and support_summary()."""
     # The app refuses to start if a pending migration's backup/apply fails (see
     # app/migrations.py), so by the time this route can be reached, the live DB's
     # PRAGMA user_version already equals CURRENT_SCHEMA_VERSION - no need for a second,
@@ -880,7 +887,6 @@ def _build_meta(sanitizer, statter):
     from .migrations import CURRENT_SCHEMA_VERSION
     cfg = load_config()
     return {
-        'generated_at': datetime.utcnow().isoformat(),
         'app_version': __version__,
         'schema_version': CURRENT_SCHEMA_VERSION,
         'config_version': cfg.get('config_version'),
@@ -888,11 +894,21 @@ def _build_meta(sanitizer, statter):
         'platform': platform.platform(),
         'runtime': _runtime_environment(),
         'host': _host_resources(),
-        'filesystem_check': statter.disclosure(),
         # dvr.log is stamped in the process's local time and every database row in UTC, so
         # matching a log line to an event otherwise means guessing the offset.
         'log_clock': {'clock': 'process local time', 'utc_offset': time.strftime('%z'),
                       'tz_name': time.strftime('%Z')},
+    }
+
+
+def _build_meta(sanitizer, statter):
+    facts = _install_facts()
+    log_clock = facts.pop('log_clock')
+    return {
+        'generated_at': datetime.utcnow().isoformat(),
+        **facts,
+        'filesystem_check': statter.disclosure(),
+        'log_clock': log_clock,
         'redactions': _redaction_disclosure(sanitizer),
     }
 
@@ -981,8 +997,17 @@ def _read_log_lines(log_path, backup_count):
     return lines, files
 
 
-def _build_log_tail():
+_BUNDLE_CLOCK_NOTE = 'every timestamp in the JSON files is UTC - meta.json "log_clock" gives the offset'
+_SUMMARY_CLOCK_NOTE = 'about.log_clock gives the offset'
+
+
+def _build_log_tail(want=None, clock_note=_BUNDLE_CLOCK_NOTE):
+    """The last `want` application records of dvr.log (the bundle's _LOG_TAIL_LINES when
+    None, read at call time), noise dropped, under a note saying what was kept. Unsanitized:
+    every caller passes it through the sanitizer."""
     from .config import load_config
+    if want is None:
+        want = _LOG_TAIL_LINES
     logging_cfg = load_config().get('logging', {})
     log_path = logging_cfg.get('file')
     if not log_path:
@@ -991,17 +1016,116 @@ def _build_log_tail():
         raw_lines, files = _read_log_lines(log_path, logging_cfg.get('backup_count') or 0)
     except OSError as exc:
         return f'(could not read {log_path}: {exc})\n'
-    kept_lines, kept_count, noise_count, total_records = _filter_log_noise(
-        raw_lines, _LOG_TAIL_LINES)
+    kept_lines, kept_count, noise_count, total_records = _filter_log_noise(raw_lines, want)
     if not total_records:
         return '\n'.join(kept_lines) + '\n'
     note = (
         f'(kept the last {kept_count} application log records of {total_records} '
         f'scanned from {", ".join(files)}; dropped {noise_count} as werkzeug/APScheduler '
-        f'routine noise. Timestamps are this process\'s local time; every timestamp in '
-        f'the JSON files is UTC - meta.json "log_clock" gives the offset)\n'
+        f'routine noise. Timestamps are this process\'s local time; {clock_note})\n'
     )
     return note + '\n'.join(kept_lines) + '\n'
+
+
+def _accounts_or_refuse():
+    """Every account, or a RuntimeError: without the list there is no way to sweep account
+    names out of free text, so the caller must not build anything."""
+    try:
+        return Account.query.all()
+    except Exception as exc:
+        log.error('Support bundle: cannot read accounts, refusing to build: %s', exc)
+        raise RuntimeError(
+            'Support bundle export failed: the account list could not be read, so '
+            f'account names could not be removed from the bundle ({exc})') from exc
+
+
+def _logins_or_refuse(cfg, log_tail):
+    """The IPTV output logins' pseudonyms, or a RuntimeError. Fatal for the same reason as
+    the accounts: a friend's login in a posted bundle is the leak this sweep exists to stop
+    (dev/changelog/1770)."""
+    try:
+        return _login_pseudonyms(cfg, log_tail or '')
+    except Exception as exc:
+        log.error('Support bundle: cannot read the IPTV output logins, refusing to build: %s',
+                  exc)
+        raise RuntimeError(
+            'Support bundle export failed: the IPTV output logins could not be read, so '
+            f'their usernames could not be removed from the bundle ({exc})') from exc
+
+
+#: What support_summary() can return, in the order it returns them.
+SUMMARY_SECTIONS = ('about', 'readiness', 'settings', 'output_feed', 'log')
+SUMMARY_LOG_RECORDS_DEFAULT = 100
+
+_SUMMARY_REDACTIONS_NOTE = (
+    'Every URL keeps its scheme and loses the rest. Account and channel names are real, as '
+    'every other ChannelBin tool returns them.')
+_SUMMARY_OUTPUT_FEED_NOTE = 'Times in this section are UTC.'
+
+
+def support_summary(sections=SUMMARY_SECTIONS, log_records=SUMMARY_LOG_RECORDS_DEFAULT) -> dict:
+    """The bundle's own pieces as data for the MCP server's support_summary tool
+    (app/mcp_tools.py), through the same sanitizer and the same fail-closed reads.
+
+    Recordings, events and the other whole tables are not here: a model reads those one
+    recording at a time through the recording tools, and the whole of them is far more than
+    a model's context holds. A section that fails is named in 'errors' and the rest still
+    return, as a zip's files do. Account and channel names are real, because every other tool
+    hands the AI app real names; every other sweep runs (dev/changelog/1812).
+    """
+    from .config import load_config
+    account_rows = _accounts_or_refuse()
+    log_tail = log_error = None
+    if 'log' in sections:
+        try:
+            log_tail = _build_log_tail(log_records, _SUMMARY_CLOCK_NOTE)
+        except Exception as exc:
+            log.error('Support summary: dvr.log failed: %s', exc)
+            log_error = exc
+    cfg = load_config()
+    sanitizer = _Sanitizer(account_rows, include_names=True,
+                           logins=_logins_or_refuse(cfg, log_tail))
+
+    def readiness():
+        from .readiness import evaluate
+        return sanitizer.text(evaluate()['report'])
+
+    def output_feed():
+        from .output_feed import bundle_facts
+        return {'note': _SUMMARY_OUTPUT_FEED_NOTE,
+                **_redact_deep(bundle_facts(cfg), sanitizer)}
+
+    def log_section():
+        if log_error is not None:
+            raise log_error
+        return sanitizer.text(log_tail)
+
+    def about():
+        return {**_redact_deep(_install_facts(), sanitizer),
+                'redactions': {'mode': 'names included', 'note': _SUMMARY_REDACTIONS_NOTE,
+                               **_sweep_disclosure(sanitizer)}}
+
+    builders = {
+        'readiness': readiness,
+        'settings': lambda: _redact_deep(mask_config(cfg), sanitizer),
+        'output_feed': output_feed,
+        'log': log_section,
+        # Last: its disclosure counts what the other sections' sweeps removed.
+        'about': about,
+    }
+    built, errors = {}, {}
+    for name, build in builders.items():
+        if name not in sections:
+            continue
+        try:
+            built[name] = build()
+        except Exception as exc:
+            log.error('Support summary: %s failed: %s', name, exc)
+            errors[name] = sanitizer.text(f'{type(exc).__name__}: {exc}')
+    out = {name: built[name] for name in SUMMARY_SECTIONS if name in built}
+    if errors:
+        out['errors'] = errors
+    return out
 
 
 def build_support_bundle(include_names: bool = False) -> bytes:
@@ -1034,13 +1158,7 @@ def build_support_bundle(include_names: bool = False) -> bytes:
     # a bundle missing one file - it would produce a bundle that leaks the exact strings
     # this pass exists to remove, while still looking complete. Failing closed is the
     # right direction when the two trade off.
-    try:
-        account_rows = Account.query.all()
-    except Exception as exc:
-        log.error('Support bundle: cannot read accounts, refusing to build: %s', exc)
-        raise RuntimeError(
-            'Support bundle export failed: the account list could not be read, so '
-            f'account names could not be removed from the bundle ({exc})') from exc
+    account_rows = _accounts_or_refuse()
     # Read before the sanitizer, since a former login's name is read back from its lines.
     # Losing it costs only dvr.log, as it always has.
     log_tail = log_tail_error = None
@@ -1049,17 +1167,8 @@ def build_support_bundle(include_names: bool = False) -> bytes:
     except Exception as exc:
         log.error('Support bundle: dvr.log failed: %s', exc)
         log_tail_error = exc
-    # Fatal for the same reason as the accounts: a friend's login in a posted bundle is the
-    # leak this sweep exists to stop (dev/changelog/1770).
-    try:
-        logins = _login_pseudonyms(load_config(), log_tail or '')
-    except Exception as exc:
-        log.error('Support bundle: cannot read the IPTV output logins, refusing to build: %s',
-                  exc)
-        raise RuntimeError(
-            'Support bundle export failed: the IPTV output logins could not be read, so '
-            f'their usernames could not be removed from the bundle ({exc})') from exc
-    sanitizer = _Sanitizer(account_rows, include_names=include_names, logins=logins)
+    sanitizer = _Sanitizer(account_rows, include_names=include_names,
+                           logins=_logins_or_refuse(load_config(), log_tail))
 
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
 

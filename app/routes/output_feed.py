@@ -111,7 +111,14 @@ def _forget_kept_answers(response):
     The same write may have added something the output can list - a channel or group put in the
     guide, a league followed, a picture-in-picture channel made - so the arrangement records its
     place first (output_arrangement.reconcile(), DESIGN-output-feed.md 16.4). Every write rather
-    than a list of routes, so a new route cannot be missed."""
+    than a list of routes, so a new route cannot be missed.
+
+    The MCP server is the one POST that writes nothing (app/routes/ai_mcp.py, read tools only):
+    every tool call an AI app made used to run the reconcile and throw away the IPTV output's
+    kept answers (dev/docs/BUGS.md 2026-11-29 @ 01:21 PM)."""
+    from .ai_mcp import mcp_bp
+    if request.blueprint == mcp_bp.name:
+        return response
     if request.method not in ('GET', 'HEAD', 'OPTIONS') and response.status_code < 400:
         from ..output_arrangement import reconcile_guarded
         reconcile_guarded(f'{request.method} {request.path}')
