@@ -535,8 +535,10 @@ def scorecard_json(card: AccountScorecard, names: dict | None = None) -> dict:
         d['reliability'] = {**s.reliability._asdict(), 'since': iso_or_none(s.reliability.since),
                             'last_trouble': iso_or_none(s.reliability.last_trouble)}
         sources.append(d)
+    better = {c.channel_id: c.why for c in better_channels(card)}
     channels = [{'channel_id': c.channel_id, 'name': c.name, 'current': c.current,
                  'best': c.best, 'reasons': c.reasons, 'filled': list(c.filled),
+                 'pinned': c.pinned, 'better': better.get(c.channel_id),
                  'sources': [{**cs._asdict(), 'horizon_until': iso_or_none(cs.horizon_until),
                               'described_pct': cs.share('described')} for cs in c.sources],
                  'verdicts': [{'source_id': a, 'other_source_id': b, 'verdict': v}
@@ -544,6 +546,96 @@ def scorecard_json(card: AccountScorecard, names: dict | None = None) -> dict:
                 for c in card.channels]
     return {'account_id': card.account_id, 'sources': sources,
             'guided': _reach_json(card.guided), 'channels': channels}
+
+
+#: The provider scorecard's row for the place each account's own guide fills in its provider's
+#: list ("Provider's EPG", DESIGN-epg-sources.md §15.3): one row, whichever source it is.
+OWN_GUIDE_ROW = 'own'
+
+
+class ProviderRow(NamedTuple):
+    key: str                # OWN_GUIDE_ROW, or a source id as text
+    covered: int            # streams it has listings for, on any of the accounts
+    only_here: int          # ... that no other row covers
+    guides: int             # streams whose guide starts with it on at least one account
+    reach: Reach | None     # summed over the accounts, each counted as its own scorecard counts
+
+
+class ProviderScorecard(NamedTuple):
+    provider_id: int
+    accounts: list          # account ids reading at least one source, in id order
+    streams: int            # distinct backend streams over those accounts' visible channels
+    by_account: dict        # {account_id: distinct streams on it}
+    no_guide: int           # streams no row covers
+    rows: list              # [ProviderRow], the own-guide row first, then by source id
+
+
+def provider_scorecard(provider_id: int, tz, case_sensitive: bool) -> ProviderScorecard:
+    """One scorecard over a provider's accounts (dev/changelog/1822). Its accounts carry the
+    same backend streams, so a channel is counted once per stream (`provider_stream_id`, or
+    the channel itself where the provider gave none), never once per account. Each account's
+    own guide is one row, since they fill one place in the provider's list. Reach is summed
+    from each account's per-source horizons, the way its own scorecard counts them, so a
+    source one account reads reaches the same day here as on that account's view.
+
+    Per account: channels, key answers and directories - three queries - plus one for the
+    subscriptions and one for the own guides."""
+    from .epg_sources import own_guide_ids, subscriptions_for
+    account_ids = [aid for (aid,) in db.session.query(Account.id)
+                   .filter(Account.provider_id == provider_id).order_by(Account.id)]
+    orders = subscriptions_for(account_ids)
+    account_ids = [aid for aid in account_ids if orders.get(aid)]
+    own = own_guide_ids(account_ids)
+    covered: dict[str, set] = {}
+    guided: dict[str, set] = {}
+    per_stream: dict[str, set] = {}
+    horizons: dict[str, Counter] = {}
+    by_account: dict[int, int] = {}
+    streams_all: set = set()
+    ch = Channel.__table__.c
+    for aid in account_ids:
+        order = orders[aid]
+
+        def label(sid, _own=own.get(aid)):
+            return OWN_GUIDE_ROW if sid == _own else str(sid)
+
+        rows = db.session.execute(
+            select(ch.id, ch.epg_channel_id, ch.provider_stream_id, ch.epg_source_id)
+            .where(ch.account_id == aid, ch.hidden.is_(False))).all()
+        variants, dirs = _directories(order, case_sensitive)
+        per = channel_sources([(r[0], r[1]) for r in rows], order, key_answers(order),
+                              variants, dirs, case_sensitive)
+        mine = set()
+        for cid, _pid, stream, current in rows:
+            key = stream or f'c{cid}'
+            mine.add(key)
+            for cs in per.get(cid, ()):
+                lab = label(cs.source_id)
+                covered.setdefault(lab, set()).add(key)
+                per_stream.setdefault(key, set()).add(lab)
+                if cs.horizon_until is not None:
+                    horizons.setdefault(lab, Counter())[cs.horizon_until] += 1
+            if current is not None:
+                guided.setdefault(label(current), set()).add(key)
+        by_account[aid] = len(mine)
+        streams_all |= mine
+    keys = sorted(covered, key=lambda k: (k != OWN_GUIDE_ROW, 0 if k == OWN_GUIDE_ROW else int(k)))
+    out = [ProviderRow(k, len(covered[k]), sum(1 for s in covered[k] if per_stream[s] == {k}),
+                       len(guided.get(k, ())),
+                       reach_from_horizons(horizons.get(k, Counter()).items(), tz))
+           for k in keys]
+    reached = set().union(*covered.values()) if covered else set()
+    return ProviderScorecard(provider_id, account_ids, len(streams_all), by_account,
+                             len(streams_all - reached), out)
+
+
+def provider_scorecard_json(card: ProviderScorecard) -> dict:
+    return {'provider_id': card.provider_id, 'accounts': card.accounts,
+            'streams': card.streams,
+            'by_account': {str(k): v for k, v in card.by_account.items()},
+            'no_guide': card.no_guide,
+            'rows': [{'key': r.key, 'covered': r.covered, 'only_here': r.only_here,
+                      'guides': r.guides, 'reach': _reach_json(r.reach)} for r in card.rows]}
 
 
 def card_json(card: AccountScorecard, label, today: date) -> dict:
@@ -599,6 +691,25 @@ def recheck_soon(reason: str) -> None:
     queue_epg_check(RECHECK_SECONDS, reason)
 
 
+def better_channels(card: AccountScorecard) -> list[ChannelScore]:
+    """The channels another source serves better than their own, as the better-source
+    finding counts them - pure, and the one test: the finding's count and the EPG Manager's
+    "Use <source>" act on exactly this set (dev/changelog/1822). Left out: a channel the user
+    pinned, one with no guide, one only the account's order separates from the best, one
+    whose own source no longer covers it, and one where reach is the reason and its guide
+    already continues that far from a later source. `card` is
+    account_scorecard(with_channels=True)."""
+    out = []
+    for c in card.channels:
+        if (c.pinned or c.current is None or c.best == c.current or c.why in (None, RULE_ORDER)
+                or all(cs.source_id != c.current for cs in c.sources)):
+            continue
+        if c.why == RULE_REACH and c.reach_met:
+            continue
+        out.append(c)
+    return out
+
+
 def account_findings(card: AccountScorecard, proposals: dict, shared) -> list[Finding]:
     """Every finding for one account - pure. `card` is account_scorecard(with_channels=True);
     `proposals` {source_id: [NameProposal]} for this account's channels, as the review page
@@ -633,13 +744,7 @@ def account_findings(card: AccountScorecard, proposals: dict, shared) -> list[Fi
     # nothing would suggest stopping it, which throws the pins away.
     pinned_to = {c.current for c in card.channels if c.pinned}
     better: dict[int, dict] = {}
-    for c in card.channels:
-        if (c.pinned or c.current is None or c.best == c.current or c.why in (None, RULE_ORDER)
-                or all(cs.source_id != c.current for cs in c.sources)):
-            continue
-        if c.why == RULE_REACH and c.reach_met:
-            # Its guide already continues that far from a later source.
-            continue
+    for c in better_channels(card):
         b = better.setdefault(c.best, {'count': 0, 'why': Counter(), 'from': Counter()})
         b['count'] += 1
         b['why'][c.why] += 1

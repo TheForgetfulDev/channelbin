@@ -1,11 +1,11 @@
-/* EPG Manager (templates/epg_manager.html) and the Maintenance page's EPG scan card
-   (dev/changelog/1325). One thing happens here: Scan now asks the server to start the
-   similarity scan, and while one is running the page polls its status and, when it ends,
-   re-renders from the server - the result is server-rendered, so nothing is patched in.
+/* The similarity scan's Scan now and its poll (dev/changelog/1325), on the EPG Manager page
+   (templates/epg_manager.html) and the Maintenance page's EPG scan card.
 
-   Every [data-act="epg-scan"] button starts a scan; a page that carries #em-main swaps
-   it from the server when the scan ends, and one that carries #epg-scan-card (Maintenance)
-   draws the latest scan into it from /api/epg-manager/scan. */
+   Every [data-act="epg-scan"] button starts a scan; while one runs the latest scan is polled,
+   and when it ends an `epg-scan-finished` event goes to the document, which the EPG Manager's
+   own script (epg-manager-page.js) answers by reloading its Similar schedules. A page that
+   carries #epg-scan-card (Maintenance) has the latest scan drawn into it, and one that
+   carries #em-main with data-running="1" starts polling at load. */
 (() => {
   const POLL_MS = 3000;
   const STATUS = statusVocab('EPG_SCAN');
@@ -46,16 +46,9 @@
     </div>`;
   };
 
-  const finished = async () => {
+  const finished = () => {
     setBusy(false);
-    const main = document.getElementById('em-main');
-    if (main) {
-      try {
-        await swapFromServer(['#em-main']);
-      } catch (e) {
-        showToast(`Could not reload the result: ${e.message}`, { type: 'error' });
-      }
-    }
+    document.dispatchEvent(new CustomEvent('epg-scan-finished'));
   };
 
   const poll = async () => {
@@ -71,7 +64,7 @@
     if (!running) {
       clearInterval(timer);
       timer = null;
-      await finished();
+      finished();
     }
   };
 
@@ -86,6 +79,7 @@
     try {
       await jsonFetch('/api/epg-manager/scan', { method: 'POST', body: '{}' });
       showToast('Scan started. About a minute on a full guide.', { type: 'info' });
+      document.dispatchEvent(new CustomEvent('epg-scan-started'));
       watch();
     } catch (e) {
       showToast(e.message, { type: 'error' });

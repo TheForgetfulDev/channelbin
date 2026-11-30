@@ -557,36 +557,8 @@ def _account_detail_payload(account, cfg, stats):
     span = account_reach({s['id']: s['active_here'] for s in sources},
                          {s['id']: s['reach_day'] for s in sources},
                          filled_counts_by_accounts([account.id]).get(account.id))
-    # What the EPG check found this account could improve, as lines under each source
-    # (dev/changelog/1718). Stored by the check rather than worked out here: the shared-id
-    # half alone cost 0.5 s a page load on prod (dev/changelog/1716).
-    found_by_source: dict[int, list] = {}
-    names, h24 = {s['id']: s['name'] for s in sources}, is_24h()
-    for f, at in stored_findings([account.id])[account.id]:
-        line, tip = finding_text(f, names)
-        found_by_source.setdefault(f.source_id, []).append({
-            'line': line,
-            'tip': f'{tip}\nFound {format_local(at, "monthday_time", tz=tz, h24=h24)}.',
-            'warn': f.kind == EPG_FINDING_SHARED_ID, 'link': finding_link(f, account.id)})
-    for s in sources:
-        s['findings'] = found_by_source.get(s['id'], [])
-    # Which followed sports games each source would match, stored by the same check
-    # (dev/changelog/1726), and the ones read from channel names, which belong to no source.
-    sports_games = None
-    games = stored_source_games(account.id)
-    if games:
-        noun = followed_noun()
-        listed_ids = set()
-        by_source = {}
-        for g, at in games:
-            line, tip = games_text(g, lambda day: inline_day(date_label(day, now, tz)),
-                                   format_local(at, 'monthday_time', tz=tz, h24=h24), noun)
-            by_source[g.source_id] = {'line': line, 'tip': tip}
-            listed_ids.update(g.event_ids)
-        for s in sources:
-            s['games'] = by_source.get(s['id'])
-        named = name_games_text(name_games(account.id, now), listed_ids, noun)
-        sports_games = {'line': named[0], 'tip': named[1]} if named else None
+    sports_games = source_findings_and_games(account.id, sources,
+                                             stored_findings([account.id])[account.id], tz, now)
     return {
         'sports_names': sports_games,
         'cur': stats['current'][account.id],
@@ -633,6 +605,45 @@ def _account_detail_payload(account, cfg, stats):
         'removed_channels_url': url_for('channels.channel_browser',
                                          **{'f.other': OTHER_REMOVED, 'f.acct': account.id}),
     }
+
+
+def source_findings_and_games(account_id: int, sources: list, findings, tz, now,
+                              h24: bool | None = None) -> dict | None:
+    """Put on each of account_sources_view()'s rows what the EPG check found this account
+    could improve (`findings`, a line per finding, dev/changelog/1718) and which followed
+    sports games it would match (`games`, dev/changelog/1726); return the line for the games
+    read from channel names, which belong to no source, or None. The account page's Sources
+    card and the EPG Manager both draw from it. `findings` is the account's
+    stored_findings(). Stored by the check rather than worked out here: the shared-id half
+    alone cost 0.5 s a page load on prod (dev/changelog/1716). A caller looping over accounts
+    hands in `h24` (is_24h(), a config read) once."""
+    found_by_source: dict[int, list] = {}
+    names = {s['id']: s['name'] for s in sources}
+    if h24 is None:
+        h24 = is_24h()
+    for f, at in findings:
+        line, tip = finding_text(f, names)
+        found_by_source.setdefault(f.source_id, []).append({
+            'line': line,
+            'tip': f'{tip}\nFound {format_local(at, "monthday_time", tz=tz, h24=h24)}.',
+            'warn': f.kind == EPG_FINDING_SHARED_ID, 'link': finding_link(f, account_id)})
+    for s in sources:
+        s['findings'] = found_by_source.get(s['id'], [])
+    games = stored_source_games(account_id)
+    if not games:
+        return None
+    noun = followed_noun()
+    listed_ids = set()
+    by_source = {}
+    for g, at in games:
+        line, tip = games_text(g, lambda day: inline_day(date_label(day, now, tz)),
+                               format_local(at, 'monthday_time', tz=tz, h24=h24), noun)
+        by_source[g.source_id] = {'line': line, 'tip': tip}
+        listed_ids.update(g.event_ids)
+    for s in sources:
+        s['games'] = by_source.get(s['id'])
+    named = name_games_text(name_games(account_id, now), listed_ids, noun)
+    return {'line': named[0], 'tip': named[1]} if named else None
 
 
 def finding_link(f, account_id: int) -> tuple[str, str] | None:
@@ -2179,7 +2190,10 @@ def refresh_epg_source_api(account_id, source_id):
                                  'first.'}), 400
     if source.refresh_started_at is not None:
         return jsonify({'error': f'"{source.name}" is already being refreshed.'}), 409
-    started, message = start_source_refresh(current_app._get_current_object(), source_id)
+    # Body {force: true}: Force EPG resync for this one source (dev/changelog/1822).
+    force = bool((request.get_json(silent=True) or {}).get('force'))
+    started, message = start_source_refresh(current_app._get_current_object(), source_id,
+                                            force=force)
     return jsonify({'success': True, 'refresh_started': started, 'message': message})
 
 

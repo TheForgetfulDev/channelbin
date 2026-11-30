@@ -253,7 +253,8 @@ label { display: block; font-size: var(--fs-md); font-weight: 600; margin-bottom
 .fr-ctl input[type=text], .fr-ctl input[type=number], .fr-ctl input[type=time], .fr-ctl select, .fr-ctl textarea,
 .gd-field-ctl select, .gd-field-ctl input:where(:not([type=checkbox]):not([type=radio])), .gd-field-ctl textarea,
 .mrow select, .svc-body .secret-field input[type=text], .svc-body input[type=number], .yaml-pane textarea,
-.wf-c input, .wf-c select, .rule-form-row select, .rule-form-row input[type=text], .pop-search, .rsearch {
+.wf-c input, .wf-c select, .rule-form-row select, .rule-form-row input[type=text], .pop-search, .rsearch,
+.em-bulkbar select, .em-sim-tools select {
   border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text);
 }
 .form-control:focus, .search:focus, .tagcombo select:focus, .cust-grid input:focus, .fd-tpl:focus,
@@ -261,7 +262,7 @@ label { display: block; font-size: var(--fs-md); font-weight: 600; margin-bottom
 .gd-field-ctl select:focus, .gd-field-ctl input:where(:not([type=checkbox]):not([type=radio])):focus, .gd-field-ctl textarea:focus,
 .mrow select:focus, .svc-body .secret-field input[type=text]:focus, .svc-body input[type=number]:focus, .yaml-pane textarea:focus,
 .wf-c input:focus, .wf-c select:focus, .rule-form-row select:focus, .rule-form-row input[type=text]:focus,
-.pop-search:focus, .rsearch:focus {
+.pop-search:focus, .rsearch:focus, .em-bulkbar select:focus, .em-sim-tools select:focus {
   outline: none; border-color: var(--accent);
 }
 .form-control {

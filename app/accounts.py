@@ -2977,7 +2977,7 @@ _SOURCE_ALERTS = (('EPG_SOURCE_FETCH_FAILED', 'fetch'), ('EPG_SOURCE_COLLAPSE_RE
                   ('EPG_SOURCE_EXPIRING', 'expiring'), ('EPG_SOURCE_EXPIRED', 'expired'))
 
 
-def start_source_refresh(app, source_id: int) -> tuple[bool, str]:
+def start_source_refresh(app, source_id: int, force: bool = False) -> tuple[bool, str]:
     """Refresh one source now, in the background, outside any account sync - Refresh now,
     and the refresh a new or re-pointed source gets at once (its directory is empty until
     then, so it covers nothing). Returns (started, message for the user).
@@ -2986,12 +2986,20 @@ def start_source_refresh(app, source_id: int) -> tuple[bool, str]:
     sync ticket (DESIGN-epg-sources.md §8.1), so it never overlaps an account sync or
     another source's refresh. A refusal queues a retry rather than dropping the refresh,
     and the message names what it is waiting behind.
+
+    `force` is Force EPG resync for this one source: the collapse guard is bypassed and the
+    file imported however much smaller it is. A forced refresh is never deferred - the
+    queued retry is an ordinary refresh, and a person who asked to force one would get a
+    refused import back from it - so a refusal says to try again (dev/changelog/1822).
     """
     source = db.session.get(EpgSource, source_id)
     if source is None:
         return False, 'That EPG source no longer exists.'
     name = source.name
     ticket = admission.try_start(admission.KIND_SYNC, f'EPG source {name}')
+    if not ticket.granted and force:
+        return False, (f'{ticket.reason[0].upper()}{ticket.reason[1:]}, so the forced refresh '
+                       f'of "{name}" did not start. Try again once that has finished.')
     if not ticket.granted:
         from .scheduler import defer_source_refresh
         when = defer_source_refresh(source_id, ticket.reason)
@@ -2999,12 +3007,15 @@ def start_source_refresh(app, source_id: int) -> tuple[bool, str]:
                  else 'Use Refresh now again once that has finished.')
         return False, f'{ticket.reason[0].upper()}{ticket.reason[1:]}, so the refresh of "{name}" waits. {later}'
     threading.Thread(target=refresh_source_standalone, args=(app, source_id),
-                     kwargs={'ticket': ticket}, daemon=True,
+                     kwargs={'ticket': ticket, 'force_epg_resync': force}, daemon=True,
                      name=f'epg-source-refresh-{source_id}').start()
+    if force:
+        return True, (f'Refreshing "{name}" now, keeping what it sends however much smaller '
+                      'it is.')
     return True, f'Refreshing "{name}" now.'
 
 
-def refresh_source_standalone(app, source_id: int, ticket=None):
+def refresh_source_standalone(app, source_id: int, ticket=None, force_epg_resync: bool = False):
     """One source's refresh on its own - its interval job, Refresh now, or a deferred
     retry. Returns the admission Refusal when it could not start (the caller decides where
     that goes), else None. A `ticket` already granted is used and released here."""
@@ -3026,7 +3037,8 @@ def refresh_source_standalone(app, source_id: int, ticket=None):
             sync_cfg = cfg.get('sync', {})
             try:
                 refresh_source(source, sync_cfg.get('request_timeout_seconds', 30),
-                               sync_cfg.get('epg_days_ahead', 3), cfg, track_progress=False)
+                               sync_cfg.get('epg_days_ahead', 3), cfg,
+                               force_epg_resync=force_epg_resync, track_progress=False)
             finally:
                 update_source_stale_alert(source_id)
     finally:
@@ -3469,6 +3481,36 @@ def _empty_feed_reason(xml_bytes: bytes, channels_seen: int | None, baseline: in
             f'all ({shape}, 0 programs) - {kept}; use "Force EPG Resync" to import it anyway.')
 
 
+def _threshold_reason(what: str, baseline: int, threshold_pct, required: int) -> str:
+    """The refusal for a feed far smaller than the last good one. Its own function so the
+    one reader of its numbers, refused_counts(), is tested against what it really writes."""
+    return (f'import refused: {what}; previous sync had {baseline} - below the '
+            f'{threshold_pct}% collapse threshold (at least {required} required). '
+            'Old EPG data was kept; use "Force EPG Resync" to override.')
+
+
+_REFUSED_BASELINE = re.compile(r'previous sync had (\d+)')
+_REFUSED_MATCHED = re.compile(r'returned (\d+) matching EPG entries')
+
+
+def refused_counts(message: str | None) -> tuple[int | None, int] | None:
+    """(listings the refused refresh would have kept, listings the last good one had) read
+    back from a collapse-guard refusal this module wrote - its threshold and empty-feed
+    sentences, the only producers of the wording - or None for any other message. The
+    first is None where the sentence names no count (dev/changelog/1822)."""
+    if not message:
+        return None
+    had = _REFUSED_BASELINE.search(message)
+    if had is None:
+        return None
+    got = _REFUSED_MATCHED.search(message)
+    if got is not None:
+        return int(got.group(1)), int(had.group(1))
+    if 'no program listings' in message or 'none matched' in message:
+        return 0, int(had.group(1))
+    return None, int(had.group(1))
+
+
 # gzip's magic number. A provider that serves its XMLTV as a .xml.gz FILE sends it with a
 # file content type (application/octet-stream or application/gzip) and no Content-Encoding
 # header, so requests hands back the compressed bytes untouched - unlike a response merely
@@ -3714,9 +3756,7 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
                         'window')
             else:
                 what = f'provider returned {projected} matching EPG entries'
-            reason = (f'import refused: {what}; previous sync had {baseline} - below the '
-                      f'{threshold_pct}% collapse threshold (at least {required} required). '
-                      'Old EPG data was kept; use "Force EPG Resync" to override.')
+            reason = _threshold_reason(what, baseline, threshold_pct, required)
     if reason:
         if force_epg_resync:
             log.info('EPG collapse guard bypassed for EPG source %d (Force EPG Resync): %s',
