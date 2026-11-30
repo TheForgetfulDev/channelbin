@@ -835,18 +835,30 @@
       {{ field_number('integrations.output_feed.xmltv_days', 'Days of guide it sends',
          'How far ahead the guide an IPTV player downloads reaches. A channel\'s listings end where ChannelBin\'s own guide does, which is set to ' ~ sync_cfg.get('epg_days_ahead', 3) ~ (' day' if sync_cfg.get('epg_days_ahead', 3) == 1 else ' days') ~ ' ("EPG days ahead"). A sports channel\'s games come from TheSportsDB and can reach further.',
          feedcfg.get('xmltv_days', 3), tier='advanced', gated_by=['integrations.output_feed.enabled']) }}
-      {#- The public port (app/public_listener.py, dev/changelog/1761). Not gated on the switch:
-          it is opened at startup whether or not the output is on, and answers 401 while off. -#}
-      {{ field_number('integrations.output_feed.public_port', 'Public port for the IPTV output',
-         'To share the IPTV output with people outside your home network. ChannelBin opens this second port at startup, and it answers an IPTV player and nothing else: no page, no setting and no other address of ChannelBin is reachable on it. Point your reverse proxy at this port only, never at the web UI\'s own, turn on "The public port is behind a reverse proxy" below, and forward only the proxy\'s port on your router, never this one: a player reaching it directly could claim a new address with every wrong password and never be locked out, unless "Reverse proxy addresses" under System names your proxy. Your own login works here too, so give it a long password if you will use it from outside. Every play on it goes through ChannelBin whatever "How the IPTV player gets the stream" says, so your IPTV provider\'s login never reaches a player outside. 0 is off. Pick a port nothing else uses, like ' ~ suggested_public_port ~ ': far from the ones scanners try first. In Docker, map it too. README.md, "Sharing the IPTV output over the internet", has the steps.',
-         feedcfg.get('public_port', 0), restart=True, tier='advanced') }}
-      {{ field_bool('integrations.output_feed.public_behind_proxy', 'The public port is behind a reverse proxy',
-         'Turn this on when a reverse proxy is in front of the public port, which is how the port is meant to be used. With it off, ChannelBin sees the proxy in place of every IPTV player that comes in there: a few wrong passwords from anyone lock everyone out, and every play is listed under the proxy\'s address. It covers the public port only; the web UI\'s port has its own switch under System, so you can leave that one off when you open ChannelBin\'s pages straight at home. With it on, ChannelBin takes the visitor\'s address from whoever connects to the port, so also put your proxy\'s address in "Reverse proxy addresses" under System: then nobody but the proxy is believed.',
-         feedcfg.get('public_behind_proxy', False), restart=True, tier='advanced') }}
-      {{ field_text('integrations.output_feed.public_url', 'Address for people outside your network',
-         'The address people outside your home network type into their IPTV player as the server: your reverse proxy\'s, starting with https://. The Logins card puts it in the details it copies for them. Only handed out, never where ChannelBin listens.',
-         feedcfg.get('public_url', ''), tier='advanced', placeholder='https://tv.example.com',
+      {#- The public port (app/public_listener.py, dev/changelog/1761): one port for every
+          service, each switched public on its own and every switch off until chosen, so
+          setting the port makes nothing public by itself. Not gated on any service's own
+          switch: the port opens at startup either way. -#}
+      {% set pubcfg = cfg.get('public', {}) %}
+      <div data-sub>
+      <div class="sec-sub"><strong>Public port</strong>A second port for sharing the IPTV output or the MCP server outside your home network through a reverse proxy, while ChannelBin's pages stay at home. Only the services you switch on below answer there.</div>
+      {{ field_number('public.port', 'Public port',
+         'ChannelBin opens this second port at startup. It answers only the services switched on below, and with none switched on it answers nothing: no page, no setting and no other address of ChannelBin is ever reachable on it. Point your reverse proxy at this port only, never at the web UI\'s own, turn on "The public port is behind a reverse proxy" below, and forward only the proxy\'s port on your router, never this one: a visitor reaching it directly could claim a new address with every wrong password or key and never be locked out, unless "Reverse proxy addresses" under System names your proxy. 0 is off. Pick a port nothing else uses, like ' ~ suggested_public_port ~ ': far from the ones scanners try first. In Docker, map it too. README.md, "Sharing ChannelBin over the internet", has the steps.',
+         pubcfg.get('port', 0), restart=True, tier='advanced') }}
+      {{ field_bool('integrations.output_feed.public', 'The IPTV output answers on it',
+         'An IPTV player outside your home network can use the IPTV output through the public port, with a login from the IPTV Output page. Your own login works there too, so give it a long password if you will use it from outside. Every play on the public port goes through ChannelBin whatever "How the IPTV player gets the stream" says, so your IPTV provider\'s login never reaches a player outside. Takes effect at once.',
+         feedcfg.get('public', False), tier='advanced') }}
+      {{ field_bool('integrations.mcp.public', 'The MCP server answers on it',
+         'An AI app outside your home network can reach the MCP server through the public port, with the key from the AI MCP page. An address that sends ' ~ mcp_key_max_failures ~ ' wrong keys there is locked out for a while, longer each time. claude.ai, ChatGPT and their phone apps still cannot connect: they sign in a way ChannelBin does not offer. Takes effect at once.',
+         cfg.get('integrations', {}).get('mcp', {}).get('public', False), tier='advanced') }}
+      {{ field_bool('public.behind_proxy', 'The public port is behind a reverse proxy',
+         'Turn this on when a reverse proxy is in front of the public port, which is how the port is meant to be used. With it off, ChannelBin sees the proxy in place of everyone who comes in there: a few wrong passwords or keys from anyone lock everyone out, and every play is listed under the proxy\'s address. It covers the public port only; the web UI\'s port has its own switch under System, so you can leave that one off when you open ChannelBin\'s pages straight at home. With it on, ChannelBin takes the visitor\'s address from whoever connects to the port, so also put your proxy\'s address in "Reverse proxy addresses" under System: then nobody but the proxy is believed.',
+         pubcfg.get('behind_proxy', False), restart=True, tier='advanced') }}
+      {{ field_text('public.url', 'Address for people outside your network',
+         'The address people outside your home network use to reach the public port: your reverse proxy\'s, starting with https://. The IPTV Output page puts it in the login details it copies, and the AI MCP page in its connect details. Only handed out, never where ChannelBin listens.',
+         pubcfg.get('url', ''), tier='advanced', placeholder='https://tv.example.com',
          examples=['https://tv.example.com']) }}
+      </div>
 
       {#- How the Sports Schedules page's worker paces itself (app/sports_data.py). What to follow
           is on that page, not here: these are the system's half of it. -#}
@@ -889,7 +901,7 @@
       <div data-tier="advanced">
       <div class="sec-sub">
         <strong>Test the reverse proxy</strong>
-        Open Settings through your proxy and press Test. It looks at what the proxy adds to this page's requests and says whether turning on "The web UI is behind a reverse proxy" would work, and whether it would be safe. It tests the proxy in front of the web UI, since that is the one this page came through; the IPTV output's public port answers no page, so what it has heard is on the IPTV Output page. It only explains: it never changes the setting.
+        Open Settings through your proxy and press Test. It looks at what the proxy adds to this page's requests and says whether turning on "The web UI is behind a reverse proxy" would work, and whether it would be safe. It tests the proxy in front of the web UI, since that is the one this page came through; the public port answers no page, so what it has heard is on the IPTV Output page. It only explains: it never changes the setting.
       </div>
       <div class="proxy-check">
         <button type="button" class="btn btn-sm" id="proxy-check-btn">Test</button>

@@ -23,7 +23,7 @@ import app.config as config_mod
 import app.output_feed as feed
 from app import auth, proxy_trust, public_listener, readiness
 from app.proxy_trust import PORT_PUBLIC, PORT_WEB, Policy
-from app.public_listener import FeedOnly
+from app.public_listener import PublicOnly
 from tests.support.output_feed import PASS, USER, FeedCase, feed_cfg
 
 WRONG = f'/player_api.php?username={USER}&password=nope'
@@ -32,12 +32,20 @@ PROXY = '192.168.1.10'
 SERVING = {'state': 'serving', 'host': '0.0.0.0', 'port': 38517, 'error': ''}
 
 
+def open_cfg():
+    """The IPTV output on, switched to answer on a public port with its outside address set."""
+    cfg = feed_cfg(public=True)
+    cfg['public'] = {'port': 38517, 'url': 'https://tv.example.com'}
+    return cfg
+
+
 class _TrustCase(FeedCase):
     POLICY = Policy()
+    FEED = feed_cfg(public=True)
 
     def setUp(self):
         super().setUp()
-        self.public = Client(FeedOnly(self.t.app))
+        self.public = Client(PublicOnly(self.t.app))
         self.policy(self.POLICY)
 
     def policy(self, policy):
@@ -157,7 +165,7 @@ class ProxyListTests(_TrustCase):
             page = self.ask(self.client, '/iptv-output', peer='172.17.0.1',
                             forwarded='198.51.100.4').get_data(as_text=True)
         self.assertIn('through a reverse proxy that is not in "Reverse proxy addresses"', page)
-        self.t.sandbox_config(feed_cfg(public_port=38517, public_url='https://tv.example.com'))
+        self.t.sandbox_config(open_cfg())
         with mock.patch.object(proxy_trust.log, 'warning'):
             self.ask(self.public, RIGHT, peer='172.17.0.1', forwarded='198.51.100.4')
         with mock.patch.object(public_listener, 'status', return_value=SERVING):
@@ -179,7 +187,7 @@ class PolicyFromConfigTests(unittest.TestCase):
                                           'integrations': {'output_feed': {}}})
         self.assertEqual((policy.web, policy.public), (True, False))
         self.assertEqual(policy.networks, (ipaddress.ip_network('10.0.0.0/8'),))
-        policy = proxy_trust.policy_from({'integrations': {'output_feed': {'public_behind_proxy': True}}})
+        policy = proxy_trust.policy_from({'public': {'behind_proxy': True}})
         self.assertEqual((policy.web, policy.public, policy.networks), (False, True, ()))
 
     def test_a_list_with_nothing_readable_believes_nobody_not_everybody(self):
@@ -345,7 +353,8 @@ class MigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as backups:
             config_mod.migrate_config(config_overrides={'config_backup': {'backup_dir': backups}})
         cfg = config_mod.load_config()
-        self.assertIs(cfg['integrations']['output_feed']['public_behind_proxy'], True)
+        # Migration 12 then moves the switch to the public port's own section.
+        self.assertIs(cfg['public']['behind_proxy'], True)
         self.assertEqual(cfg['config_version'], config_mod.CURRENT_CONFIG_VERSION)
         self.assertEqual((proxy_trust.policy_from(cfg).web, proxy_trust.policy_from(cfg).public),
                          (True, True))
@@ -353,15 +362,14 @@ class MigrationTests(unittest.TestCase):
     def test_it_is_migration_10_and_the_keys_need_a_restart(self):
         by_version = {m[0]: m[2] for m in config_mod.CONFIG_MIGRATIONS}
         self.assertIs(by_version[10], config_mod._cfg_m010_public_behind_proxy)
-        for key in ('flask.behind_proxy', 'flask.trusted_proxies',
-                    'integrations.output_feed.public_behind_proxy'):
+        for key in ('flask.behind_proxy', 'flask.trusted_proxies', 'public.behind_proxy'):
             self.assertIn(key, config_mod.RESTART_REQUIRED_KEYS)
 
 
 class ReadinessTests(_TrustCase):
     def check(self, policy, listener=SERVING):
         self.policy(policy)
-        self.t.sandbox_config(feed_cfg(public_port=38517, public_url='https://tv.example.com'))
+        self.t.sandbox_config(open_cfg())
         with mock.patch.object(public_listener, 'status', return_value=listener):
             return readiness._check_proxy_trust(readiness.Context())
 
@@ -446,15 +454,14 @@ class SettingsTests(_TrustCase):
                          ['192.168.1.10', '172.18.0.0/16'])
 
     def test_the_public_switch_is_a_bool(self):
-        path = 'integrations.output_feed.public_behind_proxy'
+        path = 'public.behind_proxy'
         self.assertEqual(self.save(path, 'yes').status_code, 400)
         self.assertEqual(self.save(path, True).status_code, 200)
-        self.assertIs(config_mod.load_config()['integrations']['output_feed']['public_behind_proxy'], True)
+        self.assertIs(config_mod.load_config()['public']['behind_proxy'], True)
 
     def test_the_settings_page_has_all_three_and_the_test_names_the_proxy(self):
         page = self.client.get('/settings').get_data(as_text=True)
-        for path in ('flask.behind_proxy', 'flask.trusted_proxies',
-                     'integrations.output_feed.public_behind_proxy'):
+        for path in ('flask.behind_proxy', 'flask.trusted_proxies', 'public.behind_proxy'):
             self.assertIn(f'data-setting-path="{path}"', page)
         self.policy(Policy(web=True, networks=(ipaddress.ip_network('192.168.1.10/32'),)))
         with mock.patch.object(proxy_trust.log, 'warning'):
@@ -464,7 +471,7 @@ class SettingsTests(_TrustCase):
 
     def test_the_page_says_when_the_public_port_has_not_been_told(self):
         self.policy(Policy(web=True))
-        self.t.sandbox_config(feed_cfg(public_port=38517, public_url='https://tv.example.com'))
+        self.t.sandbox_config(open_cfg())
         with mock.patch.object(public_listener, 'status', return_value=SERVING):
             page = self.client.get('/iptv-output').get_data(as_text=True)
         self.assertIn('The public port has not been told it is behind a reverse proxy', page)

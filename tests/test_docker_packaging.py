@@ -417,11 +417,11 @@ class UnraidTemplateTests(unittest.TestCase):
                         f'Icon points at {icon}, which is not a file in this repository')
 
     def test_the_public_port_is_mapped_where_the_image_exposes_it(self):
-        """The IPTV output's public port is idle until it is set in Settings, but a container
-        that does not publish it cannot be reached on it at all, so the Dockerfile, the compose
-        example and this template carry the same number as output_feed.SUGGESTED_PUBLIC_PORT
+        """The public port is idle until it is set in Settings, but a container that does not
+        publish it cannot be reached on it at all, so the Dockerfile, the compose example and
+        this template carry the same number as public_listener.SUGGESTED_PUBLIC_PORT
         (dev/changelog/1762)."""
-        from app.output_feed import SUGGESTED_PUBLIC_PORT
+        from app.public_listener import SUGGESTED_PUBLIC_PORT
         port = str(SUGGESTED_PUBLIC_PORT)
         ports = {c.get('Target'): c for c in self.root.findall('Config') if c.get('Type') == 'Port'}
         self.assertIn(port, ports, 'the Unraid template does not map the public port')

@@ -7,8 +7,7 @@ for every request, which is the address both wrong-login lockouts count against
 (app/auth.py::FailureTracker). So a request's forwarded headers are believed only when
 
   - the port it arrived on is switched to trust a proxy: `flask.behind_proxy` for the web
-    UI's port, `integrations.output_feed.public_behind_proxy` for the IPTV output's public
-    port (app/public_listener.py), and
+    UI's port, `public.behind_proxy` for the public port (app/public_listener.py), and
   - the peer that connected is on `flask.trusted_proxies`, when that list holds anything. An
     empty list believes any peer on a switched-on port.
 
@@ -26,7 +25,7 @@ from typing import Optional
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .config import PROXY_FIX_ARGS
-from .public_listener import PUBLIC_ENVIRON_KEY
+from .public_listener import PUBLIC_ENVIRON_KEY, behind_proxy
 
 log = logging.getLogger(__name__)
 
@@ -129,7 +128,6 @@ def policy_from(cfg: dict) -> Policy:
     left out, which believes fewer peers, never more; a list with nothing readable left
     believes no peer at all rather than every one."""
     flask_cfg = cfg.get('flask') or {}
-    feed_cfg = (cfg.get('integrations') or {}).get('output_feed') or {}
     networks, bad = parse_proxies(flask_cfg.get('trusted_proxies'))
     for entry in bad:
         log.warning('flask.trusted_proxies: "%s" is not an address or a range and is ignored', entry)
@@ -138,7 +136,7 @@ def policy_from(cfg: dict) -> Policy:
                     'until it is corrected')
         networks = (ipaddress.ip_network('255.255.255.255/32'),)
     return Policy(web=bool(flask_cfg.get('behind_proxy')),
-                  public=bool(feed_cfg.get('public_behind_proxy')),
+                  public=behind_proxy(cfg),
                   networks=networks)
 
 
@@ -222,7 +220,7 @@ def reset_for_tests():
             _seen[port] = _blank()
 
 
-PORT_NAMES = {PORT_WEB: 'the web UI\'s port', PORT_PUBLIC: 'the IPTV output\'s public port'}
+PORT_NAMES = {PORT_WEB: 'the web UI\'s port', PORT_PUBLIC: 'the public port'}
 
 
 class ProxyTrust:

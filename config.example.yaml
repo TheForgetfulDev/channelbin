@@ -16,7 +16,7 @@
 # logging.file, which appear below as commented-out examples because their defaults
 # are paths derived from wherever the app is installed.
 
-config_version: 11
+config_version: 12
 
 recording:
   # Where segments, the in-progress file and the finished recording are written.
@@ -287,6 +287,8 @@ integrations:
     # shows it once and saves this; it turns the server on and off there too.
     api_key_hash: ''
     api_key_scope: read     # read (only read tools exist so far) or read_write
+    public: false           # true = it answers on the public port too (public.port below), where an
+                            # address that keeps sending wrong keys is locked out for a while
   # The output feed: ChannelBin as an Xtream Codes source an IPTV player (TiviMate and the like)
   # adds as an account. The player then sees the TV Guide - every channel and group in it
   # that was not taken off the output, with the guide's listings - and a group plays as one
@@ -312,12 +314,19 @@ integrations:
     xmltv_days: 3           # listings depth in xmltv.php
     sports_before_minutes: 60   # a sports channel plays the channel listing its game from this long
     sports_after_minutes: 120   # before the listing starts to this long after it ends (pregame, overtime)
-    public_port: 0          # a second port answering only the IPTV output, for a reverse proxy to put
-                            # on the internet (README); 0 = off, 38517 suggested; restart required
-    public_host: 0.0.0.0    # where the public port listens
-    public_behind_proxy: false  # true when a reverse proxy is in front of the public port (trusts its
+    public: false           # true = it answers on the public port too (public.port below); every
+                            # play there goes through ChannelBin whatever `mode` says
+
+# The public port: a second port that answers only the services switched public above
+# (integrations.output_feed.public, integrations.mcp.public), for a reverse proxy to put on the
+# internet while ChannelBin's pages stay on your home network (README, "Sharing ChannelBin over
+# the internet"). Setting the port makes nothing public by itself.
+public:
+  port: 0                   # 0 = off, 38517 suggested; restart required
+  host: 0.0.0.0             # where the public port listens; restart required
+  behind_proxy: false       # true when a reverse proxy is in front of the public port (trusts its
                             # X-Forwarded-*); separate from flask.behind_proxy; restart required
-    public_url: ''          # the address people outside your network use, like https://tv.example.com
+  url: ''                   # the address people outside your network use, like https://tv.example.com
 
 database:
   # path and logging.file default to repo-relative locations (dvr.db beside the app,

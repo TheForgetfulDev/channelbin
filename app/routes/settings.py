@@ -13,7 +13,7 @@ from ruamel.yaml.error import YAMLError as RoundTripYAMLError
 from flask import (Blueprint, render_template, request, redirect, url_for, flash,
                    jsonify, send_file, current_app, session)
 
-from .. import db, health_bands, output_feed
+from .. import db, health_bands, output_feed, public_listener
 from ..config import (load_config, save_config, config_default, is_restart_needed, public_url, public_url_problem,
                       RESTART_REQUIRED_KEYS, set_nested, mask_config, redact_sensitive_diff_lines, _is_sensitive_path,
                       _load_config_file, config_write_lock, load_for_edit, changed_from_default,
@@ -30,6 +30,7 @@ from ..accounts import (SPORTS_TEMPLATE_FIELDS, TEMPLATE_VARIABLES, _SPORTS_TOKE
 from ..recorder import _safe_name, FINISHED_IMAGE_CHOICES
 from ..normalize import AUDIO_CHANNELS_CHOICES, MAX_HEIGHT_CHOICES, VIDEO_CODECS
 from ..postprocessor import VIDEO_ENCODERS
+from .ai_mcp import KEY_MAX_FAILURES
 from ..channel_search import PAGE_SIZE_OPTIONS, configured_page_size
 from ..alerts import ALERT_TYPES, RETIRED_ALERT_TYPES
 from ..notifications import (SERVICE_LABELS, SERVICE_URL_HINTS, dismiss_placeholder_url_alert,
@@ -107,21 +108,28 @@ def _raw_yaml_problems(text):
     if failing is not None and failing not in health_bands.FAILING_VALUES:
         refuse('channel_testing.failing_band',
                'Must be one of ' + ', '.join(health_bands.FAILING_VALUES) + '.')
-    # dev/changelog/1761: the IPTV output's public port, checked as api_settings_field checks
-    # it, so a raw save can never put it on the web UI's port (the public port opens first at
-    # startup, and the web UI could then not open its own).
-    integrations = data.get('integrations') if isinstance(data.get('integrations'), dict) else {}
-    feed_block = (integrations.get('output_feed')
-                  if isinstance(integrations.get('output_feed'), dict) else {})
-    if feed_block.get('public_port') is not None:
+    # dev/changelog/1761: the public port, checked as api_settings_field checks it, so a raw
+    # save can never put it on the web UI's port (the public port opens first at startup, and
+    # the web UI could then not open its own).
+    public_block = data.get('public') if isinstance(data.get('public'), dict) else {}
+    if public_block.get('port') is not None:
         flask_block = data.get('flask') if isinstance(data.get('flask'), dict) else {}
         web = {'flask': {'port': flask_block.get('port') or config_default('flask.port')}}
-        from .. import output_feed
-        problem, _port = output_feed.public_port_problem(feed_block.get('public_port'), web)
+        from ..public_listener import port_problem
+        problem, _port = port_problem(public_block.get('port'), web)
         if problem:
-            refuse('integrations.output_feed.public_port', problem)
-    if public_url_problem(feed_block.get('public_url')):
-        refuse('integrations.output_feed.public_url', public_url_problem(feed_block.get('public_url')))
+            refuse('public.port', problem)
+    if public_url_problem(public_block.get('url')):
+        refuse('public.url', public_url_problem(public_block.get('url')))
+    # A switch that is not true or false: YAML 1.2 reads `no` as a string, and only a real true
+    # makes a service public (public_listener.service_public), so say so rather than guess.
+    raw_integrations = data.get('integrations') if isinstance(data.get('integrations'), dict) else {}
+    for service in public_listener.SERVICES:
+        block = raw_integrations.get(service) if isinstance(raw_integrations.get(service), dict) else {}
+        if 'public' in block and not isinstance(block['public'], bool):
+            refuse(f'integrations.{service}.public', 'Must be true or false.')
+    if 'behind_proxy' in public_block and not isinstance(public_block['behind_proxy'], bool):
+        refuse('public.behind_proxy', 'Must be true or false.')
     flask_raw = data.get('flask') if isinstance(data.get('flask'), dict) else {}
     from ..proxy_trust import proxies_problem
     if proxies_problem(flask_raw.get('trusted_proxies')):
@@ -305,7 +313,8 @@ def _render_settings(yaml_text=None, yaml_problems=None):
         feed_held_seats_lines=[f'{a}: {n}' for a, n in sorted(
             output_feed.held_seats_map(
                 (unmasked_cfg.get('integrations') or {}).get('output_feed') or {}).items())],
-        suggested_public_port=output_feed.SUGGESTED_PUBLIC_PORT,
+        suggested_public_port=public_listener.SUGGESTED_PUBLIC_PORT,
+        mcp_key_max_failures=KEY_MAX_FAILURES,
     )
 
 
@@ -594,21 +603,6 @@ def api_settings_field():
                         f'{output_feed.max_reserve_seconds(trial["buffer_mb"])} seconds fits '
                         f'(about 1 MB per second at a typical HD bitrate, with room to spare). '
                         f'Lower the reserve or raise the buffer.')}), 400
-            if leaf == 'public_port':
-                problem, value = output_feed.public_port_problem(value, cfg)
-                if problem:
-                    return jsonify({'error': problem}), 400
-            if leaf == 'public_behind_proxy' and not isinstance(value, bool):
-                return jsonify({'error': 'Say whether the public port is behind a reverse '
-                                         'proxy'}), 400
-            if leaf == 'public_host':
-                # Where the public port listens, like flask.host: changed in config.yaml only.
-                return jsonify({'error': f'{path} is changed in config.yaml only'}), 400
-            if leaf == 'public_url':
-                value = str(value or '').strip()
-                problem = public_url_problem(value)
-                if problem:
-                    return jsonify({'error': problem}), 400
             if leaf == 'accounts':
                 ids = []
                 for raw in (value or []):
@@ -633,6 +627,28 @@ def api_settings_field():
                 if problem:
                     return jsonify({'error': problem}), 400
                 value = held
+
+        # The public port (app/public_listener.py, dev/changelog/1761) and each service's switch
+        # for answering on it. A service switch is a plain yes or no, read per request.
+        if path in ('integrations.output_feed.public', 'integrations.mcp.public'):
+            if not isinstance(value, bool):
+                return jsonify({'error': 'Say whether it answers on the public port'}), 400
+        if path == 'public.port':
+            from ..public_listener import port_problem
+            problem, value = port_problem(value, cfg)
+            if problem:
+                return jsonify({'error': problem}), 400
+        if path == 'public.behind_proxy' and not isinstance(value, bool):
+            return jsonify({'error': 'Say whether the public port is behind a reverse '
+                                     'proxy'}), 400
+        if path == 'public.host':
+            # Where the public port listens, like flask.host: changed in config.yaml only.
+            return jsonify({'error': f'{path} is changed in config.yaml only'}), 400
+        if path == 'public.url':
+            value = str(value or '').strip()
+            problem = public_url_problem(value)
+            if problem:
+                return jsonify({'error': problem}), 400
 
         # Enforcement lives server-side (CLAUDE.md): the Security card disables this toggle
         # client-side until a password exists, but the route must refuse it too.

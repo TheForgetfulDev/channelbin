@@ -19,12 +19,12 @@ services:
     restart: unless-stopped
     ports:
       - "5000:5000"
-      # The IPTV output's public port, for sharing the IPTV output over the internet through a
-      # reverse proxy. Nothing listens on it until integrations.output_feed.public_port is set
-      # to the same number (Settings, IPTV output). Point the proxy here, never at 5000, and
-      # forward only the proxy's port on your router: players connect to the proxy, and only
-      # the proxy connects here. With the proxy on this machine, "127.0.0.1:38517:38517" keeps
-      # it off the network.
+      # The public port, for sharing the IPTV output or the MCP server over the internet
+      # through a reverse proxy. Nothing listens on it until public.port is set to the same
+      # number (Settings, Integrations, Public port), and only the services switched on there
+      # answer. Point the proxy here, never at 5000, and forward only the proxy's port on your
+      # router: visitors connect to the proxy, and only the proxy connects here. With the proxy
+      # on this machine, "127.0.0.1:38517:38517" keeps it off the network.
       - "38517:38517"
     environment:
       # The uid/gid your recordings should be owned by - run `id -u` and `id -g`.
