@@ -222,6 +222,21 @@ def rerank(channel_ids, cfg=None) -> int:
     return _rerank_ids(db.session, ids, cfg)
 
 
+def same_stream_ids(channel_id) -> frozenset:
+    """The other channels that are the same stream as `channel_id` (its cluster, less itself),
+    read from the stored fold: what a play leaving a dead feed tries last, since a copy of a
+    stream that just died is most likely dead too. Empty for a channel in no cluster. One
+    query."""
+    if channel_id is None:
+        return frozenset()
+    cluster = select(Channel.duplicate_cluster_id).where(Channel.id == channel_id).scalar_subquery()
+    rows = db.session.execute(
+        select(Channel.id).where(Channel.duplicate_cluster_id.isnot(None),
+                                 Channel.duplicate_cluster_id == cluster,
+                                 Channel.id != channel_id)).scalars()
+    return frozenset(rows)
+
+
 def _rerank_ids(session, ids, cfg=None) -> int:
     touched = (select(Channel.duplicate_cluster_id)
                .where(Channel.id.in_(sorted(ids)),

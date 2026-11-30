@@ -38,14 +38,11 @@ LIVE_CHECKS = (
     ('the same stretch arrives again on every reconnect (a frozen feed)',
      database.SEGMENT_EXIT_REPLAY_LOOP, 'REASON_REPLAYING', None),
     ('the program arrives faster than real time (a provider re-serving its buffer, with no reconnect)',
-     'FAST_DELIVERY_KILLED', None,
-     'not built for the IPTV output yet - tracked in the backlog'),
+     'FAST_DELIVERY_KILLED', 'REASON_TOO_FAST', None),
     ('the video stops while the sound keeps flowing',
-     database.SEGMENT_EXIT_VIDEO_STOPPED, None,
-     'not built for the IPTV output yet - tracked in the backlog'),
+     database.SEGMENT_EXIT_VIDEO_STOPPED, 'REASON_VIDEO_STOPPED', None),
     ('the provider sends its "channel offline" clip in place of the channel',
-     database.SEGMENT_EXCLUDED_PLACEHOLDER, None,
-     'not built for the IPTV output yet - tracked in the backlog'),
+     database.SEGMENT_EXCLUDED_PLACEHOLDER, 'REASON_PLACEHOLDER', None),
 )
 
 # Segment ends the watchdog writes that are not a verdict on the feed: a person moved the
@@ -59,7 +56,10 @@ NOT_A_FEED_VERDICT = {
 
 # Both spellings: `exit_reason = X` and `exit_reason=X` as a keyword argument.
 _EXIT_ASSIGN = re.compile(r"\b(?:exit_reason|excluded_reason)\s*=\s*('?)([A-Z][A-Z_]+)\1")
-_MEMBER_DIED = re.compile(r'_member_died\(session, (REASON_[A-Z_]+)')
+# A reason the reaper leaves a channel by: passed to _member_died() itself, or returned as a
+# `return REASON_X, detail` pair, which in output_feed.py only _live_verdict() does - the
+# (reason, detail) the reaper hands to _member_died().
+_MEMBER_DIED = re.compile(r'_member_died\(session, (REASON_[A-Z_]+)|^\s+return (REASON_[A-Z_]+), ', re.M)
 
 
 def _read(rel):
@@ -81,7 +81,7 @@ class StreamCheckParityTests(unittest.TestCase):
         self.assertEqual(listed - found, set(), 'a row names a segment end the watchdog never writes')
 
     def test_every_way_a_play_leaves_a_channel_has_a_row(self):
-        found = set(_MEMBER_DIED.findall(_read('app/output_feed.py')))
+        found = {a or b for a, b in _MEMBER_DIED.findall(_read('app/output_feed.py'))}
         listed = {row[2] for row in LIVE_CHECKS if row[2] is not None}
         self.assertEqual(found - listed, set(),
                          'a play leaves a channel for a reason with no row in LIVE_CHECKS: add the '

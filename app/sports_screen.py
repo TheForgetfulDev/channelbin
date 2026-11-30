@@ -93,7 +93,12 @@ STATES = (STATE_NEXT, STATE_UNLISTED, STATE_NONE, STATE_HELD, STATE_CARD)
 #: Why a game that is on cannot start on the screen yet (STATE_HELD).
 HELD_NO_SLOT = 'no_slot'              # every "IPTV players at once" slot is in use
 HELD_NO_CONNECTION = 'no_connection'  # every account listing it is out of connections
-HELD_REASONS = (HELD_NO_SLOT, HELD_NO_CONNECTION)
+# Every channel carrying it failed this play: the play waits here and tries them again on the
+# recorder's dead-stream ladder, as a recording of the game does (dev/changelog/1793).
+HELD_CHANNELS_FAILED = 'channels_failed'
+HELD_REASONS = (HELD_NO_SLOT, HELD_NO_CONNECTION, HELD_CHANNELS_FAILED)
+#: The held reasons a freed seat or slot can end, so a play holding for one is asked again then.
+HELD_FOR_A_SEAT = (HELD_NO_SLOT, HELD_NO_CONNECTION)
 
 #: The feed's two modes, spelled as app/output_feed.py's MODE_PROXY / MODE_REDIRECT.
 MODE_PROXY = 'proxy'
@@ -296,6 +301,9 @@ def words_for(state: str, mode: str, noun: str, *, carries: str = '', game: str 
         elif held == HELD_NO_CONNECTION:
             note = ('Every account it can be played from is using all of its connections right now. '
                     'It starts here by itself when one frees up.')
+        elif held == HELD_CHANNELS_FAILED:
+            note = ('Every channel showing it stopped working. ChannelBin keeps trying them, and it '
+                    'starts here by itself when one works again.')
         else:
             raise ValueError(f'Unknown reason a game is held "{held}"')
         return Words(kicker=('On now' if started else 'Starting soon') + " - can't start here yet",
