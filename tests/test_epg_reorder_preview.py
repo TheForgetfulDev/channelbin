@@ -390,7 +390,11 @@ class RouteTests(_OneAccount):
         body = r.get_json()
         self.assertEqual(body['switched'], 3)
         self.assertFalse(body['noop'])
-        self.assertTrue(body['lines'][0].startswith('3 channels would start their guide'))
+        # The verdict leads (dev/changelog/1822), then the sentences.
+        self.assertTrue(body['lines'][0].startswith('On the whole: '))
+        self.assertEqual(body['lines'][0], f'On the whole: {body["verdict"]}.')
+        self.assertTrue(any(line.startswith('3 channels would start their guide')
+                            for line in body['lines']))
         self.assertIsNone(body['own_order'])
         self.assertEqual(self._fingerprint(), before)
 

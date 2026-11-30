@@ -1072,9 +1072,13 @@ def _seed_epg_manager(n):
     loads that page's schedules, channels and links in fixed queries; a per-cluster or
     per-schedule lookup would show here."""
     from app import epg_similarity
-    from app.database import EpgScan, EPG_SCAN_RUNNING
-    acc = seed.make_account(name='Scaling Manager A')
-    acc2 = seed.make_account(name='Scaling Manager B')
+    from app.database import EpgScan, Provider, EPG_SCAN_RUNNING
+    # Both accounts on one provider, so the provider view has two accounts' channels to count.
+    prov = Provider(name='Scaling Manager Provider')
+    db.session.add(prov)
+    db.session.flush()
+    acc = seed.make_account(name='Scaling Manager A', provider_id=prov.id)
+    acc2 = seed.make_account(name='Scaling Manager B', provider_id=prov.id)
     src = seed.make_epg_source(acc, name='Scaling Manager Source A')
     src2 = seed.make_epg_source(acc2, name='Scaling Manager Source B')
     base = datetime.utcnow() + timedelta(hours=1)
@@ -1090,6 +1094,16 @@ def _seed_epg_manager(n):
     db.session.add(scan)
     db.session.commit()
     epg_similarity._persist(scan.id, epg_similarity.scan_listings(cfg={}))
+
+
+def _scaling_manager_account_id():
+    from app.database import Account
+    return Account.query.filter_by(name='Scaling Manager A').one().id
+
+
+def _scaling_manager_provider_id():
+    from app.database import Provider
+    return Provider.query.filter_by(name='Scaling Manager Provider').one().id
 
 
 def _scaling_compare_channel_id():
@@ -1492,9 +1506,14 @@ class PageScalingTests(unittest.TestCase):
                     lambda: f'/channels/{_scaling_compare_channel_id()}/guide-compare?diff={diff}')
 
     def test_epg_manager_page(self):
-        for query in ('', '?kind=details', '?q=Manager'):
-            with self.subTest(query=query):
-                self._assert_row_independent(_seed_epg_manager, f'/epg-manager{query}')
+        """The page is a shell over JSON routes (dev/changelog/1822): the shell itself, the
+        scan's clusters, and one account's scope, each in fixed queries."""
+        for url in ('/epg-manager', '/api/epg-manager/similar',
+                    '/api/epg-manager/similar?kind=details', '/api/epg-manager/similar?q=Manager',
+                    lambda: f'/api/epg-manager/accounts/{_scaling_manager_account_id()}',
+                    lambda: f'/api/epg-manager/providers/{_scaling_manager_provider_id()}'):
+            with self.subTest(url=url):
+                self._assert_row_independent(_seed_epg_manager, url)
 
     def test_group_detail_page(self):
         self._assert_row_independent(_seed_group_members, lambda: f'/channel-groups/{_scaling_group_id()}')

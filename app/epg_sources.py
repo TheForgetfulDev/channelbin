@@ -5314,16 +5314,78 @@ def preview_lines(p: OrderPreview, names: dict) -> list[str]:
     return lines
 
 
+#: The verdict's words. A change is "about the same" on a count that moves by less than
+#: VERDICT_MIN_SHARE of the larger side or VERDICT_MIN_LISTINGS listings.
+VERDICT_BETTER = 'better'
+VERDICT_WORSE = 'worse'
+VERDICT_MIXED = 'mixed'
+VERDICT_SAME = 'about the same'
+VERDICT_MIN_SHARE = 0.05
+VERDICT_MIN_LISTINGS = 10
+
+
+def preview_verdict(p: OrderPreview) -> tuple[str, list[str]] | None:
+    """(word, lines) - a reorder preview judged on the whole, the first thing its confirm
+    says (dev/changelog/1822): better on more listings only one side has, more descriptions
+    and episode titles, fewer one-title-all-day listings and guides gained; worse on the
+    reverse and on guides lost or ending sooner. A line follows when most of the slots both
+    sources list hold a different title, since one of the two is then probably wrong for
+    those channels. None when nothing would change. Pure."""
+    if not p.changes and not p.refilled and not p.shorter:
+        return None
+    better, worse = [], []
+
+    def cmp(after, before, more, less, higher_better=True):
+        after, before = after or 0, before or 0
+        if abs(after - before) < max(VERDICT_MIN_LISTINGS,
+                                     VERDICT_MIN_SHARE * max(after, before)):
+            return
+        up = after > before
+        (better if up == higher_better else worse).append(
+            f'{more if up else less} ({before:,} to {after:,})')
+
+    cmp(p.only_after, p.only_before, 'more listings only one of the two has',
+        'fewer listings only one of the two has')
+    cmp(p.described_after, p.described_before, 'more descriptions', 'fewer descriptions')
+    cmp(p.episodes_after, p.episodes_before, 'more episode titles', 'fewer episode titles')
+    cmp(p.placeholder_after, p.placeholder_before, 'more one-title-all-day listings',
+        'fewer one-title-all-day listings', higher_better=False)
+    if p.gained:
+        better.append(f'{counted(p.gained, "channel")} {plural(p.gained, "gains", "gain")} a guide')
+    if p.lost:
+        worse.append(f'{counted(p.lost, "channel")} {plural(p.lost, "loses its", "lose their")} '
+                     'guide')
+    if p.shorter:
+        worse.append(f'{counted(p.shorter, "guide")} {plural(p.shorter, "ends", "end")} sooner')
+    word = (VERDICT_MIXED if better and worse else VERDICT_BETTER if better
+            else VERDICT_WORSE if worse else VERDICT_SAME)
+    lines = [f'On the whole: {word}.']
+    if better:
+        lines.append(f'Better: {join_labels(better)}.')
+    if worse:
+        lines.append(f'Worse: {join_labels(worse)}.')
+    judged = p.same + p.different
+    if judged and p.different > p.same:
+        lines.append(f'To check: where both list a program, {p.different:,} of {judged:,} slots '
+                     'have a different one, so one of the two is probably wrong for these '
+                     'channels.')
+    return word, lines
+
+
 def preview_json(t: OrderTrial, case_sensitive: bool) -> dict:
-    """The API answer for one action's preview: the sentences, the counts behind them, and
-    the own-order sentence the action would need confirmed."""
+    """The API answer for one action's preview: the verdict and the sentences, the counts
+    behind them, and the own-order sentence the action would need confirmed."""
     if t.noop:
-        return {'success': True, 'noop': True, 'lines': [], 'own_order': None}
+        return {'success': True, 'noop': True, 'lines': [], 'own_order': None,
+                'verdict': None}
     p = preview_orders(t.trials, case_sensitive)
     ids = {s for pair in p.changes for s in pair if s is not None}
     names = dict(db.session.query(EpgSource.id, EpgSource.name).filter(
         EpgSource.id.in_(list(ids)))) if ids else {}
-    return {'success': True, 'noop': False, 'lines': preview_lines(p, names),
+    verdict = preview_verdict(p)
+    return {'success': True, 'noop': False,
+            'verdict': verdict[0] if verdict else None,
+            'lines': (verdict[1] if verdict else []) + preview_lines(p, names),
             'own_order': t.own_order, 'accounts': p.accounts, 'switched': p.switched,
             'gained': p.gained, 'lost': p.lost, 'refilled': p.refilled, 'shorter': p.shorter,
             'counts': {f: getattr(p, f) for f in _PREVIEW_COUNTS}}

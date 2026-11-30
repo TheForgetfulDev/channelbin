@@ -390,57 +390,72 @@ class PageTests(_Case):
         es._persist(scan.id, es.scan_listings(cfg={}))
         return scan.id
 
-    def test_the_page_says_so_before_any_scan(self):
-        html = self.client.get('/epg-manager').get_data(as_text=True)
-        self.assertIn('Not scanned yet', html)
-        self.assertIn('No scan result yet', html)
-        self.assertIn('data-act="epg-scan"', html)
+    def _similar(self, query=''):
+        r = self.client.get(f'/api/epg-manager/similar{query}')
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True)[:300])
+        return r.get_json()
 
-    def test_the_page_lists_the_cluster_with_every_copy_and_what_differs(self):
-        self._scan()
-        html = self.client.get('/epg-manager').get_data(as_text=True)
-        self.assertIn('Same programs, details differ', html)
-        for eid in ('wxyz.us', 'abc4wxyz.us', 'bare.us'):
-            self.assertIn(eid, html)
-        self.assertIn('Descriptions', html)   # bare.us differs from the lead in descriptions
-        self.assertIn('Identical where both list', html)   # short.us, linked
-        self.assertNotIn('lonely.us', html)   # alone and related to nothing
+    @staticmethod
+    def _ids(body):
+        return {c['epg_id'] for cl in body['clusters'] for c in cl['copies']}
 
-    def test_the_kind_tabs_filter_and_count(self):
+    def test_the_api_says_so_before_any_scan(self):
+        body = self._similar()
+        self.assertIsNone(body['scan'])
+        self.assertIsNone(body['result'])
+        self.assertEqual(body['clusters'], [])
+        html = self.client.get('/epg-manager').get_data(as_text=True)
+        self.assertIn('id="em-root"', html)
+        self.assertIn('js/epg-manager-page.js', html)
+
+    def test_the_api_lists_the_cluster_with_every_copy_and_what_differs(self):
         self._scan()
-        html = self.client.get('/epg-manager?kind=identical').get_data(as_text=True)
-        self.assertIn('Nothing matches', html)
-        html = self.client.get('/epg-manager?kind=details').get_data(as_text=True)
-        self.assertIn('wxyz.us', html)
-        html = self.client.get('/epg-manager?kind=related').get_data(as_text=True)
-        self.assertIn('short.us', html)
+        body = self._similar()
+        kinds = {cl['kind_label'] for cl in body['clusters']}
+        self.assertIn('Same programs, details differ', kinds)
+        self.assertTrue({'wxyz.us', 'abc4wxyz.us', 'bare.us'} <= self._ids(body))
+        bare = next(c for cl in body['clusters'] for c in cl['copies'] if c['epg_id'] == 'bare.us')
+        self.assertIn('descriptions', bare['differs_in'])
+        links = [lk for cl in body['clusters'] for lk in cl['links']]
+        self.assertIn('identical', {lk['verdict'] for lk in links})   # short.us, linked
+        self.assertNotIn('lonely.us', self._ids(body))   # alone and related to nothing
+        # Nothing ORM-shaped leaks into the JSON.
+        self.assertNotIn('row', bare)
+
+    def test_the_kind_filter_narrows_and_counts(self):
+        self._scan()
+        self.assertEqual(self._similar('?kind=identical')['clusters'], [])
+        self.assertIn('wxyz.us', self._ids(self._similar('?kind=details')))
+        related = self._similar('?kind=related')
+        self.assertIn('short.us', self._ids(related))
         # Both clusters with a link: short.us's one-copy cluster and the three-copy one
         # it relates to - a one-copy cluster is listed here only for its links.
-        self.assertEqual(html.count('class="em-cluster"'), 2)
-        self.assertIn('b-abort">One copy', html)
+        self.assertEqual(len(related['clusters']), 2)
+        self.assertIn('One copy', {cl['kind_label'] for cl in related['clusters']})
+        self.assertEqual(related['counts']['related'], 2)
 
     def test_search_matches_an_id_or_a_channel_name(self):
         self._scan()
-        html = self.client.get('/epg-manager?q=Northgate').get_data(as_text=True)
-        self.assertIn('abc4wxyz.us', html)
-        html = self.client.get('/epg-manager?q=nowhere').get_data(as_text=True)
-        self.assertIn('Nothing matches', html)
+        self.assertIn('abc4wxyz.us', self._ids(self._similar('?q=Northgate')))
+        self.assertEqual(self._similar('?q=nowhere')['clusters'], [])
 
     def test_the_source_and_group_filters_narrow_to_clusters_touching_them(self):
         self._scan()
-        html = self.client.get(f'/epg-manager?source={self.src.id}').get_data(as_text=True)
-        self.assertIn('wxyz.us', html)
+        self.assertIn('wxyz.us', self._ids(self._similar(f'?source={self.src.id}')))
         from app.database import Channel
         short = Channel.query.filter_by(name='Short').one()
         group = seed.make_group(name='Shorts', members=[short])
         db.session.commit()
-        html = self.client.get(f'/epg-manager?group_id={group.id}').get_data(as_text=True)
-        self.assertIn('short.us', html)
-        self.assertIn('Group: Shorts', html)
+        body = self._similar(f'?group_id={group.id}')
         # short.us is alone in its cluster; the three-copy cluster it links to is named
         # in its links, not listed as a cluster of its own.
-        self.assertNotIn('b-sched">Same programs, details differ', html)
-        self.assertEqual(html.count('class="em-cluster"'), 1)
+        self.assertEqual(len(body['clusters']), 1)
+        self.assertIn('short.us', self._ids(body))
+        self.assertEqual(self.client.get('/api/epg-manager/similar?group_id=999').status_code, 404)
+        # The page opened for a group starts on Similar schedules, filtered to it.
+        html = self.client.get(f'/epg-manager?group_id={group.id}').get_data(as_text=True)
+        self.assertIn('"tab": "similar"', html)
+        self.assertIn('Shorts', html)
         self.assertEqual(self.client.get('/epg-manager?group_id=999').status_code, 404)
 
     def test_the_api_starts_a_scan_and_refuses_a_second_while_it_runs(self):

@@ -45,10 +45,6 @@ REFLOWING_PAGES = {
     # The account stats comparison (dev/changelog/1029); drawn only with two or more
     # accounts, so the fixture below seeds a second one.
     '/accounts': 1,
-    # The EPG Manager's similarity scan (dev/changelog/1325): one cluster, one table. The
-    # fixture's channel holds the same program from two sources, so a stored scan of it
-    # is a two-copy cluster.
-    '/epg-manager': 1,
     # Add Account's table of what each URL normalization mode does (dev/changelog/1392).
     '/accounts/new': 1,
     # The IPTV Output page as this fixture leaves it, with no login set (dev/changelog/1526):
@@ -143,12 +139,6 @@ class LabelledCellTests(unittest.TestCase):
             cls.rule_id = rule.id
             cls.channel_id = ch.id
             cls.account_id = acc.id
-            from app import epg_similarity
-            from app.database import EpgScan, EPG_SCAN_RUNNING
-            scan = EpgScan(started_at=datetime.utcnow(), status=EPG_SCAN_RUNNING)
-            db.session.add(scan)
-            db.session.commit()
-            epg_similarity._persist(scan.id, epg_similarity.scan_listings(cfg={}))
             cls.source_id = src.id
         cls.patcher = mock.patch('app.routes.jobs._build_job_list', return_value=JOBS)
         cls.patcher.start()
@@ -321,7 +311,9 @@ class OptInTests(unittest.TestCase):
                       'templates/account_detail.html', 'templates/account_form.html',
                       'templates/epg_source_review.html',
                       'templates/channels/guide_compare.html',
-                      'templates/epg_manager.html',
+                      # The EPG Manager's four tables, drawn in the script; every cell's
+                      # data-label is checked by tests/test_epg_manager_page_js.py.
+                      'static/js/epg-manager-page.js',
                       # Its table is in the template and its rows are drawn by
                       # replacements.js::draw(), whose cells are checked for data-label by
                       # tests/test_channel_successors_pages.py::ReviewPageTests.

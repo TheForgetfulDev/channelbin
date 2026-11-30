@@ -970,7 +970,7 @@ def _activity_status_dict():
             # live record too, the same way as maintenance above.
             bg_tasks.append({'kind': BG_KIND_EPG_SCAN,
                              'label': 'EPG similarity scan', 'detail': label or 'Running',
-                             'href': url_for('epg_manager.epg_manager')})
+                             'href': url_for('epg_manager.epg_manager', tab='similar')})
 
     bg_active = bool(bg_tasks)
 
