@@ -4083,12 +4083,13 @@ class McpEvent(db.Model):
 FEED_PLAY_ENDED      = 'ended'        # a relayed play that ran and stopped; `reason` says why
 FEED_PLAY_REFUSED    = 'refused'      # a play that never started; `message` says why
 FEED_PLAY_REDIRECTED = 'redirected'   # redirect and mixed modes: the player was sent to the provider
-FEED_PLAY_PICTURE    = 'picture'      # a picture-in-picture play's small picture stopped or came back
+FEED_PLAY_PICTURE    = 'picture'      # a picture-in-picture play's small picture stopped, came back or was on its card
 FEED_PLAY_KINDS = (FEED_PLAY_ENDED, FEED_PLAY_REFUSED, FEED_PLAY_REDIRECTED, FEED_PLAY_PICTURE)
-# Which of the two a FEED_PLAY_PICTURE line is, in its `reason`.
+# Which one a FEED_PLAY_PICTURE line is, in its `reason`.
 FEED_PICTURE_STOPPED = 'picture_stopped'
 FEED_PICTURE_BACK    = 'picture_back'
-FEED_PICTURE_REASONS = (FEED_PICTURE_STOPPED, FEED_PICTURE_BACK)
+FEED_PICTURE_CARD    = 'picture_card'   # its window was on a card for a while with a channel to show (dev/changelog/1824)
+FEED_PICTURE_REASONS = (FEED_PICTURE_STOPPED, FEED_PICTURE_BACK, FEED_PICTURE_CARD)
 
 
 class OutputFeedPlay(db.Model):

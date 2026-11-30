@@ -20,7 +20,7 @@ from . import connection_limits as connlim
 from . import output_feed, pip_channels, pip_engine, proxy_trust, public_listener
 from . import db
 from .config import MASK_SENTINEL, PROXY_FIX_ARGS, public_url
-from .database import (FEED_PICTURE_BACK, FEED_PICTURE_STOPPED, FEED_PLAY_ENDED, FEED_PLAY_PICTURE, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, Account,
+from .database import (FEED_PICTURE_BACK, FEED_PICTURE_CARD, FEED_PICTURE_STOPPED, FEED_PLAY_ENDED, FEED_PLAY_PICTURE, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, Account,
                        EPGEntry, OutputFeedLogin, OutputFeedPlay, UserPref)
 from .auth import lockout_words, steps_words
 from .fmt_utils import counted, fmt_bytes, fmt_duration, join_labels, length_words
@@ -754,6 +754,8 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
                 line['played'] = played(play, 'On', '')
             elif play.reason == FEED_PICTURE_STOPPED:
                 line['badge'] = ('b-warn', 'Small picture stopped')
+            elif play.reason == FEED_PICTURE_CARD:
+                line['badge'] = ('b-warn', 'Small picture on its card')
             else:
                 raise ValueError(f'Unknown small-picture line "{play.reason}"')
         else:

@@ -22,8 +22,8 @@ import app.output_feed as feed  # noqa: E402
 import app.output_feed_view as view  # noqa: E402
 from app import db  # noqa: E402
 from app.config import load_config  # noqa: E402
-from app.database import (ChannelEvent, EPGEntry, FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED,  # noqa: E402
-                          OUTPUT_FEED_SWITCHED, OutputFeedPlay)
+from app.database import (ChannelEvent, EPGEntry, FEED_PICTURE_CARD, FEED_PLAY_ENDED, FEED_PLAY_PICTURE,  # noqa: E402
+                          FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, OUTPUT_FEED_SWITCHED, OutputFeedPlay)
 
 SECRET = 'sofa-remote-42'
 
@@ -642,6 +642,15 @@ class RecentPlaysLinkTests(_PageCase):
         self.assertIn('Played <span>Gone channel</span>', recent)
         self.assertNotIn('href="/channels/', recent)
         self.assertIn(self.acct_pill(self.account), recent)
+
+    def test_a_small_window_on_its_card_says_so_with_what_the_engine_measured(self):
+        """dev/docs/BUGS.md 2026-11-30: a picture-in-picture play whose small window sat on a
+        card while its picture had a channel says so in Recent plays, in the engine's words."""
+        message = ('The small picture (Flyers) was on its card for 20s of 33s ("Reconnecting" 20.0s). '
+                   'Its stream: 9.1 MB arrived, at most 4.1s apart, 8 waits over 1s.')
+        recent = self.add_play(FEED_PLAY_PICTURE, reason=FEED_PICTURE_CARD, message=message)
+        self.assertIn('Small picture on its card', recent)
+        self.assertIn('at most 4.1s apart, 8 waits over 1s', recent)
 
     def test_an_account_no_longer_there_draws_no_pill(self):
         recent = self.add_play(FEED_PLAY_ENDED, channel_id=self.alpha.id, channel_name='Alpha',

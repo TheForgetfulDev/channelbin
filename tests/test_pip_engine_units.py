@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -18,10 +20,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 
+import app.output_feed as feed  # noqa: E402
+import app.pip_channels as pip  # noqa: E402
 import app.pip_engine as engine  # noqa: E402
 from app import config as cfgmod  # noqa: E402
 from app import normalize as nz  # noqa: E402
 from app import readiness, toolchain  # noqa: E402
+from app.database import FEED_PICTURE_CARD, FEED_PLAY_PICTURE  # noqa: E402
+from app.proc_utils import PIP_LAYOUT_CORNER, pip_geometry  # noqa: E402
 
 DEVICE = '/dev/dri/renderD128'
 
@@ -46,13 +52,15 @@ class PictureBufferTests(unittest.TestCase):
         self.assertEqual(engine.READER_BACK_SECONDS, 6.0)
         self.assertEqual(reader.take(0), b'back')
 
-    def test_it_keeps_ten_seconds_and_never_more_than_its_cap(self):
+    def test_it_keeps_twenty_seconds_and_never_more_than_its_cap(self):
+        # Room for a small picture read only as fast as the combiner takes it (dev/changelog/1824).
+        self.assertEqual(engine.BUFFER_KEEP_SECONDS, 20.0)
         self.buf.append(b'a' * 10, now=100.0)
-        self.buf.append(b'b' * 10, now=105.0)
-        self.buf.append(b'c' * 10, now=111.0)
+        self.buf.append(b'b' * 10, now=110.0)
+        self.buf.append(b'c' * 10, now=121.0)
         self.assertEqual(self.buf.size, 20, 'the chunk older than BUFFER_KEEP_SECONDS is gone')
         with mock.patch.object(engine, 'BUFFER_MAX_BYTES', 25):
-            self.buf.append(b'd' * 10, now=111.1)
+            self.buf.append(b'd' * 10, now=121.1)
         self.assertEqual(self.buf.size, 20)
         self.assertEqual(self.buf.total_in, 40)
 
@@ -140,6 +148,214 @@ class SilentCombinerTests(unittest.TestCase):
         c.big.buffer.source_no = 1
         c.big_now = (engine.INPUT_CARD, 'over', 'A game', '')
         self.assertIsNone(c.silent_for(140.0))
+
+
+class ArrivalTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-11-30: how a picture's bytes arrived is measured, so a provider
+    that sends in lumps can be named in the log, and a reader knows how far behind it is."""
+
+    def setUp(self):
+        self.buf = engine.PictureBuffer()
+        self.buf.mark()
+
+    def test_the_longest_wait_between_arrivals_and_the_waits_over_a_second_are_counted_per_source(self):
+        for at in (100.0, 100.1, 104.1, 104.2, 105.5):
+            self.buf.append(b'x' * 1000, now=at)
+        self.assertAlmostEqual(self.buf.gap_max, 4.0)
+        self.assertEqual(self.buf.gaps_over_1s, 2)
+        self.assertEqual(self.buf.arrival_words(), '4.9 KB arrived, at most 4.0s apart, 2 waits over 1s')
+        self.buf.mark()
+        self.assertEqual((self.buf.gap_max, self.buf.gaps_over_1s), (0.0, 0))
+        self.assertEqual(self.buf.arrival_words(), 'nothing arrived')
+        self.buf.append(b'x', now=200.0)
+        self.assertEqual(self.buf.gap_max, 0.0, "the wait for a new source's first bytes is not a gap")
+
+    def test_a_reader_knows_how_far_behind_the_newest_bytes_it_is(self):
+        reader = self.buf.reader()
+        self.assertEqual(reader.behind(), 0.0)
+        for at in (100.0, 104.0, 112.0):
+            self.buf.append(b'x', now=at)
+        self.assertEqual(reader.behind(), 12.0)
+        reader.take(0)
+        self.assertEqual(reader.behind(), 8.0)
+        reader.take(0)
+        reader.take(0)
+        self.assertEqual(reader.behind(), 0.0, 'caught up')
+
+
+class FrameQueueTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-11-30: the small picture's frames are handed to the combiner in
+    order, every one of them, and a full queue holds the decoder back rather than dropping any."""
+
+    def setUp(self):
+        r, w = os.pipe()
+        self.src, self.dst = os.fdopen(r, 'rb', buffering=0), os.fdopen(w, 'wb', buffering=0)
+        self.addCleanup(self._close)
+        self.stop = threading.Event()
+        self.q = engine.FrameQueue(4, depth=2)
+        self.drain = threading.Thread(target=self.q.read_from, args=(self.src, self.stop), daemon=True)
+        self.drain.start()
+
+    def _close(self):
+        self.stop.set()
+        try:
+            self.dst.close()
+        except OSError:
+            pass   # already closed
+
+    def wait(self, cond):
+        end = time.monotonic() + 5
+        while not cond() and time.monotonic() < end:
+            time.sleep(0.01)
+        return cond()
+
+    def test_frames_go_out_in_order_and_a_full_queue_holds_the_decoder_back(self):
+        self.dst.write(b'aaaabbbbccccdddd')
+        self.assertTrue(self.wait(lambda: self.q.count == 2))
+        time.sleep(0.3)
+        self.assertEqual(self.q.count, 2, 'full: the drain waits for the pacer and drops nothing')
+        now = time.monotonic()
+        self.assertEqual([self.q.take(now) for _ in range(2)], [b'aaaa', b'bbbb'])
+        self.assertTrue(self.wait(lambda: self.q.count == 4))
+        self.assertEqual([self.q.take(time.monotonic()) for _ in range(2)], [b'cccc', b'dddd'])
+
+    def test_with_none_waiting_the_last_frame_goes_again_and_then_the_card(self):
+        self.dst.write(b'aaaa')
+        self.assertTrue(self.wait(lambda: self.q.count == 1))
+        decoded = self.q.at
+        self.assertEqual(self.q.take(decoded), b'aaaa')
+        self.assertEqual(self.q.take(decoded + engine.CARD_AFTER_SECONDS), b'aaaa', 'held through a hiccup')
+        self.assertIsNone(self.q.take(decoded + engine.CARD_AFTER_SECONDS + 0.1), 'then the card')
+
+    def test_a_restart_on_the_same_picture_keeps_the_last_frame_and_a_new_picture_does_not(self):
+        self.dst.write(b'aaaabbbb')
+        self.assertTrue(self.wait(lambda: self.q.count == 2))
+        self.q.take(time.monotonic())
+        self.q.clear(keep_last=True)
+        self.assertEqual(self.q.waiting(), 0)
+        self.assertEqual(self.q.take(time.monotonic()), b'aaaa')
+        self.q.clear()
+        self.assertIsNone(self.q.take(time.monotonic()))
+
+    def test_a_drain_waiting_on_a_full_queue_ends_when_it_is_stopped(self):
+        self.dst.write(b'aaaabbbbcccc')
+        self.assertTrue(self.wait(lambda: self.q.count == 2))
+        self.stop.set()
+        self.drain.join(timeout=2)
+        self.assertFalse(self.drain.is_alive(), 'stopped with the decoder still running')
+
+
+def _picture(name='Small one', live=True):
+    return SimpleNamespace(buffer=engine.PictureBuffer(), words=('', ''), live=live, _asking=False,
+                           pane_writes=1, pane=pip.Pane(pip.PANE_LIVE if live else pip.PANE_BUSY, None, name),
+                           session=SimpleNamespace(channel_id=7, channel_name=name, account_id=3))
+
+
+def _combined():
+    pair = SimpleNamespace(pictures={pip.ROLE_MAIN: _picture('Big one'), pip.ROLE_INSET: _picture()})
+    session = SimpleNamespace(id='v1', feed_id=9, label='PiP 1', client='192.168.1.23', app=None, live=True)
+    c = engine.Combined(session, pair, False, pip_geometry(PIP_LAYOUT_CORNER), '/dev/dri/x', {})
+    c.small.buffer.mark()
+    return c
+
+
+class SmallWindowTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-11-30: what a play does about its small picture, and says of it."""
+
+    def test_the_decoder_starts_before_the_combiner_so_the_head_start_is_not_a_card(self):
+        c = _combined()
+        order = []
+        c._rebuild_decoder = lambda want: order.append(('decoder', want))
+        c._rebuild_combiner = lambda want, why: order.append(('combiner', want))
+        c._rebuild_both(('live', 1), ('live', 2))
+        self.assertEqual(order, [('decoder', ('live', 2)), ('combiner', ('live', 1))])
+
+    def test_a_small_picture_far_behind_its_stream_is_restarted_only_while_the_combiner_takes_frames(self):
+        c = _combined()
+        buf = c.small.buffer
+        c._small_reader = buf.reader()
+        buf.append(b'x', now=100.0)
+        buf.append(b'x', now=100.0 + engine.SMALL_BEHIND_SECONDS + 1)
+        now = time.monotonic()
+        self.assertIsNone(c._small_trouble(now), 'the combiner waits on its big picture: by design')
+        c._paced_at = now
+        what, behind = c._small_trouble(now)
+        self.assertEqual((what, round(behind)), ('behind', round(engine.SMALL_BEHIND_SECONDS + 1)))
+
+    def look(self, c, at):
+        c._paced_at = at
+        return c._small_trouble(at)
+
+    def test_a_decoder_putting_out_nothing_while_its_stream_arrives_is_stuck(self):
+        c = _combined()
+        buf = c.small.buffer
+        stuck = engine.DECODER_STUCK_SECONDS
+        self.assertIsNone(self.look(c, 1000.0), 'the first look marks where it is')
+        self.assertIsNone(self.look(c, 1000.0 + stuck + 1),
+                          "its stream did not arrive either: the picture's own stall, not the decoder's")
+        # The stream comes back after that pause: the decoder has the whole time from then.
+        buf.append(b'x' * 100, now=1007.5)
+        self.assertIsNone(self.look(c, 1007.6), 'just back from a pause is not stuck')
+        self.assertIsNone(self.look(c, 1007.6 + stuck - 0.5))
+        buf.append(b'x' * 100, now=1013.0)
+        what, seconds = self.look(c, 1007.6 + stuck + 1)
+        self.assertEqual((what, round(seconds)), ('stuck', round(stuck + 1)))
+        c.frames._q.append(b'f' * c.frame_bytes)
+        self.assertIsNone(self.look(c, 1007.6 + stuck + 1), 'a frame is waiting')
+
+    def test_a_frame_put_out_ends_a_run_of_deaths(self):
+        c = _combined()
+        c.decoder_deaths = engine.DECODER_MAX_DEATHS - 1
+        self.assertIsNone(self.look(c, 1000.0))
+        c.frames.count += 1
+        self.assertIsNone(self.look(c, 1000.5))
+        self.assertEqual(c.decoder_deaths, 0, 'DECODER_MAX_DEATHS is in a row')
+
+    def test_no_back_line_for_a_small_picture_that_was_still_on_its_first_ask(self):
+        c = _combined()
+        small = c.small
+        small.live, small._asking, small.pane_writes = False, True, 0
+        small.pane = pip.Pane(pip.PANE_BUSY, None, '')
+        with mock.patch.object(feed, '_queue_play') as queued:
+            c._note_small()
+            small.live, small._asking, small.pane_writes = True, False, 1
+            small.pane = pip.Pane(pip.PANE_LIVE, None, 'Small one')
+            c._note_small()
+            self.assertEqual(queued.call_args_list, [], 'its start is not its coming back')
+            small.live = False
+            small.pane = pip.Pane(pip.PANE_RECONNECTING, None, 'Small one', why='its stream stopped')
+            c._note_small()
+        self.assertEqual(queued.call_count, 1, 'a real stop still has its line')
+
+    def test_a_cards_words_are_counted_as_it_is_written(self):
+        c = _combined()
+        frame = c._frame(time.monotonic())
+        self.assertEqual(len(frame), c.frame_bytes)
+        self.assertEqual((c.written, c.cards, c.card_words), (1, 1, {engine.SMALL_STARTING: 1}))
+
+    def test_the_end_says_what_the_small_window_showed_and_a_long_card_goes_to_recent_plays(self):
+        fps = pip_geometry(PIP_LAYOUT_CORNER).small_fps
+        cases = (({engine.SMALL_RECONNECTING: 20 * fps, 'Paused for a recording': 10 * fps}, feed.REASON_CLIENT_GONE, 1),
+                 ({engine.SMALL_STARTING: 4 * fps, 'Paused for a recording': 30 * fps}, feed.REASON_CLIENT_GONE, 0),
+                 ({engine.SMALL_RECONNECTING: 20 * fps}, feed.REASON_SHUTDOWN, 0))
+        for cards, reason, lines in cases:
+            with self.subTest(cards=cards, reason=reason):
+                c = _combined()
+                c.small.buffer.append(b'x' * 2000, now=100.0)
+                c.small.buffer.append(b'x' * 2000, now=104.0)
+                c.written, c.card_words = 40 * fps, dict(cards)
+                with mock.patch.object(feed, '_queue_play') as queued, \
+                        self.assertLogs('app.pip_engine', 'INFO') as said:
+                    c._say_how_small_went(reason)
+                self.assertIn('its small window (Small one) over 40.0s of picture: on its card', said.output[0])
+                self.assertIn("The small picture's stream: 3.9 KB arrived, at most 4.0s apart, 1 waits over 1s",
+                              said.output[0])
+                self.assertEqual(queued.call_count, lines)
+                if lines:
+                    entry = queued.call_args[0][1]
+                    self.assertEqual((entry['kind'], entry['reason']), (FEED_PLAY_PICTURE, FEED_PICTURE_CARD))
+                    self.assertIn('was on its card for 20s of 40s', entry['message'])
+                    self.assertIn('at most 4.0s apart', entry['message'])
 
 
 class CardFrameTests(unittest.TestCase):

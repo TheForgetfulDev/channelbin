@@ -589,6 +589,29 @@ class TeardownTests(_Engine):
                          {str(self.account.id), str(self.small.account.id)})
 
 
+class WhatItSaysTests(_Engine):
+    def test_the_log_names_the_small_decoder_the_small_window_and_what_each_picture_took_in(self):
+        """dev/docs/BUGS.md 2026-11-30: the small picture's decoder start is logged, a play's end
+        says what its small window showed, and a picture's stop line says what arrived and how
+        far apart, never the 0.0 B a picture sends to no TV."""
+        with self.assertLogs('app.pip_engine', 'INFO') as started:
+            _resp, s = self.combined()
+            self.assertTrue(wait_for(lambda: s.combined.had_frame, 15))
+        self.assertTrue(any('decoding its small picture (Small one)' in m for m in started.output),
+                        started.output)
+        with self.assertLogs('app.pip_engine', 'INFO') as ended:
+            feed.stop_session(s.id)
+            self.assertTrue(wait_for(lambda: not s.live, 10))
+        self.assertTrue(any('its small window (Small one) over' in m for m in ended.output), ended.output)
+        with self.assertLogs('app.output_feed', 'INFO') as stopped:
+            engine.close_row(self.row.id)
+        lines = [m for m in stopped.output if 'picture' in m and 'stopped after' in m]
+        self.assertEqual(len(lines), 2, stopped.output)
+        for line in lines:
+            self.assertRegex(line, r'stopped after [\d.]+ [KM]B arrived, at most [\d.]+s apart')
+        self.assert_nothing_left(s)
+
+
 class SamePictureTests(_Engine):
     def test_the_small_picture_never_plays_the_channel_the_big_one_is_on(self):
         row = self.make(name='Two searches', main=src(PIP_SOURCE_CHANNEL, self.big.id),
