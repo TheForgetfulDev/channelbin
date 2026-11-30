@@ -30,7 +30,8 @@ from app import db  # noqa: E402
 from app import epg_similarity as es  # noqa: E402
 from app.database import (EPGEntry, EpgAlternateEntry, EpgFinding, EpgScan,  # noqa: E402
                           EpgSource, EpgSourceChannel, EpgSourceSubscription,
-                          EPG_FINDING_BETTER_SOURCE, EPG_FINDING_SHARED_ID, EPG_SCAN_RUNNING)
+                          EPG_FINDING_BETTER_SOURCE, EPG_FINDING_NAME_MATCHES,
+                          EPG_FINDING_SHARED_ID, EPG_SCAN_RUNNING)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS = os.path.join(REPO, 'tests', 'support', 'epg_manager_page.mjs')
@@ -81,6 +82,9 @@ def _observe():
         db.session.add(EpgFinding(account_id=acc.id, source_id=first.id,
                                   kind=EPG_FINDING_SHARED_ID, subject='TS', count=2, found_at=now,
                                   detail=json.dumps({'name': 'Radio TS', 'channels': 2})))
+        db.session.add(EpgFinding(account_id=acc.id, source_id=second.id,
+                                  kind=EPG_FINDING_NAME_MATCHES, count=1, found_at=now,
+                                  detail=json.dumps({'guided': 0, 'disagree': 0})))
         db.session.commit()
         scan = EpgScan(started_at=now, status=EPG_SCAN_RUNNING)
         db.session.add(scan)
@@ -108,6 +112,10 @@ def _observe():
             f'/api/epg-manager/channels/{news.id}/listings': get(f'/api/epg-manager/channels/{news.id}/listings'),
             f'/api/epg-manager/channels/{film.id}/listings': get(f'/api/epg-manager/channels/{film.id}/listings'),
         }
+        # Accept all asks the review page for exactly the finding's set: its unguided view of
+        # this account's channels. Answered only under that query, so any other is a 404.
+        picks = f'/api/epg-sources/{second.id}/name-matches?unguided=1&account={acc.id}'
+        routes[picks] = {'success': True, 'picks': [{'channel_id': news.id, 'xml_id': 'news'}]}
         from app.epg_sources import OrderPreview, SharedId
         fake = OrderPreview(1, {(first.id, second.id): 2}, 3, 0, 0, 0, 0, 10, 40, 0, 0, 0, 0, 0,
                             0, 0, 0, 0)
@@ -163,7 +171,7 @@ class EpgManagerPageTests(unittest.TestCase):
         self.assertGreater(s['stars'], 0)
         # The account's guide and one row per source.
         self.assertEqual(s['reachRows'], 3)
-        self.assertEqual(s['todoCount'], '2')
+        self.assertEqual(s['todoCount'], '3')
         self.assertIn('Alpha', s['scope'])
         self.assertIn(f'account={self.ids["account"]}', s['url'])
 
@@ -175,8 +183,9 @@ class EpgManagerPageTests(unittest.TestCase):
 
     def test_to_do_groups_by_what_is_wrong_worst_first(self):
         t = self._clean('todo')
-        self.assertEqual(t['groups'], ['shared_id', 'better_source'])
-        shared, better = t['items']
+        self.assertEqual(t['groups'], ['shared_id', 'name_matches', 'better_source'])
+        shared, names, better = t['items']
+        self.assertIn('Accept 1', names['buttons'])
         self.assertIn('2 channels all read one EPG id', shared['head'])
         self.assertIn('TS', shared['sub'])
         self.assertIn('Stop using id TS', shared['buttons'])
@@ -207,6 +216,14 @@ class EpgManagerPageTests(unittest.TestCase):
         self.assertEqual(sorted(post['body']['channel_ids']), sorted([self.ids['news'], self.ids['film']]))
         self.assertEqual(post['body']['xml_id'], 'TS')
 
+    def test_accept_all_asks_for_the_findings_own_set(self):
+        """The count on the button and in the confirm are one set: the review page's
+        unguided view of this account (dev/docs/BUGS.md 2026-11-30 @ 09:58:49 AM)."""
+        a = self._clean('acceptAll')
+        self.assertEqual(a['gets'], [f'/api/epg-sources/{self.ids["second"]}/name-matches'
+                                     f'?unguided=1&account={self.ids["account"]}'])
+        self.assertIn('Accept 1 name match', a['modal']['title'])
+
     def test_a_move_leads_with_the_previews_verdict(self):
         m = self._clean('move')
         self.assertEqual(m['modal']['items'][0], 'On the whole: better.')
@@ -220,6 +237,10 @@ class EpgManagerPageTests(unittest.TestCase):
         self.assertTrue(next(x for x in c['chips'] if x['k'] == 'look')['active'])
         self.assertEqual(c['rows'], 2)
         self.assertEqual(c['unlabeled'], [])
+        # style.css hides [data-section="channels"] .table-scroll on a phone for the group
+        # page; the manager's cards carried that attribute, so its table never showed there
+        # (dev/docs/BUGS.md 2026-11-30 @ 09:58:49 AM).
+        self.assertEqual(c['dataSections'], [])
         self.assertTrue(any('Show 0' in line for line in c['peek']))
         self.assertTrue(c['barShown'])
         self.assertEqual(len(c['posts']), 1)

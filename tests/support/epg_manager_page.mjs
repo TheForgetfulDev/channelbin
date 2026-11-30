@@ -117,6 +117,9 @@ await record('sources', async (go) => {
     stars: c.$$('.em-cmp .em-star').length,
     reachRows: c.$$('.em-reach tbody tr').length,
     unlabeled: c.unlabeled(),
+    // style.css hides whole regions by [data-section] on other pages; a card here that
+    // carried one would be hidden by them (dev/docs/BUGS.md 2026-11-30 @ 09:58:49 AM).
+    dataSections: c.$$('#em-root [data-section]').map((el) => el.dataset.section),
     scope: c.text(c.$('.em-scope')),
     url: c.window.location.search,
   };
@@ -157,6 +160,15 @@ await record('useBetter', async (go) => {
   return { modal, posts: c.posts };
 });
 
+await record('acceptAll', async (go) => {
+  const c = go();
+  await c.settle();
+  await c.tab('todo');
+  c.click(c.$('[data-act="accept-all"]'));
+  await c.settle();
+  return { gets: c.gets.filter((g) => g.includes('/name-matches')), modal: c.modal() };
+});
+
 await record('stopShared', async (go) => {
   const c = go();
   await c.settle();
@@ -190,6 +202,7 @@ await record('channels', async (go) => {
   await c.settle();
   const rows = c.$$('.em-ch tbody tr[data-channel]').length;
   const unlabeled = c.unlabeled();
+  const dataSections = c.$$('#em-root [data-section]').map((el) => el.dataset.section);
   c.click(c.$('[data-act="peek"]'));
   await c.settle();
   const peek = c.$$('.em-peek li').map(c.text);
@@ -203,7 +216,7 @@ await record('channels', async (go) => {
   const modal = c.modal();
   c.confirm();
   await c.settle();
-  return { chips, rows, unlabeled, peek, barShown: bar && !bar.hidden, modal, posts: c.posts };
+  return { chips, rows, unlabeled, dataSections, peek, barShown: bar && !bar.hidden, modal, posts: c.posts };
 });
 
 await record('similar', async (go) => {
