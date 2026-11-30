@@ -3380,7 +3380,7 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
                         # The combiner is dead: its decoder, pacer and writers go, its pictures
                         # are let go of, and the provider time they ran up is this play's.
                         pictures = session.combined.title()
-                        for account_id, secs in _pip_engine().detach(session).items():
+                        for account_id, secs in _pip_engine().detach(session, reason).items():
                             session.account_seconds[account_id] = (
                                 session.account_seconds.get(account_id, 0.0) + secs)
                 finally:
@@ -3402,10 +3402,13 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
         # A slot or a seat may have come free for a game waiting on the screen for one.
         recheck_waiting(held_only=True)
     level = logging.INFO if reason in (REASON_CLIENT_GONE, REASON_SHUTDOWN, REASON_REPLACED) else logging.WARNING
+    sent = fmt_bytes(session.bytes_sent)
     if session.internal:
         level = logging.INFO   # the engine says what became of the picture (pip_engine.Picture.ended)
+        # A picture sends nothing to a TV: what it took in is its buffer's (dev/changelog/1824).
+        sent = session.ring.arrival_words()
     log.log(level, 'Viewer %s: %s stopped after %s - %s%s', session.id, session.label,
-            fmt_bytes(session.bytes_sent), reason, f' ({detail})' if detail else '')
+            sent, reason, f' ({detail})' if detail else '')
     # Not on shutdown: this runs in the signal handler then, where starting a thread that
     # writes the database has no place. The log line above is that play's record.
     if reason != REASON_SHUTDOWN and not session.internal:

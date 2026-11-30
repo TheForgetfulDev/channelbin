@@ -18,9 +18,12 @@ at once". Behind it:
   session's own ffmpeg and is drained into its ring by the relay's reader; a writer thread
   from the big picture's buffer to the combiner's stdin; the small picture's decoder
   (build_pip_small_decoder_cmd) with a writer from the small picture's buffer and a reader
-  that keeps the newest raw frame; and the pacer, which keeps the combiner's second pipe
-  full with the newest frame, the last one again, or the small window's card after
-  CARD_AFTER_SECONDS with none. The pacer has no clock (dev/changelog/1689).
+  that queues its raw frames in order (FrameQueue), waiting when the queue is full; and the
+  pacer, which keeps the combiner's second pipe full with the next frame, the last one again,
+  or the small window's card after CARD_AFTER_SECONDS with none. The pacer has no clock
+  (dev/changelog/1689): the combiner takes geometry.small_fps frames for each second of the
+  big picture, so the small one plays at its own speed however the two arrive
+  (dev/changelog/1824).
 
 The combiner is rebuilt, into the same ring behind a SOURCE_MARK, when the big picture's
 source changes or the big window goes to or from a card. Nothing about the small picture
@@ -47,7 +50,8 @@ from typing import Optional
 from . import connection_limits as connlim
 from . import output_feed as feed
 from . import pip_channels
-from .database import FEED_PICTURE_BACK, FEED_PICTURE_STOPPED, FEED_PLAY_PICTURE
+from .database import FEED_PICTURE_BACK, FEED_PICTURE_CARD, FEED_PICTURE_STOPPED, FEED_PLAY_PICTURE
+from .fmt_utils import fmt_bytes
 from .normalize import MATRIX_BT709, source_matrix
 from .proc_utils import (build_pip_combiner_cmd, build_pip_small_decoder_cmd, pip_frame_bytes,
                          pip_geometry, read_stderr_tail, resolve_ffmpeg_path, terminate_or_kill)
@@ -57,8 +61,11 @@ log = logging.getLogger(__name__)
 
 #: A picture's buffer keeps this much, by arrival, and a new reader starts READER_BACK_SECONDS
 #: back: with 6 s at hand an ffmpeg has its first frame out in 0.12 to 0.28 s, against 3.4 to
-#: 4.9 s from the live edge (DESIGN-pip-channels.md section 2, item 6).
-BUFFER_KEEP_SECONDS = 10.0
+#: 4.9 s from the live edge (DESIGN-pip-channels.md section 2, item 6). The small picture's
+#: decoder is read only as fast as the combiner takes its frames, so its reader runs behind
+#: the newest bytes by the 6 s it started with and by whatever a provider sends in lumps:
+#: the keep leaves it room up to SMALL_BEHIND_SECONDS and past it (dev/changelog/1824).
+BUFFER_KEEP_SECONDS = 20.0
 READER_BACK_SECONDS = 6.0
 #: And never more than this many bytes. A provider opens a connection with 13 to 29 s of the
 #: channel at once (dev/changelog/942, 997), which arrives faster than a combiner takes it, so
@@ -71,8 +78,35 @@ READY_SECONDS = 1.5
 #: How much of a source ffprobe is shown to name its color matrix, height and interlacing.
 PROBE_BYTES = 4 * 1024 * 1024
 PROBE_TIMEOUT_SECONDS = 10
-#: After this long with no frame from the decoder, the pacer writes the small window's card.
+#: With no frame waiting and none decoded for this long, the pacer writes the small window's
+#: card; until then it writes the last frame again.
 CARD_AFTER_SECONDS = 2.0
+#: The small picture's decoded frames waiting for the pacer, at most this many seconds of them
+#: at geometry.small_fps. Full, the decoder waits, so what is not yet shown waits in the
+#: picture's buffer, compressed, and is decoded as the combiner takes frames: the small picture
+#: plays at its own speed through a burst and through a provider that sends in lumps, where the
+#: newest frame alone played a burst at a seventh of its speed and froze between lumps
+#: (dev/changelog/1824).
+QUEUE_SECONDS = 0.25
+#: A small picture this far behind its newest bytes, by when they arrived, while the combiner is
+#: taking its frames, has its decoder restarted READER_BACK_SECONDS back: it fell behind through
+#: a big picture that stalled, or a burst longer than the big picture's.
+SMALL_BEHIND_SECONDS = 15.0
+#: A small picture's decoder that has put out nothing for this long while its stream kept
+#: arriving and the combiner kept taking frames is stuck, and is restarted as one that exited.
+DECODER_STUCK_SECONDS = 6.0
+#: How long the pacer may go without writing before the combiner is taken to be waiting on its
+#: big picture rather than taking frames: neither restart above is judged then.
+PACED_RECENTLY_SECONDS = 1.0
+#: What the small window's card says while its picture has a channel and no frame to show.
+#: Every other card is the picture's own pane words (Picture.words).
+SMALL_STARTING = 'Starting'
+SMALL_RECONNECTING = 'Reconnecting'
+SMALL_CANNOT = 'Cannot be shown'
+SMALL_WITH_A_CHANNEL = (SMALL_STARTING, SMALL_RECONNECTING, SMALL_CANNOT)
+#: A play whose small window was on one of those cards for at least this long says so in Recent
+#: plays at its end: the other cards already have their line (_note_small).
+SMALL_CARD_NOTE_SECONDS = 5.0
 #: A combiner that dies this soon after it started, twice running, drops the play to the big
 #: picture alone (section 7.3).
 COMBINER_SETTLE_SECONDS = 15.0
@@ -129,6 +163,12 @@ class PictureBuffer:
         self.source_no = 0
         self._source_bytes = 0
         self._source_first: Optional[float] = None
+        # When the newest bytes arrived, and how the current source's have been spaced: the
+        # longest wait between two arrivals and how many waits were over a second. What a
+        # provider sending in lumps looks like, said in the log (dev/changelog/1824).
+        self.newest_at: Optional[float] = None
+        self.gap_max = 0.0
+        self.gaps_over_1s = 0
         self._cv = threading.Condition()
 
     # What output_feed asks of a ring.
@@ -139,9 +179,14 @@ class PictureBuffer:
             self._next_seq += 1
             self.size += len(data)
             self.total_in += len(data)
-            self._source_bytes += len(data)
             if self._source_first is None:
                 self._source_first = now
+            elif self._source_bytes:
+                gap = now - self.newest_at
+                self.gap_max = max(self.gap_max, gap)
+                self.gaps_over_1s += gap > 1.0
+            self._source_bytes += len(data)
+            self.newest_at = now
             while len(self._chunks) > 1 and (self.size > BUFFER_MAX_BYTES
                                              or self._chunks[0][1] < now - BUFFER_KEEP_SECONDS):
                 self.size -= len(self._chunks.popleft()[3])
@@ -153,7 +198,17 @@ class PictureBuffer:
             self.source_no += 1
             self._source_bytes = 0
             self._source_first = None
+            self.gap_max = 0.0
+            self.gaps_over_1s = 0
             self._cv.notify_all()
+
+    def arrival_words(self) -> str:
+        """How the current source's bytes arrived, for a log line."""
+        with self._cv:
+            if not self._source_bytes:
+                return 'nothing arrived'
+            return (f'{fmt_bytes(self._source_bytes)} arrived, at most {self.gap_max:.1f}s apart, '
+                    f'{self.gaps_over_1s} waits over 1s')
 
     def clear(self) -> None:
         """A session that ended leaves its bytes for the readers still on them; they age out."""
@@ -212,6 +267,16 @@ class BufferReader:
         self.seq = seq
         self.source_no = source_no
         self.skipped = 0
+
+    def behind(self) -> float:
+        """How far behind its buffer's newest bytes this reader is: seconds between the arrival
+        of the next chunk it would take and of the newest one. 0 when it has taken them all."""
+        buf = self.buffer
+        with buf._cv:
+            if not buf._chunks or self.seq >= buf._next_seq:
+                return 0.0
+            at = buf._chunks[max(0, self.seq - buf._chunks[0][0])][1]
+            return max(0.0, buf.newest_at - at)
 
     def take(self, timeout: float):
         """The next chunk, NEW_SOURCE once the bytes that follow are another source's (and
@@ -298,18 +363,30 @@ def _join(threads) -> None:
             t.join(timeout=5.0)
 
 
-class NewestFrame:
-    """The small picture's newest decoded frame: its decoder's stdout is drained here and
-    everything but the last whole frame is dropped."""
+class FrameQueue:
+    """The small picture's decoded frames, in order, for the pacer: its decoder's stdout is
+    drained here, `depth` frames at most. Full, the drain waits for the pacer to take one, so
+    the decoder waits on its stdout and its writer on its stdin, and what is not yet shown
+    stays in the picture's buffer, compressed. The decoder puts out geometry.small_fps frames
+    for each second of its picture and the combiner takes that many for each second of the big
+    one, so frames taken in order play the small picture at its own speed whenever the big one
+    runs ahead of the clock or the small one arrives in lumps (dev/changelog/1824)."""
 
-    def __init__(self, frame_bytes: int):
+    def __init__(self, frame_bytes: int, depth: int):
         self.frame_bytes = frame_bytes
-        self.frame: Optional[bytes] = None
+        self.depth = max(1, depth)
+        self._q: deque = deque()
+        self._cv = threading.Condition()
+        # The frame the pacer last took, written again while none waits.
+        self.last: Optional[bytes] = None
+        # When the decoder last put a frame out, and how many it has.
         self.at = 0.0
         self.count = 0
 
-    def read_from(self, src) -> None:
-        """Drain `src` until it ends. The one drain of the decoder's stdout."""
+    def read_from(self, src, stop: Optional[threading.Event] = None) -> None:
+        """Drain `src` until it ends or `stop` is set. The one drain of the decoder's stdout:
+        it waits only on the pacer, which never stops taking while the combiner runs, and a
+        decoder that is killed ends it."""
         need, buf = self.frame_bytes, bytearray()
         try:
             while True:
@@ -317,8 +394,16 @@ class NewestFrame:
                 if not chunk:
                     return
                 buf += chunk
-                if len(buf) == need:
-                    self.frame, self.at, buf = bytes(buf), time.monotonic(), bytearray()
+                if len(buf) < need:
+                    continue
+                frame, buf = bytes(buf), bytearray()
+                with self._cv:
+                    while len(self._q) >= self.depth:
+                        if stop is not None and stop.is_set():
+                            return
+                        self._cv.wait(0.2)
+                    self._q.append(frame)
+                    self.at = time.monotonic()
                     self.count += 1
         except (OSError, ValueError):
             return
@@ -328,13 +413,36 @@ class NewestFrame:
             except (OSError, ValueError):
                 pass   # gone with the process
 
-    def fresh(self, now: float) -> Optional[bytes]:
-        """The newest frame while it is at most CARD_AFTER_SECONDS old, else None."""
-        frame = self.frame
-        return frame if frame is not None and now - self.at <= CARD_AFTER_SECONDS else None
+    def take(self, now: float) -> Optional[bytes]:
+        """The next frame in order; the last one again while none waits and one was decoded
+        at most CARD_AFTER_SECONDS ago; else None, and the pacer writes the card."""
+        with self._cv:
+            if self._q:
+                self.last = self._q.popleft()
+                self._cv.notify_all()
+                return self.last
+            if self.last is not None and now - self.at <= CARD_AFTER_SECONDS:
+                return self.last
+            return None
 
-    def clear(self) -> None:
-        self.frame = None
+    def waiting(self) -> int:
+        with self._cv:
+            return len(self._q)
+
+    def clear(self, keep_last: bool = False) -> None:
+        """Drop the frames waiting, and the last one too unless `keep_last`: a decoder
+        restarted on the same picture leaves its last frame on screen until the new one's
+        first, for up to CARD_AFTER_SECONDS."""
+        with self._cv:
+            self._q.clear()
+            if not keep_last:
+                self.last = None
+            self._cv.notify_all()
+
+
+def frame_queue(geometry) -> FrameQueue:
+    """The small picture's FrameQueue for a play's layout."""
+    return FrameQueue(pip_frame_bytes(geometry), max(2, round(geometry.small_fps * QUEUE_SECONDS)))
 
 
 # ── What a picture's stream is ─────────────────────────────────────────────────────────────
@@ -1065,9 +1173,21 @@ class Combined:
         self.decoder_died_at = 0.0
         self._decoder_threads: list = []
         self._small_stop: Optional[threading.Event] = None
-        self.frames = NewestFrame(self.frame_bytes)
-        # Counted for tests: frames written, of which cards.
+        self._small_reader: Optional[BufferReader] = None
+        self.frames = self._new_frames()
+        # Frames the pacer wrote, of which cards, and the cards by what they said: what the
+        # play's end says of its small window (_say_how_small_went).
         self.written = self.cards = 0
+        self.card_words: dict = {}
+        # When the pacer last wrote, None before it has: a combiner taking frames.
+        self._paced_at: Optional[float] = None
+        # The small picture's decoder restarted because it fell SMALL_BEHIND_SECONDS behind,
+        # and because it was stuck (DECODER_STUCK_SECONDS).
+        self.caught_up = self.unstuck = 0
+        # (frames decoded, the small buffer's total_in) when the decoder last put a frame out,
+        # when that was seen, and when the buffer was first seen to grow after it: what a stuck
+        # decoder is judged by.
+        self._small_mark: tuple = (0, 0, None, None)
         # Whether the small picture was playing at the last look, None before the first: what
         # Recent plays' lines for it stopping and coming back are written from.
         self._small_live: Optional[bool] = None
@@ -1086,23 +1206,29 @@ class Combined:
 
     # -- what the pacer writes ---------------------------------------------------------------
 
+    def _new_frames(self) -> FrameQueue:
+        return frame_queue(self.geometry)
+
     def _frame(self, now: float) -> bytes:
         self.written += 1
-        frame = self.frames.fresh(now)
+        self._paced_at = now
+        frame = self.frames.take(now)
         if frame is not None:
             return frame
         self.cards += 1
         g = self.geometry
-        return card_frame(self._small_words(), g.small_w, g.small_h)
+        words = self._small_words()
+        self.card_words[words] = self.card_words.get(words, 0) + 1
+        return card_frame(words, g.small_w, g.small_h)
 
     def _small_words(self) -> str:
         with feed._lock:
             words, live = self.small.words[0], self.small.live
         if self.decoder_deaths >= DECODER_MAX_DEATHS:
-            return 'Cannot be shown'
+            return SMALL_CANNOT
         if live or not words:
             # It has a channel and no frame to show: starting, or its stream stopped arriving.
-            return 'Reconnecting' if self.had_frame else 'Starting'
+            return SMALL_RECONNECTING if self.had_frame else SMALL_STARTING
         return words
 
     # -- the reaper's turn -------------------------------------------------------------------
@@ -1163,14 +1289,72 @@ class Combined:
         elif (decoder is not None and decoder.poll() is not None and self.small_now is not None
               and self.small_now[0] == INPUT_LIVE and now - self.decoder_died_at >= DECODER_RETRY_SECONDS):
             job = (self._decoder_died, (decoder,))
+        elif decoder is not None and self.small_now is not None and self.small_now[0] == INPUT_LIVE:
+            trouble = self._small_trouble(now)
+            if trouble is not None:
+                job = (self._restart_small, (decoder, trouble))
         if job is None:
             return
         self._start_job(*job)
 
     def _rebuild_both(self, want_big: tuple, want_small: tuple) -> None:
-        self._rebuild_combiner(want_big, '')
+        # The decoder first: the combiner goes through the big picture's READER_BACK_SECONDS at
+        # once, and a small window with no frame yet sends those seconds to the TV as its card.
+        self._rebuild_decoder(want_small)
         if not self.closed and self.session.live:
-            self._rebuild_decoder(want_small)
+            self._rebuild_combiner(want_big, '')
+
+    def _small_trouble(self, now: float) -> Optional[tuple]:
+        """Whether the small picture's running decoder needs restarting, as (what, seconds), or
+        None. Judged only while the combiner is taking frames: with the big picture stalled the
+        small one waits by design. ('behind', s): its reader is s seconds behind its picture's
+        newest bytes. ('stuck', s): it has put out nothing for s seconds of its stream arriving,
+        counted from the bytes first seen after its last frame, so a stream that paused and came
+        back gives it the whole time to answer (as silent_for() does the combiner), and no frame
+        was waiting. A frame put out ends a run of deaths: DECODER_MAX_DEATHS is in a row."""
+        reader, frames = self._small_reader, self.frames
+        total = self.small.buffer.total_in
+        count, mark_total, since, grew_at = self._small_mark
+        if self._paced_at is None or now - self._paced_at > PACED_RECENTLY_SECONDS:
+            self._small_mark = (frames.count, total, None, None)
+            return None
+        if reader is not None:
+            behind = reader.behind()
+            if behind > SMALL_BEHIND_SECONDS:
+                return ('behind', behind)
+        if since is None or frames.count != count:
+            if since is not None:
+                self.decoder_deaths = 0
+            self._small_mark = (frames.count, total, now, None)
+            return None
+        if total <= mark_total:
+            return None
+        if grew_at is None:
+            self._small_mark = (count, mark_total, since, now)
+            return None
+        if frames.waiting() == 0 and now - grew_at > DECODER_STUCK_SECONDS:
+            return ('stuck', now - grew_at)
+        return None
+
+    def _restart_small(self, proc, trouble: tuple) -> None:
+        """Restart the small picture's decoder READER_BACK_SECONDS back, its last frame left on
+        screen meanwhile: it fell behind, or it is stuck, which counts as a death."""
+        what, seconds = trouble
+        session = self.session
+        with feed._lock:
+            want = self.small_now
+            if self.decoder is not proc or want is None or want[0] != INPUT_LIVE:
+                return      # rebuilt, swapped or resized meanwhile: the next turn builds to it
+            name = self.small.pane.name or 'the small picture'
+        if what == 'behind':
+            self.caught_up += 1
+            log.warning('Viewer %s: the small picture (%s) fell %.0fs behind its stream, so its decoder '
+                        'restarts %.0fs back', session.id, name, seconds, READER_BACK_SECONDS)
+            self._rebuild_decoder(want, keep_last=True)
+            return
+        self.unstuck += 1
+        terminate_or_kill(proc, hard=True)
+        self._decoder_died(proc, why=f'put out no picture for {seconds:.0f}s while its stream kept arriving')
 
     def silent_for(self, now: float) -> Optional[float]:
         """How long the combiner has sent nothing while its big picture kept arriving, or None
@@ -1207,7 +1391,7 @@ class Combined:
         if self.closed:
             return
         self.big, self.small = self.small, self.big
-        self.frames = NewestFrame(self.frame_bytes)
+        self.frames = self._new_frames()
         self.big_now = self.small_now = None
         self._shape += 1
         self._small_live = None     # a swap is not the small picture stopping
@@ -1215,13 +1399,16 @@ class Combined:
     def _note_small(self) -> None:
         """A line in Recent plays when this play's small picture stops and when it is back
         (section 12), so an evening reads as what happened. Nothing for how it was at the
-        first look: the play's own line names both pictures."""
+        first look: the play's own line names both pictures. A picture still on its first ask
+        has no first look yet, or its start would read as coming back."""
         session = self.session
         with feed._lock:
             small = self.small
             live, was = small.live, self._small_live
             if live == was or (not live and small.pane.state == pip_channels.PANE_LIVE):
                 return      # no change, or stopped and the reaper has not named why yet
+            if was is None and not live and (small._asking or small.pane_writes == 0):
+                return
             self._small_live = live
             name, why, playing = small.pane.name, small.words[1], small.session
         if was is None:
@@ -1443,28 +1630,29 @@ class Combined:
 
     # -- the small picture's decoder ---------------------------------------------------------
 
-    def _stop_decoder(self) -> None:
+    def _stop_decoder(self, keep_last: bool = False) -> None:
         with feed._lock:
             proc, self.decoder = self.decoder, None
             threads, self._decoder_threads = self._decoder_threads, []
             stop, self._small_stop = self._small_stop, None
             path, self.decoder_stderr = self.decoder_stderr, ''
+            self._small_reader = None
         if stop is not None:
             stop.set()
         if proc is not None:
             terminate_or_kill(proc, hard=True)
         _join(threads)
-        self.frames.clear()
+        self.frames.clear(keep_last=keep_last)
         if path:
             try:
                 os.unlink(path)
             except OSError:
                 pass   # already gone
 
-    def _rebuild_decoder(self, want: tuple) -> None:
+    def _rebuild_decoder(self, want: tuple, keep_last: bool = False) -> None:
         if want != self.small_now:
             self.decoder_deaths = 0     # a new source is a new try
-        self._stop_decoder()
+        self._stop_decoder(keep_last=keep_last and want == self.small_now)
         if self.closed:
             return
         session = self.session
@@ -1480,6 +1668,8 @@ class Combined:
         cmd = build_decoder_cmd(self.cfg, self.device, geometry, gpu_decode=self.small_gpu,
                                 deinterlace=deinterlace, matrix=matrix)
         reader = small.buffer.reader()
+        log.info('Viewer %s: decoding its small picture (%s) %.1fs behind its newest bytes: %s', session.id,
+                 small.pane.name or 'not yet named', reader.behind(), mask_creds_in_text(' '.join(cmd)))
         try:
             fd, path = tempfile.mkstemp(prefix='channelbin-pip-small-', suffix='.stderr')
             os.close(fd)
@@ -1495,13 +1685,15 @@ class Combined:
         stop = threading.Event()
         threads = [threading.Thread(target=pump, args=(reader, proc.stdin, stop), daemon=True,
                                     name=f'pip-small-{session.id}'),
-                   threading.Thread(target=frames.read_from, args=(proc.stdout,), daemon=True,
+                   threading.Thread(target=frames.read_from, args=(proc.stdout, stop), daemon=True,
                                     name=f'pip-frames-{session.id}')]
         with feed._lock:
             dead = self.closed
             if not dead:
                 self.decoder, self.decoder_stderr = proc, path
                 self._decoder_threads, self._small_stop = threads, stop
+                self._small_reader = reader
+                self._small_mark = (frames.count, small.buffer.total_in, None, None)
                 # None when the windows changed while this was building, as for the combiner.
                 self.small_now = want if self._shape == shape else None
         if dead:
@@ -1519,15 +1711,17 @@ class Combined:
         for t in threads:
             t.start()
 
-    def _decoder_died(self, proc) -> None:
-        """The small picture has a channel and its decoder exited. Once on the CPU when its GPU
-        decode is what failed, said on the play; else again, DECODER_MAX_DEATHS times in a row
-        for one source, and then the small window says it cannot be shown."""
+    def _decoder_died(self, proc, why: str = '') -> None:
+        """The small picture has a channel and its decoder exited, or was killed as stuck
+        (`why`). Once on the CPU when its GPU decode is what failed, said on the play; else
+        again, its last frame left on screen meanwhile, DECODER_MAX_DEATHS times in a row for
+        one source, and then the small window says it cannot be shown."""
         from .preview import gpu_decode_failure
         session = self.session
         with feed._lock:
-            if self.decoder is not proc:
-                return
+            want = self.small_now
+            if self.decoder is not proc or want is None or want[0] != INPUT_LIVE:
+                return      # rebuilt, swapped or resized meanwhile: the next turn builds to it
             path = self.decoder_stderr
         blamed = gpu_decode_failure(path) if self.small_gpu else ''
         tail = read_stderr_tail(path)
@@ -1539,23 +1733,24 @@ class Combined:
                                      f'for this play.')
             log.warning('Viewer %s: the GPU could not decode the small picture (%s), so its decoder '
                         'restarts on the CPU', session.id, blamed)
-            self._rebuild_decoder(self.small_now)
+            self._rebuild_decoder(want, keep_last=True)
             return
         self.decoder_deaths += 1
-        log.warning('Viewer %s: the small picture\'s decoder exited with code %s, time %d%s', session.id,
-                    proc.returncode, self.decoder_deaths, f': {tail}' if tail else '')
+        log.warning('Viewer %s: the small picture\'s decoder %s, time %d%s', session.id,
+                    why or f'exited with code {proc.returncode}', self.decoder_deaths, f': {tail}' if tail else '')
         if self.decoder_deaths >= DECODER_MAX_DEATHS:
             feed._note_once(session, 'The small picture could not be decoded, so its window stays on a '
                                      f'card until its channel changes{f" ({tail[:200]})" if tail else ""}.')
             self._stop_decoder()
             return
-        self._rebuild_decoder(self.small_now)
+        self._rebuild_decoder(want, keep_last=True)
 
     # -- the end -----------------------------------------------------------------------------
 
-    def close(self) -> None:
+    def close(self, reason: str = '') -> None:
         """Stop everything this play ran beside its session and let go of the pair. The
-        caller has killed the combiner (output_feed._finish, or _stop_current). Idempotent."""
+        caller has killed the combiner (output_feed._finish with the play's `reason`, or
+        _stop_current). Idempotent."""
         with feed._lock:
             if self.closed:
                 return
@@ -1567,6 +1762,42 @@ class Combined:
         self._stop_decoder()
         _join(threads)
         _release(self.pair, self.session)
+        # After the release: a report that fails must never keep the pictures' connections.
+        try:
+            self._say_how_small_went(reason)
+        except Exception:                               # noqa: BLE001 - a report, never the teardown
+            log.exception('Viewer %s: could not say what its small window showed', self.session.id)
+
+    def _say_how_small_went(self, reason: str) -> None:
+        """At the play's end: what its small window showed, in the log every time, and in Recent
+        plays when it spent SMALL_CARD_NOTE_SECONDS or more on a card while its picture had a
+        channel, which nothing else says (principle 1, dev/changelog/1824)."""
+        session = self.session
+        fps = self.geometry.small_fps
+        if not self.written:
+            return
+        with feed._lock:
+            name = self.small.pane.name or 'no channel'
+            small_buf, big_buf = self.small.buffer, self.big.buffer
+        total = self.written / fps
+        on_card = sorted(self.card_words.items(), key=lambda kv: -kv[1])
+        cards = ', '.join(f'"{w}" {n / fps:.1f}s' for w, n in on_card) or 'never'
+        restarts = (f'; its decoder restarted {self.caught_up} time(s) to catch up and {self.unstuck} '
+                    f'time(s) stuck' if self.caught_up or self.unstuck else '')
+        small_arrived = small_buf.arrival_words()
+        log.info('Viewer %s: its small window (%s) over %.1fs of picture: on its card %s%s. The small '
+                 'picture\'s stream: %s. The big picture\'s: %s', session.id, name, total, cards, restarts,
+                 small_arrived, big_buf.arrival_words())
+        stuck = sum(n for w, n in on_card if w in SMALL_WITH_A_CHANNEL) / fps
+        # Not on shutdown: this runs in the signal handler then (output_feed._finish).
+        if stuck < SMALL_CARD_NOTE_SECONDS or reason == feed.REASON_SHUTDOWN:
+            return
+        now = datetime.utcnow()
+        feed._queue_play(session.app, {
+            'kind': FEED_PLAY_PICTURE, 'reason': FEED_PICTURE_CARD, 'at': now, 'first_at': now,
+            'feed_id': session.feed_id, 'label': session.label, 'client': session.client,
+            'message': (f'The small picture ({name}) was on its card for {stuck:.0f}s of {total:.0f}s '
+                        f'({cards}). Its stream: {small_arrived}.')})
 
     def set_geometry(self, geometry) -> None:
         """The row's layout was saved while this play watches it: the next combiner and decoder
@@ -1582,7 +1813,7 @@ class Combined:
             return
         self.geometry = geometry
         self.frame_bytes = pip_frame_bytes(geometry)
-        self.frames = NewestFrame(self.frame_bytes)
+        self.frames = self._new_frames()
         self.big_now = self.small_now = None
         self._shape += 1
 
@@ -1644,15 +1875,18 @@ def begin(session, tuned, cfg: dict, device: str, wait: bool = True) -> bool:
         combined.closed = True
         _release(pair, session)
         return False
+    # A picture whose first ask is still under way (the reaper's may have started it first)
+    # has no name yet, and its own line says what it plays once it does.
     log.info('Viewer %s: %s plays its two pictures combined (%s big, %s small)', session.id,
-             session.label, combined.big.pane.name, combined.small.pane.name)
+             session.label, combined.big.pane.name or 'a picture still starting',
+             combined.small.pane.name or 'a picture still starting')
     return True
 
 
-def detach(session) -> dict:
-    """A play is ending (output_feed._finish, its combiner already killed): stop its decoder,
-    pacer and writers, let go of its pictures, and hand back the provider time they ran up,
-    by account. No database."""
+def detach(session, reason: str = '') -> dict:
+    """A play is ending (output_feed._finish, its combiner already killed, with `reason`):
+    stop its decoder, pacer and writers, let go of its pictures, and hand back the provider
+    time they ran up, by account. No database."""
     combined = session.combined
     if combined is None:
         return {}
@@ -1660,7 +1894,7 @@ def detach(session) -> dict:
     for picture in (combined.big, combined.small):
         for account_id, secs in picture.claim_seconds().items():
             seconds[account_id] = seconds.get(account_id, 0.0) + secs
-    combined.close()
+    combined.close(reason)
     return seconds
 
 

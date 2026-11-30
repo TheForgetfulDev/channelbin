@@ -577,8 +577,13 @@ def build_pip_small_decoder_cmd(cfg: dict, device: str, geometry: PipGeometry, *
     big one for the whole stall (DESIGN-pip-channels.md section 2). Here a stall only stops
     this command's output, and the caller goes on handing the combiner the last frame.
 
-    Frames come out at the source's own rate and the caller keeps the newest. No rate filter:
-    one would hold the picture still after a backward jump in a live stream's timestamps.
+    Frames come out at geometry.small_fps, the rate the combiner takes them at, so the caller
+    hands them over in order and the small picture plays at its own speed (dev/changelog/1824).
+    A rate filter holds the picture still through a backward jump in a live stream's
+    timestamps and fills a forward one with repeats, so the input is read with
+    `-dts_delta_threshold 1`: ffmpeg closes any jump in an MPEG-TS stream's timestamps over a
+    second (and any backward one) before the filter sees it, and a picture that is missing
+    seconds plays on from where it comes back.
     Decoded on the GPU first, the frames downloaded only once they are small; `gpu_decode`
     False is the fallback for a picture whose GPU decode failed (app/preview.py's
     gpu_decode_failure() is the judgment), all on the CPU. `deinterlace` and `matrix` are
@@ -586,17 +591,20 @@ def build_pip_small_decoder_cmd(cfg: dict, device: str, geometry: PipGeometry, *
     apply, since bwdif judges each frame. The caller's reader thread is the one
     drain of stdout; stderr goes to a file."""
     w, h = geometry.small_w, geometry.small_h
+    rate = f'fps={int(geometry.small_fps)}'
     cmd = [resolve_ffmpeg_path(cfg['ffmpeg']['path']), '-hide_banner', '-nostdin', '-loglevel',
            'level+error' if gpu_decode else 'error']
     if gpu_decode:
         cmd += _pip_device_args(device) + _PIP_GPU_DECODE
-        vf = f'{gpu_meet_filter(w, h, matrix, deinterlace=deinterlace)},hwdownload,format=nv12'
+        # The rate filter on the GPU's frames, so a 60 fps picture downloads only the 30 it keeps.
+        vf = f'{gpu_meet_filter(w, h, matrix, deinterlace=deinterlace)},{rate},hwdownload,format=nv12'
         extra = list(GPU_DECODE_OUTPUT_ARGS)
     else:
         cmd += ['-reinit_filter:v', '0']
-        vf = _pip_cpu_fit(w, h, matrix)
+        vf = f'{_pip_cpu_fit(w, h, matrix)},{rate}'
         extra = []
-    cmd += ['-f', 'mpegts', '-i', 'pipe:0', '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', vf]
+    cmd += ['-dts_delta_threshold', '1', '-f', 'mpegts', '-i', 'pipe:0', '-map', '0:v:0', '-an', '-sn',
+            '-dn', '-vf', vf]
     cmd += extra + ['-fps_mode:v', 'passthrough', '-f', 'rawvideo', 'pipe:1']
     return cmd
 
@@ -625,8 +633,8 @@ def build_pip_combiner_cmd(cfg: dict, device: str, geometry: PipGeometry, *,
     the TV always has sound to follow) looped forever in place of stdin, and read at real
     time, as build_screen_play_cmd() plays one, since nothing else paces a file.
 
-    `small_input` is a pipe the caller keeps full: the newest frame, the last one again
-    through a hiccup, a card when there is none. The caller has no clock: geometry.small_fps
+    `small_input` is a pipe the caller keeps full: the small picture's frames in order, the
+    last one again through a hiccup, a card when there is none. The caller has no clock: geometry.small_fps
     is how ffmpeg counts the frames, so it takes that many for each second of the big picture
     however fast the big picture arrives, and a provider's opening burst goes through to the
     player (measured: 22.5 s of picture out in 3 s, against 2.9 s with the frames written on a

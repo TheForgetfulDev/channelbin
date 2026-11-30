@@ -230,20 +230,31 @@ class BuildPipSmallDecoderCmdTests(unittest.TestCase):
     def test_gpu_decode_fits_on_the_device_and_downloads_small_frames(self):
         cmd = pu.build_pip_small_decoder_cmd(_CFG, _DEVICE, self.g, deinterlace=True)
         self.assertEqual(cmd[cmd.index('-i') - 2:cmd.index('-i') + 2], ['-f', 'mpegts', '-i', 'pipe:0'])
+        # Thinned to the window's rate on the GPU's frames, before they are downloaded.
         self.assertEqual(cmd[cmd.index('-vf') + 1],
-                         f'{nz.gpu_meet_filter(480, 270, deinterlace=True)},hwdownload,format=nv12')
+                         f'{nz.gpu_meet_filter(480, 270, deinterlace=True)},fps=30,hwdownload,format=nv12')
         self.assertIn('-noautoscale', cmd)
         self.assertNotIn('-reinit_filter:v', cmd)
         self.assertEqual(cmd[cmd.index('-hwaccel_device') + 1], 'pip')
         self.assertEqual(cmd[cmd.index('-loglevel') + 1], 'level+error')
 
-    def test_raw_frames_at_the_sources_own_rate_on_stdout_and_no_sound(self):
-        cmd = pu.build_pip_small_decoder_cmd(_CFG, _DEVICE, self.g)
-        self.assertEqual(cmd[-5:], ['-fps_mode:v', 'passthrough', '-f', 'rawvideo', 'pipe:1'])
-        self.assertIn('-an', cmd)
-        # A rate filter would hold the picture still after a backward timestamp jump.
-        self.assertNotIn('fps=', cmd[cmd.index('-vf') + 1])
-        self.assertNotIn('-r', cmd)
+    def test_raw_frames_at_the_windows_rate_on_stdout_and_no_sound(self):
+        """dev/docs/BUGS.md 2026-11-30: frames come out at geometry.small_fps, what the combiner
+        takes for each second of the big picture, so taken in order they play at the picture's
+        own speed; and every timestamp jump over a second is closed before the rate filter, which
+        would otherwise hold the picture still (backward) or repeat a frame (forward)."""
+        side = pu.pip_geometry(pu.PIP_LAYOUT_SIDE)
+        for g, fps in ((self.g, 30), (side, 60)):
+            for gpu in (True, False):
+                cmd = pu.build_pip_small_decoder_cmd(_CFG, _DEVICE, g, gpu_decode=gpu)
+                self.assertEqual(cmd[-5:], ['-fps_mode:v', 'passthrough', '-f', 'rawvideo', 'pipe:1'])
+                self.assertIn('-an', cmd)
+                self.assertEqual(cmd[cmd.index('-vf') + 1].count('fps='), 1)
+                self.assertIn(f'fps={fps}', cmd[cmd.index('-vf') + 1])
+                self.assertNotIn('-r', cmd)
+                at = cmd.index('-dts_delta_threshold')
+                self.assertEqual(cmd[at + 1], '1')
+                self.assertLess(at, cmd.index('-i'), 'an input option')
 
     def test_the_cpu_fallback_touches_no_device(self):
         cmd = pu.build_pip_small_decoder_cmd(_CFG, _DEVICE, self.g, gpu_decode=False,
@@ -252,7 +263,7 @@ class BuildPipSmallDecoderCmdTests(unittest.TestCase):
             self.assertNotIn(gone, cmd)
         vf = cmd[cmd.index('-vf') + 1]
         self.assertTrue(vf.startswith(nz.fit_filter(480, 270, interlaced_aware=True)), vf)
-        self.assertTrue(vf.endswith('scale=in_color_matrix=bt601:out_color_matrix=bt709,format=nv12'), vf)
+        self.assertTrue(vf.endswith('scale=in_color_matrix=bt601:out_color_matrix=bt709,format=nv12,fps=30'), vf)
         self.assertNotIn('vaapi', vf)
         self.assertNotIn('in_color_matrix', pu.build_pip_small_decoder_cmd(
             _CFG, _DEVICE, self.g, gpu_decode=False)[cmd.index('-vf') + 1])
