@@ -874,14 +874,22 @@
       <div class="em-state"><span>Last scan, of every source: <strong>${escHtml(r.finished_at || '')}</strong>, took ${((r.elapsed_ms || 0) / 1000).toFixed(0)} s</span>
         <span><strong>${n(r.schedules)}</strong> schedules over ${n(r.listings)} listings</span></div>
       <div class="em-sim-tools">${scope}${group}<span class="text-faint small">${n(S.total)} groups${where}: ${n(multi)} carried by two or more ids (${n(c.identical)} identical in every way, ${n(c.details)} with details differing) and ${n(c.related)} with a related schedule under another id; some are both. Largest first.</span></div>
-      ${clusters.length ? clusters.map(clusterHtml).join('') : '<div class="empty-state"><p>Nothing matches.</p></div>'}
+      ${clusters.length ? clusters.map(clusterHtml).join('') : emptySimilar(label)}
       ${more}`);
+  }
+
+  // No group with a copy in the account's first source usually means the source is newer than
+  // the scan, which reads only what the guide held when it ran: say so, and where to look.
+  function emptySimilar(label) {
+    if (!label) return '<div class="empty-state"><p>Nothing matches.</p></div>';
+    return `<div class="empty-state"><p>No group from the last scan has a copy in ${escHtml(label)}.</p>
+      <p class="text-muted">The scan reads what the guide held when it ran, so a source added since then is in none of its groups. Pick Every source to see them all, or Scan now to include it.</p></div>`;
   }
 
   // ── Page ───────────────────────────────────────────────────────────────────
 
   function card(id, title, actions, body) {
-    return `<div class="card em-card" data-section="${id}" id="em-${id}">
+    return `<div class="card em-card" id="em-${id}">
       <div class="card-head"><h2>${title}</h2><div class="card-head-actions">${actions}</div></div>
       <div class="card-body">${body}</div></div>`;
   }
@@ -1037,7 +1045,7 @@
     }
     if (what === 'accept-all') {
       const f = findingByKey(el.dataset.key);
-      return jsonFetch(`/api/epg-sources/${f.source_id}/name-matches?single=1&unguided=1&account=${f.aid}`).then((r) => {
+      return jsonFetch(`/api/epg-sources/${f.source_id}/name-matches?unguided=1&account=${f.aid}`).then((r) => {
         const picks = r.picks || [];
         if (!picks.length) { showToast('No name match is waiting any more. The EPG check runs again after the next refresh.'); return null; }
         return confirmModal({
