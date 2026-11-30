@@ -177,6 +177,16 @@ class LiveFaults:
             return r0 + (r1 - r0) * (now_ns - lo) / (hi - lo)
         return None
 
+    def frozen(self, now_ns: int):
+        """(the channel time a frozen_feed fault stopped the channel at, the seconds a connection
+        stays silent there before it is closed) while one holds; else None. The time is the
+        fault's start, which it is made with."""
+        for a in self.of('frozen_feed'):
+            if self.holding(a, now_ns):
+                self.mark(a)
+                return _window(a)[0], a.params['hold_seconds']
+        return None
+
     def chunk_seconds(self, now_ns: int):
         for a in self.of('live_edge_chunks'):
             if self.holding(a, now_ns):

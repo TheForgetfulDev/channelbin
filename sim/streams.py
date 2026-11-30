@@ -164,7 +164,12 @@ class TsConnection:
         self.close_after = plan.close_after
         self.close_by = plan.close_by
         self.no_video = plan.no_video
-        start = self.timing.send_time(clock.now_ns()) - int(burst_seconds * CLOCK_HZ)
+        now = clock.now_ns()
+        # A frozen channel opens at its burst before the moment it stopped, so every
+        # connection while it holds is sent the same stretch (frozen_feed).
+        frozen = live.refresh().frozen(now) if live is not None else None
+        edge = now if frozen is None else min(now, frozen[0])
+        start = self.timing.send_time(edge) - int(burst_seconds * CLOCK_HZ)
         self.g = self.first = loop.cut_packet(max(loop.cuts_through(start) - 1, 0))
         self.ended = ''
         self.sent = 0
@@ -230,7 +235,19 @@ class TsConnection:
                 return
             now = self.clock.now_ns()
             live = self.live.refresh() if self.live is not None else None
-            due = loop.packets_through(self._allowance(now, live))
+            allow = self._allowance(now, live)
+            frozen = live.frozen(now) if live is not None else None
+            # Held and closed only once it has sent up to the frozen moment: a connection
+            # behind it (paced slower, or behind live) still gets its stretch first.
+            at_edge = False
+            if frozen is not None:
+                edge = timing.send_time(frozen[0])
+                at_edge = allow >= edge
+                allow = min(allow, edge)
+            due = loop.packets_through(allow)
+            if at_edge and due <= self.g:
+                self._hold_and_close(stopping, frozen[1])
+                return
             if due > self.g:
                 chunk = live.chunk_seconds(now) if live is not None else None
                 if chunk is not None and self._caught_up and (
@@ -268,6 +285,22 @@ class TsConnection:
             return p['chunk_seconds']
         f = derive(self.timing.pts_offset, 'lump', self.first, self._lumps) / 2.0 ** 64
         return max(TICK_SECONDS, p['chunk_seconds'] + p['spread_seconds'] * (2 * f - 1))
+
+    def _hold_and_close(self, stopping: threading.Event, hold: float) -> None:
+        """At a frozen channel's edge: send nothing for `hold` seconds, then close, as a
+        provider whose source stopped drops a connection it has nothing more for."""
+        end = time.monotonic() + hold
+        while time.monotonic() < end:
+            if stopping.wait(TICK_SECONDS):
+                self.ended = 'the simulator stopped'
+                return
+            if self.seat is not None and self.seat.is_cut():
+                self.ended = self.seat.kicked_why
+                return
+            if self.client_gone is not None and self.client_gone():
+                self.ended = f'at the frozen edge after {self.sent} bytes; the client went away'
+                return
+        self.ended = f'closed at the frozen edge after {self.sent} bytes by frozen_feed'
 
     def _silence(self, stopping: threading.Event) -> None:
         """Send nothing and keep the connection open until the client leaves, the seat is

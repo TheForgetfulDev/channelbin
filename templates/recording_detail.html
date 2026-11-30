@@ -703,6 +703,9 @@
         {% elif seg_exit.get(evt.segment_number) == 'SLOW_DELIVERY_KILLED' %}
           {# The file never stood still; the feed was too slow to keep up (dev/changelog/1799). #}
           {% set lbl = 'Slowed to a trickle (seg ' ~ (evt.segment_number + seg_offset) ~ ' restarted)' %}
+        {% elif seg_exit.get(evt.segment_number) == 'REPLAY_LOOP_KILLED' %}
+          {# The feed kept sending the same video again on every reconnect (dev/changelog/1825). #}
+          {% set lbl = 'Sending the same video again (seg ' ~ (evt.segment_number + seg_offset) ~ ' restarted)' %}
         {% else %}
           {% set lbl = 'Stall (seg ' ~ (evt.segment_number + seg_offset) ~ ' killed)' %}
         {% endif %}
@@ -724,7 +727,7 @@
          tooltip names both. #}
       {% if prev.exit_reason not in ('STALL_KILLED', 'PROCESS_EXITED', 'RESTART_NO_DATA',
                                      'FAST_DELIVERY_KILLED', 'VIDEO_STOPPED',
-                                     'SLOW_DELIVERY_KILLED') and seg.started_at %}
+                                     'SLOW_DELIVERY_KILLED', 'REPLAY_LOOP_KILLED') and seg.started_at %}
         {% set _ = ns_ms.items.append({'ts': seg.started_at, 'kind': 'neutral', 'label': 'Segment boundary', 'prio': 1, 'silent': False}) %}
       {% endif %}
     {% endif %}
@@ -1159,6 +1162,7 @@
   'RESTART_NO_DATA':          ('bad',  'This segment was a restart attempt and it never produced a byte. The watchdog closed it the moment the reconnect wait ran out, instead of spending a second stall timeout proving the same thing again.'),
   'FAST_DELIVERY_KILLED':     ('bad',  'The feed kept delivering video faster than real time for a sustained stretch, so it was not showing live content. Usually that means the provider was re-serving the same few seconds over and over, though ChannelBin measures the delivery rate rather than the picture. The watchdog stopped this capture rather than let it keep filling the recording.'),
   'SLOW_DELIVERY_KILLED':     ('warn', 'The feed slowed to a trickle: it kept sending a little, so the file kept growing, but far less than a second of the program arrived each second. The watchdog counted it as a stall, killed ffmpeg and started a new segment after the restart delay, the same as an IPTV output play of this channel would move on.'),
+  'REPLAY_LOOP_KILLED':       ('warn', 'The feed kept dropping, and every time ffmpeg reconnected the provider sent the same video again, so the file kept growing at full speed while almost nothing new arrived. The watchdog counted it as a stall, killed ffmpeg and started a new segment after the restart delay, the same as an IPTV output play of this channel would move on.'),
   'VIDEO_STOPPED':            ('warn', 'The video stopped arriving while the sound kept coming, so the file kept growing and this was not a stall. The watchdog restarted the capture to get the picture back, because a fresh connection usually does. It is not counted as a stall or a failure.'),
   'ERROR':                    ('bad',  'Restart attempt produced no data. ffmpeg reconnected but the new segment stayed empty, so the watchdog killed it.'),
   'MANUAL_CANCEL':            ('na',   'The recording was cancelled manually.'),

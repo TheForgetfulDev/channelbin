@@ -812,6 +812,34 @@ class SlowDeliveryReaperTests(_FeedCase):
     def test_a_play_at_real_time_is_left_alone(self):
         self.assertEqual(self._died(self._playing(61.0)), [])
 
+    def _replaying(self, replay_seconds):
+        """A play whose position reached 61 s in 61 s through two reconnects, each answered
+        with `replay_seconds` of what it had already sent."""
+        session = self._playing(61.0)
+        progress = 'frame=  10 fps=25 q=-1.0 size=  10kB time=00:%02d:%05.2f speed=1.0x    \r'
+        reconnect = ('[http @ 0x1] Will reconnect at 1 in 0 second(s), error=Input/output error.\n'
+                     '[vist#0:0/h264 @ 0x2] timestamp discontinuity (stream id=256): %d, '
+                     'new offset= 1\n')
+        jump = -int(replay_seconds * 1_000_000)
+        with open(session.stderr_path, 'w') as fh:
+            fh.write(progress % (0, 1.0) + reconnect % jump + progress % (0, 31.0)
+                     + reconnect % jump + progress % (1, 1.0))
+        return session
+
+    def test_a_play_sent_the_same_video_again_leaves_its_channel(self):
+        """dev/docs/BUGS.md 2026-11-30 @ 01:35:43 PM: a provider whose source froze sent the
+        same ~20 s on every reconnect, and the play showed it about ten times. Bytes and the
+        content position kept moving, so neither the stall nor the trickle reading saw it."""
+        calls = self._died(self._replaying(30.0))
+        self.assertEqual([c[0] for c in calls], [feed.REASON_REPLAYING], calls)
+        self.assertIn('seconds of new video per second for 60s', calls[0][1])
+        self.assertIn('60s of its timeline came from reconnects', calls[0][1])
+
+    def test_a_play_whose_reconnects_bring_new_video_is_left_alone(self):
+        """A healthy feed that drops answers each reconnect with a little of its buffer and then
+        goes on live: what is left after the replays is still about real time."""
+        self.assertEqual(self._died(self._replaying(3.0)), [])
+
     def test_one_reconnects_dip_is_left_alone(self):
         """ffmpeg's in-process reconnect: 20 s with nothing, a few to connect - 35 of 60 s."""
         self.assertEqual(self._died(self._playing(35.0, measured_from=60.0)), [])
@@ -829,11 +857,51 @@ class SlowDeliveryReaperTests(_FeedCase):
         self.assertEqual([c[0] for c in calls], [feed.REASON_NO_DATA])
         self.assertIn('no data for', calls[0][1])
 
-    def test_both_reasons_read_as_words_on_a_move(self):
+    def test_every_reason_reads_as_words_on_a_move(self):
         self.assertIn('slowed to a trickle', feed.move_text('A', 'B', feed.REASON_TOO_SLOW))
         self.assertIn('stopped sending', feed.move_text('A', 'B', feed.REASON_NO_DATA))
-        for reason in (feed.REASON_TOO_SLOW, feed.REASON_NO_DATA):
+        self.assertIn('kept sending the same video again',
+                      feed.move_text('A', 'B', feed.REASON_REPLAYING))
+        for reason in (feed.REASON_TOO_SLOW, feed.REASON_NO_DATA, feed.REASON_REPLAYING):
             self.assertIn(reason, feed.REASON_TEXT)
+
+    def test_a_channels_own_reconnects_are_said_when_it_is_left(self):
+        """dev/docs/BUGS.md 2026-11-30 @ 01:35:43 PM: the relay deleted its ffmpeg's spool with
+        every reconnect in it, so nothing could say a play had been sent the same video again.
+        The spool is read off the teardown path, which a recording's preemption waits on."""
+        session = self._replaying(20.0)
+        session.stderr_channel = 'Fox Somewhere'
+        path = session.stderr_path
+        with self.assertLogs('app.output_feed', level='INFO') as logs:
+            worker = feed._remove_stderr(session)
+            self.assertIsNotNone(worker, 'the spool was not handed to its own thread')
+            worker.join(5)
+        sentence = ('The provider sent "Fox Somewhere" again 2 times after ffmpeg reconnected to '
+                    'it on its own: 40s of video it had already sent.')
+        self.assertIn(sentence, feed.play_notes(session))
+        self.assertTrue(any(sentence in line for line in logs.output), logs.output)
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual((session.stderr_path, session.stderr_channel), ('', ''))
+
+    def test_a_channel_that_was_never_sent_anything_again_says_nothing(self):
+        """A reconnect that failed is not one the provider answered: on a dead feed the note
+        would claim reconnects that never happened."""
+        session = self._playing(61.0)
+        with open(session.stderr_path, 'a') as fh:
+            fh.write('[http @ 0x1] Will reconnect at 1 in 0 second(s), error=Connection refused.\n' * 3)
+        session.stderr_channel = 'Fox Somewhere'
+        path = session.stderr_path
+        feed._remove_stderr(session).join(5)
+        self.assertEqual(feed.play_notes(session), '')
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_shutdown_reads_nothing_and_leaves_no_spool(self):
+        session = self._replaying(20.0)
+        session.stderr_channel = 'Fox Somewhere'
+        path = session.stderr_path
+        self.assertIsNone(feed._remove_stderr(session, note=False))
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(feed.play_notes(session), '')
 
     def test_each_adopted_ffmpeg_gets_a_fresh_window_from_the_settings(self):
         limits = feed._session_limits(load_config(), {})

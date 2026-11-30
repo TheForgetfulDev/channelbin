@@ -110,9 +110,10 @@ from . import connection_limits as connlim
 from .auth import FailureTracker
 from .database import FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED
 from .fmt_utils import counted, fmt_bytes, fmt_duration, iso_or_none
-from .proc_utils import (SlowDeliveryCheck, build_relay_cmd, build_screen_play_cmd,
-                         read_capture_content_position, read_stderr_tail, slow_delivery_detail,
-                         slow_delivery_settings, terminate_or_kill)
+from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, SlowDeliveryCheck,
+                         build_relay_cmd, build_screen_play_cmd, read_capture_content_position,
+                         read_reconnect_jumps, read_stderr_tail, replay_reader,
+                         slow_delivery_detail, slow_delivery_settings, terminate_or_kill)
 from .url_utils import mask_creds_in_text
 
 log = logging.getLogger(__name__)
@@ -157,6 +158,9 @@ REASON_CONNECT_TIMEOUT = 'connect_timeout'
 # the same proc_utils.SlowDeliveryCheck (dev/changelog/1799).
 REASON_NO_DATA = 'no_data'
 REASON_TOO_SLOW = 'too_slow'
+# A provider sending the same stretch again on every reconnect: bytes and content time keep
+# coming, but almost none of it is new (proc_utils.SlowDeliveryCheck, dev/changelog/1825).
+REASON_REPLAYING = 'replaying'
 REASON_LAUNCH_FAILED = 'launch_failed'
 REASON_FAILED_OVER = 'failed_over'
 REASON_MOVED_FOR_RECORDING = 'moved_for_recording'
@@ -195,6 +199,8 @@ REASON_TEXT = {
     REASON_CONNECT_TIMEOUT: 'Could not connect - the stream sent nothing in time.',
     REASON_NO_DATA: 'The stream stopped sending.',
     REASON_TOO_SLOW: 'The stream slowed to a trickle - too little of the program was arriving to play.',
+    REASON_REPLAYING: ('The stream kept dropping and sending the same video again - almost none of '
+                       'what arrived was new.'),
     REASON_LAUNCH_FAILED: 'Could not start.',
     REASON_FAILED_OVER: 'Moved to another channel in the group.',
     REASON_MOVED_FOR_RECORDING: 'Moved to another channel - a recording needed the connection.',
@@ -2227,6 +2233,7 @@ class RelaySession:
     pace_realtime: bool = False
     proc: Optional[subprocess.Popen] = field(default=None, repr=False)
     stderr_path: str = ''
+    stderr_channel: str = ''         # the channel the spool at stderr_path is the ffmpeg of
     reader: Optional[threading.Thread] = field(default=None, repr=False)
     state: str = STATE_STARTING
     reason: Optional[str] = None
@@ -3216,6 +3223,7 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
     try:
         fd, session.stderr_path = tempfile.mkstemp(prefix='channelbin-relay-', suffix='.stderr')
         os.close(fd)
+        session.stderr_channel = member.name
         # stderr to a file, never a pipe (dev/changelog/430); stdout IS a pipe, and the
         # reader thread below is its one continuous drain.
         with open(session.stderr_path, 'wb') as err:
@@ -3384,7 +3392,8 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
                             session.account_seconds[account_id] = (
                                 session.account_seconds.get(account_id, 0.0) + secs)
                 finally:
-                    _remove_stderr(session)
+                    # Not on shutdown: this may be the signal handler, and the process is going.
+                    _remove_stderr(session, note=reason != REASON_SHUTDOWN)
                     session.ring.clear()
         with _lock:
             if on_screen:
@@ -3461,12 +3470,49 @@ def reserve_short_note(ring: Ring) -> str:
             f'because the {fmt_bytes(ring.capacity)} buffer was nearly full.')
 
 
-def _remove_stderr(session: RelaySession) -> None:
-    if session.stderr_path:
-        try:
-            os.unlink(session.stderr_path)
-        except OSError:
-            pass   # already gone, or never created
+def _remove_stderr(session: RelaySession, note: bool = True) -> Optional[threading.Thread]:
+    """Delete the session's stderr spool. A channel's spool (`stderr_channel`) is first read
+    for what its reconnects were sent again, when `note` - on a thread of its own, which
+    deletes it after: this runs between a play's channels, and on a recording's way to the
+    seat it preempts, and reading a long play's spool must delay neither (dev/changelog/1825).
+    Returns that thread, or None."""
+    path, channel = session.stderr_path, session.stderr_channel
+    session.stderr_path, session.stderr_channel = '', ''
+    if not path:
+        return None
+    if note and channel:
+        worker = threading.Thread(target=_note_reconnects, args=(session, path, channel),
+                                  daemon=True, name=f'relay-spool-{session.id}')
+        worker.start()
+        return worker
+    _unlink_spool(path)
+    return None
+
+
+def _unlink_spool(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass   # already gone, or never created
+
+
+def _note_reconnects(session: RelaySession, path: str, channel: str) -> None:
+    """Say how often the provider answered the channel's ffmpeg reconnecting on its own by
+    sending video it had already sent, then delete the spool that records it. The relay
+    judges none of it as a failure, so this is the only trace: a play that repeated the same
+    ~20 s about ten times left nothing behind that could say so (dev/changelog/1825). One
+    bounded read, as the recorder's segment diagnostics are; never raises."""
+    try:
+        replays = read_reconnect_jumps(path).replays
+        if replays:
+            times = 'once' if len(replays) == 1 else f'{len(replays)} times'
+            sentence = (f'The provider sent "{channel}" again {times} after ffmpeg reconnected '
+                        f'to it on its own: {fmt_duration(sum(replays), with_seconds=True)} of '
+                        f'video it had already sent.')
+            log.info('Viewer %s: %s', session.id, sentence)
+            _note_once(session, sentence)
+    finally:
+        _unlink_spool(path)
 
 
 def stop_all(reason: str = REASON_SHUTDOWN) -> int:
@@ -4140,22 +4186,33 @@ def _check(session: RelaySession) -> None:
     if session.last_data_mono is not None and now - session.last_data_mono > session.stall_timeout:
         _member_died(session, REASON_NO_DATA, f'no data for {session.stall_timeout:.0f}s')
         return
-    ratio = _slow_verdict(session, now)
-    if ratio is not None:
-        _member_died(session, REASON_TOO_SLOW,
-                     slow_delivery_detail(ratio, session.slow_delivery.window_seconds))
+    verdict = _slow_verdict(session, now)
+    if verdict is None:
+        return
+    detail = slow_delivery_detail(verdict, session.slow_delivery.window_seconds)
+    if verdict.kind == DELIVERY_REPLAYING:
+        _member_died(session, REASON_REPLAYING, detail)
+        return
+    if verdict.kind != DELIVERY_TRICKLE:
+        # Left as a trickle rather than raised, as the watchdog does: a raise here would keep
+        # the play on the feed the check just gave up on.
+        log.error('Viewer %s: a slow-delivery verdict of unknown kind "%s", left as a trickle',
+                  session.id, verdict.kind)
+    _member_died(session, REASON_TOO_SLOW, detail)
 
 
-def _slow_verdict(session: RelaySession, now: float) -> Optional[float]:
-    """The ratio a playing channel has delivered at across a full window, when that is under
-    watchdog.slow_delivery_ratio; else None. Reads the play's stderr spool at most every
-    SLOW_SAMPLE_SECONDS: the reaper serves every play every _REAP_INTERVAL, and a bounded tail
-    read per play per tick buys nothing a sample every few seconds does not."""
+def _slow_verdict(session: RelaySession, now: float):
+    """The proc_utils.SlowDelivery a playing channel's full window reads as, when it delivered
+    too little new program - a trickle, or the same video sent again after reconnects - else
+    None. Reads the play's stderr spool at most every SLOW_SAMPLE_SECONDS: the reaper serves
+    every play every _REAP_INTERVAL, and a bounded tail read per play per tick buys nothing a
+    sample every few seconds does not."""
     check = session.slow_delivery
     if check is None or not check.enabled or now - session.slow_read_mono < SLOW_SAMPLE_SECONDS:
         return None
     session.slow_read_mono = now
-    return check.update(read_capture_content_position(session.stderr_path), now)
+    return check.update(read_capture_content_position(session.stderr_path), now,
+                        replayed_since=replay_reader(session.stderr_path))
 
 
 def _roll_if_unresolved(session: RelaySession, tail: Optional[str]) -> None:
@@ -4277,6 +4334,8 @@ def _died_phrase(reason: str) -> str:
         return 'stopped sending'
     if reason == REASON_TOO_SLOW:
         return 'slowed to a trickle'
+    if reason == REASON_REPLAYING:
+        return 'kept sending the same video again'
     if reason == REASON_MOVED_BY_HAND:
         return 'was left by hand, from Watching now'
     raise ValueError(f'No words for why a play left a channel: "{reason}"')

@@ -134,6 +134,35 @@ def at(seconds: float) -> dt.datetime:
     return dt.datetime.utcnow() + dt.timedelta(seconds=seconds)
 
 
+class Tv(threading.Thread):
+    """An IPTV player: reads what it is sent for as long as it is sent, and remembers when, so
+    a play is never cut as idle. End it with leave_tv()."""
+
+    def __init__(self, resp, name: str = 'capture-tv'):
+        super().__init__(name=name, daemon=True)
+        self.resp = resp
+        self.got = 0
+        self.stamps = [time.monotonic()]
+        self.start()
+
+    def run(self):
+        try:
+            for chunk in self.resp.response:
+                self.got += len(chunk)
+                self.stamps.append(time.monotonic())
+        except Exception:  # noqa: BLE001 - the response was closed under the reader
+            pass
+
+
+def leave_tv(tv: Tv) -> None:
+    """End every play, then the TV's reader: the play ends first so the reader finishes by
+    itself, since a response cannot be closed while another thread is reading it."""
+    from app import output_feed
+    output_feed.stop_all()
+    tv.join(timeout=10)
+    tv.resp.close()
+
+
 class SegmentKeeper(threading.Thread):
     """Hard-links every file that appears in the DVR folder into `keep`, the moment it
     appears, until stopped.

@@ -444,8 +444,9 @@ _DEFAULTS = {
         # proc_utils.slow_delivery_settings(). Under 0.4 across 60 s takes more than 36 s of
         # nothing from a single gap, past stall_timeout_seconds, so one in-process reconnect
         # (0.53-0.58x) never trips it; prod's lowest honest segment read 0.83x - the
-        # reasoning is at proc_utils.SlowDeliveryCheck (dev/changelog/1799).
-        # 0 disables it.
+        # reasoning is at proc_utils.SlowDeliveryCheck (dev/changelog/1799). The same ratio,
+        # taken net of what reconnects sent again, catches a feed that keeps sending the
+        # same stretch on every reconnect (dev/changelog/1825). 0 disables both.
         'slow_delivery_ratio': 0.4,
         'slow_delivery_window_seconds': 60,
         # The post-capture half of the same question, and the one knob here the watchdog

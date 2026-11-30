@@ -18,7 +18,6 @@ the real commands are run in the GPU lab (dev/tools/gpu-lab/jobs/pip-*.sh).
 
 A characterization of the feature end to end, not a guard for one past defect.
 """
-import threading
 import time
 import unittest
 
@@ -32,32 +31,9 @@ from app.database import (FEED_PLAY_PICTURE, PIP_SOURCE_CHANNEL, PIP_SOURCE_GROU
 
 from ..support.output_feed import ensure_login
 from ..support.pip_engine import StandIn
-from .support import CaptureCase, at
+from .support import CaptureCase, Tv, at, leave_tv
 
 USER, PASS = 'tv', 'sofa'
-
-
-class Tv(threading.Thread):
-    """An IPTV player: reads what it is sent for as long as it is sent, and remembers when."""
-
-    def __init__(self, resp):
-        super().__init__(name='capture-pip-tv', daemon=True)
-        self.resp = resp
-        self.got = 0
-        self.stamps = [time.monotonic()]
-        self.start()
-
-    def run(self):
-        try:
-            for chunk in self.resp.response:
-                self.got += len(chunk)
-                self.stamps.append(time.monotonic())
-        except Exception:  # noqa: BLE001 - the response was closed under the reader
-            pass
-
-    def longest_gap(self, since: float) -> float:
-        stamps = [t for t in self.stamps if t >= since] + [time.monotonic()]
-        return max((b - a for a, b in zip(stamps, stamps[1:])), default=0.0)
 
 
 class PipPicturesScenario(CaptureCase):
@@ -85,8 +61,8 @@ class PipPicturesScenario(CaptureCase):
         resp = self.t.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_for_pip(row_id)}.ts')
         self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True)[:300]
                          if resp.status_code != 200 else '')
-        tv = Tv(resp)
-        self.addCleanup(self._leave, tv)
+        tv = Tv(resp, name='capture-pip-tv')
+        self.addCleanup(leave_tv, tv)
         play = feed.live_sessions()[0]
         self.assertIsNotNone(play.combined, play.to_dict())
         pair = engine._pairs[row_id]
@@ -95,13 +71,6 @@ class PipPicturesScenario(CaptureCase):
                       and play.combined.had_frame, 40, 'the combined picture to reach the TV')
         return tv, play, big, small
 
-    @staticmethod
-    def _leave(tv):
-        # The play ends first, so the TV's reader finishes by itself: a response cannot be
-        # closed while another thread is reading it.
-        feed.stop_all()
-        tv.join(timeout=10)
-        tv.resp.close()
 
     def lines(self) -> list:
         feed.flush_play_log()
