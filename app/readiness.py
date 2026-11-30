@@ -240,6 +240,17 @@ class Context:
         # A fixed number of queries when the feed is on, none when it is off.
         from .output_feed import readiness_facts
         self.feed = readiness_facts(self.cfg)
+        # The public port and which services answer on it: config and memory, no query.
+        from . import public_listener
+        self.public = {'port': public_listener.public_port(self.cfg),
+                       'url': public_listener.public_url(self.cfg),
+                       'listener': public_listener.status(),
+                       'services': public_listener.public_services(self.cfg),
+                       'services_on': {
+                           public_listener.SERVICE_OUTPUT_FEED: bool(self.feed['enabled']),
+                           public_listener.SERVICE_MCP: bool(
+                               ((self.cfg.get('integrations') or {}).get('mcp') or {})
+                               .get('enabled'))}}
         self.auth_cfg = current_app.config.get('AUTH') or {}
         # The policy this process runs and what each port has heard: memory only.
         from . import proxy_trust
@@ -611,8 +622,9 @@ def _check_auth_gate(ctx):
 def _check_output_feed(ctx):
     """Evaluated only while the feed is on: a login is on, the ring holds the reserve,
     something is served, and every held-seats account still exists. The detail
-    carries the URL to type into the IPTV player (DESIGN-output-feed.md section 8)."""
-    from . import public_listener
+    carries the URL to type into the IPTV player (DESIGN-output-feed.md section 8). The public
+    port's own state is _check_public_port's; this one says only what the output adds there."""
+    from .public_listener import STATE_SERVING
     from .output_feed import MODE_MIXED, MODE_PROXY, MODE_REDIRECT, max_reserve_seconds
     feed = ctx.feed
     tested = 'Read the IPTV output settings and counted what the TV Guide would serve'
@@ -627,13 +639,8 @@ def _check_output_feed(ctx):
         return Result(PROBLEM, tested,
                       'The IPTV output is on but no login is turned on, so every request is '
                       'refused. Add or turn on a login on the IPTV Output page', detail=detail)
-    short = feed['short_passwords']
-    if short and ctx.pseudonymize:
-        # A login's name is who it is for; the bundle does not carry it (dev/changelog/1781).
-        short = [f'{len(short)} {plural(len(short), "login")}']
-    public = _output_public_port(feed, tested, detail, ctx.proxy_policy, short)
-    if public is not None and public.status == PROBLEM:
-        return public
+    listener = ctx.public['listener']
+    outside = feed['public'] and listener['state'] == STATE_SERVING
     if not feed['reserve_fits']:
         return Result(PROBLEM, tested,
                       f'The buffer ({fcfg.get("buffer_mb")} MB) cannot hold the reserve '
@@ -648,8 +655,20 @@ def _check_output_feed(ctx):
     if not feed['served']:
         return Result(ATTENTION, tested,
                       'The TV Guide is empty, so the IPTV player sees no channels', detail=detail)
-    if public is not None:
-        return public
+    short = feed['short_passwords']
+    if outside and short:
+        # The open port puts a short password within reach of guessing from anywhere
+        # (dev/changelog/1781). A login's name is who it is for; the bundle does not carry it.
+        if ctx.pseudonymize:
+            short = [f'{len(short)} {plural(len(short), "login")}']
+        from .fmt_utils import join_labels
+        from .output_feed import STRONG_PASSWORD_LENGTH
+        return Result(ATTENTION, tested,
+                      f'The IPTV output answers on the public port {listener["port"]}, and the '
+                      f'password of {join_labels(short)} is shorter than '
+                      f'{STRONG_PASSWORD_LENGTH} characters, so it is easier to guess from '
+                      f'anywhere. Change it to a longer one with Change in its row on the IPTV '
+                      f'Output page', detail=detail)
     # Only a login set to play straight from the provider is ever sent there (dev/changelog/1781).
     direct = feed['direct_logins']
     if feed['mode'] == MODE_PROXY:
@@ -666,64 +685,76 @@ def _check_output_feed(ctx):
     else:
         raise ValueError(f'Unknown feed mode "{feed["mode"]}"')
     summary = f'{feed["served"]} {plural(feed["served"], "channel")} served, {mode}'
-    if feed['listener']['state'] == public_listener.STATE_SERVING:
-        port = feed['listener']['port']
-        summary += f'; the public port {port} is open, and every play on it is relayed'
-        detail += (f' People outside your network use {feed["public_url"]} as the server, with '
-                   f'their own login.')
+    if outside:
+        summary += (f'; it answers on the public port {listener["port"]} too, and every play '
+                    f'there is relayed')
+        if ctx.public['url']:
+            detail += (f' People outside your network use {ctx.public["url"]} as the server, '
+                       f'with their own login.')
     return Result(READY, tested, summary, detail=detail)
 
 
-def _output_public_port(feed, tested, detail, proxy_policy, short=()):
-    """The IPTV output's public port (app/public_listener.py, dev/changelog/1761): None when
-    there is nothing to say, else the Result to report. `short` names the logins whose password
-    is shorter than a generated one, which the open port puts within reach of guessing from
-    anywhere (dev/changelog/1781)."""
-    from .public_listener import STATE_FAILED, STATE_OFF, STATE_SERVING
-    want = feed['public_port']
-    listener = feed['listener']
+def _check_public_port(ctx):
+    """The public port (app/public_listener.py, dev/changelog/1761): whether it opened, whether
+    it believes its reverse proxy, whether its outside address is set and which services answer
+    on it. Opening it makes nothing public by itself, so an open port with no service switched
+    public is said, not hidden."""
+    from .public_listener import SERVICE_NAMES, STATE_FAILED, STATE_OFF, STATE_SERVING
+    tested = ('Read the public port\'s settings, asked whether it is open and which services '
+              'answer on it')
+    public = ctx.public
+    want = public['port']
+    listener = public['listener']
     state = listener['state']
+    services = public['services']
+    where = 'Settings, Integrations, Public port'
+    reach = (' and '.join(SERVICE_NAMES[s] for s in services) if services
+             else 'anything on ChannelBin')
     if state == STATE_FAILED:
         return Result(PROBLEM, tested,
                       f'The public port {listener["host"]}:{listener["port"]} could not be opened '
-                      f'({listener["error"]}), so nothing outside your network can reach the IPTV '
-                      f'output. Free the port or pick another, then restart ChannelBin',
-                      detail=detail)
+                      f'({listener["error"]}), so nothing outside your network can reach '
+                      f'{reach}. Free the port or pick another, then restart ChannelBin')
     if state == STATE_SERVING and listener['port'] != want:
         now = f'set to {want}' if want else 'turned off'
         return Result(ATTENTION, tested,
                       f'The public port is {now}, but port {listener["port"]} stays open until '
-                      f'ChannelBin is restarted', detail=detail)
+                      f'ChannelBin is restarted')
     if state == STATE_OFF and want:
         return Result(ATTENTION, tested,
                       f'The public port is set to {want} but is not open yet. Restart ChannelBin '
-                      f'to open it', detail=detail)
+                      f'to open it')
     if state == STATE_OFF:
-        return None
+        return Result(NOTHING, tested, 'The public port is off')
     if state != STATE_SERVING:
         raise ValueError(f'Unknown public port state "{state}"')
-    if not proxy_policy.public:
+    if not services:
+        return Result(ATTENTION, tested,
+                      f'The public port {want} is open, but no service is switched to answer on '
+                      f'it, so it answers every request with "not found". Switch the IPTV output '
+                      f'or the MCP server on for it in {where}, or set the port to 0')
+    if not ctx.proxy_policy.public:
         return Result(PROBLEM, tested,
                       f'The public port {want} is open but "The public port is behind a reverse '
                       f'proxy" is off (or waits for a restart), so ChannelBin sees the proxy in '
-                      f'place of every IPTV player: a few wrong passwords from anyone lock '
-                      f'everyone out, and every play is listed under the proxy\'s address. Turn '
-                      f'it on in Settings, IPTV output, and restart. The switch for the web UI\'s '
-                      f'port does not cover this one', detail=detail)
-    if not feed['public_url']:
+                      f'place of every visitor: a few wrong passwords or keys from anyone lock '
+                      f'everyone out, and everything is listed under the proxy\'s address. Turn '
+                      f'it on in {where}, and restart. The switch for the web UI\'s port does not '
+                      f'cover this one')
+    if not public['url']:
         return Result(ATTENTION, tested,
                       f'The public port {want} is open, but the address people outside your '
-                      f'network use is not set, so the details the IPTV Output page copies for '
-                      f'them name this one. Set it under Settings, IPTV output', detail=detail)
-    if short:
+                      f'network use is not set, so the IPTV Output and AI MCP pages cannot hand '
+                      f'it out and name this one instead. Set it in {where}')
+    idle = [SERVICE_NAMES[s] for s in services if not public['services_on'][s]]
+    found = (f'The public port {want} is open and answers {reach}, which people outside your '
+             f'network reach at {public["url"]}')
+    if idle:
         from .fmt_utils import join_labels
-        from .output_feed import STRONG_PASSWORD_LENGTH
-        return Result(ATTENTION, tested,
-                      f'The public port {want} is open, and the password of {join_labels(short)} '
-                      f'is shorter than {STRONG_PASSWORD_LENGTH} characters, so it is easier to '
-                      f'guess from anywhere. Change it to a longer one with Change in its row on '
-                      f'the IPTV Output page', detail=detail)
-    return None
+        one = len(idle) == 1
+        found += (f'. {_sentence(join_labels(idle))} {"is" if one else "are"} switched public '
+                  f'but turned off, so {"it answers" if one else "they answer"} nothing there yet')
+    return Result(READY, tested, found)
 
 
 def _peer_name(ctx, peer: str) -> str:
@@ -755,7 +786,7 @@ def _check_proxy_trust(ctx):
               'them since ChannelBin started')
     policy = ctx.proxy_policy
     open_ports = {PORT_WEB: True,
-                  PORT_PUBLIC: ctx.feed['listener']['state'] == STATE_SERVING}
+                  PORT_PUBLIC: ctx.public['listener']['state'] == STATE_SERVING}
     ports = [port for port in PORTS if policy.switched(port) and open_ports[port]]
     if not ports:
         return Result(NOTHING, tested, 'No port is set to believe a reverse proxy')
@@ -1150,6 +1181,17 @@ CHECKS = (
                  'the details that page shows. The player then lists the TV Guide\'s channels '
                  'and groups, with the guide\'s listings, and a group plays as one channel '
                  'with failover.')),
+    Check('public_port', 'machine', 'The public port is ready for your reverse proxy',
+          'the public port', CHEAP,
+          'An IPTV player or AI app outside your home network cannot reach ChannelBin, or '
+          'everyone coming through your reverse proxy is locked out together after a few '
+          'wrong passwords.',
+          Link('Settings', 'settings.settings', 'public.port'), True,
+          _check_public_port,
+          setup=('Set a public port in Settings, Integrations, Public port, point your reverse '
+                 'proxy at it and switch on the services that should answer there: the IPTV '
+                 'output, the MCP server, or both. Nothing answers on it until you do, and '
+                 'ChannelBin\'s pages never do.')),
 
     # ── Your provider ─────────────────────────────────────────────────────
     Check('accounts_any', 'provider', 'You have at least one account', 'your provider accounts',
@@ -1259,6 +1301,8 @@ CAPABILITIES = (
     Capability('clear', 'See every error', _cap('alerts_unread')),
     Capability('tv', 'Watch your channels and groups from a third-party IPTV player',
                _cap('output_feed', 'gpu_overlay')),
+    Capability('outside', 'Reach the IPTV output or the MCP server from outside your home network',
+               _cap('public_port')),
 )
 
 # ─────────────────────────────────────────────────────────────────────────────

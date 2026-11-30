@@ -400,6 +400,7 @@ def reset_module_globals():
     import app.preview as preview
     import app.probe as probe
     import app.readiness as readiness
+    import app.routes.ai_mcp as ai_mcp_routes
     import app.routes.channel_search as channel_search_routes
     import app.routes.system as system_routes
     import app.scheduler as scheduler
@@ -473,6 +474,7 @@ def reset_module_globals():
     toolchain._gpu_trial.clear()
     # Lockout counters are keyed by IP, and every test client is 127.0.0.1.
     auth.web_login.reset()
+    ai_mcp_routes.key_failures.reset()
     # A public port a test opened is a listening socket and a serving thread; stop() shuts
     # both and puts the status back to off (app/public_listener.py).
     public_listener.reset_for_tests()

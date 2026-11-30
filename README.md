@@ -48,7 +48,7 @@ It's actually been really fun using the search and surfacing channels that I did
 - [Versioning and upgrades](#versioning-and-upgrades)
 - [Home Assistant integration](#home-assistant-integration)
 - [IPTV output](#iptv-output)
-  - [Sharing the IPTV output over the internet](#sharing-the-iptv-output-over-the-internet)
+  - [Sharing ChannelBin over the internet](#sharing-channelbin-over-the-internet)
 - [Troubleshooting a provider sync](#troubleshooting-a-provider-sync)
 - [How I use AI on this project](#how-i-use-ai-on-this-project)
 - [Feedback and contributions](#feedback-and-contributions)
@@ -229,8 +229,8 @@ brings the app back** - without a restart policy the container simply stops.
 ### Unraid
 
 The Unraid template is [`docker/unraid-template.xml`](docker/unraid-template.xml). It maps the
-same two volumes and the IPTV output's public port (38517, idle until it is set in Settings -
-[Sharing the IPTV output over the internet](#sharing-the-iptv-output-over-the-internet)),
+same two volumes and the public port (38517, idle until it is set in Settings -
+[Sharing ChannelBin over the internet](#sharing-channelbin-over-the-internet)),
 defaults PUID/PGID to Unraid's `99`/`100`, and sets `--restart=unless-stopped`
 under Extra Parameters - keep that, for the reason above. Unraid's autostart toggle is not a
 restart policy.
@@ -379,8 +379,10 @@ ever set. The table below is only the handful people change first.
 | `flask.public_url` | none | ChannelBin's address (Settings, System): the server address IPTV Output shows and the start of push-notification links. Never where it listens |
 | `flask.behind_proxy` | False | "The web UI is behind a reverse proxy" (Settings, System), with a Test of your proxy under the switch. The web UI's port only; restart required |
 | `flask.trusted_proxies` | `[]` | "Reverse proxy addresses" (Settings, System): the addresses or ranges your proxy connects from. With any listed, a proxy is believed only from them, on both ports; restart required |
-| `integrations.output_feed.public_behind_proxy` | False | "The public port is behind a reverse proxy" (Settings, IPTV output). The public port only; restart required |
-| `integrations.output_feed.public_port` | 0 | Off at 0. A second port answering only the IPTV output, for a reverse proxy to put on the internet ([Sharing the IPTV output over the internet](#sharing-the-iptv-output-over-the-internet)); restart required |
+| `public.port` | 0 | "Public port" (Settings, Integrations). Off at 0. A second port answering only the services switched on for it, for a reverse proxy to put on the internet ([Sharing ChannelBin over the internet](#sharing-channelbin-over-the-internet)); restart required |
+| `public.behind_proxy` | False | "The public port is behind a reverse proxy" (Settings, Integrations). The public port only; restart required |
+| `integrations.output_feed.public` | False | "The IPTV output answers on it" (Settings, Integrations, Public port). Takes effect at once |
+| `integrations.mcp.public` | False | "The MCP server answers on it" (Settings, Integrations, Public port). Takes effect at once |
 | `ffmpeg.extra_input_args` | `[]` | Extra ffmpeg arguments before `-i` |
 
 ## Network binding and exposure
@@ -710,16 +712,20 @@ The page's **Watching now** and **Recent plays** cards list each IPTV player pla
 play ended or why it was refused, and the Readiness check says whether the IPTV output can serve. It is off by default
 and nothing of it runs while it is off.
 
-### Sharing the IPTV output over the internet
+### Sharing ChannelBin over the internet
 
 To let people outside your home watch, give each of them a login on the IPTV Output page's
-**Logins** card, and put the IPTV output - only the IPTV output - on the internet
-through a reverse proxy. The web UI stays on your home network: **never forward ChannelBin's own
+**Logins** card, and put the IPTV output on the internet through a reverse proxy - the IPTV
+output and, if you choose, the MCP server, never the rest of ChannelBin. The web UI stays on your home network: **never forward ChannelBin's own
 port (5000) to the internet** (see [Network binding and exposure](#network-binding-and-exposure)).
 
-ChannelBin can open a second port for this, the **public port**, which answers an IPTV player
-and nothing else. Every page, every setting, the API and every other file ChannelBin serves is a
-plain 404 there, so a mistake in the proxy cannot expose the web UI. On the public port:
+ChannelBin can open a second port for this, the **public port**, which answers only the
+services you switch on for it in Settings, Integrations, Public port: **The IPTV output answers
+on it**, **The MCP server answers on it**, or both. Every switch starts off, so setting the port
+makes nothing public by itself. Every page, every setting, the rest of the API, every other file
+ChannelBin serves and any service left off is a plain 404 there, so a mistake in the proxy
+cannot expose the web UI. A service switched on or off takes effect at once; the port itself
+opens when ChannelBin starts. For the IPTV output, on the public port:
 
 - Every play goes through ChannelBin, even in Redirect or Mixed mode, so your IPTV provider's
   username and password never reach a player outside your home.
@@ -740,13 +746,14 @@ plain 404 there, so a mistake in the proxy cannot expose the web UI. On the publ
 
 Steps:
 
-1. In Settings, IPTV output, set **Public port for the IPTV output** (`integrations.output_feed.public_port`)
-   to a port nothing else uses. `38517` is the suggested one: far from the ports internet
-   scanners try first. Set **Address for people outside your network** to the address your
-   proxy answers on, like `https://tv.example.com`; the Logins card copies it into the
-   details you send each person.
-2. In Settings, IPTV output, turn on **The public port is behind a reverse proxy**
-   (`integrations.output_feed.public_behind_proxy`). Without it every player looks like the
+1. In Settings, Integrations, Public port, set **Public port** (`public.port`) to a port nothing
+   else uses. `38517` is the suggested one: far from the ports internet scanners try first.
+   Turn on **The IPTV output answers on it** (`integrations.output_feed.public`). Set
+   **Address for people outside your network** (`public.url`) to the address your proxy answers
+   on, like `https://tv.example.com`; the Logins card copies it into the details you send each
+   person.
+2. In the same place, turn on **The public port is behind a reverse proxy**
+   (`public.behind_proxy`). Without it every player looks like the
    proxy, so a few wrong passwords from anyone lock everyone out. This switch is the public
    port's own: "The web UI is behind a reverse proxy" (`flask.behind_proxy`) covers the web UI's
    port only, and stays off if you open ChannelBin's pages straight at home. Then, under System,
@@ -758,9 +765,10 @@ Steps:
    both map 38517 already (nothing listens on it until the public port is set). With
    `docker run`, add `-p 38517:38517`, or `-p 127.0.0.1:38517:38517` when the proxy runs on the
    same machine. If you picked another port, change the mapping to match.
-4. Restart ChannelBin. The log says `IPTV output public port listening on 0.0.0.0:38517`, and the
-   Readiness check names any problem: the port could not be opened, the proxy setting is off, or
-   the outside address is not set.
+4. Restart ChannelBin. The log says `Public port listening on 0.0.0.0:38517` and names the
+   services that answer there, and the Readiness check names any problem: the port could not be
+   opened, no service is switched on for it, the proxy setting is off, or the outside address is
+   not set.
 5. Point the reverse proxy at the public port only. nginx:
 
    ```nginx
@@ -798,15 +806,29 @@ Steps:
    that player could claim a new address with every wrong password and never be locked out.
 7. Every login works on the public port, yours included. A new login gets a 12-character
    generated password; one you typed yourself may be shorter, and the Readiness check names
-   every login whose password is under 12 characters while the public port is open. If you will
+   every login whose password is under 12 characters while the public port is open and the IPTV
+   output answers on it. If you will
    use it from outside, change it to a long one with Change in its row.
 8. From outside your network (a phone off Wi-Fi), check it:
    `curl "https://tv.example.com/player_api.php?username=NAME&password=PASSWORD"` answers with the
    login's details, and `curl -i https://tv.example.com/` answers 404.
 
-`integrations.output_feed.public_host` (config.yaml only, default `0.0.0.0`) is where the public
-port listens; set it to `127.0.0.1` only when the proxy runs on the same machine. ChannelBin does
-not do TLS itself: the proxy does.
+`public.host` (config.yaml only, default `0.0.0.0`) is where the public port listens; set it to
+`127.0.0.1` only when the proxy runs on the same machine. ChannelBin does not do TLS itself: the
+proxy does.
+
+**The MCP server on the public port.** With **The MCP server answers on it** on, an AI app
+outside your home network reaches the MCP server at your proxy's address followed by `/api/mcp`
+(the AI MCP page shows it), with the same key as at home. An address that sends 10 wrong keys
+there in 15 minutes is locked out on the same ladder as wrong IPTV output logins, and the AI MCP
+page's History shows it. At home there is no lockout. claude.ai, ChatGPT and their phone apps
+still cannot connect: they expect to sign in a way ChannelBin does not offer, so the public port
+reaches only apps you run yourself, such as Claude Code.
+
+Older versions kept these settings under `integrations.output_feed` as `public_port`,
+`public_host`, `public_behind_proxy` and `public_url`. ChannelBin moves them to `public` at its
+first start, and turns **The IPTV output answers on it** on wherever a public port was set, so a
+working setup keeps working.
 
 ---
 

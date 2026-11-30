@@ -118,6 +118,10 @@ def _tool_title(name: str) -> str:
 KEY_REFUSAL_HELP = {
     'No key sent': ('It sent no key. Its MCP settings need the Authorization header with your '
                     'key, as the details on this page show.'),
+    # app/routes/ai_mcp.py::LOCKED_OUT, the public port's lockout after wrong keys.
+    'Locked out': ('Its address sent too many wrong keys on the public port, so every request '
+                   'from it is refused for a while, even with the right key. Each lockout of one '
+                   'address is longer than its last, and restarting ChannelBin ends them all.'),
 }
 
 

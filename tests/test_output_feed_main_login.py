@@ -289,12 +289,19 @@ class ShortPasswordReadinessTests(_TwoLogins):
     def facts(self):
         return feed.readiness_facts(feed_cfg())
 
-    def answer(self, short):
-        from app.readiness import _output_public_port
-        facts = dict(self.facts(), public_port=38517, public_url='https://tv.example',
-                     listener={'state': public_listener.STATE_SERVING, 'port': 38517,
-                               'host': '0.0.0.0', 'error': ''})
-        return _output_public_port(facts, 'tested', 'detail', mock.Mock(public=True), short)
+    def answer(self, public=True, pseudonymize=False):
+        """The IPTV output's readiness line with the public port open, and the output switched
+        to answer on it or not."""
+        from app.readiness import Context, _check_output_feed
+        make_channel(self.account, name='On', in_guide=True)
+        db.session.commit()
+        cfg = feed_cfg(public=public)
+        cfg['public'] = {'port': 38517, 'url': 'https://tv.example'}
+        self.t.sandbox_config(cfg)
+        serving = {'state': public_listener.STATE_SERVING, 'port': 38517, 'host': '0.0.0.0',
+                   'error': ''}
+        with mock.patch.object(public_listener, 'status', return_value=serving):
+            return _check_output_feed(Context(pseudonymize=pseudonymize))
 
     def test_the_facts_name_every_login_on_with_a_short_password(self):
         self.assertEqual(self.facts()['short_passwords'], ['Main login', 'Kim'])
@@ -309,11 +316,16 @@ class ShortPasswordReadinessTests(_TwoLogins):
         return OutputFeedLogin.query.filter_by(username=USER).one()
 
     def test_the_open_public_port_names_them(self):
-        from app.readiness import ATTENTION
-        r = self.answer(self.facts()['short_passwords'])
+        from app.readiness import ATTENTION, READY
+        r = self.answer()
         self.assertEqual(r.status, ATTENTION)
         self.assertIn('Main login and Kim', r.found)
-        self.assertIsNone(self.answer([]))
+        # The port open with the output not answering on it puts no password within reach.
+        self.assertEqual(self.answer(public=False).status, READY)
+        for row in OutputFeedLogin.query.all():
+            row.password = 'x' * feed.STRONG_PASSWORD_LENGTH
+        db.session.commit()
+        self.assertEqual(self.answer().status, READY)
 
     def test_the_summary_says_who_redirect_mode_sends_to_the_provider(self):
         from app.readiness import Context, _check_output_feed
@@ -328,9 +340,8 @@ class ShortPasswordReadinessTests(_TwoLogins):
                       _check_output_feed(Context()).found)
 
     def test_the_support_bundle_counts_them_rather_than_naming_them(self):
-        from app.readiness import Context, _check_output_feed
-        with mock.patch('app.readiness._output_public_port', return_value=None) as port:
-            _check_output_feed(Context(pseudonymize=True))
-        self.assertEqual(port.call_args.args[4], ['2 logins'])
+        found = self.answer(pseudonymize=True).found
+        self.assertIn('2 logins', found)
+        self.assertNotIn('Kim', found)
 
 

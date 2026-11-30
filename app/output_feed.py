@@ -768,42 +768,6 @@ def sports_window(fcfg: dict) -> tuple:
     return tuple(out)
 
 
-#: The public port the docs, the Dockerfile's EXPOSE and the Settings help suggest. Far from the
-#: ports scanners try first (80, 443, 8080, 8000, 8888, and 25461, the Xtream panels' own), so a
-#: port opened by mistake straight to the internet is not found in the first sweep. Never a
-#: default: 0 (off) is (dev/changelog/1761).
-SUGGESTED_PUBLIC_PORT = 38517
-#: The lowest public port the save takes: below 1024 needs root on Linux.
-PUBLIC_PORT_MIN = 1024
-
-
-def public_port_problem(value, cfg: dict) -> tuple:
-    """(why `value` cannot be `public_port` or '', the value as a whole number)."""
-    try:
-        port = int(str(value).strip() or 0)
-    except (TypeError, ValueError):
-        return 'The public port must be a whole number, or 0 to turn it off.', value
-    if port == 0:
-        return '', 0
-    if port < PUBLIC_PORT_MIN or port > 65535:
-        return (f'The public port must be between {PUBLIC_PORT_MIN} and 65535, or 0 to turn it '
-                f'off.'), port
-    try:
-        web_port = int((cfg.get('flask') or {}).get('port') or 0)
-    except (TypeError, ValueError):
-        web_port = 0
-    if port == web_port:
-        return (f'Port {port} is the web UI\'s own. The public port has to be a different one, '
-                f'like {SUGGESTED_PUBLIC_PORT}.'), port
-    return '', port
-
-
-def feed_public_url(fcfg: dict) -> str:
-    """The address people outside the home network type as the server (`public_url`), with no
-    trailing slash, or ''."""
-    return str(fcfg.get('public_url') or '').strip().rstrip('/')
-
-
 def mode_of(fcfg: dict) -> str:
     mode = fcfg.get('mode') or MODE_PROXY
     return mode if mode in MODES else MODE_PROXY
@@ -5440,15 +5404,16 @@ def redirect_target(feed_id: int, client: str, cfg=None, play: Play = None) -> s
 def readiness_facts(cfg=None) -> dict:
     """What the readiness check reads, gathered once (app/readiness.py)."""
     from .database import Account
+    if cfg is None:
+        from .config import load_config
+        cfg = load_config()
     fcfg = feed_config(cfg)
     from . import public_listener
     from .database import OutputFeedLogin
     facts = {'enabled': is_enabled(fcfg), 'mode': mode_of(fcfg), 'reserve_fits': reserve_fits(fcfg),
              'served': 0, 'missing_held_accounts': [], 'logins_on': 0, 'short_passwords': [],
              'direct_logins': 0,
-             'public_port': public_listener.public_port(fcfg),
-             'public_url': feed_public_url(fcfg),
-             'listener': public_listener.status()}
+             'public': public_listener.service_public(cfg, public_listener.SERVICE_OUTPUT_FEED)}
     if not facts['enabled']:
         return facts
     on = OutputFeedLogin.query.filter_by(enabled=True).order_by(OutputFeedLogin.id).all()

@@ -127,7 +127,8 @@ class OffMeansNotLoadedTests(unittest.TestCase):
 class ConfigTests(unittest.TestCase):
     def test_defaults_are_off_read_scope_no_key(self):
         self.assertEqual(cfgmod._DEFAULTS['integrations']['mcp'],
-                         {'enabled': False, 'api_key_hash': '', 'api_key_scope': 'read'})
+                         {'enabled': False, 'api_key_hash': '', 'api_key_scope': 'read',
+                          'public': False})
 
     def test_key_hash_is_sensitive(self):
         self.assertTrue(cfgmod._is_sensitive_path('integrations.mcp.api_key_hash'))

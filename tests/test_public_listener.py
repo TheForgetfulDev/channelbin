@@ -1,12 +1,13 @@
-"""The IPTV output's public port (app/public_listener.py) and the wrong-login lockout
-(output_feed.login_failures), dev/changelog/1761.
+"""The public port (app/public_listener.py) as the IPTV output uses it, and the IPTV output's
+wrong-login lockout (output_feed.login_failures), dev/changelog/1761.
 
-The public port exists so a reverse proxy can put the IPTV output on the internet while the web
-UI stays at home. What these hold: the port answers the five feed routes and ChannelBin's own
-logo and nothing else, not even a redirect; a play on it is relayed in every mode, so the
-provider's stream URL never leaves; a port that cannot be opened is reported and never takes
-the process down; and an address that gets the login wrong too often is refused, right password
-included, until the lockout ends or is cleared from the page."""
+The public port exists so a reverse proxy can put a service on the internet while the web UI
+stays at home. What these hold: with the IPTV output switched public, the port answers the five
+feed routes and ChannelBin's own logo and nothing else, not even a redirect; a play on it is
+relayed in every mode, so the provider's stream URL never leaves; a port that cannot be opened
+is reported and never takes the process down; and an address that gets the login wrong too often
+is refused, right password included, until the lockout ends or is cleared from the page. The
+port shared with the MCP server and each service's own switch are tests/test_public_port.py."""
 import json
 import socket
 import urllib.error
@@ -17,8 +18,20 @@ from werkzeug.test import Client
 
 import app.output_feed as feed
 from app import public_listener
-from app.public_listener import FeedOnly, PUBLIC_ENDPOINTS
+from app.public_listener import PublicOnly, SERVICE_OUTPUT_FEED, SERVICES
 from tests.support.output_feed import PASS, USER, FeedCase, feed_cfg
+
+
+def public_cfg(port=38517, host=None, url=None, *, feed_public=True, **feed_over):
+    """feed_cfg() with a public port, and the IPTV output switched to answer on it."""
+    cfg = feed_cfg(**dict(feed_over, **({'public': True} if feed_public else {})))
+    block = {'port': port}
+    if host is not None:
+        block['host'] = host
+    if url is not None:
+        block['url'] = url
+    cfg['public'] = block
+    return cfg
 
 
 def _free_port() -> int:
@@ -28,9 +41,11 @@ def _free_port() -> int:
 
 
 class _PublicCase(FeedCase):
+    FEED = public_cfg()
+
     def setUp(self):
         super().setUp()
-        self.public = Client(FeedOnly(self.t.app))
+        self.public = Client(PublicOnly(self.t.app))
 
     def public_get(self, path):
         return self.public.get(path)
@@ -81,11 +96,11 @@ class AllowlistTests(_PublicCase):
         """A route added to the output's blueprint is not public until it is named here."""
         feed_endpoints = {rule.endpoint for rule in self.t.app.url_map.iter_rules()
                           if rule.endpoint.startswith('output_feed.')}
-        self.assertEqual(feed_endpoints, set(PUBLIC_ENDPOINTS))
+        self.assertEqual(feed_endpoints, set(SERVICES[SERVICE_OUTPUT_FEED]))
 
 
 class AlwaysRelayedTests(_PublicCase):
-    FEED = feed_cfg(mode=feed.MODE_REDIRECT)
+    FEED = public_cfg(mode=feed.MODE_REDIRECT)
 
     def test_relays_for_relays_the_public_port_in_every_mode(self):
         # The rig's login is the moved main one, sent to the provider at home (dev/changelog/1781).
@@ -120,7 +135,8 @@ class AlwaysRelayedTests(_PublicCase):
 class ListenerTests(FeedCase):
     def test_it_serves_the_feed_and_nothing_else_on_a_real_port(self):
         port = _free_port()
-        cfg = feed_cfg(public_port=port, public_host='127.0.0.1')
+        cfg = public_cfg(port, '127.0.0.1')
+        self.t.sandbox_config(cfg)
         self.addCleanup(public_listener.stop)
         status = public_listener.start(self.t.app, cfg)
         self.assertEqual((status['state'], status['port']), ('serving', port))
@@ -143,7 +159,7 @@ class ListenerTests(FeedCase):
             port = taken.getsockname()[1]
             with self.assertLogs('app.public_listener', 'ERROR'):
                 status = public_listener.start(self.t.app,
-                                               feed_cfg(public_port=port, public_host='127.0.0.1'))
+                                               public_cfg(port, '127.0.0.1'))
         self.assertEqual(status['state'], 'failed')
         self.assertTrue(status['error'])
 
@@ -194,25 +210,30 @@ class LockoutTests(FeedCase):
 
 
 class SettingsTests(FeedCase):
-    def save(self, leaf, value):
-        return self.client.post('/api/settings/field',
-                                json={'path': f'integrations.output_feed.{leaf}', 'value': value})
+    def save(self, path, value):
+        return self.client.post('/api/settings/field', json={'path': path, 'value': value})
 
     def test_the_public_port_is_checked(self):
         for bad in ('abc', 80, 70000, 5000):
-            self.assertEqual(self.save('public_port', bad).status_code, 400, bad)
-        self.assertEqual(self.save('public_port', feed.SUGGESTED_PUBLIC_PORT).status_code, 200)
-        self.assertEqual(self.save('public_port', 0).status_code, 200)
+            self.assertEqual(self.save('public.port', bad).status_code, 400, bad)
+        self.assertEqual(self.save('public.port', public_listener.SUGGESTED_PUBLIC_PORT).status_code,
+                         200)
+        self.assertEqual(self.save('public.port', 0).status_code, 200)
 
     def test_public_host_is_config_yaml_only_and_public_url_is_a_whole_address(self):
-        self.assertEqual(self.save('public_host', '127.0.0.1').status_code, 400)
-        self.assertEqual(self.save('public_url', 'tv.example.com').status_code, 400)
-        self.assertEqual(self.save('public_url', 'https://tv.example.com/').status_code, 200)
+        self.assertEqual(self.save('public.host', '127.0.0.1').status_code, 400)
+        self.assertEqual(self.save('public.url', 'tv.example.com').status_code, 400)
+        self.assertEqual(self.save('public.url', 'https://tv.example.com/').status_code, 200)
+
+    def test_a_service_switch_is_a_yes_or_no(self):
+        for path in ('integrations.output_feed.public', 'integrations.mcp.public'):
+            self.assertEqual(self.save(path, 'yes').status_code, 400, path)
+            self.assertEqual(self.save(path, True).status_code, 200, path)
 
 
 class PageTests(FeedCase):
     def test_the_details_to_send_name_the_outside_address_once_the_port_is_open(self):
-        self.t.sandbox_config(feed_cfg(public_port=38517, public_url='https://tv.example.com/'))
+        self.t.sandbox_config(public_cfg(url='https://tv.example.com/'))
         page = self.client.get('/iptv-output').get_data(as_text=True)
         self.assertNotIn('data-server="https://tv.example.com"', page, 'not open yet')
         self.assertIn('opens when ChannelBin is restarted', page)
@@ -222,8 +243,27 @@ class PageTests(FeedCase):
             page = self.client.get('/iptv-output').get_data(as_text=True)
         self.assertIn('data-server="https://tv.example.com"', page)
 
+    def test_an_open_port_the_output_is_not_switched_on_for_says_so(self):
+        """Opening the port makes nothing public: the Logins card says the output does not
+        answer there, hands out the home address and does not call the port open."""
+        self.t.sandbox_config(public_cfg(url='https://tv.example.com/', feed_public=False))
+        with mock.patch.object(public_listener, 'status',
+                               return_value={'state': 'serving', 'host': '0.0.0.0',
+                                             'port': 38517, 'error': ''}):
+            page = self.client.get('/iptv-output').get_data(as_text=True)
+        self.assertIn('The IPTV output does not answer on the public port, 38517.', page)
+        self.assertNotIn('data-server="https://tv.example.com"', page)
+        self.assertNotIn('A play on the public port always goes through ChannelBin', page)
+
+    def test_the_output_switched_public_with_no_port_says_so(self):
+        self.t.sandbox_config(public_cfg(port=0))
+        page = self.client.get('/iptv-output').get_data(as_text=True)
+        self.assertIn('The IPTV output is switched to answer on the public port, but no public '
+                      'port is set.', page)
+        self.assertNotIn('switch the IPTV output on for it', page)
+
     def test_the_mode_help_says_the_public_port_is_relayed(self):
-        self.t.sandbox_config(feed_cfg(mode=feed.MODE_REDIRECT, public_port=38517))
+        self.t.sandbox_config(public_cfg(mode=feed.MODE_REDIRECT))
         with mock.patch.object(public_listener, 'status',
                                return_value={'state': 'serving', 'host': '0.0.0.0',
                                              'port': 38517, 'error': ''}):
@@ -232,47 +272,33 @@ class PageTests(FeedCase):
 
 
 class ReadinessTests(FeedCase):
+    """The IPTV output's own readiness line about the public port: only what the output adds.
+    The port's own state is _check_public_port's (tests/test_public_port.py)."""
     # Long enough that the open port does not name it (dev/changelog/1781).
     PASSWORD = 'a-generated-length-password'
 
-    def check(self, status, behind_proxy=True, **over):
+    def check(self, status, cfg):
         from app import readiness
-        self.t.sandbox_config(feed_cfg(**over))
-        from app import proxy_trust
-        self.t.app.config[proxy_trust.CONFIG_KEY] = proxy_trust.Policy(public=behind_proxy)
-        self.addCleanup(self.t.app.config.pop, proxy_trust.CONFIG_KEY, None)
+        self.t.sandbox_config(cfg)
         with mock.patch.object(public_listener, 'status', return_value=status):
-            ctx = readiness.Context()
-            return readiness._check_output_feed(ctx)
+            return readiness._check_output_feed(readiness.Context())
 
     def serving(self, port=38517):
         return {'state': 'serving', 'host': '0.0.0.0', 'port': port, 'error': ''}
 
-    def test_a_port_that_could_not_open_is_a_problem(self):
-        from app.readiness import PROBLEM
-        r = self.check({'state': 'failed', 'host': '0.0.0.0', 'port': 38517,
-                        'error': 'Address already in use'}, public_port=38517)
-        self.assertEqual(r.status, PROBLEM)
-        self.assertIn('Address already in use', r.found)
-
-    def test_the_proxy_must_be_declared(self):
-        from app.readiness import PROBLEM
-        r = self.check(self.serving(), behind_proxy=False, public_port=38517,
-                       public_url='https://tv.example.com')
-        self.assertEqual(r.status, PROBLEM)
-        self.assertIn('The public port is behind a reverse proxy', r.found)
-
-    def test_a_port_set_but_not_open_waits_for_a_restart(self):
-        from app.readiness import ATTENTION
-        r = self.check({'state': 'off', 'host': '', 'port': 0, 'error': ''}, public_port=38517)
-        self.assertEqual(r.status, ATTENTION)
-        self.assertIn('Restart', r.found)
-
     def test_ready_names_the_outside_address(self):
         from app.readiness import READY
-        r = self.check(self.serving(), public_port=38517, public_url='https://tv.example.com')
+        r = self.check(self.serving(), public_cfg(url='https://tv.example.com'))
         self.assertEqual(r.status, READY)
+        self.assertIn('public port 38517', r.found)
         self.assertIn('https://tv.example.com', r.detail)
+
+    def test_an_output_not_switched_public_says_nothing_of_the_port(self):
+        from app.readiness import READY
+        r = self.check(self.serving(), public_cfg(url='https://tv.example.com', feed_public=False))
+        self.assertEqual(r.status, READY)
+        self.assertNotIn('public port', r.found)
+        self.assertNotIn('https://tv.example.com', r.detail)
 
 
 class PublicPlayIsAlwaysRelayedTests(FeedCase):
@@ -329,7 +355,7 @@ class PublicPlayIsAlwaysRelayedTests(FeedCase):
 class WebPortTests(FeedCase):
     def test_the_web_uis_port_is_never_taken(self):
         """Bound first, it would leave the web UI unable to open its own and end the process."""
-        cfg = feed_cfg(public_port=5000)
+        cfg = public_cfg(5000)
         cfg['flask'] = {'port': 5000}
         with self.assertLogs('app.public_listener', 'ERROR'):
             status = public_listener.start(self.t.app, cfg)
@@ -338,11 +364,11 @@ class WebPortTests(FeedCase):
 
     def test_the_raw_editor_refuses_the_web_uis_port(self):
         from app.routes.settings import _raw_yaml_problems
-        text = 'flask:\n  port: 5000\nintegrations:\n  output_feed:\n    public_port: 5000\n'
+        text = 'flask:\n  port: 5000\npublic:\n  port: 5000\n'
         _data, problems = _raw_yaml_problems(text)
-        self.assertIn('integrations.output_feed.public_port', [p['path'] for p in problems])
-        text = 'integrations:\n  output_feed:\n    public_port: 38517\n    public_url: tv\n'
+        self.assertIn('public.port', [p['path'] for p in problems])
+        text = 'public:\n  port: 38517\n  url: tv\n'
         _data, problems = _raw_yaml_problems(text)
         paths = [p['path'] for p in problems]
-        self.assertNotIn('integrations.output_feed.public_port', paths)
-        self.assertIn('integrations.output_feed.public_url', paths)
+        self.assertNotIn('public.port', paths)
+        self.assertIn('public.url', paths)

@@ -118,12 +118,13 @@ RESTART_REQUIRED_KEYS = {
     # app/auth.py::refresh_auth() re-reads app.config['AUTH'] on every write to those,
     # so they take effect immediately with no restart.
     'auth.cookie_secure',
-    # The IPTV output's public port is opened once, by run.py at startup (app/public_listener.py,
-    # dev/changelog/1761). Every other output_feed key is read per request.
-    'integrations.output_feed.public_port',
-    'integrations.output_feed.public_host',
+    # The public port is opened once, by run.py at startup (app/public_listener.py,
+    # dev/changelog/1761). Which services answer on it (integrations.<service>.public) and
+    # public.url are read per request.
+    'public.port',
+    'public.host',
     # Part of the proxy policy, read once at create_app() (app/proxy_trust.py).
-    'integrations.output_feed.public_behind_proxy',
+    'public.behind_proxy',
     # display.nav_poll_interval_seconds is deliberately NOT here, despite looking like a
     # sibling of the create_app()-time keys above: it's read inside inject_globals(), a
     # @app.context_processor that calls load_config() fresh on every request, so it
@@ -524,8 +525,8 @@ _DEFAULTS = {
         'secret_key': 'change-me-in-production',
         # True = the web UI's port believes X-Forwarded-For/-Proto/-Host from a reverse proxy
         # (app/proxy_trust.py). Must stay False when no proxy fronts that port - otherwise
-        # any client can spoof its own scheme/host/IP via those headers. The IPTV output's
-        # public port has its own switch, integrations.output_feed.public_behind_proxy.
+        # any client can spoof its own scheme/host/IP via those headers. The public port has
+        # its own switch, public.behind_proxy.
         'behind_proxy': False,
         # The addresses or CIDR ranges a reverse proxy connects from. Holding any, forwarded
         # headers are believed only from a peer on it, on either port; empty believes any
@@ -573,12 +574,15 @@ _DEFAULTS = {
             # What the key may do: 'read' or 'read_write' (app/mcp_tools.py::SCOPES). Carried
             # from the first key so write tools need no re-issued keys; only read tools exist.
             'api_key_scope': 'read',
+            # True = it answers on the public port too (public.port, app/public_listener.py).
+            # Read per request; the route locks an address out there after wrong keys.
+            'public': False,
         },
         # The output feed: ChannelBin as an Xtream/M3U/XMLTV source an IPTV player adds as an
         # account, serving the TV Guide's channels and groups (app/output_feed.py,
         # dev/docs/DESIGN-output-feed.md). The first optional module: off by default, one
-        # switch, nothing runs or is written while it is off. Only public_port and public_host
-        # need a restart - the blueprint is always registered and reads the rest per request.
+        # switch, nothing runs or is written while it is off. The blueprint is always
+        # registered and reads every key per request.
         # Its logins are rows of output_feed_logins, not settings (dev/changelog/1781).
         'output_feed': {
             'enabled': False,
@@ -601,21 +605,26 @@ _DEFAULTS = {
             # (dev/changelog/1529). 0 and 0 is the listing's own time.
             'sports_before_minutes': 60,
             'sports_after_minutes': 120,
-            # A second port that answers the IPTV output and nothing else, for a reverse proxy
-            # to put on the internet while the web UI stays on the home network
-            # (app/public_listener.py, dev/changelog/1761). 0 is off. Every play on it is
-            # relayed whatever `mode` says. Restart required.
-            'public_port': 0,
-            'public_host': '0.0.0.0',
-            # True = the public port believes its reverse proxy's forwarded headers, apart
-            # from flask.behind_proxy, which is the web UI's port only (app/proxy_trust.py,
-            # dev/changelog/1769). Restart required.
-            'public_behind_proxy': False,
-            # The address people outside the home network type as the server: the reverse
-            # proxy's, whole, like https://tv.example.com. Only handed out (the Logins card's
-            # details to send, the readiness check), never where anything listens.
-            'public_url': '',
+            # True = it answers on the public port too (public.port). Every play there is
+            # relayed whatever `mode` says. Read per request.
+            'public': False,
         },
+    },
+    # The public port: a second listener that answers only the services switched public
+    # (integrations.<service>.public), for a reverse proxy to put on the internet while the
+    # web UI stays on the home network (app/public_listener.py, the one reader of this block;
+    # dev/changelog/1761). Opening it makes nothing public by itself.
+    'public': {
+        'port': 0,                        # 0 is off. Restart required
+        'host': '0.0.0.0',                # where it listens; config.yaml only. Restart required
+        # True = it believes its reverse proxy's forwarded headers, apart from
+        # flask.behind_proxy, which is the web UI's port only (app/proxy_trust.py,
+        # dev/changelog/1769). Restart required.
+        'behind_proxy': False,
+        # The address people outside the home network reach it at: the reverse proxy's, whole,
+        # like https://tv.example.com. Only handed out (the IPTV Output and AI MCP pages, the
+        # readiness check), never where anything listens.
+        'url': '',
     },
     'database': {
         'path': os.path.join(_APP_ROOT, 'dvr.db'),
@@ -1801,6 +1810,54 @@ def _cfg_m011_drop_dead_stream_retry_cap(cfg: dict) -> dict:
     return cfg
 
 
+#: integrations.output_feed's public-port keys and where migration 12 moves each.
+_M012_MOVES = (('public_port', 'port'), ('public_host', 'host'),
+               ('public_behind_proxy', 'behind_proxy'), ('public_url', 'url'))
+
+
+def _cfg_m012_one_public_port(cfg: dict) -> dict:
+    """The IPTV output's own public port became one public port for every service, each
+    switched public on its own. The four keys move from integrations.output_feed to the `public`
+    section, and the IPTV output goes on answering there wherever a port was set, so a working
+    setup keeps working. A value already written under a new key wins."""
+    integrations = cfg.get('integrations')
+    feed = integrations.get('output_feed') if isinstance(integrations, dict) else None
+    if not isinstance(feed, dict):
+        return cfg
+    moved = {}
+    for old, new in _M012_MOVES:
+        present, value = _pop_config_path(cfg, ('integrations', 'output_feed', old))
+        if present:
+            moved[new] = value
+    if not moved:
+        return cfg
+    block = cfg.get('public')
+    if not isinstance(block, dict):
+        block = {}
+        cfg['public'] = block
+    for key, value in moved.items():
+        if key not in block:
+            block[key] = value
+    try:
+        had_port = int(moved.get('port') or 0) != 0
+    except (TypeError, ValueError):
+        had_port = False
+    stays = False
+    if had_port:
+        # The pops above drop a map they leave empty, so the block is looked up again.
+        integrations = cfg.setdefault('integrations', {})
+        feed = integrations.setdefault('output_feed', {})
+        if 'public' not in feed:
+            feed['public'] = True
+        stays = bool(feed['public'])
+    log.info('config migration: integrations.output_feed.%s moved to public.%s%s',
+             ', '.join(o for o, n in _M012_MOVES if n in moved),
+             ', '.join(n for o, n in _M012_MOVES if n in moved),
+             '; the IPTV output stays on the public port (integrations.output_feed.public)'
+             if stays else '')
+    return cfg
+
+
 def public_url_problem(value) -> str:
     """Why `value` cannot be `flask.public_url`, or ''. Blank is allowed and means unset.
     The address starts every link in a push notification and is typed into an IPTV player
@@ -1847,6 +1904,8 @@ CONFIG_MIGRATIONS = [
      _cfg_m010_public_behind_proxy),
     (11, 'watchdog.dead_stream_max_retry_attempts dropped, a dead stream is retried until '
          'the window ends', _cfg_m011_drop_dead_stream_retry_cap),
+    (12, 'the IPTV output\'s public port -> one public port, each service switched public on '
+         'its own', _cfg_m012_one_public_port),
 ]
 
 CURRENT_CONFIG_VERSION = CONFIG_MIGRATIONS[-1][0]

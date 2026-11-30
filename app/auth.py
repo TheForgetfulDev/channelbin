@@ -247,7 +247,8 @@ class FailureTracker:
     proxied request looks like one address. A brute-force brake, not a durable audit log, so
     neither limitation is a defect here. One instance per door, so a lockout at one never
     locks anyone out of another: the web login's is `web_login` below, the IPTV output's is
-    output_feed.login_failures (dev/changelog/1761).
+    output_feed.login_failures (dev/changelog/1761), the MCP route's on the public port is
+    routes/ai_mcp.key_failures (dev/changelog/1816).
 
     `alarm_max` wrong logins from everywhere inside `alarm_window` is an alarm and nothing
     else: it refuses nobody and changes no count. A limit across addresses that never refuses

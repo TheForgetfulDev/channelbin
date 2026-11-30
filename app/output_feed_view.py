@@ -101,6 +101,10 @@ PUBLIC_OPEN_NO_URL = 'open-no-url'
 PUBLIC_FAILED = 'failed'
 PUBLIC_WAITING = 'waiting'
 PUBLIC_UNSET = 'unset'
+#: A public port is set, but the IPTV output is not switched to answer on it.
+PUBLIC_NOT_SWITCHED = 'not-switched'
+#: The IPTV output is switched to answer on the public port, but no port is set.
+PUBLIC_NO_PORT = 'no-port'
 #: Added to the mode's help in mixed and redirect mode: who the mode sends to the provider
 #: (output_feed.relays_for, dev/changelog/1781).
 LOGIN_MODE_NOTE = (' Only a login you let play straight from your provider, with Change in its row, '
@@ -941,23 +945,27 @@ def account_choices(cfg: dict, accounts) -> dict:
                           'on_output': allowed is None or a.id in allowed} for a in rows]}
 
 
-def _public(fcfg: dict, connect_server: str, tz, h24) -> dict:
-    """The public port, the address people outside use and the addresses locked out after
-    wrong logins, for the Logins card (dev/changelog/1761). No query: the
-    listener's status and the lockout counts are in memory."""
+def _public(cfg: dict, connect_server: str, tz, h24) -> dict:
+    """The public port as the IPTV output sees it, the address people outside use and the
+    addresses locked out after wrong logins, for the Logins card (dev/changelog/1761). No query:
+    the listener's status and the lockout counts are in memory. `serving` is the port open AND
+    the output switched to answer on it."""
     listener = public_listener.status()
-    url = output_feed.feed_public_url(fcfg)
+    url = public_listener.public_url(cfg)
     state = listener['state']
     now = datetime.utcnow()
     locked = output_feed.login_failures.locked_out()
-    set_port = public_listener.public_port(fcfg)
-    serving = state == public_listener.STATE_SERVING
-    if serving:
+    set_port = public_listener.public_port(cfg)
+    switched = public_listener.service_public(cfg, public_listener.SERVICE_OUTPUT_FEED)
+    serving = switched and state == public_listener.STATE_SERVING
+    if not switched:
+        say = PUBLIC_NOT_SWITCHED if set_port or state != public_listener.STATE_OFF else PUBLIC_UNSET
+    elif serving:
         say = PUBLIC_OPEN if url else PUBLIC_OPEN_NO_URL
     elif state == public_listener.STATE_FAILED:
         say = PUBLIC_FAILED
     elif state == public_listener.STATE_OFF:
-        say = PUBLIC_WAITING if set_port else PUBLIC_UNSET
+        say = PUBLIC_WAITING if set_port else PUBLIC_NO_PORT
     else:
         raise ValueError(f'Unknown public port state "{state}"')
     return {
@@ -966,7 +974,7 @@ def _public(fcfg: dict, connect_server: str, tz, h24) -> dict:
         # What the Logins card copies as the server: outside people's address once the public
         # port is open and that address is set, else the one in the Connect card.
         'server': url if url and serving else connect_server,
-        'suggested': output_feed.SUGGESTED_PUBLIC_PORT,
+        'suggested': public_listener.SUGGESTED_PUBLIC_PORT,
         'lockouts': [{'address': found.address, 'until': _until(found.until, now, tz, h24),
                       'words': lockout_words(found)} for found in locked[:LOCKOUTS_SHOWN]],
         'lockouts_more': max(0, len(locked) - LOCKOUTS_SHOWN),
@@ -1055,7 +1063,7 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
     max_viewers = int(fcfg.get('max_viewers') or 1)
     logins = _logins(output_feed.live_sessions() if state == STATE_ON else [], rows, accounts)
     connect = _connect(logins, where['base'])
-    public = _public(fcfg, connect['server'], tz, h24)
+    public = _public(cfg, connect['server'], tz, h24)
     # The public port relays every play on it, whatever the mode (dev/changelog/1761).
     public_relays = public['serving'] and mode != output_feed.MODE_PROXY
     return {

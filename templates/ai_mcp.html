@@ -90,7 +90,24 @@
       </div>
       {% endfor %}
       <p class="card-note of-conn-foot">{% if address.state == address_states.set %}The address is ChannelBin's address from Settings.{% else %}The address is the one this page was opened on, since ChannelBin's address is not set in Settings.{% endif %} <span data-key-note>Put your key where it says {{ placeholder }}. ChannelBin cannot fill it in after the page it was generated on.</span></p>
-      <div class="notice notice-info"><div><strong>claude.ai, ChatGPT and the Claude and ChatGPT phone apps cannot connect.</strong> Their own servers make the connection, not your device, so they cannot reach ChannelBin on your home network, and they sign in a way ChannelBin does not offer. The apps above run on your own computer, so they can.</div></div>
+      {#- From outside the home network: the public port (app/public_listener.py). -#}
+      {% set os = outside.states %}
+      {% if outside.say == os.open %}
+      <p class="card-note">From outside your home network, an AI app uses this address in place of the one above, with the same key. An address that sends {{ outside.tries }} wrong keys there is locked out for a while.</p>
+      <div class="of-conn" id="ai-outside"><span class="k">Outside</span><span class="v" data-copy-value>{{ outside.url }}</span>
+        <span class="a"><button class="btn btn-sm" data-act="copy" data-label="Outside address">{{ icon('copy') }}Copy</button></span></div>
+      {% elif outside.say == os.no_url %}
+      <div class="notice notice-warn notice-act" id="ai-outside"><div><strong>The MCP server answers on the public port, {{ outside.port }}, but the address people outside your network use is not set.</strong> Set it to your reverse proxy's address and it shows here.</div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='public.url') }}">Set the address {{ icon('forward') }}</a></div>
+      {% elif outside.say == os.failed %}
+      <div class="notice notice-bad" id="ai-outside"><div><strong>The public port, {{ outside.port }}, could not be opened:</strong> {{ outside.error }}. Nothing outside your home network can reach the MCP server until another port is set or the one in use is freed, and ChannelBin is restarted.</div></div>
+      {% elif outside.say == os.waiting %}
+      <p class="card-note" id="ai-outside">The MCP server answers on the public port, {{ outside.port }}, once ChannelBin is restarted and the port opens.</p>
+      {% elif outside.say == os.no_port %}
+      <div class="notice notice-info notice-act" id="ai-outside"><div><strong>The MCP server is switched to answer on the public port, but no public port is set.</strong></div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='public.port') }}">Set the port {{ icon('forward') }}</a></div>
+      {% elif outside.say == os.off %}
+      <p class="card-note" id="ai-outside">To reach it from outside your home network, through a reverse proxy, switch on "The MCP server answers on it" in <a href="{{ url_for('settings.settings', q='integrations.mcp.public') }}">Settings, Integrations, Public port</a>. ChannelBin's pages never answer there.</p>
+      {% endif %}
+      <div class="notice notice-info"><div><strong>claude.ai, ChatGPT and the Claude and ChatGPT phone apps cannot connect.</strong> Their own servers make the connection, not your device, so they cannot reach ChannelBin on your home network, and they sign in a way ChannelBin does not offer, so the public port does not help them either. The apps above run on your own computer, so they can.</div></div>
     </div>
   </div>
 

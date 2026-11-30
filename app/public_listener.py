@@ -1,18 +1,24 @@
-"""The IPTV output's public port: a second listener in this process that answers the Xtream
-paths and nothing else, for a reverse proxy to put on the internet (dev/changelog/1761,
+"""ChannelBin's public port: a second listener in this process that answers only the services
+the user has switched public, for a reverse proxy to put on the internet while the web UI stays
+on the home network (dev/changelog/1761, one port for every service since dev/changelog/1816;
 dev/docs/DESIGN-output-feed.md section 6.5).
 
 The same process, not a second one, because a play has to share the recorder's connection
 seats and preemption (app/connection_limits.py), which live here. A second port rather than
 one port and a path allowlist in the proxy, because then one mistake in the proxy puts the
 whole web UI on the internet. The allowlist is here, server-side: a request is answered only
-when its path matches one of the output's own routes (PUBLIC_ENDPOINTS) or is ChannelBin's own
-logo, and everything else - the pages, the API, every other static file, a redirect to a
-tidier path - is a bare 404 that never reaches the app.
+when its path matches a route of a service whose own switch is on (SERVICES), or is ChannelBin's
+own logo while the IPTV output is public, and everything else - the pages, the API, every other
+static file, a redirect to a tidier path, a service left off - is a bare 404 that never reaches
+the app. Opening the port makes nothing public by itself: every service starts off.
+
+The port's settings are the `public` section of config.yaml, and this module is their one
+reader (public_port(), public_host(), public_url(), behind_proxy()). A service's switch is read
+on every request, so turning one on or off needs no restart; the port itself opens at startup.
 
 A request that passes is marked in its environ (PUBLIC_ENVIRON_KEY): the output never sends a
 play from here a 302 to the provider, whose stream URL carries the provider login
-(output_feed.relays_for).
+(output_feed.relays_for), and the MCP route locks out an address after wrong keys.
 """
 import logging
 import threading
@@ -25,13 +31,29 @@ log = logging.getLogger(__name__)
 
 PUBLIC_ENVIRON_KEY = 'channelbin.public_port'
 
-#: The output's routes the public port answers (app/routes/output_feed.py). Named one by one,
-#: so a route added to that blueprint is not public until it is added here
-#: (tests/test_public_listener.py holds the two lists equal).
-PUBLIC_ENDPOINTS = frozenset({
-    'output_feed.player_api', 'output_feed.get_php', 'output_feed.xmltv',
-    'output_feed.logo', 'output_feed.live',
-})
+#: The services the public port can answer, each under its own switch
+#: (`integrations.<service>.public`), and the routes each one owns. Named one by one, so a route
+#: added to a blueprint is not public until it is added here (tests/test_public_listener.py
+#: holds the output's list equal to its blueprint).
+SERVICE_OUTPUT_FEED = 'output_feed'
+SERVICE_MCP = 'mcp'
+SERVICES = {
+    SERVICE_OUTPUT_FEED: frozenset({
+        'output_feed.player_api', 'output_feed.get_php', 'output_feed.xmltv',
+        'output_feed.logo', 'output_feed.live',
+    }),
+    SERVICE_MCP: frozenset({'mcp.endpoint'}),
+}
+#: What each service is called where a person reads it.
+SERVICE_NAMES = {SERVICE_OUTPUT_FEED: 'the IPTV output', SERVICE_MCP: 'the MCP server'}
+
+#: The public port the docs, the Dockerfile's EXPOSE and the Settings help suggest. Far from the
+#: ports scanners try first (80, 443, 8080, 8000, 8888, and 25461, the Xtream panels' own), so a
+#: port opened by mistake straight to the internet is not found in the first sweep. Never a
+#: default: 0 (off) is (dev/changelog/1761).
+SUGGESTED_PUBLIC_PORT = 38517
+#: The lowest public port the save takes: below 1024 needs root on Linux.
+PUBLIC_PORT_MIN = 1024
 
 _NOT_FOUND = b'Not found\n'
 
@@ -56,21 +78,72 @@ def is_public(request) -> bool:
     return bool(request.environ.get(PUBLIC_ENVIRON_KEY))
 
 
-def public_port(fcfg: dict) -> int:
-    """`integrations.output_feed.public_port` as a whole number, 0 (off) when unset or unreadable."""
+def listener_config(cfg: dict) -> dict:
+    """The `public` block of config.yaml."""
+    block = cfg.get('public')
+    return block if isinstance(block, dict) else {}
+
+
+def public_port(cfg: dict) -> int:
+    """`public.port` as a whole number, 0 (off) when unset or unreadable."""
+    raw = listener_config(cfg).get('port')
     try:
-        return int(fcfg.get('public_port') or 0)
+        return int(raw or 0)
     except (TypeError, ValueError):
-        log.warning('integrations.output_feed.public_port is not a whole number (%r); the '
-                    'public port is off', fcfg.get('public_port'))
+        log.warning('public.port is not a whole number (%r); the public port is off', raw)
         return 0
 
 
-def public_host(fcfg: dict) -> str:
-    return str(fcfg.get('public_host') or '0.0.0.0').strip() or '0.0.0.0'
+def public_host(cfg: dict) -> str:
+    return str(listener_config(cfg).get('host') or '0.0.0.0').strip() or '0.0.0.0'
 
 
-class FeedOnly:
+def public_url(cfg: dict) -> str:
+    """The address people outside the home network reach the public port at (`public.url`, the
+    reverse proxy's), with no trailing slash, or ''. Only handed out, never where anything
+    listens."""
+    return str(listener_config(cfg).get('url') or '').strip().rstrip('/')
+
+
+def behind_proxy(cfg: dict) -> bool:
+    """`public.behind_proxy`: the public port believes its reverse proxy (app/proxy_trust.py)."""
+    return bool(listener_config(cfg).get('behind_proxy'))
+
+
+def service_public(cfg: dict, service: str) -> bool:
+    """Whether `service` (one of SERVICES) answers on the public port: its own switch,
+    `integrations.<service>.public`. Says nothing about whether the service itself is on. Only
+    a real `true` counts: config.yaml is read as YAML 1.2, where `public: no` is the string
+    'no', and a string must never put a service on the internet."""
+    if service not in SERVICES:
+        raise ValueError(f'Unknown public service "{service}"')
+    block = (cfg.get('integrations') or {}).get(service)
+    return isinstance(block, dict) and block.get('public') is True
+
+
+def public_services(cfg: dict) -> tuple:
+    """The services switched public, in SERVICES order."""
+    return tuple(s for s in SERVICES if service_public(cfg, s))
+
+
+def port_problem(value, cfg: dict) -> tuple:
+    """(why `value` cannot be `public.port` or '', the value as a whole number)."""
+    try:
+        port = int(str(value).strip() or 0)
+    except (TypeError, ValueError):
+        return 'The public port must be a whole number, or 0 to turn it off.', value
+    if port == 0:
+        return '', 0
+    if port < PUBLIC_PORT_MIN or port > 65535:
+        return (f'The public port must be between {PUBLIC_PORT_MIN} and 65535, or 0 to turn it '
+                f'off.'), port
+    if port == _web_port(cfg):
+        return (f'Port {port} is the web UI\'s own. The public port has to be a different one, '
+                f'like {SUGGESTED_PUBLIC_PORT}.'), port
+    return '', port
+
+
+class PublicOnly:
     """The WSGI app the public port serves: `flask_app` behind the allowlist. It calls the
     Flask app itself, so `app.wsgi_app` and the proxy decision around it (app/proxy_trust.py,
     which reads PUBLIC_ENVIRON_KEY) still apply."""
@@ -81,16 +154,23 @@ class FeedOnly:
         self.own_logo = OWN_LOGO_PATH
 
     def allowed(self, environ) -> bool:
+        from .config import load_config
+        # The mtime-cached config: a repeat call is one stat(). Read per request, so a
+        # service switched off stops answering here at once.
+        services = public_services(load_config())
+        if not services:
+            return False
         path = environ.get('PATH_INFO') or ''
         if path == self.own_logo:
-            return environ.get('REQUEST_METHOD', 'GET') in ('GET', 'HEAD')
+            return (SERVICE_OUTPUT_FEED in services
+                    and environ.get('REQUEST_METHOD', 'GET') in ('GET', 'HEAD'))
         try:
             endpoint, _args = self.flask_app.url_map.bind_to_environ(environ).match()
         except (HTTPException, RequestRedirect):
             # No route, a method the route does not take, or a redirect to a tidier path,
-            # which the player would then follow to somewhere this port does not answer.
+            # which the caller would then follow to somewhere this port does not answer.
             return False
-        return endpoint in PUBLIC_ENDPOINTS
+        return any(endpoint in SERVICES[s] for s in services)
 
     def __call__(self, environ, start_response):
         if not self.allowed(environ):
@@ -128,9 +208,9 @@ def _web_port(cfg: dict) -> int:
 def _failed(host: str, port: int, why: str) -> dict:
     """Record and log a public port that could not be opened. Caller holds _lock."""
     _status.update(state=STATE_FAILED, host=host, port=port, error=why)
-    log.error('The IPTV output\'s public port %s:%s could not be opened (%s). The web UI is '
-              'unaffected; nothing answers on the public port until this is fixed and '
-              'ChannelBin is restarted.', host, port, why)
+    log.error('The public port %s:%s could not be opened (%s). The web UI is unaffected; '
+              'nothing answers on the public port until this is fixed and ChannelBin is '
+              'restarted.', host, port, why)
     return dict(_status)
 
 
@@ -140,9 +220,8 @@ def start(flask_app, cfg: dict) -> dict:
     regardless. Returns the status."""
     global _server, _thread
     from werkzeug.serving import make_server
-    fcfg = (cfg.get('integrations') or {}).get('output_feed') or {}
-    port = public_port(fcfg)
-    host = public_host(fcfg)
+    port = public_port(cfg)
+    host = public_host(cfg)
     with _lock:
         if _server is not None:
             return dict(_status)
@@ -157,19 +236,21 @@ def start(flask_app, cfg: dict) -> dict:
         except OSError as exc:
             return _failed(host, port, exc.strerror or str(exc))
         try:
-            server = make_server(host, port, FeedOnly(flask_app), threaded=True,
+            server = make_server(host, port, PublicOnly(flask_app), threaded=True,
                                  fd=sock.fileno())
         finally:
             # make_server keeps a duplicate of the descriptor.
             sock.close()
         _server = server
-        _thread = threading.Thread(target=server.serve_forever, name='output-feed-public-port',
+        _thread = threading.Thread(target=server.serve_forever, name='public-port',
                                    daemon=True)
         _thread.start()
         _status.update(state=STATE_SERVING, host=host, port=port, error='')
-    log.info('IPTV output public port listening on %s:%s - it answers only the IPTV output '
-             '(player_api.php, get.php, xmltv.php, /live/, /logo/) and every play on it is '
-             'relayed through ChannelBin', host, port)
+    services = public_services(cfg)
+    log.info('Public port listening on %s:%s. It answers %s and nothing else; each service is '
+             'switched public on its own, in Settings, Integrations, Public port', host, port,
+             ' and '.join(SERVICE_NAMES[s] for s in services) if services
+             else 'no service yet (none is switched public)')
     return dict(_status)
 
 
