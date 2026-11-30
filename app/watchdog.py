@@ -20,10 +20,11 @@ from . import provider_stalls
 from .account_links import (is_credential_refusal, is_resolution_failure,
                             note_refusal_for_holder, roll_host_for_channel)
 from .probe import parse_ffprobe
-from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, DeliveryRateMonitor,
+from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck,
                          GrowthMonitor, SlowDeliveryCheck, VideoArrivalMonitor,
+                         classify_placeholder_segment, fast_replay_reader,
                          read_capture_content_position, read_capture_frame_count,
-                         read_replay_seconds_since, replay_reader, slow_delivery_detail,
+                         replay_reader, slow_delivery_detail,
                          slow_delivery_settings,
                          stderr_cause, terminate_or_kill, wait_for_file_data)
 
@@ -200,40 +201,6 @@ class PlaceholderVerdict(NamedTuple):
     content_seconds: float
     wall_seconds: float
     ratio: float
-
-
-def classify_placeholder_segment(content_seconds, wall_seconds, exit_code, proc_exited,
-                                 factor) -> bool:
-    """Was this segment the provider's finite "channel offline" clip rather than the channel?
-
-    Pure, so the boundaries are testable without a capture. Both conditions are load-bearing
-    and neither is sufficient alone (dev/changelog/957):
-
-      * The RATIO - content seconds per second of wall clock - and deliberately never the
-        byte count, which is what a reader reaches for first because the measured clip was
-        the same 14,472,616 bytes every single time. It is the same size only because it is
-        the same file; another provider's clip is another size, and detecting that number
-        would fit this app to one upstream.
-      * A CLEAN EOF - ffmpeg exiting 0 on its own. A live feed does not end; it is killed,
-        or it errors. The measured legitimate fast segment is a buffer replay that prepends
-        a roughly constant 13-29s at each connect, which on a short segment reaches ~6x and
-        would trip a ratio test on its own - but it never exits 0, because the feed was
-        still running when the watchdog killed it.
-
-    A caller that could not measure the content duration passes None and gets False: an
-    unreadable probe means "not evaluated", never "discard it" (fail open - the old
-    behavior keeps a real segment, and losing one to a probe hiccup is the one outcome
-    worse than keeping a placeholder).
-    """
-    if not proc_exited or exit_code != 0:
-        return False
-    if not factor or factor <= 0:
-        return False
-    if content_seconds is None or wall_seconds is None:
-        return False
-    if content_seconds <= 0 or wall_seconds <= 0:
-        return False
-    return content_seconds > wall_seconds * factor
 
 
 class FastDeliveryVerdict(NamedTuple):
@@ -443,7 +410,7 @@ class WatchdogThread(threading.Thread):
                 # That is what gives the replacement its warm-up: a reconnect's back-buffer
                 # lands in a window that is not yet full, so it can never be measured on its
                 # own (dev/changelog/964).
-                delivery = DeliveryRateMonitor(fast_delivery_window)
+                delivery = FastDeliveryCheck(fast_delivery_ratio, fast_delivery_window)
                 # Per segment too: a trickle is judged on this ffmpeg's own window, the same
                 # check an IPTV output play of the feed holds (dev/changelog/1799).
                 slow_check = SlowDeliveryCheck(slow_ratio, slow_window)
@@ -629,23 +596,21 @@ class WatchdogThread(threading.Thread):
                         slow_delivery = slow_check.update(
                             position, replayed_since=replay_reader(self.state.stderr_path))
                     if want_fast:
-                        observed = delivery.update(position)
-                        if observed is not None and observed >= fast_delivery_ratio:
-                            # A reconnect's replay moves the position with nothing new
-                            # delivered. Only what is left after it is the feed's own speed
-                            # (recording 32: 1.61x, 1.0x without its 73 s of replay,
-                            # dev/changelog/1423).
-                            replayed = read_replay_seconds_since(
-                                self.state.stderr_path, delivery.anchor_position())
-                            own = delivery.ratio_without(replayed) if replayed else observed
-                            if own is not None and own >= fast_delivery_ratio:
-                                fast_delivery = FastDeliveryVerdict(own, fast_delivery_window)
-                            elif seg_num not in replay_explained_segments:
-                                replay_explained_segments.add(seg_num)
-                                log.info('Recording %d: seg %d read %.2fx real time, %.2fx '
-                                         'without %.1fs of reconnect replay - not fast delivery',
-                                         self.recording_id, seg_num, observed, own or 0.0,
-                                         replayed)
+                        # A reconnect's replay moves the position with nothing new delivered.
+                        # Only what is left after it is the feed's own speed (recording 32:
+                        # 1.61x, 1.0x without its 73 s of replay, dev/changelog/1423).
+                        verdict = delivery.update(
+                            position, replayed_since=fast_replay_reader(self.state.stderr_path))
+                        if verdict is not None:
+                            fast_delivery = FastDeliveryVerdict(verdict.ratio, verdict.window_seconds)
+                        elif (delivery.explained is not None
+                              and seg_num not in replay_explained_segments):
+                            replay_explained_segments.add(seg_num)
+                            observed, own, replayed = delivery.explained
+                            log.info('Recording %d: seg %d read %.2fx real time, %.2fx '
+                                     'without %.1fs of reconnect replay - not fast delivery',
+                                     self.recording_id, seg_num, observed, own or 0.0,
+                                     replayed)
 
                     # Is VIDEO still arriving? A feed whose video stops while its audio
                     # flows grows the file one 256 KiB block at a time, often enough that

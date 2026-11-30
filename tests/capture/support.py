@@ -153,6 +153,11 @@ class Tv(threading.Thread):
         except Exception:  # noqa: BLE001 - the response was closed under the reader
             pass
 
+    def longest_gap(self, since: float) -> float:
+        """The longest stretch since `since` (monotonic) with nothing arriving, up to now."""
+        stamps = [t for t in self.stamps if t >= since] + [time.monotonic()]
+        return max((b - a for a, b in zip(stamps, stamps[1:])), default=0.0)
+
 
 def leave_tv(tv: Tv) -> None:
     """End every play, then the TV's reader: the play ends first so the reader finishes by

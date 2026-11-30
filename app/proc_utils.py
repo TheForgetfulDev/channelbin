@@ -1767,6 +1767,132 @@ def slow_delivery_detail(verdict: SlowDelivery, window_seconds: float) -> str:
             f'{window_seconds:.0f}s straight')
 
 
+# ── Fast delivery, video stopping, the placeholder: the rest of the live checks ─────────
+# Each is judged here once, for the recorder's watchdog and the IPTV output's relay alike, with
+# the same settings and the same words (CLAUDE.md, recordings and plays judge a stream the same
+# way, dev/changelog/1799). What each reader does about a verdict stays with the reader.
+
+
+class FastDelivery(NamedTuple):
+    """A FastDeliveryCheck verdict: the window ran at `ratio` seconds of program per second of
+    wall clock, net of reconnect replays, for `window_seconds` of wall clock."""
+    ratio: float
+    window_seconds: float
+
+
+def fast_replay_reader(path):
+    """The `replayed_since(anchor, until)` a FastDeliveryCheck takes, reading the live spool at
+    `path`: what reconnects added past the window's anchor, scanned as far back as a fast
+    window's lines reach (REPLAY_SCAN_MAX_BYTES)."""
+    return lambda anchor, _until: read_replay_seconds_since(path, anchor)
+
+
+class FastDeliveryCheck:
+    """One stream's fast-delivery judge: a feed delivering program faster than real time for a
+    whole window is a provider re-serving its own buffer, not live content (dev/changelog/964).
+    Feed it ffmpeg's content position each look; update() returns a FastDelivery once a full
+    window has run at or over `ratio` with reconnect replays taken out (recording 32 read 1.61x
+    raw and 1.0x without its 73 s of replay, dev/changelog/1423), else None. `explained` then
+    holds (raw ratio, ratio net of replays, replayed seconds) when the raw window was over and
+    the replays brought it under, for the caller to log.
+
+    Blind under -re, which caps a read at real time: a paced reader can never trip it.
+
+    A ratio of 0 or less disables it. reset() at every new ffmpeg, so a fresh connection's
+    opening burst is never measured on its own."""
+
+    def __init__(self, ratio: float, window_seconds: float):
+        self.ratio = ratio
+        self.window_seconds = window_seconds
+        self._rate = DeliveryRateMonitor(window_seconds)
+        self.explained = None
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.ratio) and self.ratio > 0
+
+    def update(self, content_seconds, now=None, replayed_since=None) -> Optional[FastDelivery]:
+        self.explained = None
+        if not self.enabled:
+            return None
+        observed = self._rate.update(content_seconds, now)
+        if observed is None or observed < self.ratio:
+            return None
+        replayed = (replayed_since(self._rate.anchor_position(), self._rate.latest_position())
+                    if replayed_since is not None else 0.0)
+        own = self._rate.ratio_without(replayed) if replayed else observed
+        if own is not None and own >= self.ratio:
+            return FastDelivery(own, self.window_seconds)
+        self.explained = (observed, own, replayed)
+        return None
+
+    def reset(self):
+        self._rate.reset()
+
+
+def fast_delivery_settings(cfg: dict) -> tuple:
+    """(ratio, window seconds) for FastDeliveryCheck, from watchdog.fast_delivery_*: one pair of
+    settings for recordings and IPTV output plays alike."""
+    w = cfg.get('watchdog') or {}
+    return (float(w.get('fast_delivery_ratio') or 0),
+            float(w.get('fast_delivery_window_seconds') or 120))
+
+
+def fast_delivery_detail(verdict: FastDelivery) -> str:
+    """What a fast-delivery verdict measured, in the same words on a recording and a play."""
+    return (f'the feed delivered video at {verdict.ratio:.2f}x real time for '
+            f'{verdict.window_seconds:.0f}s straight')
+
+
+def video_stopped_detail(stopped_seconds: float) -> str:
+    """What a VideoArrivalMonitor 'stopped' measured, in the same words on a recording and a
+    play."""
+    return (f'the video frame count stood still for {stopped_seconds:.0f}s while the rest of the '
+            f'stream kept arriving')
+
+
+def classify_placeholder_segment(content_seconds, wall_seconds, exit_code, proc_exited,
+                                 factor) -> bool:
+    """Was this connection the provider's finite "channel offline" clip rather than the channel?
+
+    Pure, so the boundaries are testable without a capture. Both conditions are load-bearing
+    and neither is sufficient alone (dev/changelog/957):
+
+      * The RATIO - content seconds per second of wall clock - and deliberately never the
+        byte count, which is what a reader reaches for first because the measured clip was
+        the same 14,472,616 bytes every single time. It is the same size only because it is
+        the same file; another provider's clip is another size, and detecting that number
+        would fit this app to one upstream.
+      * A CLEAN EOF - ffmpeg exiting 0 on its own. A live feed does not end; it is killed,
+        or it errors. The measured legitimate fast segment is a buffer replay that prepends
+        a roughly constant 13-29s at each connect, which on a short segment reaches ~6x and
+        would trip a ratio test on its own - but it never exits 0, because the feed was
+        still running when the watchdog killed it.
+
+    The recorder measures the content from the finished segment's probe, the relay from its
+    ffmpeg's last progress line; both ask this. A caller that could not measure the content
+    passes None and gets False: an unreadable measurement means "not evaluated", never "it is
+    the clip" (fail open - the old behavior keeps a real segment or a real play, and losing
+    one to a probe hiccup is the one outcome worse than keeping a placeholder). Blind under
+    -re, which plays the clip out at real time.
+    """
+    if not proc_exited or exit_code != 0:
+        return False
+    if not factor or factor <= 0:
+        return False
+    if content_seconds is None or wall_seconds is None:
+        return False
+    if content_seconds <= 0 or wall_seconds <= 0:
+        return False
+    return content_seconds > wall_seconds * factor
+
+
+def placeholder_detail(content_seconds: float, wall_seconds: float) -> str:
+    """What a placeholder verdict measured, in the same words on a recording and a play."""
+    return (f'{content_seconds:.1f}s of video arrived in {wall_seconds:.1f}s '
+            f'({content_seconds / wall_seconds:.0f}x real time) and the feed closed by itself')
+
+
 # ── Supervised ffmpeg runs ────────────────────────────────────────────────────────────
 # A JOB THAT IS STILL ADVANCING IS NEVER KILLED. Two rules bound an ffmpeg whose total
 # work is not knowable in advance, and neither of them is a whole-job deadline:

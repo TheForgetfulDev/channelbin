@@ -31,7 +31,8 @@ tests/test_output_feed.py:
 * A member that dies is replaced inside the same response (section 4.5, decided by the
   capture of 2026-10-31: TiviMate played through a resolution-and-frame-rate switch with
   nothing visible), the event is named on the group's timeline, and a group with nothing
-  left ends REASON_NO_MEMBER.
+  left ends REASON_NO_MEMBER; a sports channel goes back to its waiting screen and tries its
+  game's channels again on the recorder's dead-stream ladder (dev/changelog/1831).
 * Every end has a name (section 4.6) and every one is torn down the same way: ffmpeg
   killed, seat released, ring freed, stderr spool removed. Session state is process-local,
   like app/preview.py's: a restart kills what this process owned and there is nothing to
@@ -88,7 +89,9 @@ tests/test_output_feed.py:
   transaction, and in the shutdown signal handler, where a database write has no place. A
   play cut by a restart is therefore in the app log and not in the table.
 
-Nothing here feeds a health score: a viewer is not an observation.
+A channel a play leaves on a verdict about its feed takes the hit to its health score a
+recording's departure for the same verdict does (FEED_VERDICTS, health_score.
+apply_play_health_observation, dev/changelog/1832); nothing else a play does feeds a score.
 """
 import contextvars
 import hmac
@@ -110,10 +113,14 @@ from . import connection_limits as connlim
 from .auth import FailureTracker
 from .database import FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED
 from .fmt_utils import counted, fmt_bytes, fmt_duration, iso_or_none
-from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, SlowDeliveryCheck,
-                         build_relay_cmd, build_screen_play_cmd, read_capture_content_position,
-                         read_reconnect_jumps, read_stderr_tail, replay_reader,
-                         slow_delivery_detail, slow_delivery_settings, terminate_or_kill)
+from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck,
+                         SlowDeliveryCheck, VideoArrivalMonitor, build_relay_cmd,
+                         build_screen_play_cmd, classify_placeholder_segment,
+                         fast_delivery_detail, fast_delivery_settings, fast_replay_reader,
+                         placeholder_detail, read_capture_content_position,
+                         read_capture_frame_count, read_reconnect_jumps, read_stderr_tail,
+                         replay_reader, slow_delivery_detail, slow_delivery_settings,
+                         terminate_or_kill, video_stopped_detail)
 from .url_utils import mask_creds_in_text
 
 log = logging.getLogger(__name__)
@@ -161,6 +168,15 @@ REASON_TOO_SLOW = 'too_slow'
 # A provider sending the same stretch again on every reconnect: bytes and content time keep
 # coming, but almost none of it is new (proc_utils.SlowDeliveryCheck, dev/changelog/1825).
 REASON_REPLAYING = 'replaying'
+# The rest of the recorder's live checks, through the same proc_utils implementations and
+# watchdog settings: program arriving faster than real time for a whole window (a provider
+# re-serving its own buffer, FastDeliveryCheck), the video frame count standing still while the
+# rest of the stream keeps coming (VideoArrivalMonitor), and the provider's finite "channel
+# offline" clip drained in seconds and closed cleanly (classify_placeholder_segment). A play
+# leaves the channel at the first verdict, where a recording restarts its segment first.
+REASON_TOO_FAST = 'too_fast'
+REASON_VIDEO_STOPPED = 'video_stopped'
+REASON_PLACEHOLDER = 'placeholder'
 REASON_LAUNCH_FAILED = 'launch_failed'
 REASON_FAILED_OVER = 'failed_over'
 REASON_MOVED_FOR_RECORDING = 'moved_for_recording'
@@ -201,6 +217,10 @@ REASON_TEXT = {
     REASON_TOO_SLOW: 'The stream slowed to a trickle - too little of the program was arriving to play.',
     REASON_REPLAYING: ('The stream kept dropping and sending the same video again - almost none of '
                        'what arrived was new.'),
+    REASON_TOO_FAST: ('The stream raced ahead of real time - the provider was sending old video from '
+                      'its buffer, not the live channel.'),
+    REASON_VIDEO_STOPPED: 'The picture stopped while the sound kept playing.',
+    REASON_PLACEHOLDER: 'The provider sent its "channel offline" clip instead of the channel.',
     REASON_LAUNCH_FAILED: 'Could not start.',
     REASON_FAILED_OVER: 'Moved to another channel in the group.',
     REASON_MOVED_FOR_RECORDING: 'Moved to another channel - a recording needed the connection.',
@@ -245,6 +265,15 @@ PREVIEW_CLIENT = 'ChannelBin preview'
 CONNECT_TIMEOUT_SECONDS = 20.0
 #: How often the reaper reads a playing channel's content position for the slow-delivery check.
 SLOW_SAMPLE_SECONDS = 2.0
+#: How long a provider is given to let go of a connection that just closed before a failover
+#: opens another on the same full account. On prod, the three opens one play made on a
+#: single-connection account in the 1.7 s after its stream ended were refused ("Invalid data"
+#: twice, a 4XX once) and the next, 3.3 s after, played (2026-11-29); an open the moment
+#: another play's stream ended was refused the same way (2026-11-21). A recording's restart
+#: already waits watchdog.restart_delay_seconds.
+SETTLE_SECONDS = 4.0
+#: A sports play back on a game channel this long has its dead-stream ladder start over.
+LADDER_RESET_SECONDS = 120.0
 #: Bytes per second of reserve the settings validation assumes, a typical HD stream at
 #: 8 Mbps (design doc section 4.3). The ring must hold the reserve with room to spare.
 RESERVE_BYTES_PER_SECOND = 1_000_000
@@ -2230,6 +2259,22 @@ class RelaySession:
     slow_window: float = 60.0
     slow_delivery: Optional[SlowDeliveryCheck] = field(default=None, repr=False)
     slow_read_mono: float = 0.0
+    # watchdog.fast_delivery_* and watchdog.placeholder_content_ratio, the recorder's own
+    # settings; each adopted ffmpeg gets a fresh FastDeliveryCheck and VideoArrivalMonitor, as a
+    # recording's segment does (_adopt).
+    fast_ratio: float = 0.0
+    fast_window: float = 120.0
+    placeholder_ratio: float = 0.0
+    fast_delivery: Optional[FastDeliveryCheck] = field(default=None, repr=False)
+    video: Optional[VideoArrivalMonitor] = field(default=None, repr=False)
+    # Whether this play has been sent a video frame at all, on any channel: until it has, a
+    # frame count standing at 0 is a radio mount or a stream that never sends its declared
+    # video, never a picture that stopped (the recorder's own gate, dev/changelog/1209).
+    seen_video: bool = False
+    # Bytes read from the current ffmpeg's stdout, the stream's own side of the ring: what
+    # VideoArrivalMonitor sees growing while the frame count stands. Never bytes_sent, which is
+    # the IPTV player's side.
+    bytes_in: int = 0
     pace_realtime: bool = False
     proc: Optional[subprocess.Popen] = field(default=None, repr=False)
     stderr_path: str = ''
@@ -2252,6 +2297,20 @@ class RelaySession:
     _phase: Optional[tuple] = field(default=None, repr=False)
     # Members that died this play, so a failover never returns to one (section 4.5).
     failed_ids: set = field(default_factory=set)
+    # The other rows of the provider streams that died this play (duplicate_streams.same_stream_ids):
+    # a failover tries every other channel first, and one of these only when nothing else plays.
+    same_stream_ids: set = field(default_factory=set)
+    # (account id, when its connection closed) for the channel a failover just left: an open on the
+    # same account waits out SETTLE_SECONDS from then when the account was at its limit.
+    _left: Optional[tuple] = field(default=None, repr=False)
+    # How many times in a row every channel carrying a sports play's game failed it, sending it
+    # back to its waiting screen: the rung of the recorder's dead-stream ladder its next try waits.
+    failed_rounds: int = 0
+    # How long its waiting screen waits before asking again (_recheck_interval).
+    recheck_seconds: float = SCREEN_RECHECK_SECONDS
+    # Whether it went back to its waiting screen after playing a game (_put_on_screen), for its
+    # line in Recent plays.
+    returned_to_screen: bool = False
     failovers: list = field(default_factory=list)    # [(from name, to name, why)]
     # Things that went less than right on this play and did not end it, each said once, as
     # sentences: Watching now and the play's line in Recent plays show them (_note_once).
@@ -2442,6 +2501,9 @@ class RelaySession:
         """How long the play has been on the waiting screen, or on its card over every time it
         went onto it, up to `now`."""
         if self.state == STATE_CARD and self._screen_since:
+            return self.screen_seconds + max(0.0, now - self._screen_since)
+        if self.state == STATE_WAITING and self._screen_since:
+            # Back on it after its game's channels all failed (_put_on_screen).
             return self.screen_seconds + max(0.0, now - self._screen_since)
         if self.state == STATE_WAITING and self.started_mono:
             return max(0.0, now - self.started_mono)
@@ -3080,6 +3142,9 @@ def _session_limits(cfg: dict, fcfg: dict) -> dict:
             'stall_timeout': float((cfg.get('watchdog') or {}).get('stall_timeout_seconds') or 30),
             'slow_ratio': slow_delivery_settings(cfg)[0],
             'slow_window': slow_delivery_settings(cfg)[1],
+            'fast_ratio': fast_delivery_settings(cfg)[0],
+            'fast_window': fast_delivery_settings(cfg)[1],
+            'placeholder_ratio': float((cfg.get('watchdog') or {}).get('placeholder_content_ratio') or 0),
             'reserve_seconds': float(fcfg.get('reserve_seconds') or 0)}
 
 
@@ -3280,6 +3345,9 @@ def _adopt(session: RelaySession, proc: subprocess.Popen,
             session.reader = reader
             session.launched_mono = time.monotonic()
             session.slow_delivery = SlowDeliveryCheck(session.slow_ratio, session.slow_window)
+            session.fast_delivery = FastDeliveryCheck(session.fast_ratio, session.fast_window)
+            session.video = VideoArrivalMonitor(session.stall_timeout)
+            session.bytes_in = 0
             session.slow_read_mono = 0.0
             _close_phase_locked(session)
             if account_id is not None:
@@ -3314,6 +3382,8 @@ def _read_loop(session: RelaySession, proc: subprocess.Popen) -> None:
             now = time.monotonic()
             with _lock:
                 session.last_data_mono = now
+                if session.proc is proc:
+                    session.bytes_in += len(chunk)
                 if session.state == STATE_STARTING and session.live:
                     session.state = STATE_STREAMING
     finally:
@@ -3455,6 +3525,9 @@ def _screen_note(session: RelaySession) -> str:
     if not session.sports_row_id:
         return ''
     waited = fmt_duration(session.screen_seconds)
+    if session.returned_to_screen:
+        return (f'Was on the waiting screen for {waited}, some of it after the channels carrying '
+                f'the game stopped working.')
     if session.left_screen_at is None:
         what = f', waiting for {session.waiting_for}' if session.waiting_for else ''
         return f'Watched only the waiting screen, for {waited}{what}.'
@@ -3724,6 +3797,11 @@ def set_on_output(kind: str, row_id: int, on: bool, why: str = None):
 
 # ── The play log ───────────────────────────────────────────────────────────────────────────
 
+#: A queued entry carrying this key is a health observation for health_score.
+#: apply_play_health_observation(), not a line of Recent plays: the one writer thread writes
+#: both, so a score never lands from a thread that may sit inside another writer's transaction.
+_SCORE_KEY = 'health_observation'
+
 def _queue_play(app, entry: dict) -> None:
     """Hand one line of Recent plays to the writer thread. `app` is the Flask app when the
     caller has one in hand (a session carries its own); None means the caller is inside a
@@ -3794,6 +3872,10 @@ def _write_plays(batch: list) -> None:
     from . import db
     from .database import OutputFeedPlay
     from .db_utils import retry_on_locked
+    from .health_score import apply_play_health_observation
+
+    scores = [entry[_SCORE_KEY] for entry in batch if _SCORE_KEY in entry]
+    batch = [entry for entry in batch if _SCORE_KEY not in entry]
 
     @retry_on_locked()
     def _write():
@@ -3819,8 +3901,22 @@ def _write_plays(batch: list) -> None:
             db.session.flush()
         db.session.commit()
 
-    _write()
-    _prune_plays()
+    if scores:
+        from .config import load_config
+        cfg = load_config()
+    for score in scores:
+        # Each its own retried commit (apply_play_health_observation): a channel's score is a
+        # blend of what came before, so one channel's write never rides another's retry, and one
+        # that fails costs neither the others nor the lines of Recent plays.
+        try:
+            apply_play_health_observation(cfg=cfg, **score)
+        except Exception:                               # noqa: BLE001 - one observation, never the log
+            db.session.rollback()
+            log.exception('Output feed: the health observation for channel %s (%s) could not be '
+                          'written and is lost', score.get('channel_id'), score.get('reason'))
+    if batch:
+        _write()
+        _prune_plays()
 
 
 def _prune_plays() -> None:
@@ -4172,6 +4268,13 @@ def _check(session: RelaySession) -> None:
         return
     rc = proc.poll() if proc is not None else None
     if rc is not None:
+        placeholder = _placeholder_verdict(session, rc, now)
+        if placeholder:
+            # What is still in the ring is the clip: the player is never sent more of it than
+            # it already took.
+            session.ring.clear()
+            _member_died(session, REASON_PLACEHOLDER, placeholder)
+            return
         tail = mask_creds_in_text(read_stderr_tail(session.stderr_path))
         _roll_if_unresolved(session, tail)
         _member_died(session, REASON_FFMPEG_EXITED,
@@ -4186,33 +4289,69 @@ def _check(session: RelaySession) -> None:
     if session.last_data_mono is not None and now - session.last_data_mono > session.stall_timeout:
         _member_died(session, REASON_NO_DATA, f'no data for {session.stall_timeout:.0f}s')
         return
-    verdict = _slow_verdict(session, now)
-    if verdict is None:
-        return
-    detail = slow_delivery_detail(verdict, session.slow_delivery.window_seconds)
-    if verdict.kind == DELIVERY_REPLAYING:
-        _member_died(session, REASON_REPLAYING, detail)
-        return
-    if verdict.kind != DELIVERY_TRICKLE:
-        # Left as a trickle rather than raised, as the watchdog does: a raise here would keep
-        # the play on the feed the check just gave up on.
-        log.error('Viewer %s: a slow-delivery verdict of unknown kind "%s", left as a trickle',
-                  session.id, verdict.kind)
-    _member_died(session, REASON_TOO_SLOW, detail)
+    if (session.failed_rounds and state == STATE_STREAMING
+            and now - session.launched_mono > LADDER_RESET_SECONDS):
+        session.failed_rounds = 0
+    found = _live_verdict(session, now)
+    if found is not None:
+        _member_died(session, *found)
 
 
-def _slow_verdict(session: RelaySession, now: float):
-    """The proc_utils.SlowDelivery a playing channel's full window reads as, when it delivered
-    too little new program - a trickle, or the same video sent again after reconnects - else
-    None. Reads the play's stderr spool at most every SLOW_SAMPLE_SECONDS: the reaper serves
-    every play every _REAP_INTERVAL, and a bounded tail read per play per tick buys nothing a
-    sample every few seconds does not."""
-    check = session.slow_delivery
-    if check is None or not check.enabled or now - session.slow_read_mono < SLOW_SAMPLE_SECONDS:
+def _live_verdict(session: RelaySession, now: float) -> Optional[tuple]:
+    """(REASON_*, detail) when a playing channel's stream reads wrong by one of the recorder's
+    live checks, else None: too little new program across the slow window (a trickle, or the
+    same video sent again after reconnects), program faster than real time across the fast
+    window, or the video frame count standing while the rest keeps coming. Reads the play's
+    stderr spool at most every SLOW_SAMPLE_SECONDS: the reaper serves every play every
+    _REAP_INTERVAL, and a bounded tail read per play per tick buys nothing a sample every few
+    seconds does not. A spool that cannot be read is a gap in the record, never a verdict."""
+    if now - session.slow_read_mono < SLOW_SAMPLE_SECONDS:
         return None
     session.slow_read_mono = now
-    return check.update(read_capture_content_position(session.stderr_path), now,
-                        replayed_since=replay_reader(session.stderr_path))
+    slow, fast, video = session.slow_delivery, session.fast_delivery, session.video
+    want_slow = slow is not None and slow.enabled
+    want_fast = fast is not None and fast.enabled
+    position = (read_capture_content_position(session.stderr_path)
+                if want_slow or want_fast else None)
+    if want_slow:
+        verdict = slow.update(position, now, replayed_since=replay_reader(session.stderr_path))
+        if verdict is not None:
+            detail = slow_delivery_detail(verdict, slow.window_seconds)
+            if verdict.kind == DELIVERY_REPLAYING:
+                return REASON_REPLAYING, detail
+            if verdict.kind != DELIVERY_TRICKLE:
+                # Left as a trickle rather than raised, as the watchdog does: a raise here would
+                # keep the play on the feed the check just gave up on.
+                log.error('Viewer %s: a slow-delivery verdict of unknown kind "%s", left as a '
+                          'trickle', session.id, verdict.kind)
+            return REASON_TOO_SLOW, detail
+    if want_fast:
+        verdict = fast.update(position, now,
+                              replayed_since=fast_replay_reader(session.stderr_path))
+        if verdict is not None:
+            return REASON_TOO_FAST, fast_delivery_detail(verdict)
+    if video is not None:
+        frames = read_capture_frame_count(session.stderr_path)
+        if frames:
+            session.seen_video = True
+        if session.seen_video and video.update(frames, session.bytes_in) == 'stopped':
+            return REASON_VIDEO_STOPPED, video_stopped_detail(video.stopped_seconds)
+    return None
+
+
+def _placeholder_verdict(session: RelaySession, rc: int, now: float) -> str:
+    """What a channel whose ffmpeg just exited sent, in words, when it was the provider's
+    "channel offline" clip rather than the channel - far more program than the seconds it ran,
+    then a clean exit, the recorder's rule (classify_placeholder_segment) - else ''. The
+    content is the spool's last progress line, the run the time since this ffmpeg was adopted.
+    An unreadable spool is "not evaluated", never the clip."""
+    if not session.placeholder_ratio or rc != 0:
+        return ''
+    content = read_capture_content_position(session.stderr_path)
+    wall = now - session.launched_mono
+    if not classify_placeholder_segment(content, wall, rc, True, session.placeholder_ratio):
+        return ''
+    return placeholder_detail(content, wall)
 
 
 def _roll_if_unresolved(session: RelaySession, tail: Optional[str]) -> None:
@@ -4234,36 +4373,122 @@ def _roll_if_unresolved(session: RelaySession, tail: Optional[str]) -> None:
     threading.Thread(target=_roll, name=f'relay-roll-{session.id}', daemon=True).start()
 
 
+#: The reasons a play leaves a channel that are a verdict on its feed, and so score the channel
+#: it leaves (health_score.apply_play_health_observation), as a recording's departure for the
+#: same verdict does. Every other end - the player leaving or idling, a recording taking the
+#: seat, a move by hand (HAND_MOVE_ADJUSTMENT), a shutdown - says nothing about the feed.
+FEED_VERDICTS = (REASON_NO_DATA, REASON_TOO_SLOW, REASON_REPLAYING, REASON_TOO_FAST,
+                 REASON_VIDEO_STOPPED, REASON_PLACEHOLDER, REASON_FFMPEG_EXITED,
+                 REASON_CONNECT_TIMEOUT)
+#: The two the recorder weighs 1.0 whatever their length: categorical, and short by nature.
+FLAT_VERDICTS = (REASON_PLACEHOLDER, REASON_TOO_FAST)
+
+
 def _member_died(session: RelaySession, reason: str, detail: str) -> None:
     """The member being relayed stopped delivering: fail over inside the same response when
     the play is a group or a sports channel with somebody left, else end the session by the
-    member's reason."""
+    member's reason. Either way a verdict on the feed scores the channel left - only once
+    this call owns the end or the move: the reaper may judge an ffmpeg a stop by the player, a
+    take-over or a preemption has just killed, and that channel did nothing wrong."""
     if not session.fails_over or session.app is None:
-        _finish(session, reason, detail=detail)
+        score = _departure_score(session, reason, detail)
+        if _finish(session, reason, detail=detail) and score:
+            _queue_play(session.app, score)
         return
     with _lock:
         # The reaper judged an ffmpeg it read a moment ago. A play that has since gone to
         # ChannelBin's own clip, or is on its way to its card, has no channel left to fail over
-        # from, and a failover beside that move would start a second clip nothing stops.
-        if session._failing_over or session._carding or session.own_picture or not session.live:
+        # from, and a failover beside that move would start a second clip nothing stops. One
+        # being torn down was ended by someone else.
+        if (session._failing_over or session._carding or session.own_picture or not session.live
+                or session._finishing):
             return
         session._failing_over = True
     try:
+        score = _departure_score(session, reason, detail)
+        if score:
+            _queue_play(session.app, score)
         _failover(session, reason, detail)
     finally:
         with _lock:
             session._failing_over = False
 
 
+def _opened_too_soon(session: RelaySession, reason: str) -> bool:
+    """Whether the channel being left failed to open on an account a failover had just closed a
+    connection on (or one sharing a login with it), inside SETTLE_SECONDS of it: a refusal the
+    provider gives while it still holds the old connection, which is the account's, not the
+    channel's."""
+    left = session._left
+    return (reason in (REASON_FFMPEG_EXITED, REASON_CONNECT_TIMEOUT)
+            and session.last_data_mono is None and left is not None
+            and session.account_id in left[0]
+            and session.launched_mono - left[1] < SETTLE_SECONDS)
+
+
+def _departure_score(session: RelaySession, reason: str, detail: str) -> Optional[dict]:
+    """The play-log entry carrying the health observation for the channel `session` is leaving
+    when `reason` is a verdict on its feed, else None. Read before the move or the end clears the
+    channel. Never for a browser preview, which feeds no score (app/preview.py), nor for a
+    refusal an account gave while still letting go of its last connection."""
+    if (reason not in FEED_VERDICTS or session.channel_id is None or session.app is None
+            or session.preview):
+        return None
+    seconds = max(0.0, time.monotonic() - session.launched_mono)
+    if _opened_too_soon(session, reason):
+        log.warning('Viewer %s: "%s" was refused %.1fs after a connection on account %s closed; '
+                    'the account was still letting go of it, so the channel is not scored',
+                    session.id, session.channel_name, seconds, session.account_id)
+        return None
+    return {_SCORE_KEY: {
+        'channel_id': session.channel_id, 'reason': reason, 'words': _died_phrase(reason),
+        'detail': detail, 'seconds_on_channel': seconds, 'flat': reason in FLAT_VERDICTS}}
+
+
+def _login_pool(account_id: Optional[int]) -> frozenset:
+    """`account_id` and every account sharing one of its logins: one provider-side connection
+    pool (account_links.login_siblings). Needs an app context."""
+    if account_id is None:
+        return frozenset()
+    from .account_links import login_siblings
+    return frozenset({account_id} | set(login_siblings([account_id]).get(account_id, {})))
+
+
+def _settle(session: RelaySession, member) -> None:
+    """Wait out SETTLE_SECONDS from when the failover closed its last connection before opening
+    `member`, when it is on that same account (or one sharing a login with it) and that account
+    is at its limit: a provider still holding the closed connection refuses the new one, and the
+    channel would be ruled out for the account's sake (2026-11-29 on prod). Nothing to wait for
+    on another account, or on one with a connection free. Sleeps on the thread that moves the
+    play, the reaper's for a feed death, as the launch after it already blocks there."""
+    left = session._left
+    if left is None or member.account_id not in left[0]:
+        return
+    wait = left[1] + SETTLE_SECONDS - time.monotonic()
+    if wait <= 0 or not connlim.at_limit(member.account_id):
+        return
+    log.info('Viewer %s: waiting %.1fs before opening "%s" - account %d is at its limit and '
+             'closed a connection a moment ago', session.id, wait, member.name, member.account_id)
+    time.sleep(wait)
+
+
 def _failover(session: RelaySession, reason: str, detail: str):
     """Take `session` off the channel it is on and onto the best one left, in place. The channel
-    it lands on, or None when nothing would start: the play then ended REASON_NO_MEMBER, or, for
-    a picture-in-picture channel, went to its card and is still live (`session.on_card`)."""
+    it lands on, or None when nothing would start: the play then ended REASON_NO_MEMBER; for a
+    picture-in-picture channel went to its card, and for a sports channel to its waiting screen,
+    both still live (`session.on_card`, `session.waiting`) and trying again by themselves.
+
+    Another row of the stream that died (duplicate_streams.same_stream_ids) is tried only when
+    nothing else plays, and the move then says it is the same stream. A channel on the account
+    the failover just closed a connection on opens only once that account has had SETTLE_SECONDS
+    to let go of it (_settle)."""
     from .config import load_config
+    from .duplicate_streams import same_stream_ids
 
     from .alerts import create_alert, has_open_alert
 
     failed_id, failed_name = session.channel_id, session.channel_name
+    failed_account = session.account_id
     session.failed_ids.add(failed_id)
     with _lock:
         old_proc, old_reader = session.proc, session.reader
@@ -4271,8 +4496,20 @@ def _failover(session: RelaySession, reason: str, detail: str):
     with session.app.app_context():
         cfg = load_config()
         _stop_detached(session, old_proc, old_reader)
+        session._left = (_login_pool(failed_account), time.monotonic())
+        session.same_stream_ids |= same_stream_ids(failed_id)
+        # Channels this failover could not take a seat for: out of the walk, but not dead.
+        refused = set()
         while True:
-            play = _resolve_again(session, cfg, frozenset(session.failed_ids), session.event_id)
+            tried = frozenset(session.failed_ids)
+            play = _resolve_again(session, cfg, tried | session.same_stream_ids, session.event_id)
+            same_stream = False
+            if (play is None or play.member is None) and session.same_stream_ids - tried:
+                # Nothing else plays it: another copy of a stream that died is still better than
+                # nothing, and a fresh connection is what brought one back on prod.
+                again = _resolve_again(session, cfg, tried, session.event_id)
+                if again is not None and again.member is not None:
+                    play, same_stream = again, again.member.id in session.same_stream_ids
             if play is not None and play.pip is not None and play.member is None:
                 # Zero channels left is a card, never the end of the play
                 # (dev/docs/DESIGN-pip-channels.md 8.3): it tries again by itself.
@@ -4281,6 +4518,18 @@ def _failover(session: RelaySession, reason: str, detail: str):
                 _note_once(session, f'"{failed_name}" {_died_phrase(reason)} and nothing else could '
                                     f'play, so it showed its card.')
                 _put_on_card(session, play, cfg)
+                return None
+            # A sports channel's own play only: a picture-in-picture picture playing a game has
+            # no screen of its own (its play goes to its card above), and a game a picture
+            # resolves carries no sports channel to draw one for. A move by hand that finds
+            # nothing is the person's to see as such (move_by_hand), never a trip to the screen.
+            held = (_held_for(session, cfg, refused)
+                    if (play is not None and play.member is None and play.sports
+                        and play.served is not None and play.event_id is not None
+                        and session.picture is None and reason != REASON_MOVED_BY_HAND)
+                    else None)
+            if held is not None and _put_on_screen(session, play, cfg, failed_name, reason, held,
+                                                   refused):
                 return None
             if play is None or play.member is None:
                 gone = 'the group' if session.group_id is not None else 'the channel'
@@ -4295,6 +4544,9 @@ def _failover(session: RelaySession, reason: str, detail: str):
                                      source=source)
                 return None
             member = play.member
+            _settle(session, member)
+            if not session.live:
+                return None
             try:
                 _launch(session, member, cfg, first=False)
             except FeedRefused as exc:
@@ -4303,6 +4555,7 @@ def _failover(session: RelaySession, reason: str, detail: str):
                 if not session.live:
                     return None
                 session.failed_ids.add(member.id)
+                refused.add(member.id)
                 continue
             break
         with _lock:
@@ -4312,8 +4565,11 @@ def _failover(session: RelaySession, reason: str, detail: str):
             session.last_data_mono = None
             session.failovers.append((failed_name, member.name, reason))
         why = _died_phrase(reason) + (f' ({detail})' if detail else '')
-        log.warning('Viewer %s: "%s" %s - moved to "%s"', session.id, failed_name, why,
-                    member.name)
+        log.warning('Viewer %s: "%s" %s - moved to "%s"%s', session.id, failed_name, why,
+                    member.name, ', another copy of the same provider stream' if same_stream else '')
+        if same_stream:
+            _note_once(session, f'Nothing but another copy of the provider stream "{failed_name}" was '
+                                f'on could play {session.label}, so it moved to that copy.')
 
         if session.group_id is not None:
             # A sports channel has no group whose timeline could carry this. The move is in
@@ -4322,6 +4578,110 @@ def _failover(session: RelaySession, reason: str, detail: str):
                              f'An IPTV player watching through the IPTV output was moved from '
                              f'"{failed_name}" to "{member.name}": "{failed_name}" {why}.')
         return member
+
+
+def _held_for(session: RelaySession, cfg: dict, refused: set) -> Optional[str]:
+    """Why a sports play whose walk found nothing should wait on its screen, or None when it
+    should end as before. Asked again with nothing ruled out: a channel that would play is one
+    this play failed on (HELD_CHANNELS_FAILED) or could not take a seat for (HELD_NO_CONNECTION);
+    nothing at all means the game is gone, blocked or left out, which ends the play by name."""
+    ss = _screen_mod()
+    found = _resolve_again(session, cfg, frozenset(), session.event_id)
+    if found is None or found.member is None:
+        return None
+    return ss.HELD_NO_CONNECTION if found.member.id in refused else ss.HELD_CHANNELS_FAILED
+
+
+def _put_on_screen(session: RelaySession, play: Play, cfg: dict, failed_name: str, reason: str,
+                   held: str, refused: set) -> bool:
+    """Put `session`, a sports play with nothing left to play, back on its waiting screen in
+    place, as a picture-in-picture play goes to its card: the TV sees an MPEG-TS discontinuity,
+    and the screen says why (`held`). The caller has stopped its ffmpeg; its seat is given back
+    here. Held HELD_CHANNELS_FAILED it asks again on the recorder's dead-stream ladder
+    (_recheck_interval), as a recording of the game does (dev/changelog/1793), and says so in a
+    FEED_NO_MEMBER alert; held HELD_NO_CONNECTION it is asked again when a seat frees, with the
+    channels it could not seat back in the walk. False, with nothing changed, when the screen
+    cannot be made or drawn: the caller ends the play as before."""
+    from .alerts import create_alert, has_open_alert
+    ss = _screen_mod()
+    row_id = play.served.row.id
+    try:
+        screen = _screen_of(play, cfg, held, always_relayed=session.always_relayed)
+        path, still = _clip_for(cfg, row_id, screen)
+    except Exception as exc:                            # noqa: BLE001 - the play then ends by name instead
+        # ClipFailed, or a held screen asked of a play redirect mode now delivers (words_for
+        # raises ValueError): either way the old end, never a live play with no ffmpeg.
+        log.warning('Viewer %s: the waiting screen for %s could not be made, so the play ends: %s',
+                    session.id, play.label, exc, exc_info=not isinstance(exc, _screen_mod().ClipFailed))
+        return False
+    failed = held == ss.HELD_CHANNELS_FAILED
+    now = time.monotonic()
+    with _lock:
+        if not session.live or session._finishing:
+            return True
+        account_id = session.account_id
+        _close_phase_locked(session)
+        session.state = STATE_WAITING
+        session.account_id = session.channel_id = session.group_id = session.event_id = None
+        session.channel_name = ''
+        session.label = play.label
+        session.sports_row_id = row_id
+        session.preempted, session.preempted_by = False, None
+        session.last_data_mono = None
+        session._screen_since = session.last_recheck_mono = now
+        session.returned_to_screen = True
+        if failed:
+            session.failed_rounds += 1
+        else:
+            session.failed_ids -= refused
+    connlim.release(account_id, 'viewer', session.id)
+    session.ring.set_reserve(0.0)
+    _set_screen(session, screen, path, still, held)
+    session.recheck_seconds = _recheck_interval(session, cfg)
+    if failed:
+        log.warning('Viewer %s: "%s" %s and every other channel carrying %s has failed this play, '
+                    'so it is back on the waiting screen and tries them again in %s', session.id,
+                    failed_name, _died_phrase(reason), session.label,
+                    fmt_duration(session.recheck_seconds))
+        _note_once(session, 'Every channel carrying the game stopped working, so it went back to the '
+                            'waiting screen and tried them again from there.')
+        source = f'feed:{session.feed_id}:no-member'
+        if not has_open_alert('FEED_NO_MEMBER', source):
+            create_alert('FEED_NO_MEMBER', f'IPTV output: every channel carrying {play.label} failed',
+                         body=(f'An IPTV player watching {play.label} is back on its waiting screen: '
+                               f'"{failed_name}" {_died_phrase(reason)} and every other channel '
+                               f'carrying the game had already failed. It tries them again on its '
+                               f'own, every few minutes.'),
+                         source=source)
+    else:
+        log.warning('Viewer %s: "%s" %s and every other channel carrying %s is on an account with no '
+                    'connection free, so it is back on the waiting screen until one frees up',
+                    session.id, failed_name, _died_phrase(reason), session.label)
+        _note_once(session, 'Every other channel carrying the game was on an account with no '
+                            'connection free, so it went back to the waiting screen until one freed up.')
+    try:
+        _launch_clip(session, path, cfg)
+    except FeedRefused as exc:
+        if session.live:
+            _finish(session, REASON_SCREEN_FAILED, detail=exc.message)
+        return True
+    if still:
+        _make_moving_later(session, cfg, screen, held)
+    # The seat it held is free for a play waiting on one.
+    recheck_waiting(held_only=True)
+    return True
+
+
+def _recheck_interval(session: RelaySession, cfg: dict) -> float:
+    """How long a play on its waiting screen waits before asking again: SCREEN_RECHECK_SECONDS,
+    or, while every channel carrying its game has failed it, the rung of the recorder's
+    dead-stream ladder its run of failed rounds has reached (watchdog's, capped by
+    watchdog.dead_stream_retry_max_delay_minutes), so a dead game is never hammered."""
+    if session.screen_held != _screen_mod().HELD_CHANNELS_FAILED or not session.failed_rounds:
+        return SCREEN_RECHECK_SECONDS
+    from .watchdog import _dead_stream_retry_delay_minutes
+    cap = (cfg.get('watchdog') or {}).get('dead_stream_retry_max_delay_minutes')
+    return 60.0 * _dead_stream_retry_delay_minutes(session.failed_rounds, cap)
 
 
 def _died_phrase(reason: str) -> str:
@@ -4336,6 +4696,12 @@ def _died_phrase(reason: str) -> str:
         return 'slowed to a trickle'
     if reason == REASON_REPLAYING:
         return 'kept sending the same video again'
+    if reason == REASON_TOO_FAST:
+        return 'raced ahead of real time, sending old video'
+    if reason == REASON_VIDEO_STOPPED:
+        return 'lost its picture while the sound kept playing'
+    if reason == REASON_PLACEHOLDER:
+        return 'sent the provider\'s "channel offline" clip'
     if reason == REASON_MOVED_BY_HAND:
         return 'was left by hand, from Watching now'
     raise ValueError(f'No words for why a play left a channel: "{reason}"')
@@ -4882,8 +5248,10 @@ def recheck_waiting(held_only: bool = False) -> int:
     plays whose game is on and waiting for one). No database; the reaper asks within
     _REAP_INTERVAL. How many plays were asked."""
     with _lock:
+        # A play held because every channel of its game failed waits out its own ladder: a
+        # freed seat changes nothing for it (sports_screen.HELD_FOR_A_SEAT).
         waiting = [s for s in _sessions.values() if s.live and (s.waiting or s.on_card)
-                   and (s.screen_held or not held_only)]
+                   and (s.screen_held in _screen_mod().HELD_FOR_A_SEAT or not held_only)]
         for s in waiting:
             s.recheck_due = True
     _pip_engine().ask_all()
@@ -4921,7 +5289,7 @@ def _check_waiting(session: RelaySession, proc: subprocess.Popen, now: float) ->
     if session.app is None:
         return
     with _lock:
-        due = session.recheck_due or now - session.last_recheck_mono >= SCREEN_RECHECK_SECONDS
+        due = session.recheck_due or now - session.last_recheck_mono >= session.recheck_seconds
         if not due or session._rechecking or not session.live:
             return
         session._rechecking = True
@@ -4955,6 +5323,11 @@ def _recheck_locked(session: RelaySession) -> None:
     ss = _screen_mod()
     cfg = load_config()
     fcfg = feed_config(cfg)
+    if session.screen_held == ss.HELD_CHANNELS_FAILED:
+        # Its turn on the ladder: every channel of the game is tried again, the failures being
+        # at least a rung old, and the next ask is the ordinary one unless they fail again.
+        session.failed_ids.clear()
+        session.recheck_seconds = SCREEN_RECHECK_SECONDS
     play = resolve_play(session.feed_id, cfg, preview=session.preview, accounts=session.login_accounts)
     if play is None or not play.sports:
         _finish(session, REASON_SCREEN_GONE)

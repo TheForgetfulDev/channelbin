@@ -367,6 +367,12 @@ CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION = 'CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION
 # offline clip and the other served a live-looking stream that was worthless, and a channel
 # page that could not tell those apart would send its reader looking for the wrong problem.
 CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION = 'CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION'
+# The IPTV output's counterpart of the four above, written by apply_play_health_observation
+# (app/health_score.py) on a channel a play left because its feed went bad: the same fail floor
+# and weight the recording's observation for the same verdict carries. One type for every
+# verdict, its REASON_* in extra_data['reason'], since a play has one move where a recording
+# has four (dev/changelog/1799's parity rule).
+CHANNEL_PLAY_HEALTH_OBSERVATION = 'CHANNEL_PLAY_HEALTH_OBSERVATION'
 # Written by _write_channel_url_drift_events (app/accounts.py) for every channel a sync
 # rewrote Channel.stream_url on (DESIGN-url-drift.md 4/3) - the per-channel counterpart to
 # the account-level PROVIDER_URLS_CHANGED alert, which only fires above a channel-count
@@ -629,6 +635,7 @@ EVENT_LABELS = {
     CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION: 'A recording left it for stalling',
     CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION: 'Sent the provider\'s offline clip',
     CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION: 'Sent the stream faster than live',
+    CHANNEL_PLAY_HEALTH_OBSERVATION: 'An IPTV player left it after its stream went bad',
     CHANNEL_URL_CHANGED: 'Stream address changed',
     CHANNEL_HIDE_OVERRIDE_CHANGED: 'Hidden or shown by hand',
     CHANNEL_HEALTH_ROLLBACK: 'Health score rolled back',
@@ -1982,7 +1989,7 @@ class UserPref(db.Model):
 
 
 #: RecordingSegment.excluded_reason - what came back was the provider's finite "channel
-#: offline" placeholder clip, not the channel (app/watchdog.py::classify_placeholder_segment).
+#: offline" placeholder clip, not the channel (app/proc_utils.py::classify_placeholder_segment).
 SEGMENT_EXCLUDED_PLACEHOLDER = 'PROVIDER_PLACEHOLDER'
 
 

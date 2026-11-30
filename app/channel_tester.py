@@ -2751,7 +2751,7 @@ def _probe_source_container_duration(url: str, append_log, timeout: int = 20):
     Deliberately not the bitrate or the black-screenshot signals that catch this today by
     side effect: both are properties of the picture, so a provider whose placeholder is
     encoded above the 1080p bitrate floor passes them, and neither can say what is actually
-    wrong. See app/watchdog.py::classify_placeholder_segment for the recorder's own test,
+    wrong. See app/proc_utils.py::classify_placeholder_segment for the recorder's own test,
     which measures a different signal for the same fact (dev/changelog/957).
     """
     from .probe import parse_ffprobe

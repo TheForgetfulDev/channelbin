@@ -74,10 +74,11 @@ SOURCE_FAILOVER = 'failover'
 SOURCE_STALL_DEMOTION = 'stall_demotion'
 SOURCE_PLACEHOLDER = 'placeholder'
 SOURCE_FAST_DELIVERY = 'fast_delivery'
+SOURCE_PLAY = 'play'
 
 SOURCE_KINDS = (SOURCE_TEST, SOURCE_RECORDING, SOURCE_CAPTURE_CORRECTION,
                 SOURCE_FAILOVER, SOURCE_STALL_DEMOTION, SOURCE_PLACEHOLDER,
-                SOURCE_FAST_DELIVERY)
+                SOURCE_FAST_DELIVERY, SOURCE_PLAY)
 
 #: The kinds whose source_id is a `recordings.id`. Every other event-sourced kind names a
 #: `channel_events.id`, and SOURCE_TEST a `channel_tests.id` - three id spaces, so a
@@ -210,6 +211,7 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
                            CHANNEL_FAILOVER_HEALTH_OBSERVATION,
                            CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION,
                            CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION,
+                           CHANNEL_PLAY_HEALTH_OBSERVATION,
                            CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION)
     from .tz_utils import format_local
 
@@ -284,6 +286,8 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
                                                  'Served a provider placeholder clip'),
         CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION: (SOURCE_FAST_DELIVERY,
                                                    'Delivered faster than real time'),
+        CHANNEL_PLAY_HEALTH_OBSERVATION: (SOURCE_PLAY,
+                                          'An IPTV player left this channel after its stream went bad'),
     }
     events = (ChannelEvent.query
               .filter(ChannelEvent.channel_id.in_(ids),

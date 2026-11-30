@@ -514,6 +514,54 @@ def apply_fast_delivery_health_observation(app, channel_id: int, recording_id: i
         extra={'ratio': round(ratio, 2), 'window_seconds': round(window_seconds, 1)})
 
 
+@retry_on_locked()
+def apply_play_health_observation(channel_id: int, reason: str, words: str, detail: str,
+                                  seconds_on_channel: float, flat: bool, cfg: Optional[dict] = None) -> None:
+    """Blend the recording fail floor into a channel an IPTV output play left because its
+    stream went bad, and write the CHANNEL_PLAY_HEALTH_OBSERVATION that says so - what a
+    recording's departure for the same verdict writes, so a play and a recording of one feed
+    leave the same mark on it (CLAUDE.md, recordings and plays judge a stream the same way).
+
+    `flat` is the recorder's categorical verdicts, the placeholder and fast delivery, which it
+    weighs 1.0 whatever their length (_apply_capture_fail_floor_observation); every other
+    departure is weighed by how long the play was on the channel, as
+    apply_failover_health_observation weighs a recording's time on a member. `reason` is the
+    play's REASON_* code, `words` what it means in a sentence. Requires an app context; written
+    by the play log's thread (output_feed._log_loop), never by the thread that moved the play.
+    `cfg` is the caller's, read once for a batch.
+    """
+    from datetime import datetime
+    from . import db
+    from .config import load_config
+    from .database import Channel, ChannelEvent, CHANNEL_PLAY_HEALTH_OBSERVATION
+
+    channel = db.session.get(Channel, channel_id)
+    if channel is None:
+        return
+    cfg = cfg if cfg is not None else load_config()
+    quality = cfg.get('channel_testing', {}).get('recording_score', {}).get(
+        'fail_floor', RECORDING_FAIL_FLOOR_DEFAULT)
+    weight = 1.0 if flat else observation_weight(seconds_on_channel, cfg)
+    observed_at = datetime.utcnow()
+    new_score, new_count, new_updated_at, blend_breakdown = blend_health_score(
+        channel, quality, observed_at, weight, cfg)
+    channel.health_score = new_score
+    channel.health_score_sample_count = new_count
+    channel.health_score_updated_at = new_updated_at
+    if blend_breakdown['first_observation']:
+        score_note = f'score set to {new_score:.0f}'
+    else:
+        score_note = f'health score {blend_breakdown["old_score"]:.0f} -> {new_score:.0f}'
+    db.session.add(ChannelEvent(
+        channel_id=channel_id, timestamp=observed_at, event_type=CHANNEL_PLAY_HEALTH_OBSERVATION,
+        detail=(f'An IPTV player watching through the IPTV output left this channel after '
+                f'{seconds_on_channel:.0f}s: it {words}' + (f' ({detail[:300]})' if detail else '')
+                + f' - {score_note}'),
+        extra_data=json.dumps({'reason': reason, 'seconds_on_channel': round(seconds_on_channel, 1),
+                               'quality': quality, 'blend_breakdown': blend_breakdown})))
+    db.session.commit()
+
+
 def _departed_member_share(recording_id: int):
     """(downtime_seconds, restart_count, duration_seconds) for the member a recording has
     JUST moved off, read from its GROUP_FAILOVER events.

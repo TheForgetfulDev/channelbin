@@ -665,11 +665,13 @@ def _waiting_text(s) -> str:
     """What Watching now says a play on the waiting screen is waiting for, or ''."""
     if s.state != output_feed.STATE_WAITING:
         return ''
-    from .sports_screen import HELD_NO_CONNECTION, HELD_NO_SLOT
+    from .sports_screen import HELD_CHANNELS_FAILED, HELD_NO_CONNECTION, HELD_NO_SLOT
     if s.screen_held == HELD_NO_SLOT:
         why = 'On now, waiting for one of the "IPTV players at once" slots'
     elif s.screen_held == HELD_NO_CONNECTION:
         why = 'On now, waiting for a free connection on an account that lists it'
+    elif s.screen_held == HELD_CHANNELS_FAILED:
+        why = 'On now, every channel showing it stopped working - trying them again'
     elif s.screen_held is None:
         why = ''
     else:
