@@ -186,6 +186,20 @@ class StreamSignatureTests(_Capture):
         self.assertGreater(text.count('Will reconnect at'), 1, text[-1500:])
         self.assertIn('timestamp discontinuity', text)
 
+    def test_a_frozen_feed_is_sent_again_on_every_reconnect(self):
+        """dev/changelog/1825: ffmpeg's own reconnect fetches the frozen stretch again and
+        again inside one process, and closes each backward jump as a replay of the same length -
+        the shape an IPTV output play showed about ten times."""
+        self.sim.inject('frozen_feed', self.label, start=at(-1), hold_seconds=0.5)
+        _, text, _, _ = self.capture(stop_after=8.0)
+        self.assertGreater(text.count('Will reconnect at'), 2, text[-1500:])
+        spool = os.path.join(self.dir, 'spool.txt')
+        with open(spool, 'w', encoding='utf-8') as f:
+            f.write(text)
+        replays = read_reconnect_jumps(spool).replays
+        self.assertGreater(len(replays), 1, replays)
+        self.assertLess(max(replays) - min(replays), 0.2, replays)
+
     def test_a_clock_going_back_after_a_reconnect_is_read_as_a_reset(self):
         """dev/docs/BUGS.md 2026-11-16 (recording 37): a provider whose clock goes back some
         time after a reconnect. ffmpeg logs the same closure for both, and only how soon after

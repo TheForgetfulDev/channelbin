@@ -415,6 +415,21 @@ class PaceFaultTests(_Faulted):
         self.assertAlmostEqual(video_seconds(whole_packets(r['data'])) / r['wall'], 0.5,
                                delta=0.2)
 
+    def test_frozen_feed_sends_every_connection_the_same_stretch_and_drops_it(self):
+        """dev/changelog/1825: a provider whose source froze answered each reconnect with the
+        same ~20 s and dropped it, and an IPTV output play showed it about ten times."""
+        self.sim.inject('frozen_feed', self.label, start=at(-1), hold_seconds=0.5)
+        reads = [read_stream(self.url, 4, read_timeout=2) for _ in range(2)]
+        for r in reads:
+            self.assertEqual((r['status'], r['ended']), (200, 'eof'), r['ended'])
+            # Its burst up to the frozen moment arrives at once, then half a second of nothing.
+            self.assertGreater(r['wall'], 0.5)
+            self.assertLess(r['wall'], 2.5)
+        first, second = (pes_dts(r['data'], VIDEO_PID) for r in reads)
+        self.assertTrue(first)
+        self.assertEqual(first, second, 'the second connection was sent something else')
+        self.noted('closed at the frozen edge')
+
     def test_the_ledger_names_a_fault_that_started_mid_stream(self):
         with requests.get(self.url, stream=True, timeout=5) as r:
             pieces = r.iter_content(2048)

@@ -1367,6 +1367,14 @@ _KINDS = (
           'sliding to `rate_end` across the window when that is given; after it, the backlog '
           'at once (assumed)',
           {'rate': (0.6, _share), 'rate_end': (None, _optional(_share))}, forms=(FORM_TS,)),
+    _kind('frozen_feed', SCOPE_CHANNEL, LAYER_STREAM, (EP_STREAM,), ASSUMED,
+          'dev/changelog/1825: on 2026-11-29 an IPTV output play showed the same ~20 s about ten '
+          'times through ffmpeg\'s own reconnects, then ffmpeg gave up; the loop was observed on '
+          'the TV, the mechanism is inferred - the relay deleted the spool that would show it',
+          'the channel stops at the window\'s start: a connection is sent its burst up to that '
+          'moment and nothing past it, stays silent `hold_seconds` and is closed, so every '
+          'reconnect is sent the same stretch again; one already playing stops there the same way',
+          {'hold_seconds': (20.0, _seconds)}, forms=(FORM_TS,)),
     _kind('video_stops', SCOPE_CHANNEL, LAYER_STREAM, (EP_STREAM,), OBSERVED,
           'dev/changelog/1209 (recording 76, observed on the dev instance; reproduced on '
           'loopback), 1210 (connecting while the video is out), 1199 (a video-only gap over '
@@ -1399,7 +1407,7 @@ _KINDS = (
 )
 
 # Stream kinds whose effect happens at a moment, which the trigger's start names.
-NEEDS_START = ('timestamp_jump', 'hls_discontinuity')
+NEEDS_START = ('timestamp_jump', 'hls_discontinuity', 'frozen_feed')
 
 CATALOG = {k.name: k for k in _KINDS}
 # A world's over-limit policy is provider behavior a scenario can exercise with no inject():

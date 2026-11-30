@@ -11,7 +11,8 @@ from typing import NamedTuple
 
 from .database import (
     add_recording_event, CAPTURE_GAVE_UP, REC_STATUS_FAILED, REC_STATUS_RETRYING,
-    SEGMENT_EXIT_SLOW_DELIVERY, SEGMENT_EXIT_VIDEO_STOPPED, WINDOW_OPEN_STATUSES,
+    SEGMENT_EXIT_REPLAY_LOOP, SEGMENT_EXIT_SLOW_DELIVERY, SEGMENT_EXIT_VIDEO_STOPPED,
+    WINDOW_OPEN_STATUSES,
     FAILURE_MAX_CONSECUTIVE_FAILURES, FAILURE_DEAD_STREAM_DETECTED, FAILURE_FAST_DELIVERY_DETECTED,
 )
 from .db_utils import retry_on_locked
@@ -19,10 +20,11 @@ from . import provider_stalls
 from .account_links import (is_credential_refusal, is_resolution_failure,
                             note_refusal_for_holder, roll_host_for_channel)
 from .probe import parse_ffprobe
-from .proc_utils import (DeliveryRateMonitor, GrowthMonitor, SlowDeliveryCheck,
-                         VideoArrivalMonitor, read_capture_content_position,
-                         read_capture_frame_count, read_replay_seconds_since,
-                         slow_delivery_detail, slow_delivery_settings,
+from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, DeliveryRateMonitor,
+                         GrowthMonitor, SlowDeliveryCheck, VideoArrivalMonitor,
+                         read_capture_content_position, read_capture_frame_count,
+                         read_replay_seconds_since, replay_reader, slow_delivery_detail,
+                         slow_delivery_settings,
                          stderr_cause, terminate_or_kill, wait_for_file_data)
 
 log = logging.getLogger(__name__)
@@ -456,9 +458,11 @@ class WatchdogThread(threading.Thread):
                 # faster than real time across a full window. A fourth way for a segment to
                 # end, alongside a stall, a self-exit and a dead restart.
                 fast_delivery = None
-                # The measured ratio when this segment's feed has delivered less than
-                # watchdog.slow_delivery_ratio across a full window: a feed slowed to a trickle
-                # still grows the file often enough that the stall check never fires.
+                # The proc_utils.SlowDelivery when this segment's feed has delivered less new
+                # program than watchdog.slow_delivery_ratio across a full window: a feed slowed
+                # to a trickle still grows the file often enough that the stall check never
+                # fires, and one sending the same stretch again on every reconnect grows it at
+                # full rate (dev/changelog/1825).
                 slow_delivery = None
                 # Consumed once, for the one segment it was recorded against: a later
                 # segment must be judged on its own growth, not on a stale verdict.
@@ -622,7 +626,8 @@ class WatchdogThread(threading.Thread):
                     position = (read_capture_content_position(self.state.stderr_path)
                                 if want_fast or want_slow else None)
                     if want_slow:
-                        slow_delivery = slow_check.update(position)
+                        slow_delivery = slow_check.update(
+                            position, replayed_since=replay_reader(self.state.stderr_path))
                     if want_fast:
                         observed = delivery.update(position)
                         if observed is not None and observed >= fast_delivery_ratio:
@@ -796,9 +801,9 @@ class WatchdogThread(threading.Thread):
                             )
                         elif slow_delivery is not None:
                             log.warning(
-                                'Recording %d: seg %d delivered %.2fx real time across %.0fs '
-                                '- the feed slowed to a trickle, restarting this capture',
-                                self.recording_id, seg_num, slow_delivery, slow_window,
+                                'Recording %d: seg %d: %s - restarting this capture',
+                                self.recording_id, seg_num,
+                                slow_delivery_detail(slow_delivery, slow_window),
                             )
                         elif proc_exited:
                             log.warning(
@@ -936,7 +941,18 @@ class WatchdogThread(threading.Thread):
                             stall_detail = (f'Restarted segment produced no data within '
                                             f'{stall_timeout}s - closed on that verdict '
                                             f'rather than waiting to re-derive it')
+                        elif slow_delivery is not None and slow_delivery.kind == DELIVERY_REPLAYING:
+                            exit_reason = SEGMENT_EXIT_REPLAY_LOOP
+                            stall_reason = 'replay_loop'
+                            stall_detail = (f'Sending the same video again: '
+                                            f'{slow_delivery_detail(slow_delivery, slow_window)}, '
+                                            f'so almost nothing new was being recorded - restarting')
                         elif slow_delivery is not None:
+                            if slow_delivery.kind != DELIVERY_TRICKLE:
+                                # Never raised here: a dead watchdog strands the capture.
+                                log.error('Recording %d: seg %d: a slow-delivery verdict of '
+                                          'unknown kind "%s", closed as a trickle',
+                                          self.recording_id, seg_num, slow_delivery.kind)
                             exit_reason = SEGMENT_EXIT_SLOW_DELIVERY
                             stall_reason = 'slow_delivery'
                             stall_detail = (f'Slowed to a trickle: '
@@ -1063,8 +1079,10 @@ class WatchdogThread(threading.Thread):
                                 # A trickle's stall_duration is the growth clock, near 0 - the
                                 # file never stood still. What was measured is the ratio and the
                                 # window it held across (dev/changelog/1799).
-                                extra['ratio'] = round(slow_delivery, 3)
+                                extra['ratio'] = round(slow_delivery.ratio, 3)
                                 extra['window_seconds'] = round(slow_window, 1)
+                                if slow_delivery.kind == DELIVERY_REPLAYING:
+                                    extra['reconnect_seconds'] = round(slow_delivery.replayed, 1)
                             add_recording_event(self.recording_id, STALL_DETECTED,
                                 detail=stall_detail,
                                 segment_number=seg_num,

@@ -14,7 +14,6 @@ provider keeps sending, and the recording rides the trickle with nothing said. T
 scaled down with the tier's other timings (60 s by default, 20 s here; one in-process reconnect
 at this tier's 2 s read timeout dips nowhere near 0.4x across it).
 """
-import threading
 import unittest
 
 import app.output_feed as feed
@@ -23,25 +22,9 @@ from app.database import (ChannelGroup, REC_STATUS_COMPLETED, RESTART_SUCCEEDED,
                           STALL_DETECTED, RecordingSegment, SEGMENT_EXIT_SLOW_DELIVERY)
 
 from ..support.output_feed import ensure_login
-from .support import CaptureCase, at
+from .support import CaptureCase, Tv, at, leave_tv
 
 USER, PASS = 'tv', 'sofa'
-
-
-class _Tv(threading.Thread):
-    """An IPTV player reading what it is sent, so the play is never cut as idle."""
-
-    def __init__(self, resp):
-        super().__init__(name='capture-slow-tv', daemon=True)
-        self.resp = resp
-        self.start()
-
-    def run(self):
-        try:
-            for _chunk in self.resp.response:
-                pass
-        except Exception:  # noqa: BLE001 - the response was closed under the reader
-            pass
 
 
 class SlowDeliveryScenario(CaptureCase):
@@ -60,8 +43,8 @@ class SlowDeliveryScenario(CaptureCase):
         resp = self.t.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_for_group(group.id)}.ts')
         self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True)[:300]
                          if resp.status_code != 200 else '')
-        tv = _Tv(resp)
-        self.addCleanup(self._leave, tv)
+        tv = Tv(resp, name='capture-slow-tv')
+        self.addCleanup(leave_tv, tv)
         play = feed.live_sessions()[0]
         self.wait_for(lambda: play.state == feed.STATE_STREAMING, 40, 'the play to reach the TV')
         playing = play.channel_id
@@ -76,12 +59,6 @@ class SlowDeliveryScenario(CaptureCase):
         self.assertTrue(play.live, play.to_dict())
         self.assertEqual(play.channel_id, other)
         self.assertIn('slowed to a trickle', feed.move_text(*play.failovers[0]))
-
-    @staticmethod
-    def _leave(tv):
-        feed.stop_all()
-        tv.join(timeout=10)
-        tv.resp.close()
 
     def test_a_recording_of_a_trickling_channel_restarts_and_completes(self):
         ch = self.channel()

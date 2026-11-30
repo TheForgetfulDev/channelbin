@@ -1392,7 +1392,8 @@ _POSITION_OR_RECONNECT_OR_JUMP_RE = re.compile(
 
 
 def read_replay_seconds_since(path, content_position, max_bytes: int = REPLAY_SCAN_MAX_BYTES,
-                              min_seconds: float = REPLAY_MIN_SECONDS) -> float:
+                              min_seconds: float = REPLAY_MIN_SECONDS,
+                              until_position=None) -> float:
     """Seconds of a live spool's content position past `content_position` that reconnects
     added rather than the feed: each reconnect's replay and, when ffmpeg closed it twice,
     the hole. Both move ffmpeg's time= forward with nothing new delivered, which is how 73 s
@@ -1401,11 +1402,22 @@ def read_replay_seconds_since(path, content_position, max_bytes: int = REPLAY_SC
     A jump is placed by the time= line before it, and is a reconnect's only while the
     position has moved on no more than RECONNECT_CLOSURE_MAX_PROGRESS_STEPS times since: a
     later one is the provider's clock going back, which adds nothing to subtract. 0.0 when
-    the spool cannot be read."""
+    the spool cannot be read.
+
+    With `until_position`, a closure counts only as far as the position had moved past it by
+    then: the spool is read after the position was sampled, so a reconnect logged since, or a
+    replay not yet written out (it plays out over its own length under -re), would otherwise
+    be taken out of a window whose position never held it - the over-count that makes a
+    healthy feed read slow (dev/changelog/1825)."""
     raw = _read_spool_end(path, max_bytes)
-    if raw is None:
+    if raw is None or RECONNECT_MARKER.encode() not in raw:
+        # Only a reconnect opens a closure to count, and the slow check asks on every sample
+        # of a healthy feed: a search is 0.1 ms where the scan is 9 ms (dev/changelog/1825).
         return 0.0
     position, closures_left, steps, total = None, 0, 0, 0.0
+    # Where on the timeline the closures counted so far end: a closure occupies the stretch
+    # after its own position, or after the one before it when two are placed together.
+    frontier = None
     for m in _POSITION_OR_RECONNECT_OR_JUMP_RE.finditer(raw):
         if m.group(1):
             now = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -1420,8 +1432,13 @@ def read_replay_seconds_since(path, content_position, max_bytes: int = REPLAY_SC
             seconds = -int(m.group(5)) / 1_000_000
             if (seconds >= min_seconds and closures_left and position is not None
                     and position >= content_position):
-                total += seconds
                 closures_left -= 1
+                if until_position is None:
+                    total += seconds
+                    continue
+                start = position if frontier is None else max(position, frontier)
+                frontier = start + seconds
+                total += max(0.0, min(frontier, until_position) - start)
     return total
 
 
@@ -1588,6 +1605,10 @@ class DeliveryRateMonitor:
         """The content position the window is measured from; None with no samples."""
         return self._samples[0][1] if self._samples else None
 
+    def latest_position(self):
+        """The content position of the newest sample; None with no samples."""
+        return self._samples[-1][1] if self._samples else None
+
     def ratio_without(self, replayed_seconds):
         """The ratio over the window with `replayed_seconds` of its content taken out; None
         until two samples exist."""
@@ -1634,18 +1655,62 @@ class DeliveryRateMonitor:
 #
 # Unlike the fast check above, -re does not blind this one: pacing caps a read at 1x,
 # and a feed delivering less than that is exactly as slow either way.
+#
+# The same ratio, taken net of what reconnects sent again, catches a feed stuck in a loop
+# (dev/changelog/1825). A provider whose source froze answers every reconnect with the same
+# last stretch it holds and then drops the connection; ffmpeg's reconnect fetches it again
+# and closes each backward jump onto one timeline, so its content position runs at about
+# real time while none of it is new. An IPTV output play repeated the same ~20 s about ten
+# times that way, through every check, before ffmpeg gave up. read_replay_seconds_since()
+# is the measure the fast check already takes replays out with (dev/changelog/1423); a
+# healthy feed that reconnects keeps about 1x once its replays are out (recording 32: 1.0x
+# of a raw 1.61x), a frozen one falls to about 0.
+
+# Which shortfall a SlowDeliveryCheck verdict is: too little arrived at all, or what arrived
+# was mostly the same video sent again after reconnects.
+DELIVERY_TRICKLE = 'trickle'
+DELIVERY_REPLAYING = 'replaying'
+
+# How much of a live spool's end the slow check reads to take replays out of its window: a
+# window is about 2 progress lines a second, 15 KB for 60 s, with room for a reconnect
+# storm's lines. A scan that starts after the window's anchor misses replays and reads the
+# feed as faster, so a short read can only miss a loop, never cut a healthy feed.
+SLOW_REPLAY_SCAN_MAX_BYTES = 128 * 1024
+
+
+class SlowDelivery(NamedTuple):
+    """A SlowDeliveryCheck verdict. `ratio` is seconds of new program per second across the
+    window; `replayed` is how many seconds of the window's timeline reconnects added rather than
+    the feed - video sent again, and the hole a closure made twice leaves - 0.0 for a trickle,
+    which is called before any replay is read."""
+    kind: str
+    ratio: float
+    replayed: float = 0.0
+
+
+def replay_reader(path):
+    """The `replayed_since(anchor, until)` a SlowDeliveryCheck takes, reading the live spool at
+    `path`."""
+    return lambda anchor, until: read_replay_seconds_since(
+        path, anchor, max_bytes=SLOW_REPLAY_SCAN_MAX_BYTES, until_position=until)
 
 
 class SlowDeliveryCheck:
     """One stream's slow-delivery judge. Feed it ffmpeg's content position each time the
     caller looks (read_capture_content_position on the live stderr spool); update()
-    returns the measured ratio once a full window has run under `ratio`, else None.
+    returns a SlowDelivery once a full window has run under `ratio`, else None.
 
     The one implementation for every live reader of a stream - the recorder's watchdog
     and the IPTV output's relay both hold one, read the same two settings through
     slow_delivery_settings() and say what they found with slow_delivery_detail(), so a
     recording and a play of the same feed reach the same verdict (CLAUDE.md, recordings
     and plays judge a stream the same way). What each does about it stays with the caller.
+
+    A window that reads at or over `ratio` is asked again without what reconnects sent
+    again, through `replayed_since(anchor position, newest sampled position)`
+    (replay_reader()); under `ratio` that
+    way it is DELIVERY_REPLAYING. A window under `ratio` as it is is DELIVERY_TRICKLE:
+    replays only add to the position, so taking them out cannot lift it.
 
     A ratio of 0 or less disables it. reset() at every new ffmpeg, so the window refills
     from scratch and a fresh connection's opening burst is never measured on its own."""
@@ -1659,12 +1724,22 @@ class SlowDeliveryCheck:
     def enabled(self) -> bool:
         return bool(self.ratio) and self.ratio > 0
 
-    def update(self, content_seconds, now=None):
+    def update(self, content_seconds, now=None, replayed_since=None) -> Optional[SlowDelivery]:
         if not self.enabled:
             return None
         observed = self._rate.update(content_seconds, now)
-        if observed is not None and observed < self.ratio:
-            return observed
+        if observed is None:
+            return None
+        if observed < self.ratio:
+            return SlowDelivery(DELIVERY_TRICKLE, observed)
+        if replayed_since is None:
+            return None
+        replayed = replayed_since(self._rate.anchor_position(), self._rate.latest_position())
+        if not replayed:
+            return None
+        own = self._rate.ratio_without(replayed)
+        if own is not None and own < self.ratio:
+            return SlowDelivery(DELIVERY_REPLAYING, own, replayed)
         return None
 
     def reset(self):
@@ -1678,9 +1753,17 @@ def slow_delivery_settings(cfg: dict) -> tuple:
     return float(w.get('slow_delivery_ratio') or 0), float(w.get('slow_delivery_window_seconds') or 60)
 
 
-def slow_delivery_detail(ratio: float, window_seconds: float) -> str:
+def slow_delivery_detail(verdict: SlowDelivery, window_seconds: float) -> str:
     """What a slow-delivery verdict measured, in the same words on a recording and a play."""
-    return (f'the feed delivered {ratio:.2f} seconds of video per second for '
+    if verdict.kind == DELIVERY_REPLAYING:
+        return (f'the feed delivered {verdict.ratio:.2f} seconds of new video per second for '
+                f'{window_seconds:.0f}s straight - {verdict.replayed:.0f}s of its timeline came '
+                f'from reconnects, mostly video it had already sent, sent again')
+    if verdict.kind != DELIVERY_TRICKLE:
+        # Never raised: both callers sit on a thread a stream depends on.
+        log.error('No words for a slow-delivery verdict of kind "%s"; worded as a trickle',
+                  verdict.kind)
+    return (f'the feed delivered {verdict.ratio:.2f} seconds of video per second for '
             f'{window_seconds:.0f}s straight')
 
 

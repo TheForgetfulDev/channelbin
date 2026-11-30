@@ -848,6 +848,11 @@ SEGMENT_EXIT_VIDEO_STOPPED = 'VIDEO_STOPPED'
 # output_feed.REASON_TOO_SLOW. Counted as a stall - too little of the program was arriving
 # to record - but named apart, since the file never stopped growing (dev/changelog/1799).
 SEGMENT_EXIT_SLOW_DELIVERY = 'SLOW_DELIVERY_KILLED'
+# RecordingSegment.exit_reason for a capture killed because its feed kept sending the same
+# video again on every reconnect: the same check's other verdict, taken net of the replays
+# (output_feed.REASON_REPLAYING on a play). Counted as a stall too - almost nothing new was
+# arriving to record - though the file grew at full rate (dev/changelog/1825).
+SEGMENT_EXIT_REPLAY_LOOP = 'REPLAY_LOOP_KILLED'
 
 # Recording.gave_up_reason vocabulary: the three give-ups above, on a capture that held data
 # when it happened. A different column from failure_reason because the row is not FAILED: its
@@ -2000,7 +2005,7 @@ class RecordingSegment(db.Model):
     # | MANUAL_CANCEL | MANUAL_PAUSE | MANUAL_STOP | SERVICE_RESTART | RECORDING_HANDOFF
     # | ACCOUNT_BLOCKED (the user blocked its account, dev/changelog/1151)
     # | CHANNEL_SWITCHED (the user picked another member, dev/changelog/1254)
-    # | VIDEO_STOPPED | SLOW_DELIVERY_KILLED
+    # | VIDEO_STOPPED | SLOW_DELIVERY_KILLED | REPLAY_LOOP_KILLED
     # STALL_KILLED and PROCESS_EXITED are both "the feed died, we restarted", kept apart
     # because only the first one is us doing the killing (dev/changelog/431). VIDEO_STOPPED
     # is a restart of a feed that had NOT died - its audio was still arriving - and is never
