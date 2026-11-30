@@ -5,6 +5,48 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.53.0 - 2026-11-29
+
+Connect an AI app to ChannelBin and ask it what happened: why a recording failed, what is on
+tonight, whether a channel or an IPTV provider account is working. Also one public port for
+every service, each switched on there by itself.
+
+**Added**
+
+- An optional MCP server, so an AI app such as Claude Code can read from ChannelBin with a key.
+  It is off by default and read-only: nothing an AI app sends can change a recording, a setting
+  or anything else, and none of it is loaded until it is turned on.
+- An AI app can troubleshoot your recordings: list what recorded, failed or was cancelled in a
+  time window, read one recording's whole story (ChannelBin's own account of it, every event,
+  and why each piece of the capture ended), and read a support summary with every password and
+  stream address removed.
+- An AI app can also search the guide with the Channels page's own search, see how each
+  channel's latest check went, see each IPTV provider account's sync, connections and health,
+  read why a channel has the guide it has, and read the recent log with every address cut.
+- A new AI MCP page under Setup turns the server on and off, makes its key (shown once, only a
+  hash is kept), and shows what to paste into each AI app with ChannelBin's address filled in.
+  Its History lists every connection, every read and what it asked, refused requests counted
+  per address, and every change made on the page, kept for 30 days. A notice says when an AI
+  app with an old key keeps being refused.
+- The MCP server can be reached from outside your home network through a reverse proxy, by
+  switching it on for the public port. An address that sends 10 wrong keys in 15 minutes there
+  is locked out for a while, longer each time. claude.ai and ChatGPT cannot connect to an
+  address on a home network, and the page says so.
+
+**Changed**
+
+- The IPTV output's public port is now one public port for every service, set in Settings,
+  Integrations, Public port, with a switch for each service. Both switches start off, so
+  setting the port puts nothing on the internet by itself, and turning one on or off needs no
+  restart. A setup from before keeps working: its port moves over and the IPTV output stays
+  switched on there. In config.yaml these settings now live in a `public` section, and the
+  upgrade moves them. A Readiness check names a port that is open with nothing switched on.
+
+**Fixed**
+
+- On a phone, a notice with a button beside it (on the IPTV Output page, on a rule, and when
+  making a group) no longer squeezes its sentence into a narrow column.
+
 ## 0.52.0 - 2026-11-29
 
 Arrange the IPTV output the way you want it, for everyone or for one login, and replace a
