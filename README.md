@@ -118,8 +118,9 @@ and hands them to whatever you already use to watch them.
   into a short HLS window, and a preview gives its connection up to any recording that needs
   it. When the browser cannot decode a channel or a recording, it says what the browser said,
   and with a GPU set up ChannelBin offers to re-encode it so it plays.
-- A rolling health score per channel, weighted toward recent observations, fed by both health
-  checks and what real recordings actually produced.
+- A rolling health score per channel, weighted toward recent observations, fed by health
+  checks, what real recordings actually produced, and how long an IPTV player watched it through
+  the IPTV output without trouble.
 - Health check profiles and a nightly maintenance window, so checks run when nothing else needs
   the connection.
 - Groups: collect the duplicate feeds of one logical channel under a single name that appears

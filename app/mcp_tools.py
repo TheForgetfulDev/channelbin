@@ -543,7 +543,8 @@ _LOOKING_FOR = {'programs': 'airings', 'channels': 'channels'}
 _WHEN = {'on_now': 'now', 'today': 'today', 'tomorrow': 'tomorrow'}
 
 _HEALTH_HELP = (
-    'health_score is 0-100 from ChannelBin\'s health checks and recordings of the channel, '
+    'health_score is 0-100 from ChannelBin\'s health checks, recordings and IPTV output plays '
+    'of the channel, '
     'null when it was never checked (not the same as 0); health_band is its word (Great, '
     'Good, Fair, Poor or Never tested). Most channels on an IPTV provider being down at any '
     'moment is normal, pay-per-view and event channels most of all, so one channel failing '

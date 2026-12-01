@@ -221,7 +221,7 @@ tr.cd-inherited td { background: var(--bg2); }
           {% if final_health_score is not none %}
           {% set hs_early = channel.health_score_sample_count < 3 %}
           <span class="h-mini {{ final_health_score | health_css(health_bands) }}{{ ' hs-early' if hs_early }} tip-plain"
-                data-tip="Channel health {{ final_health_score }}{{ ', early' if hs_early }}.&#10;Lifetime 0-100 quality score from this channel's tests and recordings. {{ channel.health_score_sample_count }} observation{{ 's' if channel.health_score_sample_count != 1 else '' }}{{ ', too few to rely on yet' if hs_early }}.">{{ icon('health-score') }} {{ final_health_score }}</span>
+                data-tip="Channel health {{ final_health_score }}{{ ', early' if hs_early }}.&#10;Lifetime 0-100 quality score from this channel's tests, recordings and IPTV output plays. {{ channel.health_score_sample_count }} observation{{ 's' if channel.health_score_sample_count != 1 else '' }}{{ ', too few to rely on yet' if hs_early }}.">{{ icon('health-score') }} {{ final_health_score }}</span>
           {% endif %}
           {% if channel.in_guide %}
           <span class="badge b-done tip-plain"
@@ -447,10 +447,10 @@ tr.cd-inherited td { background: var(--bg2); }
   <span class="gd-ab-msg">
     Continues the history of {% if cont.old %}<a href="{{ url_for('channels.channel_detail', channel_id=cont.old.id) }}">{{ cont.old_name }}</a>{% else %}{{ cont.old_name }}{% endif %}
     on {{ cont.old_account_name }} since {{ cont.accepted_at | local_date }}{% if not cont.old %}, deleted since{% endif %}.
-    {% if cont.health_carried %}Its score counts that channel's tests and recordings up to then, listed below with its own.{% else %}Its score counts only its own tests and recordings.{% endif %}
+    {% if cont.health_carried %}Its score counts that channel's tests, recordings and IPTV output plays up to then, listed below with its own.{% else %}Its score counts only its own tests, recordings and IPTV output plays.{% endif %}
   </span>
   <div class="gd-ab-actions">
-    <label class="cd-switchlbl tip-plain" data-tip="Count its history.&#10;On: this channel's score includes {{ cont.old_name }}'s tests and recordings up to {{ cont.accepted_at | local_date }}. Off: only its own. Nothing is deleted either way, so you can switch back.">
+    <label class="cd-switchlbl tip-plain" data-tip="Count its history.&#10;On: this channel's score includes {{ cont.old_name }}'s tests, recordings and IPTV output plays up to {{ cont.accepted_at | local_date }}. Off: only its own. Nothing is deleted either way, so you can switch back.">
       <span class="small">Count its history</span>
       <span class="switch"><input type="checkbox" data-act="history" data-link-id="{{ cont.link_id }}"{% if cont.health_carried %} checked{% endif %} aria-label="Count the history of {{ cont.old_name }}"><span class="knob"></span></span>
     </label>
@@ -592,7 +592,7 @@ tr.cd-inherited td { background: var(--bg2); }
          fixed "enroll it in a health check" stayed on screen after Add to Guide had just
          enrolled it in the guide's (dev/changelog/1289). #}
       <p class="card-note">
-        Not yet tested - no health tests or recordings have been observed for this channel, so it
+        Not yet tested - no health tests, recordings or IPTV output plays have been observed for this channel, so it
         has no score. {{ next_test_sentence }}{% if next_check or health_checks %} <strong>Test now</strong>
         above checks it right away.{% endif %}
       </p>

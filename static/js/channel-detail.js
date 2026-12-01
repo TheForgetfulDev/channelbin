@@ -286,7 +286,7 @@
           <div><div class="text-faint small">This channel now</div>${score(R.score, R.samples)}</div>
           <div><div class="text-faint small">${pick ? escHtml(pick.name) : 'The new channel'} now</div>${pick ? score(pick.score, pick.samples) : '-'}</div>
         </div>
-        <p class="text-faint small">With its health history brought over, the new channel's score is replayed from both channels' tests and recordings. Tests already pruned cannot be replayed, so it can come out a little different from this channel's.</p>
+        <p class="text-faint small">With its health history brought over, the new channel's score is replayed from both channels' tests, recordings and IPTV output plays. Tests already pruned cannot be replayed, so it can come out a little different from this channel's.</p>
         <div class="carry-grid">${R.carry.map((p) => {
           const piece = plan.find((x) => x.k === p.k);
           const usable = piece && piece.state === 'carry';
