@@ -258,7 +258,7 @@ class PagesTests(SummaryCase):
 
     def test_the_league_page_draws_it_under_where_its_on(self):
         text = self.get(f'/sports/{self.league.id}')
-        self.assertIn('On 3 channels live', text)
+        self.assertIn('Live on 3 channels', text)
         self.assertIn('<span class="gsum-text">1 works, 1 failed, 1 not checked</span>', text)
         self.assertIn('class="stackbar-seg pass" style="flex:1"', text)
         self.assertIn('hb-good', text)
@@ -269,7 +269,7 @@ class PagesTests(SummaryCase):
         text = self.get('/sports')
         nxt = text[text.index('rl-cell rl-next'):]
         nxt = nxt[:nxt.index('rl-meta')]
-        self.assertIn('On 3 channels live', nxt)
+        self.assertIn('Live on 3 channels', nxt)
         self.assertIn('1 works, 1 failed, 1 not checked', nxt)
 
 
@@ -286,9 +286,10 @@ class GuideCellWordsTests(SummaryCase):
         counts = sports_match.game_counts([self.event.id], self.now)
         cell = sports_view._guide_cell(self.event, counts[self.event.id], {'channels': 2, 'wrong': 0}, self.now,
                                        self.now + timedelta(days=7), self.now, None)
-        self.assertEqual((cell['text'], cell['sub']), ('On 2 channels live', ''))
+        self.assertEqual((cell['text'], cell['sub']), ('Live on 2 channels', ''))
         self.assertEqual(cell['also'], 'Also named by 2 other channels and 2 event channels')
-        self.assertTrue(cell['also_tip'].startswith('2 other channels: replays, listings at another time'))
+        # The tooltip names each kind the dialog has a section for (dev/changelog/1845).
+        self.assertTrue(cell['also_tip'].startswith('2 other channels: 1 replay and 1 looser match. '))
 
 
 if __name__ == '__main__':

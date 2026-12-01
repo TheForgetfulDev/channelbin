@@ -1113,52 +1113,68 @@ def _upcoming_note(league, many, horizon_days) -> str:
             'goes by the earliest listing to tell a first airing from a replay.')
 
 
-def _airing_text(c: dict) -> str:
-    """How a game's live listings air, every combination named."""
-    first, replay, unknown = c['first'], c['replay'], c['unknown']
-    if first:
-        tail = [x for x in (counted(replay, 'replay') if replay else '', f'{unknown} not known' if unknown else '') if x]
-        return f'Live, and {" and ".join(tail)} later' if replay and not unknown else (
-            f'Live, {", ".join(tail)}' if tail else 'Live')
-    if replay and unknown:
-        return f'{counted(replay, "replay")}, {unknown} not known if live'
-    if replay:
-        return 'Replays only'
-    if unknown:
-        return 'Not known yet if live or replay'
-    raise ValueError(f'a game with live listings and no airing: {c!r}')
+def _kind_words(kinds: dict, opening: bool = False) -> list:
+    """Each kind of listing but the carrying one, as words, for the channels game_counts() puts under
+    it: "72 listed at another time", "1,173 already aired", "20 replays", "47 looser matches". With
+    `opening`, the line opens "None carrying it live", so another time is "are listed" and "live"
+    keeps one meaning per line (dev/changelog/1845). Every kind is named."""
+    words = []
+    for kind in sports_match.LISTING_KINDS:
+        n = kinds.get(kind) or 0
+        if kind == sports_match.LISTING_CARRYING or not n:
+            continue
+        if kind == sports_match.LISTING_LATER:
+            words.append(f'{n:,} {"are " if opening else ""}listed at another time')
+        elif kind == sports_match.LISTING_AIRED:
+            words.append(f'{n:,} already aired')
+        elif kind == sports_match.LISTING_REPLAY:
+            words.append(counted(n, 'replay'))
+        elif kind == sports_match.LISTING_LOOSER:
+            words.append(counted(n, 'looser match', 'looser matches'))
+        else:
+            raise ValueError(f'a listing kind with no words: {kind!r}')
+    return words
+
+
+#: The tooltip on "Matched by channel name only": what an event channel is, and why it counts as live.
+#: Noun-free, since the cell does not know the sport's word for its events.
+NAMES_TIP = ("No listing at its time names it, but each of these channels' names does: a channel a provider "
+             'sets up for one event. They are almost always live, but ChannelBin cannot see exactly when it '
+             'starts on them. Open the list to see each one.')
 
 
 def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
     """What the Where it's on column says for one event: its guide listings, else the event channels
     naming it (design 6.8), else why there are none. Every state is named, so an empty cell is never the
-    rendering of "not checked". `names_only` picks the dialog's title and the row menu's wording."""
+    rendering of "not checked". `names_only` picks the dialog's title and the row menu's wording.
+    "Live" leads a count whose channels carry the game now, so it is never missed at the end, and a
+    count that is not live never says it (dev/changelog/1845)."""
     kept, wrong_names = (n['channels'], n['wrong']) if n else (0, 0)
     also = f'Also named by {counted(kept, "event channel")}' if kept else ''
     if c and c['channels']:
         # The count leads with the channels Record and a health check take the game from, and names
         # the wider count beside it, so the two numbers never read as one (dev/docs/BUGS.md 2026-12-01
-        # @ 06:21:23 AM). A game no channel carries live (only replays, or only loose matches) keeps
-        # every listing's count and says that none is one a recording takes live.
+        # @ 06:21:23 AM). Every other channel is one kind of listing (sports_match.LISTING_KINDS), the
+        # same sections the listings dialog shows.
         carrying, every = c['carrying'], c['channels']
         if not carrying:
-            return {'state': 'found', 'text': f'On {counted(every, "channel")}', 'sub': _airing_text(c),
-                    'also': '. '.join(x for x in ('None of them carries it live for a recording', also) if x),
-                    'also_tip': '', 'open': True, 'names_only': False}
+            return {'state': 'found', 'text': f'On {counted(every, "channel")}',
+                    'sub': f'None carrying it live: {join_labels(_kind_words(c["kinds"], opening=True))}',
+                    'sub_tip': '', 'also': also, 'also_tip': '', 'open': True, 'names_only': False}
         # One short line for everything past the count: the other channels and the event channels
         # naming it, with what "other" holds in the tooltip and each one in the listings dialog
-        # (dev/changelog/1838). The airing line only says what the count does not: how many of its
-        # channels the guide has not marked live.
+        # (dev/changelog/1838). "Live" is what the count counts, at the game's time and not a replay;
+        # a guide that does not mark a listing live is the sub line's doubt, not the count's.
         unsure = carrying - c['carrying_first']
         others = every - carrying
         named = join_labels([x for x in (counted(others, 'other channel') if others else '',
                                          counted(kept, 'event channel') if kept else '') if x])
-        return {'state': 'found', 'text': f'On {counted(carrying, "channel")}{"" if unsure else " live"}',
-                'sub': ('Not known yet if live or replay' if unsure == carrying
-                        else f'{unsure} of them not known yet if live' if unsure else ''),
+        return {'state': 'found', 'text': f'Live on {counted(carrying, "channel")}',
+                'sub': (f'The guide does not mark {_those(unsure, carrying)} live or a replay' if unsure else ''),
+                'sub_tip': '',
                 'also': f'Also named by {named}' if named else '',
-                'also_tip': (f'{counted(others, "other channel")}: replays, listings at another time and looser '
-                             f'matches, none of which a recording takes. Open the listings for each one.'
+                'also_tip': (f'{counted(others, "other channel")}: {join_labels(_kind_words(c["kinds"]))}. None of '
+                             'them is one a recording takes. Open the listings for each one.'
                              if others else ''),
                 'open': True, 'names_only': False,
                 # What Make a channel group puts in a group: the count this cell leads with
@@ -1166,15 +1182,16 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
                 'carrying': carrying}
     if c and c['wrong']:
         return {'state': 'all_wrong', 'text': 'On 0 channels', 'open': True, 'also': also, 'names_only': False,
-                'sub': f'All {counted(c["wrong"], "listing")} marked a wrong match. Open to undo.'}
+                'sub': f'All {counted(c["wrong"], "listing")} marked a wrong match. Open to undo.', 'sub_tip': ''}
     start = event.start_at or datetime.combine(event.local_date, datetime.min.time())
     past_guide = guide_end is None or start > guide_end
     if kept:
-        # Two facts, not one: "it reaches" read as when the game would show up (dev/changelog/1490).
-        where = (f'Not in your guide yet. Your guide reaches {day_label(guide_end, now, tz)}.' if guide_end and past_guide
-                 else 'Not in your guide yet.' if past_guide else 'No listing in your guide names it.')
-        read = 'Read from its name.' if kept == 1 else 'Read from their names.'
-        return {'state': 'names', 'text': f'On {counted(kept, "event channel")}', 'sub': f'{read} {where}',
+        # An event channel is found in the guide by its name, not by a listing, and is almost always
+        # live: "No listing in your guide names it" read as not found (dev/changelog/1845).
+        live = n['live']
+        how = 'Matched by channel name only' if live else 'Replays, matched by channel name only'
+        return {'state': 'names', 'text': f'{"Live on" if live else "On"} {counted(live or kept, "event channel")}',
+                'sub': f"{how}. Your guide doesn't reach it yet" if past_guide else how, 'sub_tip': NAMES_TIP,
                 'also': '', 'open': True, 'names_only': True}
     if wrong_names:
         return {'state': 'names_wrong', 'text': 'On 0 event channels', 'also': '', 'open': True, 'names_only': True,
@@ -1297,6 +1314,86 @@ def summary_view(s, league_name: str, one: str, now: datetime) -> dict:
         lines.append(f'Best health {s.health}: the healthiest channel that works.')
     return {'segs': [(cls, k) for cls, k in (('pass', s.works), ('fail', s.failed), ('untested', s.unchecked)) if k],
             'text': _summary_counts(s), 'badge': _summary_badge(s), 'health': s.health, 'tip': '\n'.join(lines)}
+
+
+# ---------------------------------------------------------------------------
+# The listings dialog behind a game's count (dev/changelog/1845)
+# ---------------------------------------------------------------------------
+
+#: Each kind of listing's section title in the listings dialog. Every kind is named.
+LISTING_TITLES = {
+    sports_match.LISTING_CARRYING: 'Carrying it live',
+    sports_match.LISTING_LATER: 'Listed at another time',
+    sports_match.LISTING_AIRED: 'Already aired',
+    sports_match.LISTING_REPLAY: 'Replays',
+    sports_match.LISTING_LOOSER: 'Looser matches',
+}
+
+
+def _those(n: int, of: int) -> str:
+    """"it", "them" or "3 of them": `n` channels out of `of`, for a sentence about the guide's mark."""
+    if n == of:
+        return 'it' if n == 1 else 'them'
+    return f'{n:,} of them'
+
+
+def _section_intro(kind: str, n: int, unsure: int, at: str, until: str, started: bool, one: str) -> str:
+    """What a section of the listings dialog counts, in a sentence. `at` is the game's time in the
+    guide as a clock, '' when it has none; `until` is the walk's horizon as a clock, the later of
+    that time and now, plus GAME_LISTING_LOOK_AHEAD (sports_match._carrying()), and `started` says
+    the later was now, so the words name the same horizon the count uses. `unsure` is how many
+    carrying channels the guide does not mark live. Every kind is named."""
+    from .recorder import GAME_LISTING_LOOK_AHEAD
+    mins = int(GAME_LISTING_LOOK_AHEAD.total_seconds() // 60)
+    since = 'now' if started else f'{at}, the {one}\'s time in your guide'
+    if kind == sports_match.LISTING_CARRYING:
+        if not n:
+            where = f'to start by {until}, {mins} minutes after {since}, ' if at else ''
+            return (f'No channel lists it {where}the way a recording takes it. The sections below say where it is '
+                    'instead.')
+        when = (f'Listed to start by {until}, {mins} minutes after {since}, not as a replay, and not over.' if at
+                else f'Listed, not as a replay, and not over: this {one} has no time in your guide.')
+        doubt = f' The guide does not mark {_those(unsure, n)} live or a replay.' if unsure else ''
+        return (f'{when} A recording, an auto-record rule and a health check take the {one} from these, and the '
+                f'league page counts them.{doubt}')
+    if kind == sports_match.LISTING_LATER:
+        return (f'Listed, but starting after {until}, {mins} minutes after {since}. Each one counts as carrying it '
+                f'once its start is {mins} minutes away.')
+    if kind == sports_match.LISTING_AIRED:
+        return 'Listed at a time that is over, and not as a replay.'
+    if kind == sports_match.LISTING_REPLAY:
+        return 'Listed as a replay.'
+    if kind == sports_match.LISTING_LOOSER:
+        return (f'ChannelBin is less sure these are the {one}: each group says why. A recording does not take '
+                'them.')
+    raise ValueError(f'a listing kind with no intro: {kind!r}')
+
+
+def listings_view(event, league, cfg: dict, now: datetime, tz, h24: bool) -> dict:
+    """The listings dialog's sections for one game: every channel whose guide listing names it, each
+    once, under the first kind it fits (sports_match.listing_sections()), so the first section's number
+    is the league page's count and the sections add up to the cell's other channels. The carrying
+    section carries the game's channel summary (game_check.summaries(), the line under the count).
+    Read per click, never per row of the page."""
+    one = event_noun(league, event)
+    found = sports_match.listing_sections(event.id, tz, h24, now)
+    c = sports_match.game_counts([event.id], now).get(event.id)
+    from .recorder import GAME_LISTING_LOOK_AHEAD
+    at = format_local(event.guide_start, 'clock', tz=tz, h24=h24) if event.guide_start else ''
+    started = event.guide_start is not None and now > event.guide_start
+    until = (format_local(max(event.guide_start, now) + GAME_LISTING_LOOK_AHEAD, 'clock', tz=tz, h24=h24)
+             if event.guide_start else '')
+    unsure = (c['carrying'] - c['carrying_first']) if c else 0
+    s = game_check.summaries([event], cfg, now).get(event.id) if found['counts'][sports_match.LISTING_CARRYING] else None
+    sections = [{'kind': kind, 'title': LISTING_TITLES[kind], 'count': found['counts'][kind],
+                 'intro': _section_intro(kind, found['counts'][kind], unsure, at, until, started, one),
+                 'groups': found['sections'][kind]}
+                for kind in sports_match.LISTING_KINDS]
+    return {'every': found['every'], 'sections': sections,
+            'wrong': {'count': len({ch['channel_id'] for g in found['wrong'] for ch in g['channels']}),
+                      'groups': found['wrong']},
+            'summary': summary_view(s, league.name if league is not None else '', one, now) if s else None,
+            'one': one}
 
 
 # ---------------------------------------------------------------------------

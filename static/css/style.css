@@ -4945,10 +4945,16 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .sp-acts { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
 .sp-held { display: block; margin-top: 4px; }
 
-/* The listings dialog: one closed group per wording, the expand caret turned a quarter when open
-   (the Readiness rows' pattern), Wrong match on a group and on each channel. */
-.sp-dialog { max-width: 720px; }
+/* The listings dialog: a section per kind of listing (dev/changelog/1845), each holding one closed
+   group per wording, the expand caret turned a quarter when open (the Readiness rows' pattern),
+   Wrong match on a group and on each channel. The panel is .modal-xwide. */
 .sp-dialog-body { min-height: 2rem; }
+.sp-kind { border-top: 1px solid var(--border); margin-top: 14px; }
+.sp-kind:first-of-type { border-top: none; margin-top: 4px; }
+.sp-kind > .sp-h3 { margin-top: 14px; }
+.sp-kind-sum { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
+.sp-kind-sum .gsum { margin-top: 0; }
+.sp-also { display: block; color: var(--text-muted); font-size: var(--fs-xs); }
 .sp-intro { font-size: var(--fs-md); color: var(--text-muted); margin: 0 0 8px; }
 .sp-intro.sp-faint { color: var(--text-faint); font-size: var(--fs-sm); }
 .sp-group { border-top: 1px solid var(--border-soft); padding: 10px 0 6px; }
@@ -4963,7 +4969,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .sp-gline { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding-left: calc(.8rem + 6px); }
 .sp-why { color: var(--text-muted); font-size: var(--fs-sm); margin: 4px 0 6px; }
 .sp-gact, .sp-cact { display: flex; gap: 8px; align-items: center; flex: none; }
-.sp-group.rejected .sp-gtoggle .t, .sp-group.rejected .sp-chans { opacity: .55; }
 .sp-chans { padding: 2px 0 4px calc(.8rem + 6px); }
 .sp-chan {
   display: flex; justify-content: space-between; align-items: center; gap: 12px;

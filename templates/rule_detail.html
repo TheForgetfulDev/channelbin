@@ -130,7 +130,7 @@
             <tr>
               <td data-label="When" class="rl-when"><span class="day">{{ g.when.day }}</span>{{ g.when.time }}{% if g.when.was %}<span class="was tip-plain" data-tip="{{ g.when.was_tip }}">{{ g.when.was }}</span>{% endif %}</td>
               <td data-label="{{ sports.one | capitalize }}" class="rl-prog"><span class="t">{{ g.title }}</span>{% if g.postponed %}<span class="s text-warning">Postponed</span>{% endif %}{% if g.venue %}<span class="s">{{ g.venue }}</span>{% endif %}</td>
-              <td data-label="Where it&rsquo;s on" class="rl-prog rl-cell"><span class="{{ 't' if g.where.open else 'sp-none' }}">{{ g.where.text }}</span>{% if g.where.sub %}<span class="s">{{ g.where.sub }}</span>{% endif %}{% if g.where.also %}<span class="s{{ ' tip-plain' if g.where.also_tip else '' }}"{% if g.where.also_tip %} data-tip="{{ g.where.also_tip }}"{% endif %}>{{ g.where.also }}</span>{% endif %}</td>
+              <td data-label="Where it&rsquo;s on" class="rl-prog rl-cell"><span class="{{ 't' if g.where.open else 'sp-none' }}">{{ g.where.text }}</span>{% if g.where.sub %}<span class="s{{ ' tip-plain' if g.where.sub_tip else '' }}"{% if g.where.sub_tip %} data-tip="{{ g.where.sub_tip }}"{% endif %}>{{ g.where.sub }}</span>{% endif %}{% if g.where.also %}<span class="s{{ ' tip-plain' if g.where.also_tip else '' }}"{% if g.where.also_tip %} data-tip="{{ g.where.also_tip }}"{% endif %}>{{ g.where.also }}</span>{% endif %}</td>
               <td data-label="This rule" class="rl-prog rl-cell">{{ m.status_badge(g.rule.badge[0], g.rule.badge[1]) }}
                 {%- for sub in g.rule.subs %}
                 {%- if sub is string %}<span class="s">{{ sub }}</span>

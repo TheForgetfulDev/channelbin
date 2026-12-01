@@ -668,8 +668,9 @@ class HiddenTests(NameCase):
         self.assertEqual(sports_match.game_counts([event.id])[event.id]['channels'], 2)
         self.hide(hidden)
         self.assertEqual(sports_match.game_counts([event.id])[event.id]['channels'], 1)
-        (group,) = sports_match.listing_groups(event.id, None, False)
-        self.assertEqual([c['channel_id'] for c in group['channels']], [shown.id])
+        found = sports_match.listing_sections(event.id, None, False)
+        self.assertEqual([c['channel_id'] for groups in found['sections'].values() for g in groups
+                          for c in g['channels']], [shown.id])
 
 
 class SyncTriggerTests(NameCase):

@@ -1991,6 +1991,31 @@ def _carrying(now: datetime):
                   db.func.julianday(SportsMatch.program_start_time) <= db.func.max(db.func.julianday(start), at) + ahead))
 
 
+#: What a guide listing of a game is to it at a moment, in the order a channel is placed under: a
+#: channel with listings of several kinds is counted once, under the first (dev/changelog/1845).
+#: CARRYING is _carrying() exactly; LATER is strong, not a replay and not over, but starting past
+#: its horizon; AIRED is strong and not a replay, and over; REPLAY is a strong replay; LOOSER is a
+#: weak match, whatever its airing.
+LISTING_CARRYING = 'carrying'
+LISTING_LATER = 'later'
+LISTING_AIRED = 'aired'
+LISTING_REPLAY = 'replay'
+LISTING_LOOSER = 'looser'
+LISTING_KINDS = (LISTING_CARRYING, LISTING_LATER, LISTING_AIRED, LISTING_REPLAY, LISTING_LOOSER)
+
+
+def _kind_rank(now: datetime):
+    """A guide match's place in LISTING_KINDS at `now`, as a SQL expression over the match joined to
+    its SportsEvent: the one definition the league page's counts and the listings dialog share.
+    Carrying is tested first and is _carrying() itself, so the two never disagree."""
+    return db.case((_carrying(now), LISTING_KINDS.index(LISTING_CARRYING)),
+                   (SportsMatch.strength != SPORTS_MATCH_STRONG, LISTING_KINDS.index(LISTING_LOOSER)),
+                   (SportsMatch.airing == SPORTS_AIRING_REPLAY, LISTING_KINDS.index(LISTING_REPLAY)),
+                   (db.func.julianday(SportsMatch.program_stop_time) > db.func.julianday(now),
+                    LISTING_KINDS.index(LISTING_LATER)),
+                   else_=LISTING_KINDS.index(LISTING_AIRED))
+
+
 def carrying_channel_ids(event_id: int, now: datetime = None) -> set:
     """The channels game_counts() counts as `carrying` the game `event_id`, as ids."""
     return carrying_channels([event_id], now).get(event_id, set())
@@ -2028,40 +2053,58 @@ def carrying_ends(event_id: int, now: datetime = None) -> dict:
 
 
 def game_counts(event_ids: list, now: datetime = None) -> dict:
-    """{event id: {channels, carrying, carrying_first, first, replay, unknown, wrong}} in one grouped
-    query, over the listings still in the guide on channels not hidden. `channels` and the airings
-    count only listings not marked a wrong match; `wrong` counts those that are, so a game whose
-    every listing was marked still says so. A hide takes effect here at once: the matcher runs only
-    after a sync, a guide import or a schedule update, and hiding is none of them.
+    """{event id: {channels, carrying, carrying_first, kinds, first, replay, unknown, wrong}} in one
+    query, over the listings still in the guide on channels not hidden. `channels`, `kinds` and the
+    airings count only listings not marked a wrong match; `wrong` counts those that are, so a game
+    whose every listing was marked still says so. A hide takes effect here at once: the matcher runs
+    only after a sync, a guide import or a schedule update, and hiding is none of them.
 
     `channels` is every channel with a listing naming the game: weak matches, replays and other
     starts included. `carrying` is the channels Record, a rule and a game's health check take it
-    from (_carrying()). `carrying_first` is those whose listing the guide marks the live airing. The
-    page names both numbers, so neither is left for a person to explain (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM)."""
+    from (_carrying()). `carrying_first` is those whose listing the guide marks the live airing.
+    `kinds` is {LISTING_KINDS member: channels}, each channel under the first kind any of its
+    listings has, so the kinds add up to `channels` and `kinds['carrying']` is `carrying`: the
+    listings dialog's sections, in the cell's own numbers (dev/changelog/1845). `first`, `replay`
+    and `unknown` count listings. The page names every number, so none is left for a person to
+    explain (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM)."""
     if not event_ids:
         return {}
+    now = now or datetime.utcnow()
     ok = SportsMatch.rejected_at.is_(None)
-    carried = ok & _carrying(now or datetime.utcnow())
 
-    def n(airing):
+    def listings(airing):
         return db.func.sum(db.case(((ok & (SportsMatch.airing == airing)), 1), else_=0))
-
-    def distinct_channels(when):
-        return db.func.count(db.distinct(db.case((when, SportsMatch.channel_id), else_=None)))
-    rows = (db.session.query(
-        SportsMatch.event_id, distinct_channels(ok), distinct_channels(carried),
-        distinct_channels(carried & (SportsMatch.airing == SPORTS_AIRING_FIRST)),
-        n(SPORTS_AIRING_FIRST), n(SPORTS_AIRING_REPLAY), n(SPORTS_AIRING_UNKNOWN),
-        db.func.sum(db.case((ok, 0), else_=1)))
+    # One row per (game, channel): the channel's best kind over its listings not marked wrong (NULL
+    # when every one is), then the game's sums over its channels.
+    per_channel = (db.session.query(
+        SportsMatch.event_id.label('event_id'),
+        db.func.min(db.case((ok, _kind_rank(now)), else_=None)).label('rank'),
+        db.func.max(db.case((ok & _carrying(now) & (SportsMatch.airing == SPORTS_AIRING_FIRST), 1),
+                            else_=0)).label('carried_first'),
+        listings(SPORTS_AIRING_FIRST).label('first'), listings(SPORTS_AIRING_REPLAY).label('replay'),
+        listings(SPORTS_AIRING_UNKNOWN).label('unknown'),
+        db.func.sum(db.case((ok, 0), else_=1)).label('wrong'))
         .join(Channel, Channel.id == SportsMatch.channel_id)
         .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
         .filter(SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
                 SportsMatch.gone_since.is_(None), _offered())
-        .group_by(SportsMatch.event_id).all())
-    return {event_id: {'channels': channels, 'carrying': carrying, 'carrying_first': carrying_first,
-                       'first': int(first or 0), 'replay': int(replay or 0),
-                       'unknown': int(unknown or 0), 'wrong': int(wrong or 0)}
-            for event_id, channels, carrying, carrying_first, first, replay, unknown, wrong in rows}
+        .group_by(SportsMatch.event_id, SportsMatch.channel_id).subquery())
+
+    def ranked(i):
+        return db.func.sum(db.case((per_channel.c.rank == i, 1), else_=0))
+    rows = (db.session.query(
+        per_channel.c.event_id, db.func.count(per_channel.c.rank), db.func.sum(per_channel.c.carried_first),
+        db.func.sum(per_channel.c.first), db.func.sum(per_channel.c.replay), db.func.sum(per_channel.c.unknown),
+        db.func.sum(per_channel.c.wrong), *(ranked(i) for i in range(len(LISTING_KINDS))))
+        .group_by(per_channel.c.event_id).all())
+    out = {}
+    for event_id, channels, carried_first, first, replay, unknown, wrong, *by_kind in rows:
+        kinds = {k: int(n or 0) for k, n in zip(LISTING_KINDS, by_kind)}
+        out[event_id] = {'channels': channels, 'carrying': kinds[LISTING_CARRYING],
+                         'carrying_first': int(carried_first or 0), 'kinds': kinds,
+                         'first': int(first or 0), 'replay': int(replay or 0),
+                         'unknown': int(unknown or 0), 'wrong': int(wrong or 0)}
+    return out
 
 
 def _playable():
@@ -2248,19 +2291,24 @@ NAME_AIRING_BADGES = {SPORTS_AIRING_FIRST: ('b-done', 'Live'), SPORTS_AIRING_REP
 
 
 def name_counts(event_ids: list) -> dict:
-    """{event id: {channels, wrong}} for the event channels naming each event, in one grouped query.
-    `channels` leaves out the ones marked a wrong match and `wrong` counts them, as game_counts() does.
-    Kept apart from game_counts(), which every guide reader shares: a name match has no listing."""
+    """{event id: {channels, live, wrong}} for the event channels naming each event, in one grouped
+    query. `channels` leaves out the ones marked a wrong match and `wrong` counts them, as
+    game_counts() does; `live` is those of `channels` whose name does not say replay: a channel set
+    up for one game is almost always live, so only a name saying otherwise keeps "Live" off the
+    count (dev/changelog/1845). Kept apart from game_counts(), which every guide reader shares: a
+    name match has no listing."""
     if not event_ids:
         return {}
     ok = SportsMatch.rejected_at.is_(None)
     rows = (db.session.query(SportsMatch.event_id, db.func.sum(db.case((ok, 1), else_=0)),
+                             db.func.sum(db.case((ok & (SportsMatch.airing != SPORTS_AIRING_REPLAY), 1), else_=0)),
                              db.func.sum(db.case((ok, 0), else_=1)))
             .join(Channel, Channel.id == SportsMatch.channel_id)
             .filter(SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME,
                     SportsMatch.gone_since.is_(None), _offered())
             .group_by(SportsMatch.event_id).all())
-    return {event_id: {'channels': int(kept or 0), 'wrong': int(wrong or 0)} for event_id, kept, wrong in rows}
+    return {event_id: {'channels': int(kept or 0), 'live': int(live or 0), 'wrong': int(wrong or 0)}
+            for event_id, kept, live, wrong in rows}
 
 
 def _name_why(reason: str) -> str:
@@ -2291,37 +2339,98 @@ def name_rows(event_id: int) -> list:
             for m, name, category, acct_id, acct_name, acct_color in rows]
 
 
-def listing_groups(event_id: int, tz, h24: bool) -> list:
-    """An event's guide matches as the listings dialog shows them: one group per way a listing is
-    worded and aired, each with its channels, wrong matches included and flagged. Rows gone from the
-    guide and rows on a hidden channel are left out. Each channel carries the account it is on. One
-    query, whatever the size."""
-    rows = (db.session.query(SportsMatch, Channel.name, Channel.category_name, *_ACCOUNT_COLS)
+def _also_words(kind: str, airing: str, when: str, title: str = '') -> str:
+    """One more listing of a channel already placed, as its row names it: "at 9:30 PM", "as a replay
+    at 11:00 PM", "as a looser match at 7:00 PM", each with its own title when it is worded unlike
+    the listing the row is placed by ("at 7:55 PM as "Live PFL Gulls @ Bears"")."""
+    named = f' as "{title}"' if title else ''
+    if kind == LISTING_LOOSER:
+        return f'as a looser match at {when}{named}'
+    if airing == SPORTS_AIRING_REPLAY:
+        return f'as a replay at {when}{named}'
+    return f'at {when}{named}'
+
+
+def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict:
+    """An event's guide matches as the listings dialog shows them (dev/changelog/1845):
+    {sections: {kind: [group]}, counts: {kind: channels}, every, wrong: [group]}. Each channel not
+    marked wrong is placed once, under the first of LISTING_KINDS its listings have (the earliest
+    such listing), with its other listings named on its row (`also`), so `counts` is
+    game_counts()'s `kinds` and the sections add up to `every`. A group is one way a listing is
+    worded, aired and started, holding the channels placed by a listing of its kind; `wrong` groups
+    the listings a person marked a wrong match the same way. Wrong match has to reach every listing
+    whatever row it is named on: a group's `match_ids` are every listing of its wording not marked
+    wrong, a channel's placed elsewhere included, and a channel's `match_ids` are every listing its
+    row names. Rows gone from the guide and rows on a hidden channel are left out. Each channel
+    carries the account it is on. One query, whatever the size."""
+    from .fmt_utils import join_labels
+    now = now or datetime.utcnow()
+    rows = (db.session.query(SportsMatch, _kind_rank(now), Channel.name, Channel.category_name, *_ACCOUNT_COLS)
             .join(Channel, Channel.id == SportsMatch.channel_id)
             .join(Account, Account.id == Channel.account_id)
+            .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
             .filter(SportsMatch.event_id == event_id, SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
                     SportsMatch.gone_since.is_(None), _offered())
             .order_by(SportsMatch.program_start_time, Channel.name).all())
-    groups = {}
-    for m, name, category, acct_id, acct_name, acct_color in rows:
-        key = (m.program_title, m.program_sub_title, m.airing, m.program_start_time)
+    ok, marked = [], []
+    for m, rank, *rest in rows:
+        (marked if m.rejected_at is not None else ok).append((m, LISTING_KINDS[rank], *rest))
+    by_channel = defaultdict(list)
+    for row in ok:
+        by_channel[row[0].channel_id].append(row)
+    best = {cid: min(own, key=lambda r: (LISTING_KINDS.index(r[1]), r[0].program_start_time))
+            for cid, own in by_channel.items()}
+    when = {}
+
+    def clock(at):
+        if at not in when:
+            when[at] = format_local(at, 'clock', tz=tz, h24=h24)
+        return when[at]
+
+    def wording(m):
+        return m.program_title, m.program_sub_title, m.airing, m.program_start_time
+    by_wording = defaultdict(list)
+    for m, _kind, *_rest in ok:
+        by_wording[wording(m)].append(m.id)
+
+    def place(groups, m, kind, name, category, acct_id, acct_name, acct_color, also='', ids=None):
+        key = (kind,) + wording(m)
         g = groups.get(key)
         if g is None:
             g = groups[key] = {'title': m.program_title or '', 'sub': m.program_sub_title or '', 'airing': m.airing,
-                               'airing_label': AIRING_LABELS[m.airing],
-                               'start': m.program_start_time,
-                               'when': format_local(m.program_start_time, 'clock', tz=tz, h24=h24),
-                               'reason': m.reason, 'strength': m.strength, 'channels': []}
-        if m.strength == SPORTS_MATCH_WEAK:
-            g['strength'] = SPORTS_MATCH_WEAK
+                               'airing_label': AIRING_LABELS[m.airing], 'kind': kind,
+                               'start': m.program_start_time, 'when': clock(m.program_start_time),
+                               'reason': m.reason, 'channels': [],
+                               'match_ids': by_wording.get(wording(m)) or []}
         g['channels'].append({'id': m.id, 'channel_id': m.channel_id, 'name': name, 'category': category or '',
-                              'account': {'id': acct_id, 'name': acct_name, 'color': acct_color},
-                              'wrong': m.rejected_at is not None})
-    out = sorted(groups.values(), key=lambda g: (-len(g['channels']), g['start']))
-    for g in out:
-        g['start'] = g['start'].isoformat()
-        g['all_wrong'] = all(c['wrong'] for c in g['channels'])
-    return out
+                              'account': {'id': acct_id, 'name': acct_name, 'color': acct_color}, 'also': also,
+                              'match_ids': ids or [m.id]})
+
+    groups = {}
+    for m, kind, *rest in ok:
+        if best[m.channel_id][0] is not m:
+            continue
+        others = [o_k for o_k in by_channel[m.channel_id] if o_k[0] is not m]
+        words = [_also_words(k, o.airing, clock(o.program_start_time),
+                             o.program_title if (o.program_title, o.program_sub_title) !=
+                             (m.program_title, m.program_sub_title) else '')
+                 for o, k, *_r in others]
+        place(groups, m, kind, *rest, also=f'Also listed {join_labels(words)}' if words else '',
+              ids=[m.id] + [o.id for o, *_r in others])
+    wrong = {}
+    for m, kind, *rest in marked:
+        place(wrong, m, kind, *rest)
+    for g in wrong.values():
+        g['match_ids'] = [c['id'] for c in g['channels']]
+
+    def ordered(gs):
+        out = sorted(gs, key=lambda g: (-len(g['channels']), g['start']))
+        for g in out:
+            g['start'] = g['start'].isoformat()
+        return out
+    sections = {k: ordered([g for g in groups.values() if g['kind'] == k]) for k in LISTING_KINDS}
+    counts = {k: sum(len(g['channels']) for g in sections[k]) for k in LISTING_KINDS}
+    return {'sections': sections, 'counts': counts, 'every': len(best), 'wrong': ordered(list(wrong.values()))}
 
 
 def skipped_listings(event_id: int, tz, h24: bool, skip_rules=None, one: str = None) -> list:

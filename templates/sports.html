@@ -98,7 +98,7 @@
         <span class="day">{{ r.next.day }}</span> {{ r.next.time or 'time not listed' }}
         <span class="game">{{ r.next.game }}</span>
         {% if r.next.where %}<span class="sub">{{ r.next.where }}</span>{% endif %}
-        {% if r.next_guide %}<span class="sub">{{ r.next_guide.text }}{% if r.next_guide.sub %}. {{ r.next_guide.sub }}{% endif %}</span>{% endif %}
+        {% if r.next_guide %}<span class="sub">{{ r.next_guide.text }}{% if r.next_guide.sub %}. {% if r.next_guide.sub_tip %}<span class="tip-plain" data-tip="{{ r.next_guide.sub_tip }}">{{ r.next_guide.sub }}</span>{% else %}{{ r.next_guide.sub }}{% endif %}{% endif %}</span>{% endif %}
         {{ game_summary(r.next_summary) }}
         {% else %}
         {{ r.no_game[0] }}<span class="sub">{{ r.no_game[1] }}</span>
