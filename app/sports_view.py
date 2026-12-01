@@ -350,6 +350,9 @@ def list_context() -> dict:
             'edge': edge, 'rank': rank, 'tip': tip, 'followed': bool(lfollows),
             'summary': _follow_text(league, lfollows, teams, plural) if lfollows else (league.sport or 'Not followed'),
             'next': nxt, 'next_sort': _sort_key(first),
+            # Run a health check on the next game (dev/changelog/1835): its dialog says whether
+            # the guide lists it yet, so nothing more is read per row here.
+            'next_id': first.id if first is not None else None, 'one': one,
             'no_game': tuple(text.format(many=plural) for text in NO_GAME_HEAD[status]),
             'count': len(mine) if lfollows else 0,
             'updated': ago(updated, now), 'updated_at': format_local(updated, 'day_datetime', none_value='', tz=tz, h24=h24),

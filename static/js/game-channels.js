@@ -82,7 +82,8 @@ function gcTable(data, marks, expanded) {
 function gcStatus(data) {
   if (data.running) {
     const at = data.channels.find((c) => c.id === data.running.channel_id);
-    return `<p class="gc-progress">Checking ${Math.min(data.running.done + 1, data.max_checks)} of up to ${data.max_checks}${at ? `: ${escHtml(at.name)}${at.account ? ` (${escHtml(at.account.name)})` : ''}` : ''}</p>`;
+    const most = data.running.total || data.max_checks;
+    return `<p class="gc-progress">Checking ${Math.min(data.running.done + 1, most)} of up to ${most}${at ? `: ${escHtml(at.name)}${at.account ? ` (${escHtml(at.account.name)})` : ''}` : ''}</p>`;
   }
   if (data.last) {
     return `<p class="sp-intro">${escHtml(`${data.last.manual ? 'Checked' : 'Checked on its own'} ${fmtAgo(new Date(data.last.at))}.`)} ${escHtml(data.last.summary)}</p>`;
@@ -135,7 +136,7 @@ function gcMarks(a) {
   return m;
 }
 
-// One open list: where it draws, how it asks again, and Check channels. `opts.recording` is the
+// One open list: where it draws, how it asks again, and Check now (the recording's card). `opts.recording` is the
 // recording page's card; otherwise the dialog with the answer above the rows.
 function gcList(eventId, region, opts = {}) {
   const st = { data: null, answer: null, expanded: false, timer: null, closed: false };
@@ -189,11 +190,212 @@ function gcList(eventId, region, opts = {}) {
   };
 }
 
+/* A game's health check you set up (dev/changelog/1835, mockup 71): a health check profile, and
+   how far it goes - check X channels, until X work at the league's recording quality, or until X
+   work on at least Y accounts, at most N checks. Opened from Run a health check on a league
+   page's game rows and Sports Schedules, and from the foot of the game's channel list. The
+   numbers are checked again by the server (game_check.plan_from()); nothing here caps them. On
+   start the game's channel list opens and follows the check. Rule names are the server's
+   game_check.RULE_*. */
+const GK_CHECKS = 'checks';
+const GK_WORKING = 'working';
+const GK_ACCOUNTS = 'accounts';
+
+// Seconds a run of `n` checks takes at least, walked as the server walks it
+// (channel_tester._game_check_walk): an account rests `waitSec` after its check before it is asked
+// again, and the next channel in order on a rested account goes first, so with several accounts
+// the checks stagger and rarely wait. `order` is each channel's account id in the order tried.
+// Each check counts its watch time only; connecting adds to it, hence "at least".
+function gkRunSeconds(order, n, durSec, waitSec) {
+  const pending = order.slice();
+  const rested = new Map();
+  let t = 0;
+  for (let done = 0; done < n && pending.length; done++) {
+    let best = 0;
+    let bestLeft = Infinity;
+    for (let i = 0; i < pending.length && bestLeft > 0; i++) {
+      const at = rested.get(pending[i]);
+      const left = at === undefined ? 0 : Math.max(waitSec - (t - at), 0);
+      if (left < bestLeft) { best = i; bestLeft = left; }
+    }
+    const [acct] = pending.splice(best, 1);
+    t += bestLeft + durSec;
+    rested.set(acct, t);
+  }
+  return t;
+}
+
+async function openGameCheck(eventId) {
+  let setup;
+  try {
+    setup = await jsonFetch(`/api/sports/events/${eventId}/check`);
+  } catch (err) {
+    showToast(err.message, { type: 'warning' });
+    return;
+  }
+  const reach = setup.reach;
+  const d = setup.defaults;
+  const one = setup.one;
+  const st = { rule: d.rule, count: d.count, accounts: d.accounts, max: d.max_checks, profile: '' };
+  const body = document.createElement('div');
+  const num = (id, value, label) => `<input type="number" id="${id}" min="1" step="1" inputmode="numeric" value="${value}" aria-label="${escHtml(label)}">`;
+  const left = reach.left_out
+    ? ` ${counted(reach.left_out, 'other')} ${reach.left_out === 1 ? 'is' : 'are'} left out: switched off for health checks, or on an account that is blocked or switched off.`
+    : '';
+  const profiles = setup.profiles.map((p) => `<option value="${p.id === null ? '' : p.id}">${escHtml(p.name)}</option>`).join('');
+  const RULE_LABEL = {
+    [GK_CHECKS]: 'It has checked a number of channels',
+    [GK_WORKING]: "Enough work at the league's quality",
+    [GK_ACCOUNTS]: 'Enough work, across accounts',
+  };
+  // What the chosen rule does, in a sentence under it. Every rule is named.
+  const ruleMeta = (rule) => {
+    if (rule === GK_CHECKS) return 'Checks that many channels, whatever they find.';
+    if (rule === GK_WORKING) return escHtml(setup.quality);
+    if (rule === GK_ACCOUNTS) return 'Counts the working channels once they are on enough different accounts, so one account going down does not take them all.';
+    throw new Error(`a rule the dialog does not name: ${rule}`);
+  };
+  body.innerHTML =
+    `<div class="notice notice-info">Checks the channels carrying this ${escHtml(one)} one at a time, from the ones a recording would start on down its order, moving on to another account while one rests between checks. Every check counts toward the channel's health score, whether it works or not.</div>` +
+    (reach.why
+      ? `<div class="notice notice-warn">${escHtml(reach.why)}</div>`
+      : `<p class="sp-intro">${escHtml(`${counted(reach.channels, 'channel')} carrying it can be checked, on ${counted(reach.accounts, 'account')}.${left}`)}</p>`) +
+    '<fieldset class="gd-fset"><div class="gd-fset-head">How far it goes</div>' +
+    fieldRow({ label: 'Stop when', meta: `<span id="gk-rule-meta">${ruleMeta(st.rule)}</span>`,
+      control: `<select id="gk-rule">${[GK_CHECKS, GK_WORKING, GK_ACCOUNTS].map((r) =>
+        `<option value="${r}"${r === st.rule ? ' selected' : ''}>${escHtml(RULE_LABEL[r])}</option>`).join('')}</select>` }) +
+    fieldRow({ id: 'checks', sub: true, label: 'Channels to check',
+      control: `<div class="gk-pair">${num('gk-checks', Math.max(d.max_checks, d.count), 'Channels to check')}<button type="button" class="btn btn-sm" data-gk="all"${reach.channels ? '' : ' disabled'}>All ${reach.channels}</button></div>` }) +
+    fieldRow({ id: 'count', sub: true, label: 'Working channels to find', control: num('gk-count', d.count, 'Working channels to find') }) +
+    fieldRow({ id: 'accounts', sub: true, label: 'On at least this many accounts', control: num('gk-accounts', d.accounts, 'On at least this many accounts') }) +
+    fieldRow({ id: 'max', sub: true, label: 'At most this many checks', meta: 'It stops here even when it has not found enough.',
+      control: num('gk-max', d.max_checks, 'At most this many checks') }) +
+    '</fieldset>' +
+    '<fieldset class="gd-fset"><div class="gd-fset-head">Health check</div>' +
+    fieldRow({ label: 'Profile',
+      meta: 'How long each channel is watched and how hard a check tries to connect. Unset options fall back to your global defaults. ' +
+        `Profiles are made under <a href="${escHtml(setup.profiles_url)}" target="_blank" rel="noopener">Health Check Profiles</a>.`,
+      control: `<select id="gk-profile">${profiles}</select>` }) +
+    fieldRow({ full: true, label: 'What this will do', meta: '<div id="gk-readout"></div>' }) +
+    '</fieldset>';
+
+  const $ = (sel) => body.querySelector(sel);
+  const whole = (v) => (/^\d+$/.test(String(v).trim()) && Number(v) >= 1 ? Number(v) : null);
+  const read = () => {
+    st.rule = $('#gk-rule').value;
+    st.count = whole($(st.rule === GK_CHECKS ? '#gk-checks' : '#gk-count').value);
+    st.accounts = whole($('#gk-accounts').value);
+    st.max = whole($('#gk-max').value);
+    st.profile = $('#gk-profile').value;
+  };
+  // Why Start cannot be pressed, or ''. The server asks the same (game_check.plan_from()).
+  const problem = () => {
+    if (reach.why) return reach.why;
+    if (st.count === null) return 'The number of channels must be a whole number of 1 or more.';
+    if (st.rule === GK_CHECKS) return '';
+    if (st.max === null) return 'The most checks it makes must be a whole number of 1 or more.';
+    if (st.max < st.count) return `Finding ${counted(st.count, 'working channel')} takes at least ${counted(st.count, 'check')}.`;
+    if (st.rule === GK_ACCOUNTS) {
+      if (st.accounts === null) return 'The number of accounts must be a whole number of 1 or more.';
+      if (st.accounts > st.count) return `${counted(st.count, 'working channel')} cannot be on ${counted(st.accounts, 'different account')}.`;
+    }
+    return '';
+  };
+  const profileOf = () => setup.profiles.find((p) => String(p.id === null ? '' : p.id) === st.profile) || setup.profiles[0];
+  const closing = () => {
+    const p = profileOf();
+    const most = st.rule === GK_CHECKS ? st.count : st.max;
+    if (!most || !reach.channels) return '';
+    const n = Math.min(most, reach.channels);
+    const secs = gkRunSeconds(reach.order, n, p.settings.test_duration_seconds, p.settings.wait_between_channels_seconds);
+    const upTo = st.rule === GK_CHECKS ? '' : 'up to ';
+    const spread = reach.accounts > 1
+      ? ` It moves between your ${reach.accounts} accounts, so a check rarely waits out an account's pause.`
+      : ` All of them are on one account, so each check waits ${p.settings.wait_between_channels_seconds}s after the last.`;
+    const short = st.rule === GK_ACCOUNTS && st.accounts > reach.accounts
+      ? ` Only ${counted(reach.accounts, 'account')} can be reached, so it cannot find working channels on ${st.accounts}.` : '';
+    // ccDurationPhrase (check-modal.js) is the group check's wording; this counts watching and
+    // pauses only, and connecting adds to every check.
+    return `It makes ${upTo}${counted(n, 'check')}: <strong>${escHtml(ccDurationPhrase(secs))}</strong> of watching and pauses, more with connecting.${escHtml(spread)}` +
+      (most > reach.channels ? ` ${escHtml(`Only ${counted(reach.channels, 'channel')} can be checked, so it stops there.`)}` : '') +
+      escHtml(short);
+  };
+  let startBtn = null;
+  let note = null;
+  const show = (id, on) => { $(`[data-frow="${id}"]`).style.display = on ? '' : 'none'; };
+  const paint = () => {
+    read();
+    show('checks', st.rule === GK_CHECKS);
+    show('count', st.rule !== GK_CHECKS);
+    show('accounts', st.rule === GK_ACCOUNTS);
+    show('max', st.rule !== GK_CHECKS);
+    $('#gk-rule-meta').innerHTML = ruleMeta(st.rule);
+    $('#gk-readout').innerHTML = ccProfileReadout(profileOf(), closing());
+    const why = problem();
+    if (startBtn) startBtn.disabled = !!why;
+    if (note) note.textContent = why || (setup.busy ? 'The tester is busy with something else right now; Start says what.' : '');
+  };
+  body.addEventListener('input', paint);
+  body.addEventListener('change', paint);
+  body.addEventListener('click', (e) => {
+    if (e.target.closest('[data-gk="all"]')) {
+      $('#gk-checks').value = reach.channels;
+      paint();
+    }
+  });
+
+  const start = async (close) => {
+    read();
+    const why = problem();
+    if (why) { showToast(why, { type: 'warning' }); return; }
+    const payload = { rule: st.rule, count: st.count, profile_id: st.profile === '' ? null : Number(st.profile) };
+    if (st.rule !== GK_CHECKS) payload.max_checks = st.max;
+    if (st.rule === GK_ACCOUNTS) payload.accounts = st.accounts;
+    // Held while the request is out, so a second press cannot start a second run.
+    startBtn.disabled = true;
+    try {
+      await jsonFetch(`/api/sports/events/${eventId}/check`, { method: 'POST', body: JSON.stringify(payload) });
+    } catch (err) {
+      showToast(err.message, { type: 'warning' });
+      paint();
+      return;
+    }
+    close();
+    showToast('Checking the channels now. The list shows each one as it goes.');
+    openGameChannels(eventId);
+  };
+  const overlay = buildModal({
+    title: `Health check: ${setup.game}`,
+    panelClass: 'modal-wide',
+    body,
+    footNote: ' ',
+    footer: [
+      { label: 'Cancel', class: 'btn', onClick: (close) => close() },
+      { label: 'Start check', class: 'btn btn-primary', onClick: (close) => { start(close); return false; } },
+    ],
+  });
+  startBtn = overlay.querySelector('.modal-foot .btn-primary');
+  note = overlay.querySelector('.modal-foot-note');
+  paint();
+}
+
+/* Run a health check on a league page's game rows and Sports Schedules' league rows: the
+   button carries data-event, or data-why when the game cannot be checked yet. */
+function gameCheck(el, e) {
+  e?.preventDefault?.();
+  if (el.dataset.why) { showToast(el.dataset.why, { type: 'warning' }); return; }
+  openGameCheck(el.dataset.event);
+}
+
 /* Channel it would use: the game's channel list in a dialog. */
-async function channelNow(el, e) {
+function channelNow(el, e) {
   const d = el.dataset;
   if (d.why) { showToast(d.why, { type: 'warning' }); return; }
   e?.preventDefault?.();
+  openGameChannels(d.event);
+}
+
+async function openGameChannels(eventId) {
   const region = document.createElement('div');
   region.className = 'sp-dialog-body';
   region.innerHTML = '<p class="sp-intro">Loading the channels carrying this game...</p>';
@@ -205,19 +407,20 @@ async function channelNow(el, e) {
     body: region,
     footer: [
       { label: 'Close', class: 'btn' },
-      { label: 'Check channels', class: 'btn btn-primary', onClick: () => { list.check(); return false; } },
+      // The setup takes the dialog's place, and the list comes back once the check starts.
+      { label: 'Run a health check...', class: 'btn btn-primary', onClick: (close) => { close(); openGameCheck(eventId); return false; } },
     ],
     onClose: () => list && list.close(),
   });
   checkBtn = overlay.querySelector('.modal-foot .btn-primary');
-  list = gcList(d.event, region, {
+  list = gcList(eventId, region, {
     onState: (running, broken = false) => {
       checkBtn.disabled = running || broken || !list.st.data.channels.length;
-      checkBtn.textContent = running ? 'Checking...' : 'Check channels';
+      checkBtn.textContent = running ? 'Checking...' : 'Run a health check...';
     },
   });
   const [answer] = await Promise.all([
-    jsonFetch(`/api/sports/events/${d.event}/channel-now`).catch(() => null),
+    jsonFetch(`/api/sports/events/${eventId}/channel-now`).catch(() => null),
     list.load(),
   ]);
   list.setAnswer(answer);

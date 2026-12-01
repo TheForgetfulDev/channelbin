@@ -130,10 +130,12 @@
                   {% if h.can_stop %}<div class="sep"></div><button class="menu-item danger" data-act="stop-rec" data-rec="{{ h.id }}" data-rec-name="{{ h.name }}">Stop recording</button>{% endif %}
                 </div></span>
                 {%- elif g.record %}<button class="btn btn-sm{{ ' disabled' if g.record.why else '' }}" data-act="record" data-event="{{ g.id }}"{% if g.record.why %} aria-disabled="true" data-why="{{ g.record.why }}"{% endif %}>{{ icon('record') }}{{ g.record.label }}</button>{% endif -%}
-                {#- What it would record and play from if it started now (dev/changelog/1639): asked on
-                    click, never per row, and only once the guide has found the game. -#}
+                {#- What it would record and play from if it started now (dev/changelog/1639), in the
+                    menu, and a health check of its channels you set up (dev/changelog/1835, mockup 71):
+                    asked on click, never per row, and only once the guide has found the game. -#}
                 {%- set cn_why = '' if g.guide.open else g.guide.text ~ ', so there is no channel to show.' %}
-                <button class="btn btn-sm{{ ' disabled' if cn_why else '' }}" data-act="channel-now" data-event="{{ g.id }}"{% if cn_why %} aria-disabled="true" data-why="{{ cn_why }}"{% endif %}>Channel it would use</button>
+                {%- set gk_why = '' if g.guide.open else g.guide.text ~ ', so there are no channels to check yet.' %}
+                <button class="btn btn-sm{{ ' disabled' if gk_why else '' }}" data-act="game-check" data-event="{{ g.id }}"{% if gk_why %} aria-disabled="true" data-why="{{ gk_why }}"{% endif %}>Run a health check</button>
                 <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
                 <div class="menu pop-left">
                   {% if g.search and g.search.url %}<a class="menu-item" href="{{ g.search.url }}">Search programs {{ icon('forward') }}</a>{% elif g.search %}<button class="menu-item disabled" data-act="search-why" data-why="{{ g.search.why }}" aria-disabled="true">Search programs</button>{% endif %}
@@ -142,6 +144,7 @@
                   {% if g.search %}<div class="sep"></div>{% endif %}
                   <button class="menu-item" data-act="listings" data-event="{{ g.id }}" data-name="{{ g.game }}" data-names-only="{{ 1 if g.guide.names_only else 0 }}"{{ ' disabled' if not g.guide.open else '' }}>{{ 'Event channels naming it' if g.guide.names_only else 'Listings on your guide' }}</button>
                   <button class="menu-item{{ ' disabled' if cn_why else '' }}" data-act="channel-now" data-event="{{ g.id }}"{% if cn_why %} aria-disabled="true" data-why="{{ cn_why }}"{% endif %}>Channel it would use</button>
+                  <button class="menu-item{{ ' disabled' if gk_why else '' }}" data-act="game-check" data-event="{{ g.id }}"{% if gk_why %} aria-disabled="true" data-why="{{ gk_why }}"{% endif %}>Run a health check&hellip;</button>
                   {% if g.live %}{% set lv = g.live %}<button class="menu-item tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="{{ 1 if lv.on else 0 }}" data-message="{{ lv.message }}" data-channels="{{ lv.channels | tojson | forceescape }}"{% if lv.why %} data-why="{{ lv.why }}"{% endif %} data-tip="{{ lv.tip }}">{{ 'Stop broadcast' if lv.on else 'Start broadcast' }}</button>{% endif %}
                   <a class="menu-item" href="{{ g.tsdb_url }}" target="_blank" rel="noopener">View on TheSportsDB {{ icon('forward') }}</a>
                 </div></span></span></td>
@@ -356,6 +359,7 @@ const GUIDE_CONFIG = {
 <script src="{{ url_for('static', filename='js/live-preview.js') }}"
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/live-now.js') }}"></script>
+<script src="{{ url_for('static', filename='js/check-modal.js') }}"></script>
 <script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sports.js') }}"></script>
 {% endblock %}

@@ -110,6 +110,9 @@
           <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for {{ r.name }}">{{ icon('more') }}</button>
           <div class="menu pop-left">
             {% if r.followed %}
+            {#- A health check of the next game's channels (dev/changelog/1835, mockup 71); its dialog
+                says when the guide does not list the game yet. -#}
+            {% if r.next_id %}<button class="menu-item" data-act="game-check" data-event="{{ r.next_id }}">Run a health check on the next {{ r.one }}&hellip;</button>{% endif %}
             {% if r.has_teams %}<button class="menu-item" data-act="teams">Change teams&hellip;</button>{% endif %}
             <button class="menu-item" data-act="stop">Stop following</button>
             {% else %}
@@ -139,5 +142,7 @@
 
 {% block scripts %}
 <script type="application/json" id="sports-boot">{{ add_config | tojson }}</script>
+<script src="{{ url_for('static', filename='js/check-modal.js') }}"></script>
+<script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sports.js') }}"></script>
 {% endblock %}

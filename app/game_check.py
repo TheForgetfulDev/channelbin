@@ -41,6 +41,15 @@ STOP_MAX_CHECKS = 'max_checks'
 STOP_TIME = 'time'
 STOP_END = 'end'
 STOP_STOPPED = 'stopped'         # a person pressed Stop on the tester
+STOP_COUNT = 'count'             # checked as many channels as a Plan of RULE_CHECKS asked for
+STOP_YIELD = 'yield'             # left the tester for a recording's check or a health check due soon
+
+# What a pass looks for before it stops (Plan.rule, dev/changelog/1835). Every rule is named
+# wherever one is read.
+RULE_CHECKS = 'checks'           # check `count` channels
+RULE_WORKING = 'working'         # until `count` work, in the league's recording quality when it has one
+RULE_ACCOUNTS = 'accounts'       # until `count` work, on at least `accounts` different accounts
+RULES = (RULE_CHECKS, RULE_WORKING, RULE_ACCOUNTS)
 
 
 @dataclass
@@ -55,11 +64,13 @@ class Candidate:
 
 @dataclass
 class Turn:
-    """What one candidate's turn came to."""
+    """What one candidate's turn came to. `rank` is the candidate's place in the order (a pass that
+    staggers its checks across accounts takes them out of it)."""
     candidate: Candidate
     outcome: str
     reason: str = ''
     test_id: Optional[int] = None
+    rank: int = 0
 
 
 @dataclass
@@ -75,7 +86,9 @@ class Pass:
         return self.quality is not None and self.quality.passes(t.candidate.channel_id)
 
     def working_any(self) -> List[Turn]:
-        return [t for t in self.turns if t.outcome in (OUTCOME_PASSED, OUTCOME_RECENT)]
+        """The turns that worked, best-ranked first whatever order they were checked in."""
+        return sorted((t for t in self.turns if t.outcome in (OUTCOME_PASSED, OUTCOME_RECENT)),
+                      key=lambda t: t.rank)
 
     def working(self) -> List[Turn]:
         """The turns that worked in a format the league's recording quality keeps."""
@@ -103,6 +116,133 @@ def settings(cfg: dict) -> dict:
             for k in ('enabled', 'lead_minutes', 'passing_wanted', 'max_checks')}
 
 
+@dataclass(frozen=True)
+class Plan:
+    """How far a pass goes (dev/changelog/1835): its `rule`, the `count` it looks for, the
+    `accounts` those must span under RULE_ACCOUNTS, and `max_checks`, the most checks it makes
+    while looking (RULE_CHECKS' ceiling is its own count). `compare_formats` keeps a pass under a
+    league quality choice that compares formats (PassJudge.compares) checking to its ceiling, since
+    it can only rank what it has measured; a person's own numbers turn it off, so the pass stops at
+    what they asked for. `profile_name` names the health check profile its checks run on, '' for
+    the global settings."""
+    rule: str
+    count: int
+    accounts: int = 1
+    max_checks: int = 0
+    compare_formats: bool = False
+    profile_id: Optional[int] = None
+    profile_name: str = ''
+
+    @property
+    def ceiling(self) -> int:
+        if self.rule == RULE_CHECKS:
+            return self.count
+        if self.rule in (RULE_WORKING, RULE_ACCOUNTS):
+            return self.max_checks
+        raise ValueError(f'a rule Plan.ceiling does not name: {self.rule!r}')
+
+    def reached(self, p: 'Pass') -> bool:
+        """True once `p` has what this plan looks for."""
+        if self.rule == RULE_CHECKS:
+            return p.checked() >= self.count
+        if self.rule == RULE_WORKING:
+            return len(p.working()) >= self.count
+        if self.rule == RULE_ACCOUNTS:
+            return len(p.working()) >= self.count and len(p.working_accounts()) >= self.accounts
+        raise ValueError(f'a rule Plan.reached() does not name: {self.rule!r}')
+
+    @property
+    def done_stop(self) -> str:
+        """The stop a pass that reached this plan ends on."""
+        if self.rule == RULE_CHECKS:
+            return STOP_COUNT
+        if self.rule in (RULE_WORKING, RULE_ACCOUNTS):
+            return STOP_ENOUGH
+        raise ValueError(f'a rule Plan.done_stop does not name: {self.rule!r}')
+
+    def target_words(self, inside: str = '') -> str:
+        """What the plan looks for, as the object of "short of the ..." and "set to check ...".
+        `inside` is the format phrase (" in 1080p, 60 fps") when the league has one."""
+        if self.rule == RULE_CHECKS:
+            return counted(self.count, 'channel')
+        if self.rule == RULE_WORKING:
+            return f'{self.count} working{inside}'
+        if self.rule == RULE_ACCOUNTS:
+            if self.accounts >= self.count:
+                return f'{self.count}{inside} on different accounts'
+            return f'{self.count}{inside} on at least {counted(self.accounts, "account")}'
+        raise ValueError(f'a rule Plan.target_words() does not name: {self.rule!r}')
+
+    def setup_words(self) -> str:
+        """A person's choices in a sentence, for the summary of the check they started."""
+        profile = (f'the health check profile "{self.profile_name}"' if self.profile_name
+                   else 'the global health check settings')
+        if self.rule == RULE_CHECKS:
+            how = f'set to check {counted(self.count, "channel")}'
+        elif self.rule == RULE_WORKING:
+            how = f'set to check until {self.count} worked, at most {counted(self.max_checks, "check")}'
+        elif self.rule == RULE_ACCOUNTS:
+            spread = ('different accounts' if self.accounts >= self.count
+                      else f'at least {counted(self.accounts, "account")}')
+            how = (f'set to check until {self.count} worked on {spread}, '
+                   f'at most {counted(self.max_checks, "check")}')
+        else:
+            raise ValueError(f'a rule Plan.setup_words() does not name: {self.rule!r}')
+        return f'It ran on {profile}, {how}.'
+
+
+def default_plan(cfg: dict) -> Plan:
+    """The plan the automatic checks run on: channel_testing.game_check's passing_wanted working
+    on as many different accounts, at most max_checks checks."""
+    opts = settings(cfg)
+    wanted = int(opts['passing_wanted'])
+    return Plan(RULE_ACCOUNTS, wanted, wanted, int(opts['max_checks']), compare_formats=True)
+
+
+def _whole(value) -> Optional[int]:
+    """`value` as a positive whole number, or None."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def plan_from(data: dict) -> tuple:
+    """(Plan, None) for a person's choices, or (None, why) when one is not usable. `data` holds
+    `rule`, `count`, `accounts` (RULE_ACCOUNTS), `max_checks` (every rule but RULE_CHECKS) and
+    `profile_id` (None for the global settings). No number has a ceiling: a person may check every
+    channel carrying a game. Reads the profile."""
+    from . import db
+    from .database import HealthCheckProfile
+    rule = data.get('rule')
+    if rule not in RULES:
+        return None, 'Choose how far the check goes.'
+    count = _whole(data.get('count'))
+    if count is None:
+        return None, 'The number of channels must be a whole number of 1 or more.'
+    accounts, max_checks = 1, count
+    if rule == RULE_ACCOUNTS:
+        accounts = _whole(data.get('accounts'))
+        if accounts is None:
+            return None, 'The number of accounts must be a whole number of 1 or more.'
+        if accounts > count:
+            return None, (f'{counted(count, "working channel")} cannot be on '
+                          f'{counted(accounts, "different account")}.')
+    if rule in (RULE_WORKING, RULE_ACCOUNTS):
+        max_checks = _whole(data.get('max_checks'))
+        if max_checks is None:
+            return None, 'The most checks it makes must be a whole number of 1 or more.'
+        if max_checks < count:
+            return None, (f'Finding {counted(count, "working channel")} takes at least '
+                          f'{counted(count, "check")}, so it cannot stop at {max_checks}.')
+    pid, name = data.get('profile_id'), ''
+    if pid is not None:
+        profile = db.session.get(HealthCheckProfile, pid) if _whole(pid) else None
+        if profile is None:
+            return None, 'That health check profile no longer exists.'
+        name = profile.name
+    return Plan(rule, count, accounts, max_checks, profile_id=pid, profile_name=name), None
+
+
 def is_last_pass(start: datetime, now: datetime) -> bool:
     """True when a pass firing at `now` for a recording starting at `start` gets no second."""
     return start - now <= LAST_PASS_LEAD + _LAST_PASS_SLACK
@@ -123,16 +263,69 @@ def candidates(rec, first_id: Optional[int], cfg: dict, now: datetime) -> List[C
     return out
 
 
-def event_candidates(event, cfg: dict, now: datetime, exclude_ids=frozenset()) -> List[Candidate]:
+def event_candidates(event, cfg: dict, now: datetime, exclude_ids=frozenset(),
+                     judged: bool = False) -> List[Candidate]:
     """The channels to check for a game nobody's recording is being checked for: the game's
     channels in the order a recording of it would start on them and move along them
     (recorder.event_failover_channels()), left out as candidates() leaves them out, blocks read
-    as of now. `exclude_ids` are left out too (the channel a running recording holds)."""
+    as of now. `exclude_ids` are left out too (the channel a running recording holds).
+
+    `judged` gives the list the league's recording quality (PassJudge), for a person's health
+    check that looks for channels working at it (dev/changelog/1835). Without it there is no
+    recording, so no recording quality: the automatic check of a game nobody records stops as it
+    always has (dev/changelog/1807)."""
     from .recorder import event_failover_channels
     found = event_failover_channels(event, exclude_ids=exclude_ids, now=now, cfg=cfg)
-    # No recording, so no recording quality: the check of a game nobody records stops as it always
-    # has (dev/changelog/1807).
-    return CandidateList(r.candidate for r in _screen(found.channels, now, now) if not r.out)
+    out = CandidateList(r.candidate for r in _screen(found.channels, now, now) if not r.out)
+    if judged:
+        out.judge = PassJudge.of(found, cfg)
+    return out
+
+
+def check_reach(event, cfg: dict, now: datetime, one: str = 'game') -> dict:
+    """What a person's health check of `event` could check now (dev/changelog/1835): `channels`,
+    the ones it would try, on `accounts` accounts, and `order`, each one's account id in the order
+    it would try them (the dialog's time estimate staggers them as the walk does); `left_out`, the
+    ones carrying it a check leaves out; and `why`, '' when there is something to check, else why
+    there is not. One search and a fixed handful of queries."""
+    from .recorder import event_failover_channels
+    found = event_failover_channels(event, now=now, cfg=cfg)
+    rows = _screen(found.channels, now, now)
+    cands = [r.candidate for r in rows if not r.out]
+    if not rows:
+        days = max(1, int(cfg.get('sync', {}).get('epg_days_ahead', 3) or 3))
+        why = (f'No channel in your guide carries this {one} yet, so there is nothing to check. A {one} '
+               f'can be checked once your guide lists it; your guide reaches {counted(days, "day")} ahead.')
+    elif not cands:
+        why = (f'None of the {counted(len(rows), "channel")} carrying this {one} can be checked: each is '
+               f'switched off for health checks, or on an account that is blocked or switched off.')
+    else:
+        why = ''
+    return {'channels': len(cands), 'accounts': len({c.account_id for c in cands}),
+            'order': [c.account_id for c in cands], 'left_out': len(rows) - len(cands), 'why': why}
+
+
+def quality_counts_words(choice, league_name: str) -> str:
+    """What "works at the league's recording quality" counts, for a person's health check of a
+    game (dev/changelog/1835), `choice` the league's game_quality.Choice for recording. Every
+    choice is named."""
+    from .channel_groups import format_label
+    from .sports_times import (QUALITY_BALANCED, QUALITY_FORMAT, QUALITY_HEALTHIEST, QUALITY_HIGHEST_BITRATE,
+                               QUALITY_HIGHEST_RESOLUTION, QUALITY_MOST_CHANNELS)
+    whose = f"{league_name}'s" if league_name else "The league's"
+    if choice.quality == QUALITY_HEALTHIEST:
+        return (f'{whose} recording quality is {choice.label}, with no format preference, so any '
+                f'channel that works counts.')
+    if choice.quality == QUALITY_FORMAT:
+        if choice.fmt is None:
+            return (f'{whose} recording quality is {choice.label}, with no format chosen yet, so any '
+                    f'channel that works counts.')
+        return f'{whose} recording quality is {format_label(choice.fmt)}, so only a channel measured in it counts.'
+    if choice.quality in (QUALITY_HIGHEST_RESOLUTION, QUALITY_HIGHEST_BITRATE, QUALITY_MOST_CHANNELS,
+                          QUALITY_BALANCED):
+        return (f'{whose} recording quality is {choice.label}, so only a channel in the best format the '
+                f'check has measured so far counts.')
+    raise ValueError(f'a recording quality quality_counts_words() does not name: {choice.quality!r}')
 
 
 class CandidateList(list):
@@ -315,39 +508,52 @@ def _fmt(key) -> str:
     return format_label(key) if key else 'another format'
 
 
-def _stop_words(p: Pass, wanted: int, max_checks: int) -> str:
-    """Why the pass ended short, or '' when it found enough. Every stop is named."""
-    if p.stop == STOP_ENOUGH:
+def _stop_words(p: Pass, plan: Plan) -> str:
+    """Why the pass ended short, or '' when it found what it looked for. Every stop is named."""
+    if p.stop in (STOP_ENOUGH, STOP_COUNT):
         return ''
     if p.stop == STOP_MAX_CHECKS:
-        return f'It stopped after {counted(max_checks, "check")}, the most one pass makes.'
+        return f'It stopped after {counted(plan.ceiling, "check")}, the most it was set to make.'
     if p.stop == STOP_TIME:
         return 'It stopped to leave the connection free before the recording starts.'
     if p.stop == STOP_STOPPED:
         return 'It stopped when Stop was pressed on the health checks.'
+    if p.stop == STOP_YIELD:
+        return ("It stopped to leave the tester free for a recording's check or a scheduled health "
+                'check due to start soon. Run it again to check the rest.')
     if p.stop == STOP_END:
+        if plan.rule == RULE_CHECKS:
+            return 'No other channel carrying the game was left to check.'
         inside = f' in {p.quality.format_words()}' if p.quality is not None and p.quality.key else ''
         return (f'No other channel carrying the game was left to check, short of the '
-                f'{wanted}{inside} on different accounts it looks for.')
+                f'{plan.target_words(inside)} it looks for.')
     return f'It stopped ({p.stop}).'
 
 
-def summary(p: Pass, game: str, wanted: int, max_checks: int, next_pass_at: Optional[str],
-            tail: str = '', when: str = 'before the recording') -> str:
+def summary(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
+            tail: str = '', when: str = 'before the recording', setup: str = '') -> str:
     """The event detail for a pass: each channel's turn, what it means for the recording, why it
     ended, and when it checks again. `when` says which check it was ("before the recording",
-    "when asked", "before it starts")."""
+    "when asked", "before it starts"); `setup` is a person's choices (Plan.setup_words())."""
     if p.turns:
         parts = [f'Checked the channels carrying {game} {when}: '
                  + '; '.join(_turn_words(t, p) for t in p.turns) + '.']
+        if setup:
+            parts.append(setup)
         if p.quality is not None:
             parts.append(f'Recording quality - {p.quality.words()}')
             if p.quality.choice.quality != QUALITY_FORMAT:
-                parts.append(f'{p.quality.choice.label} compares the formats of up to '
-                             f'{counted(max_checks, "channel")}, so the check does not stop at the first that work.')
+                if plan.compare_formats:
+                    parts.append(f'{p.quality.choice.label} compares the formats of up to '
+                                 f'{counted(plan.ceiling, "channel")}, so the check does not stop at the first that work.')
+                else:
+                    parts.append(f'{p.quality.choice.label} compares formats, and this check stopped at the '
+                                 f'number it was set to find, so its format is the best found so far.')
+    elif p.stop == STOP_END:
+        parts = [skip_words(p)] + ([setup] if setup else [])
     else:
-        parts = [skip_words(p)]
-    for extra in (tail, _stop_words(p, wanted, max_checks) if p.turns else ''):
+        parts = [f'No channel carrying {game} was checked {when}.', _stop_words(p, plan)] + ([setup] if setup else [])
+    for extra in (tail, _stop_words(p, plan) if p.turns else ''):
         if extra:
             parts.append(extra)
     if next_pass_at:
@@ -363,7 +569,7 @@ def skip_words(p: Pass) -> str:
             'or the guide no longer lists the game.')
 
 
-def pass_event(p: Pass, game: str, wanted: int, max_checks: int, next_pass_at: Optional[str],
+def pass_event(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
                start_id: Optional[int], moves: bool, when: str = 'before the recording') -> tuple:
     """(event type, detail) for a pass. PASSED says the recording will start on a channel that
     worked, or on one nothing found wrong while others worked; FAILED that its channel failed with
@@ -393,7 +599,7 @@ def pass_event(p: Pass, game: str, wanted: int, max_checks: int, next_pass_at: O
         event_type = PRE_CHECK_FAILED
     else:
         event_type = PRE_CHECK_SKIPPED
-    return event_type, summary(p, game, wanted, max_checks, next_pass_at, tail, when)
+    return event_type, summary(p, game, plan, next_pass_at, tail, when)
 
 
 def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict, p: Pass = None) -> bool:
@@ -702,15 +908,15 @@ def plan_words(event, one: str, cfg: dict, tz=None, many: str = None) -> str:
     opts = settings(cfg)
     if not opts['enabled']:
         return (f'Checks before a {one} are off in Settings, under Health Checks, so nothing checks '
-                f'these channels on its own. Check channels checks them now.')
+                f'these channels on its own. Run a health check to check them now.')
     rule = rule_for(event, cfg)
     if rule == CHECK_OFF:
-        return f'Its league {check_phrase(rule, one, many)} before they start. Check channels checks them now.'
+        return f'Its league {check_phrase(rule, one, many)} before they start. Run a health check to check them now.'
     recorded = bool(held_recording_ids(event))
     on_output = event.id in on_output_ids([event], cfg)
     if not selects(rule, recorded, on_output):
         return (f'Nothing checks these channels on its own: its league {check_phrase(rule, one, many)}, and '
-                f'this {one} is not one of them. Check channels checks them now.')
+                f'this {one} is not one of them. Run a health check to check them now.')
     recorded_why = f', and you record this {one}'
     output_why = ', and a sports channel on your IPTV output will play it'
     if rule == CHECK_ALL:

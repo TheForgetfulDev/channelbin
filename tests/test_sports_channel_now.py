@@ -301,26 +301,47 @@ class ChannelNowButtonTests(_GameCase):
         self.assertEqual(r.status_code, 200)
         return r.get_data(as_text=True)
 
-    def buttons(self, html):
-        return re.findall(r'<button[^>]*data-act="channel-now"[^>]*>', html)
+    def buttons(self, html, act='channel-now'):
+        return re.findall(rf'<button[^>]*data-act="{act}"[^>]*>', html)
 
-    def test_league_page_offers_it_for_a_listed_game_beside_record_and_in_the_menu(self):
+    def test_league_page_offers_it_for_a_listed_game_in_the_menu(self):
+        """In the game's menu only since dev/changelog/1835; Run a health check has the row's
+        button and a menu item."""
         self.event.start_at = self.event.guide_start = self.now + timedelta(hours=2)
         self.listed(self.channel(80), start=self.now + timedelta(hours=2))
-        found = self.buttons(self.page(f'/sports/{self.league_id}'))
-        self.assertEqual(len(found), 2, found)
-        for b in found:
+        html = self.page(f'/sports/{self.league_id}')
+        found = self.buttons(html)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn('class="menu-item"', found[0])
+        checks = self.buttons(html, 'game-check')
+        self.assertEqual(len(checks), 2, checks)
+        self.assertTrue(any('class="btn btn-sm"' in b for b in checks), 'the row has a Run a health check button')
+        for b in found + checks:
             self.assertIn(f'data-event="{self.event_id}"', b)
             self.assertNotIn('data-why', b)
 
     def test_league_page_greys_it_out_with_the_reason_before_the_guide_lists_it(self):
         self.event.start_at = self.now + timedelta(hours=2)
         db.session.commit()
-        found = self.buttons(self.page(f'/sports/{self.league_id}'))
-        self.assertEqual(len(found), 2, found)
-        for b in found:
+        html = self.page(f'/sports/{self.league_id}')
+        found = self.buttons(html)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn('aria-disabled="true"', found[0])
+        self.assertIn('Not checked yet, so there is no channel to show.', found[0])
+        checks = self.buttons(html, 'game-check')
+        self.assertEqual(len(checks), 2, checks)
+        for b in checks:
             self.assertIn('aria-disabled="true"', b)
-            self.assertIn('Not checked yet, so there is no channel to show.', b)
+            self.assertIn('Not checked yet, so there are no channels to check yet.', b)
+
+    def test_sports_schedules_offers_the_next_games_health_check(self):
+        """dev/changelog/1835: a followed league's menu checks its next game; its dialog says
+        when the guide does not list it yet, so the row reads nothing more."""
+        self.event.start_at = self.now + timedelta(hours=2)
+        db.session.commit()
+        checks = self.buttons(self.page('/sports'), 'game-check')
+        self.assertEqual(len(checks), 1, checks)
+        self.assertIn(f'data-event="{self.event_id}"', checks[0])
 
     def test_league_page_reason_follows_the_guide_cell_once_checked(self):
         from unittest import mock

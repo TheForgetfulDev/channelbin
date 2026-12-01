@@ -2,7 +2,8 @@
 68). Channel it would use on a league page and the IPTV Output page opens the game's channel list:
 its answer from GET .../channel-now on top, the channels from GET .../channels below, twelve rows
 and then all of them, the channel a recording would start on and the one its sports channel would
-play marked; Check channels posts the check and the list follows it while it runs. The recording
+play marked; its button opens the game's health check you set up (dev/changelog/1835), whose
+Start posts the choices, and the list follows the check while it runs. The recording
 page's card asks for that recording's order and checks for it. Nothing to list, a refusal and a
 greyed-out button each say why. Replaces the one-answer-goes-straight-there behavior of
 dev/changelog/1639. No dev/docs/BUGS.md entry: a feature.
@@ -45,7 +46,7 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertTrue(m['text'].startswith('If this game started now, a recording would start on Local 11'))
         self.assertIn('would play the same channel', m['text'])
         self.assertIn('Nothing checks these channels on its own', m['text'])
-        self.assertEqual([b['text'] for b in m['buttons']], ['Close', 'Check channels'])
+        self.assertEqual([b['text'] for b in m['buttons']], ['Close', 'Run a health check...'])
 
     def test_twelve_rows_then_all(self):
         self.assertEqual(self.obs['one']['modal']['rows'], 12)
@@ -66,15 +67,46 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertIn('Health checks are off for this channel.', text)
         self.assertEqual(self.obs['one']['modal']['previews'], 12)
 
-    def test_check_channels_posts_and_follows_the_check(self):
+    def test_the_lists_button_opens_the_setup_on_todays_numbers(self):
+        s = self.obs['setup']
+        self.assertEqual(s['calls'], [{'url': '/api/sports/events/1/check', 'method': 'GET'}])
+        self.assertEqual(s['modals'], 1, 'the setup takes the list\'s place')
+        self.assertEqual(s['title'], 'Health check: Gulls at Bears')
+        self.assertEqual([b['text'] for b in s['buttons']], ['Cancel', 'Start check'])
+        self.assertFalse(s['buttons'][1]['disabled'])
+        self.assertEqual(s['rule'], 'accounts')
+        self.assertEqual(s['rows'], ['count', 'accounts', 'max'])
+        self.assertIn('13 channels carrying it can be checked, on 2 accounts. 1 other is left out', s['text'])
+        self.assertIn("Every check counts toward the channel's health score", s['text'])
+        self.assertIn('Watches each channel for30s default', s['readout'])
+        self.assertIn('It makes up to 6 checks: about 3 minutes of watching and pauses, more with connecting. '
+                      'It moves between your 2 accounts', s['readout'])
+
+    def test_a_choice_the_server_would_refuse_holds_start_back_and_says_why(self):
+        s = self.obs['setupBad']
+        self.assertTrue(s['buttons'][1]['disabled'])
+        self.assertIn('takes at least 9 checks', s['note'])
+        self.assertIn("NFL's recording quality is Healthiest channel", s['text'])
+
+    def test_the_rule_shows_only_its_own_numbers_and_the_profile_moves_the_estimate(self):
+        s = self.obs['setupGood']
+        self.assertEqual(s['rows'], ['checks'])
+        self.assertFalse(s['buttons'][1]['disabled'])
+        self.assertIn('Watches each channel for5s', s['readout'])
+        self.assertNotIn('for5s default', s['readout'])
+        self.assertIn('It makes 3 checks: under a minute of watching and pauses', s['readout'])
+        self.assertIn('Quick &lt;check&gt;', s['html'])
+
+    def test_start_posts_the_choices_and_the_list_follows_the_check(self):
         c = self.obs['checking']
-        self.assertEqual(c['calls'][0], {'url': '/api/sports/events/1/check', 'method': 'POST', 'body': '{}'})
+        self.assertEqual(c['calls'][0], {'url': '/api/sports/events/1/check', 'method': 'POST',
+                                         'body': '{"rule":"checks","count":3,"profile_id":7}'})
         self.assertIn('Checking 2 of up to 6: Local 12', c['modal']['text'])
         self.assertIn('Checking now', c['modal']['text'])
         self.assertEqual(c['modal']['buttons'][1], {'text': 'Checking...', 'disabled': True})
         done = self.obs['checked']
         self.assertNotIn('Checking now', done['text'])
-        self.assertEqual(done['buttons'][1], {'text': 'Check channels', 'disabled': False})
+        self.assertEqual(done['buttons'][1], {'text': 'Run a health check...', 'disabled': False})
 
     def test_two_answers_mark_two_rows_and_name_the_group(self):
         m = self.obs['two']['modal']
@@ -112,7 +144,7 @@ class GameChannelsScriptTests(unittest.TestCase):
         m = self.obs['none']['modal']
         self.assertIn('No channel in your guide carries this game live', m['text'])
         self.assertIn('not in your guide yet', m['text'])
-        self.assertEqual(m['buttons'][1], {'text': 'Check channels', 'disabled': True})
+        self.assertEqual(m['buttons'][1], {'text': 'Run a health check...', 'disabled': True})
 
     def test_a_refusal_is_said(self):
         m = self.obs['gone']['modal']
@@ -124,6 +156,12 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertEqual(why['calls'], [])
         self.assertIsNone(why['modal'])
         self.assertIn('does not list this game yet', why['toast'])
+
+    def test_run_a_health_check_with_a_reason_says_it_and_asks_nothing(self):
+        w = self.obs['checkWhy']
+        self.assertEqual(w['calls'], 0)
+        self.assertIsNone(w['modal'])
+        self.assertIn('no channels to check yet', w['toast'])
 
     def test_the_recording_card_asks_for_its_order_and_checks_for_it(self):
         card = self.obs['card']

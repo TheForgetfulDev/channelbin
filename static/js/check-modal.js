@@ -184,6 +184,30 @@ function ccPayload(o) {
   return body;
 }
 
+/* "What this will do" for one profile (an entry of health_check_profile_payload): one row per
+   setting, with a grey `default` pill on any value that fell through to the global defaults.
+   The connect row folds three fields into one sentence, so it only claims "default" when all
+   three of them are. Shared with a game's health check (game-channels.js, dev/changelog/1835).
+   `closing` is the HTML line under the rows. Needs util.js's escHtml. */
+function ccProfileReadout(p, closing) {
+  if (!p) return '';
+  const s = p.settings;
+  const from = new Set(p.from_default || []);
+  const pill = (...fields) => (fields.every(f => from.has(f))
+    ? ' <span class="pfx-def">default</span>' : '');
+  const rows = [
+    ['Watches each channel for', `${s.test_duration_seconds}s`, pill('test_duration_seconds')],
+    ['Waits between channels', `${s.wait_between_channels_seconds}s`, pill('wait_between_channels_seconds')],
+    ['Screenshot of each channel', s.screenshots_enabled ? 'Yes' : 'No', pill('screenshots_enabled')],
+    ['Connect attempts',
+      `${s.connect_retries + 1} tries, ${s.connect_timeout_seconds}s timeout, ${s.connect_retry_delay_seconds}s apart`,
+      pill('connect_retries', 'connect_timeout_seconds', 'connect_retry_delay_seconds')],
+  ];
+  return '<div class="pfx">' +
+    rows.map(([k, v, tag]) => `<div class="pfx-k">${k}</div><div class="pfx-v">${escHtml(v)}${tag}</div>`).join('') +
+    `</div><div class="pfx-sum">${closing}</div>`;
+}
+
 function openCreateCheckModal(opts) {
   const profiles = opts.profiles || [];
   const n = opts.memberCount || 0;
@@ -224,31 +248,15 @@ function openCreateCheckModal(opts) {
     return profiles.find(p => p.id === key) || profiles[0] || null;
   }
 
-  // "What this will do": one row per setting, with a grey `default` pill on any value
-  // that fell through to the global defaults. The connect row folds three fields into
-  // one sentence, so it only claims "default" when all three of them are.
   function readoutHtml() {
     const p = profileFor(state.profileId);
     if (!p) return '';
     const s = p.settings;
-    const from = new Set(p.from_default || []);
-    const pill = (...fields) => (fields.every(f => from.has(f))
-      ? ' <span class="pfx-def">default</span>' : '');
-    const rows = [
-      ['Watches each channel for', `${s.test_duration_seconds}s`, pill('test_duration_seconds')],
-      ['Waits between channels', `${s.wait_between_channels_seconds}s`, pill('wait_between_channels_seconds')],
-      ['Screenshot of each channel', s.screenshots_enabled ? 'Yes' : 'No', pill('screenshots_enabled')],
-      ['Connect attempts',
-        `${s.connect_retries + 1} tries, ${s.connect_timeout_seconds}s timeout, ${s.connect_retry_delay_seconds}s apart`,
-        pill('connect_retries', 'connect_timeout_seconds', 'connect_retry_delay_seconds')],
-    ];
     const closing = empty
       ? 'This group has no channels, so there is nothing to run.'
       : `One run over ${n} channel${n === 1 ? '' : 's'} takes <strong>` +
         `${escHtml(ccDurationPhrase(ccRunSeconds(n, s.test_duration_seconds, s.wait_between_channels_seconds)))}</strong>.`;
-    return '<div class="pfx">' +
-      rows.map(([k, v, tag]) => `<div class="pfx-k">${k}</div><div class="pfx-v">${escHtml(v)}${tag}</div>`).join('') +
-      `</div><div class="pfx-sum">${closing}</div>`;
+    return ccProfileReadout(p, closing);
   }
 
   function firstRunHtml() {

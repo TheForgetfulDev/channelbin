@@ -2841,16 +2841,39 @@ _TESTER_JOB_PREFIXES = ('gamecheck_', 'precheck_', 'od_job_')
 _TESTER_JOB_AHEAD = timedelta(minutes=10)
 
 
-def _tester_wanted_soon() -> bool:
-    """Whether a recording's check or a health check is due within _TESTER_JOB_AHEAD, so the
-    sweep should leave the tester free for it rather than start another game."""
+def tester_wanted_soon() -> bool:
+    """Whether a recording's check or a health check is due within _TESTER_JOB_AHEAD and will
+    take the tester, so the sweep should leave it free rather than start another game, and a
+    person's check of a game gives it up (dev/changelog/1835). precheck_<id> and gamecheck_<id>
+    are registered for every recording and decide when they fire whether to check, so one
+    counts only while its check is switched on, and a game check only for a recording linked to
+    a game. False with no scheduler running."""
     from datetime import timezone
+    if _scheduler is None:
+        return False
     horizon = datetime.now(timezone.utc) + _TESTER_JOB_AHEAD
-    for job in _scheduler.get_jobs():
-        if job.id.startswith(_TESTER_JOB_PREFIXES) and job.next_run_time is not None \
-                and job.next_run_time <= horizon:
+    due = [job.id for job in _scheduler.get_jobs()
+           if job.id.startswith(_TESTER_JOB_PREFIXES) and job.next_run_time is not None
+           and job.next_run_time <= horizon]
+    if not due:
+        return False
+    if any(j.startswith('od_job_') for j in due):
+        return True
+    with _app.app_context():
+        from . import db
+        from .config import config_default, load_config
+        from .database import RecordingSports
+        from .game_check import settings
+        cfg = load_config()
+        pre = cfg.get('channel_testing', {}).get('pre_check', {})
+        if any(j.startswith('precheck_') for j in due) and pre.get(
+                'enabled', config_default('channel_testing.pre_check.enabled')):
             return True
-    return False
+        games = {int(j.split('_', 1)[1]) for j in due if j.startswith('gamecheck_')}
+        if not games or not settings(cfg)['enabled']:
+            return False
+        return db.session.query(RecordingSports.recording_id).filter(
+            RecordingSports.recording_id.in_(games), RecordingSports.removed_at.is_(None)).first() is not None
 
 
 def _game_check_sweep_work():
@@ -2865,7 +2888,7 @@ def _game_check_sweep_work():
             from .config import load_config
             due = [(e.id, gc.game_start(e)) for e in gc.due_events(load_config(), datetime.utcnow())]
         for event_id, _start in due:
-            if _tester_wanted_soon():
+            if tester_wanted_soon():
                 log.info('Game check sweep: a recording\'s check or a health check is due soon, so '
                          'the rest wait for the next sweep')
                 break
