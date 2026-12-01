@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import beta_mark, page_about %}
 {% from '_game_times.html' import game_times_rows %}
+{% from '_game_summary.html' import game_summary with context %}
 {% block title %}Sports Schedules - ChannelBin{% endblock %}
 
 {#  Sports Schedules (dev/docs/DESIGN-sports-data.md 11, mockup 50). The Auto-record list's own
@@ -97,6 +98,8 @@
         <span class="day">{{ r.next.day }}</span> {{ r.next.time or 'time not listed' }}
         <span class="game">{{ r.next.game }}</span>
         {% if r.next.where %}<span class="sub">{{ r.next.where }}</span>{% endif %}
+        {% if r.next_guide %}<span class="sub">{{ r.next_guide.text }}{% if r.next_guide.sub %}. {{ r.next_guide.sub }}{% endif %}</span>{% endif %}
+        {{ game_summary(r.next_summary) }}
         {% else %}
         {{ r.no_game[0] }}<span class="sub">{{ r.no_game[1] }}</span>
         {% endif %}

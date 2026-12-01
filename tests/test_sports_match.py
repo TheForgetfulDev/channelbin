@@ -1621,8 +1621,9 @@ class OneChannelCountTests(MatchCase):
         self.assertEqual((reach['channels'], reach['note']), (2, ''))
         self.assertEqual(game_check.channel_list(event, {}, NOW)['note'], '')
         cell = sports_view._guide_cell(event, counts, None, NOW, KICKOFF + timedelta(days=1), NOW, None)
-        self.assertEqual(cell['text'], 'On 2 channels live')
-        self.assertEqual(cell['also'], '8 channels name it in all, counting replays, other times and looser matches')
+        self.assertEqual((cell['text'], cell['sub']), ('On 2 channels live', ''))
+        self.assertEqual(cell['also'], 'Also named by 6 other channels')
+        self.assertIn('replays, listings at another time and looser matches', cell['also_tip'])
 
     def test_during_the_game_the_count_follows_the_walk(self):
         """The walk's horizon runs from now once the game has started, and a listing that is over is

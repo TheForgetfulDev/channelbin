@@ -1993,10 +1993,22 @@ def _carrying(now: datetime):
 
 def carrying_channel_ids(event_id: int, now: datetime = None) -> set:
     """The channels game_counts() counts as `carrying` the game `event_id`, as ids."""
-    return {cid for (cid,) in _live_matches().with_entities(SportsMatch.channel_id)
-            .join(Channel, Channel.id == SportsMatch.channel_id)
-            .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
-            .filter(SportsMatch.event_id == event_id, _offered(), _carrying(now or datetime.utcnow())).distinct()}
+    return carrying_channels([event_id], now).get(event_id, set())
+
+
+def carrying_channels(event_ids: list, now: datetime = None) -> dict:
+    """{event id: the channel ids game_counts() counts as `carrying` it} in one query. A game
+    nothing carries has no key."""
+    if not event_ids:
+        return {}
+    out = {}
+    for event_id, cid in (_live_matches().with_entities(SportsMatch.event_id, SportsMatch.channel_id)
+                          .join(Channel, Channel.id == SportsMatch.channel_id)
+                          .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
+                          .filter(SportsMatch.event_id.in_(event_ids), _offered(),
+                                  _carrying(now or datetime.utcnow())).distinct()):
+        out.setdefault(event_id, set()).add(cid)
+    return out
 
 
 def game_counts(event_ids: list, now: datetime = None) -> dict:

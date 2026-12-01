@@ -2,6 +2,7 @@
 {# _record_modal.html calls csrf_field() unqualified, so it has to be in this template's namespace. #}
 {% from '_macros.html' import beta_mark, csrf_field, preview_btn, record_dialog_config %}
 {% from '_game_times.html' import game_times_rows %}
+{% from '_game_summary.html' import game_summary with context %}
 {% block title %}{{ league.name }} - Sports Schedules - ChannelBin{% endblock %}
 
 {#  One league (dev/docs/DESIGN-sports-data.md 11, mockup 50): the rule page's shell. Everything in
@@ -117,7 +118,7 @@
               <td data-label="When" class="rl-when"><span class="day">{{ g.day }}</span>{% if g.guide_time %}<span class="sp-two">{{ g.guide_time }} <span class="sp-src">your guide</span></span><span class="sp-two text-warning">{{ g.time or 'Time not listed' }} <span class="sp-src">TheSportsDB</span></span>{% else %}{{ g.time or 'Time not listed' }}{% endif %}</td>
               <td data-label="{{ one | capitalize }}" class="rl-prog"><span class="t">{{ g.game }}</span>{% for n in g.notes %}<span class="sp-note">{{ n }}</span>{% endfor %}{% set h = g.held or g.replay_held or g.failed %}{% if h %}<span class="sp-held"><span class="badge {{ h.badge }}">{% if h.pulse %}<span class="pulse"></span>{% elif h.mark %}{{ icon('record') }}{% endif %}{{ h.text }}</span></span><span class="s">{{ h.sub }}</span>{% endif %}{% if g.live and g.live.on %}<span class="s">Broadcasting early until {{ g.live.until }}, on {{ g.live.channels | join(', ') }}</span>{% endif %}</td>
               <td data-label="Venue" class="rl-where">{{ g.where or '-' }}</td>
-              <td data-label="Where it&rsquo;s on" class="rl-prog">{% if g.guide.open %}<button class="sp-onguide" data-act="listings" data-event="{{ g.id }}" data-name="{{ g.game }}" data-names-only="{{ 1 if g.guide.names_only else 0 }}">{{ g.guide.text }}</button>{% else %}<span class="sp-none">{{ g.guide.text }}</span>{% endif %}<span class="s{{ ' text-warning' if g.guide_time else '' }}">{% if g.guide_time %}At {{ g.guide_time }} in your guide, not TheSportsDB's {{ g.time }}{% else %}{{ g.guide.sub }}{% endif %}</span>{% if g.guide.also %}<span class="s">{{ g.guide.also }}</span>{% endif %}</td>
+              <td data-label="Where it&rsquo;s on" class="rl-prog">{% if g.guide.open %}<button class="sp-onguide" data-act="listings" data-event="{{ g.id }}" data-name="{{ g.game }}" data-names-only="{{ 1 if g.guide.names_only else 0 }}">{{ g.guide.text }}</button>{% else %}<span class="sp-none">{{ g.guide.text }}</span>{% endif %}{% if g.guide_time %}<span class="s text-warning">At {{ g.guide_time }} in your guide, not TheSportsDB's {{ g.time }}</span>{% elif g.guide.sub %}<span class="s">{{ g.guide.sub }}</span>{% endif %}{% if g.guide.also %}<span class="s{{ ' tip-plain' if g.guide.also_tip else '' }}"{% if g.guide.also_tip %} data-tip="{{ g.guide.also_tip }}"{% endif %}>{{ g.guide.also }}</span>{% endif %}{{ game_summary(g.summary) }}</td>
               <td data-label="" class="sp-kebab"><span class="sp-acts">
                 {#- Record, or Manage recording once the game has one (mockup 54): the recording's
                     own options, worded as the Recordings list words them. -#}

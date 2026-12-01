@@ -706,9 +706,18 @@ def _seed_auto_rule_history(n):
 
 def _seed_sports_leagues(n):
     """n followed leagues, each with its queue rows and upcoming games, half of them team follows:
-    the Sports Schedules list (dev/changelog/1444)."""
-    from app.database import SportsEvent, SportsFetch, SportsFollow, SportsLeague
+    the Sports Schedules list (dev/changelog/1444). Each next game is carried on n channels, each
+    with a health check, so the summary of its channels is read (dev/changelog/1838)."""
+    from app.database import SportsEvent, SportsFetch, SportsFollow, SportsLeague, SportsMatch
     now = datetime.utcnow()
+    acc = seed.make_account(name='Scaling sports list')
+    channels = []
+    for i in range(n):
+        ch = seed.make_channel(acc, name=f'List sports {i}')
+        ch.health_score = 60 + i % 40
+        seed.make_channel_test(ch, all_null=False, status='COMPLETED' if i % 3 else 'FAILED',
+                               resolution='1920x1080', fps=60)
+        channels.append(ch)
     for i in range(n):
         league = SportsLeague(tsdb_id=9000 + i, name=f'League {i}', sport='Pretend Ball', current_season='2099')
         db.session.add(league)
@@ -716,9 +725,16 @@ def _seed_sports_leagues(n):
         db.session.add(SportsFollow(league_id=league.id, team_tsdb_id=(100 if i % 2 else 0), rule_id=0))
         db.session.add(SportsFetch(target=f'next:{league.tsdb_id}', kind='next', league_id=league.id,
                                    last_at=now, next_due_at=now + timedelta(hours=9), outcome='ok'))
-        db.session.add(SportsEvent(tsdb_id=500000 + i, league_id=league.id, name=f'Game {i}', season='2099', round=1,
-                                   home_team_id=100, away_team_id=200 + i, home_name='Reds', away_name=f'Team {i}',
-                                   start_at=now + timedelta(hours=i + 1), local_date=(now + timedelta(hours=i + 1)).date()))
+        start = now + timedelta(hours=i + 1)
+        event = SportsEvent(tsdb_id=500000 + i, league_id=league.id, name=f'Game {i}', season='2099', round=1,
+                            home_team_id=100, away_team_id=200 + i, home_name='Reds', away_name=f'Team {i}',
+                            start_at=start, local_date=start.date(), guide_start=start)
+        db.session.add(event)
+        db.session.flush()
+        for ch in channels:
+            db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind='guide', program_start_time=start,
+                                       program_stop_time=start + timedelta(hours=3), title_key='game',
+                                       program_title='Game', strength='strong', airing='first', reason='Matched.'))
     db.session.commit()
 
 
@@ -776,6 +792,12 @@ def _seed_sports_league_page(n):
             db.session.add(SportsMatch(event_id=event.id, channel_id=slot.id, kind='channel_name',
                                        program_start_time=event.start_at, title_key=slot.name.lower(), episode_key='',
                                        program_title=slot.name, strength='strong', airing='unknown', reason='Read.'))
+    # Every channel carrying a game has a health check and a score, so each row's summary of its
+    # channels has something to count (dev/changelog/1838).
+    for i, ch in enumerate(channels):
+        ch.health_score = 50 + i % 50
+        seed.make_channel_test(ch, all_null=False, status='COMPLETED' if i % 4 else 'FAILED',
+                               resolution='1920x1080' if i % 2 else '1280x720', fps=60)
     db.session.commit()
 
 

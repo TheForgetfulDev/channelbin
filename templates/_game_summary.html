@@ -1,0 +1,8 @@
+{# The summary of a game's channels on the league page and Sports Schedules (dev/changelog/1838):
+   sports_view.summary_view()'s answer, drawn the same on both. The bar is the group page's results
+   bar; the tooltip says what each number counts. #}
+{% macro game_summary(s) -%}
+{%- if s -%}
+<span class="gsum tip-plain" data-tip="{{ s.tip }}"><span class="stackbar gsum-bar">{% for cls, n in s.segs %}<span class="stackbar-seg {{ cls }}" style="flex:{{ n }}"></span>{% endfor %}</span><span class="gsum-text">{{ s.text }}</span>{% if s.badge %}<span class="badge {{ s.badge[0] }}">{{ s.badge[1] }}</span>{% endif %}{% if s.health is not none %}<span class="badge {{ s.health | health_css(health_bands) }}">{{ icon('health-score') }}{{ s.health }}</span>{% endif %}</span>
+{%- endif -%}
+{%- endmacro %}

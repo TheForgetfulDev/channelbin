@@ -1,0 +1,295 @@
+"""The summary of a game's channels on the league page and Sports Schedules (app/game_check.py
+summaries(), app/sports_view.py summary_view(), templates/_game_summary.html, dev/changelog/1838).
+
+Over the channels the page counts as carrying a game (sports_match.carrying_channels(), the same set
+as game_counts()['carrying']), each one's latest health check: how many work, failed or have no
+result, the league's recording quality over them, and the best health among those that work. Made-up
+leagues, teams and channels; throwaway temp SQLite DB - never the live dvr.db.
+  python3 -m unittest tests.test_game_summary
+"""
+import json
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.support.app import make_test_app  # noqa: E402
+from tests.support.iocount import IOCounter, all_engines  # noqa: E402
+from tests.support.seed import make_account, make_channel, make_channel_test, make_epg_entry  # noqa: E402
+
+from app import db, game_check, sports_match, sports_view  # noqa: E402
+from app.database import (  # noqa: E402
+    SportsEvent, SportsFollow, SportsLeague, SportsMatch, SportsState,
+)
+
+FMT = {'sports_data': {'game_times': {'record_quality': 'format', 'record_format': '1920x1080@60'}}}
+HIGHEST = {'sports_data': {'game_times': {'record_quality': 'highest_resolution'}}}
+HEALTHIEST = {'sports_data': {'game_times': {'record_quality': 'healthiest'}}}
+
+
+class SummaryCase(unittest.TestCase):
+    def setUp(self):
+        self.t = make_test_app(csrf=False)
+        self.addCleanup(self.t.cleanup)
+        self.t.sandbox_config({'display': {'timezone': 'America/New_York', 'time_format': '12h'}})
+        self.now = datetime.utcnow().replace(microsecond=0)
+        self.kickoff = self.now + timedelta(hours=3)
+        self.league = SportsLeague(tsdb_id=9001, name='Pretend Hockey League', sport='Ice Hockey',
+                                   match_terms=json.dumps(['Pretend Hockey League', 'PHL']))
+        db.session.add(self.league)
+        db.session.flush()
+        db.session.add(SportsFollow(league_id=self.league.id, team_tsdb_id=0, rule_id=0))
+        self.account = make_account()
+        self.n = 0
+        self.event = self.game()
+        db.session.commit()
+
+    def game(self, offset=timedelta(0)):
+        self.n += 1
+        start = self.kickoff + offset
+        e = SportsEvent(tsdb_id=7000 + self.n, league_id=self.league.id, name=f'g{self.n}', home_team_id=1,
+                        away_team_id=2, home_name='Ironvale Bears', away_name='Harborview Gulls', start_at=start,
+                        local_date=start.date(), guide_start=start)
+        db.session.add(e)
+        db.session.flush()
+        return e
+
+    def carrier(self, event=None, airing='first', strength='strong', start=None, health=None):
+        """A channel with a guide listing of the game that the page counts as carrying it, unless
+        `airing`, `strength` or `start` say otherwise."""
+        event = event or self.event
+        self.n += 1
+        ch = make_channel(self.account, name=f'PHL {self.n}')
+        ch.health_score = health
+        start = start or event.guide_start
+        make_epg_entry(ch, title='PHL Hockey', start_time=start, duration_minutes=180)
+        db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind='guide', program_start_time=start,
+                                   program_stop_time=start + timedelta(hours=3), title_key='phl hockey',
+                                   program_title='PHL Hockey', program_sub_title='Harborview Gulls at Ironvale Bears',
+                                   strength=strength, airing=airing, reason='Matched.'))
+        db.session.flush()
+        return ch
+
+    def check(self, ch, status, res=None, fps=None, ago=timedelta(hours=1), **kw):
+        at = self.now - ago
+        kw.setdefault('test_ended_at', at)
+        return make_channel_test(ch, all_null=False, status=status, resolution=res, fps=fps,
+                                 test_started_at=at - timedelta(seconds=45), **kw)
+
+    def summary(self, cfg=None, event=None):
+        db.session.commit()
+        event = event or self.event
+        return game_check.summaries([event], cfg or {}, self.now).get(event.id)
+
+    def view(self, cfg=None):
+        return sports_view.summary_view(self.summary(cfg), self.league.name, 'game', self.now)
+
+
+class CountsTests(SummaryCase):
+    def test_the_counts_cover_the_channels_the_page_counts_and_add_up(self):
+        works = self.carrier()
+        failed = self.carrier()
+        stopped = self.carrier()
+        self.carrier()
+        replay = self.carrier(airing='replay')
+        loose = self.carrier(strength='weak')
+        self.check(works, 'COMPLETED', '1920x1080', 60)
+        self.check(failed, 'FAILED')
+        self.check(stopped, 'CANCELLED')
+        for ch in (replay, loose):
+            self.check(ch, 'COMPLETED', '1920x1080', 60)
+        s = self.summary()
+        counts = sports_match.game_counts([self.event.id], self.now)[self.event.id]
+        self.assertEqual(s.carrying, counts['carrying'])
+        self.assertEqual((s.carrying, s.works, s.failed, s.unchecked), (4, 1, 1, 2))
+        self.assertEqual(s.works + s.failed + s.unchecked, s.carrying)
+
+    def test_a_check_running_now_is_no_result_yet(self):
+        ch = self.carrier()
+        self.check(ch, 'FAILED', test_ended_at=None)
+        s = self.summary()
+        self.assertEqual((s.works, s.failed, s.unchecked), (0, 0, 1))
+
+    def test_only_the_latest_check_counts(self):
+        ch = self.carrier()
+        self.check(ch, 'FAILED', ago=timedelta(days=2))
+        self.check(ch, 'COMPLETED', '1280x720', 60, ago=timedelta(hours=2))
+        s = self.summary()
+        self.assertEqual((s.works, s.failed), (1, 0))
+        self.assertEqual(s.newest, self.now - timedelta(hours=2))
+
+    def test_a_check_counts_however_old_it_is(self):
+        ch = self.carrier()
+        self.check(ch, 'COMPLETED', '1280x720', 60, ago=timedelta(days=90))
+        self.assertEqual(self.summary().works, 1)
+
+    def test_a_game_nothing_carries_has_no_summary(self):
+        self.carrier(airing='replay')
+        self.assertIsNone(self.summary())
+
+    def test_the_best_health_is_among_the_ones_that_work(self):
+        good = self.carrier(health=72)
+        self.check(good, 'COMPLETED', '1280x720', 60)
+        bad = self.carrier(health=95)
+        self.check(bad, 'FAILED')
+        unscored = self.carrier()
+        self.check(unscored, 'COMPLETED', '1280x720', 60)
+        self.assertEqual(self.summary().health, 72)
+
+    def test_every_game_on_a_page_is_read_together(self):
+        """One fixed handful of queries for the page, however many games and leagues (CLAUDE.md "No
+        hidden I/O in per-row loops"). The two leagues rank on bitrate in two ways, so each needs
+        the recency window, and it is still read once."""
+        other = SportsLeague(tsdb_id=9002, name='Pretend Ball League', sport='Ice Hockey',
+                             match_terms=json.dumps(['Pretend Ball League']))
+        db.session.add(other)
+        db.session.flush()
+        games = [self.event] + [self.game(timedelta(minutes=10 * i)) for i in range(1, 4)]
+        games[1].league_id = games[3].league_id = other.id
+        cfg = {'sports_data': {'game_times': {'leagues': {
+            '9001': {'record_quality': 'highest_bitrate'}, '9002': {'record_quality': 'balanced'}}}}}
+        for g in games:
+            for _ in range(3):
+                self.check(self.carrier(g), 'COMPLETED', '1920x1080', 60)
+        db.session.commit()
+
+        def count(events, cfg=cfg):
+            # The page hands summaries() rows it has just read; the commit above expired these.
+            events = SportsEvent.query.filter(SportsEvent.id.in_([e.id for e in events])).all()
+            with IOCounter(all_engines()) as c:
+                out = game_check.summaries(events, cfg, self.now)
+            return c.queries, out
+        one, small = count(games[:1])
+        many, big = count(games)
+        self.assertGreater(one, 0, 'the counter sees the queries')
+        self.assertEqual(one, many)
+        plain, _ = count(games, HEALTHIEST)
+        self.assertEqual(many, plain + 1, 'the bitrate window is read, and read once')
+        self.assertEqual(len(big), 4)
+        self.assertTrue(all(s.works == 3 for s in big.values()))
+
+
+class QualityTests(SummaryCase):
+    def test_channels_working_at_the_chosen_format_are_counted(self):
+        for res, fps in (('1920x1080', 60), ('1920x1080', 60), ('1280x720', 60)):
+            self.check(self.carrier(), 'COMPLETED', res, fps)
+        self.carrier()
+        s = self.summary(FMT)
+        self.assertEqual(s.at, 2)
+        self.assertEqual(sports_view._summary_badge(s), ('b-done', '2 work at 1920x1080 @ 60'))
+
+    def test_none_working_at_the_chosen_format_says_so(self):
+        self.check(self.carrier(), 'COMPLETED', '1280x720', 60)
+        self.carrier()
+        self.assertEqual(sports_view._summary_badge(self.summary(FMT)), ('b-warn', 'None working at 1920x1080 @ 60 yet'))
+
+    def test_every_channel_measuring_another_format_is_the_override(self):
+        self.check(self.carrier(), 'COMPLETED', '1280x720', 60)
+        self.check(self.carrier(), 'COMPLETED', '1280x720', 30)
+        s = self.summary(FMT)
+        self.assertTrue(s.quality.override)
+        self.assertEqual(sports_view._summary_badge(s), ('b-warn', 'None at 1920x1080 @ 60'))
+
+    def test_highest_resolution_lands_on_the_largest_picture_measured(self):
+        self.check(self.carrier(), 'COMPLETED', '1920x1080', 60)
+        self.check(self.carrier(), 'COMPLETED', '1280x720', 60)
+        s = self.summary(HIGHEST)
+        self.assertEqual((s.quality.key, s.at), (('1920x1080', 60), 1))
+
+    def test_no_format_preference_names_the_best_picture_and_judges_nothing(self):
+        self.check(self.carrier(), 'COMPLETED', '1280x720', 60)
+        self.check(self.carrier(), 'COMPLETED', '1920x1080', 30)
+        s = self.summary(HEALTHIEST)
+        self.assertEqual(sports_view._summary_badge(s), ('gsum-fmt', 'Best picture 1920x1080 @ 30'))
+
+    def test_nothing_checked_draws_no_quality_badge(self):
+        self.carrier()
+        self.carrier()
+        for cfg in (FMT, HIGHEST, HEALTHIEST):
+            self.assertIsNone(sports_view._summary_badge(self.summary(cfg)), cfg)
+
+
+class WordsTests(SummaryCase):
+    def test_nothing_checked(self):
+        for _ in range(3):
+            self.carrier()
+        v = self.view()
+        self.assertEqual(v['text'], 'None of the 3 checked yet')
+        self.assertEqual(v['segs'], [('untested', 3)])
+        self.assertIn('3 channels carry this game live.', v['tip'])
+        self.assertIn('None have been checked yet.', v['tip'])
+
+    def test_some_checked(self):
+        self.check(self.carrier(health=91), 'COMPLETED', '1920x1080', 60)
+        self.check(self.carrier(), 'FAILED')
+        self.carrier()
+        self.carrier()
+        v = self.view(FMT)
+        self.assertEqual(v['text'], '1 works, 1 failed, 2 not checked')
+        self.assertEqual(v['segs'], [('pass', 1), ('fail', 1), ('untested', 2)])
+        self.assertEqual(v['health'], 91)
+        self.assertIn('however long ago it ran; the newest here ran 1 hour ago', v['tip'])
+        self.assertIn('Recording quality for Pretend Hockey League: A format you choose', v['tip'])
+        self.assertIn('1 of the 1 that work measured it.', v['tip'])
+        self.assertIn('Best health 91', v['tip'])
+
+    def test_all_checked(self):
+        self.check(self.carrier(), 'COMPLETED', '1920x1080', 60)
+        self.check(self.carrier(), 'COMPLETED', '1920x1080', 60)
+        self.assertEqual(self.view()['text'], 'All 2 checked: 2 work')
+
+
+class PagesTests(SummaryCase):
+    def setUp(self):
+        super().setUp()
+        db.session.add(SportsState(id=1, last_match_at=self.now))
+        self.check(self.carrier(health=88), 'COMPLETED', '1920x1080', 60)
+        self.check(self.carrier(), 'FAILED')
+        self.carrier()
+        db.session.commit()
+
+    def get(self, path):
+        db.session.remove()
+        r = self.t.client.get(path)
+        self.assertEqual(r.status_code, 200)
+        return r.get_data(as_text=True)
+
+    def test_the_league_page_draws_it_under_where_its_on(self):
+        text = self.get(f'/sports/{self.league.id}')
+        self.assertIn('On 3 channels live', text)
+        self.assertIn('<span class="gsum-text">1 works, 1 failed, 1 not checked</span>', text)
+        self.assertIn('class="stackbar-seg pass" style="flex:1"', text)
+        self.assertIn('hb-good', text)
+        cell = text[text.index('data-label="Where it&rsquo;s on"'):]
+        self.assertLess(cell.index('class="gsum'), cell.index('</td>'), 'the summary is inside the Where it\'s on cell')
+
+    def test_sports_schedules_draws_it_under_the_next_game(self):
+        text = self.get('/sports')
+        nxt = text[text.index('rl-cell rl-next'):]
+        nxt = nxt[:nxt.index('rl-meta')]
+        self.assertIn('On 3 channels live', nxt)
+        self.assertIn('1 works, 1 failed, 1 not checked', nxt)
+
+
+class GuideCellWordsTests(SummaryCase):
+    """The Where it's on cell past its count is one short line (dev/changelog/1838): the other
+    channels and the event channels naming the game, with what "other" holds in a tooltip."""
+
+    def test_other_channels_are_one_line_with_a_tooltip(self):
+        self.carrier()
+        self.carrier()
+        self.carrier(airing='replay', start=self.kickoff + timedelta(hours=5))
+        self.carrier(strength='weak')
+        db.session.commit()
+        counts = sports_match.game_counts([self.event.id], self.now)
+        cell = sports_view._guide_cell(self.event, counts[self.event.id], {'channels': 2, 'wrong': 0}, self.now,
+                                       self.now + timedelta(days=7), self.now, None)
+        self.assertEqual((cell['text'], cell['sub']), ('On 2 channels live', ''))
+        self.assertEqual(cell['also'], 'Also named by 2 other channels and 2 event channels')
+        self.assertTrue(cell['also_tip'].startswith('2 other channels: replays, listings at another time'))
+
+
+if __name__ == '__main__':
+    unittest.main()
