@@ -106,7 +106,8 @@ function gcBody(data, answer, marks, expanded) {
   if (!data.channels.length) {
     return `<p class="sp-intro">No channel in your guide carries this ${escHtml(data.one)} live right now, so there is nothing to list or check.</p>${answer || ''}`;
   }
-  return `${answer || ''}${gcQuality(data)}${gcStatus(data)}<p class="gc-plan">${escHtml(data.plan)}</p>${gcTable(data, marks, expanded)}`;
+  const note = data.note ? `<p class="sp-why">${escHtml(data.note)}</p>` : '';
+  return `${answer || ''}${gcQuality(data)}${gcStatus(data)}<p class="gc-plan">${escHtml(data.plan)}</p>${note}${gcTable(data, marks, expanded)}`;
 }
 
 // The answer to "which channel would it use", from /channel-now, as the dialog's first lines.
@@ -259,7 +260,7 @@ async function openGameCheck(eventId) {
     `<div class="notice notice-info">Checks the channels carrying this ${escHtml(one)} one at a time, from the ones a recording would start on down its order, moving on to another account while one rests between checks. Every check counts toward the channel's health score, whether it works or not.</div>` +
     (reach.why
       ? `<div class="notice notice-warn">${escHtml(reach.why)}</div>`
-      : `<p class="sp-intro">${escHtml(`${counted(reach.channels, 'channel')} carrying it can be checked, on ${counted(reach.accounts, 'account')}.${left}`)}</p>`) +
+      : `<p class="sp-intro">${escHtml(`${counted(reach.channels, 'channel')} carrying it can be checked, on ${counted(reach.accounts, 'account')}.${left}`)}</p>${reach.note ? `<p class="sp-why">${escHtml(reach.note)}</p>` : ''}`) +
     '<fieldset class="gd-fset"><div class="gd-fset-head">How far it goes</div>' +
     fieldRow({ label: 'Stop when', meta: `<span id="gk-rule-meta">${ruleMeta(st.rule)}</span>`,
       control: `<select id="gk-rule">${[GK_CHECKS, GK_WORKING, GK_ACCOUNTS].map((r) =>

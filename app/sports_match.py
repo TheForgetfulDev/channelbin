@@ -741,6 +741,30 @@ def _guide_start(rows: list, event) -> tuple:
     return best, len(by_start[best])
 
 
+def _named_strong(league: str, home: str, away: str) -> bool:
+    """A hit whose words make a strong match: the league's category, or both teams by name. Its
+    time can still make it weak (_judge_matchup)."""
+    return league == 'category' or (home == 'name' and away == 'name')
+
+
+def _voters(hits: list, event, trusted: bool, rejected) -> list:
+    """The rows that vote on a game's start: the ones that will come out strong, since only a strong
+    match is one Record, a rule, a sports channel or a game's health check takes
+    (auto_rules_sports.GameIndex). A trusted league's game listed within AGREE of TheSportsDB's
+    start is voted on by those listings alone, because every listing further off comes out weak.
+    Chiefs at Rams: a "NFL Chiefs @ Rams" block from 7:00 PM on 153 channels, 75 minutes early and
+    so weak, outvoted the 8:15 PM listing on 72 that Record took, and the game showed three channel
+    counts (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM). With no listing at TheSportsDB's time the strongly named
+    rows vote, so a guide that lists every game late still moves the start and the league's trust.
+    Empty when no row is strongly named: the caller then counts every row, as a race does."""
+    named = [h[0] for h in hits if _anchor_key(event.id, h[0]) not in rejected and _named_strong(*h[1:4])]
+    if trusted and event.start_at is not None and not _moved(event):
+        on_time = [r for r in named if abs(r.start - event.start_at) <= AGREE]
+        if on_time:
+            return on_time
+    return named
+
+
 def _best_start(by_start: dict, live: dict, event, moved: bool) -> tuple:
     """(start, whether it is near TheSportsDB's): the ranking games and races share. A start within
     DISAGREE of TheSportsDB's beats any further off, then one marked live, then the most channels,
@@ -826,7 +850,7 @@ def _judge_matchup(event, lt: LeagueText, hits: list, trusted: bool, now: dateti
     if kept:
         guide_start, guide_channels, behind = event.guide_start, event.guide_channels or 0, event.guide_behind_start
     else:
-        guide_start, guide_channels = _guide_start(counted_rows, event)
+        guide_start, guide_channels = _guide_start(_voters(hits, event, trusted, rejected) or counted_rows, event)
         behind = _behind_start(event, guide_start)
     # The start the listings themselves give, which judges early rows and airings.
     listed = behind or guide_start
@@ -835,16 +859,22 @@ def _judge_matchup(event, lt: LeagueText, hits: list, trusted: bool, now: dateti
     ref = listed if (held or behind or disagrees or event.start_at is None) else event.start_at
     checked = trusted and not held and behind is None and not disagrees and event.start_at is not None
     by_start, _live = _starts(counted_rows)
+    # Every listing at the game's start, whatever its strength, is what an early start is weighed
+    # against; guide_channels counts the voters only. A kept start's listings may have aired out of
+    # the guide, so its stored count stands in when it is the larger.
+    at_start = len(by_start.get(listed, ()))
+    if kept:
+        at_start = max(at_start, guide_channels)
     found = []
     for row, league, home, away, described in hits:
         delta = row.start - ref
         # An early row is a placeholder unless more channels list its start than list the game's:
         # 397 FOX stations at 3:30 PM against 44 at TheSportsDB's 7:00 PM are not one channel's slate
         # repeated every 2 hours, and whichever is the game, it stays matched (dev/changelog/1620).
-        if delta < -EARLY_LIMIT and (listed is None or len(by_start[row.start]) <= guide_channels):
+        if delta < -EARLY_LIMIT and (listed is None or len(by_start[row.start]) <= at_start):
             continue
         names = home == 'name' and away == 'name'
-        if league == 'category' or names:
+        if _named_strong(league, home, away):
             strength = SPORTS_MATCH_STRONG
             evidence = 'both teams by name' if names else 'both teams'
         else:
@@ -1942,29 +1972,68 @@ def _live_matches():
                                     SportsMatch.rejected_at.is_(None))
 
 
-def game_counts(event_ids: list) -> dict:
-    """{event id: {channels, first, replay, unknown, wrong}} in one grouped query, over the listings
-    still in the guide on channels not hidden. `channels` and the airings count only listings not
-    marked a wrong match; `wrong` counts those that are, so a game whose every listing was marked
-    still says so. A hide takes effect here at once: the matcher runs only after a sync, a guide
-    import or a schedule update, and hiding is none of them."""
+def _carrying(now: datetime):
+    """Whether a guide match, joined to its SportsEvent, is one a game is carried on at `now`: a
+    strong match that is not a replay and not over, starting no later than GAME_LISTING_LOOK_AHEAD
+    past the game's guide start, or past `now` once that is later - the horizon
+    recorder.event_failover_channels() walks. A game with no guide start has no horizon to measure
+    from, so every such listing counts. The one definition behind the league page's count and a
+    game's channel list and health check saying how they differ from it (game_check.walk_note())."""
+    from .recorder import GAME_LISTING_LOOK_AHEAD
+    start = SportsEvent.guide_start
+    # julianday() rather than a string compare: a stored time carries microseconds and datetime()'s
+    # answer does not. Half a second of slack absorbs the float's rounding at the exact horizon.
+    ahead = (GAME_LISTING_LOOK_AHEAD.total_seconds() + 0.5) / 86400
+    at = db.func.julianday(now)
+    return ((SportsMatch.strength == SPORTS_MATCH_STRONG) & (SportsMatch.airing != SPORTS_AIRING_REPLAY)
+            & (db.func.julianday(SportsMatch.program_stop_time) > at)
+            & or_(start.is_(None),
+                  db.func.julianday(SportsMatch.program_start_time) <= db.func.max(db.func.julianday(start), at) + ahead))
+
+
+def carrying_channel_ids(event_id: int, now: datetime = None) -> set:
+    """The channels game_counts() counts as `carrying` the game `event_id`, as ids."""
+    return {cid for (cid,) in _live_matches().with_entities(SportsMatch.channel_id)
+            .join(Channel, Channel.id == SportsMatch.channel_id)
+            .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
+            .filter(SportsMatch.event_id == event_id, _offered(), _carrying(now or datetime.utcnow())).distinct()}
+
+
+def game_counts(event_ids: list, now: datetime = None) -> dict:
+    """{event id: {channels, carrying, carrying_first, first, replay, unknown, wrong}} in one grouped
+    query, over the listings still in the guide on channels not hidden. `channels` and the airings
+    count only listings not marked a wrong match; `wrong` counts those that are, so a game whose
+    every listing was marked still says so. A hide takes effect here at once: the matcher runs only
+    after a sync, a guide import or a schedule update, and hiding is none of them.
+
+    `channels` is every channel with a listing naming the game: weak matches, replays and other
+    starts included. `carrying` is the channels Record, a rule and a game's health check take it
+    from (_carrying()). `carrying_first` is those whose listing the guide marks the live airing. The
+    page names both numbers, so neither is left for a person to explain (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM)."""
     if not event_ids:
         return {}
     ok = SportsMatch.rejected_at.is_(None)
+    carried = ok & _carrying(now or datetime.utcnow())
 
     def n(airing):
         return db.func.sum(db.case(((ok & (SportsMatch.airing == airing)), 1), else_=0))
+
+    def distinct_channels(when):
+        return db.func.count(db.distinct(db.case((when, SportsMatch.channel_id), else_=None)))
     rows = (db.session.query(
-        SportsMatch.event_id, db.func.count(db.distinct(db.case((ok, SportsMatch.channel_id), else_=None))),
+        SportsMatch.event_id, distinct_channels(ok), distinct_channels(carried),
+        distinct_channels(carried & (SportsMatch.airing == SPORTS_AIRING_FIRST)),
         n(SPORTS_AIRING_FIRST), n(SPORTS_AIRING_REPLAY), n(SPORTS_AIRING_UNKNOWN),
         db.func.sum(db.case((ok, 0), else_=1)))
         .join(Channel, Channel.id == SportsMatch.channel_id)
+        .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
         .filter(SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
                 SportsMatch.gone_since.is_(None), _offered())
         .group_by(SportsMatch.event_id).all())
-    return {event_id: {'channels': channels, 'first': int(first or 0), 'replay': int(replay or 0),
+    return {event_id: {'channels': channels, 'carrying': carrying, 'carrying_first': carrying_first,
+                       'first': int(first or 0), 'replay': int(replay or 0),
                        'unknown': int(unknown or 0), 'wrong': int(wrong or 0)}
-            for event_id, channels, first, replay, unknown, wrong in rows}
+            for event_id, channels, carrying, carrying_first, first, replay, unknown, wrong in rows}
 
 
 def _playable():

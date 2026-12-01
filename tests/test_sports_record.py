@@ -150,7 +150,7 @@ class PickTests(Case):
         self.assertEqual(body['kind'], 'live')
         self.assertIn(body['epg_id'], [x.id for x in wide])
         self.assertEqual(body['notice']['strong'], 'ChannelBin picked this listing.')
-        self.assertIn('most of your channels carry (3 of the 5 channels with this game)', body['notice']['text'])
+        self.assertIn('most of your channels carry (3 of the 5 channels carrying it;', body['notice']['text'])
         self.assertIn('f.event=7001', body['search_url'])
 
     def moved(self, rig, believed=True):
@@ -170,7 +170,7 @@ class PickTests(Case):
         body = self.pick(rig).get_json()
         self.assertEqual((body['kind'], body['epg_id']), ('live', near.id))
         text = body['notice']['text']
-        self.assertIn("the live airing at the game's start, on 1 of the 4 channels with this game, recorded from KFAA.",
+        self.assertIn("the live airing at the game's start, on 1 channel, recorded from KFAA.",
                       text)
         self.assertRegex(text, r'3 channels list it at \d+:\d\d [AP]M instead, too far from \d+:\d\d [AP]M, when '
                                r'ChannelBin believes it starts\.')
@@ -188,7 +188,7 @@ class PickTests(Case):
         _near, far = self.moved(rig, believed=False)
         body = self.pick(rig).get_json()
         self.assertIn(body['epg_id'], [x.id for x in far])
-        self.assertIn('most of your channels carry (3 of the 4 channels with this game)', body['notice']['text'])
+        self.assertIn('most of your channels carry (3 of the 4 channels carrying it;', body['notice']['text'])
 
     def test_only_replays_in_the_guide_records_the_replay_and_says_so(self):
         rig = Rig()

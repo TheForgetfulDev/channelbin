@@ -1585,6 +1585,129 @@ class TeardownTests(MatchCase):
         self.assertEqual(SportsMatch.query.count(), 0)
 
 
+class OneChannelCountTests(MatchCase):
+    """A game's start, the league page's count, its channel list and its health check name the same
+    channels (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM). Prod's Chiefs at Rams: a "NFL Chiefs @
+    Rams" block from 7:00 PM on 153 channels, 75 minutes before TheSportsDB's 8:15 PM and so weak,
+    outvoted the 8:15 PM listing on 72 channels that Record took, and the page said 337."""
+
+    def block(self, start, n, minutes=180, title='PFL Football', teams='Harborview Gulls at Ironvale Bears'):
+        return [self.row(title, sub_title=teams, start=start, minutes=minutes)[0] for _ in range(n)]
+
+    def chiefs_at_rams(self):
+        self.trust(self.football)
+        event = self.game(2, 1)
+        wide = self.block(KICKOFF - timedelta(minutes=75), 5, minutes=315)
+        on_time = self.block(KICKOFF, 2)
+        replay = self.block(KICKOFF + timedelta(hours=5), 1)
+        self.run_match()
+        return event, wide, on_time, replay
+
+    def test_the_wide_early_block_does_not_take_the_games_start(self):
+        event, wide, on_time, _replay = self.chiefs_at_rams()
+        self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF, 2))
+        self.assertEqual({m.strength for m in self.matches(event) if m.channel_id in {c.id for c in wide}},
+                         {SPORTS_MATCH_WEAK}, 'the block is still matched, as weak')
+
+    def test_the_page_the_channel_list_and_the_check_count_the_same_channels(self):
+        from app import game_check, recorder, sports_view
+        event, wide, on_time, replay = self.chiefs_at_rams()
+        counts = sports_match.game_counts([event.id], NOW)[event.id]
+        self.assertEqual((counts['carrying'], counts['carrying_first'], counts['channels']), (2, 2, 8))
+        walked = [c.id for c in recorder.event_failover_channels(event, now=NOW).channels]
+        self.assertEqual(sorted(walked), sorted(c.id for c in on_time))
+        self.assertEqual(sports_match.carrying_channel_ids(event.id, NOW), set(walked))
+        reach = game_check.check_reach(event, {}, NOW)
+        self.assertEqual((reach['channels'], reach['note']), (2, ''))
+        self.assertEqual(game_check.channel_list(event, {}, NOW)['note'], '')
+        cell = sports_view._guide_cell(event, counts, None, NOW, KICKOFF + timedelta(days=1), NOW, None)
+        self.assertEqual(cell['text'], 'On 2 channels live')
+        self.assertEqual(cell['also'], '8 channels name it in all, counting replays, other times and looser matches')
+
+    def test_during_the_game_the_count_follows_the_walk(self):
+        """The walk's horizon runs from now once the game has started, and a listing that is over is
+        not walked: the count does the same, so a listing starting 20 minutes in is counted at the
+        half and never named as a group's."""
+        from app import game_check, recorder
+        event = self.game(2, 1)
+        on_time = self.block(KICKOFF, 2)
+        late = self.block(KICKOFF + timedelta(minutes=20), 1)
+        self.run_match()
+        self.assertEqual(event.guide_start, KICKOFF)
+        half = KICKOFF + timedelta(minutes=90)
+        walked = {c.id for c in recorder.event_failover_channels(event, now=half).channels}
+        self.assertEqual(walked, {c.id for c in on_time + late})
+        self.assertEqual(sports_match.carrying_channel_ids(event.id, half), walked)
+        self.assertEqual(game_check.check_reach(event, {}, half)['note'], '')
+        over = KICKOFF + timedelta(hours=4)
+        self.assertEqual(sports_match.game_counts([event.id], over)[event.id]['carrying'], 0)
+
+    def test_a_difference_no_group_explains_is_named_without_a_reason(self):
+        """A walked channel that is not a group's is never said to come from one; a game the page
+        counts no carrying channels for (one only event channels name) gets no note."""
+        from app import game_check
+        event, _wide, on_time, _replay = self.chiefs_at_rams()
+        stray = self.channel('Stray')
+        walk = SimpleNamespace(channels=list(on_time) + [stray], group_ids=frozenset())
+        self.assertEqual(game_check.walk_note(walk, event, NOW),
+                         'The league page counts 2 channels carrying this game. 1 other channel is in the order '
+                         'a recording takes too.')
+        other = self.game(3, 4)
+        self.assertEqual(game_check.walk_note(SimpleNamespace(channels=[stray], group_ids=frozenset()), other, NOW), '')
+
+    def test_a_game_only_replays_carry_keeps_its_count_and_says_so(self):
+        from app import sports_view
+        self.trust(self.football)
+        event = self.game(2, 1)
+        self.block(KICKOFF + timedelta(hours=5), 1)
+        self.run_match()
+        counts = sports_match.game_counts([event.id], NOW)[event.id]
+        self.assertEqual((counts['carrying'], counts['channels']), (0, 1))
+        cell = sports_view._guide_cell(event, counts, None, NOW, KICKOFF + timedelta(days=1), NOW, None)
+        self.assertEqual((cell['state'], cell['text'], cell['sub']), ('found', 'On 1 channel', 'Replays only'))
+        self.assertEqual(cell['also'], 'None of them carries it live for a recording')
+
+    def test_names_strong_on_fewer_channels_beat_names_weak_on_more(self):
+        """An untrusted league never weakens a listing for its time, so only the words can: the start
+        is the one Record takes, the listing that names both teams."""
+        event = self.game(2, 1)
+        self.block(KICKOFF - timedelta(minutes=60), 4, teams='Harborview at Ironvale')
+        named = self.block(KICKOFF, 2)
+        self.run_match()
+        self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF, 2))
+        self.assertEqual(sports_match.game_counts([event.id])[event.id]['carrying'], len(named))
+
+    def test_a_trusted_leagues_guide_listing_every_game_late_still_moves_the_start(self):
+        """With no listing at TheSportsDB's time the most channels still win, so a league whose times
+        stop agreeing with the guide shows it and can lose its trust."""
+        self.trust(self.football)
+        event = self.game(2, 1)
+        self.block(KICKOFF + timedelta(minutes=60), 3)
+        self.block(KICKOFF + timedelta(minutes=30), 1)
+        self.run_match()
+        self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF + timedelta(minutes=60), 3))
+
+    def test_a_group_that_walks_other_channels_says_so(self):
+        """A group's member with Recording off lists the game and is not walked; one that does not list
+        it is. The check and the list name both against the page's count."""
+        from app import game_check
+        from app.database import ChannelGroup, ChannelGroupMember
+        event, _wide, on_time, _replay = self.chiefs_at_rams()
+        spare = self.channel('Spare')
+        group = ChannelGroup(name='PFL feeds')
+        db.session.add(group)
+        db.session.flush()
+        db.session.add_all([ChannelGroupMember(group_id=group.id, channel_id=on_time[0].id, recording_enabled=True),
+                            ChannelGroupMember(group_id=group.id, channel_id=on_time[1].id, recording_enabled=False),
+                            ChannelGroupMember(group_id=group.id, channel_id=spare.id, recording_enabled=True)])
+        db.session.commit()
+        note = game_check.check_reach(event, {}, NOW)['note']
+        self.assertEqual(note, 'The league page counts 2 channels carrying this game. 1 more channel comes from '
+                               'your channel groups, though its own guide does not list it at that time. 1 channel '
+                               'that lists it is left out: its channel group has Recording off for it.')
+        self.assertEqual(game_check.channel_list(event, {}, NOW)['note'], note)
+
+
 class TrustAndRunTests(MatchCase):
     def test_trust_counts_events_the_guide_identified(self):
         for day in range(12):

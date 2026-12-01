@@ -1045,8 +1045,20 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
     kept, wrong_names = (n['channels'], n['wrong']) if n else (0, 0)
     also = f'Also named by {counted(kept, "event channel")}' if kept else ''
     if c and c['channels']:
-        return {'state': 'found', 'text': f'On {counted(c["channels"], "channel")}', 'sub': _airing_text(c),
-                'also': also, 'open': True, 'names_only': False}
+        # The count leads with the channels Record and a health check take the game from, and names
+        # the wider count beside it, so the two numbers never read as one (dev/docs/BUGS.md 2026-12-01
+        # @ 06:21:23 AM). A game no channel carries live (only replays, or only loose matches) keeps
+        # every listing's count and says that none is one a recording takes live.
+        carrying, every = c['carrying'], c['channels']
+        if not carrying:
+            return {'state': 'found', 'text': f'On {counted(every, "channel")}', 'sub': _airing_text(c),
+                    'also': '. '.join(x for x in ('None of them carries it live for a recording', also) if x),
+                    'open': True, 'names_only': False}
+        live = ' live' if c['carrying_first'] == carrying else ''
+        rest = (f'{counted(every, "channel")} {"names" if every == 1 else "name"} it in all, counting replays, '
+                f'other times and looser matches' if every > carrying else '')
+        return {'state': 'found', 'text': f'On {counted(carrying, "channel")}{live}', 'sub': _airing_text(c),
+                'also': '. '.join(x for x in (rest, also) if x), 'open': True, 'names_only': False}
     if c and c['wrong']:
         return {'state': 'all_wrong', 'text': 'On 0 channels', 'open': True, 'also': also, 'names_only': False,
                 'sub': f'All {counted(c["wrong"], "listing")} marked a wrong match. Open to undo.'}
@@ -1427,17 +1439,20 @@ def _pick_notice(pick, event, league, one, many, now, tz, h24, times_text="The t
         what = 'the live airing' if pick.airing == SPORTS_AIRING_FIRST else 'the listing'
         doubt = ('' if pick.airing == SPORTS_AIRING_FIRST
                  else ' Your guide does not say yet whether it is live or a replay.')
-        total = max(c.get('channels') or 0, pick.channels)
+        # Measured against the channels carrying the game at its start, the league page's own count,
+        # never every listing naming it, replays included (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM).
+        total = max(c.get('carrying') or 0, pick.channels)
         passed = ''
         if pick.wider is not None:
-            carried = f'{what} at the {one}\'s start, on {pick.channels} of the {total} channels with this {one}'
+            carried = f'{what} at the {one}\'s start, on {counted(pick.channels, "channel")}'
             passed = (f' {counted(len(pick.wider.showings), "channel")} list it at {clock(pick.wider.lead.start)} '
                       f'instead, too far from {clock(event.guide_start)}, when ChannelBin believes it starts.')
         elif pick.channels == total:
-            carried = (f'{what}, on the one channel with this {one}' if total == 1
-                       else f'{what}, on all {total} channels with this {one}')
+            carried = (f'{what}, on the one channel carrying this {one}' if total == 1
+                       else f'{what}, on all {total} channels carrying this {one}')
         else:
-            carried = f'{what} most of your channels carry ({pick.channels} of the {total} channels with this {one})'
+            carried = (f'{what} most of your channels carry ({pick.channels} of the {total} channels carrying it; '
+                       f'the rest list it under another title or time)')
         return {'tone': 'info', 'strong': 'ChannelBin picked this listing.',
                 'text': (f'It is {carried}, recorded from {source}.{passed} An auto-record rule for this league would pick '
                          f"the same one.{doubt} {times_text}")}

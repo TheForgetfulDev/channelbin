@@ -302,7 +302,53 @@ def check_reach(event, cfg: dict, now: datetime, one: str = 'game') -> dict:
     else:
         why = ''
     return {'channels': len(cands), 'accounts': len({c.account_id for c in cands}),
-            'order': [c.account_id for c in cands], 'left_out': len(rows) - len(cands), 'why': why}
+            'order': [c.account_id for c in cands], 'left_out': len(rows) - len(cands), 'why': why,
+            'note': walk_note(found, event, now, one) if rows else ''}
+
+
+def walk_note(found, event, now: datetime, one: str = 'game') -> str:
+    """How the channels a recording of `event` would walk (`found`, recorder.event_failover_channels()'
+    GameChannels) differ from the league page's count of the channels carrying it
+    (sports_match.game_counts()' `carrying`), '' when they are the same channels or the page counts
+    none (a game only event channels name, which the page counts as those). A channel group differs
+    both ways: its members are walked whether or not their own guide lists the game, and a member
+    with the group's Recording off is never walked, though it lists the game. A difference neither
+    explains is named without a reason, never given a group's (dev/docs/BUGS.md 2026-12-01 @
+    06:21:23 AM)."""
+    from . import db
+    from .database import ChannelGroupMember
+    from .sports_match import carrying_channel_ids
+    listed, walked = carrying_channel_ids(event.id, now), {c.id for c in found.channels}
+    if not listed:
+        return ''
+    added, left = walked - listed, listed - walked
+    if not added and not left:
+        return ''
+    grouped = added & set(found.group_ids)
+    off = {cid for (cid,) in db.session.query(ChannelGroupMember.channel_id).filter(
+        ChannelGroupMember.channel_id.in_(sorted(left)), ChannelGroupMember.recording_enabled.is_(False))} if left else set()
+
+    def one_or_many(n, single, several):
+        return single if n == 1 else several
+    parts = [f'The league page counts {counted(len(listed), "channel")} carrying this {one}.']
+    if grouped:
+        n = len(grouped)
+        parts.append(f'{counted(n, "more channel")} {one_or_many(n, "comes", "come")} from your channel groups, '
+                     f'though {one_or_many(n, "its", "their")} own guide does not list it at that time.')
+    if added - grouped:
+        n = len(added - grouped)
+        parts.append(f'{counted(n, "other channel")} {one_or_many(n, "is", "are")} in the order a recording '
+                     f'takes too.')
+    if off:
+        n = len(off)
+        parts.append(f'{counted(n, "channel")} that {one_or_many(n, "lists", "list")} it '
+                     f'{one_or_many(n, "is", "are")} left out: {one_or_many(n, "its", "their")} channel group has '
+                     f'Recording off for {one_or_many(n, "it", "them")}.')
+    if left - off:
+        n = len(left - off)
+        parts.append(f'{counted(n, "other channel")} that {one_or_many(n, "lists", "list")} it '
+                     f'{one_or_many(n, "is", "are")} not in the order a recording takes.')
+    return ' '.join(parts)
 
 
 def quality_counts_words(choice, league_name: str) -> str:
@@ -731,7 +777,7 @@ def _test_json(t) -> Optional[dict]:
             'resolution': t.resolution, 'fps': t.fps, 'error': _short_error(t.error_detail)}
 
 
-def channel_list(event, cfg: dict, now: datetime, rec=None) -> dict:
+def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -> dict:
     """What a game's channel list shows (the dialog behind Channel it would use, and the
     recording page's card): the game's channels in the order a recording starts on them and moves
     along them - for `rec`, its own order (game_failover_channels(), its channel first), else the
@@ -785,6 +831,7 @@ def channel_list(event, cfg: dict, now: datetime, rec=None) -> dict:
             'passed': _passed_words(c.id, verdicts, found.group_passed),
         })
     return {'game': found.game, 'channels': out,
+            'note': walk_note(found, event, now, one) if rec is None and out else '',
             'quality': {side: {'choice': v.choice.quality, 'label': v.choice.label, 'words': v.words(),
                                'format': v.format_words()}
                         for side, v in verdicts.items()}}

@@ -46,6 +46,9 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertTrue(m['text'].startswith('If this game started now, a recording would start on Local 11'))
         self.assertIn('would play the same channel', m['text'])
         self.assertIn('Nothing checks these channels on its own', m['text'])
+        # How the list differs from the league page's count (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM).
+        self.assertIn('The league page counts 15 channels carrying this game. 1 channel that lists it is left out',
+                      m['text'])
         self.assertEqual([b['text'] for b in m['buttons']], ['Close', 'Run a health check...'])
 
     def test_twelve_rows_then_all(self):
@@ -77,6 +80,8 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertEqual(s['rule'], 'accounts')
         self.assertEqual(s['rows'], ['count', 'accounts', 'max'])
         self.assertIn('13 channels carrying it can be checked, on 2 accounts. 1 other is left out', s['text'])
+        self.assertIn('The league page counts 14 channels carrying this game. 1 more channel comes from your '
+                      'channel groups', s['text'])
         self.assertIn("Every check counts toward the channel's health score", s['text'])
         self.assertIn('Watches each channel for30s default', s['readout'])
         self.assertIn('It makes up to 6 checks: about 3 minutes of watching and pauses, more with connecting. '
