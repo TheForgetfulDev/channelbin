@@ -16,7 +16,7 @@ from ..database import (
     CHANNEL_GROUPED, CHANNEL_UNGROUPED, GROUP_MEMBER_SELECTED, GROUP_FAILOVER,
     CHANNEL_FAILOVER_HEALTH_OBSERVATION, CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION,
     CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION, CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION,
-    CHANNEL_PLAY_HEALTH_OBSERVATION,
+    CHANNEL_PLAY_HEALTH_OBSERVATION, CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
     ChannelGroupEvent, PIP_SOURCE_GROUP, SportsEvent, SportsLeague,
     GROUP_FORMAT_STRATEGIES,
     GROUP_FORMAT_HIGHEST_SCORE, GROUP_FORMAT_MANUAL,
@@ -852,7 +852,8 @@ def _build_group_timeline(group):
                        CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION,
                        CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION,
                        CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION,
-                       CHANNEL_PLAY_HEALTH_OBSERVATION])).all()):
+                       CHANNEL_PLAY_HEALTH_OBSERVATION,
+                       CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION])).all()):
             extra = json.loads(e.extra_data) if e.extra_data else {}
             entries.append({'kind': 'channel_event', 'ts': e.timestamp, 'obj': e,
                             'source': names[e.channel_id], 'source_url': urls[e.channel_id],

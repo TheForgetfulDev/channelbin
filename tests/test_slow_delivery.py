@@ -15,6 +15,7 @@ No network: the stand-in capture is a local python child writing ffmpeg-shaped p
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -372,6 +373,28 @@ class WatchdogReplayLoopTests(_SlowRig):
         self.assertIn('seconds of new video per second', evt.detail)
         self.assertIn('"stall_reason": "replay_loop"', evt.extra_data)
         self.assertIn('"reconnect_seconds"', evt.extra_data)
+
+    def test_a_slow_turn_between_the_close_and_the_restart_still_restarts(self):
+        """dev/docs/BUGS.md 2026-12-01 @ 02:34:08 PM: the rig stopped the watchdog the moment it
+        saw the segment closed, so on a loaded suite the database work between the close and the
+        restart lost the race and nothing was launched. The same capture, with that turn slowed
+        past the rig's poll."""
+        import app.events as events
+        publish = events.publish
+
+        def slow_publish(*args, **kwargs):
+            time.sleep(1.0)
+            return publish(*args, **kwargs)
+
+        path, fh = recorder._open_segment_stderr_spool(self.t.app, self.rid, 0)
+        self.state.stderr_path, self.state.stderr_fh = path, fh
+        self.state.process = subprocess.Popen([sys.executable, '-c', FROZEN_CAPTURE],
+                                              stdout=subprocess.DEVNULL,
+                                              stderr=(fh or subprocess.DEVNULL))
+        with mock.patch.object(events, 'publish', slow_publish):
+            seg, _ = self._run_until_segment_closed(stall_timeout=600, timeout=30)
+        self.assertEqual(seg.exit_reason, SEGMENT_EXIT_REPLAY_LOOP)
+        self.assertEqual(self.launched, [1], 'it restarts, the way any stall does')
 
 
 class RecordingPageSaysReplayLoopTests(unittest.TestCase):

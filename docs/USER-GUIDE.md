@@ -131,7 +131,13 @@ The score runs from 0 to 100 and is shown with a band: **Great** (90 and up), **
 up), **Fair** (50 and up) and **Poor** (below 50). It is a running average over the channel's whole life, so
 one bad night does not sink a good channel, and recent results count more than old ones.
 
-Until a channel has **3 observations** (tests or recordings), its score is marked as too early to
+Watching a channel through the IPTV output counts too. When your IPTV player stays on a channel
+for 5 minutes or more and then leaves for an ordinary reason (you changed channel, turned the TV
+off, or a recording needed the connection), the channel's score goes up the way a recording that
+went well raises it. When the stream goes bad and the play has to move off it, the score goes
+down. Moving a play off a channel by hand from Watching now does not raise it.
+
+Until a channel has **3 observations** (tests, recordings or IPTV output plays), its score is marked as too early to
 rely on. A single test that scores 100 only tells you the channel played that once. The channel's
 page says how many more it needs.
 

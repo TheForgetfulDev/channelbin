@@ -91,7 +91,11 @@ tests/test_output_feed.py:
 
 A channel a play leaves on a verdict about its feed takes the hit to its health score a
 recording's departure for the same verdict does (FEED_VERDICTS, health_score.
-apply_play_health_observation, dev/changelog/1832); nothing else a play does feeds a score.
+apply_play_health_observation, dev/changelog/1832). A channel a play watched for at least
+PLAY_CREDIT_MIN_SECONDS and left for a reason that says nothing against its feed
+(CREDITED_ENDS) earns what a finished recording's own observation does (health_score.
+apply_clean_play_health_observation, dev/changelog/1841). Every reason is in exactly one of
+FEED_VERDICTS, CREDITED_ENDS and UNCREDITED_ENDS.
 """
 import contextvars
 import hmac
@@ -116,7 +120,7 @@ from .fmt_utils import counted, fmt_bytes, fmt_duration, iso_or_none
 from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck,
                          SlowDeliveryCheck, VideoArrivalMonitor, build_relay_cmd,
                          build_screen_play_cmd, classify_placeholder_segment,
-                         fast_delivery_detail, fast_delivery_settings, fast_replay_reader,
+                         count_stderr_matches, fast_delivery_detail, fast_delivery_settings, fast_replay_reader,
                          placeholder_detail, read_capture_content_position,
                          read_capture_frame_count, read_reconnect_jumps, read_stderr_tail,
                          replay_reader, slow_delivery_detail, slow_delivery_settings,
@@ -2338,6 +2342,11 @@ class RelaySession:
     proc: Optional[subprocess.Popen] = field(default=None, repr=False)
     stderr_path: str = ''
     stderr_channel: str = ''         # the channel the spool at stderr_path is the ffmpeg of
+    # The provider ffmpeg being timed for the clean-play credit, (channel id, adopted mono), set
+    # in _adopt beside launched_mono and bytes_in; and how it is ending, (REASON_*, seconds the
+    # stream had been quiet), claimed under _lock by whoever stops it first (_claim_stretch_end).
+    _stretch: Optional[tuple] = field(default=None, repr=False)
+    _stretch_end: Optional[tuple] = field(default=None, repr=False)
     reader: Optional[threading.Thread] = field(default=None, repr=False)
     state: str = STATE_STARTING
     reason: Optional[str] = None
@@ -3411,6 +3420,9 @@ def _adopt(session: RelaySession, proc: subprocess.Popen,
             _close_phase_locked(session)
             if account_id is not None:
                 session._phase = (proc, account_id, session.launched_mono)
+            session._stretch = ((session.channel_id, session.launched_mono)
+                                if account_id is not None else None)
+            session._stretch_end = None
             # Before the reader starts, and after the last one was joined (every swap stops and
             # drains the old ffmpeg first), so the mark sits exactly between the two sources.
             session.ring.mark()
@@ -3489,6 +3501,7 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
         if claimed:
             session._finishing = True
             session._teardown_lock.acquire()
+            _claim_stretch_end(session, reason)
         proc, reader = session.proc, session.reader
         # On a waiting screen or a card: no seat to free for anyone, and time on it to close.
         on_screen = session.state in (STATE_WAITING, STATE_CARD)
@@ -3522,7 +3535,7 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
                                 session.account_seconds.get(account_id, 0.0) + secs)
                 finally:
                     # Not on shutdown: this may be the signal handler, and the process is going.
-                    _remove_stderr(session, note=reason != REASON_SHUTDOWN)
+                    _remove_stderr(session, note=reason != REASON_SHUTDOWN, ended=reason)
                     session.ring.clear()
         with _lock:
             if on_screen:
@@ -3602,23 +3615,76 @@ def reserve_short_note(ring: Ring) -> str:
             f'because the {fmt_bytes(ring.capacity)} buffer was nearly full.')
 
 
-def _remove_stderr(session: RelaySession, note: bool = True) -> Optional[threading.Thread]:
+def _remove_stderr(session: RelaySession, note: bool = True,
+                   ended: Optional[str] = None) -> Optional[threading.Thread]:
     """Delete the session's stderr spool. A channel's spool (`stderr_channel`) is first read
     for what its reconnects were sent again, when `note` - on a thread of its own, which
     deletes it after: this runs between a play's channels, and on a recording's way to the
     seat it preempts, and reading a long play's spool must delay neither (dev/changelog/1825).
-    Returns that thread, or None."""
-    path, channel = session.stderr_path, session.stderr_channel
-    session.stderr_path, session.stderr_channel = '', ''
+    Returns that thread, or None.
+
+    The spool is taken under _lock, with the stretch it records and how that stretch ended, so a
+    stop and a move racing to the same channel credit it once and by the first to claim it.
+    `ended` is the REASON_* this caller is stopping it for, used when nobody claimed it sooner;
+    None (a spool whose ffmpeg never became the play's, ChannelBin's own clip) earns nothing."""
+    with _lock:
+        path, channel = session.stderr_path, session.stderr_channel
+        session.stderr_path, session.stderr_channel = '', ''
+        credit = why = None
+        if channel:
+            if ended is not None:
+                _claim_stretch_end(session, ended)
+            credit, why = _stretch_credit(session)
+            session._stretch = session._stretch_end = None
+    if why:
+        log.info('Viewer %s: "%s" does not raise its health score: %s', session.id, channel, why)
     if not path:
         return None
     if note and channel:
-        worker = threading.Thread(target=_note_reconnects, args=(session, path, channel),
+        worker = threading.Thread(target=_note_reconnects, args=(session, path, channel, credit),
                                   daemon=True, name=f'relay-spool-{session.id}')
         worker.start()
         return worker
     _unlink_spool(path)
     return None
+
+
+def _claim_stretch_end(session: RelaySession, reason: str) -> None:
+    """Record why the provider ffmpeg the play is timing is ending, and how long its stream had
+    been quiet, unless someone claimed it first. Called with _lock held, in the same hold that
+    takes the ffmpeg off the session (a failover, a move, a stop), so the reason that wins is the
+    one that really ended it, never a player's leaving that lands while a verdict's failover is
+    still tearing down."""
+    if session._stretch is None or session._stretch_end is not None:
+        return
+    started = session._stretch[1]
+    last = session.last_data_mono
+    quiet = time.monotonic() - (last if last is not None and last >= started else started)
+    session._stretch_end = (reason, quiet)
+
+
+def _stretch_credit(session: RelaySession) -> tuple:
+    """(credit, why) for the stretch whose spool is being removed: the clean-play credit,
+    {channel_id, seconds_on_channel}, or None and, when the stretch did play, the sentence
+    saying why it earns nothing. Caller holds _lock. Earned only on a CREDITED_ENDS reason, by
+    a play's own ffmpeg that delivered something and was still delivering when it ended, never
+    by a browser preview (which feeds no score, app/preview.py), and only past
+    PLAY_CREDIT_MIN_SECONDS, so a flip through the channels earns nothing."""
+    if session._stretch is None or session._stretch_end is None or session.app is None:
+        return None, None
+    channel_id, started = session._stretch
+    reason, quiet = session._stretch_end
+    if reason not in CREDITED_ENDS or session.preview or not session.bytes_in:
+        return None, None
+    seconds = max(0.0, time.monotonic() - started)
+    if seconds < PLAY_CREDIT_MIN_SECONDS:
+        return None, f'it played {seconds:.0f}s, under the {PLAY_CREDIT_MIN_SECONDS}s a play needs'
+    if quiet > PLAY_CREDIT_MAX_QUIET_SECONDS:
+        # A player that gave up on a frozen picture before the stall check ruled: neither a
+        # verdict nor a clean play, so it scores nothing either way.
+        return None, (f'its stream had sent nothing for {quiet:.0f}s when the play left it, '
+                      f'so the play may have left a frozen picture')
+    return {'channel_id': channel_id, 'seconds_on_channel': seconds}, None
 
 
 def _unlink_spool(path: str) -> None:
@@ -3628,21 +3694,31 @@ def _unlink_spool(path: str) -> None:
         pass   # already gone, or never created
 
 
-def _note_reconnects(session: RelaySession, path: str, channel: str) -> None:
+def _note_reconnects(session: RelaySession, path: str, channel: str,
+                     credit: Optional[dict] = None) -> None:
     """Say how often the provider answered the channel's ffmpeg reconnecting on its own by
     sending video it had already sent, then delete the spool that records it. The relay
     judges none of it as a failure, so this is the only trace: a play that repeated the same
     ~20 s about ten times left nothing behind that could say so (dev/changelog/1825). One
-    bounded read, as the recorder's segment diagnostics are; never raises."""
+    bounded read, as the recorder's segment diagnostics are; never raises.
+
+    With `credit` (_stretch_credit), the reconnects are also counted, with the recorder's own
+    counter, and the stretch's clean-play observation is queued (dev/changelog/1841)."""
     try:
-        replays = read_reconnect_jumps(path).replays
-        if replays:
-            times = 'once' if len(replays) == 1 else f'{len(replays)} times'
-            sentence = (f'The provider sent "{channel}" again {times} after ffmpeg reconnected '
-                        f'to it on its own: {fmt_duration(sum(replays), with_seconds=True)} of '
-                        f'video it had already sent.')
-            log.info('Viewer %s: %s', session.id, sentence)
-            _note_once(session, sentence)
+        try:
+            replays = read_reconnect_jumps(path).replays
+            if replays:
+                times = 'once' if len(replays) == 1 else f'{len(replays)} times'
+                sentence = (f'The provider sent "{channel}" again {times} after ffmpeg reconnected '
+                            f'to it on its own: {fmt_duration(sum(replays), with_seconds=True)} of '
+                            f'video it had already sent.')
+                log.info('Viewer %s: %s', session.id, sentence)
+                _note_once(session, sentence)
+        finally:
+            if credit is not None:
+                reconnects, complete = count_stderr_matches(path)
+                _queue_play(session.app, {_CREDIT_KEY: {
+                    **credit, 'reconnects': reconnects, 'reconnects_complete': complete}})
     finally:
         _unlink_spool(path)
 
@@ -3860,6 +3936,8 @@ def set_on_output(kind: str, row_id: int, on: bool, why: str = None):
 #: apply_play_health_observation(), not a line of Recent plays: the one writer thread writes
 #: both, so a score never lands from a thread that may sit inside another writer's transaction.
 _SCORE_KEY = 'health_observation'
+#: And this one the clean-play credit for health_score.apply_clean_play_health_observation().
+_CREDIT_KEY = 'clean_play_observation'
 
 def _queue_play(app, entry: dict) -> None:
     """Hand one line of Recent plays to the writer thread. `app` is the Flask app when the
@@ -3931,10 +4009,13 @@ def _write_plays(batch: list) -> None:
     from . import db
     from .database import OutputFeedPlay
     from .db_utils import retry_on_locked
-    from .health_score import apply_play_health_observation
+    from .health_score import apply_clean_play_health_observation, apply_play_health_observation
 
-    scores = [entry[_SCORE_KEY] for entry in batch if _SCORE_KEY in entry]
-    batch = [entry for entry in batch if _SCORE_KEY not in entry]
+    # In the order they were queued: a score is a blend of what came before it.
+    scores = [(apply_play_health_observation, entry[_SCORE_KEY]) if _SCORE_KEY in entry
+              else (apply_clean_play_health_observation, entry[_CREDIT_KEY])
+              for entry in batch if _SCORE_KEY in entry or _CREDIT_KEY in entry]
+    batch = [entry for entry in batch if _SCORE_KEY not in entry and _CREDIT_KEY not in entry]
 
     @retry_on_locked()
     def _write():
@@ -3963,16 +4044,17 @@ def _write_plays(batch: list) -> None:
     if scores:
         from .config import load_config
         cfg = load_config()
-    for score in scores:
-        # Each its own retried commit (apply_play_health_observation): a channel's score is a
-        # blend of what came before, so one channel's write never rides another's retry, and one
-        # that fails costs neither the others nor the lines of Recent plays.
+    for write, score in scores:
+        # Each its own retried commit: a channel's score is a blend of what came before, so one
+        # channel's write never rides another's retry, and one that fails costs neither the
+        # others nor the lines of Recent plays.
         try:
-            apply_play_health_observation(cfg=cfg, **score)
+            write(cfg=cfg, **score)
         except Exception:                               # noqa: BLE001 - one observation, never the log
             db.session.rollback()
             log.exception('Output feed: the health observation for channel %s (%s) could not be '
-                          'written and is lost', score.get('channel_id'), score.get('reason'))
+                          'written and is lost', score.get('channel_id'),
+                          score.get('reason') or 'watched with nothing against its stream')
     if batch:
         _write()
         _prune_plays()
@@ -4039,6 +4121,7 @@ def preempt_for_account(app, account_id: int, recording_id: int, movers: Optiona
         for s in matched:
             if movers is not None and _can_move(s):
                 s._moving = True
+                _claim_stretch_end(s, REASON_MOVED_FOR_RECORDING)
                 detached.append((s.proc, s.reader))
                 s.proc = s.reader = None
                 moving.append(s)
@@ -4050,7 +4133,7 @@ def preempt_for_account(app, account_id: int, recording_id: int, movers: Optiona
             s.preempted_by = recording_id
         launched = [s for s in matched if s.proc is not None and s not in moving]
     for s, (proc, reader) in zip(moving, detached):
-        _stop_detached(s, proc, reader)
+        _stop_detached(s, proc, reader, REASON_MOVED_FOR_RECORDING)
         log.warning('Viewer %s: recording %d took the connection on account %d - %s moves to '
                     'another channel if one is free', s.id, recording_id, account_id, s.label)
     for s in launched:
@@ -4073,15 +4156,16 @@ def _can_move(session: RelaySession) -> bool:
             and session.state in (STATE_STARTING, STATE_STREAMING))
 
 
-def _stop_detached(session: RelaySession, proc, reader) -> None:
+def _stop_detached(session: RelaySession, proc, reader, ended: str) -> None:
     """Stop the ffmpeg and reader a move or a failover took off `session`, and remove its stderr
     spool. The old reader drains the old channel's tail before the new one starts, so the two
-    channels' bytes never interleave in the ring at the switch."""
+    channels' bytes never interleave in the ring at the switch. `ended` is the REASON_* the
+    channel is being left for (_remove_stderr)."""
     if proc is not None:
         terminate_or_kill(proc, hard=True)
     if reader is not None and reader is not threading.current_thread():
         reader.join(timeout=5.0)
-    _remove_stderr(session)
+    _remove_stderr(session, ended=ended)
 
 
 def move_preempted(app, movers: list, recording_id: int) -> None:
@@ -4441,6 +4525,29 @@ FEED_VERDICTS = (REASON_NO_DATA, REASON_TOO_SLOW, REASON_REPLAYING, REASON_TOO_F
                  REASON_CONNECT_TIMEOUT)
 #: The two the recorder weighs 1.0 whatever their length: categorical, and short by nature.
 FLAT_VERDICTS = (REASON_PLACEHOLDER, REASON_TOO_FAST)
+#: The ends that say nothing against the feed of the channel the play was on, and so credit it
+#: for the time it played (health_score.apply_clean_play_health_observation): the player left,
+#: idled or fell behind, a recording took the seat, a person turned the play, its channel, its
+#: account or its login off, or the play ran its length (dev/changelog/1841).
+CREDITED_ENDS = (REASON_CLIENT_GONE, REASON_CLIENT_TOO_SLOW, REASON_IDLE, REASON_MAX_DURATION, REASON_PREEMPTED, REASON_MOVED_FOR_RECORDING,
+                 REASON_DISABLED, REASON_TAKEN_OFF, REASON_STOPPED, REASON_ACCOUNT_OFF,
+                 REASON_REPLACED, REASON_LOGIN_OFF, REASON_LINEUP, REASON_ACCOUNTS)
+#: The ends that credit nothing and are no verdict either: a move by hand (a person judged the
+#: channel, and HAND_MOVE_ADJUSTMENT says so), a shutdown (no database write in the signal
+#: handler), a play that never got going, the move or end that follows a verdict already scored,
+#: the ends of ChannelBin's own pictures, which are no channel's stream, and a burst bigger than
+#: the buffer, which cut the stream and is a cousin of the too-fast verdict.
+UNCREDITED_ENDS = (REASON_BUFFER_TOO_SMALL, REASON_MOVED_BY_HAND, REASON_SHUTDOWN, REASON_LAUNCH_FAILED, REASON_FAILED_OVER,
+                   REASON_NO_MEMBER, REASON_SCREEN_FAILED, REASON_SCREEN_GONE, REASON_WINDOW_OPENED,
+                   REASON_PICTURE_FAILED, REASON_CARD_FAILED)
+#: How long a play must stay on a channel for the stretch to raise its score: a flip through the
+#: channels earns nothing. Prod's first 113 plays had a median of 37 s and 89 under this
+#: (dev/changelog/1841).
+PLAY_CREDIT_MIN_SECONDS = 300
+#: How long a stream may have sent nothing when the play leaves it and still earn the credit. A
+#: viewer gives up on a frozen picture well before the stall check's 30 s, so a longer silence is
+#: neither a verdict nor a clean play. Room above a live HLS feed's 6-10 s segment bursts.
+PLAY_CREDIT_MAX_QUIET_SECONDS = 15
 
 
 def _member_died(session: RelaySession, reason: str, detail: str) -> None:
@@ -4463,6 +4570,7 @@ def _member_died(session: RelaySession, reason: str, detail: str) -> None:
                 or session._finishing):
             return
         session._failing_over = True
+        _claim_stretch_end(session, reason)
     try:
         score = _departure_score(session, reason, detail)
         if score:
@@ -4552,9 +4660,10 @@ def _failover(session: RelaySession, reason: str, detail: str):
     with _lock:
         old_proc, old_reader = session.proc, session.reader
         session.proc = session.reader = None
+        _claim_stretch_end(session, reason)
     with session.app.app_context():
         cfg = load_config()
-        _stop_detached(session, old_proc, old_reader)
+        _stop_detached(session, old_proc, old_reader, reason)
         session._left = (_login_pool(failed_account), time.monotonic())
         session.same_stream_ids |= same_stream_ids(failed_id)
         # Channels this failover could not take a seat for: out of the walk, but not dead.
@@ -5123,6 +5232,8 @@ def _launch_clip(session: RelaySession, path: str, cfg: dict) -> None:
     try:
         fd, session.stderr_path = tempfile.mkstemp(prefix='channelbin-relay-', suffix='.stderr')
         os.close(fd)
+        # ChannelBin's own clip: a spool no channel's stretch or credit reads.
+        session.stderr_channel = ''
         # stderr to a file, never a pipe (dev/changelog/430).
         with open(session.stderr_path, 'wb') as err:
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err)
@@ -5786,6 +5897,7 @@ def _to_card_now(session: RelaySession) -> None:
                         and not session._moving and not session._finishing and session.proc is not None)
                 if free:
                     session._carding = True
+                    _claim_stretch_end(session, REASON_TAKEN_OFF)
                     proc, reader = session.proc, session.reader
                     session.proc = session.reader = None
             if not free:
@@ -5793,7 +5905,8 @@ def _to_card_now(session: RelaySession) -> None:
                             'changing what it plays', session.id, session.label)
                 return
             try:
-                _stop_detached(session, proc, reader)
+                # The channel was cleared from its row by a person: nothing against its feed.
+                _stop_detached(session, proc, reader, REASON_TAKEN_OFF)
                 cfg = load_config()
                 play = resolve_play(session.feed_id, cfg, preview=session.preview, accounts=session.login_accounts)
                 if play is None or play.pip is None:

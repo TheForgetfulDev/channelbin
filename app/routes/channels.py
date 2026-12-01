@@ -589,12 +589,13 @@ def _build_channel_timeline(channel_id):
     """
     from ..health_recompute import (excluded_keys, SOURCE_CAPTURE_CORRECTION,
                                     SOURCE_FAILOVER, SOURCE_FAST_DELIVERY, SOURCE_PLACEHOLDER,
-                                    SOURCE_PLAY,
+                                    SOURCE_PLAY, SOURCE_PLAY_CLEAN,
                                     SOURCE_RECORDING, SOURCE_STALL_DEMOTION, SOURCE_TEST)
     from ..database import (CHANNEL_FAILOVER_HEALTH_OBSERVATION,
                             CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION,
                             CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION,
                             CHANNEL_PLAY_HEALTH_OBSERVATION,
+                            CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
                             CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION)
 
     excluded = excluded_keys(channel_id)
@@ -604,6 +605,7 @@ def _build_channel_timeline(channel_id):
         CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION: SOURCE_PLACEHOLDER,
         CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION: SOURCE_FAST_DELIVERY,
         CHANNEL_PLAY_HEALTH_OBSERVATION: SOURCE_PLAY,
+        CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION: SOURCE_PLAY_CLEAN,
     }
     entries = []
     for t in ChannelTest.query.filter_by(channel_id=channel_id).all():

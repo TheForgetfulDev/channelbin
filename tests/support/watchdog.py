@@ -33,6 +33,11 @@ from app.watchdog import WatchdogThread
 from tests.support import seed
 from tests.support.app import make_test_app
 
+#: How long _run_until_segment_closed lets the watchdog finish the turn that closed a segment
+#: (its restart, or its give-up) before stopping it. Every caller's watchdog does one or the
+#: other at once; a test whose segment never closes waits for none of it.
+RESTART_GRACE_SECONDS = 10
+
 
 # A stand-in capture: writes ffmpeg-shaped progress lines into the spool it inherits as
 # stderr, advancing the content position `rate` times faster than the wall clock, and stays
@@ -185,6 +190,11 @@ class WatchdogHarness(unittest.TestCase):
                     elapsed = time.monotonic() - started
                     break
                 time.sleep(0.2)
+            # The watchdog's own turn ends it: the stub launch sets stop_event and a give-up
+            # returns. Stopping it the moment the segment closed raced the database work
+            # between the close and the restart, and on a loaded suite the restart lost.
+            if elapsed is not None:
+                self.wd.join(timeout=RESTART_GRACE_SECONDS)
             self.state.stop_event.set()
             self.wd.join(timeout=15)
         db.session.expire_all()

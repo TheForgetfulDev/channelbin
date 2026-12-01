@@ -562,6 +562,63 @@ def apply_play_health_observation(channel_id: int, reason: str, words: str, deta
     db.session.commit()
 
 
+@retry_on_locked()
+def apply_clean_play_health_observation(channel_id: int, seconds_on_channel: float, reconnects: int,
+                                        reconnects_complete: bool, cfg: Optional[dict] = None) -> None:
+    """Blend a stretch an IPTV output play spent on a channel with nothing against its feed into
+    the channel's score, and write the CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION that says so - the
+    other half of apply_play_health_observation (dev/changelog/1841).
+
+    Scored and weighed as a finished recording's own observation is: the same
+    score_recording_metrics_quality over the stretch's time, the same observation_weight. A play
+    never restarts on a channel - a stall moves it - so downtime and restarts are 0 and the
+    reconnects ffmpeg made to the channel on its own are what can cost it, as they cost a
+    recording's segment. `reconnects_complete` False means the spool scan hit its bound and the
+    count is a floor. Requires an app context; written by the play log's thread. `cfg` is the
+    caller's, read once for a batch.
+    """
+    from datetime import datetime
+    from . import db
+    from .config import load_config
+    from .database import Channel, ChannelEvent, CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION
+    from .fmt_utils import fmt_duration
+
+    channel = db.session.get(Channel, channel_id)
+    if channel is None:
+        return
+    cfg = cfg if cfg is not None else load_config()
+    quality, quality_breakdown = score_recording_metrics_quality(
+        0, 0, seconds_on_channel, cfg, reconnect_count=reconnects)
+    weight = observation_weight(seconds_on_channel, cfg)
+    observed_at = datetime.utcnow()
+    new_score, new_count, new_updated_at, blend_breakdown = blend_health_score(
+        channel, quality, observed_at, weight, cfg)
+    channel.health_score = new_score
+    channel.health_score_sample_count = new_count
+    channel.health_score_updated_at = new_updated_at
+    if blend_breakdown['first_observation']:
+        score_note = f'score set to {new_score:.0f}'
+    else:
+        score_note = f'health score {blend_breakdown["old_score"]:.0f} -> {new_score:.0f}'
+    watched = fmt_duration(seconds_on_channel)
+    if reconnects:
+        floor = '' if reconnects_complete else 'at least '
+        times = 'once' if reconnects == 1 and reconnects_complete else f'{floor}{reconnects} times'
+        how = (f'for {watched}, and ffmpeg reconnected to it on its own {times} '
+               f'(scored {quality}/100)')
+    else:
+        how = f'for {watched} with no trouble (scored {quality}/100)'
+    db.session.add(ChannelEvent(
+        channel_id=channel_id, timestamp=observed_at,
+        event_type=CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
+        detail=f'An IPTV player watched this channel through the IPTV output {how} - {score_note}',
+        extra_data=json.dumps({'seconds_on_channel': round(seconds_on_channel, 1),
+                               'reconnects': reconnects, 'reconnects_complete': reconnects_complete,
+                               'quality': quality, 'quality_breakdown': quality_breakdown,
+                               'blend_breakdown': blend_breakdown})))
+    db.session.commit()
+
+
 def _departed_member_share(recording_id: int):
     """(downtime_seconds, restart_count, duration_seconds) for the member a recording has
     JUST moved off, read from its GROUP_FAILOVER events.

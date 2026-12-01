@@ -373,6 +373,13 @@ CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION = 'CHANNEL_FAST_DELIVERY_HEALTH_OBSERVA
 # verdict, its REASON_* in extra_data['reason'], since a play has one move where a recording
 # has four (dev/changelog/1799's parity rule).
 CHANNEL_PLAY_HEALTH_OBSERVATION = 'CHANNEL_PLAY_HEALTH_OBSERVATION'
+# Its other half, written by apply_clean_play_health_observation (app/health_score.py) on a
+# channel a play watched for at least output_feed.PLAY_CREDIT_MIN_SECONDS and left for a reason
+# that says nothing against its feed: the formula and weight a finished recording's own
+# observation carries, with no file to look at in either. Its own type rather than a second
+# meaning of CHANNEL_PLAY_HEALTH_OBSERVATION, every row of which is the fail floor
+# (dev/changelog/1841).
+CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION = 'CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION'
 # Written by _write_channel_url_drift_events (app/accounts.py) for every channel a sync
 # rewrote Channel.stream_url on (DESIGN-url-drift.md 4/3) - the per-channel counterpart to
 # the account-level PROVIDER_URLS_CHANGED alert, which only fires above a channel-count
@@ -650,6 +657,7 @@ EVENT_LABELS = {
     CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION: 'Sent the provider\'s offline clip',
     CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION: 'Sent the stream faster than live',
     CHANNEL_PLAY_HEALTH_OBSERVATION: 'An IPTV player left it after its stream went bad',
+    CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION: 'An IPTV player watched it',
     CHANNEL_URL_CHANGED: 'Stream address changed',
     CHANNEL_HIDE_OVERRIDE_CHANGED: 'Hidden or shown by hand',
     CHANNEL_HEALTH_ROLLBACK: 'Health score rolled back',

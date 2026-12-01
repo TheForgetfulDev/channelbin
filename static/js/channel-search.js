@@ -1460,7 +1460,7 @@
         // null is "never tested", which is not zero.
         return { html: row.health === null
           ? '<span class="h-mini hb-none" data-tip="Never tested.">--</span>'
-          : `<span class="h-mini ${healthBandCss(row.health)}" data-tip="Channel health ${row.health.toFixed(1)}.&#10;Lifetime 0-100 score from this channel's tests and recordings.">${icon('health-score')} ${row.health.toFixed(0)}</span>` };
+          : `<span class="h-mini ${healthBandCss(row.health)}" data-tip="Channel health ${row.health.toFixed(1)}.&#10;Lifetime 0-100 score from this channel's tests, recordings and IPTV output plays.">${icon('health-score')} ${row.health.toFixed(0)}</span>` };
       case 'groups': {
         // The pill OPENS the group it names rather than the channel the row is about -
         // a group name on screen is an address, and the row's own click target is the

@@ -44,7 +44,7 @@ function gcCheckCell(c, running) {
 function gcHealth(score) {
   const tip = score == null
     ? 'Never tested: no health check has scored this channel, so the order cannot rank it on health.'
-    : `Health score ${score}/100, from its health checks and recordings.`;
+    : `Health score ${score}/100, from its health checks, recordings and IPTV output plays.`;
   return `<span class="h-mini ${healthBandCss(score)} tip-plain" data-tip="${escHtml(tip)}">${escHtml(score == null ? 'Never tested' : `${healthBandName(score)} · ${score}`)}</span>`;
 }
 

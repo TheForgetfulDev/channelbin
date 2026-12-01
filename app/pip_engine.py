@@ -1500,6 +1500,9 @@ class Combined:
         try:
             fd, session.stderr_path = tempfile.mkstemp(prefix='channelbin-pip-', suffix='.stderr')
             os.close(fd)
+            # The combiner plays no one channel: a spool no channel's credit reads (its pictures'
+            # own sessions earn theirs, output_feed._stretch_credit).
+            session.stderr_channel = ''
             # stderr to a file, never a pipe (dev/changelog/430). stdout is drained by the
             # relay's reader, stdin fed by _pump, the second pipe kept full by _pace.
             with open(session.stderr_path, 'wb') as err:

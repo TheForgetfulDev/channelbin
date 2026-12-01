@@ -991,8 +991,8 @@ def before_channel_delete(channel_ids, cfg) -> int:
 #: What each carry checkbox brings over, for its tooltip on the review page and the Replace
 #: confirm. Keyed like CARRY_LABELS, so a new piece is one entry in each.
 CARRY_TIPS = {
-    CARRY_HEALTH: ("The new channel's score counts the old channel's tests and recordings up to "
-                   "now, so it does not start from nothing. You can turn this off later on the "
+    CARRY_HEALTH: ("The new channel's score counts the old channel's tests, recordings and IPTV "
+                   "output plays up to now, so it does not start from nothing. You can turn this off later on the "
                    "new channel's page."),
     CARRY_GUIDE: ('When the old channel has a TV Guide row of its own, the new one takes it, in '
                   'the same place, and on the IPTV output too.'),

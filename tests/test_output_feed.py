@@ -16,6 +16,7 @@ limit), the readiness check, the dashboard section and the support bundle.
 
   python3 -m unittest tests.test_output_feed
 """
+import json
 import os
 import shutil
 import subprocess
@@ -1250,6 +1251,18 @@ class _Relay(_FeedCase):
         it = iter(resp.response)
         return [next(it) for _ in range(n)]
 
+    def _clean_events(self, channel_id, wait=10):
+        """The channel's clean-play observations, once the spool thread has queued its credit."""
+        from app.database import CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION, ChannelEvent
+
+        def written():
+            feed.flush_play_log()
+            db.session.remove()
+            return ChannelEvent.query.filter_by(
+                channel_id=channel_id, event_type=CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION).all()
+        _wait(lambda: bool(written()), wait)
+        return written()
+
 
 class RelayLifecycleTests(_Relay):
     def test_bytes_reach_the_tv_and_closing_releases_everything(self):
@@ -1643,6 +1656,21 @@ class RelayFailoverTests(_Relay):
         self.assertIn('needed the connection', group_event.detail)
         self.assertEqual(group_event.channel_id, b.id)
 
+    def test_a_recordings_move_credits_the_channel_it_left_once(self):
+        """dev/changelog/1841: a recording needing the connection says nothing against the
+        feed, so the channel the play moved off earns its time, once."""
+        other, a, b, group, rec = self._two_account_group()
+        a_id = a.id
+        with mock.patch.object(feed, 'PLAY_CREDIT_MIN_SECONDS', 0):
+            resp = self._play(feed.feed_id_for_group(group.id))
+            self._read(resp, 1)
+            session = self._session()
+            self._preempt(rec)
+            self.assertTrue(_wait(lambda: bool(session.failovers), 15), session)
+            events = self._clean_events(a_id)
+        self.assertEqual(len(events), 1)
+        self.assertIn('watched this channel through the IPTV output', events[0].detail)
+
     def test_a_moved_play_credits_each_account_its_own_part(self):
         """dev/changelog/1676: a play's log row kept only the account it ended on, so the time
         it spent on the first account would have gone to the second. Each ffmpeg's run is
@@ -1912,6 +1940,59 @@ class FailoverChoiceTests(_Relay):
         self.assertEqual(ChannelEvent.query.filter_by(
             event_type=CHANNEL_PLAY_HEALTH_OBSERVATION).count(), 0)
 
+    def test_a_play_that_ran_clean_raises_its_channels_score(self):
+        """dev/changelog/1841: a player leaving a channel it watched past the minimum credits
+        it as a finished recording's own observation does."""
+        from app.database import Channel
+        from app.health_recompute import SOURCE_PLAY_CLEAN, observation_ledger
+        a = self._clip_channel('Feed a', clip='a.ts')
+        a.in_guide, a.health_score, a.health_score_sample_count = True, 40.0, 3
+        db.session.commit()
+        a_id = a.id
+        with mock.patch.object(feed, 'PLAY_CREDIT_MIN_SECONDS', 0):
+            resp = self._play(feed.feed_id_for_channel(a_id))
+            self._read(resp, 1)
+            resp.close()
+            self.assertTrue(_wait(lambda: not feed.live_sessions(), 10))
+            events = self._clean_events(a_id)
+        self.assertEqual(len(events), 1, 'one stretch, one observation')
+        self.assertIn('An IPTV player watched this channel through the IPTV output for',
+                      events[0].detail)
+        self.assertIn('with no trouble (scored 100/100) - health score 40 ->', events[0].detail)
+        self.assertGreater(db.session.get(Channel, a_id).health_score, 40.0)
+        self.assertIn((SOURCE_PLAY_CLEAN, events[0].id),
+                      [(o.kind, o.source_id) for o in observation_ledger(a_id, load_config())])
+
+    def test_a_play_under_the_minimum_earns_nothing(self):
+        a = self._clip_channel('Feed a', clip='a.ts')
+        a.in_guide = True
+        db.session.commit()
+        resp = self._play(feed.feed_id_for_channel(a.id))
+        self._read(resp, 1)
+        resp.close()
+        self.assertTrue(_wait(lambda: not feed.live_sessions(), 10))
+        self.assertEqual(self._clean_events(a.id, wait=1), [])
+
+    def test_a_channel_a_verdict_left_earns_nothing(self):
+        from app.database import CHANNEL_PLAY_HEALTH_OBSERVATION, ChannelEvent
+        other = make_account('Other', max_connections=1)
+        a = self._clip_channel('Feed a', clip='a.ts')
+        b = self._clip_channel('Feed b', clip='b.ts', account=other)
+        a.health_score, b.health_score = 90.0, 50.0
+        group = make_group('Game feeds', members=[a, b])
+        db.session.commit()
+        a_id = a.id
+        with mock.patch.object(feed, 'PLAY_CREDIT_MIN_SECONDS', 0):
+            resp = self._play(feed.feed_id_for_group(group.id))
+            self._read(resp, 1)
+            session = self._session()
+            session.proc.kill()
+            self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
+            self.assertEqual(self._clean_events(a_id, wait=1), [])
+        self.assertEqual(ChannelEvent.query.filter_by(
+            channel_id=a_id, event_type=CHANNEL_PLAY_HEALTH_OBSERVATION).count(), 1,
+            'the hit, and only the hit')
+
 
 class SettleAndScoreRuleTests(_FeedCase):
     """The two rules a failover applies around a full one-connection account
@@ -2012,6 +2093,113 @@ class SettleAndScoreRuleTests(_FeedCase):
     def test_a_browser_preview_never_scores(self):
         session = self._session(preview=True, launched_mono=time.monotonic() - 30)
         self.assertIsNone(feed._departure_score(session, feed.REASON_NO_DATA, ''))
+
+    def test_every_reason_is_a_verdict_a_credit_or_neither_and_only_one(self):
+        """dev/changelog/1841: a reason added later lands in none and fails here, never in a
+        silent default."""
+        sets = (feed.FEED_VERDICTS, feed.CREDITED_ENDS, feed.UNCREDITED_ENDS)
+        for reason in feed.REASON_TEXT:
+            self.assertEqual(sum(reason in s for s in sets), 1, reason)
+        self.assertEqual(set().union(*sets), set(feed.REASON_TEXT))
+
+    def _stretch(self, **kw):
+        now = time.monotonic()
+        kw.setdefault('_stretch', (7, now - feed.PLAY_CREDIT_MIN_SECONDS - 5))
+        kw.setdefault('bytes_in', 1000)
+        kw.setdefault('last_data_mono', now)
+        return self._session(stderr_channel='Seven', **kw)
+
+    @staticmethod
+    def _credit(session, reason):
+        with feed._lock:
+            feed._claim_stretch_end(session, reason)
+            return feed._stretch_credit(session)
+
+    def test_only_a_credited_end_past_the_minimum_earns_credit(self):
+        for reason in feed.REASON_TEXT:
+            credit, _why = self._credit(self._stretch(), reason)
+            self.assertEqual(credit is not None, reason in feed.CREDITED_ENDS, reason)
+        credit, why = self._credit(self._stretch(), feed.REASON_MOVED_FOR_RECORDING)
+        self.assertEqual((credit['channel_id'], why), (7, None))
+        self.assertGreaterEqual(credit['seconds_on_channel'], feed.PLAY_CREDIT_MIN_SECONDS)
+
+    def test_no_credit_short_quiet_silent_previewed_moved_by_hand_or_no_channel(self):
+        now = time.monotonic()
+        credit, why = self._credit(self._stretch(_stretch=(7, now - 60)), feed.REASON_CLIENT_GONE)
+        self.assertEqual((credit, why), (None, 'it played 60s, under the 300s a play needs'))
+        # A player that gave up on a frozen picture before the stall check ruled.
+        quiet = self._stretch(last_data_mono=now - feed.PLAY_CREDIT_MAX_QUIET_SECONDS - 5)
+        credit, why = self._credit(quiet, feed.REASON_CLIENT_GONE)
+        self.assertIsNone(credit)
+        self.assertIn('its stream had sent nothing for 20s when the play left it', why)
+        for session, reason in ((self._stretch(bytes_in=0), feed.REASON_CLIENT_GONE),
+                                (self._stretch(preview=True), feed.REASON_CLIENT_GONE),
+                                (self._stretch(), feed.REASON_MOVED_BY_HAND),
+                                (self._stretch(_stretch=None), feed.REASON_CLIENT_GONE)):
+            self.assertEqual(self._credit(session, reason), (None, None), reason)
+
+    def _spool(self, session, text=''):
+        session.stderr_path = os.path.join(self.t._tmpdir, f'{session.id}.stderr')
+        with open(session.stderr_path, 'w') as fh:
+            fh.write(text)
+
+    def test_the_stretch_is_read_before_the_spool_is_cleared(self):
+        """The credit names the channel whose spool it was, counts its reconnects, and the
+        fields are cleared for the next channel's launch."""
+        session = self._stretch()
+        self._spool(session, '[http @ 0x1] Will reconnect at 100 in 0 second(s), error=End of file.\n'
+                             '[http @ 0x1] Will reconnect at 200 in 0 second(s), error=End of file.\n')
+        with mock.patch.object(feed, '_queue_play') as queued:
+            feed._remove_stderr(session, ended=feed.REASON_CLIENT_GONE).join(5)
+        self.assertEqual((session.stderr_path, session.stderr_channel, session._stretch,
+                          session._stretch_end), ('', '', None, None))
+        entry = queued.call_args[0][1][feed._CREDIT_KEY]
+        self.assertEqual((entry['channel_id'], entry['reconnects'], entry['reconnects_complete']),
+                         (7, 2, True))
+
+    def test_the_first_claim_wins_and_a_channel_is_credited_once(self):
+        """A player leaving while a verdict's failover is still tearing the channel down must not
+        credit the channel the verdict ruled on, nor credit it twice."""
+        session = self._stretch()
+        self._spool(session)
+        with feed._lock:
+            feed._claim_stretch_end(session, feed.REASON_NO_DATA)
+        with mock.patch.object(feed, '_queue_play') as queued:
+            feed._remove_stderr(session, ended=feed.REASON_CLIENT_GONE).join(5)
+            self.assertIsNone(feed._remove_stderr(session, ended=feed.REASON_CLIENT_GONE))
+        self.assertEqual(queued.call_count, 0)
+
+    def test_a_spool_launched_but_not_yet_adopted_credits_nothing(self):
+        """Between the next channel's launch and its adoption the old stretch is gone: a stop in
+        that window must not credit the new channel with the old one's time."""
+        session = self._stretch(_stretch=None)
+        session.stderr_channel = 'Eight'
+        self._spool(session)
+        with mock.patch.object(feed, '_queue_play') as queued:
+            feed._remove_stderr(session, ended=feed.REASON_CLIENT_GONE).join(5)
+        self.assertEqual(queued.call_count, 0)
+
+    def test_reconnects_lower_a_clean_stretchs_score_as_they_do_a_recordings(self):
+        from app.database import CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION, Channel, ChannelEvent
+        from app.health_score import (apply_clean_play_health_observation, observation_weight,
+                                      score_recording_metrics_quality)
+        ch = make_channel(self.account, name='Seven')
+        ch.health_score, ch.health_score_sample_count = 50.0, 4
+        db.session.commit()
+        cfg = load_config()
+        apply_clean_play_health_observation(ch.id, 1800, 3, True, cfg=cfg)
+        event = ChannelEvent.query.filter_by(
+            channel_id=ch.id, event_type=CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION).one()
+        extra = json.loads(event.extra_data)
+        want, _ = score_recording_metrics_quality(0, 0, 1800, cfg, reconnect_count=3)
+        self.assertEqual(extra['quality'], want)
+        self.assertLess(want, 100)
+        self.assertAlmostEqual(extra['blend_breakdown']['source_weight'],
+                               observation_weight(1800, cfg))
+        self.assertIn('for 30m, and ffmpeg reconnected to it on its own 3 times '
+                      f'(scored {want}/100)', event.detail)
+        db.session.remove()
+        self.assertGreater(db.session.get(Channel, ch.id).health_score, 50.0)
 
     def test_a_play_someone_else_is_ending_is_never_scored(self):
         """The reaper can read an ffmpeg a player's leaving, a take-over or a preemption has just
@@ -2363,7 +2551,12 @@ class SportsRelayTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         session.proc.kill()
-        self.assertTrue(_wait(lambda: session.waiting, 15), session.to_dict())
+        # The note is written after the screen and its ladder step: `waiting` alone is set first,
+        # under the lock, and reading the rest on it raced their writes (dev/docs/BUGS.md
+        # 2026-12-01 @ 03:38:16 PM).
+        self.assertTrue(_wait(lambda: 'went back to the waiting screen' in feed.play_notes(session), 15),
+                        session.to_dict())
+        self.assertTrue(session.waiting)
         self.assertTrue(session.live)
         self.assertEqual(session.screen_held, ss.HELD_CHANNELS_FAILED)
         self.assertEqual(session.failed_rounds, 1)
