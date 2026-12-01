@@ -71,6 +71,10 @@ const CG_PANEL_CLASS = 'modal-xwide cg-flow';
    default: a link nobody has time to click is decoration. */
 const CG_TOAST_MS = 12000;
 
+/* A delete date in words, and a group's own delete date (dev/changelog/1839). */
+const cgWhen = (d) => `${fmtDateTz(d, { weekday: 'short', month: 'short', day: 'numeric' })} at ${fmtTimeTz(d)}`;
+const cgDeleteAt = (g) => (g && g.delete_at ? new Date(`${g.delete_at}Z`) : null);
+
 /* Words (case-insensitive) common to every selected name, in the first name's order. On a
    set of copies of one channel those common words ARE the channel, which is what the rule
    was written for; on an unrelated set they produce a word or two of noise, so a single
@@ -119,6 +123,16 @@ function cgExistingGroupNotice(rows, group, formatFor) {
   return `${html}</div>`;
 }
 
+/* Adding to a group that has a delete date. The channels added go with it, so it is said
+   before the click, whatever the channels came from. */
+function cgDeleteNotice(group) {
+  const at = cgDeleteAt(group);
+  if (!at) return '';
+  return '<div class="notice notice-warn"><strong>'
+    + `"${escHtml(group.name)}" is set to be deleted ${escHtml(cgWhen(at))}, with its health check.</strong><br>`
+    + 'The channels you add go with it. Change or clear the date in the group\'s Settings.</div>';
+}
+
 /**
  * opts:
  *   channels    - [{channel_id, channel_name, account_color, account_name}] the picked
@@ -131,6 +145,10 @@ function cgExistingGroupNotice(rows, group, formatFor) {
  *   checkOpts   - forwarded to openCreateCheckModal: the page's {profiles, profilesUrl,
  *                 testerBusy, scheduleTemplateId, schedulePrefix, windowSettingsUrl}.
  *   groupDetailUrlBase - '/channel-groups/' for the closing toast's link.
+ *   game        - {event_id, one, name, why, end} when the channels are the ones carrying
+ *                 a game (GET /api/sports/events/<id>/group): the name the group starts
+ *                 with, the explainer, the sport's word for one game and when it ends, which
+ *                 is where a delete date starts.
  *   onDone()    - called once the flow has finished. The default is deliberately a no-op:
  *                 the search page keeps its selection and does not reload.
  */
@@ -140,6 +158,10 @@ function openGroupCreateFlow(opts) {
   const onDone = opts.onDone || (() => {});
   const detailBase = opts.groupDetailUrlBase || '/channel-groups/';
   let introSeen = Number(opts.introSeenVersion) || 0;
+  // A game's channels (dev/changelog/1839): its delete date, kept across Back like the typed name.
+  const game = opts.game || null;
+  let delOn = false;
+  let delAt = game && game.end ? dateToTzInputValue(new Date(`${game.end}Z`), displayTz()) : '';
   const introNeeded = () => introSeen < GROUP_INTRO_VERSION;
   const groupLink = (id, name) => `<a href="${escHtml(detailBase + id)}">${escHtml(name)}</a>`;
 
@@ -197,7 +219,7 @@ function openGroupCreateFlow(opts) {
           onClick: (close) => {
             if (body.querySelector('#cg-hide-intro').checked) dismissIntro();
             close();
-            openGroupScreen(carriedName != null ? carriedName : cgPrefillName(picked), carriedMode);
+            openGroupScreen(carriedName != null ? carriedName : (game ? game.name : cgPrefillName(picked)), carriedMode);
             return false;
           } },
       ],
@@ -206,15 +228,17 @@ function openGroupCreateFlow(opts) {
 
   /* ── Screen 2: the group ───────────────────────────────────────────────── */
   function openGroupScreen(initialName, initialMode) {
-    let typed = initialName != null ? initialName : cgPrefillName(picked);
+    let typed = initialName != null ? initialName : (game ? game.name : cgPrefillName(picked));
     let mode = initialMode || 'new';
     const cameFromIntro = introNeeded();
     const groupFor = (m) => (m === 'new' || !groups
       ? null : groups.find((g) => String(g.id) === String(m)));
 
     const body = document.createElement('div');
+    const one = game ? escHtml(game.one) : '';
     body.innerHTML =
       '<div id="cg-error" class="notice notice-bad" style="display:none"></div>'
+      + (game ? `<p class="cg-lead">${escHtml(game.why)}</p>` : '')
       + '<fieldset class="gd-fset"><div class="gd-fset-head">The group</div>'
       + fieldRow({
         label: 'Group', wide: true,
@@ -227,9 +251,25 @@ function openGroupCreateFlow(opts) {
         control: `<input type="text" id="cg-name" maxlength="255" value="${escHtml(typed)}"`
           + ' placeholder="Sports channels to watch">',
       })
+      + (game ? fieldRow({
+        id: 'del', label: `Delete this group and its health check after the ${one}`, wide: true,
+        meta: 'Its channels stay as they are. A recording from the group that is running then is let '
+          + 'finish; one scheduled for later keeps the group until you decide. You can change or clear '
+          + 'the date later in the group\'s Settings.',
+        control: `<label class="switch"><input type="checkbox" id="cg-del"${delOn ? ' checked' : ''}>`
+          + '<span class="knob"></span></label>',
+      }) + fieldRow({
+        id: 'del-at', sub: true, label: 'Delete on', wide: true, hide: !delOn,
+        meta: game.end ? `When the ${one} ends: the latest end among the listings carrying it, read once now. `
+          + `Nothing moves it after that, even if the ${one}'s time changes; only you do.`
+          : `Nothing says when the ${one} ends yet, so pick a time.`,
+        control: `<input type="datetime-local" id="cg-del-at" value="${escHtml(delAt)}">`,
+      }) : '')
       + fieldRow({
         full: true, label: `Channels in it (${picked.length})`,
-        meta: `<div id="cg-picked-host">${cgPickedHtml(picked, formatOf, formats !== null)}</div>`,
+        meta: (game ? `<p class="cg-picked-why">The ${picked.length} channels carrying it live, the same ${
+          picked.length} its league page counts, healthiest first.</p>` : '')
+          + `<div id="cg-picked-host">${cgPickedHtml(picked, formatOf, formats !== null)}</div>`,
       })
       + '</fieldset>'
       + '<div id="cg-notices"></div>'
@@ -243,7 +283,8 @@ function openGroupCreateFlow(opts) {
       sel.innerHTML = `<option value="new"${mode === 'new' ? ' selected' : ''}>Create a new group</option>`
         + (groups || []).map((g) =>
           `<option value="${g.id}"${String(g.id) === String(mode) ? ' selected' : ''}>`
-          + `Add to "${escHtml(g.name)}" (${g.member_count})</option>`).join('');
+          + `Add to "${escHtml(g.name)}" (${g.member_count})${cgDeleteAt(g)
+            ? ` - deletes ${escHtml(fmtDateTz(cgDeleteAt(g), { month: 'short', day: 'numeric' }))}` : ''}</option>`).join('');
     }
 
     function syncMode() {
@@ -251,7 +292,11 @@ function openGroupCreateFlow(opts) {
       body.querySelector('[data-frow="name"]').style.display = isNew ? '' : 'none';
       // Rule 2 in the file header: a brand new group is warned about nothing.
       body.querySelector('#cg-notices').innerHTML = isNew
-        ? '' : cgExistingGroupNotice(picked, groupFor(mode), formatOf);
+        ? '' : cgExistingGroupNotice(picked, groupFor(mode), formatOf) + cgDeleteNotice(groupFor(mode));
+      if (game) {
+        body.querySelector('[data-frow="del"]').style.display = isNew ? '' : 'none';
+        body.querySelector('[data-frow="del-at"]').style.display = isNew && delOn ? '' : 'none';
+      }
       body.querySelector('#cg-warnings').innerHTML = '';
       // Adding to a group that already exists finishes here: there is nothing to create,
       // and that group's health check is managed on its own page.
@@ -259,6 +304,8 @@ function openGroupCreateFlow(opts) {
     }
 
     body.addEventListener('change', (e) => {
+      if (e.target.id === 'cg-del') { delOn = e.target.checked; syncMode(); return; }
+      if (e.target.id === 'cg-del-at') { delAt = e.target.value; return; }
       if (e.target.id !== 'cg-mode') return;
       mode = e.target.value;
       syncMode();
@@ -311,7 +358,8 @@ function openGroupCreateFlow(opts) {
       errEl.style.display = 'none';
       jsonFetch(`/api/channel-groups/${mode}/members`, {
         method: 'POST',
-        body: JSON.stringify({ channel_ids: picked.map((r) => Number(r.channel_id)), force }),
+        body: JSON.stringify({ channel_ids: picked.map((r) => Number(r.channel_id)), force,
+          ...(game ? { event_id: game.event_id } : {}) }),
       }).then((data) => {
         if (!data.success) {
           const wrap = body.querySelector('#cg-warnings');
@@ -335,6 +383,13 @@ function openGroupCreateFlow(opts) {
       if (mode !== 'new') { addToExisting(close, false); return; }
       const name = body.querySelector('#cg-name').value.trim();
       if (!name) { showErr('Give the group a name.'); return; }
+      if (game && delOn) {
+        if (!delAt) { showErr(`Pick when to delete it, or turn off Delete this group after the ${game.one}.`); return; }
+        if (tzInputValueToDate(delAt, displayTz()).getTime() <= Date.now()) {
+          showErr('That time has already passed. Pick a later one.');
+          return;
+        }
+      }
       close();
       openCheckScreen(name, mode);
     }
@@ -355,6 +410,12 @@ function openGroupCreateFlow(opts) {
       inGuide: false,
       nameless: true,
       submitLabel: 'Create',
+      // check-modal.js merges these into its POST, so the group it mints carries the game it
+      // came from and its delete date.
+      extraPayload: game ? {
+        event_id: game.event_id,
+        delete_at: delOn ? tzInputValueToDate(delAt, displayTz()).toISOString() : null,
+      } : null,
       panelClass: CG_PANEL_CLASS,
       onBack: () => openGroupScreen(groupName, mode),
       doneToast: (action, data) => {
@@ -363,7 +424,8 @@ function openGroupCreateFlow(opts) {
           ? `Group ${link} created with ${picked.length} channels. Its health check is `
             + 'not scheduled - start it whenever you want from the group\'s page.'
           : `Group ${link} created with ${picked.length} channels, and a health check `
-            + `${action === 'start' ? 'is running now' : 'on the schedule you set'}.`);
+            + `${action === 'start' ? 'is running now' : 'on the schedule you set'}.`)
+          + (game && delOn ? ` It is deleted ${escHtml(cgWhen(tzInputValueToDate(delAt, displayTz())))}, with its health check.` : '');
       },
       // The selection deliberately survives: you are back where you were, with the same
       // rows ticked, free to group another set out of the same search.
@@ -371,5 +433,5 @@ function openGroupCreateFlow(opts) {
     }));
   }
 
-  return introNeeded() ? openIntroScreen() : openGroupScreen(cgPrefillName(picked));
+  return introNeeded() ? openIntroScreen() : openGroupScreen(game ? game.name : cgPrefillName(picked));
 }

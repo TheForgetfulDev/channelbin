@@ -12,7 +12,7 @@ from .. import db
 from ..fmt_utils import iso_or_none
 from ..database import (
     Account, Channel, ChannelTest, OnDemandTestJob, HealthCheckProfile,
-    ChannelGroup, Recording,
+    ChannelGroup, Recording, SportsEvent,
     TEST_STATUS_COMPLETED, TEST_STATUS_CANCELLED, TEST_STATUS_FAILED,
     OD_JOB_STATUS_QUEUED, OD_JOB_STATUS_SCHEDULED, OD_JOB_STATUS_RUNNING,
     OD_JOB_STATUS_CANCELLED, OD_JOB_IDLE_STATUSES,
@@ -23,6 +23,7 @@ from ..accounts import (
 )
 from ..channel_groups import (effective_score, check_target_channels,
                               set_participation, build_group_with_members,
+                              set_delete_at, parse_delete_at, note_game_channels,
                               group_name_conflict, evaluate_and_reconcile_group,
                               touch_group, schedule_is_live)
 from .. import channel_hiding
@@ -829,6 +830,17 @@ def create_on_demand_job():
         if err:
             return err
 
+    # A group made from the channels carrying a sports game (dev/changelog/1839): the game it came
+    # from, for its timeline, and the delete date the person chose, if any.
+    from datetime import datetime as _dt
+    from .channel_groups import _game_or_error
+    game, err = _game_or_error(data.get('event_id'))
+    if err:
+        return err
+    delete_at, why = parse_delete_at(data.get('delete_at'), _dt.utcnow())
+    if why:
+        return jsonify({'error': why}), 400
+
     # Each step below is its own retry unit rather than the whole function, so a
     # retried commit can never re-run the adds and create a duplicate row.
     @retry_on_locked()
@@ -839,10 +851,19 @@ def create_on_demand_job():
         # events on each member, the hiding recompute and the check included
         # (dev/changelog/831, 1077).
         g = build_group_with_members(group_name or name, unique_ids, profile_id=profile_id)
+        # Re-read inside the unit: a game deleted since the request was checked leaves no line.
+        event = db.session.get(SportsEvent, game[0]) if game is not None else None
+        if event is not None:
+            note_game_channels(g, event, game[1], len(unique_ids), made=True)
+        if delete_at is not None:
+            set_delete_at(g, delete_at, surface='create')
         db.session.commit()
         return g.id
 
     group = db.session.get(ChannelGroup, _create_group_and_commit())
+    if delete_at is not None:
+        from ..scheduler import schedule_group_deletes
+        schedule_group_deletes()
     job = group.check
     # Same follow-up POST /api/channel-groups runs after its own create, as its own unit
     # rather than a second commit inside the closure above.

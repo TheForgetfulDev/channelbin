@@ -12,8 +12,11 @@ import logging
 import math
 import re
 import statistics
+from datetime import datetime, timezone
 
-from .fmt_utils import iso_or_none, plural
+from .fmt_utils import counted, iso_or_none, plural
+
+log = logging.getLogger(__name__)
 
 # Ranking-only neutral score for members that have never been observed. Display
 # code deliberately shows "untested" instead (e.g. routes/channels.py channel
@@ -895,6 +898,248 @@ def set_participation(membership, field, enabled, surface='group_page') -> bool:
         extra_data=json.dumps({'field': field, 'enabled': enabled,
                                'source': 'user', 'surface': surface})))
     return True
+
+
+# ── A group's delete date (dev/changelog/1839) ─────────────────────────────────
+
+#: What stands between a group whose delete date has come and its delete (delete_hold()). Every
+#: branch over these names each one.
+DELETE_CLEAR = 'clear'              # nothing: it goes now
+DELETE_WAIT_CHECK = 'check'         # its health check is running: wait for it to finish
+DELETE_WAIT_RECORDING = 'recording'  # a capture from it is under way: wait for that to end
+DELETE_HELD = 'scheduled'           # a recording from it is scheduled: kept for the person to decide
+
+
+def delete_alert_source(group_id: int) -> str:
+    return f'group:{group_id}'
+
+
+def parse_delete_at(raw, now):
+    """(naive UTC datetime or None, error or '') for a delete date a person sent: an ISO instant
+    (the browser's toISOString()), or nothing to clear it. A time already past is refused, since
+    a date that is due the moment it is set is a delete with no chance to look at it."""
+    if raw is None or raw == '':
+        return None, ''
+    if not isinstance(raw, str):
+        return None, 'delete_at must be a date and time.'
+    try:
+        when = datetime.fromisoformat(raw)
+    except ValueError:
+        return None, 'delete_at must be a date and time.'
+    if when.tzinfo is not None:
+        when = when.astimezone(timezone.utc).replace(tzinfo=None)
+    if when <= now:
+        return None, 'That time has already passed. Pick a later one.'
+    return when.replace(microsecond=0), ''
+
+
+def set_delete_at(group, when, surface='group_page') -> bool:
+    """Set, move or clear `group`'s delete date and log it. THE only writer of
+    ChannelGroup.delete_at, reached only from a person's action: a delete date is a person's
+    answer, and nothing moves it after (a group made from a game keeps the game's end as it stood
+    when the group was made). Mutates and adds without committing, like set_participation(), so
+    the caller keeps the read-modify-write in one retry_on_locked unit; False for a no-op."""
+    from . import db
+    from .database import ChannelGroupEvent, GROUP_DELETE_AT_SET
+    from .tz_utils import format_local
+    before = group.delete_at
+    if before == when:
+        return False
+    group.delete_at = when
+    touch_group(group)
+    where = {'group_page': 'on the group page', 'create': 'when the group was made'}.get(surface, '')
+    if when is None:
+        detail = f'Delete date cleared (it was {format_local(before)}): the group stays until you delete it'
+    else:
+        detail = (f'Set to be deleted {format_local(when)}, with its health check'
+                  + (f' (it was {format_local(before)})' if before else ''))
+    db.session.add(ChannelGroupEvent(
+        group_id=group.id, event_type=GROUP_DELETE_AT_SET,
+        detail=f'{detail} {where}'.strip() if where else detail,
+        extra_data=json.dumps({'delete_at': iso_or_none(when), 'before': iso_or_none(before),
+                               'surface': surface})))
+    return True
+
+
+def note_game_channels(group, event, league_name: str, count: int, made: bool):
+    """The group's timeline line for channels put in it from a sports game: the group made from
+    them, or `count` of them added to it. Adds without committing."""
+    from . import db
+    from .database import ChannelGroupEvent, GROUP_GAME_CHANNELS
+    from .sports_data import event_game_name
+    from .tz_utils import format_local
+    game = event_game_name(event)
+    when = format_local(event.guide_start or event.start_at, 'date', none_value='')
+    about = ', '.join(x for x in (league_name, when) if x)
+    of = f'{game} ({about})' if about else game
+    detail = (f'Made from the {counted(count, "channel")} carrying {of}' if made
+              else f'Added {counted(count, "channel")} carrying {of}')
+    db.session.add(ChannelGroupEvent(
+        group_id=group.id, event_type=GROUP_GAME_CHANNELS, detail=detail,
+        extra_data=json.dumps({'sports_event_id': event.id, 'channels': count, 'made': made})))
+
+
+def kept_event(group):
+    """The GROUP_DELETE_KEPT event for the group's current delete date, or None. Once the sweep
+    keeps a group for a scheduled recording, it stays kept until a person deletes it or moves or
+    clears the date: what the recording does after is not an answer from that person."""
+    from .database import ChannelGroupEvent, GROUP_DELETE_KEPT
+    if group.delete_at is None:
+        return None
+    return (ChannelGroupEvent.query
+            .filter(ChannelGroupEvent.group_id == group.id, ChannelGroupEvent.event_type == GROUP_DELETE_KEPT,
+                    ChannelGroupEvent.timestamp >= group.delete_at)
+            .order_by(ChannelGroupEvent.id.desc()).first())
+
+
+def delete_hold(group) -> tuple:
+    """(DELETE_* state, what holds it) for a group whose delete date has come: the kept event or
+    the scheduled recordings that keep it, the running check, or the captures under way. A path
+    with nobody present must not do what a person would be asked first
+    (DESIGN-channel-groups-model.md 15.3), so it waits for what is running and keeps a group a
+    scheduled recording needs, until a person decides."""
+    from .database import OD_JOB_STATUS_RUNNING
+    kept = kept_event(group)
+    if kept is not None:
+        return DELETE_HELD, [kept]
+    job = group.check
+    if job is not None and job.status == OD_JOB_STATUS_RUNNING:
+        return DELETE_WAIT_CHECK, [job]
+    live = group_live_recordings(group)
+    if live:
+        return DELETE_WAIT_RECORDING, live
+    scheduled = group_scheduled_recordings(group)
+    if scheduled:
+        return DELETE_HELD, scheduled
+    return DELETE_CLEAR, []
+
+
+def _kept_recording(holds, tz=None, h24=None) -> dict:
+    """{name, start, more} for what keeps a held group: the recordings scheduled now, or, once
+    the group is kept, the one its GROUP_DELETE_KEPT event names."""
+    from .database import ChannelGroupEvent
+    from .tz_utils import format_local
+    first = holds[0]
+    if isinstance(first, ChannelGroupEvent):
+        extra = json.loads(first.extra_data or '{}')
+        return {'name': extra.get('name') or 'a recording', 'start': extra.get('start') or '', 'more': extra.get('more', 0)}
+    return {'name': first.name, 'start': format_local(first.start_time, 'day_datetime', tz=tz, h24=h24),
+            'more': len(holds) - 1}
+
+
+def delete_status(group, now, tz=None, h24=None):
+    """What the group page and the Groups list say about a delete date: None with none set,
+    else {state, at, due} and, held or waiting on a capture, the recording. `state` is 'set'
+    while the date is ahead, else the DELETE_* that holds it (DELETE_CLEAR once due: the next
+    sweep takes it)."""
+    from .tz_utils import format_local
+    if group.delete_at is None:
+        return None
+    at = format_local(group.delete_at, 'day_datetime', tz=tz, h24=h24)
+    if group.delete_at > now:
+        return {'state': 'set', 'at': at, 'due': False}
+    state, holds = delete_hold(group)
+    out = {'state': state, 'at': at, 'due': True}
+    if state == DELETE_HELD:
+        out['recording'] = _kept_recording(holds, tz, h24)
+    elif state == DELETE_WAIT_RECORDING:
+        out['recording'] = {'id': holds[0].id, 'name': holds[0].name}
+    return out
+
+
+def _held_alert_words(group, rec) -> tuple:
+    from .tz_utils import format_local
+    title = f'Channel group "{group.name}" was kept: a recording from it is scheduled'
+    body = (f'Its delete date, {format_local(group.delete_at)}, has passed. Deleting it would cancel '
+            f'"{rec["name"]}" ({rec["start"]})'
+            + (f' and {counted(rec["more"], "other scheduled recording")}' if rec['more'] else '')
+            + ', so ChannelBin kept the group, and keeps it until you decide. Delete it yourself, which '
+              "cancels the recording, or clear its delete date on the group's page.")
+    return title, body
+
+
+def _keep(group, holds) -> None:
+    """Keep a due group for a scheduled recording: its GROUP_DELETE_KEPT event, written once per
+    delete date, and the one GROUP_DELETE_HELD alert. The event is what marks the group kept, so
+    a person dismissing the alert is never answered with another, and an alert routed to push
+    alone does not push again on every pass."""
+    from . import db
+    from .alerts import GROUP_DELETE_HELD, create_alert
+    from .database import ChannelGroupEvent, GROUP_DELETE_KEPT
+    from .db_utils import retry_on_locked
+    rec = _kept_recording(holds)
+    title, body = _held_alert_words(group, rec)
+    group_id = group.id
+
+    @retry_on_locked()
+    def _note():
+        db.session.add(ChannelGroupEvent(
+            group_id=group_id, event_type=GROUP_DELETE_KEPT,
+            detail=f'Kept past its delete date: "{rec["name"]}" is scheduled from it, and deleting the group '
+                   'would cancel it. It stays until you delete it or change the date',
+            extra_data=json.dumps(rec)))
+        db.session.commit()
+    _note()
+    create_alert(GROUP_DELETE_HELD, title, body, source=delete_alert_source(group_id))
+    log.warning('%s - %s', title, body)
+
+
+def _delete_failed(group, exc) -> None:
+    """A due group the sweep could not delete: one GROUP_DELETE_FAILED alert per delete date, so a
+    group that fails on every pass says so once, and the groups after it are still taken."""
+    from .alerts import GROUP_DELETE_FAILED, create_alert
+    from .database import Alert
+    source = delete_alert_source(group.id)
+    log.exception('Channel group "%s" (id %s) could not be deleted on its delete date', group.name, group.id)
+    said = (Alert.query.filter(Alert.alert_type == GROUP_DELETE_FAILED, Alert.source == source,
+                               Alert.created_at >= group.delete_at).first() is not None)
+    if not said:
+        create_alert(GROUP_DELETE_FAILED, f'Channel group "{group.name}" could not be deleted on its delete date',
+                     f'Its delete date came, and deleting it failed: {type(exc).__name__}: {exc}. ChannelBin tries '
+                     "again every few minutes. Delete it from its page, or clear its delete date there.",
+                     source=source)
+
+
+def delete_due_groups(now) -> dict:
+    """The delete sweep (scheduler.schedule_group_deletes()): every group whose delete date has
+    come is deleted through the one delete path, unless delete_hold() says to wait or keep it. A
+    group kept for a scheduled recording gets its event and one alert, and stays kept until a
+    person acts. A delete that fails is said in an alert and does not stop the groups after it.
+    Returns {DELETE_* state: [group ids]}, with 'failed' for those. A delete here asks the same
+    two questions delete_group asks first, and cancels nothing, since a group with a scheduled
+    recording is kept."""
+    from .database import ChannelGroup
+    from .routes.channel_groups import dissolve_group
+    out = {DELETE_CLEAR: [], DELETE_WAIT_CHECK: [], DELETE_WAIT_RECORDING: [], DELETE_HELD: [], 'failed': []}
+    due = (ChannelGroup.query.filter(ChannelGroup.delete_at.isnot(None), ChannelGroup.delete_at <= now,
+                                     ChannelGroup.is_system.is_(False))
+           .order_by(ChannelGroup.delete_at, ChannelGroup.id).all())
+    for group in due:
+        state, holds = delete_hold(group)
+        out[state].append(group.id)
+        if state == DELETE_HELD:
+            if kept_event(group) is None:
+                _keep(group, holds)
+            continue
+        if state in (DELETE_WAIT_CHECK, DELETE_WAIT_RECORDING):
+            log.debug('Channel group %s is due to be deleted and waits on its %s', group.id, state)
+            continue
+        if state == DELETE_CLEAR:
+            name, gid, at = group.name, group.id, group.delete_at
+            try:
+                dissolve_group(gid, ungrouped='Channel group "{group_name}" deleted on its delete date')
+            except Exception as exc:  # one group's failure must not stop the rest; it is alerted
+                from . import db
+                db.session.rollback()
+                out[DELETE_CLEAR].remove(gid)
+                out['failed'].append(gid)
+                _delete_failed(db.session.get(ChannelGroup, gid), exc)
+                continue
+            log.info('Channel group "%s" (id %s) and its health check were deleted: its delete date, %s UTC, '
+                     'had come', name, gid, at)
+            continue
+        raise ValueError(f'unknown delete state {state!r}')
+    return out
 
 
 def group_live_recordings(group):
@@ -2205,8 +2450,6 @@ def _log_and_alert_reconcile(group, members, latest_by_channel, diff):
     from .database import (Channel, ChannelGroupEvent,
                            CHANNEL_GROUP_FORMAT_MISMATCH, CHANNEL_GROUP_FORMAT_RESOLVED)
     from .db_utils import retry_on_locked
-    import logging
-    log = logging.getLogger(__name__)
 
     try:
         if group is None:
@@ -2539,8 +2782,6 @@ def sweep_all_groups(app):
     developed while the app was down is logged and alerted rather than waiting for the
     group's next trigger. Best-effort: a failure on one group must not abort startup or
     block the others."""
-    import logging
-    log = logging.getLogger(__name__)
     with app.app_context():
         from .config import load_config
         from .database import ChannelGroup

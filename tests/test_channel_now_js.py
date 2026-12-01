@@ -49,7 +49,8 @@ class GameChannelsScriptTests(unittest.TestCase):
         # How the list differs from the league page's count (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM).
         self.assertIn('The league page counts 15 channels carrying this game. 1 channel that lists it is left out',
                       m['text'])
-        self.assertEqual([b['text'] for b in m['buttons']], ['Close', 'Run a health check...'])
+        self.assertEqual([b['text'] for b in m['buttons']],
+                         ['Close', 'Make a channel group...', 'Run a health check...'])
 
     def test_twelve_rows_then_all(self):
         self.assertEqual(self.obs['one']['modal']['rows'], 12)
@@ -108,10 +109,10 @@ class GameChannelsScriptTests(unittest.TestCase):
                                          'body': '{"rule":"checks","count":3,"profile_id":7}'})
         self.assertIn('Checking 2 of up to 6: Local 12', c['modal']['text'])
         self.assertIn('Checking now', c['modal']['text'])
-        self.assertEqual(c['modal']['buttons'][1], {'text': 'Checking...', 'disabled': True})
+        self.assertEqual(c['modal']['buttons'][2], {'text': 'Checking...', 'disabled': True})
         done = self.obs['checked']
         self.assertNotIn('Checking now', done['text'])
-        self.assertEqual(done['buttons'][1], {'text': 'Run a health check...', 'disabled': False})
+        self.assertEqual(done['buttons'][2], {'text': 'Run a health check...', 'disabled': False})
 
     def test_two_answers_mark_two_rows_and_name_the_group(self):
         m = self.obs['two']['modal']
@@ -149,12 +150,15 @@ class GameChannelsScriptTests(unittest.TestCase):
         m = self.obs['none']['modal']
         self.assertIn('No channel in your guide carries this game live', m['text'])
         self.assertIn('not in your guide yet', m['text'])
-        self.assertEqual(m['buttons'][1], {'text': 'Run a health check...', 'disabled': True})
+        self.assertEqual(m['buttons'][2], {'text': 'Run a health check...', 'disabled': True})
+        # Nothing listed is nothing to make a group of either (dev/changelog/1839).
+        self.assertEqual(m['buttons'][1], {'text': 'Make a channel group...', 'disabled': True})
 
     def test_a_refusal_is_said(self):
         m = self.obs['gone']['modal']
         self.assertIn('no longer stored', m['text'])
         self.assertTrue(m['buttons'][1]['disabled'])
+        self.assertTrue(m['buttons'][2]['disabled'])
 
     def test_a_greyed_out_button_says_why_and_asks_nothing(self):
         why = self.obs['why']

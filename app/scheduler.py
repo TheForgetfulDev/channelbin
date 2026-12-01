@@ -370,6 +370,7 @@ def init_scheduler(app):
     schedule_unarmed_start_check(app)
     schedule_auto_rule_sweep(app)
     schedule_sports_worker(app)
+    schedule_group_deletes()
 
     # One-shot reconcile of every group's format state (auto-disable mismatched members /
     # re-enable conforming ones). Runs after migrations so schema-v6 columns exist.
@@ -2783,6 +2784,46 @@ def scheduler_app():
     """The app whose scheduler is running here, or None when no scheduler is (a test app, or the
     second instance init_scheduler refused)."""
     return _app if _scheduler is not None else None
+
+
+GROUP_DELETE_SWEEP_JOB_ID = 'group_delete_sweep'
+#: How often the delete sweep looks for a group whose delete date has come: a delete lands within
+#: this of its time, and a wait on a check or a capture is re-asked this often.
+GROUP_DELETE_SWEEP_EVERY = timedelta(minutes=5)
+
+
+def schedule_group_deletes():
+    """Run the delete sweep only while some group has a delete date (dev/changelog/1839): with
+    none there is no job at all. Called at start-up and after anything that sets, clears or
+    deletes one; left alone when already registered, so a save does not push the next pass back.
+    A no-op with no scheduler running (a test app)."""
+    if _scheduler is None or _app is None:
+        return
+    with _app.app_context():
+        from .database import ChannelGroup
+        wanted = ChannelGroup.query.filter(ChannelGroup.delete_at.isnot(None)).first() is not None
+    existing = _scheduler.get_job(GROUP_DELETE_SWEEP_JOB_ID)
+    if wanted and existing is None:
+        _add_job(func=_group_delete_sweep_job, trigger='interval',
+                 seconds=int(GROUP_DELETE_SWEEP_EVERY.total_seconds()), id=GROUP_DELETE_SWEEP_JOB_ID,
+                 replace_existing=True, coalesce=True, max_instances=1)
+    elif not wanted and existing is not None:
+        _scheduler.remove_job(GROUP_DELETE_SWEEP_JOB_ID)
+
+
+def _group_delete_sweep_job():
+    """Delete every group whose delete date has come, or wait or keep it as
+    channel_groups.delete_due_groups() says. Deregisters itself once no group has a date. Not an
+    admission client: each delete is the one a person's Delete makes, one group at a time, not
+    bulk work."""
+    with _app.app_context():
+        from .channel_groups import delete_due_groups
+        try:
+            delete_due_groups(datetime.utcnow())
+        except Exception:
+            log.exception('The channel group delete sweep failed; it runs again in %s',
+                          GROUP_DELETE_SWEEP_EVERY)
+    schedule_group_deletes()
 
 
 def schedule_sports_worker(app):

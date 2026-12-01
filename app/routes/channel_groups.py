@@ -17,7 +17,7 @@ from ..database import (
     CHANNEL_FAILOVER_HEALTH_OBSERVATION, CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION,
     CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION, CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION,
     CHANNEL_PLAY_HEALTH_OBSERVATION,
-    ChannelGroupEvent, PIP_SOURCE_GROUP,
+    ChannelGroupEvent, PIP_SOURCE_GROUP, SportsEvent, SportsLeague,
     GROUP_FORMAT_STRATEGIES,
     GROUP_FORMAT_HIGHEST_SCORE, GROUP_FORMAT_MANUAL,
     GROUP_WARNING_KINDS,
@@ -51,13 +51,15 @@ from ..channel_groups import (
     DEFAULT_FAILING_STREAK_THRESHOLD, plan_format_selection,
     MATCH_REASON_STRENGTH, FORMAT_STATUS_STRENGTH,
     build_group_with_members, group_name_conflict, serving_member, touch_group,
-    schedule_is_live,
+    schedule_is_live, set_delete_at, parse_delete_at, note_game_channels, delete_status,
+    delete_alert_source,
 )
+from ..alerts import GROUP_DELETE_HELD, dismiss_open_alerts
 from ..channel_successors import group_stranded_view, stranded_match_counts
 from ..config import load_config
 from ..db_utils import retry_on_locked
 from ..output_arrangement import forget_items
-from ..fmt_utils import plural
+from ..fmt_utils import iso_or_none, plural
 from ..logo_cache import resolve_logo_url
 from ..tz_utils import local_input_value, format_local
 from .channel_tests import (
@@ -727,6 +729,16 @@ def groups_page():
                                                  memberships_by_group.get(g.id, []), job,
                                                  blocking_by_group.get(g.id, []),
                                                  tests_by_job, streak_threshold, ct_cfg, cfg))
+    # A group's delete date (dev/changelog/1839), from the column alone: what a due one waits
+    # on is its own page's question, so the list asks nothing per row.
+    from ..tz_utils import get_display_tz, is_24h, to_local
+    tz, h24, now = get_display_tz(), is_24h(), datetime.utcnow()
+    delete_at = {g.id: g.delete_at for g in groups if g.delete_at is not None}
+    for r in group_rows:
+        at = delete_at.get(r['id'])
+        local = to_local(at, tz) if at else None
+        r['delete'] = ({'due': at <= now, 'day': f"{local.strftime('%b ')}{local.day}",
+                        'at': format_local(at, 'day_datetime', tz=tz, h24=h24)} if at else None)
     # The automatic one is drawn in a section of its own above the user's groups, so it is
     # never counted or described as one of them (dev/changelog/1289).
     system_row = next((r for r in group_rows if r['system']), None)
@@ -1652,6 +1664,9 @@ def build_group_detail_context(group):
         'whatson': whatson,
         # For the delete confirm - deleting the group stops these (DESIGN-autoschedule.md §3.2).
         'auto_rules': _rules_by_group().get(group.name, []),
+        # The delete date and what, once it has come, the delete waits on (dev/changelog/1839).
+        'delete_at': iso_or_none(group.delete_at),
+        'delete_status': delete_status(group, datetime.utcnow()) if is_stored else None,
         'records': records,
         # Preview plays the group as the IPTV output would, offered there or not (dev/changelog/1645).
         'preview_feed_id': output_feed.feed_id_for_group(group.id) if is_stored and records else None,
@@ -1797,7 +1812,8 @@ def list_groups():
               .order_by(db.func.lower(ChannelGroup.name)).all())
     return jsonify({'groups': [
         {'id': g.id, 'name': g.name, 'format_strategy': g.format_strategy,
-         'member_count': len(g.memberships), 'in_guide': g.in_guide}
+         'member_count': len(g.memberships), 'in_guide': g.in_guide,
+         'delete_at': iso_or_none(g.delete_at)}
         for g in groups
     ]})
 
@@ -1861,6 +1877,55 @@ def create_group():
     })
 
 
+def _game_or_error(raw):
+    """((event id, league name) or None, error response or None) for the `event_id` a request
+    sends when its channels are the ones carrying a sports game (dev/changelog/1839)."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, int) or isinstance(raw, bool):
+        return None, (jsonify({'error': 'event_id must be a number.'}), 400)
+    event = db.session.get(SportsEvent, raw)
+    if event is None:
+        return None, (jsonify({'error': 'That game is no longer stored.'}), 404)
+    league = db.session.get(SportsLeague, event.league_id)
+    return (event.id, league.name if league is not None else ''), None
+
+
+@channel_groups_bp.route('/api/channel-groups/<int:group_id>/delete-at', methods=['POST'])
+def set_group_delete_at(group_id):
+    """Set, move or clear the group's delete date (`delete_at`: an ISO instant, or null to clear
+    it), from its Settings or the banner's Keep the group. A time already past is refused. A change
+    takes down a kept-for-a-recording alert: the date it was about is not the date any more
+    (dev/changelog/1839)."""
+    from ..scheduler import schedule_group_deletes
+    group = db.session.get(ChannelGroup, group_id)
+    if group is None:
+        return jsonify({'error': 'Group not found'}), 404
+    if group.is_system:
+        return jsonify({'error': 'The TV Guide health check cannot be deleted'}), 400
+    data = request.get_json(silent=True) or {}
+    if 'delete_at' not in data:
+        return jsonify({'error': 'delete_at is required (null clears it).'}), 400
+    when, why = parse_delete_at(data.get('delete_at'), datetime.utcnow())
+    if why:
+        return jsonify({'error': why}), 400
+
+    @retry_on_locked()
+    def _set():
+        g = db.session.get(ChannelGroup, group_id)
+        changed = set_delete_at(g, when)
+        db.session.commit()
+        return changed
+    changed = _set()
+    if changed:
+        dismiss_open_alerts(GROUP_DELETE_HELD, delete_alert_source(group_id))
+        schedule_group_deletes()
+    group = db.session.get(ChannelGroup, group_id)
+    return jsonify({'success': True, 'changed': changed,
+                    'delete_at': iso_or_none(group.delete_at),
+                    'status': delete_status(group, datetime.utcnow())})
+
+
 @channel_groups_bp.route('/api/channel-groups/<int:group_id>/members', methods=['POST'])
 def add_members(group_id):
     group = db.session.get(ChannelGroup, group_id)
@@ -1869,6 +1934,9 @@ def add_members(group_id):
 
     data = request.get_json(silent=True) or {}
     channels, err = _load_channels_or_error(data.get('channel_ids'))
+    if err:
+        return err
+    game, err = _game_or_error(data.get('event_id'))
     if err:
         return err
 
@@ -1895,6 +1963,10 @@ def add_members(group_id):
                                               position=next_pos + idx))
         _grouping_events([by_id[cid] for cid in new_ids], g,
                          CHANNEL_GROUPED, 'Added to channel group "{group_name}"')
+        # Re-read inside the unit: a game deleted since the request was checked leaves no line.
+        event = db.session.get(SportsEvent, game[0]) if game is not None and new_ids else None
+        if event is not None:
+            note_game_channels(g, event, game[1], len(new_ids), made=False)
         channel_hiding.recompute(new_ids)
         touch_group(g)
         db.session.commit()
@@ -2789,12 +2861,14 @@ def delete_group(group_id):
     return jsonify({'success': True, 'cancelled_recordings': len(cancelled)})
 
 
-def dissolve_group(group_id):
+def dissolve_group(group_id, ungrouped='Channel group "{group_name}" dissolved'):
     """delete_group's write half, for a caller that has already asked its two questions: no
     check RUNNING and no capture under way on the group. Cancels what is still scheduled on
     it, deletes the check, the memberships and the group, then unlinks the check's
     screenshots and deregisters the cancelled recordings once that has committed. Returns
-    the cancelled recording ids. Shared with Delete the examples (app/examples.py)."""
+    the cancelled recording ids. Shared with Delete the examples (app/examples.py) and the
+    delete-date sweep (channel_groups.delete_due_groups()); `ungrouped` is what each member's
+    timeline says happened."""
     @retry_on_locked()
     def _delete():
         g = db.session.get(ChannelGroup, group_id)
@@ -2805,8 +2879,7 @@ def dissolve_group(group_id):
             screenshot_paths = teardown_test_job(g.check)
             db.session.delete(g.check)
         members = member_channels(g.memberships)
-        _grouping_events(members, g, CHANNEL_UNGROUPED,
-                         'Channel group "{group_name}" dissolved')
+        _grouping_events(members, g, CHANNEL_UNGROUPED, ungrouped)
         pip_rows = pip_channels.detach_refs(PIP_SOURCE_GROUP, [group_id])
         # Group ids are reused: its place on the IPTV output and its id in a login's channel
         # list go with it (dev/changelog/1797).
@@ -2826,6 +2899,8 @@ def dissolve_group(group_id):
     # The group is gone, so an alert saying its guide row cannot record names a row that
     # no longer exists - and its deep link would 404 (dev/changelog/933).
     resolve_broken_guide_row(group_id)
+    # Nothing is left for a kept-for-a-recording alert to be about (dev/changelog/1839).
+    dismiss_open_alerts(GROUP_DELETE_HELD, delete_alert_source(group_id))
     pip_channels.refresh_detached(pip_rows, 'channel group')
     return cancelled
 

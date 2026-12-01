@@ -59,6 +59,16 @@ SCHEDULER_PASS_FAILED = 'SCHEDULER_PASS_FAILED'
 #: account next syncs on the new host or the user edits the list (dev/changelog/1168).
 ACCOUNT_HOST_ROLLED = 'ACCOUNT_HOST_ROLLED'
 
+#: A channel group's delete date came and a recording scheduled from it kept the group. Named
+#: because app/channel_groups.py raises and dismisses it by type, keyed on the group
+#: (channel_groups.delete_alert_source()), as do the routes that change the date or delete the
+#: group (dev/changelog/1839).
+GROUP_DELETE_HELD = 'GROUP_DELETE_HELD'
+#: A channel group's delete date came and the delete itself failed. Raised once per delete date by
+#: app/channel_groups.py; a record of a failure, not a standing condition, so it is dismissed by a
+#: person (dev/changelog/1839).
+GROUP_DELETE_FAILED = 'GROUP_DELETE_FAILED'
+
 #: A capture failed because the active host on a LOGIN's own list stopped resolving, and the
 #: login rolled onto its next host - or could not (DESIGN-account-providers.md §14.6,
 #: dev/changelog/1778). Not ACCOUNT_HOST_ROLLED: no account's stored URLs moved. Keyed on the
@@ -190,6 +200,14 @@ ALERT_TYPES = {
     'GROUP_GUIDE_NO_RECORDING_MEMBER': {
         'label': 'Channel Group In Guide Has No Recording Member', 'severity': 'ERROR',
         'self_clearing': True},
+    # A group's delete date came, and a recording scheduled from it kept the group: deleting it
+    # would have cancelled that recording, which only a person decides
+    # (app/channel_groups.py::delete_due_groups, dev/changelog/1839). It stays kept until the
+    # person acts, so it is taken down by a change of the date and by the group's delete.
+    'GROUP_DELETE_HELD': {
+        'label': 'Channel Group Kept For A Scheduled Recording', 'severity': 'WARN',
+        'self_clearing': True},
+    'GROUP_DELETE_FAILED': {'label': 'Channel Group Delete Failed', 'severity': 'WARN'},
     'RECORDING_FORMAT_OVERRIDE': {'label': 'Recording Started Off The Group Format', 'severity': 'WARN'},
     # A recording that actually changed format part-way through. Distinct from the override
     # above, which is about where a recording STARTED: this one is about the finished file

@@ -4333,6 +4333,17 @@ def _m161_sports_channel_check(conn, cur):
     conn.commit()
 
 
+def _m163_channel_group_delete_at(conn, cur):
+    """channel_groups.delete_at: when a person wants the group and its health check deleted
+    (app/channel_groups.py::set_delete_at, dev/changelog/1839). No backfill and no obligation to
+    register (dev/changelog/686): NULL is "never", true of every group before this step.
+    Re-runnable from the top."""
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(channel_groups)').fetchall()}
+    if cols and 'delete_at' not in cols:
+        cur.execute('ALTER TABLE channel_groups ADD COLUMN delete_at DATETIME')
+    conn.commit()
+
+
 #: epg_sources as of step 148: owner_account_id nullable, owner_provider_id beside it and
 #: exactly one of the two set, is_account_guide. Frozen here, compiled from the model at the
 #: time; the rebuild test holds step 148's output to this text, and the column list after
@@ -5252,6 +5263,8 @@ SCHEMA_MIGRATIONS = [
     (161, 'sports_events.channel_check_at + channel_check: the last check of a game\'s channels',
      _m161_sports_channel_check),
     (162, 'mcp_events: the AI MCP page\'s History', _m162_mcp_events),
+    (163, 'channel_groups.delete_at: when a person wants a group and its health check deleted',
+     _m163_channel_group_delete_at),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

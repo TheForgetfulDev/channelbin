@@ -441,6 +441,10 @@
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/live-now.js') }}"></script>
 <script src="{{ url_for('static', filename='js/check-modal.js') }}"></script>
+{# Make a channel group from a game's channels opens the New channel group flow (dev/changelog/1839). #}
+<script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>
+<script src="{{ url_for('static', filename='js/group-modal.js') }}"></script>
+<script src="{{ url_for('static', filename='js/group-create-flow.js') }}"></script>
 <script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/play-move.js') }}"></script>
 <script type="application/json" id="pip-boot">{{ pip_boot | tojson }}</script>

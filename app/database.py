@@ -530,6 +530,20 @@ OUTPUT_FEED_SWITCHED            = 'OUTPUT_FEED_SWITCHED'
 # detail names the member that failed and the one that took over; channel_id is the new
 # member.
 GROUP_VIEWER_FAILOVER           = 'GROUP_VIEWER_FAILOVER'
+# A person set, moved or cleared this group's delete date (ChannelGroup.delete_at). Written
+# only by app/channel_groups.py::set_delete_at, with the column; the detail names the new date
+# or says it was cleared, and what the date was before (dev/changelog/1839).
+GROUP_DELETE_AT_SET             = 'GROUP_DELETE_AT_SET'
+# This group's delete date came while a recording was scheduled from it, so the delete sweep
+# kept it for a person to decide. Written once per delete date by
+# app/channel_groups.py::delete_due_groups; while one stands for the group's current
+# delete_at the group stays kept, whatever its recordings do after (dev/changelog/1839).
+# extra_data names the recording that kept it.
+GROUP_DELETE_KEPT               = 'GROUP_DELETE_KEPT'
+# Channels carrying a sports game were put in this group from the game: the group made from
+# them, or added to it. The detail names the game, its league and how many channels; the sports
+# event's id is in extra_data (app/channel_groups.py::note_game_channels, dev/changelog/1839).
+GROUP_GAME_CHANNELS             = 'GROUP_GAME_CHANNELS'
 
 # ── What a person calls each event type ───────────────────────────────────────
 #
@@ -664,6 +678,9 @@ EVENT_LABELS = {
     GROUP_EXAMPLE_KEPT: 'No longer an example',
     OUTPUT_FEED_SWITCHED: 'IPTV output switch changed',
     GROUP_VIEWER_FAILOVER: 'An IPTV player was moved to another channel',
+    GROUP_DELETE_AT_SET: 'Delete date changed',
+    GROUP_DELETE_KEPT: 'Kept past its delete date',
+    GROUP_GAME_CHANNELS: 'Channels from a game',
 }
 
 
@@ -2563,6 +2580,13 @@ class ChannelGroup(db.Model):
     guide_sort_order = db.Column(db.Integer, default=0)
     created_at       = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at       = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    # When this group and its health check are to be deleted, naive UTC; NULL is never. A
+    # person's answer, set once and never moved by anything but a person: written only by
+    # app/channel_groups.py::set_delete_at, and a group made from a game takes the game's end
+    # as it stood then, not as the game later moves. The delete itself is
+    # channel_groups.delete_due_groups(), which waits for a check or capture under way and
+    # keeps a group a scheduled recording needs (dev/changelog/1839).
+    delete_at        = db.Column(db.DateTime)
 
     # Group-as-a-whole lifetime health: total-churn quality of every group-backed recording
     # (all members combined), blended the same way as Channel.health_score - see
