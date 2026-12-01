@@ -1085,6 +1085,30 @@ class CheckRouteTests(_Game):
         self.assertEqual((plan.rule, plan.count), (game_check.RULE_CHECKS, 3))
 
 
+class EarlierGuideStartTests(_Game):
+    """The game's guide start is an earlier block than the listing Record picks: a check and the
+    channel list still see the picked listing's channels (dev/docs/BUGS.md 2026-11-30 @
+    09:58:37 PM). Prod's Chiefs at Rams had a 7:00 PM guide start from 153 weak matches and every
+    strong listing at 8:15 PM, and the check said no channel carried the game."""
+
+    def setUp(self):
+        super().setUp()
+        self.lone, self.wide = self.supercars()
+        self.event.guide_start = self.race - timedelta(minutes=75)
+        db.session.commit()
+
+    def test_the_check_can_reach_the_picked_listings_channels(self):
+        reach = game_check.check_reach(self.event, {}, datetime.utcnow())
+        self.assertEqual(reach['why'], '')
+        self.assertEqual(reach['channels'], 3)
+
+    def test_the_channel_list_and_the_check_of_a_game_nobody_records_see_them_too(self):
+        listed = game_check.channel_list(self.event, {}, datetime.utcnow())
+        self.assertEqual([c['id'] for c in listed['channels']], [w.id for w in self.wide])
+        cands = game_check.event_candidates(self.event, {}, datetime.utcnow())
+        self.assertEqual([c.channel_id for c in cands], [w.id for w in self.wide])
+
+
 class ChannelListTests(_Game):
     """What the game's channel list shows (dev/changelog/1806)."""
 
