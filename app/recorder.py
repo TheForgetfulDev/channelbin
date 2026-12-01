@@ -2870,7 +2870,8 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     when the recording's program starts (None: the game's channels as of now), `stop` when the
     recording stops (None: no end). The game's channel list and the check of a game nobody records
     read this, so a list, a check and a recording's failover walk one order (dev/changelog/1806).
-    With no `start`, the game's own start stands in for it (the guide's, else TheSportsDB's).
+    With no `start`, the game's own start stands in for it (the guide's, else TheSportsDB's), or
+    the start of the listing game_sources() picks when that is later, so the pick is never cut.
 
     A group's channels come in its own order: the ones its format setting keeps first, by whether
     their guide shows the game and then health, as the group picks them, then the ones it passes over
@@ -2888,8 +2889,12 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     if found is None or found.pick.kind not in (PICK_LIVE, PICK_EVENT):
         return GameChannels(event, game)
     if start is None:
-        # No recording: the game's channels as of its start, the guide's when it lists the game.
-        start = event.guide_start or event.start_at
+        # No recording: the game's start, the guide's when it lists the game, but never earlier
+        # than the listing the pick takes. The guide's start can come from an earlier, wider block
+        # of weak matches the pick passed over, and measured from it every listing of the game
+        # started too late to count (dev/docs/BUGS.md 2026-11-30 @ 09:58:37 PM).
+        lead = found.pick.showing if found.pick.kind == PICK_LIVE else found.pick.event
+        start = max(filter(None, (event.guide_start or event.start_at, lead.start)))
     horizon = max(now, start or now) + GAME_LISTING_LOOK_AHEAD
     showings = [s for s in found.sources
                 if s.start <= horizon and s.stop > now and (stop is None or s.start < stop)]
