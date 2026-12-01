@@ -269,6 +269,72 @@ class StoredAnswersTests(unittest.TestCase):
         self.assertIsNone(st.parse_format('1920x1080@0'))
 
 
+class LeagueCheckAnswersTests(unittest.TestCase):
+    """A league's own health check profile and how far its check goes (dev/changelog/1840): league
+    answers only, kept to what the rule reads, None back to the default, and a bad one refused or,
+    hand-edited, dropped."""
+
+    def setUp(self):
+        self.t = make_test_app(csrf=False)
+        self.addCleanup(self.t.cleanup)
+
+    def test_a_leagues_own_plan_keeps_only_what_its_rule_reads(self):
+        from app.config import _load_config_file
+
+        def stored():
+            return _load_config_file()['sports_data']['game_times']['leagues']['4387']['check_plan']
+        st.set_league(4387, {'check_plan': {'rule': 'checks', 'count': 5, 'accounts': 3, 'max_checks': 9}})
+        self.assertEqual(stored(), {'rule': 'checks', 'count': 5})
+        self.assertEqual(st.Rules().of(4387).check_plan,
+                         {'rule': 'checks', 'count': 5, 'accounts': 1, 'max_checks': 5})
+        st.set_league(4387, {'check_plan': {'rule': 'accounts', 'count': 4, 'accounts': 3, 'max_checks': 12}})
+        self.assertEqual(stored(), {'rule': 'accounts', 'count': 4, 'accounts': 3, 'max_checks': 12})
+        self.assertIsNone(st.Rules().of(4328).check_plan, 'another league follows the default')
+        st.set_league(4387, {'check_plan': None})
+        self.assertIsNone(st.Rules().of(4387).check_plan)
+
+    def test_a_leagues_profile_is_an_id_or_the_global_settings(self):
+        st.set_league(4387, {'check_profile': 3})
+        self.assertEqual(st.Rules().of(4387).check_profile, 3)
+        st.set_league(4387, {'check_profile': 'global'})
+        self.assertEqual(st.Rules().of(4387).check_profile, 'global')
+        st.set_league(4387, {'check_profile': None})
+        self.assertIsNone(st.Rules().of(4387).check_profile)
+
+    def test_a_bad_answer_is_refused_and_the_default_takes_neither(self):
+        for changes, says in (({'check_profile': 0}, 'Choose a health check profile'),
+                              ({'check_profile': 'quick'}, 'Choose a health check profile'),
+                              ({'check_plan': {'rule': 'working', 'count': 4, 'max_checks': 2}}, 'at least 4 checks'),
+                              ({'check_plan': 'lots'}, 'Choose how far')):
+            with self.subTest(changes=changes), self.assertRaises(ValueError) as cm:
+                st.set_league(4387, changes)
+            self.assertIn(says, str(cm.exception))
+        for changes in ({'check_profile': 3}, {'check_plan': {'rule': 'checks', 'count': 2}}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError) as cm:
+                st.set_default(changes)
+            self.assertIn('Settings, under Health Checks', str(cm.exception))
+
+    def test_a_hand_edited_bad_answer_falls_back_to_the_default(self):
+        rules = st.Rules({'sports_data': {'game_times': {'leagues': {4387: {
+            'check_profile': -2, 'check_plan': {'rule': 'accounts', 'count': 2, 'accounts': 5, 'max_checks': 6}}}}}})
+        r = rules.of(4387)
+        self.assertEqual((r.check_profile, r.check_plan), (None, None))
+
+    def test_forgetting_a_profile_drops_it_from_every_league_that_chose_it(self):
+        from app.config import _load_config_file, config_write_lock, load_for_edit, save_config
+        st.set_league(4387, {'check_profile': 3, 'go_by': st.GO_GUIDE})
+        st.set_league(4328, {'check_profile': 3})
+        st.set_league(4370, {'check_profile': 4})
+        with config_write_lock:
+            _cfg, file_cfg = load_for_edit()
+            changed = st.forget_profile_in(file_cfg, 3)
+            save_config(file_cfg)
+        self.assertEqual(sorted(changed), ['4328', '4387'])
+        leagues = _load_config_file()['sports_data']['game_times']['leagues']
+        self.assertEqual(leagues, {'4387': {'go_by': st.GO_GUIDE}, '4370': {'check_profile': 4}},
+                         'a league left with nothing of its own loses its entry')
+
+
 class PagesTests(unittest.TestCase):
     """The Game time settings cards and their routes (mockup 58)."""
 

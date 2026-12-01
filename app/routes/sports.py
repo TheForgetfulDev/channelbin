@@ -384,6 +384,9 @@ def _game_time_changes(data: dict, league: bool) -> dict:
             out[key] = None
         elif key in ('cover_both_minutes', 'wait_hours') and isinstance(value, str) and value.strip().isdecimal():
             out[key] = int(value.strip())
+        elif key == 'check_profile' and isinstance(value, str) and value.strip().isdecimal():
+            # A profile's id comes from a select as text; game_check.PROFILE_GLOBAL stays as sent.
+            out[key] = int(value.strip())
         else:
             out[key] = value
     return out
@@ -396,12 +399,52 @@ def set_league_game_times(league_id):
     if league is None:
         return jsonify({'error': 'That league no longer exists.'}), 404
     data = request.get_json(silent=True) or {}
+    changes = _game_time_changes(data, league=True)
+    pid = changes.get('check_profile')
+    if isinstance(pid, int) and not isinstance(pid, bool):
+        from ..database import HealthCheckProfile
+        if db.session.get(HealthCheckProfile, pid) is None:
+            return jsonify({'error': 'That health check profile no longer exists.'}), 400
     try:
-        rule = sports_times.set_league(league.tsdb_id, _game_time_changes(data, league=True))
+        rule = sports_times.set_league(league.tsdb_id, changes)
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
     log.info('Sports: %s game time settings %s', league.name, rule.own or 'back to the default')
     return jsonify({'success': True, 'go_by': rule.go_by, 'own': rule.own})
+
+
+@sports_bp.route('/api/sports/leagues/<int:league_id>/check-plan')
+def league_check_plan(league_id):
+    """What a league page's How far the check goes dialog offers (dev/changelog/1840, mockup 74):
+    the default numbers from Settings, the league's own (None when it has none), each in words,
+    and what "working at the league's quality" means for it. Saved through the game-times PUT, as
+    `check_plan`. Reads only."""
+    from .. import game_check as gc
+    from ..config import load_config
+    from ..game_quality import SIDE_RECORD, Choice
+    league = db.session.get(SportsLeague, league_id)
+    if league is None:
+        return jsonify({'error': 'That league no longer exists.'}), 404
+    cfg = load_config()
+    rule = sports_times.Rules(cfg).of(league.tsdb_id)
+    one, _many = sports_view.league_nouns(league)
+    default, own = gc.default_numbers(cfg), rule.check_plan
+
+    def words(d):
+        return f"{gc.how_words(d['rule'], d['count'], d['accounts'], d['max_checks']).capitalize()}."
+    return jsonify({
+        'success': True, 'league': league.name, 'one': one,
+        'intro': (f"How far ChannelBin's own check of a {one}'s channels goes before it starts, for "
+                  f"{league.name}: a recording's check, and the check of a {one} nobody records when "
+                  "Check channels before asks for one. A recording's check still ends in time for the "
+                  "start, and a long one gives the tester up to another recording's check or a health "
+                  'check that is due.'),
+        'default': default, 'own': own,
+        'default_words': words(default), 'own_words': words(own) if own else 'Choose below.',
+        'settings_url': url_for('settings.settings', q='channel_testing.game_check'),
+        'quality': gc.quality_counts_words(Choice(SIDE_RECORD, rule.quality(SIDE_RECORD),
+                                                  rule.quality_format(SIDE_RECORD)), league.name),
+    })
 
 
 @sports_bp.route('/api/sports/game-times', methods=['PUT'])
@@ -560,7 +603,8 @@ def event_channels(event_id):
     one = sports_view.event_noun(league, event)
     listed = gc.channel_list(event, cfg, datetime.utcnow(), rec, one)
     last = gc.last_pass(event)
-    opts = gc.settings(cfg)
+    # The league's own numbers or the defaults (dev/changelog/1840): what its check goes by.
+    plan = gc.plan_for(event, cfg)
     held = gc.held_recording_ids(event)
     return jsonify({
         'success': True, 'game': listed['game'], 'one': one, 'channels': listed['channels'],
@@ -577,13 +621,18 @@ def event_channels(event_id):
                     if listed['quality'] else None),
         'plan': gc.plan_words(event, one, cfg, many=sports_view.event_many(league, event))
         + (f" A check counts only channels in {listed['quality']['record']['format']}, the format a recording "
-           f"would take: it looks for {int(opts['passing_wanted'])} of those on different accounts."
+           f"would take. How far it goes: {plan.how_words()}."
            if listed['quality'] and listed['quality']['record']['format'] else ''),
         'last': ({'at': f"{last['at'].isoformat()}Z", 'summary': last['summary'], 'manual': last['manual']}
                  if last else None),
         'running': gc.running_pass(event.id, held + ([rec.id] if rec is not None else [])),
-        'wanted': int(opts['passing_wanted']), 'max_checks': int(opts['max_checks']),
+        'wanted': plan.count, 'max_checks': plan.ceiling,
     })
+
+
+def _league_profile_chosen(league, cfg) -> bool:
+    """Whether `league` chose its own health check profile (dev/changelog/1840)."""
+    return sports_times.Rules(cfg).of(league.tsdb_id).check_profile is not None
 
 
 @sports_bp.route('/api/sports/events/<int:event_id>/check')
@@ -591,7 +640,9 @@ def event_check_setup(event_id):
     """What a game's health check dialog offers (dev/changelog/1835): the health check profiles
     with each one's settings, the choices it opens on (the automatic check's numbers), how many
     channels it could check on how many accounts, and the league's recording quality, which is
-    what "working at the quality wanted" means. Asked when the dialog opens, never per row."""
+    what "working at the quality wanted" means. It opens on the league's own profile and numbers,
+    or the defaults in Settings (game_check.plan_for(), dev/changelog/1840). Asked when the dialog
+    opens, never per row."""
     from datetime import datetime
     from .. import game_check as gc
     from ..channel_tester import get_status, health_check_profile_payload
@@ -604,7 +655,7 @@ def event_check_setup(event_id):
     cfg = load_config()
     league = db.session.get(SportsLeague, event.league_id)
     one = sports_view.event_noun(league, event)
-    plan = gc.default_plan(cfg)
+    plan = gc.plan_for(event, cfg)
     choice = choice_for(event, SIDE_RECORD, cfg)
     reach = gc.check_reach(event, cfg, datetime.utcnow(), one)
     profiles = HealthCheckProfile.query.order_by(HealthCheckProfile.name).all()
@@ -614,7 +665,9 @@ def event_check_setup(event_id):
         'profiles': health_check_profile_payload(cfg.get('channel_testing', {}), profiles)['profiles'],
         'profiles_url': url_for('health_check_profiles.health_check_profiles_list'),
         'defaults': {'rule': plan.rule, 'count': plan.count, 'accounts': plan.accounts,
-                     'max_checks': plan.max_checks},
+                     'max_checks': plan.max_checks, 'profile_id': plan.profile_id},
+        'opens_on': (f"It opens on {league.name}'s own settings for its check before a {one}."
+                     if league is not None and (plan.own or _league_profile_chosen(league, cfg)) else ''),
         'quality': gc.quality_counts_words(choice, league.name if league else ''),
         'busy': bool(get_status()['is_running']),
     })
@@ -694,8 +747,8 @@ def check_event_channels(event_id):
     """Start a game's health check (dev/changelog/1806, 1835): check its channels now, in its
     list's order, on a thread of its own. A person's own choices - `rule`, `count`, `accounts`,
     `max_checks`, `profile_id` (game_check.plan_from()) - say how far it goes and which profile
-    its checks run on; without them it runs on the automatic check's numbers. `recording_id`
-    checks for that recording, as its own check before it starts would, on those numbers only.
+    its checks run on; without them it runs on its league's (game_check.plan_for()). `recording_id`
+    checks for that recording, as its own check before it starts would, on those only.
     400 for a choice that cannot be used, 409 with the reason when nothing could start (the tester
     is busy, no channel can be checked)."""
     from flask import current_app
@@ -708,8 +761,8 @@ def check_event_channels(event_id):
     plan = None
     if 'rule' in data:
         if rid is not None:
-            return jsonify({'error': "A recording's own check runs on the numbers set under Health "
-                                     'Checks, so it takes no choices of its own.'}), 400
+            return jsonify({'error': "A recording's own check runs on its league's settings for the "
+                                     'check before a game, so it takes no choices of its own.'}), 400
         plan, why = gc.plan_from(data)
         if plan is None:
             return jsonify({'error': why}), 400

@@ -23,9 +23,16 @@
         `use${used === 1 ? 's' : ''} it right now. ${used === 1 ? 'It' : 'They'} will keep running, ` +
         'but fall back to your global defaults.</p>'
       : '';
+    // The checks before a game that run on it fall back too: a league to the default, the
+    // default to the global settings (dev/changelog/1840).
+    const games = (CFG.gameCheckUses || {})[profile.id] || [];
+    const gameFallout = games.length
+      ? `<p style="font-size:.9rem" class="text-muted">${escHtml(joinLabels(games).replace(/^./, (c) => c.toUpperCase()))} ${games.length === 1 ? 'runs' : 'run'} on it. ` +
+        'A league goes back to the default in Settings, and the default to your global defaults.</p>'
+      : '';
     buildModal({
       title: 'Delete profile',
-      body: `<p style="font-size:.9rem">"${escHtml(profile.name)}" will be deleted.</p>${fallout}`,
+      body: `<p style="font-size:.9rem">"${escHtml(profile.name)}" will be deleted.</p>${fallout}${gameFallout}`,
       footer: [
         { label: 'Cancel', class: 'btn', onClick: (c) => c() },
         { label: 'Delete profile', class: 'btn btn-danger', onClick: (close) => {

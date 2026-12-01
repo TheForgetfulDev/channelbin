@@ -2882,20 +2882,27 @@ _TESTER_JOB_PREFIXES = ('gamecheck_', 'precheck_', 'od_job_')
 _TESTER_JOB_AHEAD = timedelta(minutes=10)
 
 
-def tester_wanted_soon() -> bool:
+def tester_wanted_soon(exclude_recording: int = None, health_checks: bool = True) -> bool:
     """Whether a recording's check or a health check is due within _TESTER_JOB_AHEAD and will
     take the tester, so the sweep should leave it free rather than start another game, and a
     person's check of a game gives it up (dev/changelog/1835). precheck_<id> and gamecheck_<id>
     are registered for every recording and decide when they fire whether to check, so one
     counts only while its check is switched on, and a game check only for a recording linked to
-    a game. False with no scheduler running."""
+    a game. `exclude_recording` leaves out that recording's own jobs: a recording's game check on
+    its league's numbers asks, and must not give the tester up to its own pre-check
+    (dev/changelog/1840). `health_checks=False` asks about recordings' checks only: a recording's
+    own check gives way to another recording's, never to a health check. False with no scheduler
+    running."""
     from datetime import timezone
     if _scheduler is None:
         return False
     horizon = datetime.now(timezone.utc) + _TESTER_JOB_AHEAD
+    own = ({f'precheck_{exclude_recording}', f'gamecheck_{exclude_recording}'}
+           if exclude_recording is not None else set())
     due = [job.id for job in _scheduler.get_jobs()
            if job.id.startswith(_TESTER_JOB_PREFIXES) and job.next_run_time is not None
-           and job.next_run_time <= horizon]
+           and job.next_run_time <= horizon and job.id not in own
+           and (health_checks or not job.id.startswith('od_job_'))]
     if not due:
         return False
     if any(j.startswith('od_job_') for j in due):

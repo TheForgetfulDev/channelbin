@@ -1121,16 +1121,30 @@ def _pre_check_skip(app, recording_id: int, rec_name: Optional[str], reason: str
 
 
 
-def _pre_check_budget(ct_cfg: dict) -> tuple:
-    """(worst_case, min_margin, retry_minutes): one check's worst-case length in seconds from
-    the resolved global settings (a check before a recording has no HealthCheckProfile of its
-    own), the slack required beyond it before the recording starts, and the tester-busy retry
-    cadence. Shared by run_pre_check and run_game_check (DESIGN-prerecord-checks.md §3)."""
+def _plan_test_settings(plan, ct_cfg: dict) -> dict:
+    """The health check settings a game check's tests run on: its plan's profile
+    (game_check.Plan.profile_id) over the global settings, or the global settings alone. Reads
+    the profile; one gone since the plan was made runs on the global settings."""
+    profile = None
+    if plan.profile_id is not None:
+        from . import db
+        from .database import HealthCheckProfile
+        profile = db.session.get(HealthCheckProfile, plan.profile_id)
+    return resolve_health_check_settings(ct_cfg, profile)
+
+
+def _pre_check_budget(ct_cfg: dict, test: Optional[dict] = None) -> tuple:
+    """(worst_case, min_margin, retry_minutes): one check's worst-case length in seconds, the
+    slack required beyond it before the recording starts, and the tester-busy retry cadence.
+    Shared by run_pre_check and run_game_check (DESIGN-prerecord-checks.md §3). The length is
+    `test`'s (resolve_health_check_settings(), the profile a game's check runs on,
+    dev/changelog/1840) or the global settings' (a pre-check has no profile)."""
     pc_cfg = ct_cfg.get('pre_check', {})
-    connect_retries = ct_cfg.get('connect_retries', 2)
-    connect_timeout = ct_cfg.get('connect_timeout_seconds', 15)
-    retry_delay = ct_cfg.get('connect_retry_delay_seconds', 10)
-    test_duration = ct_cfg.get('test_duration_seconds', config_default('channel_testing.test_duration_seconds'))
+    src = test if test is not None else ct_cfg
+    connect_retries = src.get('connect_retries', 2)
+    connect_timeout = src.get('connect_timeout_seconds', 15)
+    retry_delay = src.get('connect_retry_delay_seconds', 10)
+    test_duration = src.get('test_duration_seconds', config_default('channel_testing.test_duration_seconds'))
     worst_case = ((1 + connect_retries) * connect_timeout
                   + connect_retries * retry_delay
                   + test_duration + _PRE_CHECK_OVERHEAD_SECONDS)
@@ -1380,9 +1394,10 @@ def run_pre_check(app, recording_id: int):
 def run_game_check(app, recording_id: int):
     """Check a recorded game's channels before it starts (app/game_check.py, dev/changelog/1805):
     the channel the recording would start on, then the game's channels in the order it would move
-    along them, until channel_testing.game_check.passing_wanted have worked on different
-    accounts, max_checks have run, the connection has to be left free for the start, or a person
-    presses Stop. Each check is a normal ChannelTest stamped with the recording it protects. One
+    along them, as far as its league's plan goes (game_check.plan_for(): the league's own numbers
+    and profile, or channel_testing.game_check's, dev/changelog/1840), until the connection has to
+    be left free for the start, another recording's check wants the tester, or a person presses
+    Stop. Each check is a normal ChannelTest stamped with the recording it protects. One
     PRE_CHECK_* event per pass names every channel's turn (game_check.pass_event()). A
     single-channel recording whose own channel failed moves to the first that worked. A first
     pass that found too few working channels - or found the recording not yet of a game - arms
@@ -1439,10 +1454,13 @@ def run_game_check(app, recording_id: int):
             _pre_check_skip(app, recording_id, rec_name, skip_reason,
                             extra={'kind': 'game', 'event_id': event_id, 'rule': rule})
             return
-        plan = gc.default_plan(cfg)
-        worst_case, min_margin, retry_minutes = _pre_check_budget(ct_cfg)
-        wait_seconds = float(ct_cfg.get('wait_between_channels_seconds',
-                                        config_default('channel_testing.wait_between_channels_seconds')))
+        # The league's profile and how far it goes, or the defaults in Settings (dev/changelog/1840).
+        plan = gc.plan_for(event, cfg)
+        test_settings = _plan_test_settings(plan, ct_cfg)
+        # Each test reads the global settings itself unless a profile replaces them.
+        walk_settings = test_settings if plan.profile_id is not None else None
+        worst_case, min_margin, retry_minutes = _pre_check_budget(ct_cfg, test_settings)
+        wait_seconds = float(test_settings['wait_between_channels_seconds'])
         base_extra = {'kind': 'game', 'event_id': event_id, 'last_pass': last}
         start_id = None
 
@@ -1497,7 +1515,8 @@ def run_game_check(app, recording_id: int):
     try:
         p = _game_check_walk(
             app, cands, plan, wait_seconds, recording_id, cfg,
-            out_of_time=lambda: (start - datetime.utcnow()).total_seconds() < worst_case + min_margin)
+            out_of_time=lambda: (start - datetime.utcnow()).total_seconds() < worst_case + min_margin,
+            settings=walk_settings, yield_to=_yield_for(plan, recording_id, protects_start=True, last=last))
     finally:
         _end_run()
 
@@ -1523,7 +1542,8 @@ def run_game_check(app, recording_id: int):
                 reschedule_game_check(recording_id, second)
                 next_at = f'at {format_local(second, "day_datetime")}'
         moves = group_id is None and own_id is not None
-        event_type, detail = gc.pass_event(p, game, plan, next_at, start_id, moves)
+        event_type, detail = gc.pass_event(p, game, plan, next_at, start_id, moves,
+                                           setup='' if plan.plain else plan.setup_words())
         extra = {**base_extra, 'stop': p.stop,
                  'turns': [{'channel_id': t.candidate.channel_id,
                             'account_id': t.candidate.account_id,
@@ -1541,6 +1561,24 @@ def run_game_check(app, recording_id: int):
             target = gc.move_target(p, own_id)
             if target is not None:
                 gc.move_recording(recording_id, own_id, target, cfg, p)
+
+
+def _yield_for(plan, recording_id: Optional[int], protects_start: bool = False, last: bool = False):
+    """What a pass on `plan` gives the tester up to between its checks, or None. Own numbers - a
+    person's, or a league's (dev/changelog/1840) - can run to hundreds of checks, so such a pass
+    yields to a recording's check or a health check due soon (scheduler.tester_wanted_soon()),
+    never to its own recording's jobs. The default numbers make a short pass and keep the tester,
+    as they always have.
+
+    A recording's own check (`protects_start`) is the one that keeps it off a dead channel, so it
+    gives way only to another recording's check, never to a health check, which can wait; and not
+    at all on its `last` pass, since nothing checks again before the start."""
+    if not plan.own or (protects_start and last):
+        return None
+    from .scheduler import tester_wanted_soon
+    if protects_start:
+        return lambda: tester_wanted_soon(exclude_recording=recording_id, health_checks=False)
+    return lambda: tester_wanted_soon(exclude_recording=recording_id)
 
 
 def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Optional[int], cfg: dict,
@@ -1664,9 +1702,10 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
     `plan` (game_check.Plan, never with `recording_id`) is a person's own setup
     (dev/changelog/1835): how far the pass goes and the health check profile each check runs on,
     the league's recording quality judging what counts as working. Without it the pass runs on
-    game_check.default_plan(), the global settings and no quality for a game nobody records. A
-    pass for no recording gives the tester up between checks when a recording's check or a
-    health check is due soon (scheduler.tester_wanted_soon()).
+    its league's (game_check.plan_for(), dev/changelog/1840): the league's own profile and numbers
+    or the defaults in Settings, the quality judging only under the league's own numbers for a
+    game nobody records. A pass on own numbers gives the tester up between checks when a
+    recording's check or a health check is due soon (_yield_for()).
 
     Returns a GameCheckRefusal saying why nothing started, or None once the pass is under way - on a thread of its own unless `wait`, since a pass holds the tester for
     minutes. The same walk, stops and seats as a recording's own check (_game_check_walk()); a
@@ -1697,17 +1736,16 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
         ct_cfg = cfg.get('channel_testing', {})
         own_plan = plan is not None
         if own_plan and recording_id is not None:
-            raise ValueError("a recording's check runs on the global plan, never a person's")
-        plan = plan if own_plan else gc.default_plan(cfg)
-        test_settings = None
-        if plan.profile_id is not None:
+            raise ValueError("a recording's check runs on its league's plan, never a person's")
+        plan = plan if own_plan else gc.plan_for(event, cfg)
+        if own_plan and plan.profile_id is not None:
             from .database import HealthCheckProfile
-            profile = db.session.get(HealthCheckProfile, plan.profile_id)
-            if profile is None:
+            if db.session.get(HealthCheckProfile, plan.profile_id) is None:
                 return GameCheckRefusal('That health check profile no longer exists.')
-            test_settings = resolve_health_check_settings(ct_cfg, profile)
-        wait_seconds = float((test_settings or resolve_health_check_settings(ct_cfg, None))
-                             ['wait_between_channels_seconds'])
+        test_settings = _plan_test_settings(plan, ct_cfg)
+        # Each test reads the global settings itself unless a profile replaces them.
+        walk_settings = test_settings if plan.profile_id is not None else None
+        wait_seconds = float(test_settings['wait_between_channels_seconds'])
         now = datetime.utcnow()
         with _lock:
             busy = _state.is_running
@@ -1730,14 +1768,14 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
             moves = rec is not None and rec.status == REC_STATUS_SCHEDULED and rec.group_id is None
             own_id = rec.channel_id if rec is not None else None
             if rec is None:
-                cands = gc.event_candidates(event, cfg, now, judged=own_plan)
+                cands = gc.event_candidates(event, cfg, now, judged=plan.own)
             elif rec.status == REC_STATUS_SCHEDULED:
                 # Its own channel first, or the member its group would start on, as its own check
                 # walks them; and the same margin, so the connection is free again for the start.
                 start_id = (_group_check_target(rec, recording_id, ct_cfg)
                             if rec.group_id is not None and rec.group is not None else own_id)
                 cands = gc.candidates(rec, start_id, cfg, now)
-                worst_case, min_margin, _retry = _pre_check_budget(ct_cfg)
+                worst_case, min_margin, _retry = _pre_check_budget(ct_cfg, test_settings)
                 begins = rec.start_time
 
                 def _late():
@@ -1759,12 +1797,11 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
         with _lock:
             _state.total_channels = min(len(cands), plan.ceiling)
         when = 'when asked' if manual else 'before it starts'
-        setup = plan.setup_words() if own_plan else ''
-        # A person's long run of a game nobody records gives the tester up between its checks
-        # when a recording's check or a health check is due (dev/changelog/1835). The automatic
-        # sweep asks before each game instead and makes a short pass, which it keeps as the
-        # game's check, so it is never cut short here.
-        yield_to = tester_wanted_soon if own_plan and rec is None else None
+        setup = '' if plan.plain else plan.setup_words()
+        # A run on own numbers gives the tester up between its checks when a recording's check
+        # or a health check is due (dev/changelog/1835, 1840). The automatic sweep also asks
+        # before each game, and on the default numbers makes a short pass it keeps whole.
+        yield_to = _yield_for(plan, recording_id)
 
     def _work():
         # A person's check is not stamped as the recording's: stamped tests make the pre-check
@@ -1772,7 +1809,7 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
         stamp = recording_id if not manual else None
         try:
             p = _game_check_walk(app, cands, plan, wait_seconds, stamp, cfg, out_of_time=out_of_time,
-                                 settings=test_settings, yield_to=yield_to)
+                                 settings=walk_settings, yield_to=yield_to)
         finally:
             _end_run()
         with app.app_context():
@@ -1816,10 +1853,10 @@ def _finish_game_check(app, event_id, recording_id, game, p, plan, when, own_id,
         return
     rec = db.session.get(Recording, recording_id, populate_existing=True)
     if rec is None:
-        gc.note_event_pass(event_id, gc.summary(p, game, plan, None, when=when), None, manual)
+        gc.note_event_pass(event_id, gc.summary(p, game, plan, None, when=when, setup=setup), None, manual)
         return
     still = moves and rec.status == REC_STATUS_SCHEDULED and rec.channel_id == own_id
-    event_type, detail = gc.pass_event(p, game, plan, None, start_id, still, when=when)
+    event_type, detail = gc.pass_event(p, game, plan, None, start_id, still, when=when, setup=setup)
     extra = {'kind': 'game', 'event_id': event_id, 'manual': bool(manual), 'stop': p.stop,
              'turns': [{'channel_id': t.candidate.channel_id, 'account_id': t.candidate.account_id,
                         'outcome': t.outcome, 'test_id': t.test_id} for t in p.turns]}

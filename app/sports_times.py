@@ -25,7 +25,10 @@ The same per-league answers hold which of a league's games get their channels ch
 start (`check_games`, dev/changelog/1806): the checking is app/game_check.py's, and this is only
 where the choice is kept, beside the game-time answers on the same card. So are the quality a game
 is recorded at and played at on the IPTV output (`record_quality`/`record_format`,
-`output_quality`/`output_format`, dev/changelog/1807), which app/game_quality.py applies.
+`output_quality`/`output_format`, dev/changelog/1807), which app/game_quality.py applies. And a
+league's own health check profile and how far its check goes (`check_profile`, `check_plan`,
+dev/changelog/1840): league answers only, since their default is Settings'
+channel_testing.game_check, read by game_check.league_plan().
 
 Stored in config.yaml under sports_data.game_times: `go_by`, `cover_both_minutes`, `wait_hours` and
 `check_games`, the two quality answers and their formats for the default, and `leagues`, keyed by TheSportsDB's league id, holding only the answers a league
@@ -124,6 +127,10 @@ def parse_format(text):
 _PATH = 'sports_data.game_times'
 _FIELDS = ('go_by', 'cover_both_minutes', 'wait_hours', 'check_games', 'record_quality', 'record_format',
            'output_quality', 'output_format')
+#: A league's answers with no default here: the default is Settings' channel_testing.game_check
+#: (dev/changelog/1840). `check_profile` is a HealthCheckProfile id or game_check.PROFILE_GLOBAL;
+#: `check_plan` is {rule, count, accounts, max_checks} (game_check.plan_numbers()).
+_LEAGUE_FIELDS = ('check_profile', 'check_plan')
 
 
 @dataclass(frozen=True)
@@ -137,6 +144,8 @@ class Rule:
     record_format: object = None              # a format key under QUALITY_FORMAT, else None
     output_quality: str = QUALITY_HEALTHIEST
     output_format: object = None
+    check_profile: object = None              # the league's own profile choice, else None
+    check_plan: object = None                 # the league's own plan numbers, else None
     own: dict = field(default_factory=dict)   # the league's own answers, only those it changed
 
     @property
@@ -188,7 +197,23 @@ def _clean(raw: dict) -> dict:
         value = raw.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= top:
             out[key] = value
+    if _profile_problem(raw.get('check_profile')) == '':
+        out['check_profile'] = raw['check_profile']
+    if isinstance(raw.get('check_plan'), dict):
+        from .game_check import plan_numbers
+        numbers, _why = plan_numbers(raw['check_plan'])
+        if numbers is not None:
+            out['check_plan'] = numbers
     return out
+
+
+def _profile_problem(value) -> str:
+    """Why `value` is no profile choice, or ''. Whether the profile still exists is the route's
+    question (and game_check.league_plan()'s, which falls back and says so)."""
+    from .game_check import PROFILE_GLOBAL
+    if value == PROFILE_GLOBAL or (isinstance(value, int) and not isinstance(value, bool) and value >= 1):
+        return ''
+    return 'Choose a health check profile from the list.'
 
 
 class Rules:
@@ -206,6 +231,7 @@ class Rules:
         own = self._own.get(str(league_tsdb_id)) or {}
         d = self.default
         values = {k: own.get(k, getattr(d, k)) for k in ('go_by', 'cover_both_minutes', 'wait_hours', 'check_games')}
+        values.update({k: own.get(k) for k in _LEAGUE_FIELDS})
         for side in SIDES:
             # A quality and its format go together: a league that chose its own quality chose its
             # own format with it, and one on the default follows the default's format too.
@@ -346,9 +372,23 @@ def problem(changes: dict, league: bool) -> str:
     if not changes:
         return 'Nothing to change.'
     for key, value in changes.items():
-        if key not in _FIELDS:
+        if key in _LEAGUE_FIELDS and not league:
+            return ("Every league's health check profile and how far its check goes are set in "
+                    'Settings, under Health Checks.')
+        if key not in _FIELDS + _LEAGUE_FIELDS:
             return f'There is no setting called {key}.'
         if value is None and league:
+            continue
+        if key == 'check_profile':
+            why = _profile_problem(value)
+            if why:
+                return why
+            continue
+        if key == 'check_plan':
+            from .game_check import plan_numbers
+            numbers, why = plan_numbers(value) if isinstance(value, dict) else (None, 'Choose how far the check goes.')
+            if numbers is None:
+                return why
             continue
         if key == 'go_by':
             if value not in GO_BY:
@@ -425,6 +465,14 @@ def set_league(league_tsdb_id, changes: dict) -> Rule:
         for field_name, value in _with_formats(changes).items():
             if value is None:
                 own.pop(field_name, None)
+            elif field_name == 'check_plan':
+                from .game_check import RULE_ACCOUNTS, RULE_CHECKS, plan_numbers
+                numbers, _why = plan_numbers(value)
+                # Only what the rule reads is kept: accounts under RULE_ACCOUNTS, a ceiling
+                # under every rule but RULE_CHECKS, whose ceiling is its count.
+                own[field_name] = {k: v for k, v in numbers.items()
+                                   if k in ('rule', 'count') or (k == 'accounts' and numbers['rule'] == RULE_ACCOUNTS)
+                                   or (k == 'max_checks' and numbers['rule'] != RULE_CHECKS)}
             else:
                 own[field_name] = value
         if own:
@@ -434,6 +482,23 @@ def set_league(league_tsdb_id, changes: dict) -> Rule:
         _put_leagues(file_cfg, leagues)
         save_config(file_cfg)
     return Rules().of(league_tsdb_id)
+
+
+def forget_profile_in(file_cfg: dict, profile_id: int) -> list:
+    """Drop every league's choice of a deleted health check profile from config.yaml's dict, so
+    those leagues follow the default again (dev/changelog/1840). The caller holds
+    config_write_lock across its read, this and its save. Returns the league ids it changed."""
+    leagues = {str(k): dict(v) for k, v in (_section(file_cfg).get('leagues') or {}).items()
+               if isinstance(v, dict)}
+    changed = [k for k, own in leagues.items() if own.get('check_profile') == profile_id]
+    if not changed:
+        return []
+    for k in changed:
+        leagues[k].pop('check_profile')
+        if not leagues[k]:
+            leagues.pop(k)
+    _put_leagues(file_cfg, leagues)
+    return changed
 
 
 def forget_league(league_tsdb_id) -> bool:

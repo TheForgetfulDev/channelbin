@@ -1,3 +1,5 @@
+import logging
+
 from flask import Blueprint, render_template, request, jsonify
 
 from .. import db
@@ -7,6 +9,8 @@ from ..database import HealthCheckProfile, OnDemandTestJob
 from ..db_utils import retry_on_locked
 from ..profile_forms import (BOOL, INT, TEXT, ProfileField, default_summary,
                              nullable_overrides, parse_profile_body, profile_payload)
+
+log = logging.getLogger(__name__)
 
 health_check_profiles_bp = Blueprint('health_check_profiles', __name__)
 
@@ -79,7 +83,29 @@ def health_check_profiles_list():
         overrides={p.id: nullable_overrides(p, _OVERRIDE_ROWS) for p in profiles},
         default_summary=default_summary(defaults, _OVERRIDE_ROWS),
         profiles_json=[_profile_payload(p) for p in profiles],
+        game_check_uses=_game_check_uses(cfg),
     )
+
+
+def _game_check_uses(cfg: dict) -> dict:
+    """{profile id: [what runs on it]} for the checks before a game (dev/changelog/1840): the
+    default in Settings and each league that chose a profile of its own, so the delete confirm can
+    say what falls back. One query for the leagues' names."""
+    from ..database import SportsLeague
+    from ..game_check import settings
+    from ..sports_times import Rules
+    out = {}
+    default = settings(cfg)['profile_id']
+    if default is not None:
+        out.setdefault(default, []).append("every league's check before a game")
+    chosen = {tsdb: own['check_profile'] for tsdb, own in Rules(cfg).overrides().items()
+              if isinstance(own.get('check_profile'), int)}
+    if chosen:
+        names = {str(lg.tsdb_id): lg.name for lg in SportsLeague.query.filter(
+            SportsLeague.tsdb_id.in_([int(k) for k in chosen if k.isdecimal()]))}
+        for tsdb, pid in sorted(chosen.items(), key=lambda kv: names.get(kv[0], kv[0]).lower()):
+            out.setdefault(pid, []).append(f"{names.get(tsdb, 'a league')}'s check before a game")
+    return out
 
 
 @health_check_profiles_bp.route('/api/health-check-profiles', methods=['POST'])
@@ -149,6 +175,20 @@ def delete_health_check_profile(profile_id):
         if p is not None:
             db.session.delete(p)
             db.session.commit()
+
+    # The game check's default and any league that chose it go back to the global settings and the
+    # default, as a job's profile_id does below (dev/changelog/1840). First, and refusing the delete
+    # when config.yaml cannot be written: a profile id left there would name the next profile made
+    # with that id. Before the commits, since the config lock is never held across a database write.
+    from ..game_check import forget_profile
+    try:
+        changed = forget_profile(profile_id)
+    except OSError as exc:
+        log.warning('Health check profile %s not deleted: config.yaml could not be updated: %s', name, exc)
+        return jsonify({'error': f'"{name}" was not deleted: config.yaml, where the checks before a game name '
+                                 f'it, could not be written ({exc}).'}), 500
+    if changed:
+        log.info('Health check profile %s being deleted: %s go back to the default', name, ' and '.join(changed))
 
     _unlink_references()
     _delete_profile_row()

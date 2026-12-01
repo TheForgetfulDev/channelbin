@@ -45,6 +45,8 @@
   {#- Which games get their channels checked before they start (app/game_check.py,
       dev/changelog/1806, mockup 68): a row of this card so it moves with it. -#}
   {%- set ck = t.check %}
+  {%- set hc = t.check_how %}
+  {%- set hc_link = ('<a href="' ~ url_for('settings.settings', q='channel_testing.game_check') ~ '" target="_blank" rel="noopener">Settings, under Health Checks</a>') | safe -%}
   <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">Check channels before</span></div>
     <div class="fl-desc">
       {%- if rule.check_games == ck.ALL %}Every {{ one }}.
@@ -52,9 +54,11 @@
       {%- elif rule.check_games == ck.RECORDED_OUTPUT %}The {{ t.many }} you record, and the {{ t.many }} a sports channel on your IPTV output will play.
       {%- elif rule.check_games == ck.OUTPUT %}Only the {{ t.many }} a sports channel on your IPTV output will play.
       {%- elif rule.check_games == ck.OFF %}None. Run a health check on a {{ one }} still checks them when you press it.
-      {%- endif %} {{ t.check_how.lead | capitalize }} before a {{ one }}, ChannelBin checks the channels carrying it from the ones a recording would start on down its order, moving on to another account while one rests between checks, until {{ t.check_how.wanted }} have worked on different accounts or {{ t.check_how.max }} have been checked. Each check takes a free connection on one account while it runs, never one a recording or an IPTV player is using.</div>
-    {%- if league and rule.checks_by_default %}<div class="fl-default">The default for every league is set on {{ sports_link }}. How far ahead and how many checks are in Settings, under Health Checks.</div>
-    {%- elif not league %}<div class="fl-default">How far ahead and how many checks are in Settings, under Health Checks, where checks before a {{ one }} can be turned off for every league.</div>{% endif %}
+      {%- endif %} {{ hc.lead | capitalize }} before a {{ one }}, ChannelBin checks the channels carrying it from the ones a recording would start on down its order, moving on to another account while one rests between checks,
+      {%- if league %} as far as How far the check goes, below, says.{% else %} {{ hc.default_how }}, on {{ hc.default_profile_phrase }}.{% endif %} Each check takes a free connection on one account while it runs, never one a recording or an IPTV player is using.</div>
+    {%- if league and rule.checks_by_default %}<div class="fl-default">The default for every league is set on {{ sports_link }}. How far ahead is in {{ hc_link }}.</div>
+    {%- elif league %}<div class="fl-default">How far ahead is in {{ hc_link }}.</div>
+    {%- else %}<div class="fl-default">How far ahead, the health check profile and how far a check goes are in {{ hc_link }}, where checks before a {{ one }} can be turned off for every league. A league page can choose its own profile and how far it goes.</div>{% endif %}
   </div><div class="fr-side"><div class="fr-ctl">
     <select data-gt-field="check_games" aria-label="Check channels before">
       {%- if league %}<option value=""{{ ' selected' if rule.checks_by_default else '' }}>Default ({{ t.check_labels[t.default.check_games] }})</option>{% endif %}
@@ -63,6 +67,34 @@
       {%- endfor %}
     </select>
   </div></div></div>
+  {#- A league's own health check profile and how far its check goes (dev/changelog/1840, mockup
+      74). Their default is Settings' channel_testing.game_check, so Sports Schedules' card has
+      neither row. -#}
+  {%- if league %}
+  <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">Health check profile</span></div>
+    <div class="fl-desc">What each check before a {{ one }} runs on: how long a channel is watched, how long an account rests between checks, and how hard a check tries to connect.
+      {%- if hc.profile_gone %} <span class="text-warning">The profile chosen for it was deleted, so its checks run on the global health check settings.</span>{% endif %} {{ hc.profile_words }}</div>
+    <div class="fl-default">
+      {%- if hc.own_profile %}Default: {{ hc.default_profile_phrase }}, set in {{ hc_link }}.
+      {%- else %}The default for every league is in {{ hc_link }}.{% endif %} Profiles are made under <a href="{{ url_for('health_check_profiles.health_check_profiles_list') }}">Health Check Profiles</a>.</div>
+  </div><div class="fr-side"><div class="fr-ctl">
+    <select data-gt-field="check_profile" aria-label="Health check profile">
+      <option value=""{{ ' selected' if not hc.own_profile else '' }}>Default ({{ hc.default_profile_label }})</option>
+      {%- for value, label in hc.profiles %}
+      <option value="{{ value }}"{{ ' selected' if hc.own_profile == value else '' }}>{{ label }}</option>
+      {%- endfor %}
+    </select>
+  </div></div></div>
+  <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">How far the check goes</span></div>
+    <div class="fl-desc">{{ hc.how | capitalize }}.
+      {%- if hc.own_plan %} A recording's check still ends in time for the start, and a long one gives the tester up to another recording's check or a health check that is due.{% endif %}</div>
+    <div class="fl-default">
+      {%- if hc.own_plan %}Default: {{ hc.default_how }}, set in {{ hc_link }}.
+      {%- else %}The default for every league is in {{ hc_link }}.{% endif %}</div>
+  </div><div class="fr-side"><div class="fr-ctl">
+    <button type="button" class="btn btn-sm" data-check-plan="{{ t.check_plan_url }}">Change...</button>
+  </div></div></div>
+  {%- endif %}
   {#- The quality a game is recorded at and played at on the IPTV output (app/game_quality.py,
       dev/changelog/1807, mockup 69). `t.quality` is sports_times.QUALITY; Rules only ever holds one
       of its six answers, so the chain names every state. -#}

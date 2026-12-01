@@ -106,6 +106,11 @@ def _noun(league, events=()) -> tuple:
     return sports_words.noun(league.sport, matchup)
 
 
+def league_nouns(league) -> tuple:
+    """(one, many) for a league with no game at hand, read by its sport."""
+    return _noun(league)
+
+
 def event_many(league, event) -> str:
     """What several such events are called in prose: games, matches, races or events."""
     return _noun(league, [event])[1] if league is not None else sports_words.GAME[1]
@@ -947,15 +952,65 @@ def wait_example(hours: int, h24: bool) -> tuple:
     return f'{clock(game)} on Sunday', f'{clock(at)} on {day}'
 
 
-def _check_how() -> dict:
-    """How the check of a game's channels runs, from Settings, for the check row's words:
-    {'lead': '2 hours', 'wanted': 2, 'max': 6}. One config read, per page."""
+def _profile_sentence(profile, ct_cfg: dict) -> str:
+    """What a game check's profile does, in a sentence for the card: "Quick check watches each
+    channel for 5 s and rests an account 15 s between checks." None is the global settings."""
+    from .channel_tester import resolve_health_check_settings
+    r = resolve_health_check_settings(ct_cfg, profile)
+    if profile is None:
+        return (f"The global health check settings watch each channel for {r['test_duration_seconds']} s "
+                f"and rest an account {r['wait_between_channels_seconds']} s between checks.")
+    return (f"{profile.name} watches each channel for {r['test_duration_seconds']} s and rests an "
+            f"account {r['wait_between_channels_seconds']} s between checks.")
+
+
+def _check_how(rule=None) -> dict:
+    """How the check of a game's channels runs (app/game_check.py), for the card's words: how far
+    ahead, the defaults in Settings (the numbers and the profile, dev/changelog/1840), the profiles
+    to choose from, and, for a league's `rule`, its own choices and what is in force. One config
+    read and one profile query, per page."""
     from .config import load_config
+    from .database import HealthCheckProfile
     from .fmt_utils import length_words
-    from .game_check import settings
-    opts = settings(load_config())
-    return {'lead': length_words(timedelta(minutes=int(opts['lead_minutes']))),
-            'wanted': int(opts['passing_wanted']), 'max': int(opts['max_checks'])}
+    from .game_check import PROFILE_GLOBAL, default_numbers, how_words, settings
+    cfg = load_config()
+    ct_cfg = cfg.get('channel_testing', {})
+    opts = settings(cfg)
+    profiles = HealthCheckProfile.query.order_by(HealthCheckProfile.name).all()
+    by_id = {p.id: p for p in profiles}
+    d = default_numbers(cfg)
+    default_profile = by_id.get(opts['profile_id'])
+    default_gone = opts['profile_id'] is not None and default_profile is None
+    out = {'lead': length_words(timedelta(minutes=int(opts['lead_minutes']))),
+           'default_how': how_words(d['rule'], d['count'], d['accounts'], d['max_checks']),
+           'default_profile_label': default_profile.name if default_profile else 'Global defaults',
+           'default_profile_phrase': (default_profile.name if default_profile
+                                      else 'the global health check settings, since the profile chosen in '
+                                           'Settings was deleted' if default_gone
+                                      else 'the global health check settings'),
+           'default_gone': default_gone,
+           'profiles': [(PROFILE_GLOBAL, 'Global defaults (no profile)')] + [(str(p.id), p.name) for p in profiles]}
+    if rule is None:
+        return out
+    own_profile, own_plan = rule.check_profile, rule.check_plan
+    if own_profile == PROFILE_GLOBAL:
+        profile, gone = None, False
+    elif own_profile is not None:
+        profile = by_id.get(own_profile)
+        gone = profile is None
+        if gone:
+            out['profiles'].append((str(own_profile), 'A deleted profile'))
+    else:
+        profile, gone = default_profile, default_gone
+    plan = own_plan or d
+    out.update({
+        'own_profile': '' if own_profile is None else str(own_profile),
+        'profile_words': _profile_sentence(profile, ct_cfg),
+        'profile_gone': gone,
+        'own_plan': own_plan is not None,
+        'how': how_words(plan['rule'], plan['count'], plan['accounts'], plan['max_checks']),
+    })
+    return out
 
 
 def _quality_formats(league_ids, rule, now) -> list:
@@ -990,6 +1045,7 @@ def _quality_bits(rule) -> dict:
 def times_card(league, one, many, rules, keep_days, followed_since, now, h24) -> dict:
     """What a league page's Game time settings card draws (app/sports_times.py, mockup 58): the
     league's own answers, the default beside them, the answer in force, and the measured record."""
+    from flask import url_for
     from .sports_times import CHECK, GO, GO_BY_LABELS, MAX_COVER_BOTH_MINUTES, MAX_WAIT_HOURS, check_labels
     rule = rules.of(league.tsdb_id)
     record = _record_notice(league, one, many, keep_days, followed_since, now)
@@ -998,15 +1054,19 @@ def times_card(league, one, many, rules, keep_days, followed_since, now, h24) ->
             'default': rules.default, 'labels': GO_BY_LABELS, 'record': record,
             'show_record': not (record['asks'] and not rule.uses_default), 'sunday': sunday, 'example': example,
             'max_cover_both': MAX_COVER_BOTH_MINUTES, 'max_wait': MAX_WAIT_HOURS, 'go': GO,
-            'check_labels': check_labels(one, many), 'check': CHECK, 'check_how': _check_how(),
+            'check_labels': check_labels(one, many), 'check': CHECK, 'check_how': _check_how(rule),
+            'check_plan_url': url_for('sports.league_check_plan', league_id=league.id),
             'formats': _quality_formats([league.id], rule, now), **_quality_bits(rule)}
 
 
 def default_times_card(leagues, rules, h24) -> dict:
     """Sports Schedules' Game time settings card: the default every league goes by, and the leagues
     with their own choice named beside it."""
+    from .game_check import PROFILE_GLOBAL, how_words
     from .sports_times import (CHECK, GO, GO_BY_LABELS, MAX_COVER_BOTH_MINUTES, MAX_WAIT_HOURS, QUALITY_LABELS,
                                check_labels, check_phrase)
+    check_how = _check_how()
+    profile_names = dict(check_how['profiles'])
     by_tsdb = {str(lg.tsdb_id): lg.name for lg in leagues}
     named = []
     for tsdb_id, own in sorted(rules.overrides().items(), key=lambda kv: by_tsdb.get(kv[0], kv[0]).lower()):
@@ -1018,6 +1078,13 @@ def default_times_card(leagues, rules, h24) -> dict:
             [check_phrase(own['check_games'])] if 'check_games' in own else []) + (
             [f"records at {QUALITY_LABELS[own['record_quality']].lower()}"] if 'record_quality' in own else []) + (
             [f"plays at {QUALITY_LABELS[own['output_quality']].lower()}"] if 'output_quality' in own else [])
+        if 'check_profile' in own:
+            p = own['check_profile']
+            bits.append('checks on the global health check settings' if p == PROFILE_GLOBAL
+                        else f"checks on {profile_names.get(str(p), 'a deleted profile')}")
+        if 'check_plan' in own:
+            c = own['check_plan']
+            bits.append(f"checks {how_words(c['rule'], c['count'], c['accounts'], c['max_checks'])}")
         named.append(f'{by_tsdb[tsdb_id]} ({", ".join(bits)})')
     sunday, example = wait_example(rules.default.wait_hours, h24)
     return {'rule': rules.default, 'own': {}, 'labels': GO_BY_LABELS, 'many': 'games',
@@ -1025,7 +1092,7 @@ def default_times_card(leagues, rules, h24) -> dict:
                           else 'No league has its own choice.'),
             'sunday': sunday, 'example': example,
             'max_cover_both': MAX_COVER_BOTH_MINUTES, 'max_wait': MAX_WAIT_HOURS, 'go': GO,
-            'check_labels': check_labels(), 'check': CHECK, 'check_how': _check_how(),
+            'check_labels': check_labels(), 'check': CHECK, 'check_how': check_how,
             'formats': _quality_formats([lg.id for lg in leagues], rules.default, datetime.utcnow()),
             **_quality_bits(rules.default)}
 

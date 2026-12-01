@@ -315,7 +315,22 @@ def _render_settings(yaml_text=None, yaml_problems=None):
                 (unmasked_cfg.get('integrations') or {}).get('output_feed') or {}).items())],
         suggested_public_port=public_listener.SUGGESTED_PUBLIC_PORT,
         mcp_key_max_failures=KEY_MAX_FAILURES,
+        game_check_profile_options=_game_check_profile_options(unmasked_cfg),
     )
+
+
+def _game_check_profile_options(cfg: dict) -> list:
+    """[(value, label)] for Game check profile: the global settings, then every health check
+    profile (dev/changelog/1840), and the stored one named as deleted when no profile has its id
+    any more, so the row does not quietly show the global settings. One query."""
+    from ..database import HealthCheckProfile
+    from ..game_check import settings
+    out = [('', 'Global defaults (no profile)')] + [
+        (str(p.id), p.name) for p in HealthCheckProfile.query.order_by(HealthCheckProfile.name)]
+    stored = settings(cfg)['profile_id']
+    if stored is not None and str(stored) not in {v for v, _ in out}:
+        out.append((str(stored), 'A deleted profile (checks run on the global defaults)'))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -371,6 +386,18 @@ def api_settings_field():
         problem = proxies_problem(value)
         if problem:
             return jsonify({'error': problem}), 400
+    if path == 'channel_testing.game_check.profile_id':
+        # The select sends text: '' is the global settings, anything else a profile's id that
+        # must still exist (dev/changelog/1840).
+        if value in ('', None):
+            value = None
+        elif isinstance(value, str) and value.strip().isdecimal():
+            from ..database import HealthCheckProfile
+            value = int(value.strip())
+            if db.session.get(HealthCheckProfile, value) is None:
+                return jsonify({'error': 'That health check profile no longer exists.'}), 400
+        else:
+            return jsonify({'error': 'Choose a health check profile from the list.'}), 400
 
     # These new numeric settings drive supervised-conversion loops/timeouts; a negative or
     # absurd value would misbehave. Coerce to a non-negative int, and cap the poll interval

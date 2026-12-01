@@ -226,6 +226,74 @@ function gkRunSeconds(order, n, durSec, waitSec) {
   return t;
 }
 
+/* The "How far it goes" rows, one builder for the two dialogs that set a plan: a game's health
+   check (openGameCheck) and a league's own plan for its automatic check (openCheckPlan,
+   dev/changelog/1840). `d` is the plan they open on ({rule, count, accounts, max_checks});
+   `opts.quality` says what "working at the league's quality" counts, and `opts.all`, when given,
+   adds an "All N" button beside Channels to check. read() takes the rows' values, problem() says
+   why they cannot be used ('' when they can; the server asks the same, game_check.plan_from()),
+   show() fits the rows to the rule, and payload() is what the server takes. */
+function gkPlanFields(d, opts = {}) {
+  const num = (id, value, label) => `<input type="number" id="${id}" min="1" step="1" inputmode="numeric" value="${value}" aria-label="${escHtml(label)}">`;
+  const RULE_LABEL = {
+    [GK_CHECKS]: 'It has checked a number of channels',
+    [GK_WORKING]: "Enough work at the league's quality",
+    [GK_ACCOUNTS]: 'Enough work, across accounts',
+  };
+  // What the chosen rule does, in a sentence under it. Every rule is named.
+  const ruleMeta = (rule) => {
+    if (rule === GK_CHECKS) return 'Checks that many channels, whatever they find.';
+    if (rule === GK_WORKING) return escHtml(opts.quality || '');
+    if (rule === GK_ACCOUNTS) return 'Counts the working channels once they are on enough different accounts, so one account going down does not take them all.';
+    throw new Error(`a rule the dialog does not name: ${rule}`);
+  };
+  const allBtn = opts.all === undefined ? ''
+    : `<button type="button" class="btn btn-sm" data-gk="all"${opts.all ? '' : ' disabled'}>All ${opts.all}</button>`;
+  const html =
+    // `wide`: the rules' names do not fit the default 220px control.
+    fieldRow({ label: 'Stop when', meta: `<span id="gk-rule-meta">${ruleMeta(d.rule)}</span>`, wide: true,
+      control: `<select id="gk-rule">${[GK_CHECKS, GK_WORKING, GK_ACCOUNTS].map((r) =>
+        `<option value="${r}"${r === d.rule ? ' selected' : ''}>${escHtml(RULE_LABEL[r])}</option>`).join('')}</select>` }) +
+    fieldRow({ id: 'checks', sub: true, label: 'Channels to check',
+      control: `<div class="gk-pair">${num('gk-checks', d.rule === GK_CHECKS ? d.count : Math.max(d.max_checks, d.count), 'Channels to check')}${allBtn}</div>` }) +
+    fieldRow({ id: 'count', sub: true, label: 'Working channels to find', control: num('gk-count', d.count, 'Working channels to find') }) +
+    fieldRow({ id: 'accounts', sub: true, label: 'On at least this many accounts', control: num('gk-accounts', d.accounts, 'On at least this many accounts') }) +
+    fieldRow({ id: 'max', sub: true, label: 'At most this many checks', meta: 'It stops here even when it has not found enough.',
+      control: num('gk-max', d.max_checks, 'At most this many checks') });
+  const whole = (v) => (/^\d+$/.test(String(v).trim()) && Number(v) >= 1 ? Number(v) : null);
+  const read = ($) => {
+    const rule = $('#gk-rule').value;
+    return { rule, count: whole($(rule === GK_CHECKS ? '#gk-checks' : '#gk-count').value),
+      accounts: whole($('#gk-accounts').value), max: whole($('#gk-max').value) };
+  };
+  const problem = (st) => {
+    if (st.count === null) return 'The number of channels must be a whole number of 1 or more.';
+    if (st.rule === GK_CHECKS) return '';
+    if (st.max === null) return 'The most checks it makes must be a whole number of 1 or more.';
+    if (st.max < st.count) return `Finding ${counted(st.count, 'working channel')} takes at least ${counted(st.count, 'check')}.`;
+    if (st.rule === GK_ACCOUNTS) {
+      if (st.accounts === null) return 'The number of accounts must be a whole number of 1 or more.';
+      if (st.accounts > st.count) return `${counted(st.count, 'working channel')} cannot be on ${counted(st.accounts, 'different account')}.`;
+    }
+    return '';
+  };
+  const show = ($, st) => {
+    const row = (id, on) => { $(`[data-frow="${id}"]`).style.display = on ? '' : 'none'; };
+    row('checks', st.rule === GK_CHECKS);
+    row('count', st.rule !== GK_CHECKS);
+    row('accounts', st.rule === GK_ACCOUNTS);
+    row('max', st.rule !== GK_CHECKS);
+    $('#gk-rule-meta').innerHTML = ruleMeta(st.rule);
+  };
+  const payload = (st) => {
+    const out = { rule: st.rule, count: st.count };
+    if (st.rule !== GK_CHECKS) out.max_checks = st.max;
+    if (st.rule === GK_ACCOUNTS) out.accounts = st.accounts;
+    return out;
+  };
+  return { html, read, problem, show, payload };
+}
+
 async function openGameCheck(eventId) {
   let setup;
   try {
@@ -237,41 +305,24 @@ async function openGameCheck(eventId) {
   const reach = setup.reach;
   const d = setup.defaults;
   const one = setup.one;
-  const st = { rule: d.rule, count: d.count, accounts: d.accounts, max: d.max_checks, profile: '' };
+  const plan = gkPlanFields(d, { quality: setup.quality, all: reach.channels });
+  const st = { rule: d.rule, count: d.count, accounts: d.accounts, max: d.max_checks,
+    profile: d.profile_id === null || d.profile_id === undefined ? '' : String(d.profile_id) };
   const body = document.createElement('div');
-  const num = (id, value, label) => `<input type="number" id="${id}" min="1" step="1" inputmode="numeric" value="${value}" aria-label="${escHtml(label)}">`;
   const left = reach.left_out
     ? ` ${counted(reach.left_out, 'other')} ${reach.left_out === 1 ? 'is' : 'are'} left out: switched off for health checks, or on an account that is blocked or switched off.`
     : '';
-  const profiles = setup.profiles.map((p) => `<option value="${p.id === null ? '' : p.id}">${escHtml(p.name)}</option>`).join('');
-  const RULE_LABEL = {
-    [GK_CHECKS]: 'It has checked a number of channels',
-    [GK_WORKING]: "Enough work at the league's quality",
-    [GK_ACCOUNTS]: 'Enough work, across accounts',
-  };
-  // What the chosen rule does, in a sentence under it. Every rule is named.
-  const ruleMeta = (rule) => {
-    if (rule === GK_CHECKS) return 'Checks that many channels, whatever they find.';
-    if (rule === GK_WORKING) return escHtml(setup.quality);
-    if (rule === GK_ACCOUNTS) return 'Counts the working channels once they are on enough different accounts, so one account going down does not take them all.';
-    throw new Error(`a rule the dialog does not name: ${rule}`);
-  };
+  const profiles = setup.profiles.map((p) => {
+    const v = p.id === null ? '' : String(p.id);
+    return `<option value="${v}"${v === st.profile ? ' selected' : ''}>${escHtml(p.name)}</option>`;
+  }).join('');
   body.innerHTML =
     `<div class="notice notice-info">Checks the channels carrying this ${escHtml(one)} one at a time, from the ones a recording would start on down its order, moving on to another account while one rests between checks. Every check counts toward the channel's health score, whether it works or not.</div>` +
     (reach.why
       ? `<div class="notice notice-warn">${escHtml(reach.why)}</div>`
       : `<p class="sp-intro">${escHtml(`${counted(reach.channels, 'channel')} carrying it can be checked, on ${counted(reach.accounts, 'account')}.${left}`)}</p>${reach.note ? `<p class="sp-why">${escHtml(reach.note)}</p>` : ''}`) +
-    '<fieldset class="gd-fset"><div class="gd-fset-head">How far it goes</div>' +
-    fieldRow({ label: 'Stop when', meta: `<span id="gk-rule-meta">${ruleMeta(st.rule)}</span>`,
-      control: `<select id="gk-rule">${[GK_CHECKS, GK_WORKING, GK_ACCOUNTS].map((r) =>
-        `<option value="${r}"${r === st.rule ? ' selected' : ''}>${escHtml(RULE_LABEL[r])}</option>`).join('')}</select>` }) +
-    fieldRow({ id: 'checks', sub: true, label: 'Channels to check',
-      control: `<div class="gk-pair">${num('gk-checks', Math.max(d.max_checks, d.count), 'Channels to check')}<button type="button" class="btn btn-sm" data-gk="all"${reach.channels ? '' : ' disabled'}>All ${reach.channels}</button></div>` }) +
-    fieldRow({ id: 'count', sub: true, label: 'Working channels to find', control: num('gk-count', d.count, 'Working channels to find') }) +
-    fieldRow({ id: 'accounts', sub: true, label: 'On at least this many accounts', control: num('gk-accounts', d.accounts, 'On at least this many accounts') }) +
-    fieldRow({ id: 'max', sub: true, label: 'At most this many checks', meta: 'It stops here even when it has not found enough.',
-      control: num('gk-max', d.max_checks, 'At most this many checks') }) +
-    '</fieldset>' +
+    (setup.opens_on ? `<p class="sp-why">${escHtml(setup.opens_on)}</p>` : '') +
+    '<fieldset class="gd-fset"><div class="gd-fset-head">How far it goes</div>' + plan.html + '</fieldset>' +
     '<fieldset class="gd-fset"><div class="gd-fset-head">Health check</div>' +
     fieldRow({ label: 'Profile',
       meta: 'How long each channel is watched and how hard a check tries to connect. Unset options fall back to your global defaults. ' +
@@ -281,27 +332,12 @@ async function openGameCheck(eventId) {
     '</fieldset>';
 
   const $ = (sel) => body.querySelector(sel);
-  const whole = (v) => (/^\d+$/.test(String(v).trim()) && Number(v) >= 1 ? Number(v) : null);
   const read = () => {
-    st.rule = $('#gk-rule').value;
-    st.count = whole($(st.rule === GK_CHECKS ? '#gk-checks' : '#gk-count').value);
-    st.accounts = whole($('#gk-accounts').value);
-    st.max = whole($('#gk-max').value);
+    Object.assign(st, plan.read($));
     st.profile = $('#gk-profile').value;
   };
-  // Why Start cannot be pressed, or ''. The server asks the same (game_check.plan_from()).
-  const problem = () => {
-    if (reach.why) return reach.why;
-    if (st.count === null) return 'The number of channels must be a whole number of 1 or more.';
-    if (st.rule === GK_CHECKS) return '';
-    if (st.max === null) return 'The most checks it makes must be a whole number of 1 or more.';
-    if (st.max < st.count) return `Finding ${counted(st.count, 'working channel')} takes at least ${counted(st.count, 'check')}.`;
-    if (st.rule === GK_ACCOUNTS) {
-      if (st.accounts === null) return 'The number of accounts must be a whole number of 1 or more.';
-      if (st.accounts > st.count) return `${counted(st.count, 'working channel')} cannot be on ${counted(st.accounts, 'different account')}.`;
-    }
-    return '';
-  };
+  // Why Start cannot be pressed, or ''.
+  const problem = () => reach.why || plan.problem(st);
   const profileOf = () => setup.profiles.find((p) => String(p.id === null ? '' : p.id) === st.profile) || setup.profiles[0];
   const closing = () => {
     const p = profileOf();
@@ -323,14 +359,9 @@ async function openGameCheck(eventId) {
   };
   let startBtn = null;
   let note = null;
-  const show = (id, on) => { $(`[data-frow="${id}"]`).style.display = on ? '' : 'none'; };
   const paint = () => {
     read();
-    show('checks', st.rule === GK_CHECKS);
-    show('count', st.rule !== GK_CHECKS);
-    show('accounts', st.rule === GK_ACCOUNTS);
-    show('max', st.rule !== GK_CHECKS);
-    $('#gk-rule-meta').innerHTML = ruleMeta(st.rule);
+    plan.show($, st);
     $('#gk-readout').innerHTML = ccProfileReadout(profileOf(), closing());
     const why = problem();
     if (startBtn) startBtn.disabled = !!why;
@@ -349,9 +380,7 @@ async function openGameCheck(eventId) {
     read();
     const why = problem();
     if (why) { showToast(why, { type: 'warning' }); return; }
-    const payload = { rule: st.rule, count: st.count, profile_id: st.profile === '' ? null : Number(st.profile) };
-    if (st.rule !== GK_CHECKS) payload.max_checks = st.max;
-    if (st.rule === GK_ACCOUNTS) payload.accounts = st.accounts;
+    const payload = { ...plan.payload(st), profile_id: st.profile === '' ? null : Number(st.profile) };
     // Held while the request is out, so a second press cannot start a second run.
     startBtn.disabled = true;
     try {
@@ -367,7 +396,7 @@ async function openGameCheck(eventId) {
   };
   const overlay = buildModal({
     title: `Health check: ${setup.game}`,
-    panelClass: 'modal-wide',
+    panelClass: 'modal-xwide',
     body,
     footNote: ' ',
     footer: [
@@ -376,6 +405,77 @@ async function openGameCheck(eventId) {
     ],
   });
   startBtn = overlay.querySelector('.modal-foot .btn-primary');
+  note = overlay.querySelector('.modal-foot-note');
+  paint();
+}
+
+/* How far a league's own automatic check goes (dev/changelog/1840): the league page's Game time
+   settings card, How far the check goes, Change. GET `url` says the default and the league's own
+   plan, and `settings_url` opens Settings on the game check's rows. Save sends the whole plan in
+   one PUT to the card's game-times address (`saveUrl`), or null to use the default again, since a
+   field-by-field save would refuse the numbers on the way to a valid plan. `saved` runs after a
+   save, to redraw the card. */
+async function openCheckPlan(url, saveUrl, saved) {
+  let s;
+  try {
+    s = await jsonFetch(url);
+  } catch (err) {
+    showToast(err.message, { type: 'warning' });
+    return;
+  }
+  const own = s.own !== null;
+  const plan = gkPlanFields(own ? s.own : s.default, { quality: s.quality });
+  const body = document.createElement('div');
+  body.innerHTML =
+    `<div class="notice notice-info">${escHtml(s.intro)}</div>` +
+    `<label class="fp-radio"><input type="radio" name="gk-use" value="default"${own ? '' : ' checked'}> Use the default` +
+    `<span class="text-muted">${escHtml(s.default_words)}</span></label>` +
+    `<label class="fp-radio"><input type="radio" name="gk-use" value="own"${own ? ' checked' : ''}> Its own, for ${escHtml(s.league)} only` +
+    `<span class="text-muted">${escHtml(s.own_words)}</span></label>` +
+    `<fieldset class="gd-fset" id="gk-own"><div class="gd-fset-head">How far it goes</div>${plan.html}</fieldset>` +
+    `<p class="sp-why">The default is set in <a href="${escHtml(s.settings_url)}" target="_blank" rel="noopener">Settings, under Health Checks</a>, where checks before a ${escHtml(s.one)} can be turned off for every league.</p>`;
+  const $ = (sel) => body.querySelector(sel);
+  const useOwn = () => $('input[name="gk-use"]:checked').value === 'own';
+  let saveBtn = null;
+  let note = null;
+  let st = plan.read($);
+  const paint = () => {
+    st = plan.read($);
+    plan.show($, st);
+    $('#gk-own').style.display = useOwn() ? '' : 'none';
+    const why = useOwn() ? plan.problem(st) : '';
+    if (saveBtn) saveBtn.disabled = !!why;
+    if (note) note.textContent = why;
+  };
+  body.addEventListener('input', paint);
+  body.addEventListener('change', paint);
+  const save = async (close) => {
+    paint();
+    const why = useOwn() ? plan.problem(st) : '';
+    if (why) { showToast(why, { type: 'warning' }); return; }
+    saveBtn.disabled = true;
+    try {
+      await jsonFetch(saveUrl, { method: 'PUT', body: JSON.stringify({ check_plan: useOwn() ? plan.payload(st) : null }) });
+    } catch (err) {
+      showToast(err.message, { type: 'error' });
+      paint();
+      return;
+    }
+    close();
+    showToast('Saved.', { type: 'success' });
+    if (saved) saved();
+  };
+  const overlay = buildModal({
+    title: `How far the check goes: ${s.league}`,
+    panelClass: 'modal-xwide',
+    body,
+    footNote: ' ',
+    footer: [
+      { label: 'Cancel', class: 'btn', onClick: (close) => close() },
+      { label: 'Save', class: 'btn btn-primary', onClick: (close) => { save(close); return false; } },
+    ],
+  });
+  saveBtn = overlay.querySelector('.modal-foot .btn-primary');
   note = overlay.querySelector('.modal-foot-note');
   paint();
 }

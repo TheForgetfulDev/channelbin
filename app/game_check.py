@@ -113,7 +113,13 @@ def settings(cfg: dict) -> dict:
     from .config import config_default
     gc = cfg.get('channel_testing', {}).get('game_check', {})
     return {k: gc.get(k, config_default(f'channel_testing.game_check.{k}'))
-            for k in ('enabled', 'lead_minutes', 'passing_wanted', 'max_checks')}
+            for k in ('enabled', 'lead_minutes', 'passing_wanted', 'max_checks', 'profile_id')}
+
+
+#: A league's own answer for the profile its checks run on that means the global health check
+#: settings on purpose, apart from "the default" (no answer), which follows Settings
+#: (dev/changelog/1840).
+PROFILE_GLOBAL = 'global'
 
 
 @dataclass(frozen=True)
@@ -122,9 +128,11 @@ class Plan:
     `accounts` those must span under RULE_ACCOUNTS, and `max_checks`, the most checks it makes
     while looking (RULE_CHECKS' ceiling is its own count). `compare_formats` keeps a pass under a
     league quality choice that compares formats (PassJudge.compares) checking to its ceiling, since
-    it can only rank what it has measured; a person's own numbers turn it off, so the pass stops at
-    what they asked for. `profile_name` names the health check profile its checks run on, '' for
-    the global settings."""
+    it can only rank what it has measured; own numbers - a person's, or a league's
+    (dev/changelog/1840) - turn it off, so the pass stops at what was asked for, and `own` says the
+    numbers are such a choice. `profile_id`/`profile_name` name the health check profile its checks
+    run on, None and '' for the global settings; `profile_gone` says the profile chosen for it no
+    longer exists, so it runs on the global settings."""
     rule: str
     count: int
     accounts: int = 1
@@ -132,6 +140,8 @@ class Plan:
     compare_formats: bool = False
     profile_id: Optional[int] = None
     profile_name: str = ''
+    own: bool = False
+    profile_gone: bool = False
 
     @property
     def ceiling(self) -> int:
@@ -140,6 +150,11 @@ class Plan:
         if self.rule in (RULE_WORKING, RULE_ACCOUNTS):
             return self.max_checks
         raise ValueError(f'a rule Plan.ceiling does not name: {self.rule!r}')
+
+    @property
+    def plain(self) -> bool:
+        """The default numbers on the global settings: nothing to say about how it was set up."""
+        return not self.own and self.profile_id is None and not self.profile_gone
 
     def reached(self, p: 'Pass') -> bool:
         """True once `p` has what this plan looks for."""
@@ -173,10 +188,20 @@ class Plan:
             return f'{self.count}{inside} on at least {counted(self.accounts, "account")}'
         raise ValueError(f'a rule Plan.target_words() does not name: {self.rule!r}')
 
+    def how_words(self) -> str:
+        """How far it goes, in a phrase: "until 2 work on different accounts, at most 6 checks"."""
+        return how_words(self.rule, self.count, self.accounts, self.max_checks)
+
+    def profile_words(self) -> str:
+        """The profile it runs on, as the object of "on": a profile's name, or the global settings."""
+        if self.profile_gone:
+            return 'the global health check settings, since the profile chosen for it was deleted'
+        if self.profile_name:
+            return f'the health check profile "{self.profile_name}"'
+        return 'the global health check settings'
+
     def setup_words(self) -> str:
-        """A person's choices in a sentence, for the summary of the check they started."""
-        profile = (f'the health check profile "{self.profile_name}"' if self.profile_name
-                   else 'the global health check settings')
+        """The choices in a sentence, for the summary of a check that ran on them."""
         if self.rule == RULE_CHECKS:
             how = f'set to check {counted(self.count, "channel")}'
         elif self.rule == RULE_WORKING:
@@ -188,15 +213,20 @@ class Plan:
                    f'at most {counted(self.max_checks, "check")}')
         else:
             raise ValueError(f'a rule Plan.setup_words() does not name: {self.rule!r}')
-        return f'It ran on {profile}, {how}.'
+        return f'It ran on {self.profile_words()}, {how}.'
 
 
-def default_plan(cfg: dict) -> Plan:
-    """The plan the automatic checks run on: channel_testing.game_check's passing_wanted working
-    on as many different accounts, at most max_checks checks."""
-    opts = settings(cfg)
-    wanted = int(opts['passing_wanted'])
-    return Plan(RULE_ACCOUNTS, wanted, wanted, int(opts['max_checks']), compare_formats=True)
+def how_words(rule: str, count: int, accounts: int, max_checks: int) -> str:
+    """How far a check goes, in a phrase for a settings row ("until 2 work on different accounts,
+    at most 6 checks"). Every rule is named."""
+    if rule == RULE_CHECKS:
+        return f'check {counted(count, "channel")}'
+    if rule == RULE_WORKING:
+        return f'until {count} work, at most {counted(max_checks, "check")}'
+    if rule == RULE_ACCOUNTS:
+        spread = 'on different accounts' if accounts >= count else f'on at least {counted(accounts, "account")}'
+        return f'until {count} work {spread}, at most {counted(max_checks, "check")}'
+    raise ValueError(f'a rule how_words() does not name: {rule!r}')
 
 
 def _whole(value) -> Optional[int]:
@@ -206,13 +236,11 @@ def _whole(value) -> Optional[int]:
     return value
 
 
-def plan_from(data: dict) -> tuple:
-    """(Plan, None) for a person's choices, or (None, why) when one is not usable. `data` holds
-    `rule`, `count`, `accounts` (RULE_ACCOUNTS), `max_checks` (every rule but RULE_CHECKS) and
-    `profile_id` (None for the global settings). No number has a ceiling: a person may check every
-    channel carrying a game. Reads the profile."""
-    from . import db
-    from .database import HealthCheckProfile
+def plan_numbers(data: dict) -> tuple:
+    """({rule, count, accounts, max_checks}, None) for a plan's numbers, or (None, why) when they
+    are not usable. `data` holds `rule`, `count`, `accounts` (RULE_ACCOUNTS) and `max_checks`
+    (every rule but RULE_CHECKS). No number has a ceiling: a person may check every channel
+    carrying a game. Pure: a league's stored plan (sports_times) is checked with it too."""
     rule = data.get('rule')
     if rule not in RULES:
         return None, 'Choose how far the check goes.'
@@ -234,13 +262,102 @@ def plan_from(data: dict) -> tuple:
         if max_checks < count:
             return None, (f'Finding {counted(count, "working channel")} takes at least '
                           f'{counted(count, "check")}, so it cannot stop at {max_checks}.')
+    return {'rule': rule, 'count': count, 'accounts': accounts, 'max_checks': max_checks}, None
+
+
+def plan_from(data: dict) -> tuple:
+    """(Plan, None) for a person's choices, or (None, why) when one is not usable: plan_numbers()'s
+    `data` and `profile_id` (None for the global settings). Reads the profile."""
+    from . import db
+    from .database import HealthCheckProfile
+    numbers, why = plan_numbers(data)
+    if numbers is None:
+        return None, why
     pid, name = data.get('profile_id'), ''
     if pid is not None:
         profile = db.session.get(HealthCheckProfile, pid) if _whole(pid) else None
         if profile is None:
             return None, 'That health check profile no longer exists.'
         name = profile.name
-    return Plan(rule, count, accounts, max_checks, profile_id=pid, profile_name=name), None
+    return Plan(**numbers, profile_id=pid, profile_name=name, own=True), None
+
+
+def _profile(pid) -> tuple:
+    """(profile id, name, gone) for a stored profile choice: (None, '', False) for the global
+    settings, and (None, '', True) for an id no profile has any more. One query."""
+    from . import db
+    from .database import HealthCheckProfile
+    if pid is None:
+        return None, '', False
+    profile = db.session.get(HealthCheckProfile, pid) if _whole(pid) else None
+    if profile is None:
+        return None, '', True
+    return profile.id, profile.name, False
+
+
+def default_numbers(cfg: dict) -> dict:
+    """The default plan's numbers, from Settings: passing_wanted working on as many different
+    accounts, at most max_checks checks."""
+    opts = settings(cfg)
+    wanted = int(opts['passing_wanted'])
+    return {'rule': RULE_ACCOUNTS, 'count': wanted, 'accounts': wanted, 'max_checks': int(opts['max_checks'])}
+
+
+def default_plan(cfg: dict) -> Plan:
+    """The plan a league with no choices of its own runs on: default_numbers() on Settings'
+    channel_testing.game_check.profile_id (None for the global settings). Reads one profile."""
+    pid, name, gone = _profile(settings(cfg)['profile_id'])
+    return Plan(**default_numbers(cfg), compare_formats=True, profile_id=pid, profile_name=name,
+                profile_gone=gone)
+
+
+def league_plan(rule, cfg: dict) -> Plan:
+    """The plan a league's automatic check runs on (dev/changelog/1840): its own numbers
+    (sports_times.Rule.check_plan) or the default's, on its own profile (Rule.check_profile, an id
+    or PROFILE_GLOBAL) or Settings' default. A league's own numbers stop at what they ask for, as a
+    person's do (Plan.compare_formats). Reads one profile."""
+    own = rule.check_plan if rule is not None else None
+    choice = rule.check_profile if rule is not None else None
+    if choice == PROFILE_GLOBAL:
+        pid, name, gone = None, '', False
+    else:
+        pid, name, gone = _profile(choice if choice is not None else settings(cfg)['profile_id'])
+    return Plan(**(own or default_numbers(cfg)), compare_formats=own is None, profile_id=pid,
+                profile_name=name, own=own is not None, profile_gone=gone)
+
+
+def forget_profile(profile_id: int) -> list:
+    """A deleted health check profile's place in config.yaml cleared, as a health check job's
+    profile_id is (dev/changelog/1840): Settings' default goes back to the global settings and
+    each league that chose it follows the default again. Returns what changed, in words, for the
+    log. One read-modify-write under config_write_lock."""
+    from .config import config_write_lock, load_for_edit, save_config
+    from .sports_times import forget_profile_in
+    changed = []
+    with config_write_lock:
+        _cfg, file_cfg = load_for_edit()
+        gc = (file_cfg.get('channel_testing') or {}).get('game_check') or {}
+        if gc.get('profile_id') == profile_id:
+            gc.pop('profile_id')
+            changed.append("the game check's default profile")
+        leagues = forget_profile_in(file_cfg, profile_id)
+        if leagues:
+            changed.append(f'the profile of league {", ".join(leagues)}')
+        if changed:
+            save_config(file_cfg)
+    return changed
+
+
+def plan_for(event, cfg: dict, rules=None) -> Plan:
+    """league_plan() for `event`'s league. One query for the league; `rules`
+    (sports_times.Rules) spares the config read when the caller has one."""
+    from . import db
+    from .database import SportsLeague
+    from .sports_times import Rules
+    league = db.session.get(SportsLeague, event.league_id) if event is not None else None
+    if league is None:
+        return default_plan(cfg)
+    return league_plan((rules or Rules(cfg)).of(league.tsdb_id), cfg)
 
 
 def is_last_pass(start: datetime, now: datetime) -> bool:
@@ -580,7 +697,7 @@ def summary(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
             tail: str = '', when: str = 'before the recording', setup: str = '') -> str:
     """The event detail for a pass: each channel's turn, what it means for the recording, why it
     ended, and when it checks again. `when` says which check it was ("before the recording",
-    "when asked", "before it starts"); `setup` is a person's choices (Plan.setup_words())."""
+    "when asked", "before it starts"); `setup` is the choices it ran on (Plan.setup_words())."""
     if p.turns:
         parts = [f'Checked the channels carrying {game} {when}: '
                  + '; '.join(_turn_words(t, p) for t in p.turns) + '.']
@@ -616,13 +733,15 @@ def skip_words(p: Pass) -> str:
 
 
 def pass_event(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
-               start_id: Optional[int], moves: bool, when: str = 'before the recording') -> tuple:
+               start_id: Optional[int], moves: bool, when: str = 'before the recording',
+               setup: str = '') -> tuple:
     """(event type, detail) for a pass. PASSED says the recording will start on a channel that
     worked, or on one nothing found wrong while others worked; FAILED that its channel failed with
     nowhere to move it, or that every channel checked failed; SKIPPED that nothing was learned
     about any channel - every turn cut off or refused, or Stop pressed before anything worked.
     `start_id` is the channel the recording would start on, `moves` whether it is a single-channel
-    recording a failed start channel moves (move_target())."""
+    recording a failed start channel moves (move_target()); `setup` is Plan.setup_words(), or ''
+    for the default numbers on the global settings."""
     from .database import PRE_CHECK_FAILED, PRE_CHECK_PASSED, PRE_CHECK_SKIPPED
     start_outcome = p.outcome_of(start_id) if start_id is not None else None
     remedied = moves and start_id is not None and move_target(p, start_id) is not None
@@ -645,7 +764,7 @@ def pass_event(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
         event_type = PRE_CHECK_FAILED
     else:
         event_type = PRE_CHECK_SKIPPED
-    return event_type, summary(p, game, plan, next_pass_at, tail, when)
+    return event_type, summary(p, game, plan, next_pass_at, tail, when, setup=setup)
 
 
 def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict, p: Pass = None) -> bool:
