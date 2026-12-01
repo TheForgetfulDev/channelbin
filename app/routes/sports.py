@@ -535,28 +535,29 @@ def _ids(raw):
 
 @sports_bp.route('/api/sports/events/<int:event_id>/listings')
 def event_listings(event_id):
-    """The listings dialog: every guide listing matched to this event, grouped by wording, and the
-    event channels whose names name it."""
+    """The listings dialog (dev/changelog/1845): every channel whose guide listing names this event,
+    each once, in a section per kind of listing (sports_view.listings_view()), the listings marked a
+    wrong match, and the event channels whose names name it."""
+    from datetime import datetime
+    from ..config import load_config
     from ..database import SportsEvent, SportsLeague
     from ..tz_utils import get_display_tz, is_24h
     from .. import db
     event = db.session.get(SportsEvent, event_id)
     if event is None:
         return jsonify({'error': 'That event is no longer stored.'}), 404
-    groups = sports_match.listing_groups(event_id, get_display_tz(), is_24h())
+    league = db.session.get(SportsLeague, event.league_id)
+    tz, h24 = get_display_tz(), is_24h()
+    view = sports_view.listings_view(event, league, load_config(), datetime.utcnow(), tz, h24)
     names = sports_match.name_rows(event_id)
+    groups = [g for sec in view['sections'] for g in sec['groups']] + view['wrong']['groups']
     for row in [c for g in groups for c in g['channels']] + names:
         row['url'] = url_for('channels.channel_detail', channel_id=row['channel_id'])
         row['account']['url'] = url_for('accounts.account_detail', account_id=row['account']['id'])
-    league = db.session.get(SportsLeague, event.league_id)
-    return jsonify({'success': True, 'groups': groups, 'names': names,
-                    'skipped': sports_match.skipped_listings(event_id, get_display_tz(), is_24h(),
-                                                             one=sports_view.event_noun(league, event)),
+    return jsonify({'success': True, **view, 'names': names,
+                    'skipped': sports_match.skipped_listings(event_id, tz, h24, one=view['one']),
                     'league': league.name if league is not None else '',
                     'matchup': bool(event.home_team_id or event.away_team_id),
-                    'one': sports_view.event_noun(league, event),
-                    'listings': sum(1 for g in groups for c in g['channels'] if not c['wrong']),
-                    'channels': len({c['channel_id'] for g in groups for c in g['channels'] if not c['wrong']}),
                     'tsdb_url': f'https://www.thesportsdb.com/event/{event.tsdb_id}'})
 
 

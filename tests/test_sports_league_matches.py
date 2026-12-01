@@ -95,7 +95,7 @@ class GuideColumnTests(LeaguePageCase):
         add_match(soon_ev, ch[0], soon + timedelta(hours=6), airing='replay')
         db.session.commit()
         text = self.page(league.id)
-        self.assertIn('On 2 channels live', text)
+        self.assertIn('Live on 2 channels', text)
         # The replay is on a channel the count already holds, so nothing more is said about it
         # (dev/changelog/1838: the cell's line past the count names only other channels).
         self.assertNotIn('Live, and 1 replay later', text)
@@ -137,7 +137,10 @@ class GuideColumnTests(LeaguePageCase):
         add_match(soon_ev, ch[0], soon, airing='unknown')
         db.session.commit()
         text = self.page(league.id)
-        self.assertIn('Not known yet if live or replay', text)
+        # Not a replay and at the game's time is what "Live" counts; the guide's silence is the
+        # sub line's doubt (dev/changelog/1845).
+        self.assertIn('Live on 1 channel', text)
+        self.assertIn('The guide does not mark it live or a replay', text)
         self.assertNotIn('<span class="s">Replays only', text)
 
     def test_a_race_at_the_placeholder_time_shows_no_second_time_and_says_series(self):
@@ -237,9 +240,12 @@ class EventChannelTests(LeaguePageCase):
         db.session.commit()
         event_id = soon_ev.id
         text = self.page(league.id)
-        self.assertIn('On 3 event channels', text)
-        self.assertIn('Read from their names. No listing in your guide names it.', text)
-        self.assertRegex(text, r'data-event="%d" data-name="[^"]*" data-names-only="1">On 3' % event_id)
+        # Live leads, and the line says how it was found, never that nothing lists it (dev/changelog/1845).
+        self.assertIn('Live on 3 event channels', text)
+        self.assertRegex(text, r'<span class="s tip-plain" data-tip="No listing at its time names it[^"]*almost always '
+                               r'live[^"]*">Matched by channel name only</span>')
+        self.assertNotIn('No listing in your guide names it', text)
+        self.assertRegex(text, r'data-event="%d" data-name="[^"]*" data-names-only="1">Live on 3' % event_id)
         self.assertIn('Event channels naming it', text)
         self.assertNotIn('Not found in your guide', text)
 
@@ -248,8 +254,8 @@ class EventChannelTests(LeaguePageCase):
         add_name(later_ev, self.slots(1)[0])
         db.session.commit()
         text = self.page(league.id)
-        self.assertIn('On 1 event channel', text)
-        self.assertIn('Read from its name. Not in your guide yet. Your guide reaches', text)
+        self.assertIn('Live on 1 event channel', text)
+        self.assertIn('Matched by channel name only. Your guide doesn&#39;t reach it yet', text)
 
     def test_a_game_with_listings_also_counts_its_event_channels(self):
         league, (soon_ev, _), ch, soon = seed_league()
@@ -258,9 +264,9 @@ class EventChannelTests(LeaguePageCase):
             add_name(soon_ev, slot)
         db.session.commit()
         text = self.page(league.id)
-        self.assertIn('On 1 channel', text)
+        self.assertIn('Live on 1 channel', text)
         self.assertIn('<span class="s">Also named by 2 event channels</span>', text)
-        self.assertRegex(text, r'data-names-only="0">On 1 channel')
+        self.assertRegex(text, r'data-names-only="0">Live on 1 channel')
 
     def test_hidden_gone_and_wrong_event_channels_are_not_counted(self):
         """dev/docs/BUGS.md 2026-11-08 11:47: a channel the user hid is never offered."""
@@ -273,8 +279,19 @@ class EventChannelTests(LeaguePageCase):
         db.session.commit()
         event_id = soon_ev.id
         text = self.page(league.id)
-        self.assertIn('On 1 event channel', text)
-        self.assertEqual(sports_match.name_counts([event_id]), {event_id: {'channels': 1, 'wrong': 1}})
+        self.assertIn('Live on 1 event channel', text)
+        self.assertEqual(sports_match.name_counts([event_id]), {event_id: {'channels': 1, 'live': 1, 'wrong': 1}})
+
+    def test_event_channels_whose_names_all_say_replay_are_not_called_live(self):
+        """dev/changelog/1845: an event channel counts as live unless its name says replay."""
+        league, (soon_ev, _), _, _ = seed_league()
+        for ch in self.slots(2):
+            add_name(soon_ev, ch, airing='replay')
+        db.session.commit()
+        text = self.page(league.id)
+        self.assertIn('>On 2 event channels<', text)
+        self.assertIn('Replays, matched by channel name only', text)
+        self.assertNotIn('Live on 2 event channels', text)
 
     def test_a_game_whose_every_event_channel_is_marked_wrong_can_still_be_opened(self):
         league, (soon_ev, _), _, _ = seed_league()
@@ -296,7 +313,8 @@ class EventChannelTests(LeaguePageCase):
         add_name(soon_ev, slots[0])
         db.session.commit()
         data = self.client.get(f'/api/sports/events/{soon_ev.id}/listings').get_json()
-        self.assertEqual(data['groups'], [])
+        self.assertEqual(data['every'], 0)
+        self.assertEqual([s['groups'] for s in data['sections']], [[]] * 5)
         self.assertEqual(data['one'], 'game')
         names = data['names']
         self.assertEqual([n['channel_id'] for n in names], [slots[2].id, slots[3].id, slots[1].id])
@@ -327,8 +345,10 @@ class ListingsAndWrongMatchTests(LeaguePageCase):
         add_match(soon_ev, ch[3], soon, title='Live PFL Gulls @ Bears', sub=None)
         db.session.commit()
         data = self.client.get(f'/api/sports/events/{soon_ev.id}/listings').get_json()
-        self.assertEqual([len(g['channels']) for g in data['groups']], [3, 1])
-        self.assertEqual((data['listings'], data['channels']), (4, 4))
+        carrying = data['sections'][0]
+        self.assertEqual((carrying['kind'], carrying['title'], carrying['count']), ('carrying', 'Carrying it live', 4))
+        self.assertEqual([len(g['channels']) for g in carrying['groups']], [3, 1])
+        self.assertEqual(data['every'], 4)
         self.assertEqual(data['tsdb_url'], 'https://www.thesportsdb.com/event/7001')
 
     def test_each_channel_links_to_its_page_and_names_its_account(self):
@@ -343,7 +363,7 @@ class ListingsAndWrongMatchTests(LeaguePageCase):
         add_name(soon_ev, named)
         db.session.commit()
         data = self.client.get(f'/api/sports/events/{soon_ev.id}/listings').get_json()
-        rows = {c['name']: c for g in data['groups'] for c in g['channels']}
+        rows = {c['name']: c for s in data['sections'] for g in s['groups'] for c in g['channels']}
         self.assertEqual(rows['Elsewhere']['url'], f'/channels/{on_other.id}')
         self.assertEqual(rows['Elsewhere']['account'], {'id': other.id, 'name': 'Second login', 'color': '#a1b2c3',
                                                         'url': f'/accounts/{other.id}'})
@@ -379,7 +399,7 @@ class ListingsAndWrongMatchTests(LeaguePageCase):
             add_name(soon_ev, make_channel(acc, name=f'NEXT {i} | PFL: GULLS @ BEARS', category_name='US| PPV'))
         db.session.commit()
         large, data = count()
-        self.assertEqual(sum(len(g['channels']) for g in data['groups']), 6)
+        self.assertEqual(sum(len(g['channels']) for s in data['sections'] for g in s['groups']), 6)
         self.assertEqual(len(data['names']), 6)
         self.assertEqual(large, small)
 
@@ -394,8 +414,8 @@ class ListingsAndWrongMatchTests(LeaguePageCase):
         self.assertIsNotNone(db.session.get(SportsMatch, mine.id).rejected_at)
         self.assertIsNone(db.session.get(SportsMatch, other.id).rejected_at)
         data = self.client.get(f'/api/sports/events/{soon_ev.id}/listings').get_json()
-        self.assertTrue(data['groups'][0]['all_wrong'])
-        self.assertEqual(data['listings'], 0)
+        self.assertEqual((data['every'], data['wrong']['count']), (0, 1))
+        self.assertEqual([c['id'] for g in data['wrong']['groups'] for c in g['channels']], [mine.id])
         self.client.post(f'/api/sports/events/{soon_ev.id}/wrong', json={'match_ids': [mine.id], 'wrong': False})
         db.session.expire_all()
         self.assertIsNone(db.session.get(SportsMatch, mine.id).rejected_at)
@@ -607,8 +627,17 @@ class LeaguePageScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['groups'], 2)
         self.assertTrue(self.obs['closed'])
         self.assertEqual(self.obs['group_counts'], ['3 channels', '1 channel'])
-        self.assertIn('Nothing is recorded, cancelled or deleted', self.obs['intro'])
-        self.assertNotIn('Not this', self.obs['intro'])
+        self.assertEqual(self.obs['intro'], 'Every channel whose guide listing names this game: 4 channels, each counted '
+                                            'once, under the first of these it fits.')
+        self.assertIn('Nothing is recorded, cancelled or deleted', self.obs['wrong_tip'])
+
+    def test_the_sections_lead_with_the_carrying_channels_and_their_summary(self):
+        """dev/changelog/1845: the first section is the cell's count, with the summary line under the
+        count and a way to the game's channel list; an empty kind is left out."""
+        self.assertEqual(self.obs['sections'], ['Carrying it live 4', 'Event channels 1', 'Skipped 2'])
+        self.assertEqual(self.obs['kinds'], ['carrying'])
+        self.assertEqual(self.obs['carrying_summary'], 'None of the 4 checked yet')
+        self.assertEqual(len(self.obs['channel_lists']), 1)
 
     def test_a_group_carries_wrong_match_for_all_of_it(self):
         self.assertEqual(self.obs['group_buttons'], [{'text': 'Wrong match', 'danger': True}] * 2)

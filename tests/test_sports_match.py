@@ -1621,9 +1621,9 @@ class OneChannelCountTests(MatchCase):
         self.assertEqual((reach['channels'], reach['note']), (2, ''))
         self.assertEqual(game_check.channel_list(event, {}, NOW)['note'], '')
         cell = sports_view._guide_cell(event, counts, None, NOW, KICKOFF + timedelta(days=1), NOW, None)
-        self.assertEqual((cell['text'], cell['sub']), ('On 2 channels live', ''))
+        self.assertEqual((cell['text'], cell['sub']), ('Live on 2 channels', ''))
         self.assertEqual(cell['also'], 'Also named by 6 other channels')
-        self.assertIn('replays, listings at another time and looser matches', cell['also_tip'])
+        self.assertTrue(cell['also_tip'].startswith('6 other channels: 1 replay and 5 looser matches. '))
 
     def test_during_the_game_the_count_follows_the_walk(self):
         """The walk's horizon runs from now once the game has started, and a listing that is over is
@@ -1665,8 +1665,136 @@ class OneChannelCountTests(MatchCase):
         counts = sports_match.game_counts([event.id], NOW)[event.id]
         self.assertEqual((counts['carrying'], counts['channels']), (0, 1))
         cell = sports_view._guide_cell(event, counts, None, NOW, KICKOFF + timedelta(days=1), NOW, None)
-        self.assertEqual((cell['state'], cell['text'], cell['sub']), ('found', 'On 1 channel', 'Replays only'))
-        self.assertEqual(cell['also'], 'None of them carries it live for a recording')
+        self.assertEqual((cell['state'], cell['text'], cell['sub']),
+                         ('found', 'On 1 channel', 'None carrying it live: 1 replay'))
+        self.assertEqual(cell['also'], '')
+
+    def kinds_game(self):
+        """Chiefs at Rams with one of the carrying channels also showing a replay later: one run of the
+        matcher, so the hand-set trust holds."""
+        self.trust(self.football)
+        event = self.game(2, 1)
+        wide = self.block(KICKOFF - timedelta(minutes=75), 5, minutes=315)
+        on_time = self.block(KICKOFF, 2)
+        replay = self.block(KICKOFF + timedelta(hours=5), 1)
+        self.row('PFL Football', sub_title='Harborview Gulls at Ironvale Bears', start=KICKOFF + timedelta(hours=6),
+                 channel=on_time[0])
+        self.run_match()
+        return event, wide, on_time, replay
+
+    def test_the_dialogs_sections_are_the_cells_numbers(self):
+        """dev/changelog/1845: every channel naming the game is placed once, under the first kind of
+        listing it has, so the dialog's sections add up to the cell's count and its other channels,
+        and the first section is the carrying channels exactly."""
+        event, wide, on_time, replay = self.kinds_game()
+        counts = sports_match.game_counts([event.id], NOW)[event.id]
+        self.assertEqual(counts['kinds'], {'carrying': 2, 'later': 0, 'aired': 0, 'replay': 1, 'looser': 5})
+        self.assertEqual(sum(counts['kinds'].values()), counts['channels'])
+        found = sports_match.listing_sections(event.id, None, False, NOW)
+        self.assertEqual(found['counts'], counts['kinds'])
+        self.assertEqual(found['every'], counts['channels'])
+        placed = [c['channel_id'] for groups in found['sections'].values() for g in groups for c in g['channels']]
+        self.assertEqual(len(placed), len(set(placed)), 'a channel is placed once')
+        carrying = {c['channel_id'] for g in found['sections']['carrying'] for c in g['channels']}
+        self.assertEqual(carrying, sports_match.carrying_channel_ids(event.id, NOW))
+        self.assertEqual(carrying, {c.id for c in on_time})
+        rows = {c['channel_id']: c for g in found['sections']['carrying'] for c in g['channels']}
+        self.assertRegex(rows[on_time[0].id]['also'], r'^Also listed as a replay at ')
+        self.assertEqual(rows[on_time[1].id]['also'], '')
+        self.assertEqual({c['channel_id'] for g in found['sections']['looser'] for c in g['channels']},
+                         {c.id for c in wide})
+
+    def test_the_dialog_leads_with_the_cells_count_and_its_summary(self):
+        from app import sports_view
+        event, _wide, _on_time, _replay = self.kinds_game()
+        view = sports_view.listings_view(event, self.football, {}, NOW, None, False)
+        cell = sports_view._guide_cell(event, sports_match.game_counts([event.id], NOW)[event.id], None, NOW,
+                                       KICKOFF + timedelta(days=1), NOW, None)
+        first = view['sections'][0]
+        self.assertEqual((first['title'], cell['text']), ('Carrying it live', f'Live on {first["count"]} channels'))
+        self.assertEqual([s['kind'] for s in view['sections']], list(sports_match.LISTING_KINDS))
+        self.assertEqual(view['every'], 8)
+        self.assertEqual(view['summary']['text'], 'None of the 2 checked yet')
+        self.assertIn('Listed to start by ', first['intro'])
+        self.assertIn(", 15 minutes after ", first['intro'])
+        self.assertIn("the game's time in your guide, not as a replay, and not over.", first['intro'])
+        # Once the game has started the horizon runs from now, and the words say so.
+        started = sports_view.listings_view(event, self.football, {}, KICKOFF + timedelta(minutes=50), None, False)
+        self.assertIn(', 15 minutes after now, not as a replay', started['sections'][0]['intro'])
+
+    def test_after_the_game_the_cell_says_what_is_left_and_never_live(self):
+        """dev/changelog/1845: a game no channel carries any more read "On 8 channels" / "Live, and 1
+        replay later" / "None of them carries it live", calling it live and then not."""
+        from app import sports_view
+        event, _wide, _on_time, _replay = self.kinds_game()
+        after = KICKOFF + timedelta(hours=4)
+        counts = sports_match.game_counts([event.id], after)[event.id]
+        self.assertEqual(counts['kinds'], {'carrying': 0, 'later': 0, 'aired': 2, 'replay': 1, 'looser': 5})
+        cell = sports_view._guide_cell(event, counts, None, after, KICKOFF + timedelta(days=1), after, None)
+        self.assertEqual((cell['text'], cell['sub']),
+                         ('On 8 channels', 'None carrying it live: 2 already aired, 1 replay and 5 looser matches'))
+        self.assertNotIn('live', cell['sub'].replace('None carrying it live', ''))
+        found = sports_match.listing_sections(event.id, None, False, after)
+        self.assertEqual(found['counts'], counts['kinds'])
+
+    def test_a_strong_listing_past_the_horizon_is_listed_at_another_time(self):
+        """Live and strong, but starting past the guide start's 15 minutes: not carrying yet, and the
+        cell says "are listed at another time" so "live" keeps one meaning on the line; once its
+        start is 15 minutes away it carries the game."""
+        from app import sports_view
+        event = self.game(2, 1)
+        self.block(KICKOFF, 3)
+        later = self.block(KICKOFF + timedelta(minutes=60), 2)
+        self.run_match()
+        self.assertEqual(event.guide_start, KICKOFF)
+        counts = sports_match.game_counts([event.id], NOW)[event.id]
+        self.assertEqual(counts['kinds'], {'carrying': 3, 'later': 2, 'aired': 0, 'replay': 0, 'looser': 0})
+        cell = sports_view._guide_cell(event, counts, None, NOW, KICKOFF + timedelta(days=1), NOW, None)
+        self.assertTrue(cell['also_tip'].startswith('2 other channels: 2 listed at another time. '))
+        near = KICKOFF + timedelta(minutes=45)
+        self.assertEqual(sports_match.carrying_channel_ids(event.id, near), {c.id for c in later} | set(
+            sports_match.carrying_channel_ids(event.id, NOW)))
+        self.assertEqual(sports_match.game_counts([event.id], near)[event.id]['kinds']['later'], 0)
+        ended = sports_view._guide_cell(event, {**counts, 'carrying': 0, 'carrying_first': 0,
+                                                'kinds': {**counts['kinds'], 'carrying': 0, 'later': 5}},
+                                        None, NOW, KICKOFF + timedelta(days=1), NOW, None)
+        self.assertEqual(ended['sub'], 'None carrying it live: 5 are listed at another time')
+
+    def test_wrong_match_reaches_every_listing_whatever_row_names_it(self):
+        """Each channel is placed once, so a listing can sit on a row of another kind: a group's
+        Wrong match still covers every listing of its wording, and a channel's every listing its row
+        names, or marking a group would leave some of its listings counting."""
+        self.trust(self.football)
+        event = self.game(2, 1)
+        wide = self.block(KICKOFF - timedelta(minutes=75), 5, minutes=315)
+        on_time = self.block(KICKOFF, 2)
+        both = self.row('PFL Football', sub_title='Harborview Gulls at Ironvale Bears', start=KICKOFF,
+                        channel=wide[0])[0]
+        self.run_match()
+        found = sports_match.listing_sections(event.id, None, False, NOW)
+        (looser,) = found['sections']['looser']
+        self.assertEqual(len(looser['channels']), 4, 'the channel that also carries it is placed under carrying')
+        by_channel = {}
+        for m in self.matches(event):
+            by_channel.setdefault(m.channel_id, []).append(m.id)
+        early = {m.id for m in self.matches(event) if m.program_start_time == KICKOFF - timedelta(minutes=75)}
+        self.assertEqual((set(looser['match_ids']), len(early)), (early, 5))
+        row = next(c for g in found['sections']['carrying'] for c in g['channels'] if c['channel_id'] == both.id)
+        self.assertEqual(sorted(row['match_ids']), sorted(by_channel[both.id]))
+        self.assertRegex(row['also'], r'^Also listed as a looser match at ')
+        self.assertEqual(len(on_time), 2)
+
+    def test_a_listing_marked_wrong_is_left_out_of_every_section(self):
+        event, _wide, on_time, _replay = self.kinds_game()
+        for m in self.matches(event):
+            if m.channel_id == on_time[1].id:
+                m.rejected_at = NOW
+        db.session.commit()
+        counts = sports_match.game_counts([event.id], NOW)[event.id]
+        found = sports_match.listing_sections(event.id, None, False, NOW)
+        self.assertEqual((counts['carrying'], counts['wrong'], found['counts']['carrying']), (1, 1, 1))
+        self.assertEqual([c['channel_id'] for g in found['wrong'] for c in g['channels']], [on_time[1].id])
+        self.assertEqual(sum(found['counts'].values()), counts['channels'])
 
     def test_names_strong_on_fewer_channels_beat_names_weak_on_more(self):
         """An untrusted league never weakens a listing for its time, so only the words can: the start

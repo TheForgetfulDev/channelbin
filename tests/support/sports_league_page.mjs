@@ -43,6 +43,8 @@ w.fetch = (url, opts = {}) => {
 w.eval(JS[0]);
 w.eval('window.SWAPS = 0; swapFromServer = function () { SWAPS += 1; return Promise.resolve(); };');
 w.eval(JS[1]);   // live-preview.js: the dialogs' Preview buttons (dev/changelog/1645)
+// game-channels.js's opener, which the league page loads: the carrying section's Channel list.
+w.eval('window.CHANNEL_LISTS = []; window.openGameChannels = function (id) { CHANNEL_LISTS.push(id); };');
 w.eval(JS[2]);
 
 const click = async (el) => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await wait(); };
@@ -60,7 +62,16 @@ out.group_buttons = groups().map((g) => {
   const b = g.querySelector('[data-wrong="1"]');
   return b ? { text: b.textContent.trim(), danger: b.classList.contains('btn-danger') } : null;
 });
-out.intro = d.querySelector('.modal:not([id]) .sp-dialog-body').textContent.replace(/\s+/g, ' ');
+out.intro = d.querySelector('.modal:not([id]) .sp-dialog-body > .sp-intro').textContent.replace(/\s+/g, ' ');
+out.wrong_tip = groups()[0].querySelector('.sp-gact [data-wrong="1"]').dataset.tip;
+// The sections (dev/changelog/1845): each heading with its count, and the carrying one's summary
+// line and Channel list.
+out.sections = Array.from(d.querySelectorAll('.modal:not([id]) section.sp-kind > .sp-h3')).map((h) => h.textContent.replace(/\s+/g, ' ').trim());
+out.kinds = Array.from(d.querySelectorAll('.modal:not([id]) section.sp-kind[data-kind]')).map((s) => s.dataset.kind);
+const carrying = d.querySelector('.modal:not([id]) section[data-kind="carrying"]');
+out.carrying_summary = ((carrying && carrying.querySelector('.gsum .gsum-text')) || {}).textContent || null;
+await click(carrying.querySelector('[data-channels]'));
+out.channel_lists = w.CHANNEL_LISTS.slice();
 
 // The Skipped section (mockup 59, dev/changelog/1634): behind Show, which turns into Hide.
 const skipToggle = () => d.querySelector('.modal:not([id]) [data-skipped]');
@@ -99,7 +110,7 @@ out.names = enames().map((r) => ({ text: r.querySelector('.sp-cname').firstChild
   button: r.querySelector('button[data-wrong]').textContent.trim(),
   preview: (r.querySelector('[data-act="preview"]') || { dataset: {} }).dataset.channel || null }));
 out.name_links = enames().map(linked);
-out.names_heading = (d.querySelector('.modal:not([id]) .sp-h3') || {}).textContent || null;
+out.names_heading = enames().length ? enames()[0].closest('section').querySelector('.sp-h3').textContent : null;
 const beforeName = requests.length;
 await click(enames()[0].querySelector('[data-wrong="1"]'));
 await wait(30);

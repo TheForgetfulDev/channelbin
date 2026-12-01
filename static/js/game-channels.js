@@ -539,7 +539,7 @@ async function openGameChannels(eventId) {
   let checkBtn = null;
   const overlay = buildModal({
     title: 'Channel it would use',
-    panelClass: 'sp-dialog gc-dialog',
+    panelClass: 'gc-dialog',
     body: region,
     footer: [
       { label: 'Close', class: 'btn' },

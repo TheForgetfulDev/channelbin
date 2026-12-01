@@ -558,30 +558,45 @@
   /* A matched channel: its name linking to its channel page, and the account it is on. */
   const channelHtml = (c) => `<a class="name-link" href="${escHtml(c.url)}">${escHtml(c.name)}</a> ${accountPill(c.account)}`;
 
-  function groupHtml(grp, gi, open) {
-    const wrongCount = grp.channels.filter((c) => c.wrong).length;
+  /* The Wrong match tooltip: what marking a group or a channel does, said once on the button. */
+  const WRONG_TIP = 'These listings no longer count anywhere: the count on the league page, the live airing, the guide\'s time, and anything that later uses this match, such as a recording\'s details or an auto-record rule. Nothing is recorded, cancelled or deleted, and Undo puts them back. ChannelBin reads what the listing says. It cannot see what the channel shows.';
+
+  /* One way a listing is worded, aired and started, with its channels behind a toggle. `key` finds
+     it for its Wrong match (its section and its place there), `id` names it across a reload for the
+     toggle, since a Wrong match moves listings between sections; under Marked wrong (`marked`)
+     every button is an Undo. */
+  function groupHtml(grp, key, id, open, marked) {
     const label = grp.sub ? `${grp.title}: ${grp.sub}` : grp.title;
-    const count = `${grp.channels.length} ${grp.channels.length === 1 ? 'channel' : 'channels'}${wrongCount && !grp.all_wrong ? `, ${wrongCount} marked wrong` : ''}`;
-    const act = grp.all_wrong
-      ? `<span class="sp-rej">All marked wrong match</span><button class="btn btn-sm" data-wrong="0" data-group="${gi}">Undo</button>`
-      : `<button class="btn btn-sm btn-danger" data-wrong="1" data-group="${gi}">Wrong match</button>`;
-    const chans = open ? `<div class="sp-chans">${grp.channels.map((c) => {
-      const btn = grp.all_wrong ? ''
-        : c.wrong ? `<span class="sp-rej">Wrong match</span><button class="btn btn-sm" data-wrong="0" data-match="${c.id}">Undo</button>`
-          : `<button class="btn btn-sm" data-wrong="1" data-match="${c.id}">Wrong match</button>`;
-      return `<div class="sp-chan${c.wrong ? ' rejected' : ''}"><span class="sp-cname">${channelHtml(c)}<span class="sp-cat">${escHtml(c.category)}</span></span><span class="sp-cact">${previewButton({ channelId: c.channel_id, name: c.name })}${btn}</span></div>`;
+    const act = marked
+      ? `<button class="btn btn-sm" data-wrong="0" data-group="${key}">Undo</button>`
+      : `<button class="btn btn-sm btn-danger tip-plain" data-wrong="1" data-group="${key}" data-tip="${escHtml(WRONG_TIP)}">Wrong match</button>`;
+    const chans = open ? `<div class="sp-chans">${grp.channels.map((c, ci) => {
+      const btn = marked ? `<button class="btn btn-sm" data-wrong="0" data-row="${key}:${ci}">Undo</button>`
+        : `<button class="btn btn-sm" data-wrong="1" data-row="${key}:${ci}">Wrong match</button>`;
+      const also = c.also ? `<span class="sp-also">${escHtml(c.also)}</span>` : '';
+      return `<div class="sp-chan"><span class="sp-cname">${channelHtml(c)}<span class="sp-cat">${escHtml(c.category)}</span>${also}</span><span class="sp-cact">${previewButton({ channelId: c.channel_id, name: c.name })}${btn}</span></div>`;
     }).join('')}</div>` : '';
-    return `<div class="sp-group${open ? ' open' : ''}${grp.all_wrong ? ' rejected' : ''}">
+    return `<div class="sp-group${open ? ' open' : ''}">
       <div class="sp-ghead">
-        <button class="sp-gtoggle" data-toggle="${gi}" aria-expanded="${open}"><span class="sp-caret">${icon('expand')}</span><span class="t">${escHtml(label)}</span></button>
+        <button class="sp-gtoggle" data-toggle="${escHtml(id)}" aria-expanded="${open}"><span class="sp-caret">${icon('expand')}</span><span class="t">${escHtml(label)}</span></button>
         <span class="sp-gmeta">${escHtml(grp.when)} <span class="badge ${grp.airing_label === 'Live' ? 'b-done' : 'b-abort'}">${escHtml(grp.airing_label)}</span></span>
       </div>
-      <div class="sp-gline"><p class="sp-why"><strong>${count}</strong>. ${escHtml(grp.reason)}</p><span class="sp-gact">${act}</span></div>
+      <div class="sp-gline"><p class="sp-why"><strong>${counted(grp.channels.length, 'channel')}</strong>. ${escHtml(grp.reason)}</p><span class="sp-gact">${act}</span></div>
       ${chans}</div>`;
   }
 
-  /* Event channels (design 6.8): no real listing, only a name that names the event. The reason comes
-     without its "Read from the channel's name" clause, which the heading's note says once. */
+  /* The summary of a game's carrying channels.
+     duplicated from templates/_game_summary.html - a dialog drawn in JS has no Jinja. */
+  function summaryHtml(s) {
+    if (!s) return '';
+    const segs = s.segs.map(([cls, n]) => `<span class="stackbar-seg ${cls}" style="flex:${n}"></span>`).join('');
+    const badge = s.badge ? `<span class="badge ${s.badge[0]}">${escHtml(s.badge[1])}</span>` : '';
+    const health = s.health !== null && s.health !== undefined ? `<span class="badge ${healthBandCss(s.health)}">${icon('health-score')}${s.health}</span>` : '';
+    return `<span class="gsum tip-plain" data-tip="${escHtml(s.tip)}"><span class="stackbar gsum-bar">${segs}</span><span class="gsum-text">${escHtml(s.text)}</span>${badge}${health}</span>`;
+  }
+
+  /* Event channels (design 6.8): no listing at the game's time, only a name that names it. The
+     reason comes without its "Read from the channel's name" clause, which the intro says once. */
   function namesHtml(names, one) {
     if (!names.length) return '';
     const rows = names.map((n) => {
@@ -591,9 +606,9 @@
       const badge = n.badge ? ` <span class="badge ${n.badge[0]}">${escHtml(n.badge[1])}</span>` : '';
       return `<div class="sp-chan sp-ename${n.wrong ? ' rejected' : ''}"><span class="sp-cname">${channelHtml(n)}${badge}<span class="sp-cat">${escHtml(n.category)}</span><span class="sp-why">${escHtml(n.why)}</span></span><span class="sp-cact">${previewButton({ channelId: n.channel_id, name: n.name })}${act}</span></div>`;
     }).join('');
-    return `<h3 class="sp-h3">Event channels <span class="cnt">${names.length}</span></h3>
-      <p class="sp-intro">These channels have no real listing in your guide at this ${one}'s time: nothing at all then, or only their own name repeated. Each one's name says it carries this ${one}, and the name is all ChannelBin has to go on. Providers rename these channels as the day goes on, so the names are read again after every sync, and a channel whose name moves on to another ${one} drops off this list.</p>
-      <div class="sp-enames">${rows}</div>`;
+    return `<section class="sp-kind"><h3 class="sp-h3">Event channels <span class="cnt">${nf(names.length)}</span></h3>
+      <p class="sp-intro sp-faint">Matched by channel name only: no listing at the ${escHtml(one)}'s time names it, but each channel's name does. They are almost always live, but ChannelBin cannot see exactly when it starts on them. Providers rename these channels as the day goes on, so the names are read again after every sync, and a channel whose name moves on to another ${escHtml(one)} drops off this list.</p>
+      <div class="sp-enames">${rows}</div></section>`;
   }
 
   /* The listings a word or a length kept out (app/sports_match.py::skipped_listings, mockup 59,
@@ -604,15 +619,18 @@
     const n = rows.length;
     const toggle = open
       ? '<button class="btn btn-sm sp-skip-show" data-skipped="hide" aria-expanded="true">Hide skipped listings</button>'
-      : `<button class="btn btn-sm sp-skip-show" data-skipped="show" aria-expanded="false">Show ${n} skipped ${n === 1 ? 'listing' : 'listings'}</button>`;
+      : `<button class="btn btn-sm sp-skip-show" data-skipped="show" aria-expanded="false">Show ${counted(n, 'skipped listing')}</button>`;
     const list = open ? rows.map((r) => `<div class="sp-group sp-skipped">
         <div class="sp-ghead"><span class="sp-gtitle">${escHtml(r.sub ? `${r.title}: ${r.sub}` : r.title)}</span><span class="sp-gmeta">${escHtml(r.when)}</span></div>
-        <p class="sp-why"><strong>${r.channels} ${r.channels === 1 ? 'channel' : 'channels'}</strong>. ${escHtml(r.why)}</p></div>`).join('') : '';
-    return `<h3 class="sp-h3">Skipped <span class="cnt">${n}</span></h3>
-      <p class="sp-intro">These listings name ${escHtml(data.league)}${data.matchup ? ' and both teams' : ` on this ${escHtml(data.one)}'s day`}, but ChannelBin does not count them as this ${escHtml(data.one)}, because of a word in them or their length. The words and the lengths are on the league page, under Matching your guide.</p>
-      ${toggle}${list}`;
+        <p class="sp-why"><strong>${counted(r.channels, 'channel')}</strong>. ${escHtml(r.why)}</p></div>`).join('') : '';
+    return `<section class="sp-kind"><h3 class="sp-h3">Skipped <span class="cnt">${nf(n)}</span></h3>
+      <p class="sp-intro sp-faint">These listings name ${escHtml(data.league)}${data.matchup ? ' and both teams' : ` on this ${escHtml(data.one)}'s day`}, but ChannelBin does not count them as this ${escHtml(data.one)}, because of a word in them or their length. The words and the lengths are on the league page, under Matching your guide.</p>
+      ${toggle}${list}</section>`;
   }
 
+  /* The dialog behind a game's count (dev/changelog/1845): every channel whose guide listing names
+     the game, each once, in a section per kind of listing (sports_view.listings_view()). The first
+     section's number is the count the cell leads with, and the sections add up to every channel. */
   function openListings(eventId, name, namesOnly) {
     let data = null;
     let changed = false;
@@ -620,43 +638,71 @@
     const opened = new Set();
     const modal = buildModal({
       title: namesOnly ? `${name}: event channels naming it` : `${name}: where it is in your guide`,
-      panelClass: 'sp-dialog',
+      panelClass: 'modal-xwide',
       body: '<div class="sp-dialog-body"><p class="sp-intro">Loading&hellip;</p></div>',
       footer: [{ label: 'Close', class: 'btn' }],
       onClose: () => { if (changed) refresh(); },
     });
     const body = modal.querySelector('.sp-dialog-body');
+    // A group's key: its section's kind (or "wrong") and its place there, the same in the toggle,
+    // the Wrong match and the lookup below.
+    const groupsOf = (where) => (where === 'wrong' ? data.wrong.groups : data.sections.find((x) => x.kind === where).groups);
+    const idOf = (where, g) => [where, g.start, g.title, g.sub, g.airing].join('|');
+    const groupsHtml = (where, list) => list.map((g, gi) => {
+      const id = idOf(where, g);
+      return groupHtml(g, `${where}:${gi}`, id, opened.has(id), where === 'wrong');
+    }).join('');
     const draw = () => {
       const foot = `<p class="sp-foot">Is it wrong on TheSportsDB itself, like its time or teams? <a href="${escHtml(data.tsdb_url)}" target="_blank" rel="noopener">Edit it on TheSportsDB ${icon('forward')}</a></p>`;
-      if (!data.groups.length) {
-        body.innerHTML = data.names.length
-          ? `${namesHtml(data.names, data.one)}
-            <p class="sp-intro sp-faint">If a name is wrong for this ${data.one}, press its <strong>Wrong match</strong>. Nothing is recorded, cancelled or deleted, and Undo puts it back. ChannelBin reads what the name says. It cannot see what the channel actually shows.</p>${skippedListingsHtml(data, skippedOpen)}${foot}`
-          : `<p class="sp-intro">Nothing in your guide matches it now.</p>${skippedListingsHtml(data, skippedOpen)}${foot}`;
-        return;
+      const parts = [];
+      if (data.every) {
+        parts.push(`<p class="sp-intro">Every channel whose guide listing names this ${escHtml(data.one)}: <strong>${counted(data.every, 'channel')}</strong>, each counted once, under the first of these it fits.</p>`);
+        data.sections.forEach((sec, i) => {
+          if (i && !sec.count) return;
+          const lead = i === 0 && sec.count
+            ? `<div class="sp-kind-sum">${summaryHtml(data.summary)}<button class="btn btn-sm" data-channels="${eventId}">Channel list ${icon('forward')}</button></div>` : '';
+          parts.push(`<section class="sp-kind" data-kind="${sec.kind}"><h3 class="sp-h3">${escHtml(sec.title)} <span class="cnt">${nf(sec.count)}</span></h3>
+            <p class="sp-intro sp-faint">${escHtml(sec.intro)}</p>${lead}
+            ${groupsHtml(sec.kind, sec.groups)}</section>`);
+        });
+      } else if (!data.names.length && !data.wrong.count) {
+        parts.push('<p class="sp-intro">Nothing in your guide matches it now.</p>');
       }
-      body.innerHTML = `<p class="sp-intro">These are the <strong>${data.listings} ${data.listings === 1 ? 'listing' : 'listings'}</strong> on <strong>${data.channels} ${data.channels === 1 ? 'channel' : 'channels'}</strong> in your guide that ChannelBin believes are this one, grouped by how the listing is worded. Open a group to see its channels.</p>
-        <p class="sp-intro">If ChannelBin got a group wrong, press its <strong>Wrong match</strong>. Those listings then stop counting: this count drops, ChannelBin works out the live airing and the guide's time without them, and anything that later uses this match, such as a recording's details or an auto-record rule, leaves them out. Nothing is recorded, cancelled or deleted, and Undo puts it back. Inside a group, each channel has its own Wrong match for the rare channel whose listing is wrong when the rest are right.</p>
-        <p class="sp-intro sp-faint">ChannelBin reads what the listing says. It cannot see what the channel actually shows.</p>
-        ${data.groups.map((g, gi) => groupHtml(g, gi, opened.has(gi))).join('')}
-        ${namesHtml(data.names, data.one)}${skippedListingsHtml(data, skippedOpen)}${foot}`;
+      parts.push(namesHtml(data.names, data.one));
+      if (data.wrong.count) {
+        parts.push(`<section class="sp-kind"><h3 class="sp-h3">Marked wrong <span class="cnt">${nf(data.wrong.count)}</span></h3>
+          <p class="sp-intro sp-faint">Listings you marked a wrong match. They count nowhere. Undo puts them back.</p>
+          ${groupsHtml('wrong', data.wrong.groups)}</section>`);
+      }
+      parts.push(skippedListingsHtml(data, skippedOpen), foot);
+      body.innerHTML = parts.join('');
     };
     const load = () => jsonFetch(`/api/sports/events/${eventId}/listings`).then((d) => { data = d; draw(); })
       .catch((err) => { body.innerHTML = `<p class="sp-intro">${escHtml(err.message)}</p>`; });
     body.addEventListener('click', (e) => {
       if (e.target.closest('[data-skipped]')) { skippedOpen = !skippedOpen; draw(); return; }
+      if (e.target.closest('[data-channels]')) { openGameChannels(eventId); return; }
       const toggle = e.target.closest('[data-toggle]');
       if (toggle) {
-        const gi = Number(toggle.dataset.toggle);
-        if (opened.has(gi)) opened.delete(gi); else opened.add(gi);
+        const key = toggle.dataset.toggle;
+        if (opened.has(key)) opened.delete(key); else opened.add(key);
         draw();
         return;
       }
       const btn = e.target.closest('[data-wrong]');
       if (!btn) return;
-      const ids = btn.dataset.group !== undefined
-        ? data.groups[Number(btn.dataset.group)].channels.map((c) => c.id)
-        : [Number(btn.dataset.match)];
+      let ids;
+      // A group's ids are every listing of its wording, and a channel's every listing its row
+      // names (sports_match.listing_sections()), so no listing is out of a Wrong match's reach.
+      if (btn.dataset.group !== undefined) {
+        const [where, gi] = btn.dataset.group.split(':');
+        ids = groupsOf(where)[Number(gi)].match_ids;
+      } else if (btn.dataset.row !== undefined) {
+        const [where, gi, ci] = btn.dataset.row.split(':');
+        ids = groupsOf(where)[Number(gi)].channels[Number(ci)].match_ids;
+      } else {
+        ids = [Number(btn.dataset.match)];
+      }
       const wrong = btn.dataset.wrong === '1';
       btn.disabled = true;
       jsonFetch(`/api/sports/events/${eventId}/wrong`, { method: 'POST', body: JSON.stringify({ match_ids: ids, wrong }) })
