@@ -993,6 +993,9 @@ _DEFAULTS = {
             'lead_minutes': 120,          # first pass this long before recording start
             'passing_wanted': 2,          # stop once this many have worked, each on its own account
             'max_checks': 6,              # the most checks one pass makes
+            # The HealthCheckProfile id each check runs on, None for the global settings. A
+            # league page can choose its own profile and numbers (dev/changelog/1840).
+            'profile_id': None,
         },
         # Maintenance window for recurring health checks marked recur_use_window=True
         # (app/check_window.py): the dispatcher runs them back-to-back inside this

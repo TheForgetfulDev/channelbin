@@ -677,9 +677,12 @@
         {{ field_number('channel_testing.game_check.lead_minutes', 'Game check lead time (minutes)',
            'How long before a game recording\'s start to check its channels. When too few work, it checks once more 20 minutes before the start.', gc.get('lead_minutes', 120), tier='advanced') }}
         {{ field_number('channel_testing.game_check.passing_wanted', 'Working channels to find',
-           'Stop checking once this many of the game\'s channels have worked, each on a different account: one to start on, the rest to move to.', gc.get('passing_wanted', 2), tier='advanced') }}
+           'Stop checking once this many of the game\'s channels have worked, each on a different account: one to start on, the rest to move to. A league can choose its own on its page under Sports Schedules.', gc.get('passing_wanted', 2), tier='advanced') }}
         {{ field_number('channel_testing.game_check.max_checks', 'Most checks per pass',
-           'The most channels one pass checks. Each check holds one of the account\'s connections for about a minute.', gc.get('max_checks', 6), tier='advanced') }}
+           'The most channels one pass checks. Each check holds one of the account\'s connections for about a minute. A league can choose its own on its page under Sports Schedules.', gc.get('max_checks', 6), tier='advanced') }}
+        {{ field_select('channel_testing.game_check.profile_id', 'Game check profile',
+           'The health check profile a game\'s check runs on: how long each channel is watched, how long an account rests between checks, and how hard a check tries to connect. A league can choose its own on its page under Sports Schedules.',
+           gc.get('profile_id') if gc.get('profile_id') is not none else '', game_check_profile_options, tier='advanced') }}
       </div>
       {% set win = ct.get('window', {}) %}
       <div data-sub="window">

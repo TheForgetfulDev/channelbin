@@ -828,7 +828,7 @@ class OwnPlanTests(_Game):
     def test_a_long_run_gives_the_tester_up_when_a_recordings_check_is_due(self):
         self.wide(5)
         calls = iter([False, False, True])
-        with mock.patch.object(sched, 'tester_wanted_soon', side_effect=lambda: next(calls, True)):
+        with mock.patch.object(sched, 'tester_wanted_soon', side_effect=lambda **kw: next(calls, True)):
             words = self.start(rule=game_check.RULE_CHECKS, count=5)
         self.assertEqual(len(self.checked), 2)
         self.assertIn("leave the tester free for a recording's check", words)
@@ -947,6 +947,25 @@ class TesterWantedSoonTests(_Game):
         with self.jobs('precheck_5'):
             self.assertTrue(sched.tester_wanted_soon())
 
+    def test_a_recordings_own_jobs_can_be_left_out(self):
+        """A recording's check on its league's own numbers asks whether to give the tester up, and
+        its own pre-check is not a reason to (dev/changelog/1840)."""
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        self.link(rid)
+        self.t.sandbox_config({'channel_testing': {'pre_check': {'enabled': True}}})
+        with self.jobs(f'precheck_{rid}', f'gamecheck_{rid}'):
+            self.assertTrue(sched.tester_wanted_soon())
+            self.assertFalse(sched.tester_wanted_soon(exclude_recording=rid))
+        with self.jobs(f'precheck_{rid}', 'precheck_77'):
+            self.assertTrue(sched.tester_wanted_soon(exclude_recording=rid), "another recording's still counts")
+
+    def test_a_health_check_can_be_left_out(self):
+        """A recording's own check asks about recordings' checks only (dev/changelog/1840)."""
+        with self.jobs('od_job_4'):
+            self.assertTrue(sched.tester_wanted_soon())
+            self.assertFalse(sched.tester_wanted_soon(health_checks=False))
+
     def test_a_game_check_counts_only_for_a_recording_of_a_game(self):
         lone, _wide = self.supercars()
         rid = self.recording(lone)
@@ -1048,7 +1067,8 @@ class CheckRouteTests(_Game):
         got = self.t.app.test_client().get(f'/api/sports/events/{self.event.id}/check').get_json()
         self.assertTrue(got['success'])
         self.assertEqual([p['name'] for p in got['profiles']], ['Global defaults (no profile)', 'Quick'])
-        self.assertEqual(got['defaults'], {'rule': 'accounts', 'count': 2, 'accounts': 2, 'max_checks': 6})
+        self.assertEqual(got['defaults'], {'rule': 'accounts', 'count': 2, 'accounts': 2, 'max_checks': 6,
+                                           'profile_id': None})
         self.assertEqual(got['reach']['channels'], 4)
         self.assertEqual(got['reach']['accounts'], 4)
         self.assertEqual(got['reach']['why'], '')
@@ -1340,6 +1360,325 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(job.next_run_time.replace(tzinfo=None), future - timedelta(minutes=120))
         sched.unschedule_recording(rec.id)
         self.assertIsNone(sched.get_scheduler().get_job(f'gamecheck_{rec.id}'))
+
+
+class _LeaguePlanRig(_Game):
+    """A league that chooses its own profile and numbers for its check before a game."""
+
+    LEAGUE = 9201
+
+    def own(self, **changes):
+        from app import sports_times
+        sports_times.set_league(self.LEAGUE, changes)
+
+    def profile(self, name='Quick', duration=5, wait=2):
+        from app.database import HealthCheckProfile
+        p = HealthCheckProfile(name=name, test_duration_seconds=duration, wait_between_channels_seconds=wait)
+        db.session.add(p)
+        db.session.commit()
+        return p.id
+
+    def run_seeing(self, rid):
+        """run_check, keeping the settings each test ran on."""
+        self.settings_seen = []
+
+        def fake(app, channel_id, *a, **kw):
+            self.settings_seen.append(kw.get('settings'))
+            return self._fake_test(app, channel_id)
+
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake), \
+                mock.patch.object(channel_tester, '_interruptible_sleep'), \
+                mock.patch.object(sched, 'reschedule_game_check',
+                                  side_effect=lambda r, at: self.rescheduled.append((r, at))):
+            channel_tester.run_game_check(self.t.app, rid)
+        db.session.expire_all()
+
+    def detail(self, rid):
+        ev = RecordingEvent.query.filter(RecordingEvent.recording_id == rid, RecordingEvent.event_type.in_(
+            [PRE_CHECK_PASSED, PRE_CHECK_FAILED, PRE_CHECK_SKIPPED])).one()
+        return ev.detail
+
+
+class LeaguePlanTests(_LeaguePlanRig):
+    """The automatic check before a game on its league's own profile and numbers, or the defaults
+    in Settings (dev/changelog/1840): a recording's own check and the check of a game nobody
+    records both take them, the profile's settings reach each test and the time a check needs
+    before the start, a profile gone since it was chosen runs on the global settings and says so,
+    and a league's own numbers give the tester up to other work but never to the recording's own."""
+
+    def test_a_recordings_check_goes_as_far_as_its_leagues_own_numbers(self):
+        """The default stops once two work on two accounts; the league asked for three checks."""
+        lone, wide = self.supercars()
+        rid = self.recording(lone)
+        self.own(check_plan={'rule': game_check.RULE_CHECKS, 'count': 3})
+        self.run_seeing(rid)
+        self.assertEqual(self.checked, [lone.id, wide[0].id, wide[1].id])
+        self.assertIn('set to check 3 channels', self.detail(rid))
+        self.assertIn('on the global health check settings', self.detail(rid))
+
+    def test_without_choices_of_its_own_a_league_runs_on_the_defaults_and_says_nothing_of_them(self):
+        lone, wide = self.supercars()
+        rid = self.recording(lone)
+        self.run_seeing(rid)
+        self.assertEqual(self.checked, [lone.id, wide[0].id])
+        self.assertTrue(all(s is None for s in self.settings_seen))
+        self.assertNotIn('It ran on', self.detail(rid))
+
+    def test_a_recordings_check_runs_on_its_leagues_profile(self):
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        self.own(check_profile=self.profile())
+        self.run_seeing(rid)
+        self.assertTrue(self.settings_seen)
+        for s in self.settings_seen:
+            self.assertEqual((s['test_duration_seconds'], s['wait_between_channels_seconds']), (5, 2))
+        self.assertIn('It ran on the health check profile "Quick"', self.detail(rid))
+
+    def test_settings_default_profile_reaches_a_league_on_the_default(self):
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        pid = self.profile()
+        self.t.sandbox_config({'channel_testing': {'game_check': {'profile_id': pid}}})
+        self.run_seeing(rid)
+        self.assertTrue(all(s['test_duration_seconds'] == 5 for s in self.settings_seen))
+
+    def test_a_league_can_choose_the_global_settings_over_a_default_profile(self):
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        self.t.sandbox_config({'channel_testing': {'game_check': {'profile_id': self.profile()}}})
+        self.own(check_profile=game_check.PROFILE_GLOBAL)
+        self.run_seeing(rid)
+        self.assertTrue(self.settings_seen)
+        self.assertTrue(all(s is None for s in self.settings_seen))
+
+    def test_the_profiles_length_decides_whether_there_is_time_before_the_start(self):
+        """The recording starts 1 h 55 min out; a profile that watches each channel for two hours
+        cannot finish a check before it, where the global settings' one second can."""
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        self.own(check_profile=self.profile('Marathon', duration=7200))
+        self.run_seeing(rid)
+        self.assertEqual(self.checked, [])
+        self.assertIn('Not enough time before the recording starts', self.detail(rid))
+
+    def test_a_profile_gone_since_it_was_chosen_runs_on_the_global_settings_and_says_so(self):
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        self.own(check_profile=999)
+        self.run_seeing(rid)
+        self.assertTrue(self.checked)
+        self.assertTrue(all(s is None for s in self.settings_seen))
+        self.assertIn('since the profile chosen for it was deleted', self.detail(rid))
+
+    def test_its_own_numbers_give_way_only_to_another_recordings_check(self):
+        """Never to its own recording's jobs, and never to a health check, which can wait."""
+        lone, wide = self.supercars()
+        rid = self.recording(lone)
+        self.own(check_plan={'rule': game_check.RULE_CHECKS, 'count': 4})
+        asked = []
+
+        def wanted(**kw):
+            asked.append(kw)
+            return len(asked) >= 2
+
+        with mock.patch.object(sched, 'tester_wanted_soon', side_effect=wanted):
+            self.run_seeing(rid)
+        self.assertEqual(self.checked, [lone.id, wide[0].id])
+        self.assertTrue(asked and all(a == {'exclude_recording': rid, 'health_checks': False} for a in asked))
+        self.assertIn("leave the tester free for a recording's check", self.detail(rid))
+        self.assertTrue(self.rescheduled, 'a pass that gave way is checked again before the start')
+
+
+    def test_the_default_numbers_never_give_the_tester_up(self):
+        lone, wide = self.supercars()
+        rid = self.recording(lone)
+        with mock.patch.object(sched, 'tester_wanted_soon', return_value=True) as wanted:
+            self.run_seeing(rid)
+        wanted.assert_not_called()
+        self.assertEqual(self.checked, [lone.id, wide[0].id])
+
+    def test_the_check_of_a_game_nobody_records_takes_the_leagues_plan(self):
+        _lone, wide = self.supercars()
+        pid = self.profile()
+        self.own(check_plan={'rule': game_check.RULE_CHECKS, 'count': 3}, check_profile=pid)
+        seen = []
+
+        def fake(app, channel_id, *a, **kw):
+            seen.append(kw.get('settings'))
+            return self._fake_test(app, channel_id)
+
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake), \
+                mock.patch.object(channel_tester, '_interruptible_sleep'), \
+                mock.patch.object(sched, 'tester_wanted_soon', return_value=False):
+            self.assertIsNone(channel_tester.start_game_check(self.t.app, self.event.id, wait=True, manual=False))
+        db.session.expire_all()
+        self.assertEqual(len(self.checked), 3)
+        self.assertTrue(all(s['test_duration_seconds'] == 5 for s in seen))
+        words = game_check.last_pass(db.session.get(SportsEvent, self.event.id))['summary']
+        self.assertIn('before it starts', words)
+        self.assertIn('It ran on the health check profile "Quick", set to check 3 channels.', words)
+
+    def test_a_persons_health_check_opens_on_the_leagues_choices(self):
+        self.supercars()
+        pid = self.profile()
+        self.own(check_plan={'rule': game_check.RULE_WORKING, 'count': 3, 'max_checks': 9}, check_profile=pid)
+        got = self.t.app.test_client().get(f'/api/sports/events/{self.event.id}/check').get_json()
+        self.assertEqual(got['defaults'], {'rule': 'working', 'count': 3, 'accounts': 1, 'max_checks': 9,
+                                           'profile_id': pid})
+        self.assertEqual(got['opens_on'], "It opens on Pretend Racing's own settings for its check before a race.")
+
+    def test_a_persons_health_check_on_the_defaults_says_nothing_of_them(self):
+        self.supercars()
+        got = self.t.app.test_client().get(f'/api/sports/events/{self.event.id}/check').get_json()
+        self.assertEqual(got['opens_on'], '')
+
+
+class LeaguePlanLastPassTests(_LeaguePlanRig):
+    """A recording starting 17 minutes out: its check is the last pass, and nothing checks again
+    after it, so on its league's own numbers it keeps the tester to the end (dev/changelog/1840)."""
+
+    lead = timedelta(minutes=22)
+
+    def test_its_last_pass_never_gives_way(self):
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        self.own(check_plan={'rule': game_check.RULE_CHECKS, 'count': 4})
+        with mock.patch.object(sched, 'tester_wanted_soon', return_value=True) as wanted:
+            self.run_seeing(rid)
+        wanted.assert_not_called()
+        self.assertEqual(len(self.checked), 4)
+        self.assertEqual(self.rescheduled, [])
+
+
+
+class LeaguePlanRouteTests(_Game):
+    """Where a league's choices and the default profile are set, and what a deleted profile leaves
+    behind (dev/changelog/1840, mockup 74). Enforcement is the server's: every route refuses what
+    the dialogs refuse."""
+
+    def setUp(self):
+        super().setUp()
+        from app.database import HealthCheckProfile
+        self.client = self.t.app.test_client()
+        db.session.add(HealthCheckProfile(name='Quick', test_duration_seconds=5, wait_between_channels_seconds=15))
+        db.session.commit()
+        self.pid = HealthCheckProfile.query.filter_by(name='Quick').one().id
+        self.league_id = self.event.league_id
+        self.url = f'/api/sports/leagues/{self.league_id}/game-times'
+
+    def rule(self):
+        from app import sports_times
+        return sports_times.Rules().of(9201)
+
+    def test_the_plan_dialog_reads_the_default_and_the_leagues_own(self):
+        got = self.client.get(f'/api/sports/leagues/{self.league_id}/check-plan').get_json()
+        self.assertEqual(got['default'], {'rule': 'accounts', 'count': 2, 'accounts': 2, 'max_checks': 6})
+        self.assertIsNone(got['own'])
+        self.assertEqual(got['default_words'], 'Until 2 work on different accounts, at most 6 checks.')
+        self.assertEqual(got['settings_url'], '/settings?q=channel_testing.game_check')
+        self.assertIn("a race's channels goes before it starts, for Pretend Racing", got['intro'])
+        plan = {'rule': 'accounts', 'count': 4, 'accounts': 3, 'max_checks': 12}
+        self.assertEqual(self.client.put(self.url, json={'check_plan': plan}).status_code, 200)
+        got = self.client.get(f'/api/sports/leagues/{self.league_id}/check-plan').get_json()
+        self.assertEqual(got['own'], plan)
+        self.assertEqual(got['own_words'], 'Until 4 work on at least 3 accounts, at most 12 checks.')
+        self.assertEqual(self.client.get('/api/sports/leagues/99999/check-plan').status_code, 404)
+
+    def test_a_plan_the_dialog_would_refuse_is_refused_here_too(self):
+        r = self.client.put(self.url, json={'check_plan': {'rule': 'working', 'count': 4, 'max_checks': 3}})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('takes at least 4 checks', r.get_json()['error'])
+        r = self.client.put('/api/sports/game-times', json={'check_plan': {'rule': 'checks', 'count': 2}})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('Settings, under Health Checks', r.get_json()['error'])
+        self.assertIsNone(self.rule().check_plan)
+
+    def test_the_profile_row_saves_an_id_the_global_settings_or_the_default(self):
+        self.assertEqual(self.client.put(self.url, json={'check_profile': str(self.pid)}).status_code, 200)
+        self.assertEqual(self.rule().check_profile, self.pid)
+        self.assertEqual(self.client.put(self.url, json={'check_profile': 'global'}).status_code, 200)
+        self.assertEqual(self.rule().check_profile, 'global')
+        self.assertEqual(self.client.put(self.url, json={'check_profile': ''}).status_code, 200)
+        self.assertIsNone(self.rule().check_profile)
+        r = self.client.put(self.url, json={'check_profile': '999'})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('no longer exists', r.get_json()['error'])
+        self.assertEqual(self.client.put(self.url, json={'check_profile': 'quick'}).status_code, 400)
+
+    def test_settings_default_profile_is_checked_on_the_server(self):
+        from app.config import load_config
+        path = 'channel_testing.game_check.profile_id'
+
+        def save(value):
+            return self.client.post('/api/settings/field', json={'path': path, 'value': value})
+        self.assertEqual(save(str(self.pid)).status_code, 200)
+        self.assertEqual(load_config()['channel_testing']['game_check']['profile_id'], self.pid)
+        self.assertEqual(save('999').status_code, 400)
+        self.assertEqual(save('quick').status_code, 400)
+        self.assertEqual(save('').status_code, 200)
+        self.assertIsNone(load_config()['channel_testing']['game_check']['profile_id'])
+
+    def test_deleting_a_profile_takes_it_out_of_the_default_and_every_league(self):
+        from app.config import load_config
+        self.client.post('/api/settings/field', json={'path': 'channel_testing.game_check.profile_id',
+                                                      'value': str(self.pid)})
+        self.client.put(self.url, json={'check_profile': str(self.pid), 'go_by': 'guide'})
+        page = self.client.get('/health-check-profiles').get_data(as_text=True)
+        # tojson writes an apostrophe as the escape \u0027.
+        self.assertIn(f'"{self.pid}": ["every league\\u0027s check before a game", '
+                      f'"Pretend Racing\\u0027s check before a game"]', page)
+        self.assertEqual(self.client.delete(f'/api/health-check-profiles/{self.pid}').status_code, 200)
+        self.assertIsNone(load_config()['channel_testing']['game_check']['profile_id'])
+        self.assertIsNone(self.rule().check_profile)
+        self.assertEqual(self.rule().go_by, 'guide', "the league's other answers stay")
+
+    def test_the_games_channel_list_goes_by_the_leagues_numbers(self):
+        """The list's running line falls back to `max_checks`; a league's own plan sets it."""
+        self.supercars()
+        self.client.put(self.url, json={'check_plan': {'rule': 'working', 'count': 3, 'max_checks': 9}})
+        got = self.client.get(f'/api/sports/events/{self.event.id}/channels').get_json()
+        self.assertEqual((got['wanted'], got['max_checks']), (3, 9))
+
+    def test_settings_names_a_default_profile_that_is_gone(self):
+        self.t.sandbox_config({'channel_testing': {'game_check': {'profile_id': 999}}})
+        page = self.client.get('/settings').get_data(as_text=True)
+        self.assertIn('<option value="999" selected>A deleted profile (checks run on the global defaults)</option>',
+                      page)
+        sports = self.client.get('/sports').get_data(as_text=True)
+        self.assertIn('since the profile chosen in Settings was deleted', sports)
+
+    def test_a_delete_that_cannot_clear_config_deletes_nothing(self):
+        from app.database import HealthCheckProfile
+        self.client.put(self.url, json={'check_profile': str(self.pid)})
+        with mock.patch('app.config.save_config', side_effect=OSError('read-only file system')):
+            r = self.client.delete(f'/api/health-check-profiles/{self.pid}')
+        self.assertEqual(r.status_code, 500)
+        self.assertIn('was not deleted', r.get_json()['error'])
+        db.session.expire_all()
+        self.assertIsNotNone(db.session.get(HealthCheckProfile, self.pid))
+        self.assertEqual(self.rule().check_profile, self.pid)
+
+    def test_the_league_card_carries_both_rows_and_sports_schedules_names_its_choices(self):
+        page = self.client.get(f'/sports/{self.league_id}').get_data(as_text=True)
+        self.assertIn('data-gt-field="check_profile"', page)
+        self.assertIn('<option value="" selected>Default (Global defaults)</option>', page)
+        self.assertIn('The global health check settings watch each channel for 1 s', page)
+        self.assertIn(f'data-check-plan="/api/sports/leagues/{self.league_id}/check-plan"', page)
+        self.assertIn('Until 2 work on different accounts, at most 6 checks.', page)
+        self.assertIn('as far as How far the check goes, below, says.', page)
+        self.assertIn('href="/settings?q=channel_testing.game_check" target="_blank"', page)
+        self.client.put(self.url, json={'check_profile': str(self.pid),
+                                        'check_plan': {'rule': 'working', 'count': 3, 'max_checks': 9}})
+        page = self.client.get(f'/sports/{self.league_id}').get_data(as_text=True)
+        self.assertIn(f'<option value="{self.pid}" selected>Quick</option>', page)
+        self.assertIn('Quick watches each channel for 5 s and rests an account 15 s between checks.', page)
+        self.assertIn('Until 3 work, at most 9 checks. A recording', page)
+        self.assertIn('Default: until 2 work on different accounts, at most 6 checks, set in', page)
+        sports = self.client.get('/sports').get_data(as_text=True)
+        self.assertIn('Pretend Racing (checks on Quick, checks until 3 work, at most 9 checks)', sports)
+        self.assertNotIn('data-gt-field="check_profile"', sports)
+        self.assertIn('until 2 work on different accounts, at most 6 checks, on the global health check settings.',
+                      sports)
 
 
 if __name__ == '__main__':

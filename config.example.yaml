@@ -578,6 +578,9 @@ channel_testing:
     lead_minutes: 120                    # first pass this long before the recording starts
     passing_wanted: 2                    # stop once this many worked, each on a different account
     max_checks: 6                        # the most checks one pass makes
+    profile_id: null                     # the health check profile each check runs on; null = the
+                                         # global settings. A league page can choose its own
+                                         # profile and how far its check goes
   window:
     # Maintenance window for recurring health checks that ask to use it. They run
     # back-to-back inside this clock range (in the display timezone) instead of at an exact

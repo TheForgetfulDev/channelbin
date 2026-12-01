@@ -1047,6 +1047,10 @@
     if (cell) { sortBy(cell.dataset.sort); return; }
     const field = e.target.closest('[data-sortfield]');
     if (field) { closeMenus(); sortBy(field.dataset.sortfield); return; }
+    // A league's own plan for its check before a game (dev/changelog/1840): saved in one PUT to
+    // the card's game-times address, then the card redrawn like any of its rows.
+    const plan = e.target.closest('[data-gt-url] [data-check-plan]');
+    if (plan) { openCheckPlan(plan.dataset.checkPlan, plan.closest('[data-gt-url]').dataset.gtUrl, refresh); return; }
     const act = e.target.closest('[data-act]');
     if (!act) return;
     closeMenus();
