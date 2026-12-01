@@ -431,12 +431,14 @@ class ListingsAndWrongMatchTests(LeaguePageCase):
             db.session.add(SportsTeam(tsdb_id=tid, full_name=full, names=json.dumps([full, nick]),
                                       city=full[:-len(nick)].strip(), last_looked_up=datetime.utcnow()))
         db.session.add(SportsState(id=1))
-        # Near TheSportsDB's start and on more channels, so only marking it wrong moves the start off it.
+        # Near TheSportsDB's start and the only listing naming both teams, so only marking it wrong
+        # moves the start off it: one at TheSportsDB's time naming them would take the start itself
+        # (dev/changelog/1846), so that one names the teams by city.
         stray = soon + timedelta(minutes=60)
         for c in ch[:2]:
             make_epg_entry(c, title='PFL Football', sub_title='Harborview Gulls at Ironvale Bears', start_time=stray,
                            duration_minutes=180)
-        make_epg_entry(ch[2], title='PFL Football', sub_title='Harborview Gulls at Ironvale Bears', start_time=soon,
+        make_epg_entry(ch[2], title='PFL Football', sub_title='Harborview at Ironvale', start_time=soon,
                        duration_minutes=180)
         db.session.commit()
         sports_match.run(now=soon - timedelta(hours=1), pause=0)

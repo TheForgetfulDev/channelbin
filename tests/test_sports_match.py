@@ -1628,9 +1628,10 @@ class OneChannelCountTests(MatchCase):
     def test_during_the_game_the_count_follows_the_walk(self):
         """The walk's horizon runs from now once the game has started, and a listing that is over is
         not walked: the count does the same, so a listing starting 20 minutes in is counted at the
-        half and never named as a group's."""
+        half and never named as a group's. TheSportsDB gives no time here: with one, a listing at it
+        makes the one 20 minutes in weak (dev/changelog/1846)."""
         from app import game_check, recorder
-        event = self.game(2, 1)
+        event = self.game(2, 1, start=None)
         on_time = self.block(KICKOFF, 2)
         late = self.block(KICKOFF + timedelta(minutes=20), 1)
         self.run_match()
@@ -1740,9 +1741,10 @@ class OneChannelCountTests(MatchCase):
     def test_a_strong_listing_past_the_horizon_is_listed_at_another_time(self):
         """Live and strong, but starting past the guide start's 15 minutes: not carrying yet, and the
         cell says "are listed at another time" so "live" keeps one meaning on the line; once its
-        start is 15 minutes away it carries the game."""
+        start is 15 minutes away it carries the game. TheSportsDB gives no time here: with one, a
+        listing at it makes the later one weak (dev/changelog/1846)."""
         from app import sports_view
-        event = self.game(2, 1)
+        event = self.game(2, 1, start=None)
         self.block(KICKOFF, 3)
         later = self.block(KICKOFF + timedelta(minutes=60), 2)
         self.run_match()
@@ -1815,6 +1817,75 @@ class OneChannelCountTests(MatchCase):
         self.block(KICKOFF + timedelta(minutes=30), 1)
         self.run_match()
         self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF + timedelta(minutes=60), 3))
+
+    def assert_on_time_start(self, event, wide, on_time):
+        self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF, 2))
+        self.assertEqual({m.strength for m in self.matches(event) if m.channel_id in {c.id for c in wide}},
+                         {SPORTS_MATCH_WEAK})
+        self.assertEqual(sports_match.carrying_channel_ids(event.id, NOW), {c.id for c in on_time})
+
+    def test_an_untrusted_leagues_wide_early_block_does_not_take_the_start(self):
+        """dev/docs/BUGS.md 2026-12-01 @ 05:49:38 PM: in a league not trusted nothing made the 7:00 PM block
+        weak, so it named both teams, voted, and took Chiefs at Rams' start from the 8:15 PM listing
+        Record takes. A listing at TheSportsDB's time checks the game's time in that league too."""
+        event = self.game(2, 1)
+        wide = self.block(KICKOFF - timedelta(minutes=75), 5, minutes=315)
+        on_time = self.block(KICKOFF, 2)
+        self.run_match()
+        self.assertFalse(sports_match.league_trusted(self.football))
+        self.assert_on_time_start(event, wide, on_time)
+        early = next(m for m in self.matches(event) if m.channel_id == wide[0].id)
+        self.assertIn('starting 75 minutes early', early.reason)
+
+    def test_the_start_holds_on_the_next_run_once_the_league_has_too_few_games(self):
+        """dev/docs/BUGS.md 2026-12-01 @ 05:49:38 PM: a run stores the league's real trust sample (here 1 game,
+        too few to trust), and the next run gave the start to the wide block, which then counted
+        against the league's trust: a loop. Each run keeps 8:15, and it counts as agreeing."""
+        event, wide, on_time, _replay = self.chiefs_at_rams()
+        self.assert_on_time_start(event, wide, on_time)
+        self.assertFalse(sports_match.league_trusted(self.football))
+        self.run_match()
+        self.assert_on_time_start(event, wide, on_time)
+        self.assertEqual((self.football.trust_sample, self.football.trust_agreed), (1, 1))
+
+    def test_an_untrusted_leagues_few_on_time_listings_do_not_outweigh_a_wide_one(self):
+        """dev/docs/BUGS.md 2026-12-01 @ 05:49:38 PM: Texans at Steelers had 2 channels at TheSportsDB's 8:20 PM
+        and 113 listing it from 8:10. Under ON_TIME_MIN_SHARE of the other start's channels, the
+        listings at TheSportsDB's time do not check a league not trusted: the most channels win and
+        stay strong. At the share they do."""
+        event = self.game(2, 1)
+        wide = self.block(KICKOFF - timedelta(minutes=10), 11)
+        self.block(KICKOFF, 1)
+        self.run_match()
+        self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF - timedelta(minutes=10), 11))
+        self.assertEqual({m.strength for m in self.matches(event)}, {SPORTS_MATCH_STRONG})
+        self.assertEqual(len(sports_match.carrying_channel_ids(event.id, NOW)), 12)
+        self.block(KICKOFF, 1)
+        self.run_match()
+        self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF, 2))
+        self.assertEqual({m.strength for m in self.matches(event) if m.channel_id in {c.id for c in wide}},
+                         {SPORTS_MATCH_WEAK})
+
+    def test_a_trusted_leagues_on_time_listing_checks_its_time_on_any_share(self):
+        """Characterization of dev/changelog/1837, which the share floor leaves alone: in a trusted
+        league one listing at TheSportsDB's time takes the start from 11 listing it 10 minutes early."""
+        self.trust(self.football)
+        event = self.game(2, 1)
+        self.block(KICKOFF - timedelta(minutes=10), 11)
+        self.block(KICKOFF, 1)
+        self.run_match()
+        self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF, 1))
+
+    def test_an_untrusted_league_with_nothing_at_its_time_never_weakens_a_listing_for_it(self):
+        """With no listing at TheSportsDB's time nothing checks it in a league not trusted: the most
+        channels win, and a listing at another start stays strong."""
+        event = self.game(2, 1)
+        self.block(KICKOFF + timedelta(minutes=60), 3)
+        other = self.block(KICKOFF + timedelta(minutes=30), 1)
+        self.run_match()
+        self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF + timedelta(minutes=60), 3))
+        self.assertEqual({m.strength for m in self.matches(event) if m.channel_id == other[0].id},
+                         {SPORTS_MATCH_STRONG})
 
     def test_a_group_that_walks_other_channels_says_so(self):
         """A group's member with Recording off lists the game and is not walked; one that does not list
