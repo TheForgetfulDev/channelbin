@@ -43,6 +43,7 @@ const row = (id, extra = {}) => ({ id, name: `Local ${id}`, category: 'Locals', 
   out: id === 13 ? 'Health checks are off for this channel.' : '', own: false, ...extra });
 const list = (channels, extra = {}) => ({ success: true, game: 'Gulls at Bears', one: 'game', channels,
   plan: 'Nothing checks these channels on its own: its league checks recorded games, and this game is not one of them. Run a health check to check them now.',
+  note: 'The league page counts 15 channels carrying this game. 1 channel that lists it is left out: its channel group has Recording off for it.',
   last: null, running: null, wanted: 2, max_checks: 6, ...extra });
 const ANSWERS = {
   1: { success: true, game: 'Gulls at Bears', one: 'game', same: true,
@@ -61,7 +62,8 @@ const ANSWERS = {
 const SETTINGS = { test_duration_seconds: 30, wait_between_channels_seconds: 30, screenshots_enabled: true,
   connect_retries: 2, connect_timeout_seconds: 15, connect_retry_delay_seconds: 10 };
 const SETUP = { success: true, game: 'Gulls at Bears', one: 'game',
-  reach: { channels: 13, accounts: 2, order: Array.from({ length: 13 }, (_, i) => (i % 2 ? 2 : 1)), left_out: 1, why: '' },
+  reach: { channels: 13, accounts: 2, order: Array.from({ length: 13 }, (_, i) => (i % 2 ? 2 : 1)), left_out: 1, why: '',
+    note: 'The league page counts 14 channels carrying this game. 1 more channel comes from your channel groups, though its own guide does not list it at that time.' },
   profiles: [{ id: null, name: 'Global defaults (no profile)', settings: SETTINGS, from_default: Object.keys(SETTINGS) },
     { id: 7, name: 'Quick <check>', settings: { ...SETTINGS, test_duration_seconds: 5 }, from_default: ['wait_between_channels_seconds'] }],
   profiles_url: '/health-check-profiles', defaults: { rule: 'accounts', count: 2, accounts: 2, max_checks: 6 },

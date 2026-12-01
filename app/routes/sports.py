@@ -558,12 +558,13 @@ def event_channels(event_id):
     cfg = load_config()
     league = db.session.get(SportsLeague, event.league_id)
     one = sports_view.event_noun(league, event)
-    listed = gc.channel_list(event, cfg, datetime.utcnow(), rec)
+    listed = gc.channel_list(event, cfg, datetime.utcnow(), rec, one)
     last = gc.last_pass(event)
     opts = gc.settings(cfg)
     held = gc.held_recording_ids(event)
     return jsonify({
         'success': True, 'game': listed['game'], 'one': one, 'channels': listed['channels'],
+        'note': listed['note'],
         # The league's two quality choices over this game's channels (app/game_quality.py,
         # dev/changelog/1807), and where they are set.
         'quality': ({**listed['quality'],
