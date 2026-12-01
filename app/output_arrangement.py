@@ -1097,7 +1097,7 @@ def forget_items(feed_ids=(), league_ids=()) -> None:
     channel: their ids can be handed out again, and an item left behind would give the next row
     with that id this one's place. Mutates without committing; reconcile() deletes any it still
     finds as a second net."""
-    from .output_feed import forget_lineup_ids, lineup_key
+    from .output_feed import forget_lineup_ids, league_pick, lineup_key
     keys = sorted({lineup_key(f) for f in feed_ids})
     leagues = sorted(set(league_ids))
     for kind, ids in ((OUTPUT_ITEM_FEED, keys), (OUTPUT_ITEM_LEAGUE, leagues)):
@@ -1106,8 +1106,10 @@ def forget_items(feed_ids=(), league_ids=()) -> None:
         going = OutputItem.query.filter(OutputItem.item_kind == kind, OutputItem.item_id.in_(ids))
         _forget_items_for_logins(i for (i,) in going.with_entities(OutputItem.id))
         going.delete(synchronize_session=False)
-    if keys:
-        forget_lineup_ids(keys)
+    # A league picked whole in a login's list goes too (dev/changelog/1842), for the same reason.
+    picks = keys + [league_pick(i) for i in leagues]
+    if picks:
+        forget_lineup_ids(picks)
 
 
 def carry_item(old_feed_id: int, new_feed_id: int) -> None:

@@ -493,6 +493,8 @@
       + `<input type="checkbox" value="${r.id}"${picked.has(r.id) ? ' checked' : ''}> <span>${escHtml(r.name)}`
       + `${r.sent_as ? ` <span class="text-muted">sent as ${escHtml(r.sent_as)}</span>` : ''}`
       + `${r.swapped ? ' <span class="text-muted">and its swapped copy</span>' : ''}`
+      // A league's numbered channels are one choice, its id the league's pick (dev/changelog/1842).
+      + `${r.league ? ` <span class="text-muted">${escHtml(r.league)}</span>` : ''}`
       + `${r.off ? ` <span class="text-warning">${escHtml(r.off)}</span>` : ''}</span></label>`;
     const list = Array.from(byCat, ([cat, rows]) => `<div data-lu-cat><div class="of-lu-head">${escHtml(cat)}</div>`
       + `${rows.map(rowHtml).join('')}</div>`).join('');
@@ -503,7 +505,7 @@
       <label class="fp-radio"><input type="radio" name="of-lu-mode" value="all"${checked('all')}> Everything on the output
         <span class="text-muted">Every channel you offer, and any you add to the output later.</span></label>
       <label class="fp-radio"><input type="radio" name="of-lu-mode" value="only"${checked('only')}> Only the channels I pick
-        <span class="text-muted">A channel added to the output later is not added here. A picture-in-picture channel shows its two pictures whatever channels they come from.</span></label>
+        <span class="text-muted">A channel added to the output later is not added here, except a numbered channel of a league you picked. A picture-in-picture channel shows its two pictures whatever channels they come from.</span></label>
       <label class="fp-radio"><input type="radio" name="of-lu-mode" value="except"${checked('except')}> Everything except the channels I pick
         <span class="text-muted">A channel added to the output later is included. A picture-in-picture channel you pick here takes its swapped copy with it.</span></label>
       <div class="of-lu-pick"${d.mode === 'all' ? ' hidden' : ''}>
@@ -515,6 +517,7 @@
       <p class="card-note">Their IPTV player shows the change the next time it loads its channel list. A play of a channel you take out is cut now.</p></div>`;
     const overlay = buildModal({
       title: `Channels for ${tr.dataset.name}`,
+      panelClass: 'modal-xwide',
       body,
       footer: [
         { label: 'Cancel', class: 'btn' },
@@ -585,6 +588,7 @@
       <p class="card-note">Their IPTV player shows the change the next time it loads its channel list. A play from an account you take out is cut now. A recording still takes a connection from any of these plays when it needs one.</p></div>`;
     const overlay = buildModal({
       title: `Accounts for ${tr.dataset.name}`,
+      panelClass: 'modal-xwide',
       body,
       footer: [
         { label: 'Cancel', class: 'btn' },

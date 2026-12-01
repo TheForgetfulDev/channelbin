@@ -838,6 +838,136 @@ class LineupExceptPageTests(_ExceptCase):
         self.assertIn('>Everything<', logins)
 
 
+class _LeagueCase(_ExceptCase):
+    """A league followed whole with two numbered sports channels, and a followed team's channel
+    in it. A login picks the league's numbered channels as one choice, never a number
+    (output_feed.league_pick(), dev/changelog/1842)."""
+
+    def setUp(self):
+        super().setUp()
+        from app.database import SportsFeedChannel, SportsFollow, SportsLeague, SportsTeam
+        self.league = SportsLeague(tsdb_id=9001, name='Pretend League', sport='Pretend Ball',
+                                   current_season='2099', feed_league_channels=True)
+        db.session.add(self.league)
+        db.session.add(SportsTeam(tsdb_id=101, full_name='Ironvale Bears', names=json.dumps(['Ironvale Bears'])))
+        db.session.flush()
+        db.session.add(SportsFollow(league_id=self.league.id, team_tsdb_id=0, rule_id=0))
+        db.session.add(SportsFollow(league_id=self.league.id, team_tsdb_id=101, rule_id=0))
+        rows = [SportsFeedChannel(league_id=self.league.id, number=n) for n in (1, 2)]
+        team = SportsFeedChannel(league_id=self.league.id, team_tsdb_id=101, enabled=True)
+        db.session.add_all(rows + [team])
+        db.session.commit()
+        self.numbered = [feed.feed_id_for_sports(r.id) for r in rows]
+        self.fid_team = feed.feed_id_for_sports(team.id)
+        self.pick = feed.league_pick(self.league.id)
+
+    def add_number(self, n):
+        from app.database import SportsFeedChannel
+        row = SportsFeedChannel(league_id=self.league.id, number=n)
+        db.session.add(row)
+        db.session.commit()
+        return feed.feed_id_for_sports(row.id)
+
+    def dialog(self):
+        return self.client.get(f'/api/iptv-output/logins/{self.login.id}/channels').get_json()
+
+
+class LeaguePickTests(_LeagueCase):
+    def test_a_league_picked_gets_every_number_and_one_added_later_and_not_its_teams(self):
+        self.set_lineup([self.pick])
+        later = self.add_number(3)
+        login = self.friend()
+        for fid in self.numbered + [later]:
+            self.assertTrue(login.offers(fid), fid)
+        self.assertFalse(login.offers(self.fid_team), "a team's channel is its own choice")
+        self.assertFalse(login.offers(self.fid_alpha))
+
+    def test_a_league_left_out_leaves_out_every_number_and_one_added_later(self):
+        self.set_except([self.pick])
+        later = self.add_number(3)
+        login = self.friend()
+        for fid in self.numbered + [later]:
+            self.assertFalse(login.offers(fid), fid)
+        self.assertTrue(login.offers(self.fid_team))
+        self.assertTrue(login.offers(self.fid_alpha))
+
+    def test_a_number_picked_by_itself_before_still_counts_as_it_did(self):
+        self.set_lineup([self.numbered[0]])
+        login = self.friend()
+        self.assertTrue(login.offers(self.numbered[0]))
+        self.assertFalse(login.offers(self.numbered[1]))
+
+    def test_a_save_takes_a_league_that_exists_and_refuses_one_that_does_not(self):
+        url = f'/api/iptv-output/logins/{self.login.id}'
+        self.assertEqual(self.client.post(url, json={'lineup': [self.pick, self.fid_beta]}).status_code, 200)
+        db.session.expire_all()
+        self.assertEqual(json.loads(self.login.lineup), sorted([self.pick, self.fid_beta]))
+        gone = self.client.post(url, json={'lineup': [feed.league_pick(self.league.id + 50)]})
+        self.assertEqual(gone.status_code, 400)
+        self.assertIn('no longer exists', gone.get_json()['error'])
+
+    def test_a_league_deleted_takes_its_pick_out_of_every_list(self):
+        """A league's id is reused (dev/changelog/1797), so a pick left behind would hand the next
+        league its place in the list."""
+        from app import sports_data
+        self.set_except([self.pick, self.fid_alpha])
+        self.assertTrue(sports_data.delete_league(self.league.id))
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual(json.loads(self.login.lineup_except), [self.fid_alpha])
+
+    def test_a_change_of_league_ends_its_numbers_plays(self):
+        self.login.max_streams = 3
+        db.session.commit()
+        out = self.play(self.numbered[1], login=self.friend())
+        kept = self.play(self.fid_team, login=self.friend())
+        resp = self.client.post(f'/api/iptv-output/logins/{self.login.id}',
+                                json={'lineup': None, 'lineup_except': [self.pick]})
+        self.assertEqual(resp.get_json()['ended'], 1)
+        self.assertEqual(out.reason, feed.REASON_LINEUP)
+        self.assertTrue(kept.live)
+
+
+class LeagueDialogTests(_LeagueCase):
+    def test_the_dialog_lists_a_leagues_numbers_as_one_choice_and_its_team_on_its_own(self):
+        d = self.dialog()
+        rows = {r['name']: r for r in d['rows']}
+        self.assertIn('Pretend League 1 to Pretend League 2', rows)
+        self.assertNotIn('Pretend League 1', rows)
+        league = rows['Pretend League 1 to Pretend League 2']
+        self.assertEqual(league['id'], self.pick)
+        self.assertTrue(league['league'].startswith('2 numbered sports channels. None listed right now'))
+        self.assertIn('Picked as one, with any it adds later', league['league'])
+        self.assertEqual(rows['Ironvale Bears']['id'], self.fid_team)
+        self.assertFalse(rows['Ironvale Bears'].get('league'))
+
+    def test_a_league_picked_by_one_of_its_numbers_before_reads_as_picked(self):
+        self.set_lineup([self.numbered[1], self.fid_beta])
+        d = self.dialog()
+        self.assertEqual(d['picked'], sorted([self.pick, self.fid_beta]))
+        # It says what the login holds now and what a save does, never widening it in silence.
+        league = next(r for r in d['rows'] if r['id'] == self.pick)
+        self.assertEqual(league['off'], 'Picked now by Pretend League 2 alone. Saving gives this login every '
+                                        'one of its numbered channels')
+        self.set_lineup(None)
+        self.set_except([self.pick])
+        d = self.dialog()
+        self.assertEqual(d['picked'], [self.pick])
+        self.assertEqual(next(r for r in d['rows'] if r['id'] == self.pick)['off'], '')
+
+    def test_the_logins_card_counts_a_league_left_out_as_one(self):
+        self.set_except([self.pick, self.fid_beta])
+        page = self.client.get('/iptv-output').get_data(as_text=True)
+        logins = page[page.index('id="of-logins"'):page.index('id="of-watching"')]
+        self.assertIn('>Everything but 2<', logins)
+
+    def test_the_logins_card_does_not_call_a_number_with_no_game_a_missing_pick(self):
+        self.set_lineup([self.pick, self.fid_beta])
+        page = self.client.get('/iptv-output').get_data(as_text=True)
+        logins = page[page.index('id="of-logins"'):page.index('id="of-watching"')]
+        self.assertNotIn('not on the output now', logins)
+
+
 class LineupExceptMigrationTests(unittest.TestCase):
     def test_step_157_adds_the_column_and_runs_again(self):
         import sqlite3

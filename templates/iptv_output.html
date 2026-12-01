@@ -19,6 +19,18 @@
 {% if account %}{{ account_pill(account.name, url_for('accounts.account_detail', account_id=account.id), account.color) }}{% endif %}
 {%- endmacro %}
 
+{# A sports game's Start broadcast and Channel it would use, on a team's row and on each game of
+   a league's row (dev/changelog/1842). #}
+{% macro live_btns(lv, cn) -%}
+{%- if lv or cn %}<span class="of-live">
+  {%- if lv %}
+  {%- if lv.on %}<span class="s">Broadcasting {{ lv.game }} early, until {{ lv.until }}.</span><button class="btn btn-sm tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="1" data-tip="{{ lv.tip }}">Stop broadcast</button>
+  {%- elif lv.why %}<button class="btn btn-sm disabled tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="0" aria-disabled="true" data-why="{{ lv.why }}" data-tip="{{ lv.tip }}">Start broadcast</button>
+  {%- else %}<button class="btn btn-sm tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="0" data-message="{{ lv.message }}" data-channels="{{ lv.channels | tojson | forceescape }}" data-tip="{{ lv.tip }}">Start broadcast</button>
+  {%- endif %}{% endif %}
+  {%- if cn %}<button class="btn btn-sm{{ ' disabled' if cn.why else '' }}" data-act="channel-now" data-event="{{ cn.event }}"{% if cn.why %} aria-disabled="true" data-why="{{ cn.why }}"{% endif %}>Channel it would use</button>{% endif %}</span>{% endif %}
+{%- endmacro %}
+
 {# One row of the Settings card: the Settings page's own row, saving the same key through
    the same route. #}
 {% macro setting(path, label, desc) -%}
@@ -54,7 +66,7 @@
   {% endif %}
   <div class="gd-actionbar">
     <span class="badge b-done">On</span>
-    <span class="gd-ab-msg">{{ counts.on }} channel{{ '' if counts.on == 1 else 's' }} on the output.
+    <span class="gd-ab-msg">{{ counts.listed }} channel{{ '' if counts.listed == 1 else 's' }} on the output.
       {% if redirect %}In redirect mode ChannelBin cannot see who is watching.
       {%- elif watching %}{{ watching | length }} IPTV player{{ '' if watching | length == 1 else 's' }} watching{{ ' through ChannelBin' if mixed else '' }}.
       {%- else %}Nobody is watching{{ ' through ChannelBin' if mixed else '' }}.{% endif %}</span>
@@ -278,10 +290,10 @@
   </div>
 
   <div class="card{{ ' of-inert' if dormant else '' }}" id="of-channels"{{ ' inert' if dormant else '' }}>
-    <div class="card-head"><h2>{{ 'Channels it will offer' if dormant else 'Channels on the output' }} <span class="cnt">{{ counts.on }}</span></h2>
+    <div class="card-head"><h2>{{ 'Channels it will offer' if dormant else 'Channels on the output' }} <span class="cnt">{{ counts.listed }}</span></h2>
       <div class="card-head-actions"><a class="btn btn-sm" href="{{ url_for('iptv_output.arrange_page') }}">Arrange {{ icon('forward') }}</a><a class="btn btn-sm" href="{{ url_for('guide.guide') }}">TV Guide {{ icon('forward') }}</a></div></div>
     <div class="card-body">
-      <p class="card-note">These are the channels an IPTV player gets from ChannelBin: everything in your TV Guide, in the order and under the names set on the Arrange page. Turn one off here and players stop seeing it, while it stays in your TV Guide. A channel group shows up in the player as a single channel. ChannelBin's own channels are here too: Up next, a picture of the coming games in everything you follow (off until you turn it on here), each league's Up next channel and sports channels, and the picture-in-picture channels, each followed by its swapped copy when it has one. A league's channels are turned on from the league's page in Sports Schedules; its Up next channel can be turned off and on here too once it has been turned on there. Where each sits, and in which category, is set on the Arrange page.</p>
+      <p class="card-note">These are the channels an IPTV player gets from ChannelBin: everything in your TV Guide, in the order and under the names set on the Arrange page. Turn one off here and players stop seeing it, while it stays in your TV Guide. A channel group shows up in the player as a single channel. ChannelBin's own channels are here too: Up next, a picture of the coming games in everything you follow (off until you turn it on here), each league's Up next channel and sports channels (a league's numbered channels, one for each game at a time, are one row, as on the Arrange page), and the picture-in-picture channels, each followed by its swapped copy when it has one. A league's channels are turned on from the league's page in Sports Schedules; its Up next channel can be turned off and on here too once it has been turned on there. Where each sits, and in which category, is set on the Arrange page.</p>
       {% if rows %}
       <div class="toolbar of-tools">
         <input class="search" id="of-q" type="search" placeholder="Search channels" aria-label="Search channels on the output">
@@ -302,20 +314,19 @@
             <td data-label="Category" class="rl-where">{{ r.category }}</td>
             <td data-label="Plays from" class="rl-prog of-plays">
               {%- if r.problem %}<span class="text-warning">{{ r.problem }}</span>
-              {%- elif r.is_sports %}{% if r.sports_now %}<span class="t">{{ r.sports_now }}, {{ r.sports_when }}</span>{% else %}<span class="sp-none">Nothing on right now</span>{% endif %}<span class="s">{{ r.note }}</span>
-              {%- if r.live or r.channel_now %}<span class="of-live">
-                {%- if r.live %}{% set lv = r.live %}
-                {%- if lv.on %}<span class="s">Broadcasting {{ lv.game }} early, until {{ lv.until }}.</span><button class="btn btn-sm tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="1" data-tip="{{ lv.tip }}">Stop broadcast</button>
-                {%- elif lv.why %}<button class="btn btn-sm disabled tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="0" aria-disabled="true" data-why="{{ lv.why }}" data-tip="{{ lv.tip }}">Start broadcast</button>
-                {%- else %}<button class="btn btn-sm tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="0" data-message="{{ lv.message }}" data-channels="{{ lv.channels | tojson | forceescape }}" data-tip="{{ lv.tip }}">Start broadcast</button>
-                {%- endif %}{% endif %}
-                {%- if r.channel_now %}{% set cn = r.channel_now %}<button class="btn btn-sm{{ ' disabled' if cn.why else '' }}" data-act="channel-now" data-event="{{ cn.event }}"{% if cn.why %} aria-disabled="true" data-why="{{ cn.why }}"{% endif %}>Channel it would use</button>{% endif %}</span>{% endif %}
+              {%- elif r.is_sports %}{% if r.sports_now %}<span class="t">{{ r.sports_now }}, {{ r.sports_when }}</span>{% else %}<span class="sp-none">Nothing on right now</span>{% endif %}<span class="s">{{ r.note }}</span>{{ live_btns(r.live, r.channel_now) }}
+              {%- elif r.is_league %}{% for g in r.games %}<span class="t">{{ g.now }}, {{ g.when }}</span><span class="s">On {{ g.channel }}. {{ g.note }}</span>{{ live_btns(g.live, g.channel_now) }}{% endfor %}
+              {%- if r.games_more %}<span class="s">And {{ r.games_more }} more on its other channels, on <a class="name-link" href="{{ r.url }}">the league's page</a>.</span>{% endif %}
+              {%- if not r.games %}<span class="sp-none">Nothing on right now</span>{% if r.next %}<span class="s">{{ r.next.note }}, on {{ r.next.channel }}</span>{{ live_btns(r.next.live, r.next.channel_now) }}{% endif %}{% endif %}<span class="s{{ ' tip-plain' if r.summary_tip else '' }}"{% if r.summary_tip %} data-tip="{{ r.summary_tip }}"{% endif %}>{{ r.summary }}</span>
               {%- elif r.is_up_next %}<span class="t">ChannelBin's own picture</span><span class="s">{{ r.note }}</span>
               {%- elif r.is_pip %}{% if r.pip %}{% for w in r.pip %}<span class="s{{ ' text-warning' if w.warn else '' }}"><span class="pip-k">{{ w.label }}</span>{% if w.channel %}<a class="name-link" href="{{ w.channel.url }}">{{ w.channel.name }}</a>{{ acct(w.account) }}{% else %}{{ w.text }}{% endif %}</span>{% endfor %}{% else %}<span class="t">ChannelBin's own picture</span><span class="s">{{ r.note }}</span>{% endif %}
               {%- elif r.plays %}{% if r.plays.name %}<a class="name-link" href="{{ r.plays.url }}">{{ r.plays.name }}</a>{% endif %}{{ acct(r.plays.account) }}{% if r.note %}<span class="s">{{ r.note }}</span>{% endif %}
               {%- endif %}{% if r.how and not r.problem %}<span class="s tip-plain" data-tip="{{ r.how_tip }}">{{ r.how }}</span>{% endif %}</td>
             <td data-label="On the output" class="of-sw">{{ switch('row', r.feed_id, r.on, r.name ~ ' on the IPTV output', not r.switchable, r.switch_tip) }}</td>
-            <td data-label="" class="of-prev">{{ preview_btn(r.name, feed=r.preview.feed, channel=r.preview.channel, why=r.preview.why) }}</td>
+            <td data-label="" class="of-prev">{% if r.is_league and r.previews | length > 1 %}<span class="menu-wrap"><button class="btn btn-sm" data-menu>{{ icon('preview') }}Preview {{ icon('dropdown') }}</button>
+              <div class="menu pop-left">{% for n in r.previews %}{{ preview_btn(n.name, feed=n.feed, menu=true, label=n.name) }}{% endfor %}</div></span>
+              {%- elif r.is_league %}{{ preview_btn(r.previews[0].name, feed=r.previews[0].feed) }}
+              {%- else %}{{ preview_btn(r.name, feed=r.preview.feed, channel=r.preview.channel, why=r.preview.why) }}{% endif %}</td>
           </tr>
           {% endfor %}
           <tr id="of-none" hidden><td colspan="6" class="rl-where">No channel matches. Clear the search or pick another filter.</td></tr>

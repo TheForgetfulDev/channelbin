@@ -34,6 +34,9 @@ let CHANNELS = { success: true, name: 'Kim', mode: 'only', picked: [2], rows: [
   { id: 2, name: 'Alpha', category: 'News', num: 1, off: '', swapped: false },
   { id: 4, name: 'Beta', category: 'News', num: 0, off: 'Taken off the output', swapped: false },
   { id: 3, name: 'Game feeds', category: 'Sports', num: 2, off: '', swapped: false },
+  // A league's numbered channels, one choice whose id is the league's pick (dev/changelog/1842).
+  { id: -7, name: 'Hockey 1 to Hockey 3', category: 'Sports', num: 3, off: '', swapped: false,
+    league: '3 numbered sports channels. Picked as one, with any it adds later' },
   { id: 2000000002, name: 'PiP 1', category: 'ChannelBin', num: 3, off: '', swapped: true },
 ] };
 // What a login's Choose accounts read answers (routes/iptv_output.py::login_accounts): one
@@ -232,6 +235,7 @@ await luOpen();
 out.lu_fetch = since(mark);
 out.lu_initial = {
   title: modal().querySelector('.modal-head h2').textContent.trim(),
+  wide: modal().querySelector('.modal-panel').classList.contains('modal-xwide'),
   picked: luTicked(),
   pick_shown: !modal().querySelector('.of-lu-pick').hidden,
   n: modal().querySelector('.of-lu-n').textContent,
@@ -308,6 +312,7 @@ await laOpen();
 out.la_fetch = since(mark);
 out.la_initial = {
   title: modal().querySelector('.modal-head h2').textContent.trim(),
+  wide: modal().querySelector('.modal-panel').classList.contains('modal-xwide'),
   list_hidden: modal().querySelector('.of-la-pick').hidden,
   rows: Array.from(modal().querySelectorAll('.of-la-pick .check-row')).map((l) => l.textContent.replace(/\s+/g, ' ').trim()),
 };

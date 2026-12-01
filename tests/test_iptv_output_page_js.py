@@ -188,12 +188,15 @@ class IptvOutputScriptTests(FeedCase):
         self.assertEqual([x for x in lu['lu_fetch'] if x.startswith('GET /api/')],
                          [f'GET /api/iptv-output/logins/{self.obs["login_id"]}/channels'])
         self.assertEqual(lu['lu_initial']['title'], 'Channels for Kim')
+        self.assertTrue(lu['lu_initial']['wide'], 'a list this long opens at the wide width (dev/changelog/1842)')
         self.assertEqual(lu['lu_initial']['picked'], [2])
         self.assertTrue(lu['lu_initial']['pick_shown'])
         self.assertEqual(lu['lu_initial']['n'], '1 picked')
         self.assertEqual(lu['lu_initial']['heads'], ['News', 'Sports', 'ChannelBin'])
         self.assertIn('Beta Taken off the output', lu['lu_initial']['notes'])
         self.assertIn('PiP 1 and its swapped copy', lu['lu_initial']['notes'])
+        self.assertIn('Hockey 1 to Hockey 3 3 numbered sports channels. Picked as one, with any it adds later',
+                      lu['lu_initial']['notes'])
         self.assertEqual(lu['lu_searched_category'], [2, 4])   # a category's name finds its channels
         self.assertEqual(lu['lu_searched'], [3])
         self.assertEqual(lu['lu_heads_shown'], ['Sports'])
@@ -225,6 +228,7 @@ class IptvOutputScriptTests(FeedCase):
         self.assertEqual([x for x in la['la_fetch'] if x.startswith('GET /api/')],
                          [f'GET /api/iptv-output/logins/{login}/accounts'])
         self.assertEqual(la['la_initial']['title'], 'Accounts for Kim')
+        self.assertTrue(la['la_initial']['wide'])
         self.assertTrue(la['la_initial']['list_hidden'])
         self.assertEqual(la['la_initial']['rows'], ['Acct', "Other Not one of the output's accounts"])
         self.assertTrue(la['la_list_shown'])
