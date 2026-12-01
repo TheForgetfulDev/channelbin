@@ -1380,11 +1380,13 @@ class GuideWindowTests(_Case):
         db.session.commit()
         self.assertEqual([s['name'] for s in self.streams()], ['Northgate Panthers'])
 
-    def test_the_output_page_says_why_a_numbered_channel_is_not_listed(self):
+    def test_the_output_page_says_how_many_numbered_channels_are_listed(self):
+        """The league's one row says what its numbers come to (dev/changelog/1842)."""
         self.busy_day()
         html = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('Not in the channel list right now: it has no game in the 3 days of guide the output sends.',
-                      html)
+        self.assertIn('data-tip="A number is not listed while it has no game in the 3 days of guide the output '
+                      'sends.">3 numbered sports channels. 1 listed right now; the other 2 come back on a day they '
+                      'have a game<', html)
 
     def test_the_guide_between_games_names_the_next_one_in_the_display_timezone(self):
         tonight, _busy = self.busy_day()
@@ -1422,6 +1424,56 @@ class GuideWindowTests(_Case):
         db.session.commit()
         xml = self.get('/xmltv.php').get_data(as_text=True)
         self.assertIn(f'<title>{sports_feed.NEXT_MARK} No game scheduled</title>', xml)
+
+
+class LeagueRowTests(_Case):
+    """The IPTV Output page's Channels card gives a league's numbered sports channels one row, as
+    the Arrange page and the Choose channels dialog do: a number is a slot for whatever game lands
+    on it that day (dev/changelog/1842)."""
+
+    def setUp(self):
+        super().setUp()
+        self.t.sandbox_config(_feed_cfg(mode='proxy'))
+
+    def channel_rows(self):
+        html = self.client.get('/iptv-output').get_data(as_text=True)
+        card = html[html.index('id="of-channels"'):html.index('id="of-none"')]
+        return card, re.findall(r'<tr[^>]* data-feed="(\d+)" data-name="([^"]*)"', card)
+
+    def test_a_leagues_numbered_channels_are_one_row_naming_each_game_on_now(self):
+        a = self.event(BEARS, GULLS, self.now - timedelta(minutes=20))
+        b = self.event(PANTHERS, COMETS, self.now - timedelta(minutes=10))
+        self.listing(a, self.channel('Local 1'))
+        self.listing(b, self.channel('Local 2'))
+        db.session.commit()
+        self.assertTrue(sports_feed.set_league_channels(self.league.id, True, HORIZON))
+        self.team_on(BEARS)
+        db.session.commit()
+        card, rows = self.channel_rows()
+        names = [name for _fid, name in rows]
+        self.assertIn('Pretend League 1 to Pretend League 2', names)
+        self.assertNotIn('Pretend League 1', names)
+        self.assertNotIn('Pretend League 2', names)
+        self.assertIn('Ironvale Bears', names, "a team's channel keeps its own row")
+        self.assertIn('Harborview Gulls at Ironvale Bears, on now</span><span class="s">On Pretend League 1.', card)
+        self.assertIn('Saint-Remy Comets at Northgate Panthers, on now</span><span class="s">On Pretend League 2.',
+                      card)
+        self.assertIn('>2 numbered sports channels<', card)
+        # The heading and the bar above count what a player lists: both numbers and the team's channel.
+        self.assertIn('Channels on the output <span class="cnt">3</span>', card)
+        self.assertIn('>3 channels on the output.', self.client.get('/iptv-output').get_data(as_text=True))
+
+    def test_with_nothing_near_it_names_the_next_game_and_its_channel(self):
+        e = self.event(BEARS, GULLS, self.now + timedelta(hours=6))
+        self.listing(e, self.channel('Local 1'))
+        db.session.commit()
+        self.assertTrue(sports_feed.set_league_channels(self.league.id, True, HORIZON))
+        db.session.commit()
+        card, rows = self.channel_rows()
+        self.assertIn('Pretend League 1', [name for _f, name in rows])
+        self.assertIn('Nothing on right now', card)
+        self.assertRegex(card, r'Next: Harborview Gulls at Ironvale Bears, \w+ at [^<]+, on Pretend League 1<')
+        self.assertIn(f'data-act="live-now" data-event="{e.id}" data-on="0"', card)
 
 
 class PageTests(_Case):

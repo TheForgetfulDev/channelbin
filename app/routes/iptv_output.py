@@ -699,10 +699,12 @@ def edit_login(login_id):
         # After the commit: the plays its new channels leave out end by name (dev/changelog/1764).
         only, excluded = lineup
         ended += output_feed.set_login_lineup(login_id, only, excluded)
+        # A league picked whole is in a list both as its pick and as its numbers
+        # (output_feed.lineup_of(), dev/changelog/1842); only the numbers are channels.
         if only is not None:
-            gets = counted(len(only), 'channel')
+            gets = counted(sum(1 for k in only if k > 0), 'channel')
         elif excluded:
-            gets = f'every channel on the output except {counted(len(excluded), "channel")}'
+            gets = f'every channel on the output except {counted(sum(1 for k in excluded if k > 0), "channel")}'
         else:
             gets = 'every channel on the output'
         log.info('IPTV output: login %s now gets %s', username, gets)

@@ -298,7 +298,7 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
             'sent_as': row.sent_name if row.sent_name != row.name else '',
             'is_sports': row.kind == output_feed.KIND_SPORTS,
             'is_up_next': row.kind == output_feed.KIND_UP_NEXT,
-            'is_pip': row.kind == output_feed.KIND_PIP, 'pip': None,
+            'is_pip': row.kind == output_feed.KIND_PIP, 'pip': None, 'is_league': False,
             'on': row.offered, 'switchable': True, 'switch_tip': '', 'problem': '',
             'plays': None, 'note': '', 'sub': KIND_TEXT[row.kind], 'live': None, 'channel_now': None,
             'watching': watching.get(row.feed_id, 0), 'how': '', 'how_tip': ''}
@@ -412,6 +412,7 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
                 f"No channel's guide lists {shown.title} yet, and it is not one Record would take from a "
                 "channel's name either, so there is no channel to show. ChannelBin looks again after each "
                 'guide update.')}
+        view['game_note'] = view['note']     # a league's row (_league_view) names it without the line below
         if row.left_out:
             # Not a fault: a tune-in from a player that kept it still plays (dev/changelog/1621).
             view['note'] = (f'Not in the channel list right now: {row.left_out}. It comes back as the same '
@@ -456,6 +457,66 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
     view['hay'] = ' '.join(x for x in (row.name, view['sent_as'], row.category,
                                         (view['plays'] or {}).get('name', '')) if x).lower()
     return view
+
+
+#: The games a league's row on the Channels card names at once; the rest are counted.
+LEAGUE_GAMES_SHOWN = 6
+
+
+def _fold_leagues(rows, views: list, sports: dict) -> list:
+    """The Channels card's rows with each league's numbered sports channels folded into one, in
+    the first one's place (dev/changelog/1842): a numbered channel is a slot for whatever game
+    lands on it that day, so the card shows the league, as the Arrange page and the Choose
+    channels dialog do. Its row names each game a tune-in would play now, with the channel it is
+    on and the same Start broadcast and Channel it would use as a channel's own row, or the next
+    game when none is near. A team's channel keeps its own row."""
+    out, by_league = [], {}
+    for row, view in zip(rows, views):
+        if not _is_numbered(row):
+            out.append(view)
+            continue
+        folded = by_league.get(row.row.league.id)
+        if folded is None:
+            folded = by_league[row.row.league.id] = dict(view, members=[])
+            out.append(folded)
+        folded['members'].append((row, view))
+    for folded in by_league.values():
+        _league_view(folded, sports)
+    return out
+
+
+def _league_view(view: dict, sports: dict) -> None:
+    """Make `view` (its first numbered channel's, with `members`, [(row, view)]) the league's row."""
+    members = view.pop('members')
+    first, last = members[0][0], members[-1][0]
+    league = first.row.league
+    listed = [v for _r, v in members if v['on']]
+    nums = [v['num'] for v in listed]
+
+    def game(v):
+        return {'channel': v['name'], 'now': v['sports_now'], 'when': v['sports_when'], 'note': v['game_note'],
+                'live': v['live'], 'channel_now': v['channel_now']}
+
+    games = [game(v) for _r, v in members if v['sports_now']]
+    following = [(sports.get(r.row.row.id, _NO_SPORTS)[2], v) for r, v in members]
+    following = [(p.start, v) for p, v in following if p is not None]
+    view.update({
+        'is_league': True, 'is_sports': False,
+        'name': first.name if len(members) == 1 else f'{first.name} to {last.name}',
+        'sub': f'Sports channels - {league.name}',
+        'num': (f'{nums[0]}-{nums[-1]}' if len(nums) > 1 else nums[0]) if nums else '-',
+        'on': bool(listed), 'state': 'on' if listed else 'left_out', 'listed': len(listed),
+        'summary': numbered_summary(len(members), len(listed)),
+        # Why a number is not listed, which the summary only counts (dev/changelog/1621).
+        'summary_tip': next((f'A number is not listed while {r.left_out}.' for r, _v in members if r.left_out), ''),
+        'games': games[:LEAGUE_GAMES_SHOWN], 'games_more': max(0, len(games) - LEAGUE_GAMES_SHOWN),
+        'next': None if games or not following else game(min(following, key=lambda f: f[0])[1]),
+        'live': None, 'channel_now': None, 'note': '',
+        'watching': sum(v['watching'] for _r, v in members),
+        'previews': [{'name': v['name'], 'feed': v['feed_id']} for v in (listed or [members[0][1]])],
+        'hay': ' '.join([league.name, view['category']] + [v['name'] for _r, v in members]
+                        + [g['now'] for g in games]).lower(),
+    })
 
 
 def _pip_plays(d, label: str, accounts: dict) -> dict:
@@ -856,14 +917,22 @@ def _logins(sessions, rows, accounts: dict) -> list:
             playing[s.feed_login_id] = playing.get(s.feed_login_id, 0) + 1
     from .output_arrangement import logins_with_own
     existing = {output_feed.lineup_key(r.feed_id) for r in rows}
+    # A league's numbered channels are one choice (dev/changelog/1842): its pick is what a login
+    # chose, and each number comes and goes with its games, so none is counted on its own.
+    numbered = {r.feed_id for r in rows if _is_numbered(r)}
+    picks_there = (existing - numbered) | {output_feed.league_pick(r.row.league.id)
+                                           for r in rows if _is_numbered(r)}
+    by_league = output_feed.numbered_by_league(None)
     arranged = logins_with_own()
     out = []
     for row in OutputFeedLogin.query.order_by(db.func.lower(OutputFeedLogin.name),
                                               OutputFeedLogin.id).all():
-        lineup, own = output_feed.lineup_of(row), output_feed.accounts_of(row)
-        # The rows it leaves out that the output still has, offered now or not; one deleted
-        # since is not counted (dev/changelog/1787).
-        left_out = len(output_feed.excluded_of(row) & existing) if lineup is None else 0
+        lineup, own = output_feed.lineup_of(row, by_league), output_feed.accounts_of(row)
+        # The choices it leaves out that the output still has, offered now or not; one deleted
+        # since is not counted (dev/changelog/1787). A number left out by itself before a league
+        # was one choice is counted as its league.
+        left_out = (len(_as_choices(output_feed.excluded_of(row, by_league), rows) & picks_there)
+                    if lineup is None else 0)
         view = {'id': row.id, 'name': row.name, 'username': row.username, 'on': row.enabled,
                 'max_streams': row.max_streams, 'playing': playing.get(row.id, 0),
                 'everything': lineup is None and not left_out, 'left_out': left_out,
@@ -890,7 +959,7 @@ def _logins(sessions, rows, accounts: dict) -> list:
                     by_accounts.add(output_feed.lineup_key(r.feed_id))
             view['channels_text'] = counted(len(lineup & listed), 'channel')
             view['channels_off_accounts'] = len(lineup & by_accounts)
-            view['channels_off'] = len((lineup & existing) - listed - by_accounts)
+            view['channels_off'] = len((lineup & existing) - listed - by_accounts - numbered)
         out.append(view)
     return out
 
@@ -899,16 +968,59 @@ def _logins(sessions, rows, accounts: dict) -> list:
 LINEUP_TAKEN_OFF = 'Taken off the output'
 
 
+def _is_numbered(row) -> bool:
+    """Whether catalog row `row` is one of a league's numbered sports channels."""
+    return row.kind == output_feed.KIND_SPORTS and not row.row.is_team
+
+
+def _as_choices(keys, rows) -> set:
+    """Lineup `keys` as the Choose channels dialog's choices: a league's numbered channel is its
+    league's pick (output_feed.league_pick())."""
+    league_of = {r.feed_id: r.row.league.id for r in rows if _is_numbered(r)}
+    return {output_feed.league_pick(league_of[k]) if k in league_of else k for k in keys}
+
+
+def numbered_summary(total: int, listed: int, tail: str = '') -> str:
+    """What a league's numbered channels come to right now, for the one row each page gives
+    them (the Arrange page, the IPTV Output page and its Choose channels dialog,
+    dev/changelog/1842): how many, how many an IPTV player lists, and that the rest come back.
+    `tail` follows the count."""
+    lead = counted(total, 'numbered sports channel') + tail
+    rest = total - listed
+    if not rest:
+        return lead
+    if listed:
+        return f'{lead}. {listed} listed right now; the other {rest} come back on a day they have a game'
+    return f'{lead}. None listed right now; each comes back on a day it has a game'
+
+
 def lineup_choices(cfg: dict, lineup, accounts=None, excluded=frozenset()) -> dict:
     """The Choose channels dialog's list (routes/iptv_output.py::login_channels): every row the
     output has, in its order, offered right now or not, a picture-in-picture channel's swapped
-    copy folded into its channel, and which of them `lineup` picks (None for everything) or
-    `excluded` leaves out (dev/changelog/1787) - `mode` says which. A pick of a row the output
-    no longer has at all is not listed, so the next save drops it. `accounts` is the login's
-    own account list (None for the output's), which says which rows its player would leave out
-    (output_feed.left_out_for_login, dev/changelog/1765)."""
-    choices, by_key = [], {}
-    for r in output_feed.catalog(cfg, everything=True):
+    copy folded into its channel, a league's numbered channels folded into one choice whose id is
+    the league's pick (dev/changelog/1842), and which of them `lineup` picks (None for
+    everything) or `excluded` leaves out (dev/changelog/1787) - `mode` says which. A league
+    picked by one of its numbers, from before a league was one choice, reads as picked, and the
+    next save stores the league. A pick of a row the output no longer has at all is not listed,
+    so the next save drops it. `accounts` is the login's own account list (None for the
+    output's), which says which rows its player would leave out (output_feed.left_out_for_login,
+    dev/changelog/1765)."""
+    choices, by_key, counts = [], {}, {}
+    rows = output_feed.catalog(cfg, everything=True)
+    for r in rows:
+        if _is_numbered(r):
+            key = output_feed.league_pick(r.row.league.id)
+            if key not in by_key:
+                by_key[key] = {'id': key, 'name': r.name, 'sent_as': '', 'category': r.category,
+                               'num': r.num, 'off': '', 'swapped': False}
+                choices.append(by_key[key])
+                counts[key] = [r.name, 0, 0]
+            first, total, listed = counts[key]
+            total += 1
+            listed += 1 if r.offered and not output_feed.left_out_for_login(r, accounts) else 0
+            counts[key] = [first, total, listed]
+            by_key[key]['name'] = f'{first} to {r.name}' if total > 1 else first
+            continue
         key = output_feed.lineup_key(r.feed_id)
         if key in by_key:
             by_key[key]['swapped'] = True     # the swapped copy, right after its channel
@@ -926,13 +1038,30 @@ def lineup_choices(cfg: dict, lineup, accounts=None, excluded=frozenset()) -> di
                        'category': r.category, 'num': r.num,
                        'off': off, 'swapped': False}
         choices.append(by_key[key])
+    for key, (_first, total, listed) in counts.items():
+        by_key[key]['league'] = f'{numbered_summary(total, listed)}. Picked as one, with any it adds later'
     if lineup is not None:
         mode, picks = output_feed.LINEUP_ONLY, lineup
     elif excluded:
         mode, picks = output_feed.LINEUP_EXCEPT, excluded
     else:
         mode, picks = output_feed.LINEUP_ALL, ()
-    return {'mode': mode, 'picked': sorted(k for k in picks if k in by_key), 'rows': choices}
+    # A league picked by some of its numbers alone shows ticked, so the dialog says what it holds
+    # now and what a save turns it into, never widening a login in silence.
+    for r in rows:
+        key = output_feed.league_pick(r.row.league.id) if _is_numbered(r) else None
+        if key is not None and key not in picks and r.feed_id in picks:
+            one = by_key[key]
+            alone = one.setdefault('alone', [])
+            alone.append(r.name)
+            verb = 'Picked' if mode == output_feed.LINEUP_ONLY else 'Left out'
+            whole = 'gives this login' if mode == output_feed.LINEUP_ONLY else 'leaves out'
+            one['off'] = (f'{verb} now by {join_labels(alone)} alone. Saving {whole} every one of its '
+                          'numbered channels')
+    for one in choices:
+        one.pop('alone', None)
+    return {'mode': mode, 'picked': sorted(k for k in _as_choices(picks, rows) if k in by_key),
+            'rows': choices}
 
 
 def account_choices(cfg: dict, accounts) -> dict:
@@ -1060,9 +1189,9 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
     described = (pip_channels.describe(
         pip_rows, now, guide=[r for r in rows if r.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP)],
         after=window[1]) if pip_rows else {})
-    views = [_row_view(r, accounts, blocked, allowed, sports, carrying, watching, now, tz, h24, window, fcfg,
-                       described)
-             for r in rows]
+    views = _fold_leagues(rows, [_row_view(r, accounts, blocked, allowed, sports, carrying, watching, now, tz,
+                                           h24, window, fcfg, described)
+                                 for r in rows], sports)
     where = address(cfg, host_url)
     max_viewers = int(fcfg.get('max_viewers') or 1)
     logins = _logins(output_feed.live_sessions() if state == STATE_ON else [], rows, accounts)
@@ -1091,7 +1220,10 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'password_slot': PASSWORD_SLOT,
         'rows': views,
         'categories': sorted({v['category'] for v in views}, key=str.lower),
+        # The heading counts what an IPTV player lists, a league's row its listed numbers; the
+        # chips count the rows they show.
         'counts': {'all': len(views), 'on': sum(1 for v in views if v['on']),
+                   'listed': sum(v.get('listed', 1) for v in views if v['on']),
                    'hidden': sum(1 for v in views if v['state'] == 'hidden'),
                    'problem': sum(1 for v in views if v['problem'])},
         'watching': _watching(sessions, by_feed, accounts, sports, now, tz, h24, window, described),

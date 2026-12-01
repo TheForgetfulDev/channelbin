@@ -16,7 +16,7 @@ from .database import (OUTPUT_BUILTIN_CHANNELBIN, OUTPUT_BUILTIN_UNCATEGORIZED,
 from .fmt_utils import counted, join_labels
 from .output_arrangement import (NAME_MAX, Arrangement, category_name, logins_with_own, renamable,
                                  sent_names_now, source_key)
-from .output_feed_view import KIND_TEXT
+from .output_feed_view import KIND_TEXT, numbered_summary
 from .tz_utils import format_local, get_display_tz
 
 #: Where an item stands on the output (_item_view()): sent to a player, switched off by the
@@ -104,12 +104,7 @@ def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
     if lead.kind == output_feed.KIND_SPORTS and not lead.row.is_team:
         real = (lead.name if len(rows) == 1
                 else f'{lead.row.league.name} {lead.row.row.number} to {rows[-1].row.row.number}')
-        lead_text = f"{counted(len(rows), 'numbered sports channel')}, one row here"
-        rest = len(rows) - len(offered)
-        kind_text = (f'{lead_text}. {len(offered)} listed right now; the other {rest} come back on a day '
-                     'they have a game' if rest and offered else
-                     f'{lead_text}. None listed right now; each comes back on a day it has a game'
-                     if rest else lead_text)
+        kind_text = numbered_summary(len(rows), len(offered), ', one row here')
     elif lead.kind == output_feed.KIND_PIP and len(rows) > 1:
         real = lead.name
         kind_text = 'Picture-in-picture channel, with its swapped copy right after it'
