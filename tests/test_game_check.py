@@ -580,18 +580,47 @@ class PauseTests(_Game):
 
     wait = 30
 
-    def test_a_second_check_on_one_account_waits_the_health_check_pause_first(self):
+    def _three(self):
         lone = self.channel('Event 12')
         self.lists(lone, self.race)
         twin = self.channel('Event 12 HD', account=lone.account)
         self.lists(twin, self.race)
         other = self.channel('Sport 1', 50)
         self.lists(other, self.race - timedelta(minutes=30), hours=3.5)
+        return lone, twin, other
+
+    def test_another_account_is_checked_while_the_first_rests(self):
+        """Staggered across accounts (dev/changelog/1835): the next channel on a rested account
+        goes before one whose account was just checked, and nothing waits."""
+        lone, twin, other = self._three()
         rid = self.recording(lone)
         with mock.patch.object(channel_tester, '_interruptible_sleep') as sleep:
             self.run_check(rid)
-        self.assertEqual(self.checked, [lone.id, twin.id, other.id])
-        sleep.assert_called_once_with(30.0)
+        self.assertEqual(self.checked, [lone.id, other.id])
+        sleep.assert_not_called()
+
+    def test_one_account_left_waits_the_rest_of_its_pause(self):
+        lone = self.channel('Event 12')
+        self.lists(lone, self.race)
+        twin = self.channel('Event 12 HD', account=lone.account)
+        self.lists(twin, self.race)
+        rid = self.recording(lone)
+        with mock.patch.object(channel_tester, '_interruptible_sleep') as sleep:
+            self.run_check(rid)
+        self.assertEqual(self.checked, [lone.id, twin.id])
+        sleep.assert_called_once()
+        self.assertAlmostEqual(sleep.call_args[0][0], 30.0, delta=1.0)
+
+    def test_what_worked_is_read_best_ranked_first_whatever_order_it_was_checked_in(self):
+        """A staggered pass checks out of order, but a failed own channel still moves to the
+        best-ranked channel that worked."""
+        lone, twin, other = self._three()
+        rid = self.recording(lone)
+        self.verdicts[lone.id] = 'FAILED'
+        with mock.patch.object(channel_tester, '_interruptible_sleep'):
+            rec = self.run_check(rid)
+        self.assertEqual(self.checked, [lone.id, other.id, twin.id])
+        self.assertEqual(rec.channel_id, twin.id)
 
 
 class SelectsTests(unittest.TestCase):
@@ -698,6 +727,362 @@ class EventPassTests(_Game):
         self.assertEqual(len(self.events(rid, RECORDING_MOVED_AFTER_CHECK)), 1)
         self.assertTrue(self.events(rid, PRE_CHECK_PASSED))
         self.assertEqual(game_check.last_pass(db.session.get(SportsEvent, self.event.id))['recording_id'], rid)
+
+
+class OwnPlanTests(_Game):
+    """A game's health check set up by a person (dev/changelog/1835): a profile, and how far it
+    goes - check X channels, until X work at the league's recording quality, or until X work on Y
+    accounts, with a ceiling of checks. Every check is a normal health check, so it feeds the
+    health score either way."""
+
+    def wide(self, n, account_pairs=False):
+        """`n` channels carrying the game, each on its own account (two to an account with
+        `account_pairs`), healthiest first."""
+        out, acct = [], None
+        for i in range(n):
+            if account_pairs and i % 2:
+                ch = self.channel(f'Sport {i + 1}', 90 - i, account=acct)
+            else:
+                ch = self.channel(f'Sport {i + 1}', 90 - i)
+                acct = ch.account
+            self.lists(ch, self.race - timedelta(minutes=30), hours=3.5)
+            out.append(ch)
+        return out
+
+    def start(self, **data):
+        plan, why = game_check.plan_from(data)
+        self.assertIsNone(why)
+        seen = []
+
+        def fake(app, channel_id, *a, **kw):
+            seen.append(kw.get('settings'))
+            return self._fake_test(app, channel_id)
+
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake), \
+                mock.patch.object(channel_tester, '_interruptible_sleep'):
+            self.assertIsNone(channel_tester.start_game_check(self.t.app, self.event.id, wait=True, plan=plan))
+        db.session.expire_all()
+        self.settings_seen = seen
+        return game_check.last_pass(db.session.get(SportsEvent, self.event.id))['summary']
+
+    def test_check_x_channels_checks_that_many_even_when_enough_worked_sooner(self):
+        chans = self.wide(5)
+        words = self.start(rule=game_check.RULE_CHECKS, count=4)
+        self.assertEqual(self.checked, [c.id for c in chans[:4]])
+        self.assertIn('set to check 4 channels', words)
+        self.assertNotIn('stopped', words)
+
+    def test_until_x_work_checks_past_failures_until_that_many_worked(self):
+        chans = self.wide(6)
+        self.verdicts[chans[1].id] = 'FAILED'
+        words = self.start(rule=game_check.RULE_WORKING, count=3, max_checks=10)
+        self.assertEqual(self.checked, [c.id for c in chans[:4]])
+        self.assertIn('set to check until 3 worked, at most 10 checks', words)
+
+    def test_until_x_work_across_y_accounts_needs_both(self):
+        """Three working on one account is not enough for two accounts; one more on another is."""
+        chans = self.wide(4, account_pairs=True)    # accounts: A A B B
+        self.verdicts[chans[2].id] = 'FAILED'       # B's first fails
+        self.start(rule=game_check.RULE_ACCOUNTS, count=2, accounts=2, max_checks=10)
+        self.assertEqual(sorted(self.checked), sorted(c.id for c in chans))
+        working = {c.id for c in chans} - {chans[2].id}
+        self.assertTrue(working <= set(self.checked))
+
+    def test_the_ceiling_stops_a_run_short_and_says_so(self):
+        chans = self.wide(5)
+        for c in chans:
+            self.verdicts[c.id] = 'FAILED'
+        words = self.start(rule=game_check.RULE_WORKING, count=2, max_checks=3)
+        self.assertEqual(len(self.checked), 3)
+        self.assertIn('It stopped after 3 checks, the most it was set to make.', words)
+
+    def test_no_ceiling_on_how_many_a_person_may_ask_for(self):
+        plan, why = game_check.plan_from({'rule': game_check.RULE_CHECKS, 'count': 5000})
+        self.assertIsNone(why)
+        self.assertEqual(plan.ceiling, 5000)
+        chans = self.wide(3)
+        words = self.start(rule=game_check.RULE_CHECKS, count=5000)
+        self.assertEqual(self.checked, [c.id for c in chans])
+        self.assertIn('No other channel carrying the game was left to check.', words)
+
+    def test_each_check_runs_on_the_chosen_profile(self):
+        from app.database import HealthCheckProfile
+        prof = HealthCheckProfile(name='Quick', test_duration_seconds=5, wait_between_channels_seconds=2)
+        db.session.add(prof)
+        db.session.commit()
+        self.wide(2)
+        words = self.start(rule=game_check.RULE_CHECKS, count=2, profile_id=prof.id)
+        self.assertEqual(len(self.settings_seen), 2)
+        for s in self.settings_seen:
+            self.assertEqual(s['test_duration_seconds'], 5)
+            self.assertEqual(s['wait_between_channels_seconds'], 2)
+        self.assertIn('the health check profile "Quick"', words)
+
+    def test_without_a_plan_the_automatic_numbers_and_global_settings_hold(self):
+        chans = self.wide(4)
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test) as run:
+            channel_tester.start_game_check(self.t.app, self.event.id, wait=True)
+        self.assertEqual(self.checked, [c.id for c in chans[:2]])
+        self.assertTrue(all(c.kwargs.get('settings') is None for c in run.call_args_list))
+
+    def test_a_long_run_gives_the_tester_up_when_a_recordings_check_is_due(self):
+        self.wide(5)
+        calls = iter([False, False, True])
+        with mock.patch.object(sched, 'tester_wanted_soon', side_effect=lambda: next(calls, True)):
+            words = self.start(rule=game_check.RULE_CHECKS, count=5)
+        self.assertEqual(len(self.checked), 2)
+        self.assertIn("leave the tester free for a recording's check", words)
+        self.assertFalse(channel_tester.is_running())
+
+    def test_stop_ends_a_long_run(self):
+        chans = self.wide(5)
+
+        def fake(app, channel_id, *a, **kw):
+            if len(self.checked) == 1:
+                with channel_tester._lock:
+                    channel_tester._state.stop_requested = True
+            return self._fake_test(app, channel_id)
+
+        plan, _ = game_check.plan_from({'rule': game_check.RULE_CHECKS, 'count': 5})
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake):
+            channel_tester.start_game_check(self.t.app, self.event.id, wait=True, plan=plan)
+        db.session.expire_all()
+        self.assertEqual(self.checked, [chans[0].id, chans[1].id])
+        words = game_check.last_pass(db.session.get(SportsEvent, self.event.id))['summary']
+        self.assertIn('It stopped when Stop was pressed', words)
+        self.assertFalse(channel_tester.is_running())
+
+    def test_working_counts_only_the_leagues_recording_quality(self):
+        """A league that records only 1080p: a 720p channel worked but is not what the check looks
+        for, so it keeps going until one in 1080p works."""
+        self.t.sandbox_config({
+            'channel_testing': {'connect_retries': 0, 'connect_timeout_seconds': 1,
+                                'connect_retry_delay_seconds': 0, 'test_duration_seconds': 1,
+                                'wait_between_channels_seconds': 0},
+            'sports_data': {'game_times': {'check_games': self.check_games, 'record_quality': 'format',
+                                           'record_format': '1920x1080@60'}}})
+        chans = self.wide(3)
+        self.formats = {chans[0].id: ('1280x720', 60.0), chans[1].id: ('1920x1080', 60.0),
+                        chans[2].id: ('1920x1080', 60.0)}
+        words = self.start(rule=game_check.RULE_WORKING, count=1, max_checks=5)
+        self.assertEqual(self.checked, [chans[0].id, chans[1].id])
+        self.assertIn('which the league', words)
+
+    def test_a_person_check_is_never_stamped_as_a_recordings(self):
+        lone, _ = self.supercars()
+        self.recording(lone)
+        self.start(rule=game_check.RULE_CHECKS, count=2)
+        self.assertTrue(all(t.pre_check_recording_id is None for t in ChannelTest.query.all()))
+
+
+class OwnPlanYieldTests(_Game):
+    """A person's run and the tester's other work (dev/changelog/1835): it does not start while a
+    recording's check or a health check is due, it gives the tester up only between checks, and
+    the automatic check of a game nobody records is never cut short (its sweep asks first, and its
+    pass is kept as the game's check)."""
+
+    def test_a_person_check_does_not_start_while_a_recordings_check_is_due(self):
+        self.supercars()
+        plan, _ = game_check.plan_from({'rule': game_check.RULE_CHECKS, 'count': 3})
+        with mock.patch.object(sched, 'tester_wanted_soon', return_value=True), \
+                mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test):
+            found = channel_tester.start_game_check(self.t.app, self.event.id, wait=True, plan=plan)
+        self.assertTrue(found.busy)
+        self.assertIn("A recording's check or a scheduled health check is due", found.words)
+        self.assertEqual(self.checked, [])
+        self.assertFalse(channel_tester.is_running())
+
+    def test_the_automatic_check_is_never_cut_short(self):
+        _lone, wide = self.supercars()
+        for c in wide:
+            self.verdicts[c.id] = 'FAILED'
+        with mock.patch.object(sched, 'tester_wanted_soon', return_value=True), \
+                mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test):
+            channel_tester.start_game_check(self.t.app, self.event.id, wait=True, manual=False)
+        self.assertGreater(len(self.checked), 1)
+        db.session.expire_all()
+        self.assertNotIn('leave the tester free', game_check.last_pass(db.session.get(SportsEvent, self.event.id))['summary'])
+
+    def test_stop_before_any_check_says_so_not_that_nothing_could_be_checked(self):
+        self.supercars()
+        p = game_check.Pass(stop=game_check.STOP_STOPPED)
+        words = game_check.summary(p, 'Race 35', game_check.default_plan({}), None, when='when asked')
+        self.assertIn('No channel carrying Race 35 was checked when asked.', words)
+        self.assertIn('Stop was pressed', words)
+        self.assertNotIn('switched off for health checks', words)
+
+
+class TesterWantedSoonTests(_Game):
+    """scheduler.tester_wanted_soon() counts a job that will take the tester (dev/changelog/1835):
+    precheck_<id> and gamecheck_<id> are registered for every recording and decide when they fire,
+    so one counts only while its check is on, and a game check only for a recording of a game."""
+
+    def jobs(self, *ids):
+        from datetime import timezone
+        soon = datetime.now(timezone.utc) + timedelta(minutes=3)
+        later = datetime.now(timezone.utc) + timedelta(hours=3)
+        fake = mock.Mock()
+        fake.get_jobs.return_value = [mock.Mock(id=i, next_run_time=soon) for i in ids] + [
+            mock.Mock(id='od_job_99', next_run_time=later)]
+        return mock.patch.multiple(sched, _scheduler=fake, _app=self.t.app)
+
+    def link(self, rid):
+        db.session.add(RecordingSports(recording_id=rid, tsdb_event_id=self.event.tsdb_id,
+                                       league_name='Pretend Racing', event_name=self.event.name,
+                                       strength='strong', airing='first', reason='x',
+                                       linked_at=self.now, updated_at=self.now))
+        db.session.commit()
+
+    def test_no_scheduler_wants_nothing(self):
+        self.assertFalse(sched.tester_wanted_soon())
+
+    def test_a_health_check_due_wants_it(self):
+        with self.jobs('od_job_4'):
+            self.assertTrue(sched.tester_wanted_soon())
+
+    def test_a_pre_check_counts_only_while_pre_checks_are_on(self):
+        with self.jobs('precheck_5'):
+            self.assertFalse(sched.tester_wanted_soon(), 'pre-checks are off by default')
+        self.t.sandbox_config({'channel_testing': {'pre_check': {'enabled': True}}})
+        with self.jobs('precheck_5'):
+            self.assertTrue(sched.tester_wanted_soon())
+
+    def test_a_game_check_counts_only_for_a_recording_of_a_game(self):
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        with self.jobs(f'gamecheck_{rid}'):
+            self.assertFalse(sched.tester_wanted_soon(), 'a recording of no game is not checked')
+        self.link(rid)
+        with self.jobs(f'gamecheck_{rid}'):
+            self.assertTrue(sched.tester_wanted_soon())
+
+
+class OwnPlanScoreTests(_Game):
+    """Every check a person's health check makes feeds the channel's health score, good or bad
+    (dev/changelog/1835). Characterization: the walk goes through the real run_channel_test, with
+    ffmpeg refused at its spawn (so every check fails as a dead feed does) and the good channel's
+    result stood in for where the test writes it (_finalize_test), so the scoring after it is the
+    one every health check's runs."""
+
+    def test_a_pass_raises_and_a_failure_lowers_the_score(self):
+        from app.database import Channel
+        good = self.channel('Sport 1', 50)
+        bad = self.channel('Sport 2', 50)
+        for c in (good, bad):
+            self.lists(c, self.race - timedelta(minutes=30), hours=3.5)
+        good_id = good.id
+        real_finalize = channel_tester._finalize_test
+
+        def finalize(app, test_id, *args, **kw):
+            with app.app_context():
+                ok = db.session.get(ChannelTest, test_id).channel_id == good_id
+            if ok:
+                args = list(args)
+                # connected, drops, bitrate, resolution, fps, duration, attempts, shot, status, error
+                args[0:10] = [True, 0, 6000, '1920x1080', 60.0, 1.0, 1, None, 'COMPLETED', None]
+            return real_finalize(app, test_id, *args, **kw)
+
+        plan, _ = game_check.plan_from({'rule': game_check.RULE_CHECKS, 'count': 2})
+        with mock.patch.object(channel_tester.subprocess, 'Popen', side_effect=OSError('no ffmpeg here')), \
+                mock.patch.object(channel_tester, '_finalize_test', side_effect=finalize), \
+                mock.patch.object(channel_tester, '_interruptible_sleep'):
+            channel_tester.start_game_check(self.t.app, self.event.id, wait=True, plan=plan)
+        db.session.expire_all()
+        self.assertGreater(db.session.get(Channel, good.id).health_score, 50)
+        self.assertLess(db.session.get(Channel, bad.id).health_score, 50)
+
+
+class PlanFromTests(unittest.TestCase):
+    """A person's choices are checked on the server, not only in the dialog (dev/changelog/1835)."""
+
+    def setUp(self):
+        self.t = make_test_app(csrf=False)
+        self.addCleanup(self.t.cleanup)
+
+    def test_unusable_choices_are_refused_with_a_reason(self):
+        G = game_check
+        bad = [
+            {},
+            {'rule': 'sometimes', 'count': 2},
+            {'rule': G.RULE_CHECKS, 'count': 0},
+            {'rule': G.RULE_CHECKS, 'count': True},
+            {'rule': G.RULE_CHECKS, 'count': '3'},
+            {'rule': G.RULE_CHECKS, 'count': 2.5},
+            {'rule': G.RULE_WORKING, 'count': 3},
+            {'rule': G.RULE_WORKING, 'count': 3, 'max_checks': 2},
+            {'rule': G.RULE_ACCOUNTS, 'count': 2, 'max_checks': 6},
+            {'rule': G.RULE_ACCOUNTS, 'count': 2, 'accounts': 3, 'max_checks': 6},
+            {'rule': G.RULE_CHECKS, 'count': 2, 'profile_id': 999},
+            {'rule': G.RULE_CHECKS, 'count': 2, 'profile_id': 'x'},
+        ]
+        for data in bad:
+            with self.subTest(data=data):
+                plan, why = G.plan_from(data)
+                self.assertIsNone(plan)
+                self.assertTrue(why)
+
+    def test_usable_choices_make_a_plan(self):
+        G = game_check
+        plan, why = G.plan_from({'rule': G.RULE_ACCOUNTS, 'count': 3, 'accounts': 2, 'max_checks': 9})
+        self.assertIsNone(why)
+        self.assertEqual((plan.count, plan.accounts, plan.ceiling), (3, 2, 9))
+        self.assertFalse(plan.compare_formats)
+        plan, _ = G.plan_from({'rule': G.RULE_CHECKS, 'count': 7, 'max_checks': 2})
+        self.assertEqual(plan.ceiling, 7)
+
+    def test_the_default_plan_is_the_automatic_checks_numbers(self):
+        plan = game_check.default_plan({})
+        self.assertEqual((plan.rule, plan.count, plan.accounts, plan.ceiling),
+                         (game_check.RULE_ACCOUNTS, 2, 2, 6))
+        self.assertTrue(plan.compare_formats)
+
+
+class CheckRouteTests(_Game):
+    """The dialog's setup and its start, validated on the server (dev/changelog/1835)."""
+
+    def test_setup_offers_the_profiles_the_defaults_and_what_it_could_check(self):
+        from app.database import HealthCheckProfile
+        db.session.add(HealthCheckProfile(name='Quick', test_duration_seconds=5))
+        db.session.commit()
+        self.supercars()
+        got = self.t.app.test_client().get(f'/api/sports/events/{self.event.id}/check').get_json()
+        self.assertTrue(got['success'])
+        self.assertEqual([p['name'] for p in got['profiles']], ['Global defaults (no profile)', 'Quick'])
+        self.assertEqual(got['defaults'], {'rule': 'accounts', 'count': 2, 'accounts': 2, 'max_checks': 6})
+        self.assertEqual(got['reach']['channels'], 4)
+        self.assertEqual(got['reach']['accounts'], 4)
+        self.assertEqual(got['reach']['why'], '')
+        self.assertEqual(got['one'], 'race')
+
+    def test_a_game_the_guide_does_not_list_says_it_cannot_be_checked_yet(self):
+        got = self.t.app.test_client().get(f'/api/sports/events/{self.event.id}/check').get_json()
+        self.assertEqual(got['reach']['channels'], 0)
+        self.assertIn('can be checked once your guide lists it', got['reach']['why'])
+
+    def test_a_bad_choice_is_a_400_and_starts_nothing(self):
+        self.supercars()
+        with mock.patch.object(channel_tester, 'start_game_check') as start:
+            resp = self.t.app.test_client().post(f'/api/sports/events/{self.event.id}/check',
+                                      json={'rule': 'working', 'count': 3, 'max_checks': 1})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('error', resp.get_json())
+        start.assert_not_called()
+
+    def test_a_recordings_check_takes_no_choices(self):
+        lone, _ = self.supercars()
+        rid = self.recording(lone)
+        resp = self.t.app.test_client().post(f'/api/sports/events/{self.event.id}/check',
+                                  json={'recording_id': rid, 'rule': 'checks', 'count': 2})
+        self.assertEqual(resp.status_code, 400)
+
+    def test_a_good_choice_reaches_the_check(self):
+        self.supercars()
+        with mock.patch.object(channel_tester, 'start_game_check', return_value=None) as start:
+            resp = self.t.app.test_client().post(f'/api/sports/events/{self.event.id}/check',
+                                      json={'rule': 'checks', 'count': 3})
+        self.assertEqual(resp.status_code, 200)
+        plan = start.call_args.kwargs['plan']
+        self.assertEqual((plan.rule, plan.count), (game_check.RULE_CHECKS, 3))
 
 
 class ChannelListTests(_Game):
@@ -837,7 +1222,7 @@ class SweepTests(_Game):
             return (refusals or {}).get(event_id)
 
         with mock.patch.object(channel_tester, 'start_game_check', side_effect=fake), \
-             mock.patch.object(sched, '_tester_wanted_soon', return_value=wanted_soon):
+             mock.patch.object(sched, 'tester_wanted_soon', return_value=wanted_soon):
             sched._game_sweep_busy = True
             sched._game_check_sweep_work()
         db.session.expire_all()

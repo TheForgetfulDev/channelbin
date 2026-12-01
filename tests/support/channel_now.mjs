@@ -2,6 +2,8 @@
    JSON. Called by tests/test_channel_now_js.py, which owns every assertion - this file only
    reports. fetch is answered here by event id: 1 fourteen channels and one answer, 2 a group and two
    answers, 3 no channels, 4 a 404; 5 is a greyed-out button. A check of event 1 runs for one poll.
+   The list's button opens a game's health check you set up (dev/changelog/1835): its setup is
+   GET .../check, and Start posts the choices; #check6 is Run a health check with a reason.
 
    argv: <repo root>. */
 import fs from 'fs';
@@ -10,6 +12,8 @@ import { JSDOM, VirtualConsole } from 'jsdom';
 const [, , REPO] = process.argv;
 const UTIL = fs.readFileSync(`${REPO}/static/js/util.js`, 'utf8');
 const SCRIPT = fs.readFileSync(`${REPO}/static/js/game-channels.js`, 'utf8');
+// The health check's profile readout is check-modal.js's, which the pages load beside it.
+const CHECK = fs.readFileSync(`${REPO}/static/js/check-modal.js`, 'utf8');
 // The list's Preview buttons come from live-preview.js, which the league and IPTV Output pages load.
 const PREVIEW = fs.readFileSync(`${REPO}/static/js/live-preview.js`, 'utf8');
 
@@ -23,7 +27,9 @@ const LEAGUE = page(`
   <button id="none" data-act="channel-now" data-event="3">Channel it would use</button>
   <button id="gone" data-act="channel-now" data-event="4">Channel it would use</button>
   <button id="why" data-act="channel-now" data-event="5" aria-disabled="true"
-    data-why="Your guide does not list this game yet, so there is no channel to show.">Channel it would use</button>`);
+    data-why="Your guide does not list this game yet, so there is no channel to show.">Channel it would use</button>
+  <button id="check6" data-act="game-check" data-event="6" aria-disabled="true"
+    data-why="Not in your guide yet, so there are no channels to check yet.">Run a health check</button>`);
 const RECORDING = page(`<span id="status-badge" data-status="SCHEDULED"></span>
   <div class="card" id="gc-card" data-event="1" data-recording="77"><div class="card-head"><h2>Channels for this game</h2>
   <button class="btn btn-sm" data-gc="check">Check now</button></div><div class="card-body" id="gc-card-body"></div></div>`);
@@ -36,7 +42,7 @@ const row = (id, extra = {}) => ({ id, name: `Local ${id}`, category: 'Locals', 
     : id === 12 ? { status: 'FAILED', at: '2026-11-28T10:00:00Z', resolution: null, fps: null, error: 'No data received' } : null,
   out: id === 13 ? 'Health checks are off for this channel.' : '', own: false, ...extra });
 const list = (channels, extra = {}) => ({ success: true, game: 'Gulls at Bears', one: 'game', channels,
-  plan: 'Nothing checks these channels on its own: its league checks recorded games, and this game is not one of them. Check channels checks them now.',
+  plan: 'Nothing checks these channels on its own: its league checks recorded games, and this game is not one of them. Run a health check to check them now.',
   last: null, running: null, wanted: 2, max_checks: 6, ...extra });
 const ANSWERS = {
   1: { success: true, game: 'Gulls at Bears', one: 'game', same: true,
@@ -52,6 +58,15 @@ const ANSWERS = {
     play: { channel: null, group: null, why: 'There is nothing for a sports channel to play either.', note: '', applies: true },
     footnote: '', go: null, toast: '' },
 };
+const SETTINGS = { test_duration_seconds: 30, wait_between_channels_seconds: 30, screenshots_enabled: true,
+  connect_retries: 2, connect_timeout_seconds: 15, connect_retry_delay_seconds: 10 };
+const SETUP = { success: true, game: 'Gulls at Bears', one: 'game',
+  reach: { channels: 13, accounts: 2, order: Array.from({ length: 13 }, (_, i) => (i % 2 ? 2 : 1)), left_out: 1, why: '' },
+  profiles: [{ id: null, name: 'Global defaults (no profile)', settings: SETTINGS, from_default: Object.keys(SETTINGS) },
+    { id: 7, name: 'Quick <check>', settings: { ...SETTINGS, test_duration_seconds: 5 }, from_default: ['wait_between_channels_seconds'] }],
+  profiles_url: '/health-check-profiles', defaults: { rule: 'accounts', count: 2, accounts: 2, max_checks: 6 },
+  quality: "NFL's recording quality is Healthiest channel, with no format preference, so any channel that works counts.",
+  busy: false };
 let checking = 0;   // polls left while event 1's check runs
 const LISTS = {
   // 1 carries two quality sides that say the same thing: one line (dev/changelog/1807).
@@ -86,13 +101,14 @@ function boot(html, url) {
     const id = Number(u.split('/')[4]);
     let body = null;
     if (method === 'POST' && u.includes('/check')) { checking = 1; body = { success: true }; }
+    else if (u.endsWith('/check')) body = id === 1 ? SETUP : null;
     else if (u.includes('/channel-now')) body = ANSWERS[id];
     else if (u.includes('/channels') && LISTS[id]) { body = LISTS[id](); if (checking > 0) checking -= 1; }
     const ok = body != null;
     return { ok, status: ok ? 200 : 404, statusText: '', json: async () => body || { error: 'That game is no longer stored.' } };
   };
   w.eval(UTIL);
-  if (url.includes('/sports/')) w.eval(PREVIEW);
+  if (url.includes('/sports/')) { w.eval(PREVIEW); w.eval(CHECK); }
   w.eval(SCRIPT);
   return { w, d: w.document, calls };
 }
@@ -129,7 +145,33 @@ out.one = await run('one');
 L.d.querySelector('.modal [data-gc="more"]').dispatchEvent(new L.w.MouseEvent('click', { bubbles: true }));
 out.oneAll = modalOf(L.d);
 L.calls.length = 0;
-L.d.querySelector('.modal .modal-foot .btn-primary').dispatchEvent(new L.w.MouseEvent('click', { bubbles: true }));
+const click = (el) => el.dispatchEvent(new L.w.MouseEvent('click', { bubbles: true }));
+const field = (sel, value) => {
+  const el = L.d.querySelector(sel);
+  el.value = String(value);
+  el.dispatchEvent(new L.w.Event('change', { bubbles: true }));
+};
+const setupOf = () => {
+  const ov = L.d.querySelector('.modal');
+  const shown = (id) => ov.querySelector(`[data-frow="${id}"]`).style.display !== 'none';
+  return { ...modalOf(L.d), rule: ov.querySelector('#gk-rule').value,
+    rows: ['checks', 'count', 'accounts', 'max'].filter(shown),
+    readout: ov.querySelector('#gk-readout').textContent.replace(/\s+/g, ' ').trim(),
+    note: ov.querySelector('.modal-foot-note').textContent, modals: L.d.querySelectorAll('.modal').length };
+};
+// The list's button: the setup takes the list's place.
+click(L.d.querySelector('.modal .modal-foot .btn-primary'));
+await wait(50);
+out.setup = { ...setupOf(), calls: L.calls.map((c) => ({ url: c.url, method: c.method })) };
+field('#gk-rule', 'working');
+field('#gk-count', 9);
+out.setupBad = setupOf();
+field('#gk-rule', 'checks');
+field('#gk-checks', 3);
+field('#gk-profile', '7');
+out.setupGood = setupOf();
+L.calls.length = 0;
+click(L.d.querySelector('.modal .modal-foot .btn-primary'));
 await wait(700);
 out.checking = { calls: L.calls.map((c) => ({ url: c.url, method: c.method, body: c.body })), modal: modalOf(L.d),
   toast: L.d.getElementById('app-toast')?.textContent || null };
@@ -139,6 +181,11 @@ out.two = await run('two');
 out.none = await run('none');
 out.gone = await run('gone');
 out.why = await run('why');
+L.calls.length = 0;
+L.d.querySelectorAll('.modal').forEach((m) => m.remove());
+L.w.gameCheck(L.d.getElementById('check6'), { preventDefault() {} });
+await wait(20);
+out.checkWhy = { calls: L.calls.length, modal: modalOf(L.d), toast: L.d.getElementById('app-toast')?.textContent || null };
 
 checking = 0;
 const R = boot(RECORDING, 'http://localhost:5000/recordings/77');

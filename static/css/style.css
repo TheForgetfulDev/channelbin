@@ -4978,6 +4978,11 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .gc-more { margin-top: 8px; }
 .gc-plan { color: var(--text-muted); font-size: var(--fs-sm); margin: 0 0 10px; }
 .gc-progress { color: var(--accent-text); font-size: var(--fs-sm); margin: 0 0 10px; }
+/* A game's health check you set up (game-channels.js openGameCheck, dev/changelog/1835, mockup
+   71): Channels to check is a number and its All button on one line. */
+.gd-field-ctl .gk-pair { display: flex; align-items: center; gap: 8px; }
+.gd-field-ctl .gk-pair input[type=number] { flex: 1 1 auto; min-width: 0; }
+.gk-pair .btn { flex: none; }
 @media (max-width: 960px) {
   .gc-tbl thead { display: none; }
   .gc-tbl, .gc-tbl tbody, .gc-tbl tr, .gc-tbl td { display: block; width: auto; }

@@ -1055,6 +1055,7 @@
     if (name === 'listings') { e.preventDefault(); openListings(Number(act.dataset.event), act.dataset.name, act.dataset.namesOnly === '1'); return; }
     if (name === 'live-now') { goLiveNow(act).then((changed) => { if (changed) refresh(); }); return; }
     if (name === 'channel-now') { channelNow(act, e); return; }
+    if (name === 'game-check') { gameCheck(act, e); return; }
     if (name === 'preview') { previewFrom(act); return; }
     if (name === 'remove-term') {
       const left = termsNow().filter((t) => t !== act.dataset.term);

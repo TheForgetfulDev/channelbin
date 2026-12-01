@@ -582,18 +582,64 @@ def event_channels(event_id):
     })
 
 
+@sports_bp.route('/api/sports/events/<int:event_id>/check')
+def event_check_setup(event_id):
+    """What a game's health check dialog offers (dev/changelog/1835): the health check profiles
+    with each one's settings, the choices it opens on (the automatic check's numbers), how many
+    channels it could check on how many accounts, and the league's recording quality, which is
+    what "working at the quality wanted" means. Asked when the dialog opens, never per row."""
+    from datetime import datetime
+    from .. import game_check as gc
+    from ..channel_tester import get_status, health_check_profile_payload
+    from ..config import load_config
+    from ..database import HealthCheckProfile, SportsEvent
+    from ..game_quality import SIDE_RECORD, choice_for
+    event = db.session.get(SportsEvent, event_id)
+    if event is None:
+        return jsonify({'error': 'That game is no longer stored.'}), 404
+    cfg = load_config()
+    league = db.session.get(SportsLeague, event.league_id)
+    one = sports_view.event_noun(league, event)
+    plan = gc.default_plan(cfg)
+    choice = choice_for(event, SIDE_RECORD, cfg)
+    reach = gc.check_reach(event, cfg, datetime.utcnow(), one)
+    profiles = HealthCheckProfile.query.order_by(HealthCheckProfile.name).all()
+    return jsonify({
+        'success': True, 'game': sports_data.event_game_name(event), 'one': one,
+        'reach': reach,
+        'profiles': health_check_profile_payload(cfg.get('channel_testing', {}), profiles)['profiles'],
+        'profiles_url': url_for('health_check_profiles.health_check_profiles_list'),
+        'defaults': {'rule': plan.rule, 'count': plan.count, 'accounts': plan.accounts,
+                     'max_checks': plan.max_checks},
+        'quality': gc.quality_counts_words(choice, league.name if league else ''),
+        'busy': bool(get_status()['is_running']),
+    })
+
+
 @sports_bp.route('/api/sports/events/<int:event_id>/check', methods=['POST'])
 def check_event_channels(event_id):
-    """Check channels (dev/changelog/1806): check a game's channels now, in its list's order, on a
-    thread of its own. `recording_id` checks for that recording, as its own check before it starts
-    would. 409 with the reason when nothing could start (the tester is busy, no channel can be
-    checked)."""
+    """Start a game's health check (dev/changelog/1806, 1835): check its channels now, in its
+    list's order, on a thread of its own. A person's own choices - `rule`, `count`, `accounts`,
+    `max_checks`, `profile_id` (game_check.plan_from()) - say how far it goes and which profile
+    its checks run on; without them it runs on the automatic check's numbers. `recording_id`
+    checks for that recording, as its own check before it starts would, on those numbers only.
+    400 for a choice that cannot be used, 409 with the reason when nothing could start (the tester
+    is busy, no channel can be checked)."""
     from flask import current_app
+    from .. import game_check as gc
     from ..channel_tester import start_game_check
     data = request.get_json(silent=True) or {}
     rid = data.get('recording_id')
     if rid is not None and (not isinstance(rid, int) or isinstance(rid, bool)):
         return jsonify({'error': 'recording_id must be a number.'}), 400
+    plan = None
+    if 'rule' in data:
+        if rid is not None:
+            return jsonify({'error': "A recording's own check runs on the numbers set under Health "
+                                     'Checks, so it takes no choices of its own.'}), 400
+        plan, why = gc.plan_from(data)
+        if plan is None:
+            return jsonify({'error': why}), 400
     if rid is not None:
         from ..database import Recording
         from ..sports_match import recording_live_game
@@ -601,7 +647,8 @@ def check_event_channels(event_id):
         found = recording_live_game(rec) if rec is not None else None
         if found is None or found.id != event_id:
             return jsonify({'error': 'That recording is not of this game.'}), 400
-    refusal = start_game_check(current_app._get_current_object(), event_id, recording_id=rid, manual=True)
+    refusal = start_game_check(current_app._get_current_object(), event_id, recording_id=rid, manual=True,
+                               plan=plan)
     if refusal is not None:
         return jsonify({'error': refusal.words}), 409
     return jsonify({'success': True})
