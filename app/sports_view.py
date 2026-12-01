@@ -11,7 +11,7 @@ from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import func, or_
 
-from . import db, sports_match, sports_skips, sports_words
+from . import db, game_check, sports_match, sports_skips, sports_words
 from .database import (
     SPORTS_FETCH_CAPPED, SPORTS_FETCH_CAPPED_PAST, SPORTS_FETCH_EMPTY, SPORTS_FETCH_OK, SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_REFUSED,
     SPORTS_FETCH_SHRUNK, SPORTS_KIND_EVENT, SPORTS_KIND_LEAGUE, SPORTS_KIND_NEXT, SPORTS_KIND_ROUND, SPORTS_KIND_SEARCH,
@@ -19,8 +19,8 @@ from .database import (
     SPORTS_AIRING_UNKNOWN, SPORTS_MATCH_STRONG, EPGEntry, SportsEvent, SportsFetch, SportsFollow, SportsLeague, SportsLeagueCategory, SportsState, SportsTeam,
 )
 from .config import load_config
-from .sports_times import Rules
-from .fmt_utils import counted, fmt_duration_phrase, length_words, plural
+from .sports_times import QUALITY_FORMAT, Rules
+from .fmt_utils import counted, fmt_duration_phrase, join_labels, length_words, plural
 from .sports_data import (
     MISSING_KEEP_DAYS, ONE_GAME_KINDS, ROUND_ROW_CAP, SHIPPED_LEAGUES, search_parts, _settings, capped_spans, event_game_name, event_shape_is_matchup,
     is_followed, link_has_time, queue_line, seconds_until_call, still_ahead, _is_day,
@@ -330,8 +330,10 @@ def list_context() -> dict:
     from .database import AutoRule
     rule_names = dict(db.session.query(AutoRule.id, AutoRule.name).filter(AutoRule.sports_league_id.isnot(None)))
 
-    rules = Rules()
+    cfg = load_config()
+    rules = Rules(cfg)
     rows = []
+    nexts = []
     for league in leagues:
         lfollows = follows.get(league.id, [])
         lfetches = fetches.get(league.id, [])
@@ -350,8 +352,8 @@ def list_context() -> dict:
             'edge': edge, 'rank': rank, 'tip': tip, 'followed': bool(lfollows),
             'summary': _follow_text(league, lfollows, teams, plural) if lfollows else (league.sport or 'Not followed'),
             'next': nxt, 'next_sort': _sort_key(first),
-            # Run a health check on the next game (dev/changelog/1835): its dialog says whether
-            # the guide lists it yet, so nothing more is read per row here.
+            # Run a health check on the next game (dev/changelog/1835). What carries it, and the
+            # summary of those channels, are read for every league together (_next_channels()).
             'next_id': first.id if first is not None else None, 'one': one,
             'no_game': tuple(text.format(many=plural) for text in NO_GAME_HEAD[status]),
             'count': len(mine) if lfollows else 0,
@@ -363,6 +365,9 @@ def list_context() -> dict:
                               sorted(rule_names[f.rule_id] for f in lfollows if f.rule_id in rule_names),
                               one=one, many=plural),
         })
+        if first is not None:
+            nexts.append((rows[-1], first, league))
+    _next_channels(nexts, cfg, now, tz)
     rows.sort(key=lambda r: (r['next_sort'], r['name']))
     followed = sum(1 for r in rows if r['followed'])
     return {
@@ -372,6 +377,25 @@ def list_context() -> dict:
         'banner': _banner([r['status'] for r in rows], fetches, follows, db.session.get(SportsState, 1),
                           settings, now, tz, h24),
     }
+
+
+def _next_channels(nexts, cfg, now, tz) -> None:
+    """Each league's next game on Sports Schedules gets what its league page's Where it's on cell
+    leads with and the summary of its channels (dev/changelog/1838), read for every league together."""
+    if not nexts:
+        return
+    events = [e for _row, e, _league in nexts]
+    ids = [e.id for e in events]
+    counts = sports_match.game_counts(ids, now)
+    names = sports_match.name_counts(ids)
+    state = db.session.get(SportsState, 1)
+    checked_at = state.last_match_at if state is not None else None
+    guide_end = db.session.query(func.max(EPGEntry.start_time)).scalar()
+    sums = game_check.summaries(events, cfg, now)
+    for row, event, league in nexts:
+        row['next_guide'] = _guide_cell(event, counts.get(event.id), names.get(event.id), checked_at, guide_end, now, tz)
+        s = sums.get(event.id)
+        row['next_summary'] = summary_view(s, league.name, row['one'], now) if s else None
 
 
 def _sort_key(event) -> str:
@@ -784,7 +808,7 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, page: int = 1, fee
     next_update = _next_update(fetches, now, tz, h24) if follows else 'None'
     state = db.session.get(SportsState, 1)
     checked_at = state.last_match_at if state is not None else None
-    counts = sports_match.game_counts([e.id for e in all_events])
+    counts = sports_match.game_counts([e.id for e in all_events], now)
     names = sports_match.name_counts([e.id for _row, e in here])
     if follows:
         message = (f'Updated {ago(updated, now)}. Next update: {next_update.lower()}.' if updated
@@ -1053,12 +1077,23 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
         if not carrying:
             return {'state': 'found', 'text': f'On {counted(every, "channel")}', 'sub': _airing_text(c),
                     'also': '. '.join(x for x in ('None of them carries it live for a recording', also) if x),
-                    'open': True, 'names_only': False}
-        live = ' live' if c['carrying_first'] == carrying else ''
-        rest = (f'{counted(every, "channel")} {"names" if every == 1 else "name"} it in all, counting replays, '
-                f'other times and looser matches' if every > carrying else '')
-        return {'state': 'found', 'text': f'On {counted(carrying, "channel")}{live}', 'sub': _airing_text(c),
-                'also': '. '.join(x for x in (rest, also) if x), 'open': True, 'names_only': False}
+                    'also_tip': '', 'open': True, 'names_only': False}
+        # One short line for everything past the count: the other channels and the event channels
+        # naming it, with what "other" holds in the tooltip and each one in the listings dialog
+        # (dev/changelog/1838). The airing line only says what the count does not: how many of its
+        # channels the guide has not marked live.
+        unsure = carrying - c['carrying_first']
+        others = every - carrying
+        named = join_labels([x for x in (counted(others, 'other channel') if others else '',
+                                         counted(kept, 'event channel') if kept else '') if x])
+        return {'state': 'found', 'text': f'On {counted(carrying, "channel")}{"" if unsure else " live"}',
+                'sub': ('Not known yet if live or replay' if unsure == carrying
+                        else f'{unsure} of them not known yet if live' if unsure else ''),
+                'also': f'Also named by {named}' if named else '',
+                'also_tip': (f'{counted(others, "other channel")}: replays, listings at another time and looser '
+                             f'matches, none of which a recording takes. Open the listings for each one.'
+                             if others else ''),
+                'open': True, 'names_only': False}
     if c and c['wrong']:
         return {'state': 'all_wrong', 'text': 'On 0 channels', 'open': True, 'also': also, 'names_only': False,
                 'sub': f'All {counted(c["wrong"], "listing")} marked a wrong match. Open to undo.'}
@@ -1128,7 +1163,70 @@ def _enrich_games(rows, events, counts, names, checked_at, cfg, now, tz, h24, le
                              if row['guide']['state'] == 'found' and row['time'] and sports_match.time_disagrees(event)
                              else '')
         row.update(acts.get(event.id) or {})
+    sums = game_check.summaries(events, cfg, now)
+    for row, event in zip(rows, events):
+        s = sums.get(event.id)
+        row['summary'] = summary_view(s, league.name if league is not None else '', one, now) if s else None
     return rows
+
+
+def _summary_counts(s) -> str:
+    """The summary's line of words. Every state is named."""
+    n = s.carrying
+    if not s.checked:
+        return '1 not checked yet' if n == 1 else f'None of the {n} checked yet'
+    works = f'{s.works} {plural(s.works, "works", "work")}'
+    failed = f', {s.failed} failed' if s.failed else ''
+    if not s.unchecked:
+        return f'Checked: {works}{failed}' if n == 1 else f'All {n} checked: {works}{failed}'
+    return f'{works}{failed}, {s.unchecked} not checked'
+
+
+def _summary_badge(s):
+    """(class, text) of the league's recording quality over the game's channels, or None when it has
+    nothing to say yet: no format preference with nothing measured, or nothing checked. Every
+    state of game_quality.Verdict is named."""
+    from .channel_groups import format_label
+    v = s.quality
+    if not v.choice.filters:
+        return ('gsum-fmt', f'Best picture {format_label(s.best)}') if s.best else None
+    if v.key is None:
+        if not s.checked:
+            return None
+        return 'gsum-fmt', 'No format chosen yet' if v.choice.quality == QUALITY_FORMAT else 'No picture measured yet'
+    label = format_label(v.key)
+    if s.at:
+        return 'b-done', f'{s.at} {plural(s.at, "works", "work")} at {label}'
+    if v.override:
+        return 'b-warn', f'None at {label}'
+    if s.checked:
+        return 'b-warn', f'None working at {label} yet'
+    return None
+
+
+def summary_view(s, league_name: str, one: str, now: datetime) -> dict:
+    """What a game's channel summary draws (dev/changelog/1838): the bar's three parts, its words,
+    the quality badge, the best health and a tooltip saying what each one counts. Pure: everything
+    it reads is in `s` (game_check.Summary)."""
+    n = s.carrying
+    lines = [f'{counted(n, "channel")} {plural(n, "carries", "carry")} this {one} live.']
+    if s.checked:
+        rest = (f', and {s.unchecked} {plural(s.unchecked, "has", "have")} no result: never checked, or a check '
+                f'running now or stopped' if s.unchecked else '')
+        lines.append(f'{s.works} worked on {plural(s.works, "its", "their")} latest health check, {s.failed} failed '
+                     f'{plural(s.failed, "its", "theirs")}{rest}. A latest check counts however long ago it ran; the '
+                     f'newest here ran {ago(s.newest, now)}.')
+    else:
+        lines.append(('It has not been checked yet.' if n == 1 else 'None have been checked yet.')
+                     + ' Run a health check to find out which work.')
+    lead = f'Recording quality for {league_name}' if league_name else 'Recording quality'
+    lines.append(f'{lead}: {s.quality.words()}')
+    if s.quality.key is not None and s.works:
+        lines.append(f'{s.at} of the {s.works} that work measured it.')
+    if s.health is not None:
+        lines.append(f'Best health {s.health}: the healthiest channel that works.')
+    return {'segs': [(cls, k) for cls, k in (('pass', s.works), ('fail', s.failed), ('untested', s.unchecked)) if k],
+            'text': _summary_counts(s), 'badge': _summary_badge(s), 'health': s.health, 'tip': '\n'.join(lines)}
 
 
 # ---------------------------------------------------------------------------

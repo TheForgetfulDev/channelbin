@@ -95,8 +95,11 @@ class GuideColumnTests(LeaguePageCase):
         add_match(soon_ev, ch[0], soon + timedelta(hours=6), airing='replay')
         db.session.commit()
         text = self.page(league.id)
-        self.assertIn('On 2 channels', text)
-        self.assertIn('Live, and 1 replay later', text)
+        self.assertIn('On 2 channels live', text)
+        # The replay is on a channel the count already holds, so nothing more is said about it
+        # (dev/changelog/1838: the cell's line past the count names only other channels).
+        self.assertNotIn('Live, and 1 replay later', text)
+        self.assertNotIn('Also named by', text)
 
     def test_a_game_past_the_guide_and_one_the_guide_lacks_say_different_things(self):
         league, (soon_ev, later_ev), _, _ = seed_league()

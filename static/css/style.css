@@ -4878,6 +4878,14 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 }
 .sp-list .rl-next .sub { white-space: normal; }
 .sp-list .rl-next .game { display: block; color: var(--text); font-size: var(--fs-md); }
+/* The summary of a game's channels under its count (templates/_game_summary.html, mockup 72): the
+   group page's .stackbar drawn small, its words, and .badge for the quality and the best health. */
+.gsum { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; font-size: var(--fs-sm); color: var(--text-muted); white-space: normal; }
+.gsum-bar { width: 72px; height: 6px; flex-shrink: 0; }
+.gsum-text { font-variant-numeric: tabular-nums; }
+/* A format said for information, judged neither good nor bad: no preference's best picture, or no
+   format to judge against yet. */
+.badge.gsum-fmt { background: var(--bg3); color: var(--text-muted); }
 /* A word in a statlist value, where the mono numeric face would read as a measurement. */
 .statlist .sv.sp-plain { font-family: inherit; font-weight: 500; }
 .sp-note { display: block; color: var(--warn); font-size: var(--fs-sm); }

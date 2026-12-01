@@ -837,6 +837,92 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
                         for side, v in verdicts.items()}}
 
 
+@dataclass
+class Summary:
+    """What a game's channels come to at a glance (the league page and Sports Schedules,
+    dev/changelog/1838): over the channels carrying it (sports_match.carrying_channels(), the
+    count the page leads with), each one's latest health check, the same check its row in the
+    channel list shows. `works` finished COMPLETED and `failed` finished FAILED; `unchecked` have
+    no finished result (never checked, a check running now, or one stopped before it finished),
+    so the three always add up to `carrying`. `quality` is the league's recording quality over
+    them (game_quality.Verdict), `at` how many that work measured the format it lands on, `best`
+    the largest picture among those that work, and `health` the best health score among them."""
+    carrying: int
+    works: int
+    failed: int
+    newest: Optional[datetime]
+    quality: object
+    at: int = 0
+    best: Optional[tuple] = None
+    health: Optional[int] = None
+
+    @property
+    def checked(self) -> int:
+        return self.works + self.failed
+
+    @property
+    def unchecked(self) -> int:
+        return self.carrying - self.checked
+
+
+def summaries(events, cfg: dict, now: datetime) -> dict:
+    """{event id: Summary} for every game in `events` that channels carry, read for all of them
+    together: the carrying channels, the channels, their latest tests and their leagues in one
+    query each, and the bitrate window once when a league's recording quality ranks on bitrate.
+    The quality is judged per game in memory, as the channel list judges it (_list_verdicts())."""
+    from . import db
+    from .channel_groups import effective_score, format_key
+    from .database import TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, Channel, SportsLeague
+    from .game_quality import Choice, judge, load_window
+    from .routes.channel_tests import _latest_tests_by_channel
+    from .sports_match import carrying_channels
+    from .sports_times import SIDE_RECORD, Rules
+    events = [e for e in events if e is not None]
+    carried = carrying_channels([e.id for e in events], now)
+    ids = sorted(set().union(*carried.values())) if carried else []
+    if not ids:
+        return {}
+    channels = {c.id: c for c in Channel.query.filter(Channel.id.in_(ids))}
+    latest = _latest_tests_by_channel(ids)
+    tsdb = dict(db.session.query(SportsLeague.id, SportsLeague.tsdb_id)
+                .filter(SportsLeague.id.in_({e.league_id for e in events})))
+    rules = Rules(cfg)
+    choices = {}
+    for e in events:
+        rule = rules.of(tsdb.get(e.league_id))
+        choices[e.id] = Choice(SIDE_RECORD, rule.quality(SIDE_RECORD), rule.quality_format(SIDE_RECORD))
+    # One window serves every league that ranks on bitrate: it is the same recency window over
+    # the same channels, whichever of the two strategies asks.
+    window = next((w for w in (load_window(ids, c, cfg) for c in choices.values()) if w is not None), None)
+    out = {}
+    for e in events:
+        mine = [channels[cid] for cid in sorted(carried.get(e.id, ())) if cid in channels]
+        if not mine:
+            continue
+        done = [(c, t) for c in mine if (t := latest.get(c.id)) is not None and t.test_ended_at is not None
+                and t.status in (TEST_STATUS_COMPLETED, TEST_STATUS_FAILED)]
+        works = [(c, t) for c, t in done if t.status == TEST_STATUS_COMPLETED]
+        verdict = judge(choices[e.id], mine, latest, window_by_channel=window)
+        keys = [k for _c, t in works if (k := format_key(t)) is not None]
+        scores = [round(effective_score(c)) for c, _t in works if c.health_score is not None]
+        out[e.id] = Summary(
+            carrying=len(mine), works=len(works), failed=len(done) - len(works),
+            newest=max((t.test_ended_at for _c, t in done), default=None), quality=verdict,
+            at=sum(1 for k in keys if verdict.key is not None and k == verdict.key),
+            best=max(keys, key=_picture, default=None), health=max(scores, default=None))
+    return out
+
+
+def _picture(key) -> tuple:
+    """A format key's place in "the largest picture": its pixel count, then its frame rate."""
+    res, fps = key
+    w, _x, h = res.partition('x')
+    try:
+        return int(w) * int(h), fps
+    except ValueError:
+        return 0, fps
+
+
 def _list_verdicts(event, channels, latest, group_ids, cfg) -> dict:
     """{side: game_quality.Verdict} for a game's list, on the tests already loaded, `group_ids`
     per side the channels a group chooses among itself. Empty without a game."""
