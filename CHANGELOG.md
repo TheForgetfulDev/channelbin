@@ -5,6 +5,48 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.54.0 - 2026-11-30
+
+Compare the EPG sources an account reads, and fix what they show, from the EPG Manager. Plays on
+the IPTV output now give up on a bad feed for the same reasons a recording does, and recordings
+catch a feed that keeps sending the same video again.
+
+**Added**
+
+- The EPG Manager compares the EPG sources an account reads, or every account on an IPTV
+  provider, side by side: how many channels each covers and covers alone, how far ahead it
+  reaches, how full its listings are and how often it agrees with the others, with a star on the
+  best of each row. To do lists what the EPG check found, worst first, each with its fix.
+  Channels lists every channel two or more sources cover, with their listings side by side, and
+  pins a selection to one source. How far ahead shows each guide day by day, and the similarity
+  scan is its Similar schedules tab. Moving a source earlier or later first says whether the
+  guide gets better, worse or mixed, and every change is confirmed first. (#92)
+
+**Fixed**
+
+- An IPTV output play no longer shows the same few seconds over and over when every reconnect
+  gets the same video back: it moves to another channel and says the provider kept sending the
+  same video again. A recording of such a feed restarts its capture and names the reason. (#179)
+- An IPTV output play now leaves a channel that races ahead of live, playing old video from the
+  provider's buffer, the same check a recording makes. (#181)
+- An IPTV output play now leaves a channel whose picture stops while its sound keeps playing.
+  (#182)
+- The provider's "channel offline" clip is no longer played on the IPTV output: the play moves on
+  and says so. (#183)
+- A failover no longer moves to another copy of the stream that just died. Copies are tried
+  after every other channel, and the play says when one is all that is left. (#184)
+- On an account that allows one connection, working channels are no longer ruled out right after
+  a channel drops: the next channel on that account waits about four seconds for the provider to
+  let go. (#185)
+- A sports channel no longer stops when every channel showing its game fails. It goes back to its
+  waiting screen and tries the game's channels again after 1, 2, 5 and then every 10 minutes, as
+  a recording of the game does. (#186)
+- A channel an IPTV output play has to leave because its stream went bad now takes the same
+  health score hit a recording gives it, and its Activity Timeline says why. (#187)
+- The small window of a picture-in-picture channel plays smoothly at its own speed, instead of
+  stepping forward with freezes in between or sitting on "Reconnecting" when the provider sends
+  the stream in lumps.
+
 ## 0.53.0 - 2026-11-29
 
 Connect an AI app to ChannelBin and ask it what happened: why a recording failed, what is on
