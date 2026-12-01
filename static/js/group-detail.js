@@ -1720,7 +1720,98 @@
       value: G.profileName || 'Default settings',
       tip: 'How long each channel is watched and how strict the pass thresholds are. Profiles are edited under Health Check Profiles.',
     });
+    // Only while a delete date is set, so a group without one reads as it always has. The
+    // Settings block is there either way (dev/changelog/1839).
+    const ds = G.deleteStatus;
+    if (G.hasChannel && ds) {
+      items.push({
+        focus: 'delete', label: 'Delete date',
+        value: !ds.due ? ds.at : (ds.state === 'clear' ? 'Due now' : (ds.state === 'scheduled' ? 'Kept' : 'Waiting')),
+        sub: ds.due ? `due ${ds.at}` : '',
+        tip: !ds.due
+          ? `This group and its health check are deleted ${ds.at}. Its channels stay as they are.`
+          : (ds.state === 'clear' ? `It was due ${ds.at}, and is deleted within a few minutes.`
+            : `It was due ${ds.at}. The banner above says what it is waiting on.`),
+      });
+    }
     return items;
+  }
+
+  // ── The delete date (dev/changelog/1839) ──────────────────────────────────
+  // Sole updater for #gd-delete-banner. Every state delete_status() names is drawn here; a state
+  // it does not know is logged and drawn as nothing, never as one of these.
+  function renderDeleteBanner() {
+    const el = byId('gd-delete-banner');
+    const ds = G.deleteStatus;
+    if (!el) return;
+    if (!G.hasChannel || !ds) { el.style.display = 'none'; el.innerHTML = ''; return; }
+    const keep = '<button type="button" class="btn btn-sm" data-act="keep-group">Keep the group</button>';
+    const guide = G.inGuide ? ', and its TV Guide row goes with it' : '';
+    let title;
+    let sub;
+    let actions = keep;
+    let warn = false;
+    if (ds.state === 'set') {
+      title = `${icon('time')} This group and its health check will be deleted ${escHtml(ds.at)}.`;
+      sub = `Its channels stay as they are${guide}. Change or clear the date in Settings.`;
+      actions = '<button type="button" class="btn btn-sm" data-act="settings" data-focus="delete">Change date&hellip;</button>' + keep;
+    } else if (ds.state === 'recording') {
+      title = `${icon('time')} This group was due to be deleted ${escHtml(ds.at)}. It will be once the recording from it ends.`;
+      sub = `"${escHtml(ds.recording.name)}" is recording from it now, and deleting the group would stop it moving to ` +
+        'another channel if its feed fails.';
+    } else if (ds.state === 'check') {
+      title = `${icon('time')} This group was due to be deleted ${escHtml(ds.at)}. It will be once its health check finishes.`;
+      sub = 'Deleting it mid-run would throw away the checks it is making.';
+    } else if (ds.state === 'scheduled') {
+      warn = true;
+      const r = ds.recording;
+      title = `${icon('warning')} This group was due to be deleted ${escHtml(ds.at)}, and is waiting for you.`;
+      sub = `When its delete date came, a recording from it was scheduled: "${escHtml(r.name)}"` +
+        (r.start ? `, ${escHtml(r.start)}` : '') + (r.more ? ` (and ${r.more} more)` : '') +
+        '. Deleting the group would have cancelled it, so ChannelBin kept the group, and keeps it until you ' +
+        'decide: delete it yourself (a recording still scheduled is cancelled with it), or keep it with no ' +
+        'delete date.';
+      actions = '<button type="button" class="btn btn-sm btn-danger-outline" data-act="delete-group">Delete group&hellip;</button>' + keep;
+    } else if (ds.state === 'clear') {
+      title = `${icon('time')} This group's delete date, ${escHtml(ds.at)}, has come.`;
+      sub = 'It is deleted within a few minutes, with its health check.';
+    } else {
+      console.warn('group-detail: unknown delete state', ds.state);
+      el.style.display = 'none';
+      el.innerHTML = '';
+      return;
+    }
+    el.className = `notice-banner${warn ? ' notice-banner-warn' : ''}`;
+    el.innerHTML = `<div class="notice-banner-body"><div class="notice-banner-title">${title}</div>` +
+      (sub ? `<div class="notice-banner-sub">${sub}</div>` : '') + `</div>${actions}`;
+    el.style.display = '';
+  }
+
+  // The Settings dialog's Delete date block. Its two controls are read by saveSettings().
+  function deleteBlockHtml(focus) {
+    const at = G.deleteAt ? dateToTzInputValue(new Date(`${G.deleteAt}Z`), displayTz()) : '';
+    const rules = (G.autoRules || []).length
+      ? `<p><strong>${G.autoRules.length === 1 ? 'The auto-record rule' : 'The auto-record rules'} ` +
+        `${G.autoRules.map((n) => `"${escHtml(n)}"`).join(', ')} ${G.autoRules.length === 1 ? 'names' : 'name'} this group.` +
+        '</strong> Once the group is gone it records nothing from it, and the rule\'s page says the group no longer exists.</p>'
+      : '';
+    return `<fieldset class="gd-fset${focus === 'delete' ? ' hi' : ''}"><div class="gd-fset-head">Delete date</div>` +
+      fieldRow({
+        label: 'Delete this group on a date',
+        meta: '<p>Deletes this group and its health check at the time you pick. Its channels stay as they are, in ' +
+          'their other groups and in the guide.</p><p>A health check or a recording from the group that is running ' +
+          'then is let finish first. A recording from it scheduled for later keeps the group until you decide, since ' +
+          `deleting it would cancel that recording. Nothing moves the date but you.</p>` +
+          (G.inGuide ? '<p>This group is in the TV Guide; its row goes with it.</p>' : '') + rules,
+        control: `<label class="switch"><input type="checkbox" id="gd-del"${G.deleteAt ? ' checked' : ''}>` +
+          '<span class="knob"></span></label>',
+      }) +
+      fieldRow({
+        sub: true, id: 'gd-del-at', hide: !G.deleteAt, label: 'Delete on',
+        meta: 'In your display time zone.',
+        control: `<input type="datetime-local" id="gd-del-at" value="${escHtml(at)}">`,
+      }) +
+      '</fieldset>';
   }
 
   // The chips and their phone form are util.js renderSettingChips(), shared with an
@@ -2435,7 +2526,13 @@
       h += '</fieldset>';
     }
 
+    if (G.hasChannel) h += deleteBlockHtml(focus);
+
     body.innerHTML = h;
+    body.addEventListener('change', (e) => {
+      if (e.target.id !== 'gd-del') return;
+      body.querySelector('[data-frow="gd-del-at"]').style.display = e.target.checked ? '' : 'none';
+    });
 
     const fmtHost = body.querySelector('#gd-fmt-block');
     if (fmtHost && needsPromotion()) {
@@ -2586,6 +2683,24 @@
         const p = gdSched.payload();
         if (p && p.error) { showToast(p.error, { type: 'error' }); return; }
         reqs.push(jsonFetch(jobApi('reschedule'), { method: 'POST', body: JSON.stringify(p) }));
+      }
+    }
+    const delEl = body.querySelector('#gd-del');
+    if (delEl) {
+      const raw = body.querySelector('#gd-del-at').value;
+      if (delEl.checked && !raw) {
+        showToast('Pick when to delete it, or turn off Delete this group on a date.', { type: 'error' });
+        return;
+      }
+      const want = delEl.checked ? tzInputValueToDate(raw, displayTz()) : null;
+      const have = G.deleteAt ? new Date(`${G.deleteAt}Z`) : null;
+      // Compared to the minute: the field holds no seconds, and a stored date is never moved by
+      // a Save that changed something else.
+      const minute = (d) => (d ? Math.floor(d.getTime() / 60000) : null);
+      if (minute(want) !== minute(have)) {
+        reqs.push(jsonFetch(api('delete-at'), {
+          method: 'POST', body: JSON.stringify({ delete_at: want ? want.toISOString() : null }),
+        }));
       }
     }
     Promise.all(reqs)
@@ -2744,6 +2859,10 @@
       case 'test-selected': closeSheet(); byId('gd-test-selected').click(); return;
       case 'delete-missing-selected': closeSheet(); openDeleteMissingSelected(); return;
       case 'settings': openSettingsModal(el && el.dataset.focus); return;
+      case 'keep-group':
+        // Clearing a delete date loses nothing, so it asks nothing (dev/changelog/1839).
+        postAndReload(api('delete-at'), 'POST', { delete_at: null });
+        return;
       case 'mute': muteWarning(el.dataset.mute); return;
       case 'review-members': reviewMembers(el && el.dataset.review); return;
       // The EPG banner's per-id links. Same function, told which id - `dataset.epg` is the
@@ -3522,6 +3641,7 @@
   buildColMenu();
   renderSettingsBar();
   renderSummary();
+  renderDeleteBanner();
   renderBanners();
   renderDupBanner();
   renderStrandedBanner();

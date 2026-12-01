@@ -388,6 +388,41 @@ function gameCheck(el, e) {
   openGameCheck(el.dataset.event);
 }
 
+/* Make a channel group on a league page's game rows, Sports Schedules' league rows and the foot of
+   a game's channel list (dev/changelog/1839, mockup 73): the New channel group flow
+   (group-create-flow.js) opened on the channels carrying the game, with the game's name, the
+   explainer and a delete date that starts when the game ends. */
+async function openMakeGroup(eventId) {
+  let o;
+  try {
+    o = await jsonFetch(`/api/sports/events/${eventId}/group`);
+  } catch (err) {
+    showToast(err.message || 'The channels carrying it could not be read.', { type: 'warning' });
+    return;
+  }
+  if (!document.getElementById('cc-schedule-fields')) document.body.insertAdjacentHTML('beforeend', o.check.schedule_fields);
+  openGroupCreateFlow({
+    channels: o.channels,
+    game: o,
+    introSeenVersion: o.intro_seen_version,
+    groupDetailUrlBase: '/channel-groups/',
+    checkOpts: {
+      profiles: o.check.profiles,
+      profilesUrl: o.check.profiles_url,
+      testerBusy: o.check.tester_busy,
+      windowSettingsUrl: o.check.window_settings_url,
+      scheduleTemplateId: 'cc-schedule-fields',
+      schedulePrefix: 'browsesched',
+    },
+  });
+}
+
+function makeGroup(el, e) {
+  e?.preventDefault?.();
+  if (el.dataset.why) { showToast(el.dataset.why, { type: 'warning' }); return; }
+  openMakeGroup(el.dataset.event);
+}
+
 /* Channel it would use: the game's channel list in a dialog. */
 function channelNow(el, e) {
   const d = el.dataset;
@@ -408,14 +443,19 @@ async function openGameChannels(eventId) {
     body: region,
     footer: [
       { label: 'Close', class: 'btn' },
+      { label: 'Make a channel group...', class: 'btn', onClick: (close) => { close(); openMakeGroup(eventId); return false; } },
       // The setup takes the dialog's place, and the list comes back once the check starts.
       { label: 'Run a health check...', class: 'btn btn-primary', onClick: (close) => { close(); openGameCheck(eventId); return false; } },
     ],
     onClose: () => list && list.close(),
   });
   checkBtn = overlay.querySelector('.modal-foot .btn-primary');
+  const groupBtn = overlay.querySelectorAll('.modal-foot .btn')[1];
   list = gcList(eventId, region, {
     onState: (running, broken = false) => {
+      // Nothing carrying it live is nothing to put in a group: the channels the league page counts,
+      // which the walk listed here can differ from (dev/changelog/1839).
+      groupBtn.disabled = broken || !list.st.data.carrying;
       checkBtn.disabled = running || broken || !list.st.data.channels.length;
       checkBtn.textContent = running ? 'Checking...' : 'Run a health check...';
     },

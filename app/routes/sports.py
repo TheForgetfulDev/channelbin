@@ -3,11 +3,11 @@ import logging
 import threading
 import time
 
-from flask import Blueprint, abort, jsonify, render_template, request, url_for
+from flask import Blueprint, abort, jsonify, render_template, render_template_string, request, url_for
 
 from .. import db, sports_data, sports_match, sports_skips, sports_times, sports_view
 from ..database import SportsLeague
-from ..fmt_utils import join_labels
+from ..fmt_utils import iso_or_none, join_labels
 
 sports_bp = Blueprint('sports', __name__)
 log = logging.getLogger(__name__)
@@ -565,6 +565,9 @@ def event_channels(event_id):
     return jsonify({
         'success': True, 'game': listed['game'], 'one': one, 'channels': listed['channels'],
         'note': listed['note'],
+        # What Make a channel group would put in a group: the count the league page leads with, which
+        # the walk above can differ from (dev/changelog/1839).
+        'carrying': len(sports_match.carrying_channel_ids(event.id, datetime.utcnow())),
         # The league's two quality choices over this game's channels (app/game_quality.py,
         # dev/changelog/1807), and where they are set.
         'quality': ({**listed['quality'],
@@ -614,6 +617,75 @@ def event_check_setup(event_id):
                      'max_checks': plan.max_checks},
         'quality': gc.quality_counts_words(choice, league.name if league else ''),
         'busy': bool(get_status()['is_running']),
+    })
+
+
+@sports_bp.route('/api/sports/events/<int:event_id>/group')
+def event_group_offer(event_id):
+    """What Make a channel group opens the New channel group flow on (dev/changelog/1839, mockup
+    73): the channels carrying the game, the count its league page leads with, healthiest first;
+    the name the group starts with; the explainer in the sport's word; when the game ends (the
+    latest end among those listings, read once, where a delete date starts); and what the flow's
+    health check screen offers. 409 when nothing carries the game. Reads only."""
+    import json
+    from datetime import datetime
+    from ..channel_groups import effective_score
+    from ..channel_tester import get_status, health_check_profile_payload
+    from ..check_window import format_window_label
+    from ..config import load_config
+    from ..database import Account, Channel, HealthCheckProfile, SportsEvent, UserPref
+    from ..sports_match import carrying_ends
+    from ..tz_utils import to_local
+    from .channels import GROUP_INTRO_SEEN_PREF
+    event = db.session.get(SportsEvent, event_id)
+    if event is None:
+        return jsonify({'error': 'That game is no longer stored.'}), 404
+    league = db.session.get(SportsLeague, event.league_id)
+    one = sports_view.event_noun(league, event)
+    ends = carrying_ends(event.id, datetime.utcnow())
+    if not ends:
+        return jsonify({'error': f'Nothing carries this {one} live, so there are no channels to put in a group.'}), 409
+    channels = Channel.query.filter(Channel.id.in_(sorted(ends))).all()
+    accounts = {a.id: a for a in Account.query.filter(Account.id.in_({c.account_id for c in channels}))}
+    channels.sort(key=lambda c: (c.health_score is None, -effective_score(c), c.name.lower(), c.id))
+    rows = []
+    for c in channels:
+        a = accounts.get(c.account_id)
+        rows.append({'channel_id': c.id, 'channel_name': c.name,
+                     'account_color': a.color if a else None, 'account_name': a.name if a else '',
+                     'health': None if c.health_score is None else round(effective_score(c))})
+    end = max((e for e in ends.values() if e is not None), default=None)
+    start = event.guide_start or event.start_at
+    day = to_local(start) if start else None
+    game = sports_data.event_game_name(event)
+    cfg = load_config()
+    intro = db.session.get(UserPref, GROUP_INTRO_SEEN_PREF)
+    return jsonify({
+        'success': True, 'event_id': event.id, 'one': one, 'game': game,
+        'name': f"{game} - {day.strftime('%b ')}{day.day}" if day else game,
+        'why': (f"You don't need to create a group to perform a one-off check, record, or stream this {one}. "
+                'You can do all of that from the event list. Creating a group gives those channels a health '
+                'check of their own that you can schedule and repeat, to check a lot of channels over a long '
+                'stretch, to build up history by checking them again and again, or to keep checking a '
+                f"league's usual channels between {one}s."),
+        'end': iso_or_none(end),
+        'channels': rows,
+        'intro_seen_version': (json.loads(intro.value) if intro and intro.value else 0),
+        'check': {
+            'profiles': health_check_profile_payload(
+                cfg.get('channel_testing', {}),
+                HealthCheckProfile.query.order_by(HealthCheckProfile.name).all())['profiles'],
+            'profiles_url': url_for('health_check_profiles.health_check_profiles_list'),
+            'tester_busy': bool(get_status()['is_running']),
+            'window_settings_url': url_for('settings.settings') + '?q=Maintenance+window',
+            # The schedule fields the health check screen mounts, rendered here rather than on
+            # each page that offers Make a channel group, with the maintenance window's label: the
+            # macro drops that mode without it (dev/docs/BUGS.md 2026-08-27).
+            'schedule_fields': render_template_string(
+                "{% from '_macros.html' import recur_schedule_fields %}"
+                '<template id="cc-schedule-fields">{{ recur_schedule_fields("browsesched", "Start Time", w) }}</template>',
+                w=format_window_label(cfg.get('channel_testing', {}))),
+        },
     })
 
 

@@ -58,6 +58,8 @@
                      from the group it creates (dev/changelog/831).
      createGroupName - the name for the group this create will mint, sent as `group_name`
                      so it is not confused with the job's own name.
+     extraPayload  - more fields for the create's POST, for a flow whose group carries more
+                     than its channels (a game's: `event_id`, `delete_at`, dev/changelog/1839).
      submitLabel   - fixed label for the primary button, instead of one that changes with
                      When to run.
      onBack()      - draw a back button instead of Cancel, for a caller that opens this as
@@ -414,10 +416,10 @@ function openCreateCheckModal(opts) {
     const profileId = state.profileId === '' ? null : Number(state.profileId);
     jsonFetch('/api/channel-tests/on-demand', {
       method: 'POST',
-      body: JSON.stringify(ccPayload({
+      body: JSON.stringify(Object.assign(ccPayload({
         name, action: state.action, channelIds: opts.channelIds,
         groupName: opts.createGroupName, profileId, schedule,
-      })),
+      }), opts.extraPayload || {})),
     }).then((data) => {
       // The response is threaded in because a caller whose flow created more than the
       // check itself has to be able to link at the id this same request minted.

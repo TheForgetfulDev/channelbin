@@ -2011,6 +2011,22 @@ def carrying_channels(event_ids: list, now: datetime = None) -> dict:
     return out
 
 
+def carrying_ends(event_id: int, now: datetime = None) -> dict:
+    """{channel id: the latest end among its listings carrying `event_id`}: carrying_channel_ids()
+    with when each carrying listing ends, for a group made from the game, whose delete date starts
+    at the latest of them (dev/changelog/1839). One query."""
+    out = {}
+    for cid, stop in (_live_matches().with_entities(SportsMatch.channel_id, SportsMatch.program_stop_time)
+                      .join(Channel, Channel.id == SportsMatch.channel_id)
+                      .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
+                      .filter(SportsMatch.event_id == event_id, _offered(),
+                              _carrying(now or datetime.utcnow()))):
+        if stop is not None and (cid not in out or stop > out[cid]):
+            out[cid] = stop
+        out.setdefault(cid, stop)
+    return out
+
+
 def game_counts(event_ids: list, now: datetime = None) -> dict:
     """{event id: {channels, carrying, carrying_first, first, replay, unknown, wrong}} in one grouped
     query, over the listings still in the guide on channels not hidden. `channels` and the airings

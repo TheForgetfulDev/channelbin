@@ -125,6 +125,9 @@
    state is therefore the "nothing active" state, which is what the empty hidden divs are. #}
 {# §16's explainer, shown once above the whole stack rather than repeated inside each
    mutable banner (DESIGN-channel-groups-model.md:1108). #}
+{# The delete date, while one is set (dev/changelog/1839). Sole updater: renderDeleteBanner()
+   in group-detail.js. Above the warnings, which are about setup; this is about the group going. #}
+<div class="notice-banner" id="gd-delete-banner" style="display:none;"></div>
 <div class="gd-sub gd-bannote" id="gd-banner-explainer" style="display:none;"></div>
 <div class="notice notice-bad" id="gd-format-banner" style="display:none;"></div>
 <div class="notice notice-bad" id="gd-override-banner" style="display:none;"></div>
@@ -576,6 +579,8 @@ window.GROUP_DETAIL = {
   jobId: {{ job.id }},
   jobName: {{ job.name | tojson }},
   autoRules: {{ auto_rules | tojson }},
+  deleteAt: {{ delete_at | tojson }},
+  deleteStatus: {{ delete_status | tojson }},
   jobStatus: {{ job.status | tojson }},
   jobRecurring: {{ 'true' if job.recurring else 'false' }},
   hasChannel: {{ 'true' if is_stored else 'false' }},

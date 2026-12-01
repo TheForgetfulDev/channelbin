@@ -4715,15 +4715,23 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
   background: var(--bg2); max-height: 232px; overflow-y: auto;
 }
+/* One CSS grid per row, so every track is a fixed length and the health pills and formats
+   line up down the list (the recordings-list rule in .claude/rules/ui.md). A list whose rows
+   carry a health score (a game's channels, dev/changelog/1839) gets a column for it. */
 .cg-picked-row {
-  display: flex; align-items: center; gap: 8px;
+  display: grid; grid-template-columns: 8px minmax(0, 1fr) 72px; align-items: center; column-gap: 8px;
   padding: 5px 10px; font-size: var(--fs-md);
   border-bottom: 1px solid var(--border-soft);
 }
+.cg-picked-scored .cg-picked-row { grid-template-columns: 8px minmax(0, 1fr) 64px 72px; }
 .cg-picked-row:last-child { border-bottom: none; }
 .cg-picked-row .color-dot { width: 8px; height: 8px; cursor: help; }
-.cg-picked-name { min-width: 0; overflow-wrap: anywhere; }
-.cg-picked-meta { margin-left: auto; flex-shrink: 0; color: var(--text-faint); font-size: var(--fs-xs); }
+.cg-picked-name { min-width: 0; overflow-wrap: anywhere; color: var(--text); text-decoration: none; }
+.cg-picked-name:hover { color: var(--accent); text-decoration: underline; }
+.cg-picked-health { display: flex; justify-content: flex-end; }
+.cg-picked-none { color: var(--text-faint); font-size: var(--fs-xs); }
+.cg-picked-meta { text-align: right; color: var(--text-faint); font-size: var(--fs-xs); }
+.cg-picked-why { margin: 0 0 6px; }
 
 /* What a group is for: two descriptions, not two choices. Bordered blocks rather than
    bare paragraphs because each is a unit with a heading, and the eye has to be able to
@@ -4769,20 +4777,25 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .modal-panel.cg-flow .modal-foot { flex-wrap: nowrap; gap: 9px; }
   .modal-panel.cg-flow .modal-foot .btn { flex: 1 1 0; justify-content: center; min-height: 44px; }
 
-  /* The picked-channel row stacks its meta under its name. It is a flex row whose meta
-     cell is pushed right by margin-left:auto, beside a name that wraps freely because
-     §9.4 says a mobile row's name may never be truncated - and both cannot be true in
-     375px. So the meta takes its own line, indented past the dot so the name still reads
-     as the row's subject. Same shape .statlist .srow.wide and .prune-row's mobile grid
+  /* The picked-channel row stacks its meta (and its health, when it has one) under its
+     name. On a desktop they are columns beside a name that wraps freely, because §9.4 says
+     a mobile row's name may never be truncated - and both cannot be true in 375px. So the
+     meta takes its own line, indented past the dot so the name still reads as the row's
+     subject. Same shape .statlist .srow.wide and .prune-row's mobile grid
      already reach for, for the same reason. */
   .cg-picked-row {
     display: grid; grid-template-columns: 8px minmax(0, 1fr);
     grid-template-areas: "dot name" ".   meta";
     align-items: start; row-gap: 2px; column-gap: 8px; padding: 8px 10px;
   }
+  .cg-picked-scored .cg-picked-row {
+    grid-template-columns: 8px 64px minmax(0, 1fr);
+    grid-template-areas: "dot name name" ".   health meta";
+  }
   .cg-picked-row .color-dot { grid-area: dot; margin-top: 5px; }
   .cg-picked-name { grid-area: name; }
-  .cg-picked-meta { grid-area: meta; margin-left: 0; }
+  .cg-picked-health { grid-area: health; justify-content: flex-start; }
+  .cg-picked-meta { grid-area: meta; text-align: left; }
   /* A scroller inside a sheet that is itself a scroller, so it gets a little less of the
      sheet than it takes on a desktop - two nested scrollbars competing for one drag is
      worse than a shorter list. */

@@ -39,18 +39,28 @@ function cgShortFormat(fmt) {
    `formatFor` returns a channel's measured format or null. `known` is false while the
    fetch is still out, and the meta cell then says nothing at all: "untested" is a claim
    about the channel, and a request that has not answered yet is not evidence for it. A
-   caller with no format data at all passes `known` false and never says anything. */
+   caller with no format data at all passes `known` false and never says anything.
+
+   Each name opens its channel's page in a new tab, so a person can look at one without
+   losing the dialog. Rows that carry `health` (a game's channels, dev/changelog/1839) get a
+   column for it, so the pills line up down the list instead of sitting wherever a name
+   ends; a list without scores keeps three columns. */
 function cgPickedHtml(rows, formatFor, known) {
-  return `<div class="cg-picked">${rows.map((r) => {
+  const scored = rows.some((r) => r.health !== undefined);
+  return `<div class="cg-picked${scored ? ' cg-picked-scored' : ''}">${rows.map((r) => {
     const f = cgShortFormat(formatFor(r));
     const dot = r.account_color
       ? `<span class="color-dot" style="background:${escHtml(r.account_color)}"${
         r.account_name ? ` data-tip="${escHtml(r.account_name)}"` : ''}></span>`
-      : '';
+      : '<span></span>';
     const meta = f ? escHtml(f) : (known ? 'untested' : '');
+    const health = !scored ? '' : `<span class="cg-picked-health">${r.health === null || r.health === undefined
+      ? '<span class="cg-picked-none tip-plain" data-tip="No health score yet.&#10;Nothing has checked or recorded it.">-</span>'
+      : `<span class="badge ${healthBandCss(r.health)}">${icon('health-score')}${r.health}</span>`}</span>`;
     return `<div class="cg-picked-row">${dot}`
-      + `<span class="cg-picked-name">${escHtml(r.channel_name)}</span>`
-      + `<span class="cg-picked-meta">${meta}</span></div>`;
+      + `<a class="cg-picked-name tip-plain" href="/channels/${Number(r.channel_id)}" target="_blank" rel="noopener"`
+      + ` data-tip="Open its channel page in a new tab.">${escHtml(r.channel_name)}</a>`
+      + `${health}<span class="cg-picked-meta">${meta}</span></div>`;
   }).join('')}</div>`;
 }
 

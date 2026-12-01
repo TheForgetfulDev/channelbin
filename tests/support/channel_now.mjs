@@ -41,7 +41,7 @@ const row = (id, extra = {}) => ({ id, name: `Local ${id}`, category: 'Locals', 
   latest: id === 11 ? { status: 'COMPLETED', at: '2026-11-28T10:00:00Z', resolution: '1920x1080', fps: 59.94, error: '' }
     : id === 12 ? { status: 'FAILED', at: '2026-11-28T10:00:00Z', resolution: null, fps: null, error: 'No data received' } : null,
   out: id === 13 ? 'Health checks are off for this channel.' : '', own: false, ...extra });
-const list = (channels, extra = {}) => ({ success: true, game: 'Gulls at Bears', one: 'game', channels,
+const list = (channels, extra = {}) => ({ success: true, game: 'Gulls at Bears', one: 'game', channels, carrying: channels.length,
   plan: 'Nothing checks these channels on its own: its league checks recorded games, and this game is not one of them. Run a health check to check them now.',
   note: 'The league page counts 15 channels carrying this game. 1 channel that lists it is left out: its channel group has Recording off for it.',
   last: null, running: null, wanted: 2, max_checks: 6, ...extra });

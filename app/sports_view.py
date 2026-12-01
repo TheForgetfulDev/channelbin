@@ -1093,7 +1093,10 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
                 'also_tip': (f'{counted(others, "other channel")}: replays, listings at another time and looser '
                              f'matches, none of which a recording takes. Open the listings for each one.'
                              if others else ''),
-                'open': True, 'names_only': False}
+                'open': True, 'names_only': False,
+                # What Make a channel group puts in a group: the count this cell leads with
+                # (dev/changelog/1839). Every other state has none to offer.
+                'carrying': carrying}
     if c and c['wrong']:
         return {'state': 'all_wrong', 'text': 'On 0 channels', 'open': True, 'also': also, 'names_only': False,
                 'sub': f'All {counted(c["wrong"], "listing")} marked a wrong match. Open to undo.'}

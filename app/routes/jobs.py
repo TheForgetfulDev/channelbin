@@ -95,6 +95,9 @@ RECURRING_META = {
     'game_check_sweep': ('Game Channel Check', '/sports',
                          "Checks the channels of games nobody records, when the game's league "
                          'checks them before they start. Only here while something is followed.'),
+    'group_delete_sweep': ('Channel Group Delete Dates', '/channel-groups',
+                           'Deletes a channel group and its health check when its delete date comes, '
+                           'once nothing running or scheduled needs it. Only here while a group has one.'),
     # The one-shot a sync, a guide import or a schedule update queues (app/scheduler.py::queue_sports_match).
     'sports_match': ('Sports Schedules match', '/sports',
                      'Finds the games you follow in the new listings and channel names.'),

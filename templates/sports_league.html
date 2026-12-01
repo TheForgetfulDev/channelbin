@@ -146,6 +146,8 @@
                   <button class="menu-item" data-act="listings" data-event="{{ g.id }}" data-name="{{ g.game }}" data-names-only="{{ 1 if g.guide.names_only else 0 }}"{{ ' disabled' if not g.guide.open else '' }}>{{ 'Event channels naming it' if g.guide.names_only else 'Listings on your guide' }}</button>
                   <button class="menu-item{{ ' disabled' if cn_why else '' }}" data-act="channel-now" data-event="{{ g.id }}"{% if cn_why %} aria-disabled="true" data-why="{{ cn_why }}"{% endif %}>Channel it would use</button>
                   <button class="menu-item{{ ' disabled' if gk_why else '' }}" data-act="game-check" data-event="{{ g.id }}"{% if gk_why %} aria-disabled="true" data-why="{{ gk_why }}"{% endif %}>Run a health check&hellip;</button>
+                  {%- set mg_why = '' if g.guide.carrying else 'Nothing carries this ' ~ one ~ ' live, so there are no channels to put in a group.' %}
+                  <button class="menu-item{{ ' disabled' if mg_why else '' }}" data-act="make-group" data-event="{{ g.id }}"{% if mg_why %} aria-disabled="true" data-why="{{ mg_why }}"{% endif %}>Make a channel group&hellip;</button>
                   {% if g.live %}{% set lv = g.live %}<button class="menu-item tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="{{ 1 if lv.on else 0 }}" data-message="{{ lv.message }}" data-channels="{{ lv.channels | tojson | forceescape }}"{% if lv.why %} data-why="{{ lv.why }}"{% endif %} data-tip="{{ lv.tip }}">{{ 'Stop broadcast' if lv.on else 'Start broadcast' }}</button>{% endif %}
                   <a class="menu-item" href="{{ g.tsdb_url }}" target="_blank" rel="noopener">View on TheSportsDB {{ icon('forward') }}</a>
                 </div></span></span></td>
@@ -361,6 +363,10 @@ const GUIDE_CONFIG = {
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/live-now.js') }}"></script>
 <script src="{{ url_for('static', filename='js/check-modal.js') }}"></script>
+{# Make a channel group from a game's channels opens the New channel group flow (dev/changelog/1839). #}
+<script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>
+<script src="{{ url_for('static', filename='js/group-modal.js') }}"></script>
+<script src="{{ url_for('static', filename='js/group-create-flow.js') }}"></script>
 <script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sports.js') }}"></script>
 {% endblock %}
