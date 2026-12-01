@@ -57,6 +57,10 @@ DISAGREE = timedelta(minutes=90)
 #: A start that far off is believed only when it is marked live or listed on at least this many
 #: channels: one unmarked listing hours away is an event channel's placeholder (dev/changelog/1620).
 FAR_MIN_CHANNELS = 2
+#: In a league not trusted, listings at TheSportsDB's time check a game's time only on at least this
+#: share of the channels at its most listed other start (_voters). Chosen from one snapshot
+#: (dev/changelog/1846): Texans at Steelers' 2 against 113 was 2%, every other game 17% or more.
+ON_TIME_MIN_SHARE = 0.10
 #: A guide start this close to TheSportsDB's previous start, and closer to it than to the new one,
 #: is the guide still listing a game TheSportsDB has moved (dev/changelog/1623). Mavericks-Warriors
 #: moved from 9:30 to 8:00 PM ET and ESPN went on listing it at 9:35.
@@ -747,22 +751,41 @@ def _named_strong(league: str, home: str, away: str) -> bool:
     return league == 'category' or (home == 'name' and away == 'name')
 
 
-def _voters(hits: list, event, trusted: bool, rejected) -> list:
-    """The rows that vote on a game's start: the ones that will come out strong, since only a strong
-    match is one Record, a rule, a sports channel or a game's health check takes
-    (auto_rules_sports.GameIndex). A trusted league's game listed within AGREE of TheSportsDB's
-    start is voted on by those listings alone, because every listing further off comes out weak.
-    Chiefs at Rams: a "NFL Chiefs @ Rams" block from 7:00 PM on 153 channels, 75 minutes early and
-    so weak, outvoted the 8:15 PM listing on 72 that Record took, and the game showed three channel
-    counts (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM). With no listing at TheSportsDB's time the strongly named
+def _voters(hits: list, event, trusted: bool, rejected) -> tuple:
+    """(voters, on time): the rows that vote on a game's start, and whether they are listings at
+    TheSportsDB's time. The voters are the rows that will come out strong, since only a strong match
+    is one Record, a rule, a sports channel or a game's health check takes
+    (auto_rules_sports.GameIndex). A strongly named listing within AGREE of TheSportsDB's start, in
+    a game TheSportsDB has not moved, checks the game's time: those listings alone vote, and
+    _judge_matchup() makes every listing 5 to 90 minutes off weak. Chiefs at Rams: a "NFL Chiefs @
+    Rams" block from 7:00 PM on 153 channels, 75 minutes early, outvoted the 8:15 PM listing on 72
+    that Record took (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM).
+
+    In a trusted league that holds for any listing at TheSportsDB's time. In a league not trusted it
+    holds only when the listings at TheSportsDB's time are at least ON_TIME_MIN_SHARE of the most
+    listed other start (_holds_its_own). Without it, nothing made the Chiefs block weak, so it took
+    the start and the game disagreeing cost the league more trust, a loop (dev/docs/BUGS.md
+    2026-12-01 @ 05:49:38 PM); with no floor, 2 channels at Texans at Steelers' 8:20 PM would have made
+    weak the 113 that list it from 8:10. With no listing at TheSportsDB's time the strongly named
     rows vote, so a guide that lists every game late still moves the start and the league's trust.
     Empty when no row is strongly named: the caller then counts every row, as a race does."""
     named = [h[0] for h in hits if _anchor_key(event.id, h[0]) not in rejected and _named_strong(*h[1:4])]
-    if trusted and event.start_at is not None and not _moved(event):
+    if event.start_at is not None and not _moved(event):
         on_time = [r for r in named if abs(r.start - event.start_at) <= AGREE]
-        if on_time:
-            return on_time
-    return named
+        if on_time and (trusted or _holds_its_own(on_time, named, event)):
+            return on_time, True
+    return named, False
+
+
+def _holds_its_own(on_time: list, named: list, event) -> bool:
+    """The channels listing a game at TheSportsDB's time are at least ON_TIME_MIN_SHARE of those
+    at the most listed other start within DISAGREE of it."""
+    others = defaultdict(set)
+    for r in named:
+        if AGREE < abs(r.start - event.start_at) <= DISAGREE:
+            others[r.start].add(r.channel_id)
+    most = max((len(ids) for ids in others.values()), default=0)
+    return len({r.channel_id for r in on_time}) >= ON_TIME_MIN_SHARE * most
 
 
 def _best_start(by_start: dict, live: dict, event, moved: bool) -> tuple:
@@ -845,19 +868,21 @@ def _judge_matchup(event, lt: LeagueText, hits: list, trusted: bool, now: dateti
     TheSportsDB moved it keeps the start it had (kept_start), and its listings are judged from that
     start rather than the moved one."""
     counted_rows = [h[0] for h in hits if _anchor_key(event.id, h[0]) not in rejected]
+    voters, on_time = _voters(hits, event, trusted, rejected)
     held = kept_start(event)
     kept = held or _start_settled(event, now)
     if kept:
         guide_start, guide_channels, behind = event.guide_start, event.guide_channels or 0, event.guide_behind_start
     else:
-        guide_start, guide_channels = _guide_start(_voters(hits, event, trusted, rejected) or counted_rows, event)
+        guide_start, guide_channels = _guide_start(voters or counted_rows, event)
         behind = _behind_start(event, guide_start)
     # The start the listings themselves give, which judges early rows and airings.
     listed = behind or guide_start
     disagrees = (not held and behind is None and event.start_at is not None and guide_start is not None
                  and abs(guide_start - event.start_at) > DISAGREE)
     ref = listed if (held or behind or disagrees or event.start_at is None) else event.start_at
-    checked = trusted and not held and behind is None and not disagrees and event.start_at is not None
+    # A listing at TheSportsDB's time checks this game's time even in a league not trusted (_voters).
+    checked = (trusted or on_time) and not held and behind is None and not disagrees and event.start_at is not None
     by_start, _live = _starts(counted_rows)
     # Every listing at the game's start, whatever its strength, is what an early start is weighed
     # against; guide_channels counts the voters only. A kept start's listings may have aired out of
