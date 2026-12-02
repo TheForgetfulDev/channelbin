@@ -51,6 +51,13 @@ EARLY_LIMIT = timedelta(minutes=90)
 #: Within this, a trusted league's time agrees; up to OFF_LIMIT off is weak, naming how far.
 AGREE = timedelta(minutes=5)
 OFF_LIMIT = timedelta(minutes=90)
+#: Except a listing starting up to this long before TheSportsDB's start that runs on past it for at
+#: least a game listing's length (the league's own, app/sports_skips.py): the game's channel opening
+#: early, which carries the game and stays strong (_judge_matchup). Texans at Steelers had 113
+#: channels listing it from 8:10 PM against 2 at TheSportsDB's 8:20. Chosen on the sports bench over
+#: three saved guides (dev/changelog/1853): 30 minutes gave every game short of channels its block;
+#: 90 added only Chiefs at Rams' 7:00 PM block and an NBA game's, each already on over 100 channels.
+EARLY_CARRY = timedelta(minutes=30)
 #: A guide start further than this from TheSportsDB's start: its time disagrees. A start inside it
 #: always wins over one outside it (_guide_start).
 DISAGREE = timedelta(minutes=90)
@@ -757,16 +764,18 @@ def _voters(hits: list, event, trusted: bool, rejected) -> tuple:
     is one Record, a rule, a sports channel or a game's health check takes
     (auto_rules_sports.GameIndex). A strongly named listing within AGREE of TheSportsDB's start, in
     a game TheSportsDB has not moved, checks the game's time: those listings alone vote, and
-    _judge_matchup() makes every listing 5 to 90 minutes off weak. Chiefs at Rams: a "NFL Chiefs @
-    Rams" block from 7:00 PM on 153 channels, 75 minutes early, outvoted the 8:15 PM listing on 72
-    that Record took (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM).
+    _judge_matchup() makes every listing 5 to 90 minutes off weak, but one opening up to EARLY_CARRY
+    early and running through the game, which carries it without voting. Chiefs at Rams: a "NFL
+    Chiefs @ Rams" block from 7:00 PM on 153 channels, 75 minutes early, outvoted the 8:15 PM listing
+    on 72 that Record took (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM).
 
     In a trusted league that holds for any listing at TheSportsDB's time. In a league not trusted it
     holds only when the listings at TheSportsDB's time are at least ON_TIME_MIN_SHARE of the most
     listed other start (_holds_its_own). Without it, nothing made the Chiefs block weak, so it took
     the start and the game disagreeing cost the league more trust, a loop (dev/docs/BUGS.md
-    2026-12-01 @ 05:49:38 PM); with no floor, 2 channels at Texans at Steelers' 8:20 PM would have made
-    weak the 113 that list it from 8:10. With no listing at TheSportsDB's time the strongly named
+    2026-12-01 @ 05:49:38 PM). The floor was chosen when 2 channels at Texans at Steelers' 8:20 PM
+    would have made weak the 113 that list it from 8:10; EARLY_CARRY keeps those strong in either
+    league, so the floor decides only the start there. With no listing at TheSportsDB's time the strongly named
     rows vote, so a guide that lists every game late still moves the start and the league's trust.
     Empty when no row is strongly named: the caller then counts every row, as a race does."""
     named = [h[0] for h in hits if _anchor_key(event.id, h[0]) not in rejected and _named_strong(*h[1:4])]
@@ -890,6 +899,10 @@ def _judge_matchup(event, lt: LeagueText, hits: list, trusted: bool, now: dateti
     at_start = len(by_start.get(listed, ()))
     if kept:
         at_start = max(at_start, guide_channels)
+    # An early listing carries the game only if what is left of it from the start would be a game
+    # listing by itself (EARLY_CARRY): a 90-minute slot opening 30 minutes early is the hour before
+    # the next slot, not the game's channel opening early.
+    game_length = timedelta(minutes=lt.skips.minutes(sports_skips.LENGTH_GAME))
     found = []
     for row, league, home, away, described in hits:
         delta = row.start - ref
@@ -909,8 +922,18 @@ def _judge_matchup(event, lt: LeagueText, hits: list, trusted: bool, now: dateti
             evidence += " in its description's first sentence"
         where = 'the league named in the listing' if league == 'text' else f'its category, {row.category}'
         if checked and AGREE < abs(delta) <= OFF_LIMIT:
-            strength = SPORTS_MATCH_WEAK
-            when = f'starting {_minutes(abs(delta))} {"early" if delta < timedelta(0) else "late"}'
+            if delta < timedelta(0) and -delta <= EARLY_CARRY:
+                past = row.stop - ref
+                when = f'starting {_minutes(-delta)} early and '
+                if past >= game_length:
+                    when += f'running {_minutes(past)} past the listed time'
+                else:
+                    strength = SPORTS_MATCH_WEAK
+                    when += ('ending before the listed time' if past <= timedelta(0) else
+                             f'running only {_minutes(past)} past the listed time, short of a full listing')
+            else:
+                strength = SPORTS_MATCH_WEAK
+                when = f'starting {_minutes(abs(delta))} {"early" if delta < timedelta(0) else "late"}'
         elif checked:
             when = 'at the listed time' if abs(delta) <= AGREE else 'later the same day'
         elif held:
