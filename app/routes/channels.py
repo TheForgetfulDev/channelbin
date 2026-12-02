@@ -1013,13 +1013,12 @@ def channel_detail(channel_id):
     guide_source = channel_guide_view(channel, case_sensitive_matching(cfg))
     # `epg_gap` costs no query of its own: total_epg_count is already fetched above, and the
     # hide purge deletes ALL of a channel's entries, so zero of them on a visible channel
-    # that carries an EPG id is exactly the un-hidden-with-a-stale-guide case. Not when the
-    # user stopped using its provider id: no sync fills that in (dev/changelog/1716).
+    # with a key into a source it reads is exactly the un-hidden-with-a-stale-guide case.
+    # A key, never the tvg-id: a key the user set fills in as well, and a provider id the
+    # user stopped using does not (dev/changelog/1716).
     hide = channel_hiding.hide_state(
         channel, in_group=bool(channel_kind_groups),
-        epg_gap=(not channel.hidden and bool(channel.epg_channel_id)
-                 and total_epg_count == 0
-                 and not any(r['ignored_id'] for r in guide_source['rows'])))
+        epg_gap=(not channel.hidden and guide_source['keyed'] and total_epg_count == 0))
 
     return render_template('channels/detail.html',
         channel=channel,
@@ -1958,12 +1957,13 @@ def hide_channel(channel_id):
         db.session.commit()
         return moved
 
+    from ..epg_sources import keyed_channel_ids
     moved = _do_hide_and_commit()
     fresh = db.session.get(Channel, channel_id)
     in_group = bool(channel_hiding.channels_in_any_group([channel_id]))
     # Read after the commit, so it sees the purge the recompute just ran rather than the
     # entries that existed a moment ago.
-    epg_gap = (not fresh.hidden and bool(fresh.epg_channel_id)
+    epg_gap = (not fresh.hidden and bool(keyed_channel_ids([fresh]))
                and EPGEntry.query.filter_by(channel_id=channel_id).count() == 0)
     return jsonify({'success': True, 'moved': moved,
                     'hide': channel_hiding.hide_state(fresh, in_group=in_group,
@@ -2004,6 +2004,7 @@ def hide_channels_bulk():
     if not found:
         return jsonify({'error': 'None of those channels exist any more.'}), 404
 
+    from ..epg_sources import keyed_channel_ids
     # After the commit, so these read the recomputed answer rather than the pre-flush one.
     fresh = Channel.query.filter(Channel.id.in_(found)).order_by(Channel.name).all()
     deferred = [{'id': ch.id, 'name': ch.name} for ch in fresh if ch.hidden_deferred]
@@ -2011,13 +2012,13 @@ def hide_channels_bulk():
     # How many of the now-visible ones have no guide data left - hiding deleted it and
     # un-hiding does not fetch it back. One grouped query for the whole batch rather than a
     # count per row, since a selection here is routinely thousands of channels.
-    visible_with_epg_id = [ch.id for ch in fresh
-                           if not ch.hidden and ch.epg_channel_id]
+    visible_keyed = sorted(keyed_channel_ids([ch for ch in fresh if not ch.hidden]))
     epg_gap = 0
-    if visible_with_epg_id:
-        with_entries = {row[0] for row in db.session.query(EPGEntry.channel_id).filter(
-            EPGEntry.channel_id.in_(visible_with_epg_id)).distinct()}
-        epg_gap = len(visible_with_epg_id) - len(with_entries)
+    if visible_keyed:
+        with_entries = {row[0] for piece in chunked(visible_keyed, 500)
+                        for row in db.session.query(EPGEntry.channel_id).filter(
+                            EPGEntry.channel_id.in_(piece)).distinct()}
+        epg_gap = len(visible_keyed) - len(with_entries)
     return jsonify({'success': True, 'requested': len(ids), 'matched': len(found),
                     'hidden': hidden, 'deferred': deferred, 'epg_gap': epg_gap,
                     'missing': len(ids) - len(found)})

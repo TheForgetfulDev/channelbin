@@ -794,8 +794,9 @@ def hide_state(channel, in_group=False, epg_gap=False) -> dict:
     I/O. `in_group` is the caller's precomputed "this channel is in at least one channel
     group", hoisted per request rather than looked up here.
 
-    `epg_gap` is likewise precomputed: "this channel is visible, carries an EPG id, and holds
-    no EPG entries at all". Hiding a channel deletes its entries and un-hiding does not bring
+    `epg_gap` is likewise precomputed: "this channel is visible, has a key into a source its
+    account reads (epg_sources.keyed_channel_ids(), never the tvg-id alone), and holds no EPG
+    entries at all". Hiding a channel deletes its entries and un-hiding does not bring
     them back, so a just-un-hidden channel has an empty guide until its account next syncs,
     and saying nothing about that would leave the user reading an empty guide row as a broken
     channel (dev/changelog/781). Reported as a fact rather than a sentence because the
