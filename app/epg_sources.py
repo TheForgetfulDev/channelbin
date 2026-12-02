@@ -366,6 +366,21 @@ def channel_key(epg_channel_id: str | None, user_key) -> str | None:
     return user_key or epg_channel_id or None
 
 
+def keyed_channel_ids(channels) -> set[int]:
+    """The ids of these channels that have a key (channel_key()) into at least one source
+    their account reads: the ones a sync fills in. A channel with no tvg-id but a key the
+    user set or a name match they accepted is one; a channel whose provider id the user
+    stopped using everywhere is not. Never `Channel.epg_channel_id` alone (dev/changelog/1105).
+    Two queries whatever the channel count."""
+    channels = list(channels)
+    subs = subscriptions_for({ch.account_id for ch in channels if ch.account_id is not None})
+    answers = key_answers({sid for sids in subs.values() for sid in sids},
+                          channel_ids=[ch.id for ch in channels])
+    return {ch.id for ch in channels
+            if any(channel_key(ch.epg_channel_id, answers.get((ch.id, sid)))
+                   for sid in subs.get(ch.account_id, ()))}
+
+
 def directory_coverage(source_ids, case_sensitive: bool) -> dict[int, dict[str, Coverage]]:
     """{source_id: {normalized xml_id: Coverage}} from the source directory - never a count
     over epg_entries (DESIGN-epg-sources.md §7.4). Where case-variant ids fold together
@@ -3212,10 +3227,14 @@ def channel_guide_view(channel: Channel, case_sensitive: bool) -> dict:
                     'name': ov.name if ov else f'source {channel.epg_source_override_id}',
                     'state': _override_state(channel.epg_source_override_id, why,
                                              channel.epg_source_id, source_ids)}
+    # Whether the channel has a guide is asked of its keys, never of the tvg-id alone: a
+    # channel with no tvg-id is guided by a key the user set or a name match they accepted.
+    keyed = any(r['key'] for r in rows if r['subscribed'])
     return {
         'active': active, 'reason': why if computed == channel.epg_source_id else None,
         'hidden': channel.hidden, 'rows': rows, 'override': override,
         'comparable': comparable, 'chain': chain,
+        'key': wanted.get(active.id) if active is not None else None, 'keyed': keyed,
     }
 
 

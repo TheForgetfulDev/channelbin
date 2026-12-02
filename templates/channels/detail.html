@@ -818,10 +818,15 @@ tr.cd-inherited td { background: var(--bg2); }
       </div>
     </div>
     <div class="card-body">
-      {% if not channel.epg_channel_id %}
-      <p class="card-note">No EPG channel ID is set - program guide data cannot be matched for this channel.</p>
+      {# Whether there is a guide is asked of the listings held and the channel's keys, never
+         of the tvg-id: a channel with none is guided by a key you set or a name match you
+         accepted (dev/changelog/1105). #}
+      {% if total_epg_count == 0 and guide_source.hidden %}
+      <p class="card-note">Hidden channels have no guide data imported from any source.</p>
+      {% elif total_epg_count == 0 and not guide_source.keyed %}
+      <p class="card-note">No source this account reads has a key for this channel, so no program guide data can be matched to it. Set a key in Guide source below.</p>
       {% elif total_epg_count == 0 %}
-      <p class="card-note">EPG channel ID is set (<code>{{ channel.epg_channel_id }}</code>) but no program data has been loaded. Try syncing the account.</p>
+      <p class="card-note">This channel is matched{% if guide_source.key %} on <code>{{ guide_source.key }}</code>{% endif %} but no program data has been loaded yet. Try syncing the account.</p>
       {% else %}
       {# The guide's own toolbar (DESIGN.md 12.2), re-synced against templates/guide.html as
          SHIPPED rather than as designed (round 6 of the revamp, dev/changelog/347). `toolbar`
@@ -1043,6 +1048,8 @@ tr.cd-inherited td { background: var(--bg2); }
               <div class="text-faint small">{{ r.kind }}{% if not r.subscribed %} - no longer read by this account{% endif %}</div>
               {% if not gs.hidden and (r.override or (r.subscribed and r.covers)) %}<div class="gs-key-actions">
                 {% if r.override %}<button type="button" class="btn btn-sm" data-act="epg-override" data-source-id="">Clear override</button>
+                {% elif r.subscribed and r.covers and r.active %}<button type="button" class="btn btn-sm" data-act="epg-override" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}"
+                  data-tip="This source is already in use; nothing needs doing. This keeps the channel on it even if the priority order changes. Kept until you clear it.">Always use this source</button>
                 {% elif r.subscribed and r.covers %}<button type="button" class="btn btn-sm" data-act="epg-override" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}"
                   data-tip="Take this channel's guide from this source whatever the priority order says. Kept until you clear it.">Use this source</button>{% endif %}
               </div>{% endif %}</td>
@@ -1142,12 +1149,16 @@ tr.cd-inherited td { background: var(--bg2); }
         </div>
         {% endif %}
         <div class="url-meta">
-          {% if channel.epg_channel_id %}
-          EPG ID: <code>{{ channel.epg_channel_id }}</code>
+          {% if guide_source.key %}
+          Guide key: <code>{{ guide_source.key }}</code> in {{ guide_source.active.name }}
           <span class="text-faint">&middot;</span>
           {{ total_epg_count }} program{{ 's' if total_epg_count != 1 else '' }} in database
+          {% elif total_epg_count %}
+          {{ total_epg_count }} program{{ 's' if total_epg_count != 1 else '' }} in database
+          {% elif guide_source.keyed %}
+          Matched, no programs in database yet
           {% else %}
-          No EPG channel ID set
+          No guide key
           {% endif %}
           {% if channel.stream_id %}
           <span class="text-faint">&middot;</span>
@@ -1375,7 +1386,7 @@ tr.cd-inherited td { background: var(--bg2); }
 {% endblock %}
 
 {% block scripts %}
-{% if channel.epg_channel_id and total_epg_count > 0 %}
+{% if total_epg_count > 0 %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/guide.css') }}">
 <script>
 const GUIDE_CONFIG = {
