@@ -5,6 +5,53 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.55.0 - 2026-12-01
+
+Check a game's channels, see how they did and make a channel group from them, all from the sports
+pages. A game now shows one channel count everywhere, and a channel the IPTV output played without
+trouble gains health score.
+
+**Added**
+
+- Run a health check on a game's channels, set up like a channel group's: pick a health check
+  profile and how far it goes (a number of channels, until enough work at the league's recording
+  quality, or until enough work across accounts). Start it from the game's row on its league page,
+  a followed league's menu on Sports Schedules, or the foot of the game's channel list. Game checks
+  now spread across accounts instead of waiting out each account's pause in turn. (#190)
+- A one-line summary of a game's live channels on its league page, and for each followed league's
+  next game on Sports Schedules: how many passed, failed or have not been checked, whether any that
+  works is at the league's recording quality, and the best health score among them. (#191)
+- Make a channel group from a game's channels, from the same three places. Any channel group can
+  now have a delete date, and a group made from a game can be set to go when the game ends. The
+  delete waits for a running check or recording, and keeps a group a scheduled recording needs.
+  (#192)
+- Choose the health check profile and how far the automatic check of a game's channels goes before
+  it starts: a default under Settings, Health Checks, and a league's own choice on its Game time
+  settings card. (#193)
+- A channel an IPTV output play stayed on for at least 5 minutes, and left for a reason that says
+  nothing against the feed, now gains health score the way a finished recording gives it. Until now
+  a play could only lower a score. (#188)
+
+**Changed**
+
+- A game shows one channel count everywhere: the channels a recording, a rule, a sports channel
+  and a health check would take it from. Its league page leads with that count and names the wider
+  one beside it, and every live count now starts with "Live".
+- The dialog behind a game's count lists the channels a recording takes first, with their health
+  check summary, then every other channel that names the game, grouped by kind and each counted
+  once so the groups add up to the page's numbers.
+- A league's numbered sports channels are one choice in a login's Choose channels dialog and one
+  row on the Channels on the output card, covering every number the league has now or adds later.
+  A followed team's channel and the league's Up next channel are still their own.
+
+**Fixed**
+
+- A game's health check, its channel list and its automatic check no longer find no channel at all
+  when the guide's start time for the game came from an earlier run of weak matches.
+- A game's start time follows the listings at TheSportsDB's time when enough channels carry them,
+  even in a league whose times have not yet been seen to match the guide, instead of a larger group
+  of listings a few minutes off.
+
 ## 0.54.0 - 2026-11-30
 
 Compare the EPG sources an account reads, and fix what they show, from the EPG Manager. Plays on
