@@ -1852,7 +1852,8 @@ class OneChannelCountTests(MatchCase):
         """dev/docs/BUGS.md 2026-12-01 @ 05:49:38 PM: Texans at Steelers had 2 channels at TheSportsDB's 8:20 PM
         and 113 listing it from 8:10. Under ON_TIME_MIN_SHARE of the other start's channels, the
         listings at TheSportsDB's time do not check a league not trusted: the most channels win and
-        stay strong. At the share they do."""
+        stay strong. At the share they do, and take the start; the 11 still carry the game, since
+        they open 10 minutes early and run through it (EARLY_CARRY, dev/changelog/1853)."""
         event = self.game(2, 1)
         wide = self.block(KICKOFF - timedelta(minutes=10), 11)
         self.block(KICKOFF, 1)
@@ -1864,7 +1865,8 @@ class OneChannelCountTests(MatchCase):
         self.run_match()
         self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF, 2))
         self.assertEqual({m.strength for m in self.matches(event) if m.channel_id in {c.id for c in wide}},
-                         {SPORTS_MATCH_WEAK})
+                         {SPORTS_MATCH_STRONG})
+        self.assertEqual(len(sports_match.carrying_channel_ids(event.id, NOW)), 13)
 
     def test_a_trusted_leagues_on_time_listing_checks_its_time_on_any_share(self):
         """Characterization of dev/changelog/1837, which the share floor leaves alone: in a trusted
@@ -1875,6 +1877,98 @@ class OneChannelCountTests(MatchCase):
         self.block(KICKOFF, 1)
         self.run_match()
         self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF, 1))
+
+    def strength_of(self, event, channels):
+        ids = {c.id for c in channels}
+        # The reason is "Matched on <where>, both teams by name, <when>." for every block these tests
+        # build; the when is what they read.
+        return {(m.strength, m.reason.split('both teams by name, ', 1)[-1]) for m in self.matches(event)
+                if m.channel_id in ids}
+
+    def test_a_trusted_leagues_wide_block_opening_just_early_carries_the_game(self):
+        """dev/docs/BUGS.md 2026-12-02 @ 01:26:36 PM: in a trusted league, Texans at Steelers had 2
+        channels at TheSportsDB's 8:20 PM and 113 listing it from 8:10, which came out looser
+        matches, so Record had 2 channels to fail over between. A block opening up to EARLY_CARRY
+        early and running through the game carries it: TheSportsDB's time stays the start, the
+        block is strong and a first airing, and Record takes it and walks all of them."""
+        from app import recorder
+        self.trust(self.football)
+        event = self.game(2, 1)
+        wide = self.block(KICKOFF - timedelta(minutes=10), 11)
+        on_time = self.block(KICKOFF, 2)
+        self.run_match()
+        self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF, 2))
+        self.assertEqual(self.strength_of(event, wide),
+                         {(SPORTS_MATCH_STRONG, 'starting 10 minutes early and running 170 minutes past the listed time.')})
+        self.assertEqual({m.airing for m in self.matches(event)}, {SPORTS_AIRING_FIRST})
+        every = {c.id for c in wide + on_time}
+        self.assertEqual(sports_match.carrying_channel_ids(event.id, NOW), every)
+        walked = [c.id for c in recorder.event_failover_channels(event, now=NOW).channels]
+        self.assertEqual(set(walked), every)
+        self.assertIn(walked[0], {c.id for c in wide}, "Record takes the listing on the most channels near the start")
+
+    def test_an_early_listing_carries_only_as_far_as_the_cutoff(self):
+        """EARLY_CARRY is the reach (dev/changelog/1853): a block opening 30 minutes early carries the
+        game, one opening 45 minutes early (Chiefs at Rams' 7:00 PM block is 75) stays a looser
+        match, and so does one starting 10 minutes late, which misses the start."""
+        self.trust(self.football)
+        event = self.game(2, 1)
+        at_cutoff = self.block(KICKOFF - timedelta(minutes=30), 3, minutes=240)
+        too_early = self.block(KICKOFF - timedelta(minutes=45), 4, minutes=240)
+        late = self.block(KICKOFF + timedelta(minutes=10), 5)
+        self.block(KICKOFF, 1)
+        self.run_match()
+        self.assertEqual({s for s, _ in self.strength_of(event, at_cutoff)}, {SPORTS_MATCH_STRONG})
+        self.assertEqual(self.strength_of(event, too_early), {(SPORTS_MATCH_WEAK, 'starting 45 minutes early.')})
+        self.assertEqual(self.strength_of(event, late), {(SPORTS_MATCH_WEAK, 'starting 10 minutes late.')})
+        self.assertEqual(sports_match.game_counts([event.id], NOW)[event.id]['carrying'], 4)
+
+    def test_an_early_listing_that_is_not_a_whole_game_past_the_start_stays_looser(self):
+        """A listing opening early and running on past the start by less than a game listing's length
+        is not the game's channel opening early: it stays a looser match and says why
+        (dev/changelog/1853)."""
+        self.trust(self.football)
+        event = self.game(2, 1)
+        short = self.block(KICKOFF - timedelta(minutes=30), 1, minutes=90)
+        self.block(KICKOFF, 1)
+        self.run_match()
+        self.assertEqual(self.strength_of(event, short), {(
+            SPORTS_MATCH_WEAK,
+            'starting 30 minutes early and running only 60 minutes past the listed time, short of a full listing.')})
+
+    def test_the_length_past_the_start_is_the_leagues_own(self):
+        """The length an early listing must run past the start is the league's shortest game listing
+        (app/sports_skips.py), not a second number: at 60 minutes, the listing 80 minutes past carries.
+        At 20, a 25-minute listing opening 30 minutes early is a game listing that ends before the
+        start, and says so."""
+        self.trust(self.football)
+        event = self.game(2, 1)
+        long_enough = self.block(KICKOFF - timedelta(minutes=20), 1, minutes=100)
+        self.block(KICKOFF, 1)
+        own = {str(self.football.tsdb_id): {'minutes': {sports_skips.LENGTH_GAME: 60}, 'why': 'a test league'}}
+        with mock.patch.dict(sports_skips.LEAGUE_MINUTES, own):
+            self.run_match()
+        self.assertEqual(self.strength_of(event, long_enough),
+                         {(SPORTS_MATCH_STRONG, 'starting 20 minutes early and running 80 minutes past the listed time.')})
+        slate = self.block(KICKOFF - timedelta(minutes=30), 1, minutes=25)
+        own[str(self.football.tsdb_id)]['minutes'][sports_skips.LENGTH_GAME] = 20
+        with mock.patch.dict(sports_skips.LEAGUE_MINUTES, own):
+            self.run_match()
+        self.assertEqual(self.strength_of(event, slate),
+                         {(SPORTS_MATCH_WEAK, 'starting 30 minutes early and ending before the listed time.')})
+
+    def test_an_untrusted_leagues_wide_block_carries_the_game_its_on_time_listings_start(self):
+        """1846's floor no longer decides which channels carry a game in a league not trusted: with on-time
+        listings holding their own, the 'Live' family's block 30 minutes early on 93 channels (Lions at
+        Falcons, 2026-12-02) stays strong beside them (dev/changelog/1853)."""
+        event = self.game(2, 1)
+        wide = self.block(KICKOFF - timedelta(minutes=30), 9, minutes=215)
+        on_time = self.block(KICKOFF, 7)
+        self.run_match()
+        self.assertFalse(sports_match.league_trusted(self.football))
+        self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF, 7))
+        self.assertEqual({s for s, _ in self.strength_of(event, wide)}, {SPORTS_MATCH_STRONG})
+        self.assertEqual(sports_match.carrying_channel_ids(event.id, NOW), {c.id for c in wide + on_time})
 
     def test_an_untrusted_league_with_nothing_at_its_time_never_weakens_a_listing_for_it(self):
         """With no listing at TheSportsDB's time nothing checks it in a league not trusted: the most
