@@ -31,10 +31,6 @@
   {% if unrecorded %}
   <div class="notice notice-warn notice-act"><div><strong>{{ unrecorded }} channel{{ ' has' if unrecorded == 1 else 's have' }} no place recorded on the output.</strong> Something that added {{ 'it' if unrecorded == 1 else 'them' }} did not record where {{ 'it goes' if unrecorded == 1 else 'they go' }}, which is a bug in ChannelBin. Until then {{ 'it is' if unrecorded == 1 else 'they are' }} listed at the end of the category {{ 'it arrives' if unrecorded == 1 else 'they arrive' }} in. Any change you save records {{ 'it' if unrecorded == 1 else 'them' }} too.</div><div class="notice-btns"><button class="btn btn-sm" data-act="record">Record {{ 'its place' if unrecorded == 1 else 'their places' }}</button></div></div>
   {% endif %}
-  {% if counts.auto and not login %}
-  {% set one = counts.auto == 1 %}
-  <div class="notice notice-info notice-act" id="oa-auto"><div><strong>{{ counts.auto }} thing{{ ' was' if one else 's were' }} placed automatically.</strong> A new channel goes to the end of the category it arrives in, and a new category goes to the end of the list. Move {{ 'it' if one else 'them' }}, or say {{ 'it is' if one else 'they are' }} fine where {{ 'it is' if one else 'they are' }}.</div><div class="notice-btns"><button class="btn btn-sm" data-act="show" data-show="auto">Show {{ 'it' if one else 'them' }}</button><button class="btn btn-sm" data-act="all-fine">{{ 'It is' if one else 'They are' }} fine</button></div></div>
-  {% endif %}
   {% for c in gone %}
   <div class="notice notice-warn" data-gone="{{ c.id }}"><div><strong>{{ c.gone_text }}</strong> Nothing moved: {% if c.sent %}what is in it stays in it, and players still see it as "{{ c.name }}".{% elif c.held %}what is in it stays in it, though none of it is on the output right now, so players are not sent it.{% else %}it is empty, and you can forget it from its menu.{% endif %}</div></div>
   {% endfor %}
@@ -58,7 +54,7 @@
 <div class="toolbar of-tools" id="oa-tools">
   <input class="search" id="oa-q" type="search" placeholder="Search channels and categories" aria-label="Search channels and categories">
   <div class="rl-filter" id="oa-chips">
-    {% set chip_list = (('all', 'All'), ('auto', 'Placed automatically'), ('renamed', 'Renamed')) + ((('differs', 'Differs for ' ~ login.name),) if login else ()) + (('off', 'Off the output'),) %}
+    {% set chip_list = (('all', 'All'), ('renamed', 'Renamed')) + ((('differs', 'Differs for ' ~ login.name),) if login else ()) + (('off', 'Off the output'),) %}
     {% for key, label in chip_list %}
     <button class="chip{{ ' active' if key == 'all' else '' }}" data-act="show" data-show="{{ key }}">{{ label }}<span class="n">{{ counts[key] }}</span></button>
     {% endfor %}
@@ -71,15 +67,14 @@
 {% set for_all = ' (arrange for Everyone to do this)' if login else '' %}
 <div class="gd-sections" id="oa-list" data-name-max="{{ name_max }}" data-login="{{ login.id if login else '' }}" data-login-name="{{ who }}">
   {% for c in categories %}
-  <div class="card oa-cat{{ '' if c.sent else ' oa-unsent' }}" data-cat="{{ c.id }}" data-name="{{ c.name }}" data-everyone="{{ c.everyone_name }}" data-source="{{ c.source }}" data-renamed="{{ 1 if c.renamed else 0 }}" data-own-name="{{ 1 if c.own_name else 0 }}" data-made="{{ 1 if c.made else 0 }}" data-recorded="{{ 1 if c.recorded else 0 }}" data-sent="{{ c.sent }}" data-held="{{ c.held }}" data-login-held="{{ c.login_held }}" data-auto="{{ 1 if c.auto else 0 }}" data-differs="{{ 1 if c.own_name or c.own_order or c.own_place else 0 }}" data-hay="{{ (c.name ~ ' ' ~ c.everyone_name ~ ' ' ~ c.source) | lower }}">
+  <div class="card oa-cat{{ '' if c.sent else ' oa-unsent' }}" data-cat="{{ c.id }}" data-name="{{ c.name }}" data-everyone="{{ c.everyone_name }}" data-source="{{ c.source }}" data-renamed="{{ 1 if c.renamed else 0 }}" data-own-name="{{ 1 if c.own_name else 0 }}" data-made="{{ 1 if c.made else 0 }}" data-recorded="{{ 1 if c.recorded else 0 }}" data-sent="{{ c.sent }}" data-held="{{ c.held }}" data-login-held="{{ c.login_held }}" data-differs="{{ 1 if c.own_name or c.own_order or c.own_place else 0 }}" data-hay="{{ (c.name ~ ' ' ~ c.everyone_name ~ ' ' ~ c.source) | lower }}">
     <div class="card-head oa-head">
       <button class="btn btn-sm btn-icon oa-tog" data-act="toggle" aria-expanded="false" aria-label="Show or hide what is in {{ c.name }}">{{ icon('expand') }}</button>
       <div class="oa-headmain">
       <span class="oa-name">{{ c.name }}</span><span class="cnt tip-plain" data-tip="How many channels an IPTV player is sent in this category.">{{ c.sent }}</span>
       {% if c.range %}<span class="oa-range tip-plain" data-tip="The channel numbers an IPTV player shows for this category.">{{ c.range }}</span>{% endif %}
-      {%- set not_sent_tip = ('Nothing in it is on the output right now' ~ (' for ' ~ who if login else '') ~ ', so an IPTV player is not sent this category. It keeps its place for when something is.') if c['items'] else ('Nothing is in it' ~ (' for ' ~ who if login else '') ~ ', so an IPTV player is not sent this category.') %}
-      {%- if c.auto or c.made or c.gone or c.renamed or c.shares_name or not c.sent or c.own_order or c.own_place %}<span class="oa-notes">
-        {%- if c.auto %}{{ badge('b-auto', 'Placed automatically', 'Put at the end of the list when it first had a channel. Move it, or pick "It is fine here" in its menu while arranging for Everyone.') }}{% endif %}
+      {%- set not_sent_tip = 'It is hidden from every IPTV player. Its channels keep their own switches.' if c.hidden else ('Nothing in it is on the output right now' ~ (' for ' ~ who if login else '') ~ ', so an IPTV player is not sent this category. It keeps its place for when something is.') if c['items'] else ('Nothing is in it' ~ (' for ' ~ who if login else '') ~ ', so an IPTV player is not sent this category.') %}
+      {%- if c.made or c.gone or c.renamed or c.shares_name or not c.sent or c.own_order or c.own_place %}<span class="oa-notes">
         {%- if c.made %}{{ badge('b-abort', 'Made by you', 'A category you made. It holds only what you move into it.') }}{% endif %}
         {%- if c.gone %}{{ badge('b-warn', c.gone, c.gone_text ~ (' What is in it stays in it until you move it.' if c.held else ' It is empty, so you can forget it from its menu.')) }}{% endif %}
         {%- if c.own_name %}{{ badge('b-paused', 'Own name for ' ~ who, 'Everyone else gets "' ~ c.everyone_name ~ '".') }}
@@ -102,7 +97,6 @@
             {% if not c.first %}<button class="menu-item" data-act="cat-top">Move to the top</button>{% endif %}
             {% if not c.last %}<button class="menu-item" data-act="cat-bottom">Move to the bottom</button>{% endif %}
             {% if c.own_order %}<button class="menu-item" data-act="cat-back-order">Use Everyone's order in here</button>{% endif %}
-            {% if c.auto and not login %}<button class="menu-item" data-act="cat-fine">It is fine here</button>{% endif %}
             {% if c.made %}<button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-delete"{% if login %} aria-disabled="true" data-why="Deleting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Delete{{ for_all }}</button>{% endif %}
             {% if c.forgettable %}<button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-forget"{% if login %} aria-disabled="true" data-why="Forgetting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Forget this category{{ for_all }}</button>{% endif %}
           </div></span>
@@ -116,7 +110,7 @@
         <thead><tr><th class="tip-plain" data-tip="The channel number the IPTV player shows.&#10;It counts down this list, only what is on the output.">#</th><th>Channel</th><th></th></tr></thead>
         <tbody>
           {% for it in c['items'] %}
-          <tr{{ ' class="of-off"' | safe if it.off else '' }} data-item="{{ it.id }}" data-name="{{ it.name }}" data-real="{{ it.real }}" data-everyone="{{ it.everyone }}" data-renamed="{{ 1 if it.renamed else 0 }}" data-own-name="{{ 1 if it.own_name else 0 }}" data-state="{{ it.state }}" data-auto="{{ 1 if it.auto else 0 }}" data-differs="{{ 1 if it.differs else 0 }}" data-hay="{{ it.hay }}">
+          <tr{{ ' class="of-off"' | safe if it.off else '' }} data-item="{{ it.id }}" data-name="{{ it.name }}" data-real="{{ it.real }}" data-everyone="{{ it.everyone }}" data-renamed="{{ 1 if it.renamed else 0 }}" data-own-name="{{ 1 if it.own_name else 0 }}" data-state="{{ it.state }}" data-differs="{{ 1 if it.differs else 0 }}" data-hay="{{ it.hay }}">
             <td data-label="#" class="of-num">{{ it.num }}</td>
             <td data-label="Channel" class="rl-prog"><span class="t{{ ' tip-plain' if it.tip else '' }}"{% if it.tip %} data-tip="{{ it.tip }}"{% endif %}>{{ it.name }}</span><span class="s">{{ it.kind_text }}</span>
               {%- if it.own_name %}<span class="s">Everyone else gets: {{ it.everyone }}</span>{% endif %}
@@ -125,8 +119,7 @@
               {%- elif it.home_id %}<span class="s">It arrived in {{ it.home_name }}.</span>{% endif %}
               {%- if it.refiled %}<span class="s text-warning">Your IPTV provider now files it under "{{ it.refiled }}". It stays here until you move it.</span>{% endif %}
               {%- if it.off %}<span class="s">{{ it.off }}</span>{% endif %}
-              {%- if it.auto or it.renamed or it.differs %}<span class="s oa-notes">
-                {%- if it.auto %}{{ badge('b-auto', 'Placed automatically', 'Put at the end of the category it arrives in when it was added. Move it, or pick "It is fine here" in its menu while arranging for Everyone.') }}{% endif %}
+              {%- if it.renamed or it.differs %}<span class="s oa-notes">
                 {%- if it.own_name %}{{ badge('b-paused', 'Own name for ' ~ who, 'Only ' ~ who ~ '\'s IPTV player shows this name.') }}
                 {%- elif it.renamed %}{{ badge('b-sched', 'Renamed', 'Every IPTV player shows this name. ChannelBin\'s own pages keep the real one.') }}{% endif %}
                 {%- if it.own_cat %}{{ badge('b-paused', 'Moved here for ' ~ who, 'Only ' ~ who ~ ' has it in this category.') }}{% endif %}
@@ -146,7 +139,6 @@
                 {% if not it.last %}<button class="menu-item" data-act="item-bottom">Move to the bottom of {{ c.name }}</button>{% endif %}
                 {% if it.own_cat %}<button class="menu-item" data-act="item-back-cat">Put back in Everyone's category</button>
                 {%- elif it.home_id and not login %}<button class="menu-item" data-act="item-home" data-home="{{ it.home_id }}">Put back in {{ it.home_name }}</button>{% endif %}
-                {% if it.auto and not login %}<button class="menu-item" data-act="item-fine">It is fine here</button>{% endif %}
               </div></span></span>{% endif %}</td>
           </tr>
           {% endfor %}

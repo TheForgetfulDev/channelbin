@@ -2619,6 +2619,19 @@ def _raise_channel_lifecycle_alerts(account: Account, cfg: dict, sync_time: date
 _SEARCH_TEXT_COLUMNS = frozenset({'name', 'stream_url', 'epg_channel_id', 'category_name'})
 
 
+def _provider_position(stream: dict, index: int) -> int:
+    """Where the provider lists a stream: an Xtream catalog's own `num` when it sends a usable
+    one, else its place in the list as fetched (a playlist's line order), counted from 1."""
+    num = stream.get('num')
+    if isinstance(num, bool):
+        num = None
+    try:
+        num = int(num)
+    except (TypeError, ValueError):
+        num = None
+    return num if num is not None and num > 0 else index + 1
+
+
 def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
                      stream_origin: str | None = None,
                      stop_event: threading.Event | None = None) -> tuple[int, int, int, list, list]:
@@ -2673,7 +2686,7 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
             Channel.id, Channel.stream_id, Channel.name, Channel.logo_url,
             Channel.category_name, Channel.category_id, Channel.stream_url,
             Channel.raw_stream_url, Channel.url_normalizable, Channel.provider_stream_id,
-            Channel.epg_channel_id,
+            Channel.epg_channel_id, Channel.provider_position, Channel.updated_at,
         ).filter(Channel.account_id == account.id).all()
     }
 
@@ -2702,6 +2715,10 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
     # Matched existing rows, split by whether the provider actually changed anything.
     changed: list[dict] = []      # -> one UPDATE each, updated_at moves
     unchanged_ids: list[int] = []  # -> bulk last_seen_at stamp, updated_at untouched
+    # Rows whose only change is where the provider lists them: one channel added near the top
+    # moves every one after it, and that is no change to the channel, so neither updated_at nor
+    # the search index's watermark moves for it (DESIGN-output-feed.md 16.10, dev/changelog/1866).
+    repositioned: list[dict] = []
     seen_ids: set[int] = set()  # guard against duplicate stream_ids within one M3U
     total_streams = len(streams)
     for i, stream in enumerate(streams):
@@ -2762,6 +2779,7 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
         epg_id = stream.get('epg_channel_id') or ''
         cat_id = str(stream.get('category_id', ''))
         cat_name = stream.get('category_name') or ''
+        position = _provider_position(stream, i)
 
         if sid in existing:
             ch = existing[sid]
@@ -2788,6 +2806,14 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
                 'epg_channel_id': epg_id,
             }
             moved = [col for col, val in fields.items() if getattr(ch, col) != val]
+            if ch.provider_position != position:
+                if moved:
+                    fields['provider_position'] = position
+                else:
+                    # updated_at named with its own value, or the column's onupdate moves it
+                    # (the same suppression _stamp_last_seen() relies on).
+                    repositioned.append({'id': ch.id, 'provider_position': position,
+                                         'updated_at': ch.updated_at})
             if moved:
                 # updated_at is stamped explicitly rather than left to the column's
                 # onupdate, so it is one value for the whole sync instead of a fresh
@@ -2816,6 +2842,7 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
                 url_normalizable=normalizable,
                 provider_stream_id=provider_sid,
                 epg_channel_id=epg_id,
+                provider_position=position,
                 in_guide=False,
                 guide_sort_order=0,
                 first_seen_at=sync_time,
@@ -2837,6 +2864,8 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
 
     if changed:
         db.session.bulk_update_mappings(Channel, changed)
+    if repositioned:
+        db.session.bulk_update_mappings(Channel, repositioned)
     _stamp_last_seen(unchanged_ids, sync_time)
     db.session.flush()
     # The host list was read once before the loop, and a roll can commit while the loop

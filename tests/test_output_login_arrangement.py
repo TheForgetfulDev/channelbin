@@ -51,7 +51,6 @@ class _LoginCase(unittest.TestCase):
         self.fid = {c.name: feed.feed_id_for_channel(c.id) for c in made}
         self.channel_id = {c.name: c.id for c in made}
         output_arrangement.reconcile()
-        output_arrangement.mark_fine()
         feed.forget_answers()
 
     # ── reading ──
@@ -398,8 +397,8 @@ class RouteTests(_LoginCase):
         mine = self.ok('/categories', name='Locals', place='bottom')['id']
         for path, body in ((f'/categories/{mine}/delete', {'to': 'home'}),
                            (f'/categories/{self.cat("Sport")}/forget', {}),
-                           (f'/items/{self.item("Alpha")}/fine', {}),
-                           (f'/categories/{mine}/fine', {}), ('/fine', {})):
+                           (f'/categories/{mine}/hidden', {'hidden': True}),
+                           (f'/categories/{mine}/sort', {'sort': 'name'}), ('/sort', {'sort': 'name'})):
             r = self.post(path, login=self.mom_id, **body)
             self.assertEqual(r.status_code, 409, path)
         self.assertIsNotNone(db.session.get(OutputCategory, mine))
@@ -446,8 +445,6 @@ class PageTests(_LoginCase):
         self.assertIn('Put everything back', page)
         self.assertIn('follows Everyone except for 1 channel name, 1 channel in another category, '
                       'the order of the categories and the order inside News.', page)
-        # "It is fine here" is everyone's alone and not offered here.
-        self.assertNotIn('data-act="item-fine"', page)
 
     def test_a_made_categorys_delete_is_offered_disabled_for_a_login(self):
         self.ok('/categories', name='Locals', place='bottom')

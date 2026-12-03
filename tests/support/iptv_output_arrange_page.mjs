@@ -221,12 +221,4 @@ await click(modalButton('Delete'));
 await wait(40);
 out.delete_posts = since(mark);
 
-/* "It is fine here" and "They are fine". */
-mark = requests.length;
-await click(row('Bravo').querySelector('[data-act="item-fine"]'));
-await wait(40);
-await click(d.querySelector('[data-act="all-fine"]'));
-await wait(40);
-out.fine_posts = since(mark).filter((r) => r.method === 'POST');
-
 console.log(JSON.stringify(out));

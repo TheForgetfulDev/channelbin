@@ -447,6 +447,12 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
                                   'Picture-in-picture channels.')
     else:
         raise ValueError(f'Unknown feed row kind "{row.kind}"')
+    if row.category_hidden and row.on_output and not view['problem']:
+        # Its own switch is on and nothing is wrong with it: its category is hidden
+        # (DESIGN-output-feed.md 16.10), which only the category's own switch undoes.
+        view['problem'] = f'Not on the output: its category "{row.category}" is hidden from IPTV players.'
+        view['switchable'] = False
+        view['switch_tip'] = 'Its category is hidden. Show the category again to send it.'
     # Preview (dev/changelog/1645): a provider's channel previews as itself; ChannelBin's own channels
     # play as a player gets them, a group whether or not it is on the output. A group or an Up next
     # channel that cannot play says why instead; a sports channel always has its waiting screen.
@@ -959,7 +965,8 @@ def _logins(sessions, rows, accounts: dict, now: datetime, tz, h24: bool) -> lis
             # those its own accounts leave out.
             listed, by_accounts = set(), set()
             for r in rows:
-                why = output_feed.left_out_for_login(r, own) if r.on_output else None
+                why = (output_feed.left_out_for_login(r, own)
+                       if r.on_output and not r.category_hidden else None)
                 if why == '':
                     listed.add(output_feed.lineup_key(r.feed_id))
                 elif why in output_feed.LOGIN_LEFT_OUT:

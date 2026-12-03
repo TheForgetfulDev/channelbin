@@ -200,6 +200,7 @@ REASON_REPLACED = 'replaced'
 REASON_LOGIN_OFF = 'login_off'
 REASON_LINEUP = 'lineup'
 REASON_ACCOUNTS = 'login_accounts'
+REASON_CATEGORY_HIDDEN = 'category_hidden'
 
 #: What two of the reasons read as on a sports channel, which has no group.
 SPORTS_REASON_TEXT = {
@@ -244,6 +245,7 @@ REASON_TEXT = {
     REASON_ACCOUNTS: ('Cut - its IPTV output login\'s accounts were changed, and the account it was '
                       'playing from is not one of them.'),
     REASON_SCREEN_GONE: 'Cut - the sports channel is no longer on the IPTV output.',
+    REASON_CATEGORY_HIDDEN: 'Cut - its category was hidden from IPTV players.',
     REASON_WINDOW_OPENED: ('Ended - the game came on. In redirect mode ChannelBin cannot tune a player in, '
                            'so the waiting screen stops and the next tune-in gets the game.'),
 }
@@ -1172,6 +1174,11 @@ class FeedRow:
     # A sports channel's icon: the stored name of its team's or league's downloaded badge, '' for
     # ChannelBin's own (_set_sports_logos, dev/changelog/1857).
     logo_file: str = ''
+    # Whether the category it is placed in is hidden from every player
+    # (output_arrangement.arrange(), DESIGN-output-feed.md 16.10). Its own meaning: never
+    # `on_output`, which is the row's own switch, and never `left_out`, which a login's own
+    # accounts overwrite.
+    category_hidden: bool = False
 
     def __post_init__(self):
         if not self.sent_name:
@@ -1179,7 +1186,7 @@ class FeedRow:
 
     @property
     def offered(self) -> bool:
-        return self.on_output and not self.left_out
+        return self.on_output and not self.left_out and not self.category_hidden
 
 
 #: Why a channel whose switch is on is still not offered (FeedRow.left_out).
@@ -1328,7 +1335,7 @@ def _group_lead(group, members, latest_by_channel, blocked):
 
 
 def catalog(cfg=None, everything: bool = False, login: Optional[FeedLogin] = None,
-            arrange_for: Optional[int] = None) -> list:
+            arrange_for: Optional[int] = None, arrangement=None) -> list:
     """Every feed row in the output's arrangement (output_arrangement.arrange(),
     DESIGN-output-feed.md 16): categories in their order, each one's channels in theirs, every
     row carrying its category's fixed id. The rows are built in the guide's order - the in-guide
@@ -1356,7 +1363,9 @@ def catalog(cfg=None, everything: bool = False, login: Optional[FeedLogin] = Non
     (DESIGN-output-feed.md 16.5, 16.6).
 
     `arrange_for`, a login id, is the Arrange page's view of one login: every row, as with
-    `everything`, in that login's arrangement."""
+    `everything`, in that login's arrangement. `arrangement` is the page's own
+    output_arrangement.Arrangement of the same login, handed to arrange() so the two agree on a
+    sorted category's order."""
     from .output_arrangement import arrange
     if cfg is None:
         from .config import load_config
@@ -1366,7 +1375,7 @@ def catalog(cfg=None, everything: bool = False, login: Optional[FeedLogin] = Non
     if arrange_for is None and login is not None and not everything and login.arranged:
         arrange_for = login.feed_login_id
     rows = arrange(guide_rows(fcfg, plays=everything, accounts=accounts) + _own_rows(everything, fcfg),
-                   arrange_for)
+                   arrange_for, arrangement)
     _set_sports_logos(rows, cfg, fcfg)
     if accounts is not None:
         for row in rows:
@@ -3012,6 +3021,25 @@ def _outside_login_accounts(play: 'Play', login: FeedLogin, client: str):
     raise FeedRefused(message, 409)
 
 
+#: Why a tune-in to a channel in a hidden category is refused (DESIGN-output-feed.md 16.10).
+WHY_CATEGORY_HIDDEN = 'its category "{name}" is hidden from IPTV players'
+
+
+def _hidden_category(feed_id: int, login: Optional[FeedLogin]) -> str:
+    """The name of the hidden category `feed_id` sits in for `login`, '' when none: a player
+    holding a list from before the category was hidden. Asked after resolve_play(), since a
+    hidden category moves no row's own answer."""
+    from .output_arrangement import hidden_category_of
+    return hidden_category_of(feed_id, login.feed_login_id if login is not None else None)
+
+
+def _refuse_hidden_category(play: 'Play', name: str, client: str):
+    """Refuse a tune-in to a channel whose category is hidden: named in the refused plays and
+    the log, and no alert, as one taken off the output is."""
+    play.why_none, play.fault = WHY_CATEGORY_HIDDEN.format(name=name), False
+    _refuse_nothing_on(play, client)
+
+
 def _start_session(feed_id: int, client: str, cfg, preview: bool, player: str,
                    login: Optional[FeedLogin] = None, room: Optional[_LoginRoom] = None) -> RelaySession:
     from flask import current_app
@@ -3025,6 +3053,10 @@ def _start_session(feed_id: int, client: str, cfg, preview: bool, player: str,
         raise FeedRefused('No such channel on the IPTV output', 404)
     if login is not None and not login.offers(feed_id):
         _not_in_lineup(play, login, client)
+    if not preview:
+        hidden = _hidden_category(feed_id, login)
+        if hidden:
+            _refuse_hidden_category(play, hidden, client)
     if play.member is None and play.own_accounts and login is not None:
         _outside_login_accounts(play, login, client)
     if room is not None:
@@ -3793,6 +3825,29 @@ def stop_feed_id(feed_id: int, reason: str) -> int:
     with _lock:
         live = [s for s in _sessions.values() if s.live and s.feed_id == feed_id]
     return sum(1 for s in live if _finish(s, reason))
+
+
+def stop_category(category_id: int, cfg=None, reason: str = REASON_CATEGORY_HIDDEN) -> int:
+    """End every live play of the channels everyone has in output category `category_id`, by
+    name: a picture-in-picture channel's with its pictures (stop_pip). How many it ended. Called
+    after the commit that hid the category, never inside it (DESIGN-output-feed.md 16.10). One
+    catalog build. Read from everyone's arrangement, so it misses a login's own moves both ways:
+    a login that has one of these channels in a category of its own loses its play and its next
+    tune-in plays, and one that moved a channel into this category from elsewhere keeps its play
+    and has its next tune-in refused (hidden_category_of() reads the login's). Both are rare,
+    and neither leaves a play running that a player would not get again."""
+    ended, pips = 0, set()
+    for row in catalog(cfg, everything=True):
+        if row.category_id != category_id:
+            continue
+        kind, row_id = decode_feed_id(row.feed_id)
+        if kind == KIND_PIP:
+            if row_id not in pips:
+                pips.add(row_id)
+                ended += stop_pip(row_id, reason)
+        else:
+            ended += stop_feed_id(row.feed_id, reason)
+    return ended
 
 
 def stop_account(account_id: int, reason: str = REASON_ACCOUNT_OFF) -> int:
@@ -4604,7 +4659,7 @@ FLAT_VERDICTS = (REASON_PLACEHOLDER, REASON_TOO_FAST)
 #: account or its login off, or the play ran its length (dev/changelog/1841).
 CREDITED_ENDS = (REASON_CLIENT_GONE, REASON_CLIENT_TOO_SLOW, REASON_IDLE, REASON_MAX_DURATION, REASON_PREEMPTED, REASON_MOVED_FOR_RECORDING,
                  REASON_DISABLED, REASON_TAKEN_OFF, REASON_STOPPED, REASON_ACCOUNT_OFF,
-                 REASON_REPLACED, REASON_LOGIN_OFF, REASON_LINEUP, REASON_ACCOUNTS)
+                 REASON_REPLACED, REASON_LOGIN_OFF, REASON_LINEUP, REASON_ACCOUNTS, REASON_CATEGORY_HIDDEN)
 #: The ends that credit nothing and are no verdict either: a move by hand (a person judged the
 #: channel, and HAND_MOVE_ADJUSTMENT says so), a shutdown (no database write in the signal
 #: handler), a play that never got going, the move or end that follows a verdict already scored,
@@ -6008,6 +6063,8 @@ def head_status(feed_id: int, cfg, login: FeedLogin) -> int:
     play = resolve_play(feed_id, cfg, accounts=login.accounts)
     if play is None or not login.offers(feed_id):
         return 404
+    if _hidden_category(feed_id, login):
+        return 409
     if play.member is None and play.own_accounts:
         return 409
     if (play.member is not None or play.up_next is not None or play.pip is not None
@@ -6034,6 +6091,10 @@ def redirect_play(feed_id: int, client: str, cfg=None, login: Optional[FeedLogin
         play = resolve_play(feed_id, cfg, accounts=login.accounts if login is not None else None)
         if play is not None and login is not None and not login.offers(feed_id):
             _not_in_lineup(play, login, client)
+        if play is not None:
+            hidden = _hidden_category(feed_id, login)
+            if hidden:
+                _refuse_hidden_category(play, hidden, client)
         if play is not None and play.sports and play.member is None and not play.fault:
             return None, start_waiting(play, client, cfg)
         return redirect_target(feed_id, client, cfg, play=play), None
