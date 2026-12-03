@@ -173,6 +173,28 @@
   {% else %}
   <div class="card"><div class="card-head"><h2>Channels</h2></div><div class="card-body"><p class="card-note">{% if c.dynamic %}Its search has not found a channel yet. Channels join by themselves when it does; use Edit search to change what it looks for.{% else %}Nothing is in it{{ ' for ' ~ who if login else '' }}. Put a channel here from its menu, with Move to another category, on the page of the category it is in now.{% endif %}</p></div></div>
   {% endif %}
+  {% if history %}
+  <div class="card" data-section="history" id="ct-history">
+    <div class="card-head"><h2>History <span class="cnt">{{ history.total }}</span></h2></div>
+    <div class="card-body">
+      {% if history.lines %}
+      <p class="card-note">Every time the search ran and something changed. A count opens Search Channels on exactly those channels; the arrow lists them here with the reason for each. Kept for {{ history.keep_days }} days.</p>
+      <div class="statlist rl-search-lines">
+        {% for ln in history.lines %}
+        <div class="srow" data-change="{{ ln.id }}">
+          <span class="sk"><button type="button" class="btn btn-sm btn-icon" data-act="hist-open" aria-expanded="false" aria-label="Show the channels of this change">{{ icon('expand') }}</button> {{ ln.when }}</span>
+          <div class="sv">{% for n in ln.counts %}{% if not loop.first %}, {% endif %}<a href="{{ n.url }}">{{ n.text }}</a>{% endfor %}{% if ln.why %} <span class="text-muted">{{ ln.why }}</span>{% endif %}
+            <div data-hist-rows hidden></div></div>
+        </div>
+        {% endfor %}
+      </div>
+      {% if history.total > history.lines | length %}<p class="card-note">The newest {{ history.lines | length }} of {{ history.total }} are shown.</p>{% endif %}
+      {% else %}
+      <p class="card-note">Nothing has joined or left yet. Every time the search runs and something changes, a line here says what, with a link to those channels.</p>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
 </div>
 {% endblock %}
 

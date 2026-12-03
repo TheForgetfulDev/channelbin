@@ -711,6 +711,203 @@ class PageScriptTests(_Case):
                                            'body': {'to': 'home'}}])
 
 
+class HistoryTests(_Case):
+    """The history card, its links into Search Channels and the prune (17.11, dev/changelog/1870)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cat_id = self.make()
+        db.session.get(Channel, self.ids['Drama']).category_name = 'Series'
+        db.session.commit()
+        dc.refresh([self.cat_id], DYNAMIC_TRIGGER_SYNC, 'the sync of account 1')
+        self.first, self.second = self.lines(self.cat_id)
+        self.first_id, self.second_id = self.first.id, self.second.id
+
+    def found(self, change_id, kind):
+        from werkzeug.datastructures import MultiDict
+        from app.channel_search import SearchState, catchange_url_params, search
+        state = SearchState.from_params(MultiDict(catchange_url_params(change_id, kind)))
+        return sorted(ch.name for ch in search(state, want_counts=False, want_facets=False).rows)
+
+    def test_the_page_lists_each_change_with_a_link_per_count(self):
+        html = self.client.get(f'/iptv-output/arrange/{self.cat_id}').get_data(as_text=True)
+        self.assertIn('id="ct-history"', html)
+        self.assertIn(f'data-change="{self.second_id}"', html)
+        self.assertIn('>1 left</a>', html)
+        self.assertIn('>3 joined</a>', html)
+        self.assertIn('after the sync of account 1', html)
+        self.assertIn(f'f.catchange={self.second_id}.left', html)
+        # An ordinary category has no history card.
+        news = OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(self.ids['News'])).one()
+        self.assertNotIn('id="ct-history"', self.client.get(f'/iptv-output/arrange/{news.category_id}').get_data(as_text=True))
+
+    def test_a_count_links_to_a_search_of_exactly_those_channels(self):
+        self.assertEqual(self.found(self.first_id, DYNAMIC_CHANGE_JOINED), ['Action', 'Cinema', 'Drama'])
+        self.assertEqual(self.found(self.second_id, DYNAMIC_CHANGE_LEFT), ['Drama'])
+        self.assertEqual(self.found(self.second_id, DYNAMIC_CHANGE_JOINED), [])
+        self.assertEqual(self.found(999999, DYNAMIC_CHANGE_LEFT), [])
+
+    def test_the_link_finds_a_channel_that_left_because_it_was_hidden(self):
+        db.session.get(Channel, self.ids['Cinema']).hidden = True
+        db.session.commit()
+        dc.refresh([self.cat_id], DYNAMIC_TRIGGER_SYNC)
+        self.assertEqual(self.found(self.lines(self.cat_id)[-1].id, DYNAMIC_CHANGE_LEFT), ['Cinema'])
+
+    def test_a_value_that_is_not_a_line_and_a_kind_matches_nothing_and_is_not_an_error(self):
+        from werkzeug.datastructures import MultiDict
+        from app.channel_search import SearchState, search
+        for value in ('nonsense', '12', f'{self.first_id}.sideways'):
+            state = SearchState.from_params(MultiDict([('f.catchange', value)]))
+            self.assertEqual(search(state, want_counts=False, want_facets=False).rows, [])
+
+    def test_search_channels_names_the_line_and_says_how_many_no_longer_exist(self):
+        delete_channels([self.ids['Action']])
+        db.session.commit()
+        value = f'{self.first_id}.joined'
+        html = self.client.get(f'/channels?f.catchange={value}').get_data(as_text=True)
+        found = json.loads(html.split('catchangeLabels: ', 1)[1].split('\n', 1)[0].rstrip(','))
+        self.assertEqual((found[value]['gone'], found[value]['total']), (1, 3))
+        self.assertTrue(found[value]['name'].startswith('Films: joined, '))
+
+    def test_a_deleted_channels_history_rows_lose_its_id_so_a_reused_id_is_never_listed(self):
+        delete_channels([self.ids['Drama']])
+        db.session.commit()
+        db.session.remove()
+        rows = OutputCategoryChangeRow.query.filter_by(name='Drama').all()
+        self.assertEqual(len(rows), 2)       # joined, then left the search; not sent when deleted
+        self.assertTrue(all(r.channel_id is None for r in rows))
+        # The next channel to be given that id is not what the line's link lists.
+        db.session.add(Channel(id=self.ids['Drama'], account_id=self.account_id, stream_id=777, name='Stranger',
+                               stream_url='http://example.test/live/777', raw_stream_url='http://example.test/live/777.ts'))
+        db.session.commit()
+        self.assertEqual(self.found(self.first_id, DYNAMIC_CHANGE_JOINED), ['Action', 'Cinema'])
+        self.assertEqual(self.found(self.second_id, DYNAMIC_CHANGE_LEFT), [])
+
+    def test_a_category_cannot_be_made_from_a_history_line(self):
+        with self.assertRaises(output_arrangement.Refused) as refused:
+            dc.make('From history', f'f.catchange={self.first_id}.joined')
+        self.assertIn('90 days', refused.exception.message)
+
+    def test_a_line_opens_to_name_each_channel_with_its_reason(self):
+        body = self.client.get(f'/api/iptv-output/arrange/changes/{self.second_id}').get_json()
+        self.assertEqual(body['rows'], [{'name': 'Drama', 'kind': DYNAMIC_CHANGE_LEFT, 'reason': dc.REASON_NO_MATCH,
+                                         'label': 'Left'}])
+        self.assertEqual(self.client.get('/api/iptv-output/arrange/changes/999999').status_code, 404)
+
+    def test_lines_older_than_ninety_days_are_pruned_with_their_rows(self):
+        old = db.session.get(OutputCategoryChange, self.first_id)
+        old.at = datetime.utcnow() - timedelta(days=91)
+        db.session.commit()
+        self.assertEqual(dc.prune_history(), 1)
+        db.session.remove()
+        self.assertIsNone(db.session.get(OutputCategoryChange, self.first_id))
+        self.assertEqual(OutputCategoryChangeRow.query.filter_by(change_id=self.first_id).count(), 0)
+        self.assertEqual(OutputCategoryChangeRow.query.filter_by(change_id=self.second_id).count(), 1)
+
+    def test_the_nightly_maintenance_prunes_it(self):
+        import inspect
+        from app import scheduler
+        self.assertIn('prune_history()', inspect.getsource(scheduler._db_maintenance_sweep))
+
+
+class LineupTests(_Case):
+    """A login's channel list picks a dynamic category whole (17.10, dev/changelog/1870)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cat_id = self.make()
+        self.pick = feed.category_pick(self.cat_id)
+
+    def set_login(self, **fields):
+        row = db.session.get(OutputFeedLogin, self.login_id)
+        for key, value in fields.items():
+            setattr(row, key, json.dumps(value) if value is not None else None)
+        db.session.commit()
+        db.session.remove()
+
+    def test_a_pick_is_no_league_and_no_feed_id(self):
+        self.assertLess(self.pick, -feed.CATEGORY_PICK_BASE)
+        self.assertEqual(feed.picked_category(self.pick), self.cat_id)
+        self.assertIsNone(feed.picked_league(self.pick))
+        self.assertEqual(feed.picked_league(feed.league_pick(7)), 7)
+        self.assertIsNone(feed.picked_category(feed.league_pick(7)))
+
+    def test_a_login_that_picks_the_category_gets_a_channel_that_joins_later(self):
+        self.set_login(lineup=[self.pick])
+        self.assertEqual(self.names(), ['Action', 'Cinema', 'Drama'])
+        make_channel(self.acct(), name='Western', category_name='Movies')
+        db.session.commit()
+        dc.refresh([self.cat_id], DYNAMIC_TRIGGER_SYNC)
+        self.assertEqual(self.names(), ['Action', 'Cinema', 'Drama', 'Western'])
+
+    def test_a_login_can_leave_the_whole_category_out(self):
+        self.set_login(lineup_except=[self.pick])
+        self.assertEqual(self.names(), ['News'])
+
+    def test_a_channel_that_left_is_still_one_of_the_logins_so_the_left_rule_answers(self):
+        self.set_login(lineup=[self.pick])
+        fid = self.feed_id(self.cat_id, 'Drama')
+        dc.set_left_out(self.member(self.cat_id, 'Drama').id, True)
+        db.session.remove()
+        login = feed.feed_login_for(feed.feed_config(), USER, PASS)
+        self.assertTrue(login.offers(fid))
+        with self.assertRaises(feed.FeedRefused) as refused:
+            feed.start_session(fid, '127.0.0.1', login=login)
+        self.assertIn('left out by you', refused.exception.message)
+
+    def test_a_save_checks_the_category_is_there_and_a_delete_takes_the_pick(self):
+        self.assertEqual(feed.lineup_problem([self.pick]), ([self.pick], ''))
+        ids, error = feed.lineup_problem([feed.category_pick(999999)])
+        self.assertIsNone(ids)
+        self.assertIn('categories picked no longer exists', error)
+        self.set_login(lineup_except=[self.pick])
+        output_arrangement.delete_category(self.cat_id)
+        db.session.remove()
+        self.assertIsNone(db.session.get(OutputFeedLogin, self.login_id).lineup_except)
+
+    def test_choose_channels_lists_the_category_as_one_choice(self):
+        from app import output_feed_view
+        self.set_login(lineup=[self.pick])
+        row = db.session.get(OutputFeedLogin, self.login_id)
+        choices = output_feed_view.lineup_choices({}, feed.lineup_of(row))
+        mine = [c for c in choices['rows'] if c['id'] == self.pick]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]['name'], 'Films')
+        self.assertIn('3 channels a search fills it with', mine[0]['league'])
+        self.assertEqual(choices['picked'], [self.pick])
+        self.assertFalse([c for c in choices['rows'] if c['id'] >= feed.DYNAMIC_FEED_BASE and c['id'] < feed.PIP_FEED_BASE])
+
+    def test_a_channel_picked_by_itself_says_what_saving_does(self):
+        from app import output_feed_view
+        fid = self.feed_id(self.cat_id, 'Cinema')
+        choices = output_feed_view.lineup_choices({}, frozenset([fid]))
+        mine = [c for c in choices['rows'] if c['id'] == self.pick][0]
+        self.assertIn('Picked now by Cinema alone', mine['off'])
+        self.assertIn('any that join later', mine['off'])
+
+    def test_the_list_page_counts_and_marks_a_category_past_what_it_draws(self):
+        from app import output_arrangement_view
+        with mock.patch.object(output_arrangement_view, 'LIST_ROWS', 2):
+            html = self.client.get('/iptv-output/arrange').get_data(as_text=True)
+        self.assertIn('data-capped="1"', html)
+        self.assertIn('first 2 listed here', html)
+        self.assertIn('Only the first 2 of its 3 channels', html)
+        self.assertEqual(html.count('data-kind="Channel" data-hay='), 3)    # News and the two drawn
+
+    def test_the_logins_card_counts_the_category_as_one_choice_and_its_channels_as_channels(self):
+        self.set_login(lineup=[self.pick])
+        html = self.client.get('/iptv-output').get_data(as_text=True)
+        self.assertIn('<td data-label="Channels" class="rl-prog"><span class="t">3 channels</span>', html)
+        self.set_login(lineup=None, lineup_except=[self.pick])
+        html = self.client.get('/iptv-output').get_data(as_text=True)
+        self.assertIn('Everything but 1', html)
+
+    def test_the_iptv_output_page_counts_a_searchs_channels_apart(self):
+        html = self.client.get('/iptv-output').get_data(as_text=True)
+        self.assertIn('From a search', html)
+        self.assertRegex(html, r'From a search(?s:.{0,600})3 channels')
+
+
 class WiringTests(_Case):
     """Each place outside the module that has to call it does."""
 

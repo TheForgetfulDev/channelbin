@@ -3435,6 +3435,14 @@ def _db_maintenance_sweep():
     except Exception:
         log.exception('DB maintenance: host check cleanup failed')
     try:
+        with _app.app_context():
+            from .dynamic_categories import prune_history
+            pruned = prune_history()
+            if pruned:
+                log.info('DB maintenance: %d old lines of IPTV output category history deleted', pruned)
+    except Exception:
+        log.exception('DB maintenance: IPTV output category history cleanup failed')
+    try:
         _wal_maintenance(_app)
     except Exception:
         log.exception('DB maintenance: WAL check failed')

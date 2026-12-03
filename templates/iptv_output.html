@@ -282,9 +282,10 @@
     <div class="card-head"><h2>{{ 'Channels it will offer' if dormant else 'Channels on the output' }} <span class="cnt">{{ counts.listed }}</span></h2>
       <div class="card-head-actions"><a class="btn btn-sm" href="{{ url_for('iptv_output.arrange_page') }}">Channels on the IPTV output {{ icon('forward') }}</a><a class="btn btn-sm" href="{{ url_for('guide.guide') }}">TV Guide {{ icon('forward') }}</a></div></div>
     <div class="card-body">
-      <p class="card-note">An IPTV player gets the channels in your TV Guide, and ChannelBin's own sports, Up next and picture-in-picture channels. Channels on the IPTV output lists them in the order and categories a player gets them, and is where one is turned off or on, previewed, renamed or moved.{% if dormant %} It can all be set up before anything connects.{% endif %}</p>
+      <p class="card-note">An IPTV player gets the channels in your TV Guide, ChannelBin's own sports, Up next and picture-in-picture channels, and the channels of any category a search fills. Channels on the IPTV output lists them in the order and categories a player gets them, and is where one is turned off or on, previewed, renamed or moved.{% if dormant %} It can all be set up before anything connects.{% endif %}</p>
       <div class="statlist">
         {{ stat_row('Players would get' if dormant else 'Players get', counts.words.listed, tip="Every channel number an IPTV player lists, in the categories it files them under. A league's numbered sports channels count one each.") }}
+        {% if counts.by_search %}{{ stat_row('From a search', counts.words.by_search, tip="Channels in a category that a saved channel search keeps filled. They are on the output whether or not they are in your TV Guide, and join and leave as the search finds them.") }}{% endif %}
         {{ stat_row('Hidden', counts.words.hidden, tip="Channels players do not get because their switch is off, or their category is hidden.") }}
         {{ stat_row('Cannot play', counts.words.problem, sv_cls='text-warning' if counts.problem else none, tip="Channels players get that a play could not come from right now. Channels on the IPTV output says why for each.") }}
       </div>

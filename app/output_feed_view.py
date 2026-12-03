@@ -284,8 +284,18 @@ def _sports_tuned(entry: tuple, now: datetime, window: tuple) -> tuple:
     return None, ''
 
 
+def channel_url_maker():
+    """A function giving a channel's page address from its id, for a page that names thousands of
+    channels: the route is built once and the id put into it after. url_for() per row measured
+    33 microseconds a call, 0.8 s of a dynamic category's page at 5,000 channels and five links
+    a row (dev/changelog/1870). The address is the route's own, never spelled here."""
+    probe = 987654321987
+    head, _, tail = url_for('channels.channel_detail', channel_id=probe).partition(str(probe))
+    return lambda channel_id: f'{head}{channel_id}{tail}'
+
+
 def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dict, now, tz,
-              h24, window: tuple, fcfg: dict, described: dict) -> dict:
+              h24, window: tuple, fcfg: dict, described: dict, channel_url=None) -> dict:
     """One feed row as the Channels card shows it. `state` is exactly one of on / hidden /
     left_out; `problem` says why a play would not start, and is set on a left-out row too.
     `how` is how a play of it is delivered, said only in mixed mode, where rows differ."""
@@ -325,14 +335,15 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
     else:
         view['state'] = 'on'
 
+    if channel_url is None:
+        channel_url = channel_url_maker()
+
     def plays_from(channel):
         account = accounts.get(channel.account_id)
-        return {'name': channel.name,
-                'url': url_for('channels.channel_detail', channel_id=channel.id),
-                'account': account}
+        return {'name': channel.name, 'url': channel_url(channel.id), 'account': account}
 
     if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
-        view['url'] = url_for('channels.channel_detail', channel_id=row.row.id)
+        view['url'] = channel_url(row.row.id)
         if row.kind == output_feed.KIND_DYNAMIC:
             # A search put it in its category: it has no On the output switch there, and is
             # left out on the category's own page (DESIGN-output-feed.md 17.2).
@@ -854,19 +865,20 @@ def _logins(sessions, rows, accounts: dict, now: datetime, tz, h24: bool) -> lis
     existing = {output_feed.lineup_key(r.feed_id) for r in rows}
     # A league's numbered channels are one choice (dev/changelog/1842): its pick is what a login
     # chose, and each number comes and goes with its games, so none is counted on its own.
-    numbered = {r.feed_id for r in rows if _is_numbered(r)}
-    picks_there = (existing - numbered) | {output_feed.league_pick(r.row.league.id)
-                                           for r in rows if _is_numbered(r)}
+    # A dynamic category's channels are one choice the same way (dev/changelog/1870).
+    numbered = {r.feed_id for r in rows if _whole_pick(r) is not None}
+    picks_there = (existing - numbered) | {_whole_pick(r) for r in rows if _whole_pick(r) is not None}
     by_league = output_feed.numbered_by_league(None)
+    by_category = output_feed.members_by_category(None)
     arranged = logins_with_own()
     out = []
     for row in OutputFeedLogin.query.order_by(db.func.lower(OutputFeedLogin.name),
                                               OutputFeedLogin.id).all():
-        lineup, own = output_feed.lineup_of(row, by_league), output_feed.accounts_of(row)
+        lineup, own = output_feed.lineup_of(row, by_league, by_category), output_feed.accounts_of(row)
         # The choices it leaves out that the output still has, offered now or not; one deleted
         # since is not counted (dev/changelog/1787). A number left out by itself before a league
         # was one choice is counted as its league.
-        left_out = (len(_as_choices(output_feed.excluded_of(row, by_league), rows) & picks_there)
+        left_out = (len(_as_choices(output_feed.excluded_of(row, by_league, by_category), rows) & picks_there)
                     if lineup is None else 0)
         view = {'id': row.id, 'name': row.name, 'username': row.username, 'on': row.enabled,
                 'max_streams': row.max_streams, 'playing': playing.get(row.id, 0),
@@ -927,11 +939,22 @@ def _is_numbered(row) -> bool:
     return row.kind == output_feed.KIND_SPORTS and not row.row.is_team
 
 
+def _whole_pick(row):
+    """The lineup key a row is picked by when it is not picked as itself: a league's numbered
+    channel by its league (output_feed.league_pick()), a dynamic category's channel by its
+    category (output_feed.category_pick()). None for a row picked by its own feed id."""
+    if _is_numbered(row):
+        return output_feed.league_pick(row.row.league.id)
+    if row.kind == output_feed.KIND_DYNAMIC:
+        return output_feed.category_pick(row.dynamic_category)
+    return None
+
+
 def _as_choices(keys, rows) -> set:
     """Lineup `keys` as the Choose channels dialog's choices: a league's numbered channel is its
-    league's pick (output_feed.league_pick())."""
-    league_of = {r.feed_id: r.row.league.id for r in rows if _is_numbered(r)}
-    return {output_feed.league_pick(league_of[k]) if k in league_of else k for k in keys}
+    league's pick, and a dynamic category's channel its category's (_whole_pick())."""
+    whole = {r.feed_id: _whole_pick(r) for r in rows if _whole_pick(r) is not None}
+    return {whole.get(k, k) for k in keys}
 
 
 def numbered_summary(total: int, listed: int, tail: str = '') -> str:
@@ -961,7 +984,20 @@ def lineup_choices(cfg: dict, lineup, accounts=None, excluded=frozenset()) -> di
     dev/changelog/1765)."""
     choices, by_key, counts = [], {}, {}
     rows = output_feed.catalog(cfg, everything=True)
+    searched = {}
     for r in rows:
+        if r.kind == output_feed.KIND_DYNAMIC:
+            # A category a search fills is one choice (dev/changelog/1870): its pick stands for
+            # every channel it holds now and any that join later.
+            key = output_feed.category_pick(r.dynamic_category)
+            if key not in by_key:
+                by_key[key] = {'id': key, 'name': r.category, 'sent_as': '', 'category': r.category,
+                               'num': r.num, 'off': '', 'swapped': False}
+                choices.append(by_key[key])
+                searched[key] = [0, 0]
+            searched[key][0] += 1
+            searched[key][1] += 1 if r.offered and not output_feed.left_out_for_login(r, accounts) else 0
+            continue
         if _is_numbered(r):
             key = output_feed.league_pick(r.row.league.id)
             if key not in by_key:
@@ -994,6 +1030,10 @@ def lineup_choices(cfg: dict, lineup, accounts=None, excluded=frozenset()) -> di
         choices.append(by_key[key])
     for key, (_first, total, listed) in counts.items():
         by_key[key]['league'] = f'{numbered_summary(total, listed)}. Picked as one, with any it adds later'
+    for key, (total, listed) in searched.items():
+        rest = f', {listed} listed now' if listed != total else ''
+        by_key[key]['league'] = (f"{counted(total, 'channel')} a search fills it with{rest}. Picked as one, "
+                                 'with any that join later')
     if lineup is not None:
         mode, picks = output_feed.LINEUP_ONLY, lineup
     elif excluded:
@@ -1003,15 +1043,16 @@ def lineup_choices(cfg: dict, lineup, accounts=None, excluded=frozenset()) -> di
     # A league picked by some of its numbers alone shows ticked, so the dialog says what it holds
     # now and what a save turns it into, never widening a login in silence.
     for r in rows:
-        key = output_feed.league_pick(r.row.league.id) if _is_numbered(r) else None
+        key = _whole_pick(r)
         if key is not None and key not in picks and r.feed_id in picks:
             one = by_key[key]
             alone = one.setdefault('alone', [])
             alone.append(r.name)
             verb = 'Picked' if mode == output_feed.LINEUP_ONLY else 'Left out'
             whole = 'gives this login' if mode == output_feed.LINEUP_ONLY else 'leaves out'
-            one['off'] = (f'{verb} now by {join_labels(alone)} alone. Saving {whole} every one of its '
-                          'numbered channels')
+            what = 'numbered channels' if _is_numbered(r) else 'channels, and any that join later'
+            named = join_labels(alone) if len(alone) <= 3 else f'{len(alone)} of its channels'
+            one['off'] = f'{verb} now by {named} alone. Saving {whole} every one of its {what}'
     for one in choices:
         one.pop('alone', None)
     return {'mode': mode, 'picked': sorted(k for k in _as_choices(picks, rows) if k in by_key),
@@ -1142,6 +1183,7 @@ class RowFacts:
         self.allowed = output_feed.allowed_account_ids(self.fcfg)
         self.sports, _carrying = _sports_programs(rows, self.now, output_feed.guide_days(self.fcfg),
                                                       self.window[1], blocked=self.blocked, allowed=self.allowed)
+        self.channel_url = None
         self.watching = {}
         for s in sessions:
             self.watching[s.feed_id] = self.watching.get(s.feed_id, 0) + 1
@@ -1153,8 +1195,11 @@ class RowFacts:
 
     def view(self, row) -> dict:
         """_row_view() of one of the build's rows."""
+        if self.channel_url is None:
+            self.channel_url = channel_url_maker()
         return _row_view(row, self.accounts, self.blocked, self.allowed, self.sports,
-                         self.watching, self.now, self.tz, self.h24, self.window, self.fcfg, self.described)
+                         self.watching, self.now, self.tz, self.h24, self.window, self.fcfg, self.described,
+                         self.channel_url)
 
 
 def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:

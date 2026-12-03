@@ -433,7 +433,7 @@
       <label class="fp-radio"><input type="radio" name="of-lu-mode" value="all"${checked('all')}> Everything on the output
         <span class="text-muted">Every channel you offer, and any you add to the output later.</span></label>
       <label class="fp-radio"><input type="radio" name="of-lu-mode" value="only"${checked('only')}> Only the channels I pick
-        <span class="text-muted">A channel added to the output later is not added here, except a numbered channel of a league you picked. A picture-in-picture channel shows its two pictures whatever channels they come from.</span></label>
+        <span class="text-muted">A channel added to the output later is not added here, except a numbered channel of a league you picked, or a channel that joins a category a search fills that you picked. A picture-in-picture channel shows its two pictures whatever channels they come from.</span></label>
       <label class="fp-radio"><input type="radio" name="of-lu-mode" value="except"${checked('except')}> Everything except the channels I pick
         <span class="text-muted">A channel added to the output later is included. A picture-in-picture channel you pick here takes its swapped copy with it.</span></label>
       <div class="of-lu-pick"${d.mode === 'all' ? ' hidden' : ''}>
