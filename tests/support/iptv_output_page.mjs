@@ -65,84 +65,15 @@ w.eval(JS[1]);
 const click = async (el) => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await wait(); };
 const change = async (el) => { el.dispatchEvent(new w.Event('change', { bubbles: true })); await wait(); };
 const flip = async (input) => { input.checked = !input.checked; await change(input); };
-const visible = () => Array.from(d.querySelectorAll('#of-rows tr[data-feed]')).filter((tr) => !tr.hidden).map((tr) => tr.dataset.name);
 const modal = () => d.querySelector('.modal');
 const modalButton = (label) => Array.from(modal().querySelectorAll('.modal-foot .btn')).find((b) => b.textContent.trim() === label);
 const since = (n) => requests.slice(n).map((r) => `${r.method} ${r.path}`);
 const toasts = () => Array.from(d.querySelectorAll('.toast')).map((t) => t.textContent.trim());
-const row = (name) => d.querySelector(`#of-rows tr[data-name="${name}"]`);
 const out = { errors, live_ms: intervals.map((i) => i.ms) };
 
-/* The channel list's tools */
-out.all_rows = visible();
-const q = d.getElementById('of-q');
-q.value = 'BET';
-q.dispatchEvent(new w.Event('input', { bubbles: true }));
-out.searched = visible();
-out.none_hidden_on_a_hit = d.getElementById('of-none').hidden;
-await click(d.querySelector('[data-show="hidden"]'));
-out.hidden_chip_rows = visible();
-out.none_shown_on_no_hit = !d.getElementById('of-none').hidden;
-out.hidden_chip_active = d.querySelector('[data-show="hidden"]').classList.contains('active');
-await click(d.querySelector('[data-show="all"]'));
-
-/* Paging, two to a page here whatever the server's own size. */
-const pager = d.getElementById('of-chan-pager');
-const pagerText = () => d.getElementById('of-chan-n').textContent;
-const pagerBtn = (dir) => pager.querySelector(`[data-dir="${dir}"]`);
-q.value = '';
-q.dispatchEvent(new w.Event('input', { bubbles: true }));
-out.pager_hidden_on_one_page = pager.hidden;
-d.getElementById('of-rows').dataset.perPage = '2';
-await click(d.querySelector('[data-show="all"]'));
-out.page_one = { rows: visible(), text: pagerText(), hidden: pager.hidden, prev_off: pagerBtn(-1).disabled, next_off: pagerBtn(1).disabled };
-await click(pagerBtn(1));
-out.page_two = { rows: visible(), text: pagerText(), prev_off: pagerBtn(-1).disabled, next_off: pagerBtn(1).disabled };
-q.value = 'alp';
-q.dispatchEvent(new w.Event('input', { bubbles: true }));
-out.search_from_page_two = { rows: visible(), pager_hidden: pager.hidden };
-q.value = '';
-q.dispatchEvent(new w.Event('input', { bubbles: true }));
-await click(pagerBtn(1));
-await click(pagerBtn(-1));
-out.back_to_page_one = visible();
-d.getElementById('of-rows').dataset.perPage = '25';
-q.value = 'BET';
-q.dispatchEvent(new w.Event('input', { bubbles: true }));
-
-/* A switch on an unwatched row: one POST, then the page is swapped, and the search is kept. */
-let mark = requests.length;
-await flip(row('Beta').querySelector('input'));
-await wait(40);
-out.unwatched_off = since(mark);
-out.unwatched_body = requests[mark].body;
-out.modal_for_unwatched = Boolean(modal());
-out.search_kept_after_swap = { value: d.getElementById('of-q').value, rows: visible() };
-out.hide_toast = toasts().some((t) => t.includes('is hidden from the IPTV output'));
-q.value = '';
-q.dispatchEvent(new w.Event('input', { bubbles: true }));
-
-/* A watched row asks first. Cancel leaves it on and posts nothing. */
-mark = requests.length;
-await flip(row('Alpha').querySelector('input'));
-out.watched_asks = modal() ? modal().querySelector('.modal-body').textContent.trim() : '';
-await click(modalButton('Cancel'));
-out.cancel_posts = since(mark);
-out.cancel_leaves_on = row('Alpha').querySelector('input').checked;
-await flip(row('Alpha').querySelector('input'));
-await click(modalButton('Hide'));
-await wait(40);
-out.confirm_posts = since(mark);
-
-/* A refused switch goes back to where it was. */
-const gameFeed = row('Game feeds').dataset.feed;
-REFUSE.add(`/api/iptv-output/rows/${gameFeed}`);
-await flip(row('Game feeds').querySelector('input'));
-await wait(40);
-out.refused_back_on = row('Game feeds').querySelector('input').checked;
-out.refused_toast = toasts().some((t) => t.includes('Refused by the server.'));
 
 /* Connection details */
+let mark;
 await click(d.querySelector('[data-tab="playlist"]'));
 out.playlist_shown = !d.querySelector('[data-pane="playlist"]').hidden && d.querySelector('[data-pane="xtream"]').hidden;
 const m3u = d.querySelector('[data-pane="playlist"] .of-conn');

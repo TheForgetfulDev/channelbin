@@ -96,6 +96,8 @@
   };
   applyColumns();
 
+  // duplicated from static/js/column-picker.js - the shared picker this page has not moved onto
+  // yet (tracked in the backlog)
   const saveColumns = () => {
     jsonFetch('/api/user-prefs/recordings_columns', {
       method: 'POST',

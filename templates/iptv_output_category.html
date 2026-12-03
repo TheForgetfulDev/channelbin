@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% from "_macros.html" import beta_mark %}
+{% block title %}{{ category.name }} - Channels on the IPTV output - ChannelBin{% endblock %}
+
+{#  One category of the IPTV output (mockup 76, dev/docs/DESIGN-output-feed.md 16.10,
+    dev/changelog/1867), drawn as the channel group page's Channels card. Its head and bar are
+    rendered here from output_arrangement_view.category_context(); the table and the phone's
+    cards are drawn by static/js/iptv-output-category.js from the boot block, as
+    group-detail.js draws a group's. A change saves and reloads the page. #}
+
+{% macro badge(cls, label, tip) -%}
+<span class="badge {{ cls }} tip-plain" data-tip="{{ label }}.&#10;{{ tip }}">{{ label }}</span>
+{%- endmacro %}
+
+{% block content %}
+{% set c = category %}
+{% set who = login.name if login else '' %}
+{% set for_all = ' (arrange for Everyone to do this)' if login else '' %}
+{% set lock = ('Set for Everyone: pick Everyone in Arranging for to change it. The arrows here give ' ~ who ~ ' an order of its own.') if login else '' %}
+<div class="page-head">
+  <h1>Channels on the IPTV output {{ beta_mark('IPTV Output') }}</h1>
+  <a class="btn" href="{{ url_for('iptv_output.arrange_page', login=login.id if login else none) }}">{{ icon('back') }} Channels on the IPTV output</a>
+</div>
+<div class="gd-head">
+  <div class="gd-head-main">
+    <div class="gd-title"><h2>{{ c.name }}</h2>
+      {%- if c.made %}{{ badge('b-abort', 'Made by you', 'A category you made. It holds what you move into it.') }}{% endif %}
+      {%- if c.hidden %}{{ badge('b-abort', 'Hidden', 'Hidden from IPTV players. Its channels keep their own switches.') }}{% endif %}
+      {%- if c.gone %}{{ badge('b-warn', c.gone, c.gone_text) }}{% endif %}
+      {%- if c.shares_name %}{{ badge('b-warn', 'Shares a name', 'Another category is sent under this name too, so an IPTV player shows two folders it cannot tell apart. Rename one of them.') }}{% endif %}</div>
+    <p class="gd-sub-lead">{{ lead }}</p>
+  </div>
+</div>
+
+<div class="gd-statezone" id="ct-bar" data-cat="{{ c.id }}" data-name="{{ c.name }}" data-everyone="{{ c.everyone_name }}" data-source="{{ c.source }}" data-made="{{ 1 if c.made else 0 }}" data-renamed="{{ 1 if c.renamed else 0 }}" data-own-name="{{ 1 if c.own_name else 0 }}" data-hidden="{{ 1 if c.hidden else 0 }}" data-held="{{ c.held }}" data-login-held="{{ c.login_held }}" data-watching="{{ c['items'] | sum(attribute='watching') }}">
+  {% if login_missing %}
+  <div class="notice notice-warn"><div><strong>That login no longer exists.</strong> This is the category for Everyone.</div></div>
+  {% endif %}
+  {% if c.hidden %}
+  <div class="notice notice-info notice-act"><div><strong>{{ c.name }} is hidden from IPTV players.</strong> Its channels keep their own switches, and the channels after it have moved up a number. Showing it puts it back where it is in the list.</div><div class="notice-btns"><button class="btn btn-sm{{ ' disabled tip-plain' if login else '' }}" data-act="cat-hide"{% if login %} aria-disabled="true" data-why="Hiding a category is for every login. Pick Everyone in Arranging for to show it."{% endif %}>Show to players</button></div></div>
+  {% endif %}
+  {% if c.gone %}
+  <div class="notice notice-warn"><div><strong>{{ c.gone_text }}</strong> What is in it stays here until you move it.</div></div>
+  {% endif %}
+  <div class="gd-actionbar">
+    {% if logins %}
+    <label class="oa-for">Arranging for <select class="form-control" id="ct-who" aria-label="Arranging for">
+      <option value=""{{ '' if login else ' selected' }}>Everyone</option>
+      {% for lg in logins %}<option value="{{ lg.id }}"{{ ' selected' if lg.picked else '' }}>{{ lg.name }}{{ ' (has its own)' if lg.own else '' }}</option>{% endfor %}
+    </select></label>
+    {% endif %}
+    {% if item_sort %}
+    <span class="oa-order{{ ' tip-plain' if lock else '' }}"{% if lock %} data-tip="Players get them by.&#10;{{ lock }}"{% endif %}>
+      <label class="oa-for">Players get them by <select class="form-control" id="ct-order" data-was="{{ item_sort.key }}" aria-label="Players get them by"{{ ' disabled' if login else '' }}>
+        {%- for k, w in item_sort['keys'] %}<option value="{{ k }}"{{ ' selected' if k == item_sort.key else '' }}>{{ w }}</option>{% endfor %}</select></label>
+      {%- if item_sort.dir_words %}
+      <button type="button" class="btn oa-dir" data-act="ct-order-dir" data-dir="{{ item_sort.dir }}" aria-label="{{ item_sort.dir_words }}. Click to reverse."{{ ' disabled' if login else '' }}>{{ item_sort.dir_words }} {{ icon('sort-desc' if item_sort.dir < 0 else 'sort-asc') }}</button>
+      {%- endif %}
+    </span>
+    {% endif %}
+    <span class="gd-ab-msg">{% if login_notice %}{{ login_notice.msg }}{% else %}Arranging for Everyone: a change here reaches every login that has not set its own.{% endif %}</span>
+    <div class="gd-ab-actions">
+      <button class="btn btn-sm" data-act="cat-rename">Rename</button>
+      <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ c.name }}">{{ icon('more') }}</button>
+        <div class="menu pop-left">
+          <button class="menu-item{{ ' disabled' if login else '' }}" data-act="cat-hide"{% if login %} aria-disabled="true" data-why="Hiding a category is for every login. To leave it out for {{ who }} alone, use Choose channels on the IPTV Output page."{% endif %}>{{ 'Show to players' if c.hidden else 'Hide from players' }}{{ for_all }}</button>
+          <button class="menu-item" data-act="cat-top"{{ ' disabled' if c.first else '' }}>Move this category to the top</button>
+          <button class="menu-item" data-act="cat-bottom"{{ ' disabled' if c.last else '' }}>Move this category to the bottom</button>
+          {% if c.own_name %}<button class="menu-item" data-act="cat-clear">Use Everyone's name</button>
+          {%- elif c.renamed_all and not login %}<button class="menu-item" data-act="cat-clear">Use the name it arrives with</button>{% endif %}
+          {% if c.own_order %}<button class="menu-item" data-act="cat-back-order">Use Everyone's order in here</button>{% endif %}
+          {% if c.made %}<div class="sep"></div><button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-delete"{% if login %} aria-disabled="true" data-why="Deleting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Delete category{{ for_all }}</button>{% endif %}
+          {% if c.forgettable %}<div class="sep"></div><button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-forget"{% if login %} aria-disabled="true" data-why="Forgetting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Forget this category{{ for_all }}</button>{% endif %}
+        </div></span>
+    </div>
+  </div>
+</div>
+
+<div class="gd-sections">
+  {% if c['items'] %}
+  <div class="card" data-section="channels" id="ct-card">
+    <div class="card-head">
+      <h2>Channels <span class="cnt" id="ct-count"></span></h2>
+      <div class="card-head-actions">
+        <span class="search-wrap"><input class="search" id="ct-q" placeholder="Filter by channel name&hellip;" aria-label="Filter by channel name"></span>
+        <div class="chips gd-phone-hide" id="ct-chips">
+          <div class="menu-wrap">
+            <button class="chip" id="ct-filter-add" type="button" data-menu data-tip="Filter.&#10;Narrow the list by status or what it is. Each filter you add becomes a chip you can click to remove.">&#43; Filter</button>
+            <div class="menu pop-left" id="ct-fmenu"></div>
+          </div>
+        </div>
+        <span class="menu-wrap gd-phone-hide">
+          <button class="btn btn-sm" data-menu>{{ icon('layout') }} Columns</button>
+          <div class="menu" id="ct-colmenu">
+            <div class="pop-title">Columns - drag {{ icon('drag') }} to reorder</div>
+            <div class="pop-note">Saved to the server - follows you across browsers. The same for every category.</div>
+          </div>
+        </span>
+      </div>
+    </div>
+    <div class="card-body">
+      <p class="card-note" id="ct-note">In the order a player gets them{{ sort_note }}. The arrows reorder them; On the output turns one off for every player while it stays in your TV Guide, and Preview plays it here. On a phone all of these are in a channel's menu, which also renames a channel or puts it in another category.</p>
+      <div class="gd-bulkbar"><span class="text-muted small ct-shown" id="ct-shown"></span></div>
+      <div class="toolbar gd-phonebar">
+        <div class="chips">
+          <button class="chip" id="ct-chip-sort" type="button" data-act="ct-sortsheet" data-tip="Sort.&#10;Choose the field the list is ordered by. Tapping the field it is already on flips the direction."></button>
+          <button class="chip" id="ct-chip-filter" type="button" data-act="ct-filtersheet" data-tip="Filters.&#10;Status and what it is. The number is how many filters are on."></button>
+        </div>
+      </div>
+      <div class="gm-list ct-list" id="ct-list"></div>
+      <div class="table-scroll"><table class="gd-table" id="ct-table"><thead id="ct-thead"></thead><tbody id="ct-tbody"></tbody></table></div>
+      <div id="ct-more"></div>
+    </div>
+  </div>
+  {% else %}
+  <div class="card"><div class="card-head"><h2>Channels</h2></div><div class="card-body"><p class="card-note">Nothing is in it{{ ' for ' ~ who if login else '' }}. Put a channel here from its menu, with Move to another category, on the page of the category it is in now.</p></div></div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script type="application/json" id="ct-boot">{{ boot | tojson }}</script>
+<script src="{{ url_for('static', filename='js/live-preview.js') }}"
+        data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
+<script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
+<script src="{{ url_for('static', filename='js/column-picker.js') }}"></script>
+<script src="{{ url_for('static', filename='js/iptv-output-category.js') }}"></script>
+{% endblock %}

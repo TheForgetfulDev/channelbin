@@ -29,6 +29,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.output_pages import output_items  # noqa: E402
 from tests.support import clips  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import add_login  # noqa: E402
@@ -2802,9 +2803,10 @@ class MixedModeRouteTests(_Relay):
         make_group('G', members=[member])
         db.session.commit()
         self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_for_channel(plain.id)}.ts')
+        items = output_items(self.client)
+        self.assertEqual(items['Plain']['plays']['how'], 'Straight from your IPTV provider')
+        self.assertEqual(items['G']['plays']['how'], 'Through ChannelBin')
         html = unescape(self.client.get('/iptv-output').get_data(as_text=True))
-        self.assertIn('Through ChannelBin', html)
-        self.assertIn('Straight from your IPTV provider', html)
         self.assertIn('In mixed mode channel groups, sports channels, Up next channels and every play on a login that does not play straight from your provider go through ChannelBin', html)
         self.assertIn('Recordings leave alone', html)
         self.assertIn('Current streams', html)

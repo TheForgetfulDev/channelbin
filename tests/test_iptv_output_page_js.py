@@ -65,42 +65,6 @@ class IptvOutputScriptTests(FeedCase):
     def test_no_script_errors(self):
         self.assertEqual(self.obs['errors'], [])
 
-    def test_search_and_chips_filter_the_rendered_rows(self):
-        self.assertEqual(self.obs['all_rows'], ['Alpha', 'Game feeds', 'Beta'])
-        self.assertEqual(self.obs['searched'], ['Beta'])
-        self.assertTrue(self.obs['none_hidden_on_a_hit'])
-        self.assertEqual(self.obs['hidden_chip_rows'], [])
-        self.assertTrue(self.obs['none_shown_on_no_hit'])
-        self.assertTrue(self.obs['hidden_chip_active'])
-
-    def test_the_channels_are_paged_over_what_the_search_leaves(self):
-        self.assertTrue(self.obs['pager_hidden_on_one_page'])
-        self.assertEqual(self.obs['page_one'], {'rows': ['Alpha', 'Game feeds'], 'text': '1-2 of 3',
-                                                'hidden': False, 'prev_off': True, 'next_off': False})
-        self.assertEqual(self.obs['page_two'], {'rows': ['Beta'], 'text': '3-3 of 3',
-                                                'prev_off': False, 'next_off': True})
-        # A search starts from its own first page, or a match on page one would stay hidden.
-        self.assertEqual(self.obs['search_from_page_two'], {'rows': ['Alpha'], 'pager_hidden': True})
-        self.assertEqual(self.obs['back_to_page_one'], ['Alpha', 'Game feeds'])
-
-    def test_a_switch_posts_once_then_takes_the_servers_render_and_keeps_the_search(self):
-        self.assertEqual(self.obs['unwatched_off'],
-                         [f'POST /api/iptv-output/rows/{self.obs["beta_feed"]}', 'GET /iptv-output'])
-        self.assertEqual(self.obs['unwatched_body'], {'on': False})
-        self.assertFalse(self.obs['modal_for_unwatched'])
-        self.assertEqual(self.obs['search_kept_after_swap'], {'value': 'BET', 'rows': ['Beta']})
-        self.assertTrue(self.obs['hide_toast'])
-
-    def test_hiding_a_watched_channel_asks_first(self):
-        self.assertIn('1 IPTV player is watching it right now', self.obs['watched_asks'])
-        self.assertEqual(self.obs['cancel_posts'], [])
-        self.assertTrue(self.obs['cancel_leaves_on'])
-        self.assertEqual(self.obs['confirm_posts'][0], f'POST /api/iptv-output/rows/{self.obs["alpha_feed"]}')
-
-    def test_a_refused_switch_goes_back_and_says_why(self):
-        self.assertTrue(self.obs['refused_back_on'])
-        self.assertTrue(self.obs['refused_toast'])
-
     def test_the_password_arrives_only_when_asked_for(self):
         self.assertFalse(self.obs['stored_in_page'])
         self.assertTrue(self.obs['playlist_shown'])

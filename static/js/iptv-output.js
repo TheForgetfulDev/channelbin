@@ -2,8 +2,7 @@
 
    Every action posts, then the page's regions are swapped for the server's fresh render
    (swapFromServer), so the template stays the one renderer. What the swap would lose is held
-   here and put back after it: the connection tab and the channel list's search, category,
-   chip and page. Clicks are delegated, since a swap rebuilds the nodes. The live regions are swapped
+   here and put back after it: the connection tab and the login it shows. Clicks are delegated, since a swap rebuilds the nodes. The live regions are swapped
    again on a timer so Watching now and Recent plays keep up while the page is open.
 
    No password is in the page. The eye and Copy ask the login's own gated read for it,
@@ -18,14 +17,14 @@
   const ALL = ['#of-state', '#of-sections'];
   const CARDS = ['#of-state', '#of-connect', '#of-logins', '#of-watching', '#of-pip', '#of-channels', '#of-recent', '#of-accounts'];
   const STATE_ONLY = ['#of-state'];
-  // What moves on its own. The channel list and the settings rows are left out of the timer,
-  // so a search in progress or a number being typed is never replaced under the person.
+  // What moves on its own. The settings rows are left out of the timer, so a number being typed
+  // is never replaced under the person.
   const LIVE = ['#of-state', '#of-logins', '#of-watching', '#of-recent', '#of-accounts'];
   const LIVE_MS = 15 * 1000;
   const FIELD_URL = '/api/settings/field';
 
   // `login` is the Connect card's pick, '' for the first login.
-  const view = { tab: 'xtream', login: '', q: '', cat: '', show: 'all', page: 1 };
+  const view = { tab: 'xtream', login: '' };
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const players = (n) => `${n} IPTV player${n === 1 ? '' : 's'}`;
@@ -51,48 +50,7 @@
     $$('#of-connect [data-conn-login]').forEach((el) => { el.hidden = el.dataset.connLogin !== view.login; });
   }
 
-  function rowMatches(tr) {
-    const state = tr.dataset.state;
-    if (view.show === 'on' && state !== 'on') return false;
-    if (view.show === 'hidden' && state !== 'hidden') return false;
-    if (view.show === 'problem' && tr.dataset.problem !== '1') return false;
-    if (view.cat && tr.dataset.cat !== view.cat) return false;
-    const q = view.q.trim().toLowerCase();
-    return !q || tr.dataset.hay.includes(q);
-  }
-
-  function applyFilter() {
-    const rows = $$('#of-rows tr[data-feed]');
-    if (!rows.length) return;
-    const cat = $('#of-cat');
-    // A category whose last channel left the guide goes with it.
-    if (view.cat && !Array.from(cat.options).some((o) => o.value === view.cat)) view.cat = '';
-    cat.value = view.cat;
-    const q = $('#of-q');
-    if (q.value !== view.q) q.value = view.q;
-    // The channels are paged over what the search and the filters leave, so a match on a
-    // later page is never hidden behind a page of rows that did not match.
-    const per = Number($('#of-rows').dataset.perPage) || rows.length;
-    const matched = rows.filter(rowMatches);
-    const pages = Math.max(1, Math.ceil(matched.length / per));
-    view.page = Math.min(Math.max(1, view.page), pages);
-    const first = (view.page - 1) * per;
-    const onPage = new Set(matched.slice(first, first + per));
-    rows.forEach((tr) => { tr.hidden = !onPage.has(tr); });
-    $('#of-none').hidden = matched.length > 0;
-    const pager = $('#of-chan-pager');
-    pager.hidden = pages === 1;
-    $('#of-chan-n').textContent = `${first + 1}-${first + onPage.size} of ${matched.length}`;
-    $('[data-dir="-1"]', pager).disabled = view.page === 1;
-    $('[data-dir="1"]', pager).disabled = view.page === pages;
-    $$('#of-chips [data-show]').forEach((chip) => {
-      const on = chip.dataset.show === view.show;
-      chip.classList.toggle('active', on);
-      chip.classList.toggle('tone-warn', on && chip.dataset.show === 'problem');
-    });
-  }
-
-  const applyView = () => { applyTab(); applyLogin(); applyFilter(); };
+  const applyView = () => { applyTab(); applyLogin(); };
 
   /* ---- Swapping ---------------------------------------------------------------------------
      One after another: a timed swap fetched before an action's must never land after it and
@@ -172,38 +130,6 @@
     await post(FIELD_URL, { path: 'integrations.output_feed.enabled', value: to === 'on' });
     await refresh();
     if (to === 'on') showToast('The IPTV output is on.');
-  }
-
-  async function setRow(input) {
-    const tr = input.closest('tr');
-    const name = tr.dataset.name;
-    const on = input.checked;
-    const watchers = Number(tr.dataset.watching) || 0;
-    if (!on && watchers) {
-      const upNext = tr.dataset.upNext === '1';
-      const ok = await confirmModal({
-        title: upNext ? `Turn off ${name}?` : `Hide ${name}?`,
-        message: `${players(watchers)} ${watchers === 1 ? 'is' : 'are'} watching it right now, and ${upNext ? 'turning it off' : 'hiding it'} stops that play.`,
-        confirmLabel: upNext ? 'Turn off' : 'Hide',
-      });
-      if (!ok) { input.checked = true; return; }
-    }
-    try {
-      const d = await post(`/api/iptv-output/rows/${tr.dataset.feed}`, { on });
-      await refresh(CARDS);
-      const cut = d.cut ? ` ${players(d.cut)} watching it ${d.cut === 1 ? 'was' : 'were'} cut.` : '';
-      // An Up next channel is ChannelBin's own, in no TV Guide, and off until a person turns it on.
-      if (tr.dataset.upNext === '1') {
-        showToast(on ? `${name} is on the IPTV output. An IPTV player shows it the next time it refreshes its channel list.`
-          : `${name} is off the IPTV output. An IPTV player drops it the next time it refreshes its channel list.${cut}`);
-      } else if (on) showToast(`${name} is back on the IPTV output, as the same channel it was before.`);
-      else {
-        showToast(`${name} is hidden from the IPTV output and stays in your TV Guide. An IPTV player drops it the next time it refreshes its channel list.${cut}`);
-      }
-    } catch (err) {
-      input.checked = !on;
-      fail(err);
-    }
   }
 
   async function setAccount(input) {
@@ -635,12 +561,8 @@
     else if (act === 'power') guarded(setPower)(t.dataset.to);
     else if (act === 'stop') stopPlay(t);
     else if (act === 'move-play') movePlay(t).then((asked) => { if (asked) refresh(CARDS); });
-    else if (act === 'live-now') goLiveNow(t).then((changed) => { if (changed) refresh(); });
-    else if (act === 'channel-now') channelNow(t, e);
     else if (act === 'preview') previewFrom(t);
     else if (act === 'tab') { view.tab = t.dataset.tab; applyTab(); }
-    else if (act === 'show') { view.show = t.dataset.show; view.page = 1; applyFilter(); }
-    else if (act === 'page') { view.page += Number(t.dataset.dir); applyFilter(); }
     else if (act === 'hide-address-notice') guarded(hideAddressNotice)(t);
     else if (act === 'pip-add') pipSetup(null);
     else if (act === 'pip-setup') pipSetup(t.closest('tr'));
@@ -658,20 +580,12 @@
   });
   document.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.dataset.act === 'row') setRow(t);
-    else if (t.dataset.act === 'account') setAccount(t);
+    if (t.dataset.act === 'account') setAccount(t);
     else if (t.dataset.act === 'held') setHeld(t);
     else if (t.dataset.act === 'pip-twin') pipTwin(t);
     else if (t.dataset.act === 'login-on') setLoginOn(t);
     else if (t.dataset.act === 'conn-login') { view.login = t.value; applyLogin(); }
     else if (t.dataset.settingPath) saveSetting(t);
-    else if (t.id === 'of-cat') { view.cat = t.value; view.page = 1; applyFilter(); }
-  });
-  document.addEventListener('input', (e) => {
-    if (e.target.id !== 'of-q') return;
-    view.q = e.target.value;
-    view.page = 1;
-    applyFilter();
   });
 
   // Recent plays' chips and pager are links, so a new-tab click works. A plain click puts the

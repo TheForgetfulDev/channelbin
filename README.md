@@ -680,11 +680,12 @@ Go to the **IPTV Output** page, under Channels & guide:
    login at the top when there is more than one). A player that takes a playlist instead gets
    the M3U and XMLTV addresses from the same card.
 
-The page lists every channel the player gets, with a switch to take one off the output while it
-stays in your TV Guide. Its **Arrange** button opens the list as a player gets it, where the
-categories and the channels inside each can be put in your own order, a channel moved to another
-category or one of your own, and a channel, a channel group or a category given a name for the
-IPTV output only; the rest of ChannelBin keeps the real names and the TV Guide's order.
+The page counts the channels the player gets. Its **Channels on the IPTV output** button opens
+the list as a player gets it, category by category, where a channel is taken off the output while
+it stays in your TV Guide, a whole category hidden, the categories and the channels inside each
+put in your own order or sorted, a channel moved to another category or one of your own, and a
+channel, a channel group or a category given a name for the IPTV output only; the rest of
+ChannelBin keeps the real names and the TV Guide's order.
 
 Three ways the stream can reach the IPTV player, chosen by **How the IPTV player gets the stream**:
 

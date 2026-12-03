@@ -78,8 +78,9 @@ function isPhone() {
 // read once. `fallback` is what a missing or unparseable block answers with (null, or `{}`
 // for a page that spreads it); a block that is present but will not parse is said out loud,
 // because a page silently running on defaults is the state that reads as "nothing happened".
-function readBootJson(id, fallback = null) {
-  const el = document.getElementById(id);
+// `root` is another document to read it from, such as a page re-fetched to swap regions.
+function readBootJson(id, fallback = null, root = document) {
+  const el = root.getElementById(id);
   if (!el) return fallback;
   try {
     return JSON.parse(el.textContent);

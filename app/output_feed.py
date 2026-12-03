@@ -1169,7 +1169,7 @@ class FeedRow:
     # The output_items row it is placed by, 0 when none is recorded.
     item_id: int = 0
     # The category name it arrives with now (output_arrangement.arrange()), which `category`
-    # replaced with the one it is placed in: the Arrange page says when the two differ.
+    # replaced with the one it is placed in: Channels on the IPTV output says when the two differ.
     arrives_in: str = ''
     # A sports channel's icon: the stored name of its team's or league's downloaded badge, '' for
     # ChannelBin's own (_set_sports_logos, dev/changelog/1857).

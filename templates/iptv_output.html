@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import beta_mark, page_about, account_pill, preview_btn %}
+{% from "_macros.html" import beta_mark, page_about, account_pill, preview_btn, stat_row %}
 {% block title %}IPTV Output - ChannelBin{% endblock %}
 
 {#  The IPTV output's own page (mockup 53, dev/docs/DESIGN-output-feed.md 8, dev/changelog/1526):
@@ -19,18 +19,6 @@
 {% if account %}{{ account_pill(account.name, url_for('accounts.account_detail', account_id=account.id), account.color) }}{% endif %}
 {%- endmacro %}
 
-{# A sports game's Start broadcast and Channel it would use, on a team's row and on each game of
-   a league's row (dev/changelog/1842). #}
-{% macro live_btns(lv, cn) -%}
-{%- if lv or cn %}<span class="of-live">
-  {%- if lv %}
-  {%- if lv.on %}<span class="s">Broadcasting {{ lv.game }} early, until {{ lv.until }}.</span><button class="btn btn-sm tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="1" data-tip="{{ lv.tip }}">Stop broadcast</button>
-  {%- elif lv.why %}<button class="btn btn-sm disabled tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="0" aria-disabled="true" data-why="{{ lv.why }}" data-tip="{{ lv.tip }}">Start broadcast</button>
-  {%- else %}<button class="btn btn-sm tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="0" data-message="{{ lv.message }}" data-channels="{{ lv.channels | tojson | forceescape }}" data-tip="{{ lv.tip }}">Start broadcast</button>
-  {%- endif %}{% endif %}
-  {%- if cn %}<button class="btn btn-sm{{ ' disabled' if cn.why else '' }}" data-act="channel-now" data-event="{{ cn.event }}"{% if cn.why %} aria-disabled="true" data-why="{{ cn.why }}"{% endif %}>Channel it would use</button>{% endif %}</span>{% endif %}
-{%- endmacro %}
-
 {# One row of the Settings card: the Settings page's own row, saving the same key through
    the same route. #}
 {% macro setting(path, label, desc) -%}
@@ -46,7 +34,7 @@
   <h1>IPTV Output {{ beta_mark('IPTV Output') }}</h1>
 </div>
 {% call page_about() %}
-  <p>An IPTV player (like TiviMate) can connect to ChannelBin as if it were an IPTV provider. Everything it plays still comes from your own IPTV provider. What the player gets is your TV Guide: the same channels and channel groups, with the same listings, in the order and under the names set on the Arrange page. A group plays as one channel and moves to another of its channels if the one playing dies.</p>
+  <p>An IPTV player (like TiviMate) can connect to ChannelBin as if it were an IPTV provider. Everything it plays still comes from your own IPTV provider. What the player gets is your TV Guide: the same channels and channel groups, with the same listings, in the order and under the names set on Channels on the IPTV output. A group plays as one channel and moves to another of its channels if the one playing dies.</p>
   <p>This page is where you find the details you would enter into your IPTV player, see and manage what channels and categories are offered, see who is watching, and more.</p>
   <p>Note: A recording always wins. If ChannelBin needs the connection to your IPTV provider to complete a recording and someone is streaming from that account, the recording takes the connection. A group or sports channel moves to another of its channels that has a connection free; anything else, or one with nowhere to go, is cut so the recording can run.</p>
 {% endcall %}
@@ -290,55 +278,16 @@
     </div>
   </div>
 
-  <div class="card{{ ' of-inert' if dormant else '' }}" id="of-channels"{{ ' inert' if dormant else '' }}>
+  <div class="card" id="of-channels">
     <div class="card-head"><h2>{{ 'Channels it will offer' if dormant else 'Channels on the output' }} <span class="cnt">{{ counts.listed }}</span></h2>
-      <div class="card-head-actions"><a class="btn btn-sm" href="{{ url_for('iptv_output.arrange_page') }}">Arrange {{ icon('forward') }}</a><a class="btn btn-sm" href="{{ url_for('guide.guide') }}">TV Guide {{ icon('forward') }}</a></div></div>
+      <div class="card-head-actions"><a class="btn btn-sm" href="{{ url_for('iptv_output.arrange_page') }}">Channels on the IPTV output {{ icon('forward') }}</a><a class="btn btn-sm" href="{{ url_for('guide.guide') }}">TV Guide {{ icon('forward') }}</a></div></div>
     <div class="card-body">
-      <p class="card-note">These are the channels an IPTV player gets from ChannelBin: everything in your TV Guide, in the order and under the names set on the Arrange page. Turn one off here and players stop seeing it, while it stays in your TV Guide. A channel group shows up in the player as a single channel. ChannelBin's own channels are here too: Up next, a picture of the coming games in everything you follow (off until you turn it on here), each league's Up next channel and sports channels (a league's numbered channels, one for each game at a time, are one row, as on the Arrange page), and the picture-in-picture channels, each followed by its swapped copy when it has one. A league's channels are turned on from the league's page in Sports Schedules; its Up next channel can be turned off and on here too once it has been turned on there. Where each sits, and in which category, is set on the Arrange page.</p>
-      {% if rows %}
-      <div class="toolbar of-tools">
-        <input class="search" id="of-q" type="search" placeholder="Search channels" aria-label="Search channels on the output">
-        <select class="form-control" id="of-cat" aria-label="Category"><option value="">All categories</option>{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select>
-        <div class="rl-filter" id="of-chips">
-          {% for key, label in (('all', 'All'), ('on', 'On the output'), ('hidden', 'Hidden'), ('problem', 'Cannot play')) %}
-          <button class="chip{{ ' active' if key == 'all' else '' }}" data-act="show" data-show="{{ key }}">{{ label }}<span class="n">{{ counts[key] }}</span></button>
-          {% endfor %}
-        </div>
+      <p class="card-note">An IPTV player gets the channels in your TV Guide, and ChannelBin's own sports, Up next and picture-in-picture channels. Channels on the IPTV output lists them in the order and categories a player gets them, and is where one is turned off or on, previewed, renamed or moved.{% if dormant %} It can all be set up before anything connects.{% endif %}</p>
+      <div class="statlist">
+        {{ stat_row('Players would get' if dormant else 'Players get', counts.words.listed, tip="Every channel number an IPTV player lists, in the categories it files them under. A league's numbered sports channels count one each.") }}
+        {{ stat_row('Hidden', counts.words.hidden, tip="Channels players do not get because their switch is off, or their category is hidden.") }}
+        {{ stat_row('Cannot play', counts.words.problem, sv_cls='text-warning' if counts.problem else none, tip="Channels players get that a play could not come from right now. Channels on the IPTV output says why for each.") }}
       </div>
-      <div class="table-scroll"><table class="tbl tbl-cards rl-tbl">
-        <thead><tr><th class="tip-plain" data-tip="The channel number the IPTV player shows.&#10;It counts down the categories in the order set on the Arrange page, and inside each one the channels in theirs, counting only what is on the output, so hiding a channel moves the ones after it up.">#</th><th>Channel</th><th class="tip-plain" data-tip="The folder the IPTV player files it under.&#10;It is the category it arrived in when it first reached the output - your IPTV provider's own, or for a group its first channel's - unless you moved it to another on the Arrange page, and it stays put if your provider renames it. It shows the name you gave it on the Arrange page, if you gave it one.">Category</th><th class="tip-plain" data-tip="What a play would come from if the IPTV player tuned in right now.&#10;It can be a different channel the next time.">Plays from</th><th>On the output</th><th></th></tr></thead>
-        <tbody id="of-rows" data-per-page="{{ channels_per_page }}">
-          {% for r in rows %}
-          <tr{{ ' class="of-off"' | safe if not r.on else '' }}{{ ' hidden' if loop.index > channels_per_page else '' }} data-feed="{{ r.feed_id }}" data-name="{{ r.name }}" data-hay="{{ r.hay }}" data-cat="{{ r.category }}" data-state="{{ r.state }}" data-problem="{{ 1 if r.problem else 0 }}" data-watching="{{ r.watching }}" data-up-next="{{ 1 if r.is_up_next else 0 }}">
-            <td data-label="#" class="of-num">{{ r.num }}</td>
-            <td data-label="Channel" class="rl-prog"><a class="t name-link" href="{{ r.url }}">{{ r.name }}</a><span class="s">{{ r.sub }}</span>{% if r.sent_as %}<span class="s tip-plain" data-tip="The name IPTV players show for it, set on the Arrange page. ChannelBin's own pages keep the real name.">Sent as {{ r.sent_as }}</span>{% endif %}</td>
-            <td data-label="Category" class="rl-where">{{ r.category }}</td>
-            <td data-label="Plays from" class="rl-prog of-plays">
-              {%- if r.problem %}<span class="text-warning">{{ r.problem }}</span>
-              {%- elif r.is_sports %}{% if r.sports_now %}<span class="t">{{ r.sports_now }}, {{ r.sports_when }}</span>{% else %}<span class="sp-none">Nothing on right now</span>{% endif %}<span class="s">{{ r.note }}</span>{{ live_btns(r.live, r.channel_now) }}
-              {%- elif r.is_league %}{% for g in r.games %}<span class="t">{{ g.now }}, {{ g.when }}</span><span class="s">On {{ g.channel }}. {{ g.note }}</span>{{ live_btns(g.live, g.channel_now) }}{% endfor %}
-              {%- if r.games_more %}<span class="s">And {{ r.games_more }} more on its other channels, on <a class="name-link" href="{{ r.url }}">the league's page</a>.</span>{% endif %}
-              {%- if not r.games %}<span class="sp-none">Nothing on right now</span>{% if r.next %}<span class="s">{{ r.next.note }}, on {{ r.next.channel }}</span>{{ live_btns(r.next.live, r.next.channel_now) }}{% endif %}{% endif %}<span class="s{{ ' tip-plain' if r.summary_tip else '' }}"{% if r.summary_tip %} data-tip="{{ r.summary_tip }}"{% endif %}>{{ r.summary }}</span>
-              {%- elif r.is_up_next %}<span class="t">ChannelBin's own picture</span><span class="s">{{ r.note }}</span>
-              {%- elif r.is_pip %}{% if r.pip %}{% for w in r.pip %}<span class="s{{ ' text-warning' if w.warn else '' }}"><span class="pip-k">{{ w.label }}</span>{% if w.channel %}<a class="name-link" href="{{ w.channel.url }}">{{ w.channel.name }}</a>{{ acct(w.account) }}{% else %}{{ w.text }}{% endif %}</span>{% endfor %}{% else %}<span class="t">ChannelBin's own picture</span><span class="s">{{ r.note }}</span>{% endif %}
-              {%- elif r.plays %}{% if r.plays.name %}<a class="name-link" href="{{ r.plays.url }}">{{ r.plays.name }}</a>{% endif %}{{ acct(r.plays.account) }}{% if r.note %}<span class="s">{{ r.note }}</span>{% endif %}
-              {%- endif %}{% if r.how and not r.problem %}<span class="s tip-plain" data-tip="{{ r.how_tip }}">{{ r.how }}</span>{% endif %}</td>
-            <td data-label="On the output" class="of-sw">{{ switch('row', r.feed_id, r.on, r.name ~ ' on the IPTV output', not r.switchable, r.switch_tip) }}</td>
-            <td data-label="" class="of-prev">{% if r.is_league and r.previews | length > 1 %}<span class="menu-wrap"><button class="btn btn-sm" data-menu>{{ icon('preview') }}Preview {{ icon('dropdown') }}</button>
-              <div class="menu pop-left">{% for n in r.previews %}{{ preview_btn(n.name, feed=n.feed, menu=true, label=n.name) }}{% endfor %}</div></span>
-              {%- elif r.is_league %}{{ preview_btn(r.previews[0].name, feed=r.previews[0].feed) }}
-              {%- else %}{{ preview_btn(r.name, feed=r.preview.feed, channel=r.preview.channel, why=r.preview.why) }}{% endif %}</td>
-          </tr>
-          {% endfor %}
-          <tr id="of-none" hidden><td colspan="6" class="rl-where">No channel matches. Clear the search or pick another filter.</td></tr>
-        </tbody></table></div>
-      <div class="of-pager" id="of-chan-pager"{{ ' hidden' if rows | length <= channels_per_page else '' }}><span class="of-pager-n" id="of-chan-n">1-{{ [channels_per_page, rows | length] | min }} of {{ rows | length }}</span>
-        <button class="btn btn-sm" data-act="page" data-dir="-1" disabled>{{ icon('back') }}Previous</button>
-        <button class="btn btn-sm" data-act="page" data-dir="1"{{ ' disabled' if rows | length <= channels_per_page else '' }}>Next{{ icon('forward') }}</button>
-      </div>
-      {% else %}
-      <p class="card-note">Your TV Guide is empty, so there is nothing to offer yet. Put channels in the TV Guide and they show up here.</p>
-      {% endif %}
     </div>
   </div>
 
@@ -452,13 +401,6 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/live-preview.js') }}"
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
-<script src="{{ url_for('static', filename='js/live-now.js') }}"></script>
-<script src="{{ url_for('static', filename='js/check-modal.js') }}"></script>
-{# Make a channel group from a game's channels opens the New channel group flow (dev/changelog/1839). #}
-<script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>
-<script src="{{ url_for('static', filename='js/group-modal.js') }}"></script>
-<script src="{{ url_for('static', filename='js/group-create-flow.js') }}"></script>
-<script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/play-move.js') }}"></script>
 <script type="application/json" id="pip-boot">{{ pip_boot | tojson }}</script>
 <script src="{{ url_for('static', filename='js/pip-setup.js') }}"></script>

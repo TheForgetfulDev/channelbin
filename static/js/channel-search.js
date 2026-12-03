@@ -1288,6 +1288,8 @@
   const columnsPrefKey = () => (isAirings() ? CFG.airingColumnsPrefKey : CFG.columnsPrefKey);
   const cardFieldsPrefKey = () => (isAirings() ? CFG.airingCardFieldsPrefKey : CFG.cardFieldsPrefKey);
 
+  // duplicated from static/js/column-picker.js - the shared picker this page has not moved onto
+  // yet (tracked in the backlog)
   function saveColumns() {
     jsonFetch(CFG.prefUrlBase + columnsPrefKey(), {
       method: 'POST', body: JSON.stringify({ value: colState() }),

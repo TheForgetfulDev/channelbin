@@ -1,31 +1,51 @@
-"""What the Arrange page draws (templates/iptv_output_arrange.html, DESIGN-output-feed.md 16.10,
-dev/changelog/1800): the IPTV output's list as a player gets it, categories in order with their
-items, each with the name a player is sent and the real one, and
-which categories nothing arrives in any more. With a login, that login's version (16.6,
-dev/changelog/1804): what it gets, numbered as it gets it, with everything it has of its own
-marked against everyone's.
+"""What the Channels on the IPTV output pages draw (DESIGN-output-feed.md 16.10, dev/changelog/1800,
+rebuilt to mockup 76 in dev/changelog/1867): the list page (templates/iptv_output_arrange.html,
+arrange_context()), every category as one row in the order a player gets them, and a category's
+own page (templates/iptv_output_category.html, category_context()), its channels in a table. With
+a login, that login's version (16.6, dev/changelog/1804): what it gets, numbered as it gets it,
+with everything it has of its own marked against everyone's.
 
-One catalog read (output_feed.catalog(everything=True)), the arrangement (Arrangement, with the
-login's rows when one is picked), every login's own rows for the picker, and the two lists of
-names that arrive now (output_arrangement.sent_names_now()), so the page costs the same queries
-however many channels the output has."""
+One build serves both pages: one catalog read (output_feed.catalog(everything=True)), the
+arrangement (Arrangement, with the login's rows when one is picked), what the IPTV Output page
+says about each row (output_feed_view.RowFacts, so the two pages agree on a channel's Plays from,
+Cannot play, switch and Preview), every login's own rows for the picker, and the two lists of
+names that arrive now (output_arrangement.sent_names_now()), so either page costs the same
+queries however many channels the output has."""
+
+from flask import url_for
 
 from . import db, output_feed
-from .database import (OUTPUT_BUILTIN_CHANNELBIN, OUTPUT_BUILTIN_UNCATEGORIZED,
-                       OUTPUT_CATEGORY_ARRIVED, OUTPUT_CATEGORY_MADE, OutputFeedLogin, OutputLoginItem)
+from .database import (OUTPUT_BUILTIN_CHANNELBIN, OUTPUT_BUILTIN_UNCATEGORIZED, OUTPUT_CATEGORY_ARRIVED,
+                       OUTPUT_CATEGORY_MADE, OUTPUT_SORT_ADDED, OUTPUT_SORT_CHANGED, OUTPUT_SORT_MANUAL,
+                       OUTPUT_SORT_NAME, OUTPUT_SORT_PROVIDER, OUTPUT_SORT_SCORE, OutputFeedLogin,
+                       OutputLoginItem)
 from .fmt_utils import counted, join_labels
-from .output_arrangement import (NAME_MAX, Arrangement, category_name, logins_with_own, renamable,
-                                 sent_names_now, source_key)
-from .output_feed_view import KIND_TEXT, numbered_summary
-from .tz_utils import format_local, get_display_tz
+from .output_arrangement import (NAME_MAX, Arrangement, category_name, item_sorts_of, logins_with_own,
+                                 renamable, sent_names_now, source_key)
+from .output_feed_view import KIND_TEXT, RowFacts, feed_state, numbered_summary, seen_sessions
+from .tz_utils import format_local
 
-#: Where an item stands on the output (_item_view()): sent to a player, switched off by the
-#: owner, or switched on and left out for a reason (FeedRow.left_out).
-STATE_SENT = 'sent'
-STATE_OFF = 'off'
-STATE_LEFT_OUT = 'left_out'
+#: Where a channel stands on the output (_status()), each named: sent and playable, sent and a
+#: play would fail right now, held back by its category being hidden, switched off by the owner,
+#: or switched on and not listed right now (a league's number with no game today, a channel on an
+#: account the output does not play from).
+STATUS_IN = 'in'
+STATUS_PROBLEM = 'problem'
+STATUS_CATHID = 'cathid'
+STATUS_OFF = 'off'
+STATUS_UNLISTED = 'unlisted'
+#: (badge class, label, what it means), and the order a sort by Status puts them in.
+STATUS_WORDS = {
+    STATUS_IN: ('b-done', 'Included', 'IPTV players get it.'),
+    STATUS_PROBLEM: ('b-warn', 'Cannot play', 'IPTV players get it, but a play would fail right now'),
+    STATUS_UNLISTED: ('b-abort', 'Not listed now', 'Not on the output right now. It keeps its place here.'),
+    STATUS_CATHID: ('b-abort', 'Category hidden', 'Its category is hidden, so IPTV players do not get it. '
+                                                   'Its own switch stays on for when the category is shown again.'),
+    STATUS_OFF: ('b-abort', 'Off the output', 'Its On the output switch is off, so IPTV players do not get '
+                                              'it. It keeps its place here for when it is turned on.'),
+}
 
-#: Who sends a category now, said under its name (_origin()).
+#: Who sends a category now (_origin()), with the icon its row carries.
 ORIGIN_MADE = 'made'
 ORIGIN_CHANNELBIN = 'channelbin'
 ORIGIN_UNCATEGORIZED = 'uncategorized'
@@ -34,12 +54,30 @@ ORIGIN_PROVIDER = 'provider'
 ORIGIN_NOBODY = 'nobody'
 
 _ORIGIN_TEXT = {
-    ORIGIN_MADE: 'A category you made. It holds only what you move into it.',
+    ORIGIN_MADE: 'A category you made. It holds what you move into it.',
     ORIGIN_CHANNELBIN: "ChannelBin's own channels.",
     ORIGIN_UNCATEGORIZED: 'Channels that arrived with no category.',
-    ORIGIN_LEAGUE: "The league's own category.",
+    ORIGIN_LEAGUE: "A league's own category: its sports channels.",
     ORIGIN_PROVIDER: "Your IPTV provider's category.",
 }
+_ORIGIN_ICON = {ORIGIN_MADE: 'layout', ORIGIN_CHANNELBIN: 'nav-iptv-output', ORIGIN_UNCATEGORIZED: 'channel',
+                ORIGIN_LEAGUE: 'nav-sports', ORIGIN_PROVIDER: 'channel', ORIGIN_NOBODY: 'channel'}
+
+#: The words of each sort, and of its two directions (1 is ascending: A to Z, oldest, worst).
+CATEGORY_SORT_WORDS = {OUTPUT_SORT_MANUAL: 'Manual', OUTPUT_SORT_NAME: 'Name', OUTPUT_SORT_ADDED: 'Date added',
+                       OUTPUT_SORT_CHANGED: 'Date changed'}
+ITEM_SORT_WORDS = {OUTPUT_SORT_PROVIDER: "In provider's order", OUTPUT_SORT_MANUAL: 'Manual',
+                   OUTPUT_SORT_NAME: 'Name', OUTPUT_SORT_ADDED: 'Date added', OUTPUT_SORT_SCORE: 'Health score'}
+DIRECTION_WORDS = {OUTPUT_SORT_NAME: {'1': 'A to Z', '-1': 'Z to A'},
+                   OUTPUT_SORT_ADDED: {'1': 'Oldest first', '-1': 'Newest first'},
+                   OUTPUT_SORT_CHANGED: {'1': 'Oldest first', '-1': 'Newest first'},
+                   OUTPUT_SORT_SCORE: {'1': 'Worst first', '-1': 'Best first'}}
+
+#: The short name of what a row is, for the category page's What it is filter.
+_KIND_LABEL = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Channel group',
+               output_feed.KIND_SPORTS: 'Sports channel', output_feed.KIND_UP_NEXT: 'Up next channel',
+               output_feed.KIND_PIP: 'Picture in picture'}
+_LEAGUE_LABEL = 'Numbered sports channels'
 
 
 def _origin(cat, provider: set, leagues: set) -> str:
@@ -93,39 +131,118 @@ def in_step(mine: list, theirs: list) -> set:
     return keep
 
 
+def _status(rows: list, lead_view: dict) -> tuple:
+    """(STATUS_*, the reason in words) of an item from its feed rows. Every state is named."""
+    if any(r.offered for r in rows):
+        if lead_view['problem']:
+            return STATUS_PROBLEM, f"{STATUS_WORDS[STATUS_PROBLEM][2]}: {lead_view['problem']}"
+        return STATUS_IN, STATUS_WORDS[STATUS_IN][2]
+    would = [r for r in rows if r.on_output and not r.left_out]
+    if would and any(r.category_hidden for r in would):
+        return STATUS_CATHID, STATUS_WORDS[STATUS_CATHID][2]
+    if any(not r.on_output for r in rows):
+        # A channel or a group is in the TV Guide too; ChannelBin's own channels are not.
+        guide = ' It stays in your TV Guide.' if rows[0].kind in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP) else ''
+        return STATUS_OFF, STATUS_WORDS[STATUS_OFF][2] + guide
+    why = next((r.left_out for r in rows if r.left_out), '')
+    return STATUS_UNLISTED, (f'Not on the output right now: {why}. It keeps its place here.' if why
+                             else STATUS_WORDS[STATUS_UNLISTED][2])
+
+
+def channel_counts(rows: list, facts: dict) -> dict:
+    """What a list of catalog rows sends, counted as Channels on the IPTV output counts it
+    (16.10), for its chips and line and for the IPTV Output page's summary alike: `listed`, the
+    channel numbers a player lists (a league's numbers and a swapped copy each count), in
+    `categories` (by id: two sent under one name are two), and over the items a page shows as one
+    row, `all` of them, the `hidden` ones (Off the output or Category hidden) and the `problem` ones
+    (Cannot play). `facts` is {feed id: RowFacts.view()}."""
+    items = {}
+    for row in rows:
+        items.setdefault(row.item_id or ('row', output_feed.lineup_key(row.feed_id)), []).append(row)
+    statuses = [_status(group, facts[group[0].feed_id])[0] for group in items.values()]
+    offered = [r for r in rows if r.offered]
+    listed, categories = len(offered), len({r.category_id for r in offered})
+    counts = {'all': len(statuses), 'listed': listed, 'categories': categories,
+              'hidden': sum(1 for st in statuses if st in (STATUS_OFF, STATUS_CATHID)),
+              'problem': sum(1 for st in statuses if st == STATUS_PROBLEM)}
+    counts['words'] = {
+        'listed': f"{counted(listed, 'channel')} in {counted(categories, 'category', 'categories')}",
+        'hidden': counted(counts['hidden'], 'channel'), 'problem': counted(counts['problem'], 'channel')}
+    return counts
+
+
+def _account(account) -> dict:
+    if account is None:
+        return None
+    return {'name': account.name, 'color': account.color,
+            'url': url_for('accounts.account_detail', account_id=account.id)}
+
+
+def _plays(lead, views: list, status: str) -> dict:
+    """Plays from, as the IPTV Output page's card said it (DESIGN-output-feed.md 16.10): what a
+    play would come from if a player tuned in now, `text` in words, with the `channel` and
+    `account` it is on where it is one of the provider's, and `sub`, a line under it saying more
+    (for a sports channel, where the game plays from, or the next game)."""
+    v = views[0]
+    out = {'text': '', 'sub': '', 'channel': None, 'account': None, 'warn': False,
+           'how': v['how'], 'how_tip': v['how_tip']}
+    if status == STATUS_PROBLEM or (v['problem'] and not v['category_hidden']):
+        out.update(text=v['problem'], warn=True)
+    elif lead.kind == output_feed.KIND_SPORTS and not lead.row.is_team:
+        # A league's numbered channels: each game a tune-in would play now and the number it is
+        # on, or the next game when none is near.
+        games = [f"{x['sports_now']}, {x['sports_when']}, on {x['name']}" for x in views if x.get('sports_now')]
+        if games:
+            more = f'; and {len(games) - 2} more on its other channels' if len(games) > 2 else ''
+            out['text'] = '; '.join(games[:2]) + more
+        else:
+            out['text'] = 'Nothing on right now'
+            out['sub'] = next((f"{x['note']}, on {x['name']}" for x in views if x['note'].startswith('Next: ')),
+                              views[0]['note'])
+    elif lead.kind == output_feed.KIND_SPORTS:
+        out['text'] = f"{v['sports_now']}, {v['sports_when']}" if v.get('sports_now') else 'Nothing on right now'
+        out['sub'] = v['note']
+    elif lead.kind == output_feed.KIND_PIP and v['pip']:
+        out['text'] = ', '.join(f"{w['label']}: {w['channel']['name'] if w['channel'] else w['text']}"
+                                for w in v['pip'])
+    elif lead.kind in (output_feed.KIND_UP_NEXT, output_feed.KIND_PIP):
+        out['text'] = "ChannelBin's own picture"
+    elif v['plays']:
+        plays = v['plays']
+        if plays['name']:
+            out['channel'] = {'name': plays['name'], 'url': plays['url']}
+        out['account'] = _account(plays['account'])
+        out['text'] = v['note']
+    return out
+
+
 def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
-    """One item as the page shows it: `rows` are its feed rows, in order, and `item` its
+    """One item as both pages show it: `rows` are its feed rows, in order, and `item` its
     output_items row (None for one not recorded yet). `moved_here` is the item ids the login
     being arranged has somewhere else in this category than everyone has them."""
-    arr, lg = ctx['arr'], ctx['login']
+    arr, lg, facts = ctx['arr'], ctx['login'], ctx['facts']
     cats = arr.cats
     lead = rows[0]
+    views = [facts[r.feed_id] for r in rows]
     offered = [r for r in rows if r.offered]
-    if lead.kind == output_feed.KIND_SPORTS and not lead.row.is_team:
+    numbered = lead.kind == output_feed.KIND_SPORTS and not lead.row.is_team
+    if numbered:
         real = (lead.name if len(rows) == 1
                 else f'{lead.row.league.name} {lead.row.row.number} to {rows[-1].row.row.number}')
-        kind_text = numbered_summary(len(rows), len(offered), ', one row here')
+        kind_text = numbered_summary(len(rows), len(offered), ' that move together')
+        kind_label = _LEAGUE_LABEL
     elif lead.kind == output_feed.KIND_PIP and len(rows) > 1:
         real = lead.name
         kind_text = 'Picture-in-picture channel, with its swapped copy right after it'
+        kind_label = _KIND_LABEL[lead.kind]
     else:
         real = lead.name
-        kind_text = KIND_TEXT[lead.kind]
+        kind_text = views[0]['sub'] if lead.kind in (output_feed.KIND_SPORTS, output_feed.KIND_UP_NEXT) \
+            else KIND_TEXT[lead.kind]
+        kind_label = _KIND_LABEL[lead.kind]
     can = renamable(lead.kind)
     sent = lead.sent_name if can else real
-    # One of three, like the IPTV Output page's rows: sent, switched off by the owner, or
-    # switched on and still not sent, with the reason the catalog gives.
-    if offered:
-        state, off = STATE_SENT, ''
-    elif any(not r.on_output for r in rows):
-        state, off = STATE_OFF, 'Off the output. It keeps its place here for when it is turned on.'
-    else:
-        state = STATE_LEFT_OUT
-        why = next((r.left_out for r in rows if r.left_out), '') or (
-            'its category is hidden from IPTV players' if any(r.category_hidden for r in rows) else '')
-        who = f' to {lg.name or lg.username}' if lg is not None else ''
-        off = (f'Not sent{who} right now: {why}. It keeps its place here.' if why
-               else f'Not sent{who} right now. It keeps its place here.')
+    status, why = _status(rows, views[0])
     home = cats.get(item.home_category_id) if item is not None else None
     moved = item is not None and home is not None and item.category_id != home.id
     # A channel the provider has filed somewhere else since it was placed stays where it is
@@ -140,12 +257,37 @@ def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
     own_name = bool(lg is not None and item is not None and can and arr.own_item_name(item))
     own_cat = item.category_id if lg is not None and item is not None and arr.moved_for_login(item) else None
     own_place = bool(item is not None and item.id in moved_here)
+    # The switch is the row's own (set_on_output() for every login); a league's numbers are
+    # turned on from its page in Sports Schedules, and a login's view cannot change everyone's.
+    switch = {'feed': lead.feed_id, 'on': bool(lead.on_output), 'can': views[0]['switchable'] and not numbered,
+              'tip': views[0]['switch_tip']}
+    if numbered:
+        switch['tip'] = "Turned on and off from the league's page in Sports Schedules."
+    elif lg is not None and switch['can']:
+        switch['can'] = False
+        switch['tip'] = (f'On the output is for every login. To leave it out for {lg.name or lg.username} '
+                         'alone, use Choose channels on the IPTV Output page.')
+    if numbered:
+        listed = [r for r in rows if r.offered]
+        previews = [{'name': r.name, 'feed': r.feed_id, 'channel': None, 'why': ''} for r in listed]
+        if not previews:
+            previews = [{'name': lead.name, 'feed': lead.feed_id, 'channel': None,
+                         'why': 'None of its channels is listed today.'}]
+    else:
+        p = views[0]['preview']
+        previews = [{'name': lead.name, 'feed': p['feed'], 'channel': p['channel'], 'why': p['why']}]
+    keys = arr.keys or {}
+    score = keys[item.id][1] if item is not None and item.id in keys else None
+    nums = [r.num for r in offered]
     return {
-        'id': lead.item_id, 'feed_id': lead.feed_id, 'name': sent, 'real': real,
-        'everyone': everyone,
+        'id': lead.item_id, 'feed_id': lead.feed_id, 'name': sent, 'real': real, 'everyone': everyone,
         'renamed': can and sent != real, 'renamed_all': bool(can and item is not None and item.name),
-        'renamable': can, 'kind_text': kind_text,
-        'num': _span([r.num for r in offered]) or '-', 'state': state, 'off': off,
+        'renamable': can, 'kind': 'league' if numbered else lead.kind, 'kind_label': kind_label,
+        'kind_text': kind_text, 'url': views[0].get('url', '') if not lead.kind == output_feed.KIND_PIP else '',
+        'num': _span(nums), 'num_sort': nums[0] if nums else None, 'sent': len(nums),
+        'status': status, 'why': why, 'score': score,
+        'plays': _plays(lead, views, status),
+        'switch': switch, 'watching': sum(v['watching'] for v in views), 'previews': previews,
         'home_id': home.id if moved else 0, 'home_name': category_name(home) if moved else '',
         'refiled': refiled, 'first': False, 'last': False,
         'own_name': own_name, 'own_cat': own_cat is not None,
@@ -169,7 +311,7 @@ def _logins_summary(arr_login_id) -> list:
 
 
 def _diff_words(arr) -> list:
-    """What a login has of its own, in words, for the bar (16.10): read from what is stored, so
+    """What a login has of its own, in words, for its notice (16.10): read from what is stored, so
     a difference on a channel the login does not get right now is still named, as the "Put
     everything back" button and the IPTV Output page's mark count it."""
     items = [arr.items[iid] for iid in arr.own_items if iid in arr.items]
@@ -193,11 +335,12 @@ def _diff_words(arr) -> list:
     return parts
 
 
-def arrange_context(cfg: dict, login_id=None) -> dict:
-    """Everything templates/iptv_output_arrange.html draws, for everyone or with `login_id` for
-    that login's version. A row the arrangement has no place for yet (a write path that missed
-    output_arrangement.reconcile()) is listed under the category it was put in for this answer
-    and counted in `unrecorded`, which the page says with a button that records it."""
+def _build(cfg: dict, login_id=None) -> dict:
+    """The one build both pages draw from: every category in the order the login being arranged
+    (or everyone) gets them, each with its items. A row the arrangement has no place for yet (a
+    write path that missed output_arrangement.reconcile()) is listed under the category it was
+    put in for this answer and counted in `unrecorded`, which the list page says with a button
+    that records it."""
     login = db.session.get(OutputFeedLogin, login_id) if login_id is not None else None
     login_missing = login_id is not None and login is None
     arr = Arrangement(login.id if login is not None else None)
@@ -223,9 +366,11 @@ def arrange_context(cfg: dict, login_id=None) -> dict:
                 row.num = n
             else:
                 row.num = 0
+    fcfg = output_feed.feed_config(cfg)
+    row_facts = RowFacts(cfg, rows, seen_sessions(fcfg, feed_state(fcfg, output_feed.has_login())))
+    facts = {r.feed_id: row_facts.view(r) for r in rows}
     cats_by_id = arr.cats
     provider, leagues = sent_names_now()
-    tz = get_display_tz()
     by_cat = {}
     unrecorded = 0
     for row in rows:
@@ -238,8 +383,6 @@ def arrange_context(cfg: dict, login_id=None) -> dict:
         else:
             groups.append((key, [row]))
     known = set(cats_by_id)
-    views = []
-    counts = {'all': 0, 'renamed': 0, 'differs': 0, 'off': 0}
     # What each category holds as stored, which counts an item that is out of the guide and so
     # not among the rows: it still keeps a category from being forgotten.
     held = {}
@@ -254,14 +397,13 @@ def arrange_context(cfg: dict, login_id=None) -> dict:
     if arr.cat_order is not None:
         keep = in_step(cat_ids, arr.everyone_cat_ids())
         moved_cats = {cid for cid in cat_ids if cid not in keep}
-    ctx = {'arr': arr, 'login': login, 'provider': provider, 'leagues': leagues, 'tz': tz,
-           'held': held, 'login_held': login_held, 'moved_cats': moved_cats}
-    for cat_id in cat_ids:
-        views.append(_category_view(cats_by_id[cat_id], by_cat.get(cat_id, []), counts, ctx))
+    ctx = {'arr': arr, 'login': login, 'provider': provider, 'leagues': leagues, 'tz': row_facts.tz,
+           'held': held, 'login_held': login_held, 'moved_cats': moved_cats, 'facts': facts}
+    views = [_category_view(cats_by_id[cat_id], by_cat.get(cat_id, []), ctx) for cat_id in cat_ids]
     # A category this answer made up for an unrecorded row (arrange()) is shown last, as it sends.
     for cat_id, groups in by_cat.items():
         if cat_id not in known:
-            views.append(_category_view(None, groups, counts, ctx, cat_id=cat_id, name=groups[0][1][0].category))
+            views.append(_category_view(None, groups, ctx, cat_id=cat_id, name=groups[0][1][0].category))
     # Two categories a player is sent under one name (16.7): a rename refuses it, but a category
     # that arrives later under a name already typed for another cannot be refused.
     names = {}
@@ -271,39 +413,134 @@ def arrange_context(cfg: dict, login_id=None) -> dict:
     for same in names.values():
         for view in same:
             view['shares_name'] = len(same) > 1
+    for view in views:
+        view['badge'] = _category_badge(view, login)
     recorded = [v for v in views if v['recorded']]
     for n, view in enumerate(recorded):
         view['first'], view['last'] = n == 0, n == len(recorded) - 1
-    logins = _logins_summary(arr.login_id)
+    who = (login.name or login.username) if login is not None else ''
+    return {'arr': arr, 'login_row': login, 'who': who, 'login_missing': login_missing,
+            'categories': views, 'unrecorded': unrecorded, 'sent_everyone': sent_everyone,
+            'counts': channel_counts(rows, facts)}
+
+
+def _login_notice(build: dict) -> dict:
+    """The words over a login's view (16.10): what it gets and what it has of its own. None for
+    everyone."""
+    login, arr = build['login_row'], build['arr']
+    if login is None:
+        return None
+    who = build['who']
+    sent = sum(c['sent'] for c in build['categories'])
+    total = build['sent_everyone']
+    gets = (f'{who} gets all {total} channels on the output' if sent == total
+            else f'{who} gets {sent} of the {total} channels on the output')
+    words = _diff_words(arr)
+    msg = f'{gets}, and follows Everyone except for {join_labels(words)}.' if words else f'{gets}, and follows Everyone exactly.'
+    if sent != total:
+        msg += ' Which channels a login gets is Choose channels and Choose accounts on the IPTV Output page.'
+    msg += f' A change here is kept for {who} only.'
+    return {'msg': msg, 'has_own': arr.has_own(), 'own_cat_order': arr.cat_order is not None}
+
+
+def _sort_view(keys: dict, key: str, direction: int) -> dict:
+    """A sort setting as a page draws it: its choices, the one picked, and the direction's words
+    (none for Manual and the provider's order, which have no direction)."""
+    dirs = DIRECTION_WORDS.get(key)
+    return {'keys': [[k, w] for k, w in keys.items()], 'key': key, 'dir': direction,
+            'dir_words': dirs[str(direction)] if dirs else ''}
+
+
+def _page_common(build: dict) -> dict:
+    login = build['login_row']
+    return {'logins': _logins_summary(build['arr'].login_id),
+            'login': {'id': login.id, 'name': build['who']} if login is not None else None,
+            'login_missing': build['login_missing'], 'name_max': NAME_MAX,
+            'login_notice': _login_notice(build)}
+
+
+def arrange_context(cfg: dict, login_id=None) -> dict:
+    """Everything templates/iptv_output_arrange.html draws, for everyone or with `login_id` for
+    that login's version."""
+    build = _build(cfg, login_id)
+    views = build['categories']
+    counts = build['counts']
     sent = sum(c['sent'] for c in views)
     sent_categories = sum(1 for c in views if c['sent'])
-    if login is not None:
-        who = login.name or login.username
-        # `sent` counts what this login is sent, after its channel list and its own accounts.
-        gets = (f'{who} gets all {sent_everyone} channels on the output' if sent == sent_everyone
-                else f'{who} gets {sent} of the {sent_everyone} channels on the output')
-        words = _diff_words(arr)
-        msg = (f'{gets}, and follows Everyone except for {join_labels(words)}.' if words
-               else f'{gets}, arranged exactly as for Everyone. A change made here is kept for {who} only.')
-        if sent != sent_everyone:
-            msg += (' Which channels a login gets is Choose channels and Choose accounts on the IPTV '
-                    'Output page.')
+    whose = f"{build['who']}'s" if build['login_row'] is not None else 'a'
+    line = (f"{counted(sent_categories, 'category', 'categories')} and {counted(sent, 'channel')}, "
+            f'in the order {whose} player gets them') if sent else 'Nothing is sent'
+    sort, direction = build['arr'].cat_sort
+    return dict(_page_common(build), categories=views, counts=counts, unrecorded=build['unrecorded'],
+                gone=[v for v in views if v['gone']] if build['login_row'] is None else [],
+                sent=sent, sent_categories=sent_categories, line=line,
+                cat_sort=_sort_view(CATEGORY_SORT_WORDS, sort, direction),
+                status_words=STATUS_WORDS)
+
+
+def category_context(cfg: dict, category_id: int, login_id=None):
+    """Everything templates/iptv_output_category.html draws for one category, or None when there
+    is no such category. Its table is drawn by static/js/iptv-output-category.js from `boot`."""
+    build = _build(cfg, login_id)
+    views = [c for c in build['categories'] if c['recorded']]
+    view = next((c for c in views if c['id'] == category_id), None)
+    if view is None:
+        return None
+    arr = build['arr']
+    cat = arr.cats[category_id]
+    sorts = item_sorts_of(cat)
+    sorted_by = arr.sorted_by(category_id)
+    item_sort, sort_note = None, ''
+    if sorts:
+        key, direction = sorted_by if sorted_by is not None else (OUTPUT_SORT_MANUAL, 1)
+        item_sort = _sort_view({k: ITEM_SORT_WORDS[k] for k in sorts}, key, direction)
+        if key != OUTPUT_SORT_MANUAL:
+            how = ("in your IPTV provider's order" if key == OUTPUT_SORT_PROVIDER
+                   else f"by {ITEM_SORT_WORDS[key].lower()}, {item_sort['dir_words'].lower()}")
+            sort_note = (f', sorted {how}, so a channel that arrives goes where the sort puts it; an arrow '
+                         'switches it to Manual')
+    if view['hidden']:
+        lead = f"Hidden from IPTV players. {view['origin_text']}"
+    elif view['sent']:
+        rows_sent = sum(1 for it in view['items'] if it['sent'])
+        shared = (f", in {counted(rows_sent, 'row')}: a league's numbered channels share one"
+                  if view['sent'] > rows_sent else '')
+        numbers = (f"channel number {view['range']}" if '-' not in view['range']
+                   else f"channel numbers {view['range'].replace('-', ' to ')}")
+        lead = f"{counted(view['sent'], 'channel')} included, {numbers}{shared}. {view['origin_text']}"
     else:
-        who = ''
-        own = [lg['name'] for lg in logins if lg['own']]
-        msg = (f"{counted(sent, 'channel')} in {counted(sent_categories, 'category', 'categories')} on the output. "
-               + (f"{join_labels(own)} {'has' if len(own) == 1 else 'have'} some things of "
-                  f"{'its' if len(own) == 1 else 'their'} own." if own else ''))
-    return {'categories': views, 'counts': counts, 'unrecorded': unrecorded, 'name_max': NAME_MAX,
-            'gone': [v for v in views if v['gone']] if login is None else [],
-            'sent': sent, 'sent_categories': sent_categories, 'msg': msg.strip(),
-            'logins': logins, 'login': {'id': login.id, 'name': who} if login is not None else None,
-            'login_missing': login_missing,
-            'has_own': login is not None and arr.has_own(),
-            'own_cat_order': login is not None and arr.cat_order is not None}
+        lead = f"Nothing in it is on the output right now, so a player is not sent this category. {view['origin_text']}"
+    common = _page_common(build)
+    boot = {'category': {k: view[k] for k in ('id', 'name', 'everyone_name', 'source', 'made', 'hidden',
+                                              'renamed', 'renamed_all', 'own_name', 'own_order', 'first',
+                                              'last', 'forgettable', 'held', 'login_held', 'gone')},
+            'items': view['items'], 'item_sort': item_sort,
+            'categories': [{'id': c['id'], 'name': c['name']} for c in views],
+            'login': common['login'], 'name_max': NAME_MAX,
+            'status_words': {k: list(v) for k, v in STATUS_WORDS.items()}}
+    return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note=sort_note, boot=boot)
 
 
-def _category_view(cat, groups: list, counts: dict, ctx: dict, cat_id: int = 0, name: str = '') -> dict:
+def _category_badge(view: dict, login) -> dict:
+    """The one badge a category's row carries (16.10): Hidden, else what differs for the login
+    being arranged, else that nothing arrives as it any more, else that it shares a name. None
+    when nothing needs saying."""
+    if view['hidden']:
+        return {'cls': 'b-abort', 'label': 'Hidden', 'tip': 'Hidden from IPTV players.\nTurn its switch on to '
+                                                              'send it again. Its channels keep their own switches.'}
+    if view['differs']:
+        who = login.name or login.username
+        return {'cls': 'b-paused', 'label': f'Own for {who}', 'tip': f"For {who}: {view['differs']}."}
+    if view['gone']:
+        return {'cls': 'b-warn', 'label': view['gone'], 'tip': view['gone_text']}
+    if view['shares_name']:
+        return {'cls': 'b-warn', 'label': 'Shares a name',
+                'tip': 'Another category is sent under this name too, so an IPTV player shows two folders '
+                       'it cannot tell apart. Rename one of them.'}
+    return None
+
+
+def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = '') -> dict:
     arr, lg = ctx['arr'], ctx['login']
     moved_here = set()
     if cat is not None and lg is not None and arr.stored_order_in(cat.id) is not None:
@@ -318,17 +555,15 @@ def _category_view(cat, groups: list, counts: dict, ctx: dict, cat_id: int = 0, 
     recorded = [it for it in items if it['id']]
     for n, it in enumerate(recorded):
         it['first'], it['last'] = n == 0, n == len(recorded) - 1
-    for it in items:
-        counts['all'] += 1
-        counts['renamed'] += 1 if it['renamed'] else 0
-        counts['differs'] += 1 if it['differs'] else 0
-        counts['off'] += 1 if it['state'] == STATE_OFF else 0
-    nums = [r.num for _key, rows in groups for r in rows if r.offered]
+    all_rows = [r for _key, rows in groups for r in rows]
+    nums = [r.num for r in all_rows if r.offered]
+    would = sum(1 for r in all_rows if r.on_output and not r.left_out)
     if cat is None:
         view = {'id': cat_id, 'name': name, 'everyone_name': name, 'source': name, 'renamed': False,
                 'made': False, 'recorded': False, 'origin_text': 'Not recorded yet.', 'hidden': False,
                 'gone': '', 'gone_text': '', 'forgettable': False, 'held': 0, 'login_held': 0,
-                'own_name': False, 'own_order': False, 'own_place': False, 'renamed_all': False}
+                'own_name': False, 'own_order': False, 'own_place': False, 'renamed_all': False,
+                'icon': 'channel'}
     else:
         renamed_all = cat.origin == OUTPUT_CATEGORY_ARRIVED and cat.name is not None
         own_name = lg is not None and bool(arr.own_cat_name(cat.id))
@@ -357,23 +592,44 @@ def _category_view(cat, groups: list, counts: dict, ctx: dict, cat_id: int = 0, 
                 origin_text = gone_text + ' Nothing is in it, so you can forget it from its menu.'
         else:
             origin_text = _ORIGIN_TEXT[origin]
-            if renamed_all or own_name:
-                origin_text += f' It arrives as "{cat.source_name}".' if cat.source_name else ''
+            if (renamed_all or own_name) and cat.source_name:
+                origin_text += f' It arrives as "{cat.source_name}".'
         if own_name:
             origin_text += f' Everyone else gets it as "{everyone_name}".'
         held = ctx['held'].get(cat.id, 0)
         login_held = ctx['login_held'].get(cat.id, 0)
         view = {'id': cat.id, 'name': arr.cat_name(cat), 'everyone_name': everyone_name,
-                'hidden': bool(cat.hidden),
-                'source': cat.source_name or '',
+                'hidden': bool(cat.hidden), 'source': cat.source_name or '',
                 'renamed': renamed_all or own_name, 'renamed_all': renamed_all,
                 'made': cat.origin == OUTPUT_CATEGORY_MADE, 'recorded': True,
                 'origin_text': origin_text, 'gone': gone,
                 'gone_text': gone_text, 'forgettable': bool(gone) and not held and not login_held,
                 'held': held, 'login_held': login_held,
-                'own_name': own_name, 'own_order': own_order, 'own_place': own_place}
-        counts['renamed'] += 1 if view['renamed'] else 0
-        counts['differs'] += 1 if own_name or own_place or own_order else 0
-    view.update({'items': items, 'sent': len(nums), 'range': _span(nums), 'shares_name': False,
-                 'first': False, 'last': False})
+                'own_name': own_name, 'own_order': own_order, 'own_place': own_place,
+                'icon': _ORIGIN_ICON[origin]}
+    differs = []
+    if view['own_name']:
+        differs.append('its own name')
+    if view['own_order']:
+        differs.append('its own order')
+    if view['own_place']:
+        differs.append('its own place in the list')
+    if any(it['own_cat'] for it in items):
+        differs.append('channels moved in')
+    # Why a category is not sent, or what it sends (16.10).
+    if view['hidden']:
+        meta = f"{counted(would, 'channel')} it would send" if would else 'Nothing in it is on the output'
+    elif not nums:
+        meta = (f"Not sent: {counted(len(items), 'channel')} in it, none on the output" if items
+                else 'Not sent: nothing in it')
+    else:
+        meta = counted(len(nums), 'channel')
+    if nums:
+        meta += f' · #{_span(nums)}'
+    problem = any(it['status'] == STATUS_PROBLEM for it in items)
+    health = 'st-none' if not nums else 'st-warn' if view['gone'] or problem else 'st-ok'
+    view.update({'items': items, 'sent': len(nums), 'would': would, 'range': _span(nums), 'meta': meta,
+                 'health': health, 'differs': join_labels(differs) if differs else '', 'shares_name': False,
+                 'first': False, 'last': False,
+                 'hay': ' '.join((view['name'], view['everyone_name'], view['source'])).lower()})
     return view

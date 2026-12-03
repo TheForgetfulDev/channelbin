@@ -22,6 +22,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.output_pages import output_items  # noqa: E402
 from tests.support import clips  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import ensure_login
@@ -407,9 +408,8 @@ class CatalogTests(_Leagues, unittest.TestCase):
         html = self.t.client.get(f'/sports/{self.nhl.id}').get_data(as_text=True)
         self.assertIn('data-act="up-next"', html)
         self.assertIn('NHL up next', html)
-        html = self.t.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn(f'data-feed="{feed.feed_id_for_up_next(0)}"', html)
-        self.assertIn('Up next channel - every league you follow', html)
+        item = next(it for it in output_items(self.t.client).values() if it['feed_id'] == feed.feed_id_for_up_next(0))
+        self.assertEqual(item['kind_text'], 'Up next channel - every league you follow')
 
 
 class ClipCacheTests(_Leagues, unittest.TestCase):

@@ -307,8 +307,7 @@ broadcast** on a game puts it on air on those channels early, and stops by itsel
 broadcast** takes it back to its own time, which is the "start early by" minutes before the game. In Redirect
 mode the waiting screen ends on its own and you tune in again when the game is on.
 
-**Channel it would use.** Beside Record on a league's page, and beside Start broadcast on the IPTV
-Output page, this button opens the game's channels. At the top it says which of your channels
+**Channel it would use.** Beside Record on a league's page, this button opens the game's channels. At the top it says which of your channels
 ChannelBin would record the game from, and play it from on its sports channel, if the game
 started right now, and why when the two differ or there is something to say (the IPTV output may
 not use that account, a recording is already scheduled somewhere else). Below that is every
@@ -469,28 +468,39 @@ included, and each person can have their own. The page's **Connect an IPTV playe
 what to type into the player, each with a Copy button: the server address, username and
 password for an Xtream Codes account, or the M3U playlist and XMLTV guide addresses for a
 player that takes those, for the login picked at its top. Put a channel in the TV Guide and it is in the player at its next
-refresh. To keep a channel in your TV Guide but off the player, turn its switch off in the
-page's channel list; turn it back on and the player gets the same channel it had before.
+refresh. The page's **Channels on the output** card counts what players get, what is hidden and
+what cannot play right now.
 
-To change what a player calls something, press **Arrange** on the channel list. That page shows
-the list as a player gets it, category by category, and **Rename** in a channel's, a channel
-group's or a category's menu gives it a name for the IPTV output only: every player shows that
-name at its next refresh, while your TV Guide, recordings and the rest of ChannelBin keep the real
-one. The IPTV Output page shows "Sent as ..." under a renamed channel. ChannelBin's own channels
-(sports, Up next and picture-in-picture) keep their names, but their categories can be renamed.
+**Channels on the IPTV output**, the card's button, is the list as a player gets it: one row per
+category, in order, each with how many channels it sends and their numbers. Open a row with its
+arrow to see what is in it, or click it to go to the category's own page, where each channel has
+its **On the output** switch (off keeps it from players while it stays in your TV Guide; on again
+and the player gets the same channel it had before), **Preview**, and a menu. The **All**, **Hidden**
+and **Cannot play** chips and the search find channels across every category, sent or not.
 
-The same page sets where things go. The arrows on a category move it up or down the list, past
-any category a player is not sent; **Move to the top** and **Move to the bottom** are in its menu.
-A channel's arrows move it up or down inside its category the same way, past any channel a player
-is not sent, and its menu has **Move to the top of ...** and **Move to the bottom of ...**. Channel
-numbers count from 1 down the list in the order you set, ChannelBin's own channels included.
-**Move to...** in a channel's menu puts it in another category, at the place you pick, and
-**Put back in ...** returns it to the one it arrived in. **New category** makes one of your own;
-a player is sent it once something in it is on the output, and **Delete** in its menu asks where
-its channels go. A channel or category that appears later goes to the end of its category or of
-the list. If
-your IPTV provider stops sending a category, nothing moves: the page says so, and once nothing is
-in it you can **Forget this category**. A league's numbered sports channels move as one row.
+**Rename** in a channel's, a channel group's or a category's menu gives it a name for the IPTV
+output only: every player shows that name at its next refresh, while your TV Guide, recordings and
+the rest of ChannelBin keep the real one. ChannelBin's own channels (sports, Up next and
+picture-in-picture) keep their names, but their categories can be renamed.
+
+The arrows on a category's row move it one place up or down the list, and **Move to the top** and
+**Move to the bottom** are in its menu; on a phone the arrows are in the menu too. **Sort categories
+by** keeps them in order by name, date added or date changed instead of by hand. On a category's
+page, a channel's arrows move it one place inside its category while the table is sorted by #, and
+**Players get them by** sorts that category's channels for every player: in your IPTV provider's
+order, by name, date added or health score, or by hand. An arrow on a sorted list keeps the order it
+showed and switches it to Manual. **Move to another category** in a channel's menu puts it in
+another category, and **Put back in ...** returns it to the one it arrived in. Channel numbers count
+from 1 down the list, ChannelBin's own channels included.
+
+A category's switch, or **Hide from players** in its menu, hides the whole category: players are
+not sent it and the numbers after it move up, while its channels keep their own switches for when
+it is shown again. Hiding one that someone is watching asks first and names how many players it
+cuts. **New category** makes one of your own; a player is sent it once something in it is on the
+output, and **Delete** in its menu asks where its channels go. A channel or category that appears
+later goes where its list's sort puts it, or to the end. If your IPTV provider stops sending a
+category, nothing moves: the page says so, and once nothing is in it you can **Forget this
+category**. A league's numbered sports channels move as one row.
 
 A recording always wins. In the default **Proxy** mode ChannelBin holds the provider connection
 for the IPTV player, and when a recording needs it a group or sports channel moves to another of its
@@ -507,8 +517,8 @@ login; every other login plays through ChannelBin in every mode. The page's **Wa
 stop a play, and **Recent plays** keeps 30 days of plays that ended or were refused, each with
 its reason.
 
-To see what a player would get without opening one, press **Preview** on a row of the page's channel
-list, on a sports channel in a league's **On your IPTV output** card, or on a channel group's own
+To see what a player would get without opening one, press **Preview** on a channel's row on a
+category's page, on a sports channel in a league's **On your IPTV output** card, or on a channel group's own
 page. It plays the IPTV output's own stream right in the page, waiting screen and Up next picture
 included, and moves over by itself when the game comes on or the play switches channel. A preview is
 a real play: it is listed in Watching now as "ChannelBin preview", it counts toward "IPTV players at

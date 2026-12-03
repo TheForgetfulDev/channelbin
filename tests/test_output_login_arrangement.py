@@ -430,17 +430,18 @@ class PageTests(_LoginCase):
         self.ok(f'/items/{self.item("Charlie")}/move', category=self.cat('News'), place='top', login=self.mom_id)
         self.ok(f'/categories/{self.cat("Films")}/move', place='top', login=self.mom_id)
         page = self.page()
-        self.assertIn('Mom has some things of its own.', page)
         self.assertIn('Mom (has its own)', page)
         page = self.page(self.mom_id)
         self.assertIn('data-login="%d"' % self.mom_id, page)
-        self.assertIn('Differs for Mom', page)
-        self.assertIn('Own name for Mom', page)
-        self.assertIn('Everyone else gets: Alpha', page)
-        self.assertIn('Moved here for Mom', page)
-        self.assertIn('Everyone else has it in Sport.', page)
-        self.assertIn('Moved for Mom', page)
-        self.assertIn('Own order for Mom', page)
+        self.assertIn('data-tip="Own for Mom.&#10;For Mom: its own order and channels moved in.">Own for Mom</span>', page)
+        self.assertIn('data-tip="Own for Mom.&#10;For Mom: its own place in the list.">Own for Mom</span>', page)
+        self.assertIn('<span class="oa-real">In ChannelBin: Alpha</span>', page)
+        db.session.remove()
+        news = self.client.get(f'/iptv-output/arrange/{self.cat("News")}?login={self.mom_id}').get_data(as_text=True)
+        items = {it['real']: it for it in json.loads(news.split('id="ct-boot">')[1].split('</script>')[0])['items']}
+        self.assertEqual((items['Alpha']['own_name'], items['Alpha']['everyone'], items['Alpha']['name']),
+                         (True, 'Alpha', 'Mom News'))
+        self.assertEqual((items['Charlie']['own_cat'], items['Charlie']['everyone_cat']), (True, 'Sport'))
         self.assertIn("Use Everyone's category order", page)
         self.assertIn('Put everything back', page)
         self.assertIn('follows Everyone except for 1 channel name, 1 channel in another category, '
@@ -460,9 +461,8 @@ class PageTests(_LoginCase):
         db.session.commit()
         page = self.page(self.mom_id)
         self.assertIn('Mom gets 4 of the 5 channels on the output', page)
-        self.assertNotIn('data-real="Alpha"', page)
-        self.assertIn('<td data-label="#" class="of-num">1</td>', page)
-        self.assertIn('data-real="Bravo"', page)
+        self.assertNotIn('data-name="Alpha"', page)
+        self.assertRegex(page, r'data-num="1" data-name="Bravo"')
 
     def test_the_bar_counts_what_the_logins_own_accounts_leave_out(self):
         other = make_account('Other')
