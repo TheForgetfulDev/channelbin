@@ -175,6 +175,8 @@
     // The third: 'new' (making an auto-record rule) or a rule's id (changing its search).
     // Held here for replaceRec's reason - dismissing it rewrites the URL from this object.
     rule: null,
+    // The IPTV output category errand: `new`, a category id as a string, or null.
+    outcat: null,
     // Set by setGrain() when the sort could not come with you, cleared the moment you
     // pick one yourself. Shown in the count line, because a list that silently
     // reordered itself is exactly the hidden behavior this project forbids.
@@ -421,6 +423,9 @@
     // that would answer 404.
     const rule = p.get('rule');
     state.rule = (rule && CFG.ruleCtx && CFG.ruleCtx.value === rule) ? rule : null;
+    // And the IPTV output category errand, resolved the same way.
+    const outcat = p.get('outcat');
+    state.outcat = (outcat && CFG.outCatCtx && CFG.outCatCtx.value === outcat) ? outcat : null;
   }
 
   /* ── Writing it back ─────────────────────────────────────────────────
@@ -461,6 +466,7 @@
     if (from.addToGroup !== null) p.append('add_to_group', String(from.addToGroup));
     if (from.replaceRec !== null) p.append('replace_rec', String(from.replaceRec));
     if (from.rule !== null) p.append('rule', from.rule);
+    if (from.outcat != null) p.append('outcat', from.outcat);
     if (facetDims) facetDims.forEach((k) => p.append('facets', k));
     else if (facetDims !== undefined) p.append('facets', '');   // count none
     // Absent means "compute it inline" (every caller before this parameter existed, and
@@ -2418,6 +2424,43 @@
       // refuses the save anyway.
       mk.classList.toggle('disabled', oneEvent());
     }
+    renderOutcatBar();
+  }
+
+  /* ── The IPTV output category bar ─────────────────────────────────────────
+     The fourth action context, on the same rules as the rule bar: it narrows nothing and is
+     dismissable. `new` is Channels on the IPTV output's New category: the bar says what to do
+     and the results bar's Make an IPTV output category becomes the primary button. A category's
+     id is its Edit search: the bar names it and offers Save to category.
+
+     Channels only: a category holds channels, and a Programs search would turn it over every
+     hour as programs start and end. */
+  const outcatMode = () => (state.outcat == null || !CFG.outCatCtx ? null : CFG.outCatCtx.mode);
+  // What a category's search always has off, whatever the page shows (app/dynamic_categories.py).
+  const OUTCAT_ALWAYS = 'A category keeps one copy of each stream and never holds a hidden channel, whatever Show duplicates and Show hidden channels say here.';
+
+  function renderOutcatBar() {
+    const mode = outcatMode();
+    const bar = $('#outcat-bar');
+    if (bar) {
+      bar.style.display = mode ? '' : 'none';
+      if (mode === 'new') {
+        $('#outcat-lbl').innerHTML = '<b>New IPTV output category.</b> Search for the channels you want in it, '
+          + 'then use <b>Make an IPTV output category</b>. Whatever the search finds is what the category holds.';
+        $('#outcat-x').dataset.tip = 'Stop making a category. The search stays as it is.';
+      } else if (mode === 'edit') {
+        $('#outcat-lbl').innerHTML = `Editing the search for IPTV output category <b>${esc(CFG.outCatCtx.name)}</b>. `
+          + 'What this search finds is what the category holds once you save it.';
+        $('#outcat-x').dataset.tip = 'Stop editing the category\'s search. The category keeps the search it has.';
+      }
+      $('#outcat-save').style.display = mode === 'edit' ? '' : 'none';
+      $('#outcat-save').disabled = isAirings();
+    }
+    const mk = $('#sel-mkcat');
+    if (mk) {
+      mk.style.display = !isAirings() && mode !== 'edit' ? '' : 'none';
+      mk.classList.toggle('btn-primary', mode === 'new');
+    }
   }
 
   function renderResults() {
@@ -3112,7 +3155,9 @@
     // the user came here to do.
     const context = state.addToGroup;
     const ruleCtx = state.rule;
+    const outcatCtx = state.outcat;
     parseState(params);
+    state.outcat = outcatCtx;
     state.addToGroup = context;
     // Loading a saved search is a natural way to build a rule's search, so the rule errand
     // survives it too.
@@ -3451,7 +3496,7 @@
   /* What makes two searches "the same one". Paging through a saved search, or
      asking for different counts, must not make it read as edited - and the action
      context is an errand rather than part of the search. */
-  const IDENTITY_SKIP = ['page', 'per_page', 'facets', 'add_to_group', 'replace_rec', 'rule'];
+  const IDENTITY_SKIP = ['page', 'per_page', 'facets', 'add_to_group', 'replace_rec', 'rule', 'outcat'];
   function paramsKey(params) {
     const p = new URLSearchParams(params || '');
     IDENTITY_SKIP.forEach((k) => p.delete(k));
@@ -6071,6 +6116,67 @@
       return;
     }
     savedSearchToRule(res);
+  });
+
+  /* "Make an IPTV output category..." (DESIGN-output-feed.md 17.3): the search on screen, in the
+     snapshot() spelling, becomes the category's. The server drops the page-only parts, turns
+     off the two options a category never has, and refuses what a category cannot use with a
+     sentence the dialog shows. Made, the errand ends on the category's own page. */
+  function openCategoryFromSearch() {
+    if (isAirings() || !CFG.outCat) return;
+    const params = snapshot();
+    const body = `<p class="card-note">A category on the IPTV output that this search keeps filled. ChannelBin runs the search again after every account sync and guide import, and every hour, so channels join and leave it by themselves. ${esc(OUTCAT_ALWAYS)}</p>
+<p class="card-note">${esc(describeSaved(params))}</p>
+<input class="form-control" id="mkcat-name" maxlength="${CFG.outCat.nameMax}" placeholder="Name" aria-label="Category name" value="${esc(state.q || '')}">`;
+    const modal = buildModal({ title: 'Make an IPTV output category', body, panelClass: 'modal-xwide', footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Make it', class: 'btn btn-primary', onClick: () => {
+        const name = modal.querySelector('#mkcat-name').value.trim();
+        if (!name) { showToast('Type a name.', { type: 'error' }); return false; }
+        jsonFetch(CFG.outCat.createUrl, { method: 'POST', body: JSON.stringify({ name, search: params }) })
+          .then((res) => {
+            const r = res.refresh || {};
+            showToastAfterLoad(r.queued
+              ? `${res.name} was made. Its search runs when ${r.waiting_for} finishes.`
+              : `${res.name} was made with ${r.joined || 0} channel${r.joined === 1 ? '' : 's'}.`, { durationMs: 8000 });
+            location.href = res.url;  // nav-ok: the errand ends on the category's own page
+          })
+          .catch((e) => showToast(e.message || 'The category could not be made.', { type: 'error' }));
+        return false;
+      } },
+    ] });
+    modal.querySelector('#mkcat-name').focus();
+  }
+
+  $('#sel-mkcat').addEventListener('click', () => openCategoryFromSearch());
+
+  $('#outcat-save').addEventListener('click', async () => {
+    if (outcatMode() !== 'edit' || isAirings()) return;
+    const btn = $('#outcat-save');
+    btn.disabled = true;
+    try {
+      const res = await jsonFetch(`${CFG.outCat.apiBase}${CFG.outCatCtx.id}/search`, {
+        method: 'POST', body: JSON.stringify({ search: snapshot() }),
+      });
+      const r = res.refresh || {};
+      showToastAfterLoad(r.queued
+        ? `Saved the new search to "${CFG.outCatCtx.name}". It runs when ${r.waiting_for} finishes.`
+        : `Saved the new search to "${CFG.outCatCtx.name}": ${r.joined || 0} joined, ${r.left || 0} left.`, { durationMs: 8000 });
+      location.href = CFG.outCatCtx.url;  // nav-ok: the errand ends on the category's own page
+    } catch (e) {
+      btn.disabled = false;
+      showToast(e.message || 'The search could not be saved to the category.', { type: 'error' });
+    }
+  });
+
+  $('#outcat-x').addEventListener('click', () => {
+    const editing = outcatMode() === 'edit';
+    state.outcat = null;
+    renderOutcatBar();
+    applyNow(false);
+    showToast(editing
+      ? 'Stopped editing the category\'s search. The category keeps the search it has, and this search is unchanged.'
+      : 'Stopped making a category. The search itself is unchanged.');
   });
 
   $('#rule-x').addEventListener('click', () => {

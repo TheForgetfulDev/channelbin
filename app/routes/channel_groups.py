@@ -2352,6 +2352,9 @@ def rename_group(group_id):
     # (DESIGN-autoschedule.md §3.2).
     from ..auto_rules import rename_in_rules
     rename_in_rules('group', group.name, name)
+    # And an IPTV output category whose search names it (DESIGN-output-feed.md 17.3).
+    from ..dynamic_categories import rename_in_searches
+    rename_in_searches('group', group.name, name)
     group.name = name
     db.session.commit()
     return jsonify({'success': True, 'group_name': group.name})

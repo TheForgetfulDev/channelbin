@@ -904,7 +904,8 @@ def relays(fcfg: dict, feed_id: int) -> bool:
     if mode == MODE_REDIRECT:
         return False
     if mode == MODE_MIXED:
-        return decode_feed_id(feed_id)[0] != KIND_CHANNEL
+        # A dynamic category's channel is a plain channel under another id (17.9).
+        return decode_feed_id(feed_id)[0] not in (KIND_CHANNEL, KIND_DYNAMIC)
     raise ValueError(f'Unknown feed mode "{mode}"')
 
 
@@ -1035,6 +1036,7 @@ KIND_GROUP = 'group'
 KIND_SPORTS = 'sports'
 KIND_UP_NEXT = 'up_next'
 KIND_PIP = 'pip'
+KIND_DYNAMIC = 'dynamic'
 
 #: Where sports channels' feed ids start. Channels and groups between them use every integer
 #: from 0 up and may never be renumbered (an IPTV player caches them), so the third kind takes a
@@ -1043,8 +1045,13 @@ KIND_PIP = 'pip'
 SPORTS_FEED_BASE = 1_000_000_000
 #: Where Up next channels' feed ids start (dev/changelog/1614): the one for everything followed
 #: is this number, a league's is this plus its row id. Leaves sports channels 500,000,000 ids,
-#: and stays below 2**31.
+#: has 250,000,000 of its own up to DYNAMIC_FEED_BASE, and stays below 2**31.
 UP_NEXT_FEED_BASE = 1_500_000_000
+#: Where the feed ids of a dynamic category's channels start (DESIGN-output-feed.md 17.4): this
+#: plus the output_dynamic_members row id, the top half of what was the Up next range, whose ids
+#: are a league's row id and use the first few hundred. A channel that is also a guide row has
+#: both ids, one per place it is listed.
+DYNAMIC_FEED_BASE = 1_750_000_000
 #: Where picture-in-picture channels' feed ids start (dev/docs/DESIGN-pip-channels.md 4.2): a
 #: row's channel is this plus twice its id, its swapped copy one more. Leaves Up next channels
 #: 500,000,000 ids, and stays below 2**31 for 73 million rows.
@@ -1068,6 +1075,10 @@ def feed_id_for_up_next(number: int) -> int:
     return UP_NEXT_FEED_BASE + number
 
 
+def feed_id_for_dynamic(member_id: int) -> int:
+    return DYNAMIC_FEED_BASE + member_id
+
+
 def feed_id_for_pip(row_id: int, swapped: bool = False) -> int:
     return PIP_FEED_BASE + 2 * row_id + (1 if swapped else 0)
 
@@ -1080,9 +1091,13 @@ def pip_swapped(feed_id: int) -> bool:
 def decode_feed_id(feed_id: int):
     """(kind, row id) for a feed id - no table needed, which is the point (section 3.3). An Up
     next channel's "row id" is its number: 0 for everything followed. A picture-in-picture
-    channel and its swapped copy decode to the same row; pip_swapped() says which it is."""
+    channel and its swapped copy decode to the same row; pip_swapped() says which it is. A
+    dynamic category's channel decodes to its output_dynamic_members row, which names the
+    channel."""
     if feed_id >= PIP_FEED_BASE:
         return KIND_PIP, (feed_id - PIP_FEED_BASE) // 2
+    if feed_id >= DYNAMIC_FEED_BASE:
+        return KIND_DYNAMIC, feed_id - DYNAMIC_FEED_BASE
     if feed_id >= UP_NEXT_FEED_BASE:
         return KIND_UP_NEXT, feed_id - UP_NEXT_FEED_BASE
     if feed_id >= SPORTS_FEED_BASE:
@@ -1179,6 +1194,9 @@ class FeedRow:
     # `on_output`, which is the row's own switch, and never `left_out`, which a login's own
     # accounts overwrite.
     category_hidden: bool = False
+    # For a dynamic category's channel (KIND_DYNAMIC), the output category it is a member of:
+    # the id its one item is keyed on (output_arrangement.item_key()). 0 for every other row.
+    dynamic_category: int = 0
 
     def __post_init__(self):
         if not self.sent_name:
@@ -1281,7 +1299,7 @@ def logo_url(row: 'FeedRow', base_url: str, login: FeedLogin) -> str:
         return f'{base_url}/logo/{login.username}/{login.password}/sports/{row.logo_file}'
     if row.kind in (KIND_UP_NEXT, KIND_SPORTS, KIND_PIP):
         return f'{base_url}{OWN_LOGO_PATH}'
-    if row.kind in (KIND_CHANNEL, KIND_GROUP):
+    if row.kind in (KIND_CHANNEL, KIND_GROUP, KIND_DYNAMIC):
         if row.logo_channel_id is None:
             return ''
         return f'{base_url}/logo/{login.username}/{login.password}/{row.logo_channel_id}'
@@ -1290,14 +1308,17 @@ def logo_url(row: 'FeedRow', base_url: str, login: FeedLogin) -> str:
 
 def logo_channel(channel_id: int):
     """The Channel whose logo the feed's logo route may serve: one some feed row could carry,
-    a channel in the TV Guide or a member of a group that is. None otherwise, so the route
-    is never a way to make ChannelBin fetch any logo in a 100k-channel catalog."""
+    a channel in the TV Guide, a member of a group that is, or a channel a dynamic category
+    has. None otherwise, so the route is never a way to make ChannelBin fetch any logo in a
+    100k-channel catalog."""
     from . import db
-    from .database import Channel, ChannelGroup, ChannelGroupMember
+    from .database import Channel, ChannelGroup, ChannelGroupMember, OutputDynamicMember
     channel = db.session.get(Channel, channel_id)
     if channel is None:
         return None
     if channel.in_guide:  # guide-flag-read-ok: the same own-row test catalog() makes
+        return channel
+    if db.session.query(OutputDynamicMember.id).filter_by(channel_id=channel_id).first() is not None:
         return channel
     in_guide_group = (db.session.query(ChannelGroupMember.id)
                       .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
@@ -1313,7 +1334,10 @@ def logo_in_lineup(login: FeedLogin, channel_id: int) -> bool:
     of its channels - the only rows whose logo is that channel's (catalog()). One query."""
     if not login.narrowed or login.offers(feed_id_for_channel(channel_id)):
         return True
-    from .database import ChannelGroupMember
+    from .database import ChannelGroupMember, OutputDynamicMember
+    if any(login.offers(feed_id_for_dynamic(mid)) for (mid,) in
+           OutputDynamicMember.query.with_entities(OutputDynamicMember.id).filter_by(channel_id=channel_id)):
+        return True
     group_ids = [gid for (gid,) in ChannelGroupMember.query.with_entities(ChannelGroupMember.group_id)
                  .filter(ChannelGroupMember.channel_id == channel_id)]
     return any(login.offers(feed_id_for_group(gid)) for gid in group_ids)
@@ -1343,7 +1367,8 @@ def catalog(cfg=None, everything: bool = False, login: Optional[FeedLogin] = Non
     then ChannelBin's own channels (_own_rows) - which is what something not yet arranged keeps.
     A fixed number of queries whatever the guide holds: the channels, the groups with their
     members and accounts, the members' latest health checks, the blocked accounts, the Up next
-    channels, the sports channels, and the arrangement's two tables.
+    channels, the sports channels, the dynamic categories' settings and their channels
+    (_dynamic_rows), and the arrangement's two tables.
 
     A channel on an account the allowlist excludes is not served; a group is served even
     when nothing in it is playable right now - the play is what refuses, by name
@@ -1374,8 +1399,8 @@ def catalog(cfg=None, everything: bool = False, login: Optional[FeedLogin] = Non
     accounts = None if everything or login is None else login.accounts
     if arrange_for is None and login is not None and not everything and login.arranged:
         arrange_for = login.feed_login_id
-    rows = arrange(guide_rows(fcfg, plays=everything, accounts=accounts) + _own_rows(everything, fcfg),
-                   arrange_for, arrangement)
+    rows = arrange(guide_rows(fcfg, plays=everything, accounts=accounts) + _own_rows(everything, fcfg)
+                   + _dynamic_rows(fcfg, accounts), arrange_for, arrangement)
     _set_sports_logos(rows, cfg, fcfg)
     if accounts is not None:
         for row in rows:
@@ -1395,6 +1420,63 @@ def unarranged_rows(cfg=None) -> list:
     return guide_rows(fcfg) + _own_rows(True, fcfg)
 
 
+def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None) -> list:
+    """The channels the dynamic categories send (DESIGN-output-feed.md 17.3): every member that
+    is in and not left out, each category's in its own sort, as KIND_DYNAMIC rows under the
+    member's feed id. arrange() groups them by their category's one item and keeps this order
+    inside it. A member is a plain channel, so the accounts allowlist and a login's own
+    accounts leave it out as they would its guide row (17.10). Its listings are the channel's
+    own. Two queries, none with no dynamic category."""
+    from . import db
+    from .database import (OUTPUT_SORT_ADDED, OUTPUT_SORT_NAME, OUTPUT_SORT_SCORE, Channel,
+                           OutputCategory, OutputDynamicCategory, OutputDynamicMember)
+    from .dynamic_categories import sent_filter
+    from .output_arrangement import category_name, name_key
+    settings = (db.session.query(OutputDynamicCategory, OutputCategory)
+                .join(OutputCategory, OutputCategory.id == OutputDynamicCategory.category_id).all())
+    if not settings:
+        return []
+    found = (db.session.query(OutputDynamicMember, Channel)
+             .join(Channel, Channel.id == OutputDynamicMember.channel_id)
+             .filter(sent_filter()).all())
+    by_cat = {}
+    for member, ch in found:
+        by_cat.setdefault(member.category_id, []).append((member, ch))
+    allowed = play_accounts(fcfg, accounts)
+    out = []
+    for dyn, cat in sorted(settings, key=lambda pair: pair[1].id):
+        held = by_cat.get(cat.id, [])
+        if dyn.sort == OUTPUT_SORT_NAME:
+            def key_of(pair):
+                return name_key(pair[1].name)
+        elif dyn.sort == OUTPUT_SORT_ADDED:
+            def key_of(pair):
+                return pair[0].first_matched_at
+        elif dyn.sort == OUTPUT_SORT_SCORE:
+            def key_of(pair):
+                return pair[1].health_score
+        else:
+            log.warning('IPTV output: the sort "%s" of dynamic category %d is not one ChannelBin '
+                        'knows, so its channels are in name order', dyn.sort, cat.id)
+
+            def key_of(pair):
+                return name_key(pair[1].name)
+        # A channel with no key (never scored) goes last either way; ties keep name order.
+        held.sort(key=lambda pair: (name_key(pair[1].name), pair[0].id))
+        have = [pair for pair in held if key_of(pair) is not None]
+        none = [pair for pair in held if key_of(pair) is None]
+        have.sort(key=key_of, reverse=dyn.sort_dir < 0)
+        name = category_name(cat)
+        for member, ch in have + none:
+            left_out = ('' if allowed is None or ch.account_id in allowed
+                        else LEFT_OUT_LOGIN_ACCOUNT if isinstance(allowed, LoginAccounts) else LEFT_OUT_ACCOUNT)
+            out.append(FeedRow(
+                feed_id=feed_id_for_dynamic(member.id), kind=KIND_DYNAMIC, num=0, name=ch.name,
+                category=name, logo_channel_id=_logo_channel_id(ch), row=ch, listings_channel_id=ch.id,
+                left_out=left_out, plays=None if left_out else ch, dynamic_category=cat.id))
+    return out
+
+
 def left_out_for_login(row: 'FeedRow', accounts: Optional[frozenset]) -> str:
     """Why `row` is not on the channel list of a login whose own accounts are `accounts` (None
     for the output's list, which leaves the row's own `left_out`): a channel on an account
@@ -1403,7 +1485,7 @@ def left_out_for_login(row: 'FeedRow', accounts: Optional[frozenset]) -> str:
     over the one catalog it loads (dev/changelog/1765)."""
     if accounts is None:
         return row.left_out
-    if row.kind == KIND_CHANNEL:
+    if row.kind in (KIND_CHANNEL, KIND_DYNAMIC):
         return LEFT_OUT_LOGIN_ACCOUNT if row.row.account_id not in accounts else ''
     if row.kind == KIND_PIP:
         return LEFT_OUT_PIP_OWN_ACCOUNTS
@@ -2188,7 +2270,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
     refused by name, since its pictures are shared by everyone watching and come from the
     output's list (dev/changelog/1765)."""
     from .channel_groups import blocked_account_ids_now, serving_member
-    from .database import Channel, ChannelGroup
+    from .database import Channel, ChannelGroup, OutputDynamicMember
     from .routes.channel_tests import _latest_tests_by_channel
     from . import db
 
@@ -2198,6 +2280,28 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
     fcfg = feed_config(cfg)
     allowed = play_accounts(fcfg, accounts)
     kind, row_id = decode_feed_id(feed_id)
+    if kind == KIND_DYNAMIC:
+        # A dynamic category's channel plays as the plain channel it is, whether or not it is
+        # in the guide and whatever its guide row's switch says: its place in the category is
+        # its own (17.10). Whether the category still sends it is asked at the tune-in
+        # (_left_dynamic), never here, so a play that is running or failing over is not cut by
+        # a leave (17.6).
+        member = db.session.get(OutputDynamicMember, row_id)
+        ch = db.session.get(Channel, member.channel_id) if member is not None and member.channel_id else None
+        if ch is None:
+            return None
+        play = Play(feed_id, f'channel {ch.id} ({ch.name})', preview=preview)
+        if allowed is not None and ch.account_id not in allowed:
+            if isinstance(allowed, LoginAccounts):
+                play.why_none, play.own_accounts = WHY_LOGIN_ACCOUNT, True
+            else:
+                play.why_none = 'its account is one the IPTV output is not allowed to serve from'
+            return play
+        if ch.id in exclude_ids:
+            play.why_none = 'it already failed this play'
+            return play
+        play.member = ch
+        return play
     if kind == KIND_PIP:
         from . import pip_channels
         return pip_channels.resolve_feed(feed_id, cfg, exclude_ids=exclude_ids, event_id=event_id,
@@ -2674,6 +2778,8 @@ _refused: dict = {}           # (feed id, message, login) -> the last _KEEP_ENDE
 _login_starting: dict = {}
 #: Login id -> how many times stop_login() has run for it (FeedLogin.generation).
 _login_changes: dict = {}
+#: login id -> when its player was last sent its channel list (note_list_fetch()).
+_list_fetched: dict = {}
 #: Login id -> how many times set_login_lineup() has run for it (FeedLogin.lineup_generation),
 #: and the (lineup, excluded) it last set, which a play let in on an older one is checked against.
 _lineup_changes: dict = {}
@@ -3033,6 +3139,37 @@ def _hidden_category(feed_id: int, login: Optional[FeedLogin]) -> str:
     return hidden_category_of(feed_id, login.feed_login_id if login is not None else None)
 
 
+def note_list_fetch(login: Optional[FeedLogin]) -> None:
+    """Remember that `login`'s player was just sent its channel list: what decides whether a
+    channel that left a dynamic category still plays for it (_left_dynamic). Kept in memory and
+    never written, since a GET writes nothing (16.4); a restart forgets it."""
+    if login is None:
+        return
+    with _lock:
+        _list_fetched[login.feed_login_id] = datetime.utcnow()
+
+
+def _left_dynamic(feed_id: int, login: Optional[FeedLogin]) -> str:
+    """Why a tune-in to a dynamic category's channel is refused, '' when it plays or `feed_id`
+    is not one: the channel left its category and this login's player has had a list without
+    it, or no list fetch of it is known (dynamic_categories.why_not_sent(),
+    DESIGN-output-feed.md 17.10)."""
+    kind, row_id = decode_feed_id(feed_id)
+    if kind != KIND_DYNAMIC:
+        return ''
+    from .dynamic_categories import why_not_sent
+    with _lock:
+        fetched = _list_fetched.get(login.feed_login_id) if login is not None else None
+    return why_not_sent(row_id, fetched)
+
+
+def _refuse_left_dynamic(play: 'Play', why: str, client: str):
+    """Refuse a tune-in to a channel that left its dynamic category: named in the refused plays
+    and the log, and no alert, as one taken off the output is."""
+    play.why_none, play.fault = why, False
+    _refuse_nothing_on(play, client)
+
+
 def _refuse_hidden_category(play: 'Play', name: str, client: str):
     """Refuse a tune-in to a channel whose category is hidden: named in the refused plays and
     the log, and no alert, as one taken off the output is."""
@@ -3057,6 +3194,9 @@ def _start_session(feed_id: int, client: str, cfg, preview: bool, player: str,
         hidden = _hidden_category(feed_id, login)
         if hidden:
             _refuse_hidden_category(play, hidden, client)
+        left = _left_dynamic(feed_id, login)
+        if left:
+            _refuse_left_dynamic(play, left, client)
     if play.member is None and play.own_accounts and login is not None:
         _outside_login_accounts(play, login, client)
     if room is not None:
@@ -6063,7 +6203,7 @@ def head_status(feed_id: int, cfg, login: FeedLogin) -> int:
     play = resolve_play(feed_id, cfg, accounts=login.accounts)
     if play is None or not login.offers(feed_id):
         return 404
-    if _hidden_category(feed_id, login):
+    if _hidden_category(feed_id, login) or _left_dynamic(feed_id, login):
         return 409
     if play.member is None and play.own_accounts:
         return 409
@@ -6095,6 +6235,9 @@ def redirect_play(feed_id: int, client: str, cfg=None, login: Optional[FeedLogin
             hidden = _hidden_category(feed_id, login)
             if hidden:
                 _refuse_hidden_category(play, hidden, client)
+            left = _left_dynamic(feed_id, login)
+            if left:
+                _refuse_left_dynamic(play, left, client)
         if play is not None and play.sports and play.member is None and not play.fault:
             return None, start_waiting(play, client, cfg)
         return redirect_target(feed_id, client, cfg, play=play), None
@@ -6207,6 +6350,7 @@ def reset_for_tests():
         _refused.clear()
         _login_starting.clear()
         _login_changes.clear()
+        _list_fetched.clear()
         _lineup_changes.clear()
         _lineup_now.clear()
         _accounts_changes.clear()

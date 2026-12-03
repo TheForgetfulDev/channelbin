@@ -55,7 +55,7 @@ def start_feed_preview(feed_id):
     from .. import output_feed
     body = request.get_json(silent=True) or {}
     kind, _row_id = output_feed.decode_feed_id(feed_id)
-    if kind == output_feed.KIND_CHANNEL:
+    if kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
         # A plain channel plays what its provider sends; its own preview is the one to use.
         return jsonify({'error': 'That is one of your IPTV provider\'s channels. Preview it from its '
                                  'channel page.'}), 400

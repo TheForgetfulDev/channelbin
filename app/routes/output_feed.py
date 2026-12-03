@@ -147,6 +147,7 @@ def player_api():
             lambda: output_feed.category_payload(output_feed.catalog(g.cfg, login=login))))
     if action == _ACTION_STREAMS:
         base = _base_url()
+        output_feed.note_list_fetch(login)
         return jsonify(output_feed.kept_answer(
             ('streams', base, login.username, login.password) + output_feed.login_key(login),
             lambda: output_feed.live_streams_payload(output_feed.catalog(g.cfg, login=login),
@@ -161,6 +162,7 @@ def player_api():
 @output_feed_bp.route('/get.php')
 def get_php():
     login, base = g.feed_login, _base_url()
+    output_feed.note_list_fetch(login)
     text = output_feed.kept_answer(
         ('m3u', base, login.username, login.password) + output_feed.login_key(login),
         lambda: output_feed.m3u_text(output_feed.catalog(g.cfg, login=login), base, login))

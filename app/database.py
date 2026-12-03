@@ -1916,6 +1916,10 @@ def detach_channel_references(channel_ids, pip_rows: set = None) -> int:
     from .output_arrangement import forget_items
     from .output_feed import feed_id_for_channel
     forget_items(feed_ids=[feed_id_for_channel(i) for i in ids])
+    # And its row in every dynamic category, whose id is a feed id of its own
+    # (dynamic_categories.forget_channels(), DESIGN-output-feed.md 17.12).
+    from .dynamic_categories import forget_channels
+    forget_channels(ids)
     from .pip_channels import detach_refs
     touched = detach_refs(PIP_SOURCE_CHANNEL, ids)
     if pip_rows is not None:
@@ -4250,12 +4254,14 @@ class OutputFeedLogin(db.Model):
 #: How an output category came to exist (OutputCategory.origin).
 OUTPUT_CATEGORY_ARRIVED = 'arrived'   # a provider's category, a league's name, or one built in
 OUTPUT_CATEGORY_MADE = 'made'         # the owner made it
+OUTPUT_CATEGORY_DYNAMIC = 'dynamic'   # the owner made it, and a saved search fills it (17)
 #: The two built-in categories (OutputCategory.builtin), compared by this mark, never by name.
 OUTPUT_BUILTIN_UNCATEGORIZED = 'uncategorized'
 OUTPUT_BUILTIN_CHANNELBIN = 'channelbin'
 #: What an arranged item's key names (OutputItem.item_kind).
 OUTPUT_ITEM_FEED = 'feed'       # one feed row: item_id is its lineup key (output_feed.lineup_key)
 OUTPUT_ITEM_LEAGUE = 'league'   # a league's numbered sports channels: item_id is the league's id
+OUTPUT_ITEM_DYNAMIC = 'dynamic' # every channel of a dynamic category: item_id is the category's id
 #: How a list on the output is ordered (DESIGN-output-feed.md 16.10, dev/changelog/1866): the
 #: categories (OutputArrangementState.category_sort) and a category's channels
 #: (OutputCategory.item_sort). Manual is the stored positions.
@@ -4359,6 +4365,127 @@ class OutputLoginItem(db.Model):
     item_id     = db.Column(db.Integer, db.ForeignKey('output_items.id'), nullable=False)
     name        = db.Column(db.String(100))
     category_id = db.Column(db.Integer, db.ForeignKey('output_categories.id'))
+
+
+#: Where a channel a dynamic category's search has matched stands (OutputDynamicMember.state,
+#: DESIGN-output-feed.md 17.2). Written only by dynamic_categories.refresh(); a branch that reads
+#: it names all four.
+DYNAMIC_IN = 'in'                  # matches the search and clears the bar
+DYNAMIC_UNDER_BAR = 'under_bar'    # matches, and its latest measurement is under the bar
+DYNAMIC_WAITING = 'waiting'        # matches, and has never been measured
+DYNAMIC_NO_MATCH = 'no_match'      # the search no longer finds it, or its provider stopped listing it
+DYNAMIC_STATES = (DYNAMIC_IN, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING, DYNAMIC_NO_MATCH)
+#: How a dynamic category's channels are ordered for a player (OutputDynamicCategory.sort): never
+#: by hand, since a channel that joins tomorrow has nobody to place it (17.3).
+DYNAMIC_SORTS = (OUTPUT_SORT_NAME, OUTPUT_SORT_ADDED, OUTPUT_SORT_SCORE)
+#: What ran a refresh (OutputCategoryChange.trigger, OutputDynamicCategory.refresh_trigger).
+DYNAMIC_TRIGGER_SYNC = 'sync'
+DYNAMIC_TRIGGER_EPG = 'epg'
+DYNAMIC_TRIGGER_CHECK = 'check'
+DYNAMIC_TRIGGER_HOURLY = 'hourly'
+DYNAMIC_TRIGGER_EDIT = 'edit'
+DYNAMIC_TRIGGER_DELETED = 'deleted'
+DYNAMIC_TRIGGERS = (DYNAMIC_TRIGGER_SYNC, DYNAMIC_TRIGGER_EPG, DYNAMIC_TRIGGER_CHECK,
+                    DYNAMIC_TRIGGER_HOURLY, DYNAMIC_TRIGGER_EDIT, DYNAMIC_TRIGGER_DELETED)
+#: What happened to one channel in one history line (OutputCategoryChangeRow.kind, 17.11).
+#: Joined and left are a change in what a player is sent; the others a state a channel moved to
+#: while not sent.
+DYNAMIC_CHANGE_JOINED = 'joined'
+DYNAMIC_CHANGE_LEFT = 'left'
+DYNAMIC_CHANGE_UNDER = 'under'
+DYNAMIC_CHANGE_WAITING = 'waiting'
+DYNAMIC_CHANGE_NO_MATCH = 'no_match'
+DYNAMIC_CHANGE_KINDS = (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_UNDER,
+                        DYNAMIC_CHANGE_WAITING, DYNAMIC_CHANGE_NO_MATCH)
+
+
+class OutputDynamicCategory(db.Model):
+    """The settings of one dynamic category, beside its output_categories row
+    (DESIGN-output-feed.md 17.3): the saved channel search that fills it, the bar a match must
+    clear, the order a player gets its channels in, and how its last refresh went. Written only
+    by app/dynamic_categories.py."""
+    __tablename__ = 'output_dynamic_categories'
+    id              = db.Column(db.Integer, primary_key=True)
+    category_id     = db.Column(db.Integer, db.ForeignKey('output_categories.id'), nullable=False,
+                                unique=True)
+    # SearchState.to_params(explicit=True) at the channel grain, JSON, as AutoRule stores its own.
+    search_params   = db.Column(db.Text, nullable=False)
+    # The bar's three parts (17.7); none set is no bar, and every match is in.
+    bar_alive       = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    bar_min_score   = db.Column(db.Integer)
+    bar_min_height  = db.Column(db.Integer)
+    sort            = db.Column(db.String(16), nullable=False, default=OUTPUT_SORT_NAME,
+                                server_default=db.text("'name'"))
+    sort_dir        = db.Column(db.Integer, nullable=False, default=1, server_default=db.text('1'))
+    refreshed_at    = db.Column(db.DateTime)
+    refresh_trigger = db.Column(db.String(16))
+    # Why the last refresh asked for is waiting (admission's words); NULL when none is.
+    refresh_waiting = db.Column(db.String(255))
+    # Why the stored search could not be run at the last refresh; NULL when it ran.
+    refresh_error   = db.Column(db.String(255))
+
+
+class OutputDynamicMember(db.Model):
+    """One channel (or channel group) a dynamic category's search has matched (17.2). Its id,
+    plus output_feed.DYNAMIC_FEED_BASE, is the feed id an IPTV player caches, so AUTOINCREMENT
+    keeps it from ever naming another channel and the row stays when the channel stops matching.
+    Exactly one of channel_id and group_id is set. `state`, `reason`, `state_since` and the two
+    matched times are written only by dynamic_categories.refresh(); `left_out_at` and `added_at`
+    are the owner's answers and the refresh never writes them. Deleted only with its channel,
+    its group or its category."""
+    __tablename__ = 'output_dynamic_members'
+    __table_args__ = (db.UniqueConstraint('category_id', 'channel_id', name='uq_output_dynamic_member_channel'),
+                      db.UniqueConstraint('category_id', 'group_id', name='uq_output_dynamic_member_group'),
+                      db.Index('ix_output_dynamic_members_channel', 'channel_id'),
+                      {'sqlite_autoincrement': True})
+    id               = db.Column(db.Integer, primary_key=True)
+    category_id      = db.Column(db.Integer, db.ForeignKey('output_categories.id'), nullable=False)
+    channel_id       = db.Column(db.Integer)
+    group_id         = db.Column(db.Integer)
+    state            = db.Column(db.String(16), nullable=False)
+    reason           = db.Column(db.String(255))
+    state_since      = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    first_matched_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    last_matched_at  = db.Column(db.DateTime)
+    # When the owner left it out of the category by hand; NULL when they did not.
+    left_out_at      = db.Column(db.DateTime)
+    # Whether the last refresh counted it as sent to players: what the history has accounted
+    # for, so a joined or left line is written once however the change came about. Never read
+    # to decide what a player gets, which is `state` and `left_out_at`.
+    sent             = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    # When the owner added this group by hand; NULL for one the search matched.
+    added_at         = db.Column(db.DateTime)
+
+
+class OutputCategoryChange(db.Model):
+    """One line of a dynamic category's history: a refresh that changed what it holds (17.11).
+    The counts are what happened then; the rows name each channel. Written only by
+    app/dynamic_categories.py."""
+    __tablename__ = 'output_category_changes'
+    __table_args__ = (db.Index('ix_output_category_changes_category_at', 'category_id', 'at'),)
+    id              = db.Column(db.Integer, primary_key=True)
+    category_id     = db.Column(db.Integer, db.ForeignKey('output_categories.id'), nullable=False)
+    at              = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    trigger         = db.Column(db.String(16), nullable=False)
+    trigger_label   = db.Column(db.String(255))
+    joined          = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    left            = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    new_waiting     = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    no_longer_match = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+
+
+class OutputCategoryChangeRow(db.Model):
+    """One channel in one history line (17.11). It keeps the channel's id and its name as it
+    was, never the member row, so it outlives the member and the channel it describes."""
+    __tablename__ = 'output_category_change_rows'
+    __table_args__ = (db.Index('ix_output_category_change_rows_change', 'change_id', 'kind'),)
+    id         = db.Column(db.Integer, primary_key=True)
+    change_id  = db.Column(db.Integer, db.ForeignKey('output_category_changes.id'), nullable=False)
+    channel_id = db.Column(db.Integer)
+    group_id   = db.Column(db.Integer)
+    name       = db.Column(db.String(255), nullable=False)
+    kind       = db.Column(db.String(16), nullable=False)
+    reason     = db.Column(db.String(255))
 
 
 class SportsTeam(db.Model):

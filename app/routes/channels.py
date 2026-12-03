@@ -377,6 +377,31 @@ def _event_labels():
             for e in events}
 
 
+def _outcat_context():
+    """The IPTV output category errand an `outcat=` visit came on (dev/changelog/1869), resolved
+    as `_rule_context()` resolves a rule: {'mode': 'new'}, {'mode': 'edit', 'id', 'name', 'url'},
+    or None for a category that is gone or is not one a search fills."""
+    from ..channel_search import RULE_CONTEXT_NEW, rule_context_value
+    from ..database import OUTPUT_CATEGORY_DYNAMIC, OutputCategory
+    value = rule_context_value(request.args.get('outcat'))
+    if value is None:
+        return None
+    if value == RULE_CONTEXT_NEW:
+        return {'mode': 'new', 'value': value}
+    cat = db.session.get(OutputCategory, int(value))
+    if cat is None or cat.origin != OUTPUT_CATEGORY_DYNAMIC:
+        log.info('outcat=%s is not an IPTV output category a search fills any more - opening the '
+                 'search without that context.', value)
+        return None
+    return {'mode': 'edit', 'value': value, 'id': cat.id, 'name': cat.name or '',
+            'url': url_for('iptv_output.arrange_category_page', category_id=cat.id)}
+
+
+def _outcat_name_max() -> int:
+    from ..output_arrangement import NAME_MAX
+    return NAME_MAX
+
+
 def _rule_context():
     """The auto-record rule errand a `rule=` visit came on (dev/changelog/1189), resolved:
     {'mode': 'new'}, {'mode': 'edit', 'id', 'name', 'url'}, or None.
@@ -481,6 +506,8 @@ def _channel_search_page_context():
         'profiles': RecordingProfile.query.order_by(RecordingProfile.name).all(),
         'replace_rec': _replace_rec_context(),
         'rule_ctx': _rule_context(),
+        'outcat_ctx': _outcat_context(),
+        'outcat_name_max': _outcat_name_max(),
         'event_labels': _event_labels(),
         # "Create rule from this search..." (static/js/auto-rule-modal.js): the cap a rule
         # without its own runs under, and the verdict wording its first-check toast uses.

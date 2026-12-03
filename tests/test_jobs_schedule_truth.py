@@ -82,6 +82,8 @@ SAMPLE_IDS = {
     ('schedule_group_deletes', 'GROUP_DELETE_SWEEP_JOB_ID'): ['group_delete_sweep'],
     ('queue_sports_match', 'SPORTS_MATCH_JOB_ID'): ['sports_match'],
     ('queue_epg_check', 'EPG_CHECK_JOB_ID'): ['epg_check'],
+    ('queue_output_categories_refresh', 'OUTPUT_CATEGORIES_REFRESH_JOB_ID'): ['output_categories_refresh'],
+    ('schedule_output_categories_refresh', 'OUTPUT_CATEGORIES_HOURLY_JOB_ID'): ['output_categories_hourly'],
     ('_register_window_close_job', "'hc_window_close'"): ['hc_window_close'],
     ('schedule_check_window_jobs', "'hc_window_dispatch'"): ['hc_window_dispatch'],
     ('schedule_config_backup', "'config_backup_daily'"): ['config_backup_daily'],

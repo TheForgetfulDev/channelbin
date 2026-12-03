@@ -328,6 +328,32 @@ def _fullest_category_url():
     return f'/iptv-output/arrange/{max(counts, key=counts.get)}'
 
 
+def _seed_dynamic(n):
+    """_seed_arrange with a category a search fills (dev/changelog/1869): `n` channels outside
+    the TV Guide that its search finds, the first left out by the owner and the second no longer
+    matching, so its page draws every status from one read."""
+    from app import dynamic_categories
+    from app.database import OutputDynamicMember
+    _seed_arrange(n)
+    account = seed.make_account('Dynamic')
+    for i in range(n):
+        seed.make_channel(account, name=f'Film {i:04d}', category_name='Scaling Films')
+    db.session.commit()
+    made = dynamic_categories.make('Films by search', 'f.cat=Scaling+Films')
+    members = OutputDynamicMember.query.filter_by(category_id=made['id']).order_by(OutputDynamicMember.id).all()
+    dynamic_categories.set_left_out(members[0].id, True)
+    stray = db.session.get(Channel, members[1].channel_id)
+    stray.category_name = 'Elsewhere'
+    db.session.commit()
+    dynamic_categories.refresh([made['id']], 'sync')
+    db.session.remove()
+
+
+def _dynamic_category_url():
+    from app.database import OUTPUT_CATEGORY_DYNAMIC, OutputCategory
+    return f"/iptv-output/arrange/{OutputCategory.query.filter_by(origin=OUTPUT_CATEGORY_DYNAMIC).one().id}"
+
+
 #: The login _seed_arrange_login() arranges, at a fixed id so the page's address is fixed.
 ARRANGED_LOGIN_ID = 4242
 
@@ -1495,6 +1521,20 @@ class PageScalingTests(unittest.TestCase):
     def test_iptv_output_category_page_for_a_login(self):
         self._assert_row_independent(_seed_arrange_login, lambda: f'{_fullest_category_url()}?login={ARRANGED_LOGIN_ID}',
                                      configure=_enable_output_feed_wide)
+
+    def test_iptv_output_pages_with_a_dynamic_category(self):
+        """A category a search fills, on the list and on its own page, which lists every channel
+        its search has matched and counts what the search finds (dev/changelog/1869): its
+        members are read once, never one at a time."""
+        self._assert_row_independent(_seed_dynamic, '/iptv-output/arrange', configure=_enable_output_feed_wide)
+        self._assert_row_independent(_seed_dynamic, _dynamic_category_url, configure=_enable_output_feed_wide)
+
+    def test_output_feed_with_a_dynamic_category(self):
+        """The three answers a player gets, with a dynamic category's channels in them: two
+        queries for every dynamic category together, none per channel."""
+        for path in ('/player_api.php?username=tv&password=tv&action=get_live_streams',
+                     '/get.php?username=tv&password=tv', '/xmltv.php?username=tv&password=tv'):
+            self._assert_row_independent(_seed_dynamic, path, configure=_enable_output_feed_wide)
 
     def test_output_feed_playlist(self):
         self._assert_row_independent(_seed_guide_scope, '/get.php?username=tv&password=tv',

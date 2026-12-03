@@ -150,7 +150,7 @@ class RuleContextTests(unittest.TestCase):
                                'static', 'js', 'channel-search.js'), encoding='utf-8') as fh:
             js = fh.read()
         self.assertIn("const IDENTITY_SKIP = ['page', 'per_page', 'facets', 'add_to_group', "
-                      "'replace_rec', 'rule'];", js)
+                      "'replace_rec', 'rule', 'outcat'];", js)
 
 
 class TimePhraseTests(unittest.TestCase):

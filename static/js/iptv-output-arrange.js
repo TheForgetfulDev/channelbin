@@ -183,7 +183,8 @@
     const lg = loginId();
     const current = row.dataset.name;
     const real = row.dataset.source;
-    const made = row.dataset.made === '1';
+    // A category a search fills is the owner's too: it has no name to go back to.
+    const made = row.dataset.made === '1' || row.dataset.dynamic === '1';
     const url = `/api/iptv-output/arrange/categories/${row.dataset.cat}/name`;
     const lead = lg
       ? `The name ${escHtml(loginName())}'s IPTV player shows for this category. Everyone else keeps "${escHtml(row.dataset.everyone)}".`
@@ -239,7 +240,9 @@ ${real ? `<p class="card-note">It arrives as: <strong>${escHtml(real)}</strong><
     const body = `<p class="card-note">A category of your own. It holds what you move into it, and an IPTV player is sent it once something in it is on the output.${forLogin}</p>
 <input class="form-control" id="oa-new-name" maxlength="${nameMax()}" placeholder="Name" aria-label="Category name">
 <p class="card-note"><label for="oa-new-at">Where in the list</label></p>
-<select class="form-control" id="oa-new-at"><option value="top">At the top</option><option value="bottom">At the bottom</option>${cats}</select>`;
+<select class="form-control" id="oa-new-at"><option value="top">At the top</option><option value="bottom">At the bottom</option>${cats}</select>
+<p class="card-note"><strong>Or let a search fill it.</strong> Search for the channels you want in Search Channels, then use Make an IPTV output category there. ChannelBin runs the search again after every account sync and guide import, so channels join and leave by themselves.</p>
+<p><a class="btn btn-sm" href="${escHtml(document.getElementById('oa-list').dataset.searchUrl)}">Search Channels ${icon('forward')}</a></p>`;
     const modal = buildModal({ title: 'New category', body, panelClass: 'modal-xwide', footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Make it', class: 'btn btn-primary', onClick: (close) => {
@@ -256,7 +259,24 @@ ${real ? `<p class="card-note">It arrives as: <strong>${escHtml(real)}</strong><
     modal.querySelector('#oa-new-name').focus();
   }
 
+  // A category a search fills holds nothing that was put there by hand, so nothing is asked
+  // about where its channels go: they stop being sent from it.
+  async function askDeleteDynamic(row) {
+    const name = row.dataset.name;
+    const sent = Number(row.dataset.sent) || 0;
+    const yes = await confirmModal({
+      title: `Delete ${name}`,
+      message: `${name} and its search are deleted, with its history.`,
+      consequence: sent ? `IPTV players lose the ${sent} channel${sent === 1 ? '' : 's'} they get from it the next time they refresh their channel list. The channels themselves stay in ChannelBin.` : '',
+      confirmLabel: 'Delete',
+      danger: true,
+    });
+    if (!yes) return;
+    await saved(`/api/iptv-output/arrange/categories/${row.dataset.cat}/delete`, { to: 'home' }, `${name} was deleted.`);
+  }
+
   function askDeleteCat(row) {
+    if (row.dataset.dynamic === '1') { askDeleteDynamic(row); return; }
     const held = Number(row.dataset.held) || 0;
     const loginHeld = Number(row.dataset.loginHeld) || 0;
     const others = recordedCats().filter((c) => c !== row)
