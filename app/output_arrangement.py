@@ -6,16 +6,20 @@ An item is what moves as one piece: a feed row, or all of a league's numbered sp
 (`item_key()`). These functions, and nothing else, write these tables:
 
 - `reconcile()` gives a new item or category its row, at the end of the category or list it
-  arrives in, marked `placed_auto`, and deletes an item whose row is gone. It runs after every
-  write request, after the sports placement pass, after a sync and at startup.
+  arrives in, and deletes an item whose row is gone. It runs after every write request, after
+  the sports placement pass, after a sync and at startup.
 - `arrange()` applies what is stored to catalog()'s rows. It never writes: the list is built on
   a player's GET.
 - `forget_items()` deletes an item inside the unit that deletes the row it names, since channel,
   group and league ids are reused.
 - `carry_item()` hands a channel's place to the channel its guide row moved to.
 - `rename_item()` and `rename_category()` set or clear the owner's output name (16.7, dev/changelog/1800).
-- `move_category()`, `move_item()`, `make_category()`, `delete_category()`, `forget_category()`
-  and `mark_fine()` are the owner's moves (16.2, 16.4).
+- `move_category()`, `move_item()`, `make_category()`, `delete_category()` and
+  `forget_category()` are the owner's moves (16.2, 16.4).
+- `set_category_sort()` and `set_item_sort()` set how the categories, and a category's
+  channels, are ordered for everyone; `set_hidden()` hides a category from every player (16.10,
+  dev/changelog/1866). A sorted list is ordered when it is read, from `sort_keys()`; an arrow on
+  one first stores the sorted order as its positions and switches it to Manual.
 - `backfill()` discharges migration 159 once, from today's order.
 
 One login can have its own version (16.6, dev/changelog/1804): the renames and the two moves take
@@ -37,9 +41,12 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from . import db
 from .database import (OUTPUT_BUILTIN_CHANNELBIN, OUTPUT_BUILTIN_UNCATEGORIZED,
-                       OUTPUT_CATEGORY_ARRIVED, OUTPUT_CATEGORY_MADE, OUTPUT_ITEM_FEED,
-                       OUTPUT_ITEM_LEAGUE, OutputCategory, OutputFeedLogin, OutputItem,
-                       OutputLoginCategory, OutputLoginItem)
+                       OUTPUT_CATEGORY_ARRIVED, OUTPUT_CATEGORY_MADE, OUTPUT_CATEGORY_SORTS,
+                       OUTPUT_ITEM_FEED, OUTPUT_ITEM_LEAGUE, OUTPUT_ITEM_SORTS, OUTPUT_SORT_ADDED,
+                       OUTPUT_SORT_CHANGED, OUTPUT_SORT_MANUAL, OUTPUT_SORT_NAME,
+                       OUTPUT_SORT_PROVIDER, OUTPUT_SORT_SCORE, OutputArrangementState,
+                       OutputCategory, OutputFeedLogin, OutputItem, OutputLoginCategory,
+                       OutputLoginItem)
 from .db_utils import retry_on_locked
 from .fmt_utils import counted
 
@@ -136,18 +143,106 @@ def _id_list(raw, what: str):
         return None
 
 
+# ── Sorting ────────────────────────────────────────────────────────────────────────────────
+
+#: The sorts that need more than the arrangement's own rows: the name a player is sent, the
+#: health score and the provider's position come from the feed rows (sort_keys()).
+_KEYED_SORTS = (OUTPUT_SORT_NAME, OUTPUT_SORT_SCORE, OUTPUT_SORT_PROVIDER)
+
+
+def name_key(name) -> str:
+    """A name as the Name sorts compare it: case-folded, with any leading marks skipped, so a
+    "| US | " or a star in front does not decide where it goes."""
+    text = name or ''
+    i = 0
+    while i < len(text) and not text[i].isalnum():
+        i += 1
+    return text[i:].casefold()
+
+
+def _sorted_ids(ids, key_of, direction: int, tie) -> list:
+    """`ids` by key_of(id), descending when `direction` is -1; an id with no key (None) goes last
+    either way. Ties, and the ones with no key, keep the order `tie(id)` gives them."""
+    have = sorted((i for i in ids if key_of(i) is not None), key=tie)
+    none = sorted((i for i in ids if key_of(i) is None), key=tie)
+    have.sort(key=key_of, reverse=direction < 0)
+    return have + none
+
+
+def sort_keys(rows, items_by_key: dict) -> dict:
+    """{item id: (name, score, provider position)} for every item among catalog()'s `rows`, what
+    a category's Name, Health score and In provider's order sorts read (16.10). The name is the
+    one everyone is sent; a group's score is its best channel's and its position its earliest
+    channel's. ChannelBin's own channels have neither. One pass over the rows, no query: a group's
+    members came with it."""
+    from . import output_feed as of
+    out = {}
+    for row in rows:
+        item = items_by_key.get(item_key(row))
+        if item is None or item.id in out:
+            continue
+        score = position = None
+        if row.kind == of.KIND_CHANNEL:
+            score, position = row.row.health_score, row.row.provider_position
+            real = row.name
+        elif row.kind == of.KIND_GROUP:
+            channels = [m.channel for m in row.row.memberships if m.channel is not None]
+            scores = [c.health_score for c in channels if c.health_score is not None]
+            places = [c.provider_position for c in channels if c.provider_position is not None]
+            score = max(scores) if scores else None
+            position = min(places) if places else None
+            real = row.name
+        elif item.item_kind == OUTPUT_ITEM_LEAGUE:
+            real = row.row.league.name
+        elif row.kind in (of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP):
+            real = row.name
+        else:
+            raise ValueError(f'unknown feed row kind {row.kind!r}')
+        out[item.id] = (name_key(item.name or real), score, position)
+    return out
+
+
+def _keys_now(items: dict) -> dict:
+    """sort_keys() for a caller with no rows of its own (a write on a sorted list): the feed's
+    rows before any arrangement, from one catalog build. Only asked when a list it touches is
+    sorted by something its rows know."""
+    from .config import load_config
+    from .output_feed import unarranged_rows
+    return sort_keys(unarranged_rows(load_config()), {(i.item_kind, i.item_id): i for i in items.values()})
+
+
+def category_sort() -> tuple:
+    """(how the categories are ordered for everyone, which way): Manual when nothing is stored.
+    A stored word it does not know is read as Manual with a WARNING, so a damaged row costs the
+    sort and never a player's list."""
+    state = db.session.get(OutputArrangementState, 1)
+    if state is None:
+        return OUTPUT_SORT_MANUAL, 1
+    if state.category_sort not in OUTPUT_CATEGORY_SORTS:
+        log.warning('IPTV output: the categories\' sort "%s" is not one ChannelBin knows, so they are '
+                    'in their order by hand', state.category_sort)
+        return OUTPUT_SORT_MANUAL, 1
+    return state.category_sort, -1 if state.category_sort_dir < 0 else 1
+
+
 class Arrangement:
     """The stored arrangement, loaded once: everyone's categories and items, and with `login_id`
     that login's own rows (16.5, 16.6). It answers, for that login, the order of the categories,
     the order inside each, the category each item is in and the names; without a login, for
-    everyone. Two queries, three more with a login, none per row.
+    everyone. Three queries, three more with a login, none per row.
+
+    Everyone's order of a sorted list is worked out here from its sort (16.10): the categories'
+    from their own rows, a category's channels from `keys` (sort_keys()), which arrange() hands
+    in from the rows it has and which are read once from a catalog build when nobody did.
 
     A login row that names a category or item that is gone is read as following everyone's, so
     nothing here needs a write to stay right after a delete."""
 
-    def __init__(self, login_id=None):
+    def __init__(self, login_id=None, keys=None):
         self.cats = {c.id: c for c in OutputCategory.query.all()}
         self.items = {i.id: i for i in OutputItem.query.all()}
+        self.cat_sort = category_sort()
+        self.keys = keys
         self.login_id = login_id
         self.login = None
         self.cat_order = None
@@ -167,9 +262,44 @@ class Arrangement:
         """Forget what was worked out, after a write changed a loaded row."""
         self._groups = None
 
+    def use_keys(self, keys: dict) -> None:
+        self.keys = keys
+        self._groups = None
+
     # Categories
     def everyone_cat_ids(self) -> list:
-        return [c.id for c in sorted(self.cats.values(), key=lambda c: (c.position, c.id))]
+        """Everyone's order of the categories: by their positions on Manual, else by the sort."""
+        by_position = [c.id for c in sorted(self.cats.values(), key=lambda c: (c.position, c.id))]
+        sort, direction = self.cat_sort
+        if sort == OUTPUT_SORT_MANUAL:
+            return by_position
+        rank = {cid: n for n, cid in enumerate(by_position)}
+        cats = self.cats
+        if sort == OUTPUT_SORT_NAME:
+            def key_of(cid):
+                return name_key(category_name(cats[cid]))
+        elif sort == OUTPUT_SORT_ADDED:
+            def key_of(cid):
+                return cats[cid].created_at
+        elif sort == OUTPUT_SORT_CHANGED:
+            def key_of(cid):
+                return cats[cid].changed_at or cats[cid].created_at
+        else:
+            raise ValueError(f'unknown category sort {sort!r}')
+        return _sorted_ids(by_position, key_of, direction, rank.get)
+
+    def sorted_by(self, cat_id: int):
+        """How everyone gets a category's channels ordered, when it is not by their positions:
+        (sort, which way), else None. A stored word it does not know is read as Manual with a
+        WARNING, as category_sort() does."""
+        cat = self.cats.get(cat_id)
+        if cat is None or cat.item_sort in (None, OUTPUT_SORT_MANUAL):
+            return None
+        if cat.item_sort not in OUTPUT_ITEM_SORTS:
+            log.warning('IPTV output: the sort "%s" of category %d is not one ChannelBin knows, so its '
+                        'channels are in their order by hand', cat.item_sort, cat_id)
+            return None
+        return cat.item_sort, (1 if cat.item_sort == OUTPUT_SORT_PROVIDER or cat.item_sort_dir >= 0 else -1)
 
     def cat_ids(self) -> list:
         everyone = self.everyone_cat_ids()
@@ -205,24 +335,55 @@ class Arrangement:
         return self.own_item_name(item) or item.name or real
 
     def _grouped(self) -> tuple:
+        """({category id: item ids by position}, {category id: the login's items there, by
+        position}, {category id: everyone's order, worked out when first asked}). A category's
+        sort is applied only when its order is asked for, so a write to a Manual category never
+        builds the keys a sorted one elsewhere needs."""
         if self._groups is None:
             ordered = sorted(self.items.values(), key=lambda i: (i.position, i.id))
-            everyone, here = {}, {}
+            by_position, here = {}, {}
             for item in ordered:
-                everyone.setdefault(item.category_id, []).append(item.id)
+                by_position.setdefault(item.category_id, []).append(item.id)
                 here.setdefault(self.cat_of(item), []).append(item)
-            self._groups = (everyone, here)
+            self._groups = (by_position, here, {})
         return self._groups
 
+    def _sorted_items(self, ids: list, sort: str, direction: int) -> list:
+        if sort in _KEYED_SORTS and self.keys is None:
+            self.keys = _keys_now(self.items)
+        keys, items = self.keys, self.items
+        rank = {iid: n for n, iid in enumerate(ids)}
+        slot = {OUTPUT_SORT_NAME: 0, OUTPUT_SORT_SCORE: 1, OUTPUT_SORT_PROVIDER: 2}
+        if sort == OUTPUT_SORT_ADDED:
+            def key_of(iid):
+                return items[iid].created_at
+        elif sort in slot:
+            n = slot[sort]
+
+            def key_of(iid):
+                found = keys.get(iid)
+                return found[n] if found is not None else None
+        else:
+            raise ValueError(f'unknown item sort {sort!r}')
+        # Ties, and whatever the key cannot say (last), keep their order by hand: before the
+        # first sync has written the provider's positions, In provider's order is the old order.
+        return _sorted_ids(ids, key_of, direction, rank.get)
+
     def everyone_in(self, cat_id: int) -> list:
-        """Everyone's order inside a category: item ids."""
-        return list(self._grouped()[0].get(cat_id, []))
+        """Everyone's order inside a category: item ids, by position on Manual, else by its sort."""
+        by_position, _here, done = self._grouped()
+        if cat_id not in done:
+            ids = by_position.get(cat_id, [])
+            sort = self.sorted_by(cat_id)
+            done[cat_id] = self._sorted_items(ids, *sort) if sort is not None and ids else list(ids)
+        return list(done[cat_id])
 
     def present_in(self, cat_id: int) -> list:
         """Everyone's order of what the login has in a category: without what it moved out, and
         with what only it has there last, since those have no place in everyone's order of it."""
         here = self._grouped()[1].get(cat_id, [])
-        return ([i.id for i in here if i.category_id == cat_id]
+        mine = {i.id for i in here if i.category_id == cat_id}
+        return ([iid for iid in self.everyone_in(cat_id) if iid in mine]
                 + [i.id for i in here if i.category_id != cat_id])
 
     def stored_order_in(self, cat_id: int):
@@ -489,6 +650,7 @@ def rename_category(category_id: int, name, login_id=None) -> dict:
         if name is not None:
             _check_everyone_name(name, cats, except_id=cat.id)
         cat.name = None if name is None or name == cat.source_name else name
+        cat.changed_at = datetime.utcnow()
         db.session.commit()
         return {'name': category_name(cat), 'source': cat.source_name or '',
                 'renamed': cat.name is not None and cat.origin == OUTPUT_CATEGORY_ARRIVED}
@@ -540,11 +702,11 @@ def _sorted_categories() -> list:
 
 
 def move_category(category_id: int, place: str, after=None, login_id=None) -> dict:
-    """Put a category first, last, or right after another in the list everyone gets. Moving it
-    clears its "placed automatically" mark (16.4). With `login_id` the order is that login's
-    alone: its whole list is stored, or nothing when the move leaves it exactly as everyone's
-    (16.6), and the mark stays, since everyone's place for it is unchanged. Its own commit.
-    Raises Refused."""
+    """Put a category first, last, or right after another in the list everyone gets. When the
+    categories are sorted, the move starts from the sorted order and switches them to Manual
+    (16.10), and the answer says so (`manual`). With `login_id` the order is that login's alone:
+    its whole list is stored, or nothing when the move leaves it exactly as everyone's (16.6),
+    and everyone's sort is left alone. Its own commit. Raises Refused."""
     @retry_on_locked()
     def _move_and_commit():
         if login_id is not None:
@@ -557,15 +719,16 @@ def move_category(category_id: int, place: str, after=None, login_id=None) -> di
             arr.login.category_order = None if order == arr.everyone_cat_ids() else json.dumps(order)
             db.session.commit()
             return {'name': arr.cat_name(cat), 'own': arr.login.category_order is not None}
-        cats = _sorted_categories()
-        by_id = {c.id: c for c in cats}
-        cat = by_id.get(category_id)
+        arr = Arrangement()
+        cat = arr.cats.get(category_id)
         if cat is None:
             raise Refused('That category is not on the IPTV output any more.', 404)
-        _renumber(by_id, _placed([c.id for c in cats], cat.id, place, after))
-        cat.placed_auto = False
+        was_sorted = arr.cat_sort[0] != OUTPUT_SORT_MANUAL
+        _renumber(arr.cats, _placed(arr.everyone_cat_ids(), cat.id, place, after))
+        if was_sorted:
+            _store_category_sort(OUTPUT_SORT_MANUAL, 1)
         db.session.commit()
-        return {'name': category_name(cat)}
+        return {'name': category_name(cat), 'manual': was_sorted}
 
     return _move_and_commit()
 
@@ -573,8 +736,12 @@ def move_category(category_id: int, place: str, after=None, login_id=None) -> di
 def move_item(item_id: int, category_id: int, place: str, after=None, login_id=None) -> dict:
     """Put an item in a category, first, last or right after another item there: another
     category than the one it is in, or the same one to change its place. Its home, the category
-    it arrived in, is kept, so it can be put back. Moving it clears its "placed automatically"
-    mark. Its own commit. Raises Refused.
+    it arrived in, is kept, so it can be put back. Its own commit. Raises Refused.
+
+    In a sorted category (16.10) a move inside it starts from the sorted order and switches the
+    category to Manual, and the answer says so (`manual`); one moved in from elsewhere goes where
+    the sort puts it (`sorted`), whatever `place` says. Both categories' "Date changed" moves
+    when the item changes category.
 
     With `login_id` it is that login's alone (16.6): the item's category for the login (nothing
     when it is everyone's), and the destination's whole order for the login (nothing when it
@@ -592,16 +759,33 @@ def move_item(item_id: int, category_id: int, place: str, after=None, login_id=N
             done = _move_item_for_login(item, dest, place, after, login_id)
             db.session.commit()
             return done
-        there = (OutputItem.query.filter(OutputItem.category_id == dest.id)
-                 .order_by(OutputItem.position, OutputItem.id).all())
-        by_id = {i.id: i for i in there}
-        by_id[item.id] = item
-        order = _placed([i.id for i in there], item.id, place, after)
+        arr = Arrangement()
+        item = arr.items[item.id]
+        dest = arr.cats[dest.id]
+        left = item.category_id
+        sort = arr.sorted_by(dest.id)
+        manual = False
+        if sort is not None and left != dest.id:
+            # It goes where the sort puts it; its position only matters once the category is
+            # switched to Manual, and then the sorted order is stored first.
+            item.position = max((i.position for i in arr.items.values() if i.category_id == dest.id),
+                                default=-1) + 1
+        else:
+            order = arr.everyone_in(dest.id)
+            by_id = {iid: arr.items[iid] for iid in order}
+            by_id[item.id] = item
+            _renumber(by_id, _placed(order, item.id, place, after))
+            if sort is not None:
+                dest.item_sort, dest.item_sort_dir, manual = OUTPUT_SORT_MANUAL, 1, True
+        if left != dest.id:
+            now = datetime.utcnow()
+            dest.changed_at = now
+            if left in arr.cats:
+                arr.cats[left].changed_at = now
         item.category_id = dest.id
-        _renumber(by_id, order)
-        item.placed_auto = False
         db.session.commit()
-        return {'category': category_name(dest), 'home': item.category_id == item.home_category_id}
+        return {'category': category_name(dest), 'home': item.category_id == item.home_category_id,
+                'manual': manual, 'sorted': sort is not None and not manual}
 
     return _move_and_commit()
 
@@ -641,8 +825,9 @@ def make_category(name, place: str = PLACE_BOTTOM, after=None) -> dict:
     def _make_and_commit():
         cats = _sorted_categories()
         _check_everyone_name(name, cats)
+        now = datetime.utcnow()
         cat = OutputCategory(origin=OUTPUT_CATEGORY_MADE, name=name, position=len(cats),
-                             created_at=datetime.utcnow())
+                             created_at=now, changed_at=now, item_sort=OUTPUT_SORT_MANUAL)
         db.session.add(cat)
         db.session.flush()
         by_id = {c.id: c for c in cats}
@@ -775,7 +960,8 @@ def delete_category(category_id: int, to=TO_HOME) -> dict:
         for item in held:
             dest = target or cats.get(item.home_category_id)
             if dest is None or dest.id == cat.id:
-                dest = placer.category(_arrived_as(''), auto=True)
+                dest = placer.category(_arrived_as(''), SENDER_PROVIDER)
+            dest.changed_at = placer.now
             item.category_id = dest.id
             item.position = placer.item_end.get(dest.id, 0)
             placer.item_end[dest.id] = item.position + 1
@@ -810,7 +996,7 @@ def forget_category(category_id: int) -> dict:
         if OutputLoginItem.query.filter(OutputLoginItem.category_id == cat.id).first() is not None:
             raise Refused('A login has something moved into it. Move it out while arranging for that '
                           'login first.', 409)
-        if any(name is not None and source_key(name) == cat.source_key for _key, name in _arrivals(items)):
+        if any(name is not None and source_key(name) == cat.source_key for _key, name, _sender in _arrivals(items)):
             raise Refused('Something on the output still arrives in it, so it would come straight back.', 409)
         _rehome(cat.id, items.values())
         _forget_category_for_logins(cat.id)
@@ -821,28 +1007,128 @@ def forget_category(category_id: int) -> dict:
     return _forget_and_commit()
 
 
-def mark_fine(item_id: int = None, category_id: int = None) -> int:
-    """The owner says something placed automatically is fine where it is: clear the mark on one
-    item, one category, or with neither on all of them (16.4). How many marks it cleared. Its
-    own commit."""
-    @retry_on_locked()
-    def _clear_and_commit():
-        if item_id is not None:
-            rows = [r for r in [db.session.get(OutputItem, item_id)] if r is not None]
-        elif category_id is not None:
-            rows = [r for r in [db.session.get(OutputCategory, category_id)] if r is not None]
-        else:
-            rows = (OutputItem.query.filter(OutputItem.placed_auto.is_(True)).all()
-                    + OutputCategory.query.filter(OutputCategory.placed_auto.is_(True)).all())
-        cleared = 0
-        for row in rows:
-            if row.placed_auto:
-                row.placed_auto = False
-                cleared += 1
-        db.session.commit()
-        return cleared
+# ── Sorts and hiding (16.10) ───────────────────────────────────────────────────────────────
 
-    return _clear_and_commit()
+def _store_category_sort(sort: str, direction: int) -> None:
+    """Write how the categories are ordered for everyone. Mutates without committing."""
+    state = db.session.get(OutputArrangementState, 1)
+    if state is None:
+        state = OutputArrangementState(id=1)
+        db.session.add(state)
+    state.category_sort = sort
+    state.category_sort_dir = -1 if direction < 0 else 1
+
+
+def _direction(direction) -> int:
+    if direction not in (1, -1):
+        raise Refused('Say which way: 1 or -1.')
+    return direction
+
+
+def set_category_sort(sort: str, direction: int = 1) -> dict:
+    """Order the categories for everyone by `sort` (OUTPUT_CATEGORY_SORTS), `direction` 1 or -1.
+    Picking Manual stores the order shown right now as the positions, so the list does not jump:
+    the order made by hand before a sort was picked is not kept (the page asks before leaving
+    Manual). A login's own order of the categories is left alone (16.6). Its own commit. Raises
+    Refused."""
+    if sort not in OUTPUT_CATEGORY_SORTS:
+        raise Refused(f'Say how to sort the categories: one of {", ".join(OUTPUT_CATEGORY_SORTS)}.')
+    direction = 1 if sort == OUTPUT_SORT_MANUAL else _direction(direction)
+
+    @retry_on_locked()
+    def _sort_and_commit():
+        arr = Arrangement()
+        if sort == OUTPUT_SORT_MANUAL:
+            _renumber(arr.cats, arr.everyone_cat_ids())
+        _store_category_sort(sort, direction)
+        db.session.commit()
+        return {'sort': sort, 'dir': direction}
+
+    return _sort_and_commit()
+
+
+def item_sorts_of(cat) -> tuple:
+    """The sorts a category's channels can have (16.10): a provider's category, and
+    Uncategorized, have every one; one the owner made has all but the provider's order; a
+    league's and ChannelBin's own have none, which `item_sort` NULL records."""
+    if cat.origin == OUTPUT_CATEGORY_MADE:
+        return tuple(k for k in OUTPUT_ITEM_SORTS if k != OUTPUT_SORT_PROVIDER)
+    if cat.origin != OUTPUT_CATEGORY_ARRIVED:
+        raise ValueError(f'unknown output category origin {cat.origin!r}')
+    return OUTPUT_ITEM_SORTS if cat.item_sort is not None else ()
+
+
+def set_item_sort(category_id: int, sort: str, direction: int = 1) -> dict:
+    """Order a category's channels for everyone by `sort`, from the ones item_sorts_of() offers
+    it. Manual stores the order shown right now as the positions, as set_category_sort() does.
+    In provider's order has no direction. Its own commit. Raises Refused."""
+    @retry_on_locked()
+    def _sort_and_commit():
+        arr = Arrangement()
+        cat = arr.cats.get(category_id)
+        if cat is None:
+            raise Refused('That category is not on the IPTV output any more.', 404)
+        offered = item_sorts_of(cat)
+        if not offered:
+            raise Refused("This category's channels keep the order ChannelBin gives them, or the one "
+                          "you give them with the arrows.")
+        if sort not in offered:
+            raise Refused(f'Say how to sort its channels: one of {", ".join(offered)}.')
+        way = 1 if sort in (OUTPUT_SORT_MANUAL, OUTPUT_SORT_PROVIDER) else _direction(direction)
+        if sort == OUTPUT_SORT_MANUAL:
+            order = arr.everyone_in(cat.id)
+            _renumber({iid: arr.items[iid] for iid in order}, order)
+        cat.item_sort, cat.item_sort_dir = sort, way
+        db.session.commit()
+        return {'name': category_name(cat), 'sort': sort, 'dir': way}
+
+    return _sort_and_commit()
+
+
+def set_hidden(category_id: int, hidden: bool) -> dict:
+    """Hide a category from every IPTV player, or show it again (16.10). Its channels' own
+    switches are not touched, so showing it sends exactly what it sent before. Ending the plays
+    of its channels is the caller's, after this commit. Its own commit. Raises Refused."""
+    @retry_on_locked()
+    def _hide_and_commit():
+        cat = db.session.get(OutputCategory, category_id)
+        if cat is None:
+            raise Refused('That category is not on the IPTV output any more.', 404)
+        moved = bool(cat.hidden) != hidden
+        cat.hidden = hidden  # hidden-cache-write-ok: OutputCategory.hidden, the owner's switch, not Channel's cache
+        db.session.commit()
+        return {'name': category_name(cat), 'hidden': hidden, 'moved': moved}
+
+    return _hide_and_commit()
+
+
+def hidden_category_of(feed_id: int, login_id=None) -> str:
+    """The name of the hidden category a feed row sits in for `login_id` (everyone's for None),
+    '' when it is in none: what a tune-in to it is refused for (16.10). A login that has the row
+    in another category of its own is not refused. Four small queries at most."""
+    from . import output_feed as of
+    from .database import SportsFeedChannel
+    keys = [(OUTPUT_ITEM_FEED, of.lineup_key(feed_id))]
+    kind, row_id = of.decode_feed_id(feed_id)
+    if kind == of.KIND_SPORTS:
+        sports = db.session.get(SportsFeedChannel, row_id)
+        if sports is not None and not sports.team_tsdb_id:
+            keys = [(OUTPUT_ITEM_LEAGUE, sports.league_id)]
+    item = OutputItem.query.filter_by(item_kind=keys[0][0], item_id=keys[0][1]).first()
+    if item is None:
+        # Not recorded yet: a bug path arrange() already names; it is asked about no category.
+        return ''
+    cat = None
+    if login_id is not None:
+        own = OutputLoginItem.query.filter_by(login_id=login_id, item_id=item.id).first()
+        if own is not None and own.category_id is not None:
+            # A login row naming a category that is gone follows everyone's (Arrangement.own_cat_of).
+            cat = db.session.get(OutputCategory, own.category_id)
+    if cat is None:
+        cat = db.session.get(OutputCategory, item.category_id)
+    if cat is None or not cat.hidden:
+        return ''
+    return category_name(cat)
 
 
 def sent_names_now() -> tuple:
@@ -863,9 +1149,30 @@ def _arrived_as(category_name_) -> str:
     return (category_name_ or '').strip() or UNCATEGORIZED
 
 
+#: Who sends the category a new item arrives in (_arrivals()), which decides whether that
+#: category gets a sort for its channels when it is made (16.10).
+SENDER_PROVIDER = 'provider'   # a provider's category, or Uncategorized
+SENDER_LEAGUE = 'league'       # a league's own category
+SENDER_CHANNELBIN = 'channelbin'
+
+
+def sender_of_row(row) -> str:
+    """Who sends the category a catalog FeedRow arrives in."""
+    from . import output_feed as of
+    if row.kind in (of.KIND_CHANNEL, of.KIND_GROUP):
+        return SENDER_PROVIDER
+    if row.kind == of.KIND_SPORTS:
+        return SENDER_LEAGUE
+    if row.kind == of.KIND_UP_NEXT:
+        return SENDER_LEAGUE if row.category != of.UP_NEXT_CATEGORY else SENDER_CHANNELBIN
+    if row.kind == of.KIND_PIP:
+        return SENDER_CHANNELBIN
+    raise ValueError(f'unknown feed row kind {row.kind!r}')
+
+
 def _arrivals(known) -> list:
-    """[(item key, the category it arrives in)] for every item the output could list, in the
-    catalog's order. Reads identities and names only - no health, no games, no ORM objects for
+    """[(item key, the category it arrives in, who sends that category)] for every item the
+    output could list, in the catalog's order. Reads identities and names only - no health, no games, no ORM objects for
     the guide's rows - so it is cheap enough to run after every write. A group's category is
     read only when it has no item in `known` (None for one that has), since nothing else needs
     it: a group with no pinned listings member arrives in its first member's category, where
@@ -881,7 +1188,7 @@ def _arrivals(known) -> list:
     for ch in (db.session.query(Channel.id, Channel.name, Channel.category_name, Channel.guide_sort_order)
                .filter(Channel.in_guide.is_(True))):  # guide-flag-read-ok: the feed's own-row half, as guide_rows()
         guide.append((guide_row_sort_key(ch), (OUTPUT_ITEM_FEED, of.feed_id_for_channel(ch.id)),
-                      _arrived_as(ch.category_name)))
+                      _arrived_as(ch.category_name), SENDER_PROVIDER))
     groups = (db.session.query(ChannelGroup.id, ChannelGroup.name, ChannelGroup.guide_sort_order,
                                ChannelGroup.guide_listings_channel_id)
               .filter(ChannelGroup.in_guide.is_(True)).all())
@@ -902,24 +1209,25 @@ def _arrivals(known) -> list:
             lead = next((c for i, c in listed if i == g.guide_listings_channel_id),
                         listed[0][1] if listed else '')
             name = _arrived_as(lead)
-        guide.append((guide_row_sort_key(g), (OUTPUT_ITEM_FEED, of.feed_id_for_group(g.id)), name))
+        guide.append((guide_row_sort_key(g), (OUTPUT_ITEM_FEED, of.feed_id_for_group(g.id)), name,
+                      SENDER_PROVIDER))
     guide.sort(key=lambda e: e[0])
-    out = [(key, name) for _order, key, name in guide]
+    out = [(key, name, sender) for _order, key, name, sender in guide]
     by_league = {}
     for ch in sports_up_next.channels(everything=True):
         key = (OUTPUT_ITEM_FEED, of.feed_id_for_up_next(ch.number))
         if ch.everything:
-            out.append((key, of.UP_NEXT_CATEGORY))
+            out.append((key, of.UP_NEXT_CATEGORY, SENDER_CHANNELBIN))
         else:
-            by_league.setdefault(ch.league.id, (ch.league, []))[1].append((key, ch.league.name))
+            by_league.setdefault(ch.league.id, (ch.league, []))[1].append((key, ch.league.name, SENDER_LEAGUE))
     for one in sports_feed.served_channels():
         key = ((OUTPUT_ITEM_FEED, of.feed_id_for_sports(one.row.id)) if one.is_team
                else (OUTPUT_ITEM_LEAGUE, one.league.id))
-        by_league.setdefault(one.league.id, (one.league, []))[1].append((key, one.league.name))
+        by_league.setdefault(one.league.id, (one.league, []))[1].append((key, one.league.name, SENDER_LEAGUE))
     for _id, (_league, items) in sorted(by_league.items(), key=lambda kv: (kv[1][0].name.lower(), kv[0])):
         out += items
     for (pip_id,) in db.session.query(PipChannel.id).order_by(PipChannel.id):
-        out.append(((OUTPUT_ITEM_FEED, of.feed_id_for_pip(pip_id)), of.UP_NEXT_CATEGORY))
+        out.append(((OUTPUT_ITEM_FEED, of.feed_id_for_pip(pip_id)), of.UP_NEXT_CATEGORY, SENDER_CHANNELBIN))
     return out
 
 
@@ -943,14 +1251,25 @@ class _Placer:
         self.stamped = set()
         self.added = 0
 
-    def category(self, source_name: str, auto: bool):
+    def category(self, source_name: str, sender: str):
+        """The category `source_name` names, made at the end of the list when it has no row. A
+        provider's category, and Uncategorized, which holds a provider's channels that came with
+        none, start sorted In provider's order; a league's and ChannelBin's own have no sort for
+        their channels (16.10)."""
         key = source_key(source_name)
         cat = self.by_key.get(key)
         if cat is None:
-            cat = OutputCategory(origin=OUTPUT_CATEGORY_ARRIVED, builtin=_builtin_of(key),
+            builtin = _builtin_of(key)
+            if builtin == OUTPUT_BUILTIN_UNCATEGORIZED or (builtin is None and sender == SENDER_PROVIDER):
+                item_sort = OUTPUT_SORT_PROVIDER
+            elif builtin is not None or sender in (SENDER_LEAGUE, SENDER_CHANNELBIN):
+                item_sort = None
+            else:
+                raise ValueError(f'unknown category sender {sender!r}')
+            cat = OutputCategory(origin=OUTPUT_CATEGORY_ARRIVED, builtin=builtin,
                                  source_key=key, source_name=source_name.strip(),
-                                 position=self.cat_end, placed_auto=auto, last_sent_at=self.now,
-                                 created_at=self.now)
+                                 position=self.cat_end, last_sent_at=self.now,
+                                 created_at=self.now, changed_at=self.now, item_sort=item_sort)
             db.session.add(cat)
             db.session.flush()
             self.by_key[key] = cat
@@ -966,7 +1285,7 @@ class _Placer:
             cat.last_sent_at = self.now
             self.added += 1
 
-    def item(self, key: tuple, source_name, auto: bool) -> None:
+    def item(self, key: tuple, source_name, sender: str) -> None:
         """Place `key` in the category `source_name` names, unless it has a place. For one that
         has, only stamp that category when it exists: an item's category is fixed once placed,
         so a name it arrives under now makes no row of its own (16.2). `source_name` is None
@@ -976,12 +1295,12 @@ class _Placer:
             if cat is not None:
                 self.stamp(cat)
             return
-        cat = self.category(source_name, auto)
+        cat = self.category(source_name, sender)
         self.stamp(cat)
+        cat.changed_at = self.now
         position = self.item_end.get(cat.id, 0)
         item = OutputItem(item_kind=key[0], item_id=key[1], category_id=cat.id,
-                          home_category_id=cat.id, position=position, placed_auto=auto,
-                          created_at=self.now)
+                          home_category_id=cat.id, position=position, created_at=self.now)
         db.session.add(item)
         self.items[key] = item
         self.item_end[cat.id] = position + 1
@@ -1028,11 +1347,15 @@ def reconcile(now: datetime = None) -> int:
         placer = _Placer(now or datetime.utcnow())
         gone = _gone_items(placer.items)
         _forget_items_for_logins(item.id for item in gone)
+        left = {item.category_id for item in gone}
         for item in gone:
             del placer.items[(item.item_kind, item.item_id)]
             db.session.delete(item)
-        for key, source_name in _arrivals(placer.items):
-            placer.item(key, source_name, auto=True)
+        if left:
+            for cat in OutputCategory.query.filter(OutputCategory.id.in_(sorted(left))):
+                cat.changed_at = placer.now
+        for key, source_name, sender in _arrivals(placer.items):
+            placer.item(key, source_name, sender)
         written = placer.added + len(gone)
         if written:
             db.session.commit()
@@ -1066,8 +1389,7 @@ def reconcile_guarded(where: str) -> int:
 def backfill(cfg) -> None:
     """Discharge migration 159's obligation: record today's catalog as the arrangement, in
     today's order - categories in the order their first channel comes, each one's items in
-    order - with nothing marked placed automatically, and stamp the obligation in the same
-    commit. Run from create_app() before the scheduler starts. Adds only what has no row, so a
+    order - and stamp the obligation in the same commit. Run from create_app() before the scheduler starts. Adds only what has no row, so a
     second run after a crash before the stamp changes nothing it already wrote."""
     from .migrations import _BF_OUTPUT_ARRANGEMENT, finish_obligation, obligation_pending
     from .output_feed import unarranged_rows
@@ -1078,7 +1400,7 @@ def backfill(cfg) -> None:
     def _fill_and_commit():
         placer = _Placer(datetime.utcnow())
         for row in unarranged_rows(cfg):
-            placer.item(item_key(row), row.category, auto=False)
+            placer.item(item_key(row), row.category, sender_of_row(row))
         finish_obligation(_BF_OUTPUT_ARRANGEMENT)
         db.session.commit()
         return len(placer.by_key), len(placer.items)
@@ -1100,12 +1422,19 @@ def forget_items(feed_ids=(), league_ids=()) -> None:
     from .output_feed import forget_lineup_ids, league_pick, lineup_key
     keys = sorted({lineup_key(f) for f in feed_ids})
     leagues = sorted(set(league_ids))
+    left = set()
     for kind, ids in ((OUTPUT_ITEM_FEED, keys), (OUTPUT_ITEM_LEAGUE, leagues)):
         if not ids:
             continue
         going = OutputItem.query.filter(OutputItem.item_kind == kind, OutputItem.item_id.in_(ids))
-        _forget_items_for_logins(i for (i,) in going.with_entities(OutputItem.id))
+        rows = going.with_entities(OutputItem.id, OutputItem.category_id).all()
+        _forget_items_for_logins(i for i, _c in rows)
+        left.update(c for _i, c in rows)
         going.delete(synchronize_session=False)
+    if left:
+        # A channel leaving a category moves its "Date changed" (16.10).
+        OutputCategory.query.filter(OutputCategory.id.in_(sorted(left))).update(
+            {OutputCategory.changed_at: datetime.utcnow()}, synchronize_session=False)
     # A league picked whole in a login's list goes too (dev/changelog/1842), for the same reason.
     picks = keys + [league_pick(i) for i in leagues]
     if picks:
@@ -1126,6 +1455,9 @@ def carry_item(old_feed_id: int, new_feed_id: int) -> None:
         return
     if OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_FEED, item_id=new_key).first() is not None:
         _forget_items_for_logins([old.id])
+        left = db.session.get(OutputCategory, old.category_id)
+        if left is not None:
+            left.changed_at = datetime.utcnow()
         db.session.delete(old)
     else:
         old.item_id = new_key
@@ -1144,15 +1476,18 @@ def _next_category_id(cats: dict) -> int:
     return max(seq or 0, max(cats, default=0)) + 1
 
 
-def arrange(rows: list, login_id=None) -> list:
+def arrange(rows: list, login_id=None, arrangement: 'Arrangement' = None) -> list:
     """catalog()'s rows, unnumbered, in the stored arrangement (16.5): each row's `category` and
     `category_id` are its item's category's, its `sent_name` the owner's output name for a
     channel or group (else its real `name`, which is left alone), its `item_id` its item's, its
     `arrives_in` the category name it arrived with (what `category` held), categories in their order, items in theirs, and a
     row keeps its place inside its item (a league's numbered channels in number order, a
-    picture-in-picture channel's swapped copy after it). Two queries, none per row; with
+    picture-in-picture channel's swapped copy after it). Three queries, none per row; with
     `login_id`, that login's version (16.6): its own category, names and orders where it has
-    them, everyone's elsewhere, three queries more.
+    them, everyone's elsewhere, three queries more. A category's sorted order is worked out from
+    these rows (sort_keys()), and a row in a hidden category is marked `category_hidden` (16.10).
+    `arrangement` is a caller's own Arrangement of the same login, which then carries the keys
+    the rows gave, so a page reading both sees one order.
 
     It never writes. A row with no item is a write path that missed reconcile(): it goes at the
     end of the category it arrives in, and a category with no row goes at the end of the list
@@ -1160,9 +1495,10 @@ def arrange(rows: list, login_id=None) -> list:
     answer is not kept (output_feed.answer_not_kept()) and a WARNING names each row, so the
     next ask, after any write, comes out recorded."""
     from .output_feed import answer_not_kept
-    arr = Arrangement(login_id)
+    arr = arrangement if arrangement is not None else Arrangement(login_id)
     cats = arr.cats
     items = {(i.item_kind, i.item_id): i for i in arr.items.values()}
+    arr.use_keys(sort_keys(rows, items))
     by_key = {c.source_key: c for c in cats.values() if c.source_key is not None}
     cat_rank = {cid: n for n, cid in enumerate(arr.cat_ids())}
     item_rank, item_end = {}, {}
@@ -1208,6 +1544,7 @@ def arrange(rows: list, login_id=None) -> list:
     for _order, _index, row, spot in keyed:
         row.arrives_in = _arrived_as(row.category)
         row.category_id = spot[1]
+        row.category_hidden = bool(cats[spot[1]].hidden) if spot[1] in cats else False
         row.category = spot[4]
         row.item_id = spot[3]
         row.sent_name = spot[5] or row.name

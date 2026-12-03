@@ -488,7 +488,7 @@ numbers count from 1 down the list in the order you set, ChannelBin's own channe
 **Put back in ...** returns it to the one it arrived in. **New category** makes one of your own;
 a player is sent it once something in it is on the output, and **Delete** in its menu asks where
 its channels go. A channel or category that appears later goes to the end of its category or of
-the list and is marked **Placed automatically** until you move it or pick **It is fine here**. If
+the list. If
 your IPTV provider stops sending a category, nothing moves: the page says so, and once nothing is
 in it you can **Forget this category**. A league's numbered sports channels move as one row.
 

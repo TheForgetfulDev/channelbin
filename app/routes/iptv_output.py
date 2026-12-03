@@ -54,9 +54,9 @@ def _login_of(data):
 
 
 def _everyone_only(data):
-    """A 409 for a change that is everyone's alone (deleting or forgetting a category, "It is fine
-    here", putting a channel back where it arrived) when the body names a login, so a page that
-    offered it for a login cannot make it happen for everyone by mistake."""
+    """A 409 for a change that is everyone's alone (deleting, forgetting or hiding a category,
+    either sort, putting a channel back where it arrived) when the body names a login, so a page
+    that offered it for a login cannot make it happen for everyone by mistake."""
     login_id, bad = _login_of(data)
     if bad:
         return bad
@@ -145,7 +145,7 @@ def _arranged(fn, *args, what=''):
         return jsonify({'error': exc.message}), exc.status
     if what:
         log.info('IPTV output: %s', what.format(**(done if isinstance(done, dict) else {})))
-    return jsonify({'success': True, **(done if isinstance(done, dict) else {'cleared': done})})
+    return jsonify({'success': True, **done})
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/categories', methods=['POST'])
@@ -220,33 +220,71 @@ def arrange_item_move(item_id):
                      + (f' for login {login_id}' if login_id is not None else ''))
 
 
-@iptv_output_bp.route('/api/iptv-output/arrange/items/<int:item_id>/fine', methods=['POST'])
-def arrange_item_fine(item_id):
-    """The owner says an item placed automatically is fine where it is (16.4). Everyone's alone."""
-    from ..output_arrangement import mark_fine
-    bad = _everyone_only(request.get_json(silent=True) or {})
+def _sort_of(data):
+    """(sort, dir) from a sort's body: `sort` a word, `dir` 1 or -1 (1 when absent). Anything else
+    is a 400 the caller answers with; which words a list takes is output_arrangement's to say."""
+    sort = data.get('sort')
+    direction = data.get('dir', 1)
+    if not isinstance(sort, str):
+        return None, None, (jsonify({'error': 'Say how to sort: sort is a word'}), 400)
+    if direction not in (1, -1) or isinstance(direction, bool):
+        return None, None, (jsonify({'error': 'Say which way: dir is 1 or -1'}), 400)
+    return sort, direction, None
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/sort', methods=['POST'])
+def arrange_category_sort():
+    """How the categories are ordered for everyone (DESIGN-output-feed.md 16.10). Everyone's
+    alone: a login's arrows give it an order of its own instead."""
+    from ..output_arrangement import set_category_sort
+    data = request.get_json(silent=True) or {}
+    bad = _everyone_only(data)
     if bad:
         return bad
-    return _arranged(lambda: mark_fine(item_id=item_id))
-
-
-@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/fine', methods=['POST'])
-def arrange_category_fine(category_id):
-    from ..output_arrangement import mark_fine
-    bad = _everyone_only(request.get_json(silent=True) or {})
+    sort, direction, bad = _sort_of(data)
     if bad:
         return bad
-    return _arranged(lambda: mark_fine(category_id=category_id))
+    return _arranged(set_category_sort, sort, direction, what='the categories are sorted by {sort}')
 
 
-@iptv_output_bp.route('/api/iptv-output/arrange/fine', methods=['POST'])
-def arrange_all_fine():
-    """Everything placed automatically is fine where it is. Everyone's alone."""
-    from ..output_arrangement import mark_fine
-    bad = _everyone_only(request.get_json(silent=True) or {})
+@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/sort', methods=['POST'])
+def arrange_item_sort(category_id):
+    """How a category's channels are ordered for everyone (16.10). Everyone's alone."""
+    from ..output_arrangement import set_item_sort
+    data = request.get_json(silent=True) or {}
+    bad = _everyone_only(data)
     if bad:
         return bad
-    return _arranged(mark_fine)
+    sort, direction, bad = _sort_of(data)
+    if bad:
+        return bad
+    return _arranged(set_item_sort, category_id, sort, direction,
+                     what='the channels in "{name}" are sorted by {sort}')
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/hidden', methods=['POST'])
+def arrange_category_hidden(category_id):
+    """Hide a category from every IPTV player, or show it again (16.10). Everyone's alone. The
+    plays of its channels are ended by name after the write, never inside it, as taking one
+    channel off the output does."""
+    from ..output_arrangement import Refused, set_hidden
+    data = request.get_json(silent=True) or {}
+    bad = _everyone_only(data)
+    if bad:
+        return bad
+    if not isinstance(data.get('hidden'), bool):
+        return jsonify({'error': 'Say whether the category is hidden'}), 400
+    hidden = data['hidden']
+    try:
+        done = set_hidden(category_id, hidden)
+    except Refused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    cut = output_feed.stop_category(category_id, load_config()) if hidden and done['moved'] else 0
+    if done['moved']:
+        log.info('IPTV output: the category "%s" is %s%s', done['name'],
+                 'hidden from IPTV players' if hidden else 'shown to IPTV players again',
+                 f', {counted(cut, "play")} cut' if cut else '')
+    return jsonify({'success': True, **done, 'cut': cut})
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/logins/<int:login_id>/back', methods=['POST'])

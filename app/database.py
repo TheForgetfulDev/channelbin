@@ -2784,6 +2784,10 @@ class Channel(db.Model):
     # (DESIGN-account-providers.md §2, §7). The duplicate fold keys on it for accounts on a
     # provider (dev/changelog/1171).
     provider_stream_id = db.Column(db.Text)
+    # Where the provider lists the stream: Xtream's `num`, else its place in the playlist.
+    # Written by the sync's row loop and read only as the IPTV output's "In provider's order"
+    # (DESIGN-output-feed.md 16.10, dev/changelog/1866). NULL until a sync has seen it.
+    provider_position = db.Column(db.Integer)
     # ── Hiding (app/channel_hiding.py, dev/changelog/775) ─────────────────────
     #
     # hidden is the MATERIALIZED EFFECTIVE ANSWER and means exactly "do not offer this
@@ -4252,6 +4256,18 @@ OUTPUT_BUILTIN_CHANNELBIN = 'channelbin'
 #: What an arranged item's key names (OutputItem.item_kind).
 OUTPUT_ITEM_FEED = 'feed'       # one feed row: item_id is its lineup key (output_feed.lineup_key)
 OUTPUT_ITEM_LEAGUE = 'league'   # a league's numbered sports channels: item_id is the league's id
+#: How a list on the output is ordered (DESIGN-output-feed.md 16.10, dev/changelog/1866): the
+#: categories (OutputArrangementState.category_sort) and a category's channels
+#: (OutputCategory.item_sort). Manual is the stored positions.
+OUTPUT_SORT_MANUAL = 'manual'
+OUTPUT_SORT_PROVIDER = 'provider'   # the place the provider lists the stream at (channels only)
+OUTPUT_SORT_NAME = 'name'
+OUTPUT_SORT_ADDED = 'added'
+OUTPUT_SORT_CHANGED = 'changed'     # categories only
+OUTPUT_SORT_SCORE = 'score'         # channels only
+OUTPUT_CATEGORY_SORTS = (OUTPUT_SORT_MANUAL, OUTPUT_SORT_NAME, OUTPUT_SORT_ADDED, OUTPUT_SORT_CHANGED)
+OUTPUT_ITEM_SORTS = (OUTPUT_SORT_PROVIDER, OUTPUT_SORT_MANUAL, OUTPUT_SORT_NAME, OUTPUT_SORT_ADDED,
+                     OUTPUT_SORT_SCORE)
 
 
 class OutputCategory(db.Model):
@@ -4270,11 +4286,20 @@ class OutputCategory(db.Model):
     # The owner's name for it; NULL sends source_name.
     name         = db.Column(db.String(100))
     position     = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
-    # Set when reconcile() made it, cleared only by the owner (16.4).
-    placed_auto  = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
     # The last time reconcile() found something arriving under its name, to the hour.
     last_sent_at = db.Column(db.DateTime)
     created_at   = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    # Hidden from every IPTV player by the owner (16.10): nothing in it is sent, and its
+    # channels' own switches are left alone. Its own meaning, never read as `on_output`.
+    hidden       = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    # When it was renamed for everyone, or something arrived in it, left it or was moved in or
+    # out: the categories' "Date changed" sort. Nullable only because SQLite cannot add a NOT
+    # NULL datetime in place; migration 166 fills it.
+    changed_at   = db.Column(db.DateTime, default=datetime.utcnow)
+    # How its channels are ordered for everyone (OUTPUT_ITEM_SORTS); NULL for a category that has
+    # no such setting (a league's, ChannelBin's own), whose channels keep their positions.
+    item_sort     = db.Column(db.String(16))
+    item_sort_dir = db.Column(db.Integer, nullable=False, default=1, server_default=db.text('1'))
 
 
 class OutputItem(db.Model):
@@ -4294,8 +4319,18 @@ class OutputItem(db.Model):
     position         = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
     # The owner's name for it (channels and groups only); NULL sends the real one.
     name             = db.Column(db.String(100))
-    placed_auto      = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
     created_at       = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class OutputArrangementState(db.Model):
+    """The one row of the output's arrangement that belongs to no category: how the categories
+    are ordered for everyone (OUTPUT_CATEGORY_SORTS, DESIGN-output-feed.md 16.10). No row reads
+    as Manual. Written only by app/output_arrangement.py."""
+    __tablename__ = 'output_arrangement_state'
+    id                = db.Column(db.Integer, primary_key=True)
+    category_sort     = db.Column(db.String(16), nullable=False, default=OUTPUT_SORT_MANUAL,
+                                  server_default=db.text("'manual'"))
+    category_sort_dir = db.Column(db.Integer, nullable=False, default=1, server_default=db.text('1'))
 
 
 class OutputLoginCategory(db.Model):

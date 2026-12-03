@@ -35,12 +35,10 @@
     $$('#oa-list .oa-cat').forEach((card) => {
       const catHit = !!q && view.show === 'all' && card.dataset.hay.includes(q);
       const catChip = ((view.show === 'renamed' && card.dataset.renamed === '1')
-        || (view.show === 'auto' && card.dataset.auto === '1')
         || (view.show === 'differs' && card.dataset.differs === '1')) && (!q || card.dataset.hay.includes(q));
       let rows = 0;
       $$('tr[data-item]', card).forEach((tr) => {
         const chipOk = view.show === 'all' || (view.show === 'renamed' && tr.dataset.renamed === '1')
-          || (view.show === 'auto' && tr.dataset.auto === '1')
           || (view.show === 'differs' && tr.dataset.differs === '1')
           || (view.show === 'off' && tr.dataset.state === 'off');
         const ok = (catHit || catChip) || (chipOk && (!q || tr.dataset.hay.includes(q)));
@@ -360,7 +358,6 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
     },
     'back-cats': () => putBack('categories', null, `${loginName()} follows Everyone's category order again.`),
     'back-all': () => backAll(),
-    'cat-fine': (t) => saved(`/api/iptv-output/arrange/categories/${t.closest('.oa-cat').dataset.cat}/fine`, {}),
     'item-move': (t) => askMove(t.closest('tr')),
     'item-up': (t) => stepItem(t.closest('tr'), -1),
     'item-down': (t) => stepItem(t.closest('tr'), 1),
@@ -370,11 +367,6 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
       const tr = t.closest('tr');
       return saved(`/api/iptv-output/arrange/items/${tr.dataset.item}/move`,
         { category: Number(t.dataset.home), place: 'bottom' }, (done) => `${tr.dataset.name} is back in ${done.category}.`);
-    },
-    'item-fine': (t) => saved(`/api/iptv-output/arrange/items/${t.closest('tr').dataset.item}/fine`, {}),
-    'all-fine': () => {
-      if (view.show === 'auto') view.show = 'all';
-      return saved('/api/iptv-output/arrange/fine', {});
     },
     record: async () => {
       try {

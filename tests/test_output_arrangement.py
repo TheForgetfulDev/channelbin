@@ -107,8 +107,8 @@ class SameOutputAsBeforeTests(_ArrangeCase):
         feed.forget_answers()
         names = [(s['num'], s['name']) for s in self.streams()]
         self.assertEqual(names, [(1, 'Alpha'), (2, 'Bravo'), (3, 'Echo'), (4, 'Charlie'), (5, 'Delta')])
-        self.assertTrue(db.session.get(OutputItem, OutputItem.query.filter_by(
-            item_kind=OUTPUT_ITEM_FEED, item_id=feed.feed_id_for_channel(echo.id)).one().id).placed_auto)
+        self.assertIsNotNone(OutputItem.query.filter_by(
+            item_kind=OUTPUT_ITEM_FEED, item_id=feed.feed_id_for_channel(echo.id)).one_or_none())
 
 
 class FixedIdTests(_ArrangeCase):
@@ -222,7 +222,7 @@ class AGetNeverWritesTests(_ArrangeCase):
 class WhereSomethingNewLandsTests(_ArrangeCase):
     def test_a_provider_renaming_a_category_moves_nothing(self):
         """DESIGN-output-feed.md 16.2: an item's category is fixed when it is placed. A channel
-        added after the rename arrives in a new category at the end, placed automatically."""
+        added after the rename arrives in a new category at the end."""
         ch = self.channel('Alpha', 'US Sports', 1)
         output_arrangement.reconcile()
         old_id = OutputCategory.query.one().id
@@ -237,7 +237,8 @@ class WhereSomethingNewLandsTests(_ArrangeCase):
         output_arrangement.reconcile()
         feed.forget_answers()
         self.assertEqual([c['category_name'] for c in self.categories()], ['US Sports', 'USA Sports'])
-        self.assertTrue(OutputCategory.query.filter_by(source_name='USA Sports').one().placed_auto)
+        self.assertEqual(OutputCategory.query.filter_by(source_name='USA Sports').one().item_sort, 'provider',
+                         "a provider's new category starts in the provider's order (16.10)")
 
     def test_the_identity_is_the_name_normalized(self):
         self.channel('Alpha', 'News', 1)
@@ -421,16 +422,15 @@ class BackfillTests(_ArrangeCase):
         self.assertFalse(obligation_pending(_BF_OUTPUT_ARRANGEMENT))
         cats = OutputCategory.query.order_by(OutputCategory.position).all()
         self.assertEqual([c.source_name for c in cats], ['News', 'Sports'])
-        self.assertFalse(any(c.placed_auto for c in cats))
-        self.assertFalse(any(i.placed_auto for i in OutputItem.query.all()))
+        self.assertEqual({c.item_sort for c in cats}, {'provider'})
         feed.forget_answers()
         self.assertEqual([s['name'] for s in self.streams()], ['Alpha', 'Bravo', 'Charlie'])
         later = self.channel('Delta', 'Movies', 4)
         output_arrangement.backfill(None)
         self.assertEqual(OutputCategory.query.count(), 2, 'a finished backfill does not run again')
         output_arrangement.reconcile()
-        self.assertTrue(OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(later.id)).one().placed_auto,
-                        'what came after the backfill is placed automatically, and says so')
+        self.assertIsNotNone(OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(later.id)).one_or_none(),
+                             'what came after the backfill is placed by reconcile()')
 
 
 if __name__ == '__main__':

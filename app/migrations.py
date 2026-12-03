@@ -159,6 +159,7 @@ _BF_PROVIDER_EPG_ORDER = 'm148.provider_epg_order'
 #: order are output_feed's catalog, ORM code a step cannot call (dev/changelog/1797).
 _BF_OUTPUT_ARRANGEMENT = 'm159.output_arrangement'
 _BF_OUTPUT_LOGIN_WATCHED = 'm165.output_login_watched'
+_BF_OUTPUT_SORTS = 'm166.output_sorts'
 
 
 def _register_backfill(conn, cur, name: str):
@@ -4410,6 +4411,73 @@ def _m165_output_login_watched(conn, cur):
     _finish_backfill(conn, cur, _BF_OUTPUT_LOGIN_WATCHED)
 
 
+def _m166_output_sorts(conn, cur):
+    """The rebuilt Channels on the IPTV output page (DESIGN-output-feed.md 16.10,
+    dev/changelog/1866): output_categories.hidden, changed_at, item_sort and item_sort_dir, the
+    one-row output_arrangement_state, channels.provider_position, and placed_auto dropped from
+    both arrangement tables, since nothing reads it any more.
+
+    Ledger-gated backfill: changed_at starts as created_at, and item_sort says which categories
+    have a sort for their channels - a provider's, the built-in Uncategorized one (a provider's
+    channels that came with no category) and one the owner made - and leaves it NULL for a
+    league's and ChannelBin's own. Every one that has it starts on Manual, which is the order its
+    channels have today: an upgrade changes no player's channel numbers, and a category made from
+    here on starts In provider's order (output_arrangement._Placer.category()). Which arrived
+    category is a league's is read from the league names as output_arrangement.source_key()
+    normalizes them, frozen here. No row in output_arrangement_state reads as Manual, so the
+    categories keep their order too. The provider's position is written by the next sync. Re-runnable from the top: every value is a
+    recompute, and no web UI write can happen before this step finishes."""
+    cats = {r[1] for r in cur.execute('PRAGMA table_info(output_categories)').fetchall()}
+    if not cats:
+        return
+    added = {'hidden', 'changed_at', 'item_sort', 'item_sort_dir'} - cats
+    if added:
+        _register_backfill(conn, cur, _BF_OUTPUT_SORTS)
+    if 'hidden' in added:
+        cur.execute('ALTER TABLE output_categories ADD COLUMN hidden BOOLEAN NOT NULL DEFAULT 0')
+    if 'changed_at' in added:
+        cur.execute('ALTER TABLE output_categories ADD COLUMN changed_at DATETIME')
+    if 'item_sort' in added:
+        cur.execute('ALTER TABLE output_categories ADD COLUMN item_sort VARCHAR(16)')
+    if 'item_sort_dir' in added:
+        cur.execute('ALTER TABLE output_categories ADD COLUMN item_sort_dir INTEGER NOT NULL DEFAULT 1')
+    if 'placed_auto' in cats:
+        cur.execute('ALTER TABLE output_categories DROP COLUMN placed_auto')
+    if 'placed_auto' in {r[1] for r in cur.execute('PRAGMA table_info(output_items)').fetchall()}:
+        cur.execute('ALTER TABLE output_items DROP COLUMN placed_auto')
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS output_arrangement_state (
+            id INTEGER NOT NULL PRIMARY KEY,
+            category_sort VARCHAR(16) NOT NULL DEFAULT 'manual',
+            category_sort_dir INTEGER NOT NULL DEFAULT 1
+        )""")
+    if 'provider_position' not in {r[1] for r in cur.execute('PRAGMA table_info(channels)').fetchall()}:
+        cur.execute('ALTER TABLE channels ADD COLUMN provider_position INTEGER')
+    conn.commit()
+    if not _backfill_needed(cur, _BF_OUTPUT_SORTS, bool(added)):
+        return
+    leagues = set()
+    if {r[1] for r in cur.execute('PRAGMA table_info(sports_leagues)').fetchall()}:
+        # Frozen copy of output_arrangement.source_key() as of this step.
+        leagues = {' '.join((n or '').split()).casefold()
+                   for (n,) in cur.execute('SELECT name FROM sports_leagues').fetchall()}
+    cur.execute('UPDATE output_categories SET changed_at = created_at WHERE changed_at IS NULL')
+    # Frozen literals: OUTPUT_CATEGORY_MADE, OUTPUT_BUILTIN_UNCATEGORIZED and OUTPUT_SORT_MANUAL
+    # as of this step.
+    for cat_id, origin, builtin, key in cur.execute(
+            'SELECT id, origin, builtin, source_key FROM output_categories').fetchall():
+        if origin == 'made' or builtin == 'uncategorized':
+            sort = 'manual'
+        elif builtin is not None or key in leagues:
+            sort = None
+        else:
+            sort = 'manual'
+        cur.execute('UPDATE output_categories SET item_sort = ?, item_sort_dir = 1 WHERE id = ?',
+                    (sort, cat_id))
+    conn.commit()
+    _finish_backfill(conn, cur, _BF_OUTPUT_SORTS)
+
+
 #: epg_sources as of step 148: owner_account_id nullable, owner_provider_id beside it and
 #: exactly one of the two set, is_account_guide. Frozen here, compiled from the model at the
 #: time; the rebuild test holds step 148's output to this text, and the column list after
@@ -5335,6 +5403,9 @@ SCHEMA_MIGRATIONS = [
      _m164_sports_league_badge),
     (165, 'output_feed_logins.watched_seconds + last_watched_at + watched_since: how long each IPTV '
           'output login has watched, and when it last did', _m165_output_login_watched),
+    (166, 'output_categories.hidden + changed_at + item_sort, output_arrangement_state, '
+          'channels.provider_position, placed_auto dropped: the Channels on the IPTV output page\'s '
+          'hiding and sorts', _m166_output_sorts),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

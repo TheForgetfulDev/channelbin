@@ -205,6 +205,18 @@ def columns_added_later(source):
     return names
 
 
+def columns_dropped_later(source):
+    """Every (table, column) an `ALTER TABLE <table> DROP COLUMN <column>` spelled in `source`
+    drops. A dead CREATE TABLE is the model as of its own step, so a column a later step dropped
+    is expected in it and not in the model (output_categories.placed_auto, dev/changelog/1866)."""
+    tree = ast.parse(source)
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.update(re.findall(r'ALTER TABLE\s+(\w+)\s+DROP COLUMN\s+(\w+)', node.value))
+    return found
+
+
 def _columns_of(cur, table):
     """{name: (type, notnull, dflt_value)} for `table`, with the primary key left out of
     notnull: `id INTEGER PRIMARY KEY` reports notnull=0 where the model's `id INTEGER NOT
@@ -239,7 +251,9 @@ class MigrationCreateTableParityTests(unittest.TestCase):
         importlib.import_module('app.database')   # populates db.metadata when run alone
         offenders = []
         with open(MIGRATIONS_PATH, encoding='utf-8') as fh:
-            added_later = columns_added_later(fh.read())
+            source = fh.read()
+        added_later = columns_added_later(source)
+        dropped_later = columns_dropped_later(source)
         for table, ddl in self._hand_written():
             if table not in db.metadata.tables and table != 'migration_backfills':
                 offenders.append(f'{table}: no such model')
@@ -255,6 +269,8 @@ class MigrationCreateTableParityTests(unittest.TestCase):
             modeled = _model_columns(table)
             for name in sorted(set(stepped) | set(modeled)):
                 if name not in modeled:
+                    if (table, name) in dropped_later:
+                        continue   # a later DROP COLUMN step's column, gone from the model
                     offenders.append(f'{table}.{name}: in the step, not in the model')
                 elif name not in stepped:
                     if name in added_later:

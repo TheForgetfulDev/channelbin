@@ -1,6 +1,6 @@
 """What the Arrange page draws (templates/iptv_output_arrange.html, DESIGN-output-feed.md 16.10,
 dev/changelog/1800): the IPTV output's list as a player gets it, categories in order with their
-items, each with the name a player is sent and the real one, what was placed automatically, and
+items, each with the name a player is sent and the real one, and
 which categories nothing arrives in any more. With a login, that login's version (16.6,
 dev/changelog/1804): what it gets, numbered as it gets it, with everything it has of its own
 marked against everyone's.
@@ -121,7 +121,8 @@ def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
         state, off = STATE_OFF, 'Off the output. It keeps its place here for when it is turned on.'
     else:
         state = STATE_LEFT_OUT
-        why = next((r.left_out for r in rows if r.left_out), '')
+        why = next((r.left_out for r in rows if r.left_out), '') or (
+            'its category is hidden from IPTV players' if any(r.category_hidden for r in rows) else '')
         who = f' to {lg.name or lg.username}' if lg is not None else ''
         off = (f'Not sent{who} right now: {why}. It keeps its place here.' if why
                else f'Not sent{who} right now. It keeps its place here.')
@@ -145,7 +146,6 @@ def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
         'renamed': can and sent != real, 'renamed_all': bool(can and item is not None and item.name),
         'renamable': can, 'kind_text': kind_text,
         'num': _span([r.num for r in offered]) or '-', 'state': state, 'off': off,
-        'auto': bool(item is not None and item.placed_auto),
         'home_id': home.id if moved else 0, 'home_name': category_name(home) if moved else '',
         'refiled': refiled, 'first': False, 'last': False,
         'own_name': own_name, 'own_cat': own_cat is not None,
@@ -201,7 +201,7 @@ def arrange_context(cfg: dict, login_id=None) -> dict:
     login = db.session.get(OutputFeedLogin, login_id) if login_id is not None else None
     login_missing = login_id is not None and login is None
     arr = Arrangement(login.id if login is not None else None)
-    rows = output_feed.catalog(cfg, everything=True, arrange_for=arr.login_id)
+    rows = output_feed.catalog(cfg, everything=True, arrange_for=arr.login_id, arrangement=arr)
     sent_everyone = sum(1 for r in rows if r.offered)
     if login is not None:
         # The login's list as it gets it (16.6): what its channel list leaves out is not shown,
@@ -239,7 +239,7 @@ def arrange_context(cfg: dict, login_id=None) -> dict:
             groups.append((key, [row]))
     known = set(cats_by_id)
     views = []
-    counts = {'all': 0, 'auto': 0, 'renamed': 0, 'differs': 0, 'off': 0}
+    counts = {'all': 0, 'renamed': 0, 'differs': 0, 'off': 0}
     # What each category holds as stored, which counts an item that is out of the guide and so
     # not among the rows: it still keeps a category from being forgotten.
     held = {}
@@ -320,14 +320,13 @@ def _category_view(cat, groups: list, counts: dict, ctx: dict, cat_id: int = 0, 
         it['first'], it['last'] = n == 0, n == len(recorded) - 1
     for it in items:
         counts['all'] += 1
-        counts['auto'] += 1 if it['auto'] else 0
         counts['renamed'] += 1 if it['renamed'] else 0
         counts['differs'] += 1 if it['differs'] else 0
         counts['off'] += 1 if it['state'] == STATE_OFF else 0
     nums = [r.num for _key, rows in groups for r in rows if r.offered]
     if cat is None:
         view = {'id': cat_id, 'name': name, 'everyone_name': name, 'source': name, 'renamed': False,
-                'made': False, 'recorded': False, 'origin_text': 'Not recorded yet.', 'auto': False,
+                'made': False, 'recorded': False, 'origin_text': 'Not recorded yet.', 'hidden': False,
                 'gone': '', 'gone_text': '', 'forgettable': False, 'held': 0, 'login_held': 0,
                 'own_name': False, 'own_order': False, 'own_place': False, 'renamed_all': False}
     else:
@@ -365,15 +364,15 @@ def _category_view(cat, groups: list, counts: dict, ctx: dict, cat_id: int = 0, 
         held = ctx['held'].get(cat.id, 0)
         login_held = ctx['login_held'].get(cat.id, 0)
         view = {'id': cat.id, 'name': arr.cat_name(cat), 'everyone_name': everyone_name,
+                'hidden': bool(cat.hidden),
                 'source': cat.source_name or '',
                 'renamed': renamed_all or own_name, 'renamed_all': renamed_all,
                 'made': cat.origin == OUTPUT_CATEGORY_MADE, 'recorded': True,
-                'origin_text': origin_text, 'auto': bool(cat.placed_auto), 'gone': gone,
+                'origin_text': origin_text, 'gone': gone,
                 'gone_text': gone_text, 'forgettable': bool(gone) and not held and not login_held,
                 'held': held, 'login_held': login_held,
                 'own_name': own_name, 'own_order': own_order, 'own_place': own_place}
         counts['renamed'] += 1 if view['renamed'] else 0
-        counts['auto'] += 1 if cat.placed_auto else 0
         counts['differs'] += 1 if own_name or own_place or own_order else 0
     view.update({'items': items, 'sent': len(nums), 'range': _span(nums), 'shares_name': False,
                  'first': False, 'last': False})

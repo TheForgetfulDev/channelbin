@@ -1,7 +1,7 @@
 """The IPTV output's categories as the owner arranges them on the Arrange page: their order, a
 channel or group moved to another one and put back, categories made and deleted, an arrived one
-forgotten, and "placed automatically" cleared (app/output_arrangement.py move_category,
-move_item, make_category, delete_category, forget_category, mark_fine;
+forgotten (app/output_arrangement.py move_category, move_item, make_category, delete_category,
+forget_category;
 dev/docs/DESIGN-output-feed.md 16.2, 16.4; dev/changelog/1802). No dev/docs/BUGS.md entry: a
 feature. Throwaway temp SQLite DB - never the live dvr.db.
 
@@ -30,7 +30,9 @@ API = '/api/iptv-output/arrange'
 
 class _CategoriesCase(unittest.TestCase):
     """Three provider categories in guide order - News (Alpha, Bravo), Sport (Charlie), Films (a
-    group) - and nothing marked placed automatically, as after the first build's backfill."""
+    group) - each with its channels on Manual, so a move puts a channel exactly where it is told
+    (a provider's category starts In provider's order, DESIGN-output-feed.md 16.10; SortTests
+    covers that)."""
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
@@ -54,7 +56,9 @@ class _CategoriesCase(unittest.TestCase):
                                                 for c in (self.alpha, self.bravo, self.charlie))
         self.group = feed.feed_id_for_group(self.group.id)
         output_arrangement.reconcile()
-        output_arrangement.mark_fine()
+        for cat in OutputCategory.query.all():
+            cat.item_sort = 'manual'
+        db.session.commit()
         feed.forget_answers()
 
     # ── reading ──
@@ -114,13 +118,6 @@ class CategoryOrderTests(_CategoriesCase):
         self.move_cat(films, place='bottom')
         self.assertEqual([c for c, _n in self.categories()], [sport, news, films])
 
-    def test_a_move_clears_placed_automatically(self):
-        cat = self.cat('Sport')
-        cat.placed_auto = True
-        db.session.commit()
-        self.move_cat(cat.id, place='top')
-        self.assertFalse(self.cat('Sport').placed_auto)
-
     def test_a_bad_move_is_refused_and_writes_nothing(self):
         news, sport = self.cat('News').id, self.cat('Sport').id
         self.assertEqual(self.move_cat(news, place='sideways').status_code, 400)
@@ -137,7 +134,8 @@ class MovingAChannelTests(_CategoriesCase):
         sport = self.cat('Sport').id
         alpha = self.item(self.alpha)
         r = self.move_item(alpha.id, sport, place='bottom')
-        self.assertEqual(r.get_json(), {'success': True, 'category': 'Sport', 'home': False})
+        self.assertEqual(r.get_json(), {'success': True, 'category': 'Sport', 'home': False,
+                                        'manual': False, 'sorted': False})
         self.assertIn(('Alpha', sport), [(n, c) for _num, n, c in self.streams()])
         self.assertEqual(self.groups_in_playlist(), ['News', 'Sport', 'Sport', 'Films'])
         # Its home is kept, and putting it back is a move to its home.
@@ -160,13 +158,6 @@ class MovingAChannelTests(_CategoriesCase):
         self.move_item(self.item(self.alpha).id, sport, place='top')
         output_arrangement.reconcile()
         self.assertEqual(self.item(self.alpha).category_id, sport)
-
-    def test_a_move_clears_placed_automatically(self):
-        alpha = self.item(self.alpha)
-        alpha.placed_auto = True
-        db.session.commit()
-        self.move_item(alpha.id, alpha.category_id, place='bottom')
-        self.assertFalse(self.item(self.alpha).placed_auto)
 
     def test_a_bad_move_is_refused(self):
         alpha = self.item(self.alpha).id
@@ -309,40 +300,9 @@ class AProviderDropsACategoryTests(_CategoriesCase):
         made = self.make('Locals').get_json()['id']
         self.assertEqual(self.client.post(f'{API}/categories/{made}/forget', json={}).status_code, 400)
         uncategorized = output_arrangement._Placer(output_arrangement.datetime.utcnow()).category(
-            feed.UNCATEGORIZED, auto=False)
+            feed.UNCATEGORIZED, output_arrangement.SENDER_PROVIDER)
         db.session.commit()
         self.assertEqual(self.client.post(f'{API}/categories/{uncategorized.id}/forget', json={}).status_code, 400)
-
-
-class PlacedAutomaticallyTests(_CategoriesCase):
-    def setUp(self):
-        super().setUp()
-        make_channel(self.account, name='Delta', in_guide=True, category_name='Kids').guide_sort_order = 9
-        db.session.commit()
-        output_arrangement.reconcile()
-
-    def delta(self):
-        db.session.remove()
-        return OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(
-            Channel.query.filter_by(name='Delta').one().id)).one()
-
-    def test_the_page_shows_it_and_each_way_clears_it(self):
-        page = self.page()
-        self.assertIn('2 things were placed automatically.', page)
-        self.assertIn('data-show="auto">Placed automatically<span class="n">2</span>', page)
-        r = self.client.post(f'{API}/items/{self.delta().id}/fine', json={})
-        self.assertEqual(r.get_json(), {'success': True, 'cleared': 1})
-        self.assertFalse(self.delta().placed_auto)
-        self.assertIn('1 thing was placed automatically.', self.page())
-        self.client.post(f'{API}/categories/{self.cat("Kids").id}/fine', json={})
-        self.assertFalse(self.cat('Kids').placed_auto)
-        self.assertNotIn('placed automatically.', self.page())
-
-    def test_all_at_once(self):
-        r = self.client.post(f'{API}/fine', json={})
-        self.assertEqual(r.get_json()['cleared'], 2)
-        self.assertEqual(OutputItem.query.filter_by(placed_auto=True).count()
-                         + OutputCategory.query.filter_by(placed_auto=True).count(), 0)
 
 
 class ThePageTests(_CategoriesCase):

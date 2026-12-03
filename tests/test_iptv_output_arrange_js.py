@@ -213,11 +213,6 @@ class ArrangeScriptTests(unittest.TestCase):
             'method': 'POST', 'path': f"/api/iptv-output/arrange/categories/{self.obs['ids']['locals']}/delete",
             'body': {'to': 'home'}})
 
-    def test_fine_where_it_is(self):
-        self.assertEqual(self.obs['fine_posts'], [
-            {'method': 'POST', 'path': f"/api/iptv-output/arrange/items/{self.obs['ids']['bravo']}/fine", 'body': {}},
-            {'method': 'POST', 'path': '/api/iptv-output/arrange/fine', 'body': {}}])
-
 
 LOGIN_HARNESS = os.path.join(REPO, 'tests', 'support', 'iptv_output_arrange_login_page.mjs')
 _OBSERVED_LOGIN = {}
@@ -244,7 +239,6 @@ class ArrangeLoginScriptTests(unittest.TestCase):
                 make_channel(account, name=name, in_guide=True, category_name=cat).guide_sort_order = n
             db.session.commit()
             output_arrangement.reconcile()
-            output_arrangement.mark_fine()
             output_arrangement.make_category('Locals')
             item = {}
             from app.database import Channel
