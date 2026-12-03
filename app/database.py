@@ -4231,6 +4231,16 @@ class OutputFeedLogin(db.Model):
     # everyone's (DESIGN-output-feed.md 16.6, dev/changelog/1804). Written only by
     # app/output_arrangement.py.
     category_order  = db.Column(db.Text)
+    # How long its plays through ChannelBin have run, added to when each ends, and the last
+    # moment it watched (a play's end, or a redirected tune-in, which adds no time): written only
+    # by output_feed._write_plays(), in the commit that writes the play's line in Recent plays,
+    # so they outlive that log's PLAY_LOG_DAYS. Keyed on the row, so a renamed login keeps them.
+    # `watched_since` is when the count starts: the row's creation, or for a login made before
+    # m165 the oldest line Recent plays still held then (dev/changelog/1858). Always written; it
+    # is nullable only because SQLite cannot add a NOT NULL datetime column to a table in place.
+    watched_seconds = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    last_watched_at = db.Column(db.DateTime)
+    watched_since   = db.Column(db.DateTime, default=datetime.utcnow)
 
 
 #: How an output category came to exist (OutputCategory.origin).

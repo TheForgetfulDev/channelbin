@@ -11,6 +11,7 @@ where the password goes, so the page source holds no secret.
 """
 import json
 import logging
+import time
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlsplit
 
@@ -24,7 +25,7 @@ from .database import (FEED_PICTURE_BACK, FEED_PICTURE_CARD, FEED_PICTURE_STOPPE
                        EPGEntry, OutputFeedLogin, OutputFeedPlay, UserPref)
 from .auth import lockout_words, steps_words
 from .fmt_utils import counted, fmt_bytes, fmt_duration, join_labels, length_words
-from .tz_utils import day_label, format_local, get_display_tz, is_24h
+from .tz_utils import ago, day_label, format_local, get_display_tz, is_24h
 
 log = logging.getLogger(__name__)
 
@@ -905,16 +906,21 @@ def _accounts(rows, sessions, accounts: dict, cfg: dict, fcfg: dict) -> list:
     return out
 
 
-def _logins(sessions, rows, accounts: dict) -> list:
+def _logins(sessions, rows, accounts: dict, now: datetime, tz, h24: bool) -> list:
     """The Logins card: one query, each login's live plays counted from the
     plays already in hand (dev/changelog/1760), its channels from the catalog already in hand
     (dev/changelog/1764), and its own accounts (dev/changelog/1765) named from `accounts`
     ({id: Account}, already loaded). A login's own accounts are applied to that catalog in
-    memory (output_feed.left_out_for_login), never by asking for it again."""
-    playing = {}
+    memory (output_feed.left_out_for_login), never by asking for it again. Its time watched is
+    its stored total and its live plays' time so far (dev/changelog/1858)."""
+    playing, live_seconds = {}, {}
+    mono = time.monotonic()
     for s in sessions:
         if s.feed_login_id is not None:
             playing[s.feed_login_id] = playing.get(s.feed_login_id, 0) + 1
+            if s.started_mono:
+                live_seconds[s.feed_login_id] = (live_seconds.get(s.feed_login_id, 0)
+                                                 + max(0.0, mono - s.started_mono))
     from .output_arrangement import logins_with_own
     existing = {output_feed.lineup_key(r.feed_id) for r in rows}
     # A league's numbered channels are one choice (dev/changelog/1842): its pick is what a login
@@ -941,6 +947,7 @@ def _logins(sessions, rows, accounts: dict) -> list:
                 'full_refusals': bool(row.full_refusals),
                 # Anything of its own on the Arrange page (dev/changelog/1804).
                 'own_arrangement': row.id in arranged or row.category_order is not None}
+        view.update(_watched(row, playing.get(row.id, 0), live_seconds.get(row.id, 0), now, tz, h24))
         if own is not None:
             names = sorted((accounts[a].name for a in own if a in accounts), key=str.lower)
             view['accounts_text'] = join_labels(names) if names else 'None'
@@ -962,6 +969,23 @@ def _logins(sessions, rows, accounts: dict) -> list:
             view['channels_off'] = len((lineup & existing) - listed - by_accounts - numbered)
         out.append(view)
     return out
+
+
+def _watched(row, playing: int, live_seconds: float, now: datetime, tz, h24: bool) -> dict:
+    """A login's Watched cell (dev/changelog/1858): its total time watched with its live plays'
+    time so far, when it last watched, and the day the count starts."""
+    seconds = (row.watched_seconds or 0) + int(live_seconds)
+    if playing:
+        last, last_tip = 'Watching now', ''
+    elif row.last_watched_at is not None:
+        last = f'Last watched {ago(row.last_watched_at, now)}'
+        last_tip = format_local(row.last_watched_at, 'day_datetime', tz=tz, h24=h24)
+    else:
+        last, last_tip = 'Never watched', ''
+    since = row.watched_since or row.created_at
+    return {'watched_text': fmt_duration(seconds) if seconds else 'None',
+            'last_text': last, 'last_tip': last_tip,
+            'watched_since': format_local(since, 'date', '', tz=tz, h24=h24)}
 
 
 #: What the Choose channels dialog says of a row the output does not offer right now.
@@ -1194,7 +1218,8 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
                                  for r in rows], sports)
     where = address(cfg, host_url)
     max_viewers = int(fcfg.get('max_viewers') or 1)
-    logins = _logins(output_feed.live_sessions() if state == STATE_ON else [], rows, accounts)
+    logins = _logins(output_feed.live_sessions() if state == STATE_ON else [], rows, accounts,
+                     now, tz, h24)
     connect = _connect(logins, where['base'])
     public = _public(cfg, connect['server'], tz, h24)
     # The public port relays every play on it, whatever the mode (dev/changelog/1761).

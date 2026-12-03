@@ -296,6 +296,9 @@ SWITCH_GRACE_SECONDS = 5.0
 _SWITCH_POLL = 0.05
 #: How many ended sessions and redirects are kept for the dashboard and the bundle.
 _KEEP_ENDED = 20
+#: The key of a queued play line that names its login's row id, for the login's watch totals
+#: (_add_watched). Not a column of OutputFeedPlay, which keeps the username as it was.
+_LOGIN_ID_KEY = 'feed_login_id'
 #: How long a line of Recent plays is kept, and how often the writer looks for older ones.
 PLAY_LOG_DAYS = 30
 _PRUNE_EVERY_SECONDS = 3600.0
@@ -799,6 +802,13 @@ _tuning_public: contextvars.ContextVar = contextvars.ContextVar('output_feed_tun
 def _tuning_log_name() -> Optional[str]:
     login = _tuning_login.get()
     return login.log_name if login is not None else None
+
+
+def _tuning_login_id() -> Optional[int]:
+    """The tune-in's login's row id (FeedLogin.feed_login_id), for the watch totals a redirect
+    moves (_write_plays); None for a play with no login."""
+    login = _tuning_login.get()
+    return login.feed_login_id if login is not None else None
 
 
 def _tuning_accounts() -> Optional[frozenset]:
@@ -3608,7 +3618,7 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
         _queue_play(session.app, {
             'kind': FEED_PLAY_ENDED, 'at': session.ended_at, 'first_at': session.started_at,
             'feed_id': session.feed_id, 'label': session.label, 'client': session.client,
-            'feed_login': session.feed_login or None,
+            'feed_login': session.feed_login or None, _LOGIN_ID_KEY: session.feed_login_id,
             # A play that only ever watched a sports channel's waiting screen played that, and
             # an Up next channel's play only ever plays its picture.
             'channel_id': session.channel_id, 'channel_name': pictures or session.channel_name or (
@@ -4076,10 +4086,12 @@ def _write_plays(batch: list) -> None:
                     last.client = entry.get('client') or last.client
                     db.session.flush()
                     continue
-            fields = {k: v for k, v in entry.items() if v is not None}
+            # Never popped: a retry runs this again over the same entries.
+            fields = {k: v for k, v in entry.items() if v is not None and k != _LOGIN_ID_KEY}
             fields.setdefault('first_at', at)
             fields['at'] = at
             db.session.add(OutputFeedPlay(**fields))
+            _add_watched(entry, at)
             db.session.flush()
         db.session.commit()
 
@@ -4100,6 +4112,25 @@ def _write_plays(batch: list) -> None:
     if batch:
         _write()
         _prune_plays()
+
+
+def _add_watched(entry: dict, at: datetime) -> None:
+    """Move the watch totals of the login a play line came in on (OutputFeedLogin
+    .watched_seconds, .last_watched_at, dev/changelog/1858) inside _write_plays' unit: an ended
+    play adds its seconds, an ended play or a redirected tune-in moves the last time forward and
+    never back. A refused play, a picture's line and a play with no login move nothing; nor does
+    one whose login has been deleted since."""
+    from . import db
+    from .database import OutputFeedLogin
+    login_id = entry.get(_LOGIN_ID_KEY)
+    if login_id is None or entry['kind'] not in (FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED):
+        return
+    row = db.session.get(OutputFeedLogin, login_id)
+    if row is None:
+        return
+    if entry['kind'] == FEED_PLAY_ENDED:
+        row.watched_seconds = (row.watched_seconds or 0) + max(0, int(entry.get('seconds') or 0))
+    row.last_watched_at = at if row.last_watched_at is None else max(row.last_watched_at, at)
 
 
 def _prune_plays() -> None:
@@ -6034,7 +6065,8 @@ def redirect_target(feed_id: int, client: str, cfg=None, play: Play = None) -> s
         del _redirects[:-_KEEP_ENDED]
     _queue_play(None, {'kind': FEED_PLAY_REDIRECTED, 'at': datetime.utcnow(), 'feed_id': feed_id,
                        'label': label, 'client': client, 'feed_login': login, 'channel_id': member.id,
-                       'channel_name': member.name, 'account_id': member.account_id})
+                       'channel_name': member.name, 'account_id': member.account_id,
+                       _LOGIN_ID_KEY: _tuning_login_id()})
     log.info('Viewer from %s: %s redirected to channel %d (%s) on account %d', client,
              label, member.id, member.name, member.account_id)
     # What the channel page's Copy hands out: the host and credentials the next stream on the

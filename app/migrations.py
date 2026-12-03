@@ -158,6 +158,7 @@ _BF_PROVIDER_EPG_ORDER = 'm148.provider_epg_order'
 #: Discharged by output_arrangement.backfill() from create_app(): the output's rows in today's
 #: order are output_feed's catalog, ORM code a step cannot call (dev/changelog/1797).
 _BF_OUTPUT_ARRANGEMENT = 'm159.output_arrangement'
+_BF_OUTPUT_LOGIN_WATCHED = 'm165.output_login_watched'
 
 
 def _register_backfill(conn, cur, name: str):
@@ -4363,6 +4364,52 @@ def _m164_sports_league_badge(conn, cur):
     conn.commit()
 
 
+def _m165_output_login_watched(conn, cur):
+    """output_feed_logins.watched_seconds, last_watched_at and watched_since: how long each IPTV
+    output login has watched and when it last did (dev/changelog/1858). Ledger-gated backfill
+    from what Recent plays still holds (up to 30 days), matched on the username a line names, so
+    `watched_since` is the oldest line the log held, or the login's creation when that is later,
+    or now when the log is empty, and only lines from then on are counted. A line names the
+    username as it was, so a login renamed inside the log's 30 days is not credited its lines under
+    the old name. Re-runnable from the top: every value is a recompute."""
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(output_feed_logins)').fetchall()}
+    if not cols:
+        return
+    added = {'watched_seconds', 'last_watched_at', 'watched_since'} - cols
+    if added:
+        _register_backfill(conn, cur, _BF_OUTPUT_LOGIN_WATCHED)
+    if 'watched_seconds' in added:
+        cur.execute('ALTER TABLE output_feed_logins ADD COLUMN watched_seconds INTEGER NOT NULL DEFAULT 0')
+    if 'last_watched_at' in added:
+        cur.execute('ALTER TABLE output_feed_logins ADD COLUMN last_watched_at DATETIME')
+    if 'watched_since' in added:
+        cur.execute('ALTER TABLE output_feed_logins ADD COLUMN watched_since DATETIME')
+    conn.commit()
+    if not _backfill_needed(cur, _BF_OUTPUT_LOGIN_WATCHED, bool(added)):
+        return
+    plays = bool(cur.execute('PRAGMA table_info(output_feed_plays)').fetchall())
+    now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S.%f')
+    oldest = cur.execute('SELECT MIN(at) FROM output_feed_plays').fetchone()[0] if plays else None
+    reach = oldest or now
+    for login_id, username, created_at in cur.execute(
+            'SELECT id, username, created_at FROM output_feed_logins').fetchall():
+        since = max(str(created_at), reach) if created_at else reach
+        seconds, last = 0, None
+        if plays:
+            # Frozen literals: FEED_PLAY_ENDED and FEED_PLAY_REDIRECTED as of this step. Bounded by
+            # `since` so a line from an earlier login of the same username is not counted.
+            seconds = cur.execute("SELECT COALESCE(SUM(seconds), 0) FROM output_feed_plays "
+                                  "WHERE kind = 'ended' AND feed_login = ? AND at >= ?",
+                                  (username, since)).fetchone()[0]
+            last = cur.execute("SELECT MAX(at) FROM output_feed_plays WHERE kind IN "
+                               "('ended', 'redirected') AND feed_login = ? AND at >= ?",
+                               (username, since)).fetchone()[0]
+        cur.execute('UPDATE output_feed_logins SET watched_seconds = ?, last_watched_at = ?, '
+                    'watched_since = ? WHERE id = ?', (int(seconds or 0), last, since, login_id))
+    conn.commit()
+    _finish_backfill(conn, cur, _BF_OUTPUT_LOGIN_WATCHED)
+
+
 #: epg_sources as of step 148: owner_account_id nullable, owner_provider_id beside it and
 #: exactly one of the two set, is_account_guide. Frozen here, compiled from the model at the
 #: time; the rebuild test holds step 148's output to this text, and the column list after
@@ -5286,6 +5333,8 @@ SCHEMA_MIGRATIONS = [
      _m163_channel_group_delete_at),
     (164, 'sports_leagues.badge_url: a league\'s badge, its numbered channels\' icon on the IPTV output',
      _m164_sports_league_badge),
+    (165, 'output_feed_logins.watched_seconds + last_watched_at + watched_since: how long each IPTV '
+          'output login has watched, and when it last did', _m165_output_login_watched),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
