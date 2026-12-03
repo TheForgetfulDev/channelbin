@@ -141,8 +141,8 @@ class IptvOutputPageConformanceTests(FeedCase):
     def test_the_settings_card_is_the_settings_pages_own_row(self):
         html = self.render()
         settings = html[html.index('id="of-settings"'):]
-        self.assertEqual(settings.count('<div class="frow"'), 9)
-        self.assertEqual(settings.count('class="fl-desc"'), 9)
+        self.assertEqual(settings.count('<div class="frow"'), 10)
+        self.assertEqual(settings.count('class="fl-desc"'), 10)
         self.assertNotIn('data-tip', settings.split('<script')[0])
 
     def test_off_is_a_banner_with_the_one_primary_action(self):

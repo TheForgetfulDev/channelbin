@@ -332,6 +332,12 @@ def is_enabled(fcfg: dict) -> bool:
     return bool(fcfg.get('enabled'))
 
 
+def sports_logos_on(fcfg: dict) -> bool:
+    """`sports_logos`: a sports channel's icon is its team's or league's badge rather than
+    ChannelBin's own (logo_url, dev/changelog/1857). On unless set to false."""
+    return fcfg.get('sports_logos', True) is not False
+
+
 #: A stream address is built by the player as /live/<username>/<password>/<id>.ts, so neither
 #: half of the login may hold what ends or splits a path.
 LOGIN_BREAKERS = '/?#%\\'
@@ -1153,6 +1159,9 @@ class FeedRow:
     # The category name it arrives with now (output_arrangement.arrange()), which `category`
     # replaced with the one it is placed in: the Arrange page says when the two differ.
     arrives_in: str = ''
+    # A sports channel's icon: the stored name of its team's or league's downloaded badge, '' for
+    # ChannelBin's own (_set_sports_logos, dev/changelog/1857).
+    logo_file: str = ''
 
     def __post_init__(self):
         if not self.sent_name:
@@ -1234,9 +1243,11 @@ def _logo_channel_id(channel) -> Optional[int]:
     return channel.id
 
 
-#: The picture ChannelBin's own channels (Up next, sports) carry. A static file, so an IPTV
-#: player fetches it with no login whether or not the password gate is on.
-OWN_LOGO_PATH = '/static/img/logo/channelbin-favicon/android-chrome-512x512.png'
+#: The picture ChannelBin's own channels carry: Up next and picture-in-picture always, a sports
+#: channel whose badge is off or not downloaded yet. A static file, so an IPTV player fetches it
+#: with no login whether or not the password gate is on.
+OWN_LOGO_FILE = 'img/logo/channelbin-favicon/android-chrome-512x512.png'
+OWN_LOGO_PATH = '/static/' + OWN_LOGO_FILE
 
 
 def logo_url(row: 'FeedRow', base_url: str, login: FeedLogin) -> str:
@@ -1244,7 +1255,13 @@ def logo_url(row: 'FeedRow', base_url: str, login: FeedLogin) -> str:
     for the row's channel (routes/output_feed.py::logo), which serves the cached copy or fetches
     the provider's for it. Never the provider's URL itself, which may carry credentials, and
     never /api/channels/<id>/logo, which the password gate keeps from an IPTV player
-    (dev/changelog/1618). The route's address carries `login`'s own credentials (dev/changelog/1760)."""
+    (dev/changelog/1618). The route's address carries `login`'s own credentials (dev/changelog/1760).
+
+    A sports channel with a downloaded badge (`logo_file`) lists the sports logo route for it
+    (routes/output_feed.py::sports_logo, dev/changelog/1857). The address names the picture, not
+    the channel, so a player that keeps an icon by its address never shows an old one."""
+    if row.kind == KIND_SPORTS and row.logo_file:
+        return f'{base_url}/logo/{login.username}/{login.password}/sports/{row.logo_file}'
     if row.kind in (KIND_UP_NEXT, KIND_SPORTS, KIND_PIP):
         return f'{base_url}{OWN_LOGO_PATH}'
     if row.kind in (KIND_CHANNEL, KIND_GROUP):
@@ -1331,12 +1348,16 @@ def catalog(cfg=None, everything: bool = False, login: Optional[FeedLogin] = Non
     `arrange_for`, a login id, is the Arrange page's view of one login: every row, as with
     `everything`, in that login's arrangement."""
     from .output_arrangement import arrange
+    if cfg is None:
+        from .config import load_config
+        cfg = load_config()
     fcfg = feed_config(cfg)
     accounts = None if everything or login is None else login.accounts
     if arrange_for is None and login is not None and not everything and login.arranged:
         arrange_for = login.feed_login_id
     rows = arrange(guide_rows(fcfg, plays=everything, accounts=accounts) + _own_rows(everything, fcfg),
                    arrange_for)
+    _set_sports_logos(rows, cfg, fcfg)
     if accounts is not None:
         for row in rows:
             row.left_out = left_out_for_login(row, accounts)
@@ -1474,6 +1495,27 @@ def _own_rows(everything: bool, fcfg: dict) -> list:
             category=UP_NEXT_CATEGORY, logo_channel_id=None, row=one, listings_channel_id=None,
             on_output=bool(one.row.on_output)))
     return out
+
+
+def _set_sports_logos(rows, cfg: dict, fcfg: dict):
+    """Give each sports row its badge as its icon (FeedRow.logo_file) while sports_logos_on: a team
+    channel its team's, a league's numbered channel the league's. Up next and picture-in-picture
+    channels keep ChannelBin's (dev/changelog/1857). A badge is listed once its download is
+    recorded, read from the rows and never the folder, so building the list stats no file; a
+    file gone since is the route's to answer. Two queries, none with no sports row."""
+    sports = [r for r in rows if r.kind == KIND_SPORTS]
+    if not sports or not sports_logos_on(fcfg):
+        return
+    from .database import SportsTeam
+    from .sports_images import downloaded_names
+    team_ids = {r.row.row.team_tsdb_id for r in sports if r.row.is_team}
+    team_badges = dict(SportsTeam.query.with_entities(SportsTeam.tsdb_id, SportsTeam.badge_url)
+                       .filter(SportsTeam.tsdb_id.in_(team_ids))) if team_ids else {}
+    pairs = [(r, team_badges.get(r.row.row.team_tsdb_id) if r.row.is_team else r.row.league.badge_url)
+             for r in sports]
+    names = downloaded_names(cfg, [url for _r, url in pairs])
+    for r, url in pairs:
+        r.logo_file = names.get(url, '') if url else ''
 
 
 def categories(rows) -> list:

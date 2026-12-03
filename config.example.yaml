@@ -314,6 +314,8 @@ integrations:
     xmltv_days: 3           # listings depth in xmltv.php
     sports_before_minutes: 60   # a sports channel plays the channel listing its game from this long
     sports_after_minutes: 120   # before the listing starts to this long after it ends (pregame, overtime)
+    sports_logos: true      # a sports channel's icon is its team's or league's badge from TheSportsDB;
+                            # false = ChannelBin's icon on every sports channel
     public: false           # true = it answers on the public port too (public.port below); every
                             # play there goes through ChannelBin whatever `mode` says
 

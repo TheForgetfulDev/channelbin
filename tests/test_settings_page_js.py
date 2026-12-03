@@ -367,7 +367,8 @@ def _feed_gated():
     out = {f'{of}.{leaf}': off for leaf in ('mode', 'accounts', 'reserve_seconds', 'buffer_mb',
                                              'max_viewers', 'idle_seconds',
                                              'max_session_hours', 'xmltv_days',
-                                             'sports_before_minutes', 'sports_after_minutes')}
+                                             'sports_before_minutes', 'sports_after_minutes',
+                                             'sports_logos')}
     out[f'{of}.held_seats'] = f'{off} and How the IPTV player gets the stream is Proxy'
     return out
 

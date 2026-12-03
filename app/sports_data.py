@@ -787,6 +787,8 @@ def _apply_league(row, league, answer, offset, now):
     raw = answer.rows[0]
     league.name = _text(raw.get('strLeague')) or league.name
     league.sport = _text(raw.get('strSport')) or league.sport
+    # As sent, None included: a badge TheSportsDB dropped goes, and the daily prune takes its file.
+    league.badge_url = _text(raw.get('strBadge'))
     if row.last_at is None:
         # A league added from a team search has only its name to go on until this first call.
         known = json.loads(league.match_terms or '[]')
@@ -1218,7 +1220,7 @@ def _league_payload(raw: dict) -> dict:
     tsdb_id = _int(raw.get('idLeague'))
     return {'tsdb_id': tsdb_id, 'name': _text(raw.get('strLeague')) or str(tsdb_id),
             'sport': _text(raw.get('strSport')), 'season': _text(raw.get('strCurrentSeason')),
-            'terms': _seed_terms(raw)}
+            'terms': _seed_terms(raw), 'badge_url': _text(raw.get('strBadge'))}
 
 
 def lookup_league(tsdb_id: int) -> dict:
@@ -1346,7 +1348,7 @@ def follow_league(payload: dict, team_ids: list = None, checked: list = None) ->
     league = SportsLeague.query.filter_by(tsdb_id=payload['tsdb_id']).first()
     if league is None:
         league = SportsLeague(tsdb_id=payload['tsdb_id'], name=payload['name'], sport=payload.get('sport'),
-                              current_season=payload.get('season'),
+                              current_season=payload.get('season'), badge_url=payload.get('badge_url'),
                               match_terms=json.dumps(with_known_terms(payload['tsdb_id'], payload.get('terms') or [])),
                               created_at=now)
         db.session.add(league)
