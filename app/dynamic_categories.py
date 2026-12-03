@@ -93,6 +93,10 @@ def clean_search(raw_params: str) -> tuple:
     if state.grain != GRAIN_CHANNELS:
         raise Refused('A category holds channels, so it needs a Channels search. A Programs search '
                       'would change every hour as programs start and end.')
+    if state.filter_for('catchange') is not None:
+        raise Refused('A category cannot be made from one line of a category\'s history: the line is '
+                      'deleted after 90 days and the category would empty with it. Search for the '
+                      'channels by name, category or tag instead.')
     if not state.q.strip() and not any(f.values or f.ex for f in state.filters):
         raise Refused('Type something to search for or add a filter first: a category of every '
                       'channel you have is not one a player could use.')
@@ -530,6 +534,53 @@ def why_not_sent(member_id: int, fetched_at) -> str:
     return text
 
 
+# ── History ────────────────────────────────────────────────────────────────────────────────
+
+#: How long a history line is kept (17.11).
+HISTORY_KEEP_DAYS = 90
+#: What happened to a channel in a history line, in words, by its kind.
+CHANGE_WORDS = {DYNAMIC_CHANGE_JOINED: 'Joined', DYNAMIC_CHANGE_LEFT: 'Left',
+                DYNAMIC_CHANGE_UNDER: 'Under the bar', DYNAMIC_CHANGE_WAITING: 'Waiting for a check',
+                DYNAMIC_CHANGE_NO_MATCH: 'No longer matches'}
+
+
+def history(category_id: int, limit: int = 30) -> tuple:
+    """(the newest `limit` history lines of a category, how many it has in all). Two queries."""
+    q = OutputCategoryChange.query.filter(OutputCategoryChange.category_id == category_id)
+    lines = q.order_by(OutputCategoryChange.at.desc(), OutputCategoryChange.id.desc()).limit(limit).all()
+    return lines, q.count()
+
+
+def change_rows(change_id: int, limit: int = 200) -> tuple:
+    """(the line, its first `limit` channels by kind then name, how many it names). None for a
+    line that is gone."""
+    line = db.session.get(OutputCategoryChange, change_id)
+    if line is None:
+        return None
+    q = OutputCategoryChangeRow.query.filter(OutputCategoryChangeRow.change_id == change_id)
+    rows = q.order_by(OutputCategoryChangeRow.kind, db.func.lower(OutputCategoryChangeRow.name),
+                      OutputCategoryChangeRow.id).limit(limit).all()
+    return line, rows, q.count()
+
+
+def prune_history(keep_days: int = HISTORY_KEEP_DAYS, now: datetime = None) -> int:
+    """Delete history lines older than `keep_days`, with their rows. Its own commit. How many
+    lines went. Called by the nightly database maintenance."""
+    from datetime import timedelta
+    cutoff = (now or datetime.utcnow()) - timedelta(days=keep_days)
+
+    @retry_on_locked()
+    def _prune_and_commit():
+        old = db.session.query(OutputCategoryChange.id).filter(OutputCategoryChange.at < cutoff)
+        OutputCategoryChangeRow.query.filter(OutputCategoryChangeRow.change_id.in_(old.scalar_subquery())).delete(
+            synchronize_session=False)
+        n = OutputCategoryChange.query.filter(OutputCategoryChange.at < cutoff).delete(synchronize_session=False)
+        db.session.commit()
+        return n
+
+    return _prune_and_commit()
+
+
 # ── Teardown ───────────────────────────────────────────────────────────────────────────────
 
 def _member_feed_ids(member_ids) -> list:
@@ -541,12 +592,16 @@ def forget_channels(channel_ids, reason: str = REASON_DELETED) -> int:
     """Channels are being deleted: write a `deleted` history line in each category where one
     was sent, then delete their member rows and take the members' feed ids out of every login's
     channel list (17.12). Channel ids are reused, so a row left behind would hand the next
-    channel with that id this one's feed id. Called inside the unit that deletes the channels,
-    while their rows still exist; mutates without committing. How many member rows went."""
+    channel with that id this one's feed id, and a history row that kept the id would name that
+    next channel: every history row of these channels keeps its name and loses its id. Called
+    inside the unit that deletes the channels, while their rows still exist; mutates without
+    committing. How many member rows went."""
     from .output_feed import forget_lineup_ids
     gone = []
     for chunk in _chunks(channel_ids):
         gone += OutputDynamicMember.query.filter(OutputDynamicMember.channel_id.in_(chunk)).all()
+        OutputCategoryChangeRow.query.filter(OutputCategoryChangeRow.channel_id.in_(chunk)).update(
+            {OutputCategoryChangeRow.channel_id: None}, synchronize_session=False)
     if not gone:
         return 0
     names = {}
@@ -556,8 +611,9 @@ def forget_channels(channel_ids, reason: str = REASON_DELETED) -> int:
     by_cat = {}
     for member in gone:
         if member.sent:
+            # With no id: the channel is gone when this commits.
             by_cat.setdefault(member.category_id, []).append(
-                (DYNAMIC_CHANGE_LEFT, member.channel_id, names.get(member.channel_id), reason))
+                (DYNAMIC_CHANGE_LEFT, None, names.get(member.channel_id) or f'channel #{member.channel_id}', reason))
     for category_id, changes in sorted(by_cat.items()):
         _write_change(category_id, now, DYNAMIC_TRIGGER_DELETED, '', changes)
     if by_cat:
@@ -601,10 +657,11 @@ def forget_category(category_id: int) -> int:
     in every login's channel list) and its history go with it (17.12). Called inside
     output_arrangement.delete_category()'s unit; mutates without committing. How many channels
     a player was sent from it."""
-    from .output_feed import forget_lineup_ids
+    from .output_feed import category_pick, forget_lineup_ids
     members = db.session.query(OutputDynamicMember.id, OutputDynamicMember.sent).filter(
         OutputDynamicMember.category_id == category_id).all()
-    forget_lineup_ids(_member_feed_ids(i for i, _s in members))
+    # Its members' own ids, and the pick of the category whole (output_feed.category_pick()).
+    forget_lineup_ids(_member_feed_ids(i for i, _s in members) + [category_pick(category_id)])
     lines = db.session.query(OutputCategoryChange.id).filter(OutputCategoryChange.category_id == category_id)
     OutputCategoryChangeRow.query.filter(OutputCategoryChangeRow.change_id.in_(lines.scalar_subquery())).delete(
         synchronize_session=False)

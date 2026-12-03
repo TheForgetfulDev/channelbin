@@ -355,7 +355,7 @@
   async function refresh() {
     let doc;
     try {
-      doc = await swapFromServer(['.gd-head', '#ct-bar', '#ct-note', '#ct-fills']);
+      doc = await swapFromServer(['.gd-head', '#ct-bar', '#ct-note', '#ct-fills', '#ct-history']);
     } catch (err) {
       followHref(null, listUrl());
       return;
@@ -582,6 +582,26 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     });
   }
 
+  // A line of the history, opened: the channels it names with the reason for each, fetched the
+  // first time it is opened.
+  async function toggleHistory(t) {
+    const row = t.closest('[data-change]');
+    const box = row.querySelector('[data-hist-rows]');
+    const open = box.hidden;
+    t.setAttribute('aria-expanded', String(open));
+    box.hidden = !open;
+    if (!open || box.dataset.loaded) return;
+    try {
+      const res = await jsonFetch(`/api/iptv-output/arrange/changes/${row.dataset.change}`);
+      const lines = res.rows.map((r) => `<div class="gd-sub"><strong>${escHtml(r.label)}:</strong> ${escHtml(r.name)}${r.reason ? ` <span class="text-muted">(${escHtml(r.reason)})</span>` : ''}</div>`);
+      if (res.total > res.rows.length) lines.push(`<div class="gd-sub text-muted">And ${res.total - res.rows.length} more. The counts above open a search of them all.</div>`);
+      box.innerHTML = lines.join('');
+      box.dataset.loaded = '1';
+    } catch (err) {
+      fail(err);
+    }
+  }
+
   function askDelete() {
     if (cat().dynamic) { askDeleteDynamic(); return; }
     const c = cat();
@@ -670,6 +690,7 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
     'member-out': (t) => setLeftOut(t, true),
     'member-in': (t) => setLeftOut(t, false),
     'dyn-refresh': (t) => runSearchNow(t),
+    'hist-open': (t) => toggleHistory(t),
     'ct-order-dir': (t) => setItemSort(byId('ct-order').value, -Number(t.dataset.dir)),
   };
 

@@ -476,9 +476,48 @@ def league_pick(league_id: int) -> int:
     return -int(league_id)
 
 
+#: Where the picks of a whole dynamic category start, below every league pick: a league's id
+#: never reaches it, and no feed id is negative (DESIGN-output-feed.md 17.10).
+CATEGORY_PICK_BASE = 1_000_000_000
+
+
+def category_pick(category_id: int) -> int:
+    """What a lineup stores for every channel of dynamic category `category_id`, the ones it
+    holds now and any that join later (dev/changelog/1870): a login with a narrowed list would
+    otherwise never get a channel that joins tomorrow, since its feed id is new. Never the key
+    the arrangement places a row by."""
+    return -(CATEGORY_PICK_BASE + int(category_id))
+
+
 def picked_league(key: int) -> Optional[int]:
-    """The league a stored lineup key picks whole (league_pick()), None for a feed row's key."""
-    return -key if key < 0 else None
+    """The league a stored lineup key picks whole (league_pick()), None for a feed row's key
+    and for a dynamic category's pick."""
+    return -key if -CATEGORY_PICK_BASE < key < 0 else None
+
+
+def picked_category(key: int) -> Optional[int]:
+    """The dynamic category a stored lineup key picks whole (category_pick()), else None."""
+    return -key - CATEGORY_PICK_BASE if key < -CATEGORY_PICK_BASE else None
+
+
+def members_by_category(category_ids) -> dict:
+    """{dynamic category id: [feed ids of every channel its search has matched]}, sent or not,
+    for `category_ids` (every one for None). Every row and not only the ones sent: what a
+    player is sent is the catalog's to say, and a channel that left stays one of the login's so
+    its tune-in is answered by the rule for a channel that left (_left_dynamic), not as a
+    channel outside its list. One query."""
+    from . import db
+    from .database import OutputDynamicMember
+    q = db.session.query(OutputDynamicMember.category_id, OutputDynamicMember.id)
+    if category_ids is not None:
+        ids = sorted(set(category_ids))
+        if not ids:
+            return {}
+        q = q.filter(OutputDynamicMember.category_id.in_(ids))
+    out = {}
+    for category_id, member_id in q:
+        out.setdefault(category_id, []).append(feed_id_for_dynamic(member_id))
+    return out
 
 
 def numbered_by_league(league_ids) -> dict:
@@ -499,16 +538,25 @@ def numbered_by_league(league_ids) -> dict:
     return out
 
 
-def _with_leagues(keys: frozenset, numbered: Optional[dict] = None) -> frozenset:
+def _with_leagues(keys: frozenset, numbered: Optional[dict] = None, members: Optional[dict] = None) -> frozenset:
     """`keys` with each league pick's numbered channels added (numbered_by_league(), asked here
-    when `numbered` is None and only when a league is picked). The pick itself stays in, so the
-    Choose channels dialog still reads it."""
-    leagues = {picked_league(k) for k in keys if k < 0}
-    if not leagues:
+    when `numbered` is None and only when a league is picked), and each dynamic category pick's
+    channels (members_by_category(), the same way with `members`). The pick itself stays in, so
+    the Choose channels dialog still reads it."""
+    leagues = {picked_league(k) for k in keys if k < 0} - {None}
+    categories = {picked_category(k) for k in keys if k < 0} - {None}
+    if not leagues and not categories:
         return keys
-    if numbered is None:
-        numbered = numbered_by_league(leagues)
-    return keys | frozenset(f for league_id in leagues for f in numbered.get(league_id, ()))
+    out = set(keys)
+    if leagues:
+        if numbered is None:
+            numbered = numbered_by_league(leagues)
+        out.update(f for league_id in leagues for f in numbered.get(league_id, ()))
+    if categories:
+        if members is None:
+            members = members_by_category(categories)
+        out.update(f for category_id in categories for f in members.get(category_id, ()))
+    return frozenset(out)
 
 
 #: What the Choose channels dialog says a login gets (output_feed_view.lineup_choices): every
@@ -526,7 +574,7 @@ def _stored_ids(raw) -> frozenset:
     return frozenset(lineup_key(int(i)) for i in ids)
 
 
-def lineup_of(row, numbered: Optional[dict] = None) -> Optional[frozenset]:
+def lineup_of(row, numbered: Optional[dict] = None, members: Optional[dict] = None) -> Optional[frozenset]:
     """An OutputFeedLogin's lineup: its stored feed ids, or None for everything, with a league
     picked whole standing for each numbered channel it has now (_with_leagues(); `numbered` is
     numbered_by_league() when a caller reads many logins). A value that does not read as a list
@@ -536,14 +584,14 @@ def lineup_of(row, numbered: Optional[dict] = None) -> Optional[frozenset]:
     try:
         if getattr(row, 'lineup_except', None) is not None:
             _stored_ids(row.lineup_except)
-        return None if raw is None else _with_leagues(_stored_ids(raw), numbered)
+        return None if raw is None else _with_leagues(_stored_ids(raw), numbered, members)
     except (TypeError, ValueError) as exc:
         log.warning('IPTV output: login %s has a channel list that cannot be read (%s), so it '
                     'gets no channels until its channels are chosen again', row.username, exc)
         return frozenset()
 
 
-def excluded_of(row, numbered: Optional[dict] = None) -> frozenset:
+def excluded_of(row, numbered: Optional[dict] = None, members: Optional[dict] = None) -> frozenset:
     """An OutputFeedLogin's channels left out (`lineup_except`) as lineup keys, empty for none,
     a league left out whole standing for each numbered channel it has now, as in lineup_of(). A
     value that cannot be read is empty here and narrows the login to nothing in lineup_of(),
@@ -552,7 +600,7 @@ def excluded_of(row, numbered: Optional[dict] = None) -> frozenset:
     if raw is None:
         return frozenset()
     try:
-        return _with_leagues(_stored_ids(raw), numbered)
+        return _with_leagues(_stored_ids(raw), numbered, members)
     except (TypeError, ValueError):
         return frozenset()
 
@@ -652,9 +700,17 @@ def lineup_problem(value, leaving_out: bool = False) -> tuple:
     ids = set()
     for v in value:
         if isinstance(v, bool) or not isinstance(v, int) or v == 0:
-            return None, 'Every channel must be a feed id, or a league picked whole.'
+            return None, 'Every channel must be a feed id, or a league or a searched category picked whole.'
         ids.add(lineup_key(v))
-    leagues = {picked_league(k) for k in ids if k < 0}
+    categories = {picked_category(k) for k in ids if k < 0} - {None}
+    if categories:
+        from . import db
+        from .database import OutputDynamicCategory
+        there = {i for (i,) in db.session.query(OutputDynamicCategory.category_id).filter(
+            OutputDynamicCategory.category_id.in_(sorted(categories)))}
+        if categories - there:
+            return None, 'One of the categories picked no longer exists. Open the list again and save.'
+    leagues = {picked_league(k) for k in ids if k < 0} - {None}
     if leagues:
         # A league's id is reused after it is deleted (dev/changelog/1797), so a pick of one
         # that is not there now would hand the next league its place in the list.

@@ -30,7 +30,8 @@ from .database import (DYNAMIC_IN, DYNAMIC_NO_MATCH, DYNAMIC_SORTS, DYNAMIC_TRIG
 from .fmt_utils import counted, join_labels
 from .output_arrangement import (NAME_MAX, Arrangement, category_name, item_sorts_of, logins_with_own,
                                  renamable, sent_names_now, source_key)
-from .output_feed_view import KIND_TEXT, RowFacts, feed_state, numbered_summary, seen_sessions
+from .output_feed_view import (KIND_TEXT, RowFacts, channel_url_maker, feed_state, numbered_summary,
+                               seen_sessions)
 from .tz_utils import format_local
 
 #: Where a channel stands on the output (_status()), each named: sent and playable, sent and a
@@ -78,6 +79,9 @@ DYNAMIC_STATUS_WORDS = {
 _TRIGGER_WORDS = {DYNAMIC_TRIGGER_SYNC: 'after an account sync', DYNAMIC_TRIGGER_EPG: 'after a guide import',
                   DYNAMIC_TRIGGER_CHECK: 'after a health check', DYNAMIC_TRIGGER_HOURLY: 'on the hour',
                   DYNAMIC_TRIGGER_EDIT: 'when you changed it', DYNAMIC_TRIGGER_DELETED: 'when a channel was deleted'}
+
+#: How many of a dynamic category's channels the list page draws under its row.
+LIST_ROWS = 200
 
 #: Who sends a category now (_origin()), with the icon its row carries.
 ORIGIN_SEARCH = 'search'
@@ -192,7 +196,8 @@ def channel_counts(rows: list, facts: dict) -> dict:
     """What a list of catalog rows sends, counted as Channels on the IPTV output counts it
     (16.10), for its chips and line and for the IPTV Output page's summary alike: `listed`, the
     channel numbers a player lists (a league's numbers and a swapped copy each count), in
-    `categories` (by id: two sent under one name are two), and over the items a page shows as one
+    `categories` (by id: two sent under one name are two), `by_search` of them in a category a
+    search fills, and over the items a page shows as one
     row, `all` of them, the `hidden` ones (Off the output or Category hidden) and the `problem` ones
     (Cannot play). `facts` is {feed id: RowFacts.view()}."""
     items = {}
@@ -203,11 +208,14 @@ def channel_counts(rows: list, facts: dict) -> dict:
     statuses = [_status(group, facts[group[0].feed_id])[0] for group in items.values()]
     offered = [r for r in rows if r.offered]
     listed, categories = len(offered), len({r.category_id for r in offered})
-    counts = {'all': len(statuses), 'listed': listed, 'categories': categories,
+    by_search = sum(1 for r in offered if r.kind == output_feed.KIND_DYNAMIC)
+    counts = {'all': len(statuses), 'listed': listed, 'categories': categories, 'by_search': by_search,
               'hidden': sum(1 for st in statuses if st in (STATUS_OFF, STATUS_CATHID)),
               'problem': sum(1 for st in statuses if st == STATUS_PROBLEM)}
     counts['words'] = {
         'listed': f"{counted(listed, 'channel')} in {counted(categories, 'category', 'categories')}",
+        # A search's channels are counted apart from the TV Guide's and ChannelBin's own (17.14).
+        'by_search': counted(by_search, 'channel') if by_search else '',
         'hidden': counted(counts['hidden'], 'channel'), 'problem': counted(counts['problem'], 'channel')}
     return counts
 
@@ -370,7 +378,11 @@ def _member_item(member, ch, row, ctx: dict) -> dict:
     renamed, moved or switched, and its menu leaves it out or puts it back (`member`)."""
     view = ctx['facts'][row.feed_id] if row is not None else None
     status, why = _member_status(member, row, view)
-    account = _account(ctx['accounts'].get(ch.account_id))
+    # One account view for all its channels: building it per row is a url_for() per row.
+    views = ctx['account_views']
+    if ch.account_id not in views:
+        views[ch.account_id] = _account(ctx['accounts'].get(ch.account_id))
+    account = views[ch.account_id]
     plays = {'text': '', 'sub': '', 'channel': None, 'account': account, 'warn': False, 'how': '', 'how_tip': ''}
     if view is not None:
         plays.update(how=view['how'], how_tip=view['how_tip'])
@@ -383,7 +395,7 @@ def _member_item(member, ch, row, ctx: dict) -> dict:
         'id': 0, 'member': member.id, 'feed_id': output_feed.feed_id_for_dynamic(member.id),
         'name': ch.name, 'real': ch.name, 'everyone': ch.name, 'renamed': False, 'renamed_all': False,
         'renamable': False, 'kind': output_feed.KIND_DYNAMIC, 'kind_label': 'Channel', 'kind_text': 'Channel',
-        'url': url_for('channels.channel_detail', channel_id=ch.id),
+        'url': ctx['channel_url'](ch.id),
         'num': str(num) if num else '', 'num_sort': num or None, 'sent': 1 if num else 0,
         'status': status, 'why': why, 'score': ch.health_score, 'plays': plays,
         'switch': {'feed': 0, 'on': False, 'can': False, 'tip': ''},
@@ -412,7 +424,7 @@ def _sent_item(row, ctx: dict) -> dict:
     num = row.num if row.offered else 0
     return {'id': 0, 'feed_id': row.feed_id, 'name': row.name, 'real': row.name, 'renamed': False,
             'kind': row.kind, 'kind_label': 'Channel', 'kind_text': 'Channel',
-            'url': url_for('channels.channel_detail', channel_id=row.row.id),
+            'url': view['url'],
             'num': str(num) if num else '', 'num_sort': num or None, 'sent': 1 if num else 0,
             'status': status, 'why': why, 'watching': view['watching'], 'own_cat': False,
             'hay': row.name.lower()}
@@ -478,6 +490,38 @@ def _dynamic_page(cat, dyn, ctx: dict) -> dict:
     out['copies_url'] = f'{base}?{urlencode(dynamic_categories.with_standing(state, show_duplicates=True).to_params(explicit=True))}'
     out['hidden_url'] = f'{base}?{urlencode(wide.to_params(explicit=True))}'
     return out
+
+
+def _history_view(cat, ctx: dict) -> dict:
+    """A dynamic category's history for its page (17.11): one line per refresh that changed
+    anything, newest first, each count a link to a search of exactly those channels. Two
+    queries; a line's channels are fetched when it is opened."""
+    from urllib.parse import urlencode
+    from . import dynamic_categories
+    from .channel_search import catchange_url_params
+    from .database import (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_NO_MATCH,
+                           DYNAMIC_CHANGE_WAITING)
+    base = url_for('channels.channel_browser')
+    lines, total = dynamic_categories.history(cat.id)
+    out = []
+    for line in lines:
+        counts = []
+        for kind, n, one, many in ((DYNAMIC_CHANGE_JOINED, line.joined, 'joined', 'joined'),
+                                   (DYNAMIC_CHANGE_LEFT, line.left, 'left', 'left'),
+                                   (DYNAMIC_CHANGE_WAITING, line.new_waiting, 'new match waiting for a check',
+                                    'new matches waiting for a check'),
+                                   (DYNAMIC_CHANGE_NO_MATCH, line.no_longer_match, 'no longer matches',
+                                    'no longer match')):
+            if n:
+                counts.append({'text': f'{n} {one if n == 1 else many}',
+                               'url': f'{base}?{urlencode(catchange_url_params(line.id, kind))}'})
+        why = _TRIGGER_WORDS.get(line.trigger, '')
+        if line.trigger_label:
+            why = f'after {line.trigger_label}' if line.trigger in (DYNAMIC_TRIGGER_SYNC, DYNAMIC_TRIGGER_EPG) \
+                else f'{why}: {line.trigger_label}' if why else line.trigger_label
+        out.append({'id': line.id, 'when': format_local(line.at, 'datetime', tz=ctx['tz'], h24=ctx['h24']),
+                    'why': why, 'counts': counts})
+    return {'lines': out, 'total': total, 'keep_days': dynamic_categories.HISTORY_KEEP_DAYS}
 
 
 def _logins_summary(arr_login_id) -> list:
@@ -594,6 +638,7 @@ def _build(cfg: dict, login_id=None) -> dict:
         dyn_counts.setdefault(cat_id, {})[(state, bool(left_out))] = n
     ctx = {'arr': arr, 'login': login, 'provider': provider, 'leagues': leagues, 'tz': row_facts.tz,
            'h24': row_facts.h24, 'accounts': row_facts.accounts, 'dyn_rows': dyn_rows, 'dyn_counts': dyn_counts,
+           'account_views': {}, 'channel_url': channel_url_maker(),
            'held': held, 'login_held': login_held, 'moved_cats': moved_cats, 'facts': facts}
     views = [_category_view(cats_by_id[cat_id], by_cat.get(cat_id, []), ctx) for cat_id in cat_ids]
     # A category this answer made up for an unrecorded row (arrange()) is shown last, as it sends.
@@ -615,7 +660,12 @@ def _build(cfg: dict, login_id=None) -> dict:
     for n, view in enumerate(recorded):
         view['first'], view['last'] = n == 0, n == len(recorded) - 1
     who = (login.name or login.username) if login is not None else ''
+    # The list page's chips find channels among the rows it draws, so they count those rows:
+    # every row but the ones past LIST_ROWS in a dynamic category.
+    past = {r.feed_id for mine in dyn_rows.values() for r in mine[LIST_ROWS:]}
+    drawn = channel_counts([r for r in rows if r.feed_id not in past], facts) if past else None
     return {'arr': arr, 'login_row': login, 'who': who, 'login_missing': login_missing, 'ctx': ctx,
+            'drawn_counts': drawn,
             'categories': views, 'unrecorded': unrecorded, 'sent_everyone': sent_everyone,
             'counts': channel_counts(rows, facts)}
 
@@ -661,6 +711,9 @@ def arrange_context(cfg: dict, login_id=None) -> dict:
     build = _build(cfg, login_id)
     views = build['categories']
     counts = build['counts']
+    if build['drawn_counts'] is not None:
+        counts = dict(counts, all=build['drawn_counts']['all'], hidden=build['drawn_counts']['hidden'],
+                      problem=build['drawn_counts']['problem'])
     sent = sum(c['sent'] for c in views)
     sent_categories = sum(1 for c in views if c['sent'])
     whose = f"{build['who']}'s" if build['login_row'] is not None else 'a'
@@ -717,7 +770,7 @@ def category_context(cfg: dict, category_id: int, login_id=None):
             'login': common['login'], 'name_max': NAME_MAX,
             'status_words': {k: list(v) for k, v in STATUS_WORDS.items()}}
     return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note=sort_note, boot=boot,
-                fills=None)
+                fills=None, history=None)
 
 
 def _dynamic_context(build: dict, view: dict, views: list, cat) -> dict:
@@ -752,7 +805,8 @@ def _dynamic_context(build: dict, view: dict, views: list, cat) -> dict:
             'categories': [{'id': c['id'], 'name': c['name']} for c in views],
             'login': common['login'], 'name_max': NAME_MAX,
             'status_words': {k: list(v) for k, v in DYNAMIC_STATUS_WORDS.items()}}
-    return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note='', boot=boot, fills=fills)
+    return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note='', boot=boot, fills=fills,
+                history=_history_view(cat, ctx))
 
 
 def _category_badge(view: dict, login) -> dict:
@@ -786,8 +840,10 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
     if dynamic:
         # The channels it sends, in the order a player gets them; its own page lists the rest
         # too (category_context()).
+        # The list page draws only the first LIST_ROWS of them (a category can send thousands):
+        # the counts are of every row, and its own page lists them all.
         mine = ctx['dyn_rows'].get(cat.id, [])
-        items = [_sent_item(r, ctx) for r in mine]
+        items = [_sent_item(r, ctx) for r in mine[:LIST_ROWS]]
         groups = [(None, [r]) for r in mine]
     else:
         items = [_item_view(rows, arr.items.get(key) if isinstance(key, int) else None, ctx, moved_here)
@@ -877,8 +933,16 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
                 f"Not sent: {counted(matching, 'channel')} found, none on the output"
         if left_out:
             meta += f' · {left_out} left out'
-    problem = any(it['status'] == STATUS_PROBLEM for it in items)
+        if len(items) < len(groups):
+            meta += f' · first {len(items)} listed here'
+    # Over every row for a dynamic category, whose `items` may be only the first LIST_ROWS.
+    problem = (any(r.offered and ctx['facts'][r.feed_id]['problem'] for r in all_rows) if dynamic
+               else any(it['status'] == STATUS_PROBLEM for it in items))
     health = 'st-none' if not nums else 'st-warn' if view['gone'] or problem else 'st-ok'
+    view['listed_all'] = not dynamic or len(items) == len(groups)
+    view['total_rows'] = len(groups)
+    # Over every row, not only the ones listed: hiding the category cuts them all.
+    view['watching'] = sum(ctx['facts'][r.feed_id]['watching'] for r in all_rows)
     view.update({'items': items, 'sent': len(nums), 'would': would, 'range': _span(nums), 'meta': meta,
                  'health': health, 'differs': join_labels(differs) if differs else '', 'shares_name': False,
                  'first': False, 'last': False,

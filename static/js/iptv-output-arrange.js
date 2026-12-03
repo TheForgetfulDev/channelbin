@@ -83,7 +83,9 @@
     const open = $('.grp-mnote a', detail);
     if (sorted.length > PREVIEW) {
       more.hidden = false;
-      more.innerHTML = `Showing ${PREVIEW} of ${sorted.length}.${open ? ` <a href="${escHtml(open.getAttribute('href'))}">Open ${escHtml(row.dataset.name)}</a> for all of them.` : ''}`;
+      // A category drawn only in part says its whole count, which its row holds.
+      const total = row.dataset.capped === '1' && !hits ? Number(row.dataset.sent) : sorted.length;
+      more.innerHTML = `Showing ${PREVIEW} of ${total}.${open ? ` <a href="${escHtml(open.getAttribute('href'))}">Open ${escHtml(row.dataset.name)}</a> for all of them.` : ''}`;
     } else if (!sorted.length) {
       more.hidden = false;
       more.textContent = 'Nothing in it is on the output right now.';

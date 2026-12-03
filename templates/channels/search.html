@@ -390,6 +390,9 @@ window.CHANNEL_SEARCH_CONFIG = {
   {# The rule action context, RESOLVED - null when `rule` named a rule that no longer exists,
      which drops the context exactly as a stale replace_rec is dropped. #}
   ruleCtx: {{ rule_ctx | tojson }},
+  {# The lines of a dynamic IPTV output category's history a link narrowed to (f.catchange),
+     named from the database, with how many of each line's channels no longer exist. #}
+  catchangeLabels: {{ catchange_labels | tojson }},
   {# The IPTV output category action context, resolved the same way. #}
   outCatCtx: {{ outcat_ctx | tojson }},
   outCat: {

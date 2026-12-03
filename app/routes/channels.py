@@ -397,6 +397,38 @@ def _outcat_context():
             'url': url_for('iptv_output.arrange_category_page', category_id=cat.id)}
 
 
+def _catchange_labels():
+    """{`f.catchange` value: {'name', 'gone'}} for this visit's URL: what the chip of a dynamic
+    IPTV output category's history link says, from the database and never the URL
+    (dev/changelog/1870). `gone` is how many of the line's channels no longer exist, which the
+    count line says, since the search can only show the ones that do. A line that was pruned
+    is left out and the chip says so."""
+    from ..channel_search import catchange_parts
+    from ..database import Channel, OutputCategory, OutputCategoryChange, OutputCategoryChangeRow
+    from ..tz_utils import format_local
+    from ..dynamic_categories import CHANGE_WORDS
+    out = {}
+    for value in sorted({v for k in ('f.catchange', 'x.catchange') for v in request.args.getlist(k)}):
+        parts = catchange_parts(value)
+        if parts is None:
+            continue
+        line = db.session.get(OutputCategoryChange, parts[0])
+        if line is None:
+            continue
+        cat = db.session.get(OutputCategory, line.category_id)
+        named = OutputCategoryChangeRow.query.filter_by(change_id=parts[0], kind=parts[1])
+        total = named.count()
+        there = (db.session.query(db.func.count(Channel.id))
+                 .filter(Channel.id.in_(named.with_entities(OutputCategoryChangeRow.channel_id)
+                                        .filter(OutputCategoryChangeRow.channel_id.isnot(None)).scalar_subquery()))
+                 .scalar())
+        out[value] = {'name': f"{cat.name if cat is not None else 'A category'}: "
+                              f"{CHANGE_WORDS.get(parts[1], parts[1]).lower()}, "
+                              f"{format_local(line.at, 'datetime')}",
+                      'gone': max(0, total - (there or 0)), 'total': total}
+    return out
+
+
 def _outcat_name_max() -> int:
     from ..output_arrangement import NAME_MAX
     return NAME_MAX
@@ -508,6 +540,7 @@ def _channel_search_page_context():
         'rule_ctx': _rule_context(),
         'outcat_ctx': _outcat_context(),
         'outcat_name_max': _outcat_name_max(),
+        'catchange_labels': _catchange_labels(),
         'event_labels': _event_labels(),
         # "Create rule from this search..." (static/js/auto-rule-modal.js): the cap a rule
         # without its own runs under, and the verdict wording its first-check toast uses.

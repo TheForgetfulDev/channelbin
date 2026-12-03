@@ -514,7 +514,11 @@ keeps one copy of each stream and never holds a hidden channel. A channel that l
 is watching keeps playing, and drops off the IPTV player's list the next time the player refreshes
 it; one that comes back later is the same channel to the player. **Players get them by** orders
 its channels by name, date added or health score, and the category itself can be renamed, moved
-and hidden like any other.
+and hidden like any other. Its **History** card has a line for each time the search ran and
+something changed: how many channels joined, left or stopped matching, and after which sync or
+guide import. A count opens Search Channels on exactly those channels, and the arrow lists them
+with the reason for each. In **Choose channels**, a category a search fills is one choice, so a
+login that has it also gets the channels that join later.
 
 A recording always wins. In the default **Proxy** mode ChannelBin holds the provider connection
 for the IPTV player, and when a recording needs it a group or sports channel moves to another of its

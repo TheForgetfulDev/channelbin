@@ -425,6 +425,12 @@ DIMENSIONS = (
     # event, by its id (dev/changelog/1539). Programs only - a channel is not a game - and
     # hidden, since it is reached from that page and never picked from a rail.
     Dimension('event', 'Event', hidden=True, grain=GRAIN_AIRINGS),
+    # What a line of a dynamic IPTV output category's history links to: the channels that
+    # joined, left or stopped matching in one refresh, as `<change id>.<kind>`
+    # (DESIGN-output-feed.md 17.11, dev/changelog/1870). Channels only, and hidden: it is
+    # reached from that history and never picked from a rail. No id list in the address, so a
+    # change of 400 channels is still a short link.
+    Dimension('catchange', 'Category change', hidden=True, grain=GRAIN_CHANNELS),
 )
 DIMENSION_BY_KEY = {d.key: d for d in DIMENSIONS}
 #: Every non-hidden dimension, in registry order, across both grains. `dimensions_for()` is
@@ -1308,6 +1314,8 @@ def describe_value(key: str, value: str, *, account_names=None, channel_names=No
         return LISTINGS_PHRASES[value]['label'] if value in LISTINGS_PHRASES else value
     if key == 'event':
         return f'TheSportsDB event #{value}'
+    if key == 'catchange':
+        return f'IPTV output category change #{value}'
     return value
 
 
@@ -2321,6 +2329,39 @@ def _mark_predicate(value: str):
                            f'{", ".join(MARK_VALUES)}')
 
 
+def catchange_url_params(change_id: int, kind: str) -> list:
+    """The parameters of the search showing one history line's channels of one kind: the
+    `catchange` filter alone, with every "Show ..." option on, so a channel that left because it
+    was hidden, is a duplicate or has no listings is still among them."""
+    shown = frozenset(s.key for s in STANDING_OPTIONS
+                      if s.key.startswith('show') and s.grain in ('', GRAIN_CHANNELS))
+    state = SearchState(filters=(DimensionFilter('catchange', (f'{change_id}.{kind}',), ()),), standing=shown)
+    return state.to_params(explicit=True)
+
+
+def catchange_parts(value: str):
+    """(change id, kind) of a `catchange` value, `<change id>.<kind>`, or None when it is not one."""
+    from .database import DYNAMIC_CHANGE_KINDS
+    head, _, kind = (value or '').partition('.')
+    if not head.isdecimal() or kind not in DYNAMIC_CHANGE_KINDS:
+        return None
+    return int(head), kind
+
+
+def _catchange_predicate(value: str):
+    """"Is this channel one that one line of a dynamic category's history names, under this
+    kind". A value that is not a line and a kind matches nothing, like an unknown channel id. A
+    channel deleted since is not a row to find, which the page's count line says."""
+    from sqlalchemy import select
+    from .database import OutputCategoryChangeRow
+    parts = catchange_parts(value)
+    if parts is None:
+        return db.false()
+    return Channel.id.in_(select(OutputCategoryChangeRow.channel_id).where(
+        OutputCategoryChangeRow.change_id == parts[0], OutputCategoryChangeRow.kind == parts[1],
+        OutputCategoryChangeRow.channel_id.isnot(None)))
+
+
 def _event_predicate(value: str):
     """"Is this SHOWING a listing matched to this TheSportsDB event". Every guide match still in
     the guide and not marked a wrong match, of either strength, so the search shows the listings
@@ -2547,6 +2588,8 @@ def _value_predicate(dim_key: str, value: str, ctx: 'SearchContext', grain: str 
         if value == LISTINGS_NONE:
             return _no_scheduled_listing()
         raise SearchStateError(f'unknown Listings value {value!r}')
+    if dim_key == 'catchange':
+        return _catchange_predicate(value)
     raise SearchStateError(f'unknown dimension {dim_key!r}')
 
 
@@ -2993,7 +3036,7 @@ def _group_row_filters(state: SearchState, ctx: 'SearchContext') -> list:
                 preds.append(or_(*[_group_other_predicate(v, ctx) for v in f.values]))
             if f.ex:
                 preds.append(not_(or_(*[_group_other_predicate(v, ctx) for v in f.ex])))
-        elif f.key in ('chan', 'listings'):
+        elif f.key in ('chan', 'listings', 'catchange'):
             preds.append(db.false())
     return preds
 

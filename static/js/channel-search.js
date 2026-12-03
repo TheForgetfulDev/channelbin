@@ -2926,6 +2926,15 @@
           ? 'Tap to open Search in.'
           : 'Click to put the caret back in the search box, where Search in lives.'}`)}">searching ${esc(fieldLabels().join(', '))}</span>`);
     }
+    // A link from a dynamic IPTV output category's history (f.catchange): the line counted every
+    // channel it named, and one deleted since is not here to show, so the difference is said.
+    state.filters.filter((f) => f.key === 'catchange').forEach((f) => f.values.forEach((v) => {
+      const line = (CFG.catchangeLabels || {})[String(v)];
+      if (!line || !line.gone) return;
+      parts.push(`<span class="sep">&middot;</span> <span class="text-muted" data-tip="${tipAttr(
+        `The history line names ${nf(line.total)} channel${line.total === 1 ? '' : 's'}. ${nf(line.gone)} of them `
+        + `${line.gone === 1 ? 'has' : 'have'} been deleted from ChannelBin since, so ${line.gone === 1 ? 'it is' : 'they are'} not in this list.`)}">${nf(line.gone)} of its ${nf(line.total)} no longer exist${line.gone === 1 ? 's' : ''}</span>`);
+    }));
     // A degraded search is correct but slower. Reported, never merely logged.
     if (last.degraded && !resultsPending) {
       parts.push(`<span class="sep">&middot;</span> <span class="degraded" data-tip="${tipAttr(
@@ -3912,6 +3921,10 @@
       case 'event': {
         const ev = eventLabel(value);
         return ev ? ev.name : `TheSportsDB event #${value} (no longer stored)`;
+      }
+      case 'catchange': {
+        const line = (CFG.catchangeLabels || {})[String(value)];
+        return line ? line.name : 'A category change that is no longer kept';
       }
       default:       return value;
     }

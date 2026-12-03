@@ -337,6 +337,20 @@ def arrange_category_refresh(category_id):
     return jsonify({'success': True, **dynamic_categories.refresh_now(category_id, 'asked for by you')})
 
 
+@iptv_output_bp.route('/api/iptv-output/arrange/changes/<int:change_id>')
+def arrange_change_rows(change_id):
+    """The channels one line of a dynamic category's history names, with each one's reason
+    (17.11): what the line shows when it is opened."""
+    from .. import dynamic_categories
+    found = dynamic_categories.change_rows(change_id)
+    if found is None:
+        return jsonify({'error': 'That line of the history is no longer kept'}), 404
+    _line, rows, total = found
+    return jsonify({'success': True, 'total': total,
+                    'rows': [{'name': r.name, 'kind': r.kind, 'reason': r.reason or '',
+                              'label': dynamic_categories.CHANGE_WORDS.get(r.kind, r.kind)} for r in rows]})
+
+
 @iptv_output_bp.route('/api/iptv-output/arrange/members/<int:member_id>/left-out', methods=['POST'])
 def arrange_member_left_out(member_id):
     """Leave one channel out of the category a search fills, or put it back (17.2). Everyone's
