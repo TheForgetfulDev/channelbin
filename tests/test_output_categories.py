@@ -7,6 +7,7 @@ feature. Throwaway temp SQLite DB - never the live dvr.db.
 
   python3 -m unittest tests.test_output_categories
 """
+import json
 import os
 import sys
 import unittest
@@ -90,6 +91,12 @@ class _CategoriesCase(unittest.TestCase):
     def page(self):
         db.session.remove()
         return self.client.get('/iptv-output/arrange').get_data(as_text=True)
+
+    def boot(self, cat_id):
+        """A category page's channels, as its script draws them (dev/changelog/1867)."""
+        db.session.remove()
+        page = self.client.get(f'/iptv-output/arrange/{cat_id}').get_data(as_text=True)
+        return {it['real']: it for it in json.loads(page.split('id="ct-boot">')[1].split('</script>')[0])['items']}
 
     # ── writing ──
     def move_cat(self, cat_id, **where):
@@ -267,7 +274,7 @@ class AProviderDropsACategoryTests(_CategoriesCase):
         self.assertIn('Nothing arrives as &#34;Sport&#34; any more: your IPTV provider sends no category by '
                       'that name, and no league is called that.', page)
         self.assertIn('players still see it as "Sport".', page)
-        self.assertIn('Your IPTV provider now files it under "Sports". It stays here until you move it.', page)
+        self.assertEqual(self.boot(sport)['Charlie']['refiled'], 'Sports')
         self.assertNotIn('data-act="cat-forget"', page, 'something is still in it')
 
     def test_the_notice_never_says_players_see_one_they_are_not_sent(self):
@@ -311,17 +318,15 @@ class ThePageTests(_CategoriesCase):
         self.move_item(self.item(self.alpha).id, made, place='bottom')
         page = self.page()
         self.assertIn('data-act="cat-new"', page)
-        self.assertEqual(page.count('data-act="cat-up"'), 4)
+        self.assertEqual(page.count('class="btn btn-sm btn-icon oa-arrow" data-act="cat-up"'), 4)
         first = page.split('data-act="cat-up"')[1].split('>')[0]
         self.assertIn('disabled', first, 'the first category cannot go up')
-        self.assertIn('Made by you', page)
-        locals_card = page.split(f'data-cat="{made}"')[1].split('class="card oa-cat')[0]
-        self.assertIn('data-act="cat-delete"', locals_card)
+        self.assertIn('data-tip="A category you made. It holds what you move into it."', page)
+        locals_row = page.split(f'data-cat="{made}"')[1].split('class="grp-item oa-catrow')[0]
+        self.assertIn('data-act="cat-delete"', locals_row)
         self.assertIn('data-held="1"', page.split(f'data-cat="{made}"')[1].split('>')[0])
-        alpha_row = page.split('data-real="Alpha"')[1].split('</tr>')[0]
-        self.assertIn('It arrived in News.', alpha_row)
-        self.assertIn(f'data-act="item-home" data-home="{self.cat("News").id}">Put back in News', alpha_row)
-        self.assertIn('data-act="item-move"', alpha_row)
+        alpha = self.boot(made)['Alpha']
+        self.assertEqual((alpha['home_id'], alpha['home_name']), (self.cat('News').id, 'News'))
 
 
 class OrderInsideACategoryTests(_CategoriesCase):
@@ -384,23 +389,13 @@ class OrderInsideACategoryTests(_CategoriesCase):
         self.assertEqual([n for _num, n, _id in self.stream_ids()], ['Alpha', 'Bravo', 'Charlie', 'Movies'])
 
     def test_the_rows_arrows_and_menu(self):
-        page = self.page()
-        alpha_row = page.split('data-real="Alpha"')[1].split('</tr>')[0]
-        bravo_row = page.split('data-real="Bravo"')[1].split('</tr>')[0]
-        charlie_row = page.split('data-real="Charlie"')[1].split('</tr>')[0]
-        up = lambda row: row.split('data-act="item-up"')[1].split('>')[0]  # noqa: E731
-        down = lambda row: row.split('data-act="item-down"')[1].split('>')[0]  # noqa: E731
-        self.assertIn('disabled', up(alpha_row), 'the first channel of a category cannot go up')
-        self.assertNotIn('disabled', down(alpha_row))
-        self.assertNotIn('disabled', up(bravo_row))
-        self.assertIn('disabled', down(bravo_row), 'the last channel of a category cannot go down')
-        self.assertIn('disabled', up(charlie_row))
-        self.assertIn('disabled', down(charlie_row), 'alone in its category, it goes nowhere')
-        self.assertNotIn('data-act="item-top"', alpha_row)
-        self.assertIn('data-act="item-bottom">Move to the bottom of News', alpha_row)
-        self.assertIn('data-act="item-top">Move to the top of News', bravo_row)
-        self.assertNotIn('data-act="item-bottom"', bravo_row)
-        self.assertIn('aria-label="Move Alpha up"', alpha_row)
+        """The ends of a category's order, which its page's arrows and its menu's top and
+        bottom read (static/js/iptv-output-category.js)."""
+        news, sport = self.boot(self.cat('News').id), self.boot(self.cat('Sport').id)
+        self.assertEqual((news['Alpha']['first'], news['Alpha']['last']), (True, False))
+        self.assertEqual((news['Bravo']['first'], news['Bravo']['last']), (False, True))
+        self.assertEqual((sport['Charlie']['first'], sport['Charlie']['last']), (True, True),
+                         'alone in its category, it goes nowhere')
 
 
 class AMoveEndsNoPlayTests(_CategoriesCase):

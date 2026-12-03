@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.output_pages import output_items  # noqa: E402
 from tests.support.output_feed import FeedCase  # noqa: E402
 from tests.support.seed import make_guide_match  # noqa: E402
 
@@ -582,14 +583,11 @@ class PageTests(_Pip):
 
     def test_the_channels_card_says_what_each_picture_would_play_from(self):
         row = self.make(swapped_copy=True)
-        html = self.page()
-        chans = html[html.index('id="of-channels"'):html.index('id="of-recent"')]
-        self.assertIn('Picture in picture, swapped', chans)
-        tr = chans[chans.index(f'data-feed="{feed.feed_id_for_pip(row.id)}"'):]
-        tr = tr[:tr.index('</tr>')]
-        self.assertIn('>Big</span>', tr)
-        self.assertIn('>Alpha</a>', tr)
-        self.assertIn('>Member</a>', tr, 'a group names the channel it would start from')
+        fid = feed.feed_id_for_pip(row.id)
+        item = next(it for it in output_items(self.client).values() if it['feed_id'] == fid)
+        self.assertEqual(item['kind_text'], 'Picture-in-picture channel, with its swapped copy right after it')
+        self.assertIn('Big: Alpha', item['plays']['text'])
+        self.assertIn('Small: Member', item['plays']['text'], 'a group names the channel it would start from')
 
     def test_none_yet_and_a_channel_with_nothing_set_up(self):
         self.assertIn('None yet. Create a PiP channel', self.page())

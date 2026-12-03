@@ -8,6 +8,7 @@ Throwaway temp SQLite DB - never the live dvr.db.
 
   python3 -m unittest tests.test_output_sorts
 """
+import json
 import os
 import sqlite3
 import sys
@@ -322,7 +323,14 @@ class HiddenCategoryTests(_SortCase):
         self.ok(f'/categories/{self.cat("News").id}/hidden', hidden=True)
         db.session.remove()
         page = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('its category &#34;News&#34; is hidden from IPTV players', page)
+        self.assertRegex(page, r'<span class="sk">Hidden</span><span class="sv tip-plain"[^>]*>\d+ channels?</span>')
+        self.assertNotIn('>0 channels</span></div>\n        <div class="srow"><span class="sk">Cannot play', page)
+        news = self.client.get(f'/iptv-output/arrange/{self.cat("News").id}').get_data(as_text=True)
+        items = json.loads(news.split('id="ct-boot">')[1].split('</script>')[0])['items']
+        self.assertTrue(items)
+        self.assertEqual({it['status'] for it in items}, {'cathid'})
+        self.assertTrue(all('its category "News" is hidden from IPTV players' in it['plays']['text'] or not it['plays']['warn']
+                            for it in items))
 
     def test_bad_bodies_and_a_login_are_refused(self):
         news = self.cat('News').id

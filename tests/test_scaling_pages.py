@@ -319,6 +319,15 @@ def _seed_arrange(n):
     db.session.commit()
 
 
+def _fullest_category_url():
+    """The page of the output category holding the most items, after a seed."""
+    from app.database import OutputItem
+    counts = {}
+    for item in OutputItem.query.all():
+        counts[item.category_id] = counts.get(item.category_id, 0) + 1
+    return f'/iptv-output/arrange/{max(counts, key=counts.get)}'
+
+
 #: The login _seed_arrange_login() arranges, at a fixed id so the page's address is fixed.
 ARRANGED_LOGIN_ID = 4242
 
@@ -1478,6 +1487,15 @@ class PageScalingTests(unittest.TestCase):
         self._assert_row_independent(_seed_arrange_login, f'/iptv-output/arrange?login={ARRANGED_LOGIN_ID}',
                                      configure=_enable_output_feed_wide)
 
+    def test_iptv_output_category_page(self):
+        """One category's own page: every channel in it with its facts, the facts read once for
+        the whole output (dev/changelog/1867). The fullest category, so it grows with the seed."""
+        self._assert_row_independent(_seed_arrange, _fullest_category_url, configure=_enable_output_feed_wide)
+
+    def test_iptv_output_category_page_for_a_login(self):
+        self._assert_row_independent(_seed_arrange_login, lambda: f'{_fullest_category_url()}?login={ARRANGED_LOGIN_ID}',
+                                     configure=_enable_output_feed_wide)
+
     def test_output_feed_playlist(self):
         self._assert_row_independent(_seed_guide_scope, '/get.php?username=tv&password=tv',
                                      configure=_enable_output_feed)
@@ -1700,6 +1718,7 @@ COVERED = {
     'iptv_output.page': 'test_iptv_output_page',
     'ai_mcp_page.page': 'test_ai_mcp_page',
     'iptv_output.arrange_page': 'test_iptv_output_arrange_page',
+    'iptv_output.arrange_category_page': 'test_iptv_output_category_page',
     'output_feed.get_php': 'test_output_feed_playlist',
     'output_feed.xmltv': 'test_output_feed_xmltv',
 }

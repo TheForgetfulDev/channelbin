@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.output_pages import output_items  # noqa: E402
 from tests.support.output_feed import FeedCase as _Case, feed_cfg as _cfg  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
@@ -52,6 +53,9 @@ class _PageCase(_Case):
     def post(self, path, body):
         return self.client.post(path, json=body)
 
+    def items(self):
+        return output_items(self.client)
+
 
 class PageStateTests(_PageCase):
     def test_on_shows_every_card_and_the_action_bar(self):
@@ -71,8 +75,9 @@ class PageStateTests(_PageCase):
         self.assertIn('data-act="power" data-to="on"', html)
         self.assertNotIn('id="of-watching"', html)
         self.assertIn('Channels it will offer', html)
-        for card in ('of-channels', 'of-accounts'):
-            self.assertIn(' inert', _region(html, card).split('>')[0], card)
+        self.assertIn(' inert', _region(html, 'of-accounts').split('>')[0])
+        # What it will offer can be arranged before anything reads it (16.10).
+        self.assertNotIn(' inert', _region(html, 'of-channels').split('>')[0])
         # The logins can still be changed while the output is off.
         self.assertNotIn(' inert', _region(html, 'of-logins').split('>')[0])
         self.assertNotIn(' inert', _region(html, 'of-settings'))
@@ -267,47 +272,18 @@ class AddressNoticeHideTests(_PageCase):
         self.assertIn("The address is ChannelBin's address from Settings.", connect)
 
 
-class ChannelPagingTests(_PageCase):
-    def rows(self, html):
-        return re.findall(r'<tr[^>]*data-feed="\d+"[^>]*>', _region(html, 'of-channels'))
-
-    def test_a_short_list_has_every_row_shown_and_no_pager(self):
-        html = self.page()
-        self.assertEqual(sum(' hidden' in tr for tr in self.rows(html)), 0)
-        self.assertIn('id="of-chan-pager" hidden', html)
-
-    def test_past_one_page_the_server_draws_the_first_and_the_pager(self):
-        """The first render has to be page one already: a script may page further, never
-        be needed to hide rows the server showed."""
-        from tests.support.seed import make_channel
-        extra = view.CHANNELS_PER_PAGE + 4
-        for i in range(extra):
-            ch = make_channel(self.account, name=f'Extra {i:03d}', in_guide=True)
-            ch.guide_sort_order = 10 + i
-        db.session.commit()
-        html = self.page()
-        rows = self.rows(html)
-        total = extra + 3
-        self.assertEqual(len(rows), total)
-        self.assertEqual([' hidden' in tr for tr in rows],
-                         [False] * view.CHANNELS_PER_PAGE + [True] * (total - view.CHANNELS_PER_PAGE))
-        channels = _region(html, 'of-channels')
-        self.assertIn(f'data-per-page="{view.CHANNELS_PER_PAGE}"', channels)
-        self.assertIn('id="of-chan-pager">', channels)
-        self.assertIn(f'>1-{view.CHANNELS_PER_PAGE} of {total}<', channels)
-        self.assertRegex(channels, r'data-dir="-1" disabled>')
-        self.assertRegex(channels, r'data-dir="1">')
-
-
 class ChannelRowTests(_PageCase):
     def test_every_guide_row_is_listed_with_its_number_and_what_it_plays_from(self):
-        rows = re.findall(r'<tr[^>]*data-feed="(\d+)"[^>]*data-state="(\w+)"', self.page())
-        self.assertEqual(rows, [(str(feed.feed_id_for_channel(self.alpha.id)), 'on'),
-                                (str(feed.feed_id_for_group(self.group.id)), 'on'),
-                                (str(feed.feed_id_for_channel(self.beta.id)), 'on')])
-        channels = _region(self.page(), 'of-channels')
-        self.assertIn('The best of 1 channel it can play right now, of 1 in the group', channels)
-        self.assertIn('>Member</a>', channels)
+        expected = sorted([(feed.feed_id_for_channel(self.alpha.id), 'in'),
+                           (feed.feed_id_for_group(self.group.id), 'in'),
+                           (feed.feed_id_for_channel(self.beta.id), 'in')])
+        group = self.group.name
+        items = self.items()
+        self.assertEqual(sorted((it['feed_id'], it['status']) for it in items.values()), expected)
+        plays = items[group]['plays']
+        self.assertEqual(plays['text'], 'The best of 1 channel it can play right now, of 1 in the group')
+        self.assertEqual(plays['channel']['name'], 'Member')
+        self.assertIn('>3 channels in ', _region(self.page(), 'of-channels'))
 
     def test_taking_a_row_off_is_stored_evented_and_drawn(self):
         fid = feed.feed_id_for_channel(self.alpha.id)
@@ -317,8 +293,8 @@ class ChannelRowTests(_PageCase):
         self.assertEqual(ChannelEvent.query.filter_by(event_type=OUTPUT_FEED_SWITCHED).count(), 1)
         self.assertNotIn('Alpha', [s['name'] for s in self.streams()])
         html = self.page()
-        self.assertIn(f'data-feed="{fid}" data-name="Alpha"', html)
-        self.assertRegex(html, rf'data-feed="{fid}"[^>]*data-state="hidden"')
+        self.assertEqual(self.items()['Alpha']['status'], 'off')
+        self.assertIn('<span class="sk">Hidden</span><span class="sv tip-plain" data-tip="Channels players do not get because their switch is off, or their category is hidden.">1 channel</span>', html)
         self.assertIn('2 channels on the output.', html)
         back = self.post(f'/api/iptv-output/rows/{fid}', {'on': True}).get_json()
         self.assertTrue(back['on'])
@@ -327,7 +303,7 @@ class ChannelRowTests(_PageCase):
     def test_taking_a_watched_row_off_cuts_that_play_by_name(self):
         fid = feed.feed_id_for_channel(self.alpha.id)
         s = self.session(fid)
-        self.assertRegex(self.page(), rf'data-feed="{fid}"[^>]*data-watching="1"')
+        self.assertEqual(self.items()['Alpha']['watching'], 1)
         resp = self.post(f'/api/iptv-output/rows/{fid}', {'on': False})
         self.assertEqual(resp.get_json()['cut'], 1)
         self.assertEqual((s.live, s.reason), (False, feed.REASON_TAKEN_OFF))
@@ -349,9 +325,10 @@ class BlockedAccountTests(_PageCase):
         with mock.patch('app.channel_groups.blocked_account_ids_now',
                         return_value=frozenset({self.account.id})):
             html = self.page()
-        self.assertRegex(html, r'data-name="Alpha"[^>]*data-state="on" data-problem="1"')
-        self.assertIn('Nothing to play: its account is blocked right now.', html)
-        self.assertRegex(html, r'data-show="problem">Cannot play<span class="n">2</span>')
+            items = self.items()
+        self.assertEqual(items['Alpha']['status'], 'problem')
+        self.assertIn('Nothing to play: its account is blocked right now.', items['Alpha']['why'])
+        self.assertRegex(html, r'<span class="sk">Cannot play</span><span class="sv text-warning tip-plain"[^>]*>2 channels</span>')
 
 
 class WatchingTests(_PageCase):
@@ -472,8 +449,10 @@ class AccountTests(_PageCase):
         self.assertEqual(resp.get_json(), {'success': True, 'name': 'Acct', 'allow': False, 'cut': 0})
         self.assertEqual(self.feed_cfg()['accounts'], [self.other.id])
         html = self.page()
-        self.assertRegex(html, r'data-name="Alpha"[^>]*data-state="left_out"')
-        self.assertIn('Not on the output: its account is switched off below.', html)
+        alpha = self.items()['Alpha']
+        self.assertEqual(alpha['status'], 'unlisted')
+        self.assertEqual(alpha['plays']['text'], 'Not on the output: its account is switched off under '
+                                                 'Accounts it may play from, on the IPTV Output page.')
         self.assertIn('1 channel on the output.', html)
 
     def test_every_account_on_again_is_stored_as_the_empty_list(self):

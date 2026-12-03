@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.output_pages import output_items  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import ensure_login
 from tests.support.seed import make_account, make_channel, make_guide_match  # noqa: E402
@@ -110,6 +111,14 @@ class _Case(unittest.TestCase):
 
     def play(self, feed_id):
         return self.client.get(f'/live/{USER}/{PASS}/{feed_id}.ts')
+
+    def output_items(self):
+        return output_items(self.client, fresh_session=False)
+
+    def plays_text(self):
+        """What Plays from says for every sports channel on the output, each line on its own."""
+        return '\n'.join(f"{it['plays']['text']}\n{it['plays']['sub']}" for it in self.output_items().values()
+                         if it['kind'] in ('sports', 'league'))
 
     def nothing_on(self, feed_id):
         """Why `feed_id` has nothing to play, asserting that is so and not a fault. A tune-in then
@@ -650,14 +659,14 @@ class WindowTests(_Case):
         self.listing(e, self.channel('Local 7'))
         db.session.commit()
         self.t.sandbox_config(_feed_cfg(mode='proxy', accounts=[self.account.id + 50]))
-        html = self.client.get('/iptv-output').get_data(as_text=True)
+        html = self.plays_text()
         self.assertIn('No stream it can play: 1 channel lists this, on an account that is blocked', html)
         self.assertNotIn('ChannelBin plays this from', html)
         # And for an account that is blocked rather than switched off.
         self.t.sandbox_config(_feed_cfg(mode='proxy'))
         from unittest import mock
         with mock.patch('app.channel_groups.blocked_account_ids_now', return_value=frozenset({self.account.id})):
-            html = self.client.get('/iptv-output').get_data(as_text=True)
+            html = self.plays_text()
         self.assertIn('No stream it can play: 1 channel lists this, on an account that is blocked', html)
         self.assertNotIn('ChannelBin plays this from', html)
 
@@ -667,11 +676,11 @@ class WindowTests(_Case):
         e = self.event(BEARS, GULLS, self.now + timedelta(minutes=45), guide_start=self.now + timedelta(minutes=45))
         self.listing(e, self.channel('Local 7'))
         db.session.commit()
-        html = self.client.get('/iptv-output').get_data(as_text=True)
+        html = self.plays_text()
         self.assertRegex(html, r'Harborview Gulls at Ironvale Bears, starts (today|tomorrow) at ')
         self.assertNotIn('Nothing on right now', html)
         self.t.sandbox_config(_feed_cfg(mode='proxy', sports_before_minutes=0, sports_after_minutes=0))
-        html = self.client.get('/iptv-output').get_data(as_text=True)
+        html = self.plays_text()
         self.assertIn('Nothing on right now', html)
 
     def test_the_iptv_output_page_says_a_game_ended_may_still_be_on(self):
@@ -681,7 +690,7 @@ class WindowTests(_Case):
         e = self.event(BEARS, GULLS, start, guide_start=start)
         self.listing(e, self.channel('Local 7'), hours=3)
         db.session.commit()
-        html = self.client.get('/iptv-output').get_data(as_text=True)
+        html = self.plays_text()
         self.assertRegex(html, r'Harborview Gulls at Ironvale Bears, listed until (today|yesterday) .+ and may be running long')
 
     def test_the_iptv_output_page_claims_no_play_for_a_near_game_no_guide_lists(self):
@@ -690,7 +699,7 @@ class WindowTests(_Case):
         self.event(BEARS, GULLS, self.now + timedelta(minutes=45))
         self.event(COMETS, BEARS, self.now - timedelta(hours=4))
         db.session.commit()
-        html = self.client.get('/iptv-output').get_data(as_text=True)
+        html = self.plays_text()
         self.assertIn('Nothing on right now', html)
         self.assertNotIn('may be running long', html)
         # The page and a tune-in agree: nothing to play, which is not a fault, so a tune-in gets
@@ -881,24 +890,19 @@ class LiveNowTests(_Case):
         self.assertEqual(self.client.put('/api/sports/events/999999/live-now', json={'on': True}).status_code, 404)
         self.assertEqual(self.client.put(f'/api/sports/events/{nobody.id}/live-now', json={}).status_code, 400)
 
-    def test_the_iptv_output_page_offers_it_and_says_when_the_game_starts(self):
+    def test_the_iptv_output_says_a_game_started_early_plays_ahead_of_its_listing(self):
+        """Start broadcast is on the league's page (the IPTV Output page's rows that carried it
+        became a summary, dev/changelog/1867); Plays from says what a tune-in plays once it is
+        pressed."""
         self.t.sandbox_config(_feed_cfg(mode='proxy'))
         self.fid(BEARS)
         self.fid(GULLS)
         e = self.event(BEARS, GULLS, self.now + timedelta(hours=5))
         self.listing(e, self.channel('Local 7'), start=e.start_at - timedelta(minutes=30))
         db.session.commit()
-        html = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn(f'data-act="live-now" data-event="{e.id}" data-on="0"', html)
-        self.assertRegex(html, r'Harborview Gulls at Ironvale Bears is scheduled to start (today|tomorrow) at '
-                               r'[^,]+, and your guide lists it from (today|tomorrow) at ')
-        self.assertIn('Harborview Gulls', html)
-        self.assertIn('&#34;Ironvale Bears&#34;', html, 'the confirm lists every sports channel it plays on')
+        self.assertNotIn('playing ahead of its listing', self.plays_text())
         self.press(e)
-        html = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('Stop broadcast', html)
-        self.assertIn('playing ahead of its listing', html)
-        self.assertRegex(html, r'Broadcasting Harborview Gulls at Ironvale Bears early, until (today|tomorrow) at ')
+        self.assertIn('Harborview Gulls at Ironvale Bears, playing ahead of its listing', self.plays_text())
 
     def test_a_game_opened_early_whose_listing_went_says_so(self):
         fid = self.fid()
@@ -943,10 +947,7 @@ class LiveNowTests(_Case):
         later = self.event(COMETS, BEARS, self.now + timedelta(hours=8))
         self.listing(later, self.channel('Local 8'))
         db.session.commit()
-        html = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('Harborview Gulls at Ironvale Bears, on now', html)
-        self.assertNotIn('data-act="live-now"', html)
-        self.assertNotIn('>Start broadcast<', html)
+        self.assertIn('Harborview Gulls at Ironvale Bears, on now', self.plays_text())
 
     def test_the_iptv_output_page_follows_a_started_game_into_its_listing_and_drops_stop(self):
         """Once the game's own time on air has come, the channel plays it by itself, so Stop
@@ -961,25 +962,11 @@ class LiveNowTests(_Case):
         m.program_stop_time = e.start_at + timedelta(hours=3)
         db.session.commit()
         self.assertEqual(feed.resolve_play(fid).note, '', 'the play reads as on now')
-        html = self.client.get('/iptv-output').get_data(as_text=True)
+        html = self.plays_text()
         self.assertIn('Harborview Gulls at Ironvale Bears, on now', html)
         self.assertNotIn('playing ahead of its listing', html)
-        self.assertNotIn('Stop broadcast', html, 'its own time has come, so stopping would change nothing')
-        self.assertNotIn('Broadcasting Harborview Gulls', html)
         db.session.expire_all()
         self.assertIsNotNone(db.session.get(SportsEvent, e.id).live_now_until, 'the switch itself stays stored')
-
-    def test_the_iptv_output_page_says_why_when_the_next_game_has_no_listing(self):
-        self.t.sandbox_config(_feed_cfg(mode='proxy'))
-        self.fid()
-        self.event(BEARS, GULLS, self.now + timedelta(hours=5))
-        db.session.commit()
-        html = self.client.get('/iptv-output').get_data(as_text=True)
-        # A greyed button that keeps its tap to say why, as on the league page: a tip on a
-        # disabled button is out of a phone's reach.
-        self.assertRegex(html, r'<button class="btn btn-sm disabled tip-plain" data-act="live-now"[^>]*aria-disabled="true" '
-                               r'data-why="No channel&#39;s guide lists Harborview Gulls at Ironvale Bears yet')
-        self.assertNotIn('disabled>Start broadcast', html)
 
     def test_the_league_page_offers_it_only_for_a_game_found_in_the_guide(self):
         self.fid()
@@ -1006,16 +993,13 @@ class LiveNowTests(_Case):
         e, _ch = self.far_game()
         for minutes, words in ((90, '1 hour 30 minutes before it starts'), (0, 'when it starts')):
             self.t.sandbox_config(_feed_cfg(mode='proxy', sports_before_minutes=minutes))
-            html = self.client.get('/iptv-output').get_data(as_text=True)
-            self.assertIn(f'data-tip="A sports channel goes on air for Harborview Gulls at Ironvale Bears by '
-                          f'itself {words}. Start broadcast puts it on air now."', html)
             league = self.client.get(f'/sports/{self.league.id}').get_data(as_text=True)
             self.assertIn(f'by itself {words}. Start broadcast puts it on air now."', league)
         self.t.sandbox_config(_feed_cfg(mode='proxy', sports_before_minutes=45))
         self.press(e)
-        html = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('data-tip="Stop broadcast takes the sports channel back to its own schedule, so it goes on '
-                      'air for Harborview Gulls at Ironvale Bears 45 minutes before it starts."', html)
+        html = self.client.get(f'/sports/{self.league.id}').get_data(as_text=True)
+        self.assertIn('Stop broadcast takes the sports channel back to its own schedule, so it goes on '
+                      'air for Harborview Gulls at Ironvale Bears 45 minutes before it starts.', html)
 
     def test_the_league_page_offers_neither_button_once_the_games_own_time_has_come(self):
         """Inside `sports_before_minutes` of its listing a game is on air by itself: Start
@@ -1383,10 +1367,9 @@ class GuideWindowTests(_Case):
     def test_the_output_page_says_how_many_numbered_channels_are_listed(self):
         """The league's one row says what its numbers come to (dev/changelog/1842)."""
         self.busy_day()
-        html = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('data-tip="A number is not listed while it has no game in the 3 days of guide the output '
-                      'sends.">3 numbered sports channels. 1 listed right now; the other 2 come back on a day they '
-                      'have a game<', html)
+        league = next(it for it in self.output_items().values() if it['kind'] == 'league')
+        self.assertEqual(league['kind_text'], '3 numbered sports channels that move together. 1 listed right now; '
+                                              'the other 2 come back on a day they have a game')
 
     def test_the_guide_between_games_names_the_next_one_in_the_display_timezone(self):
         tonight, _busy = self.busy_day()
@@ -1436,9 +1419,9 @@ class LeagueRowTests(_Case):
         self.t.sandbox_config(_feed_cfg(mode='proxy'))
 
     def channel_rows(self):
-        html = self.client.get('/iptv-output').get_data(as_text=True)
-        card = html[html.index('id="of-channels"'):html.index('id="of-none"')]
-        return card, re.findall(r'<tr[^>]* data-feed="(\d+)" data-name="([^"]*)"', card)
+        items = self.output_items()
+        return '\n'.join(f"{it['plays']['text']}\n{it['plays']['sub']}\n{it['kind_text']}" for it in items.values()), \
+            [(it['feed_id'], name) for name, it in items.items()]
 
     def test_a_leagues_numbered_channels_are_one_row_naming_each_game_on_now(self):
         a = self.event(BEARS, GULLS, self.now - timedelta(minutes=20))
@@ -1451,17 +1434,17 @@ class LeagueRowTests(_Case):
         db.session.commit()
         card, rows = self.channel_rows()
         names = [name for _fid, name in rows]
-        self.assertIn('Pretend League 1 to Pretend League 2', names)
+        self.assertIn('Pretend League 1 to 2', names)
         self.assertNotIn('Pretend League 1', names)
         self.assertNotIn('Pretend League 2', names)
         self.assertIn('Ironvale Bears', names, "a team's channel keeps its own row")
-        self.assertIn('Harborview Gulls at Ironvale Bears, on now</span><span class="s">On Pretend League 1.', card)
-        self.assertIn('Saint-Remy Comets at Northgate Panthers, on now</span><span class="s">On Pretend League 2.',
-                      card)
-        self.assertIn('>2 numbered sports channels<', card)
-        # The heading and the bar above count what a player lists: both numbers and the team's channel.
-        self.assertIn('Channels on the output <span class="cnt">3</span>', card)
-        self.assertIn('>3 channels on the output.', self.client.get('/iptv-output').get_data(as_text=True))
+        self.assertIn('Harborview Gulls at Ironvale Bears, on now, on Pretend League 1', card)
+        self.assertIn('Saint-Remy Comets at Northgate Panthers, on now, on Pretend League 2', card)
+        self.assertIn('2 numbered sports channels that move together', card)
+        # The card and the bar count what a player lists: both numbers and the team's channel.
+        page = self.client.get('/iptv-output').get_data(as_text=True)
+        self.assertIn('Channels on the output <span class="cnt">3</span>', page)
+        self.assertIn('>3 channels on the output.', page)
 
     def test_with_nothing_near_it_names_the_next_game_and_its_channel(self):
         e = self.event(BEARS, GULLS, self.now + timedelta(hours=6))
@@ -1472,8 +1455,7 @@ class LeagueRowTests(_Case):
         card, rows = self.channel_rows()
         self.assertIn('Pretend League 1', [name for _f, name in rows])
         self.assertIn('Nothing on right now', card)
-        self.assertRegex(card, r'Next: Harborview Gulls at Ironvale Bears, \w+ at [^<]+, on Pretend League 1<')
-        self.assertIn(f'data-act="live-now" data-event="{e.id}" data-on="0"', card)
+        self.assertRegex(card, r'Next: Harborview Gulls at Ironvale Bears, \w+ at [^\n]+, on Pretend League 1\n')
 
 
 class PageTests(_Case):
@@ -1689,7 +1671,7 @@ class NameTests(_Case):
         self.team_on(BEARS)
         e = self.event(BEARS, GULLS, self.now - timedelta(minutes=30))
         self.named(e, 'PFL 01: Gulls @ Bears 7:00 PM ET', e.start_at)
-        html = self.client.get('/iptv-output').get_data(as_text=True)
+        html = self.plays_text()
         self.assertIn('No guide lists this, so ChannelBin plays it from the channel whose name mentions it.', html)
         self.assertNotIn('no channel to show', html)
 

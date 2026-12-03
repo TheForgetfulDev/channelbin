@@ -23,6 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.output_pages import output_items  # noqa: E402
 from tests.support import clips  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import ensure_login
@@ -487,18 +488,18 @@ class PreviewButtonTests(_FeedPreview):
         ch.in_guide = True
         group = make_group('Game feeds', members=[self.clip_channel('Member')])
         db.session.commit()
-        html = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn(f'data-act="preview" data-channel="{ch.id}" data-name="Plain"', html)
-        self.assertIn(f'data-act="preview" data-feed="{feed.feed_id_for_group(group.id)}" data-name="Game feeds"', html)
-        self.assertIn('js/live-preview.js', html)
+        ch_id, fid = ch.id, feed.feed_id_for_group(group.id)
+        items = output_items(self.client)
+        self.assertEqual(items['Plain']['previews'], [{'name': 'Plain', 'feed': None, 'channel': ch_id, 'why': ''}])
+        self.assertEqual(items['Game feeds']['previews'], [{'name': 'Game feeds', 'feed': fid, 'channel': None, 'why': ''}])
 
     def test_a_group_with_nothing_to_play_says_why_instead(self):
         group = make_group('Idle feeds', members=[self.clip_channel('Off')], recording=False)
         db.session.commit()
-        html = self.client.get('/iptv-output').get_data(as_text=True)
-        m = re.search(rf'data-act="preview" data-feed="{feed.feed_id_for_group(group.id)}"[^>]*>', html)
-        self.assertIsNotNone(m, 'the group row draws a Preview')
-        self.assertIn('aria-disabled="true" data-why="Nothing to play', m.group(0))
+        fid = feed.feed_id_for_group(group.id)
+        preview = output_items(self.client)['Idle feeds']['previews'][0]
+        self.assertEqual(preview['feed'], fid, 'the group row draws a Preview')
+        self.assertTrue(preview['why'].startswith('Nothing to play'), preview)
 
     def test_a_group_page_previews_the_group_in_the_guide_or_not(self):
         group = make_group('Game feeds', members=[self.clip_channel('Member')], in_guide=False)

@@ -9,7 +9,7 @@ is here are the actions that route has no shape for.
 import json
 import logging
 
-from flask import Blueprint, current_app, jsonify, render_template, request
+from flask import Blueprint, abort, current_app, jsonify, render_template, request
 from sqlalchemy.exc import IntegrityError
 
 from .. import db, output_feed, output_feed_view, pip_channels, proxy_trust
@@ -36,12 +36,30 @@ def page():
 
 @iptv_output_bp.route('/iptv-output/arrange')
 def arrange_page():
-    """The Arrange page: the output's list as a player gets it, where its names are set
-    (DESIGN-output-feed.md 16.10, dev/changelog/1800); `?login=<id>` is one login's version
+    """Channels on the IPTV output: every category in the order a player gets them
+    (DESIGN-output-feed.md 16.10, dev/changelog/1800, 1867); `?login=<id>` is one login's version
     (16.6, dev/changelog/1804). A login that is gone shows everyone's, and the page says so."""
     from ..output_arrangement_view import arrange_context
     login_id = request.args.get('login', type=int)
     return render_template('iptv_output_arrange.html', **arrange_context(load_config(), login_id))
+
+
+#: Where a category page keeps its Columns choice (static/js/column-picker.js).
+CATEGORY_COLUMNS_PREF = 'iptv_output_category_columns'
+
+
+@iptv_output_bp.route('/iptv-output/arrange/<int:category_id>')
+def arrange_category_page(category_id):
+    """One category's channels, where each is turned on or off, previewed, renamed and moved
+    (16.10, dev/changelog/1867); `?login=<id>` as on the list. A category that is gone is a 404."""
+    from ..output_arrangement_view import category_context
+    from .recordings import read_section_pref
+    ctx = category_context(load_config(), category_id, request.args.get('login', type=int))
+    if ctx is None:
+        abort(404)
+    ctx['boot']['columns'] = read_section_pref(CATEGORY_COLUMNS_PREF)
+    ctx['boot']['columns_pref'] = CATEGORY_COLUMNS_PREF
+    return render_template('iptv_output_category.html', **ctx)
 
 
 def _login_of(data):
@@ -68,7 +86,7 @@ def _everyone_only(data):
 @iptv_output_bp.route('/api/iptv-output/arrange/record', methods=['POST'])
 def arrange_record():
     """Record the place of whatever the output lists that has none (output_arrangement.reconcile()):
-    the Arrange page's button for the bug path where a write missed it (16.4)."""
+    Channels on the IPTV output's button for the bug path where a write missed it (16.4)."""
     from ..output_arrangement import reconcile
     return jsonify({'success': True, 'written': reconcile()})
 

@@ -240,6 +240,8 @@
     return cols;
   }
 
+  // duplicated from static/js/column-picker.js - the shared picker this page has not moved onto
+  // yet (tracked in the backlog)
   function buildColMenu() {
     const menu = byId('gd-col-menu');
     menu.querySelectorAll('.col-item').forEach(el => el.remove());

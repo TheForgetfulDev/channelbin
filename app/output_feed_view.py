@@ -41,9 +41,6 @@ ADDRESS_LOCALHOST = 'localhost'   # unset, and the page was opened on an address
 PASSWORD_SLOT = '{password}'
 #: Lines of Recent plays to a page.
 PLAYS_PER_PAGE = 10
-#: Rows of the Channels card to a page. The page is cut by static/js/iptv-output.js, over the
-#: rows its search and filters leave, so the server draws every row and hides all but the first.
-CHANNELS_PER_PAGE = 25
 
 #: The user pref holding which version of the "ChannelBin's address is not set" notice was
 #: hidden. A version, not a yes/no, so a release that changes what the notice says raises
@@ -287,7 +284,7 @@ def _sports_tuned(entry: tuple, now: datetime, window: tuple) -> tuple:
     return None, ''
 
 
-def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dict, watching: dict, now, tz,
+def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dict, now, tz,
               h24, window: tuple, fcfg: dict, described: dict) -> dict:
     """One feed row as the Channels card shows it. `state` is exactly one of on / hidden /
     left_out; `problem` says why a play would not start, and is set on a left-out row too.
@@ -301,8 +298,9 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
             'is_up_next': row.kind == output_feed.KIND_UP_NEXT,
             'is_pip': row.kind == output_feed.KIND_PIP, 'pip': None, 'is_league': False,
             'on': row.offered, 'switchable': True, 'switch_tip': '', 'problem': '',
-            'plays': None, 'note': '', 'sub': KIND_TEXT[row.kind], 'live': None, 'channel_now': None,
-            'watching': watching.get(row.feed_id, 0), 'how': '', 'how_tip': ''}
+            'plays': None, 'note': '', 'sub': KIND_TEXT[row.kind],
+            'watching': watching.get(row.feed_id, 0), 'how': '', 'how_tip': '',
+            'category_hidden': row.category_hidden}
     if output_feed.mode_of(fcfg) == output_feed.MODE_MIXED:
         if row.kind == output_feed.KIND_UP_NEXT:
             view['how'] = 'Through ChannelBin'
@@ -336,10 +334,11 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
     if row.kind == output_feed.KIND_CHANNEL:
         view['url'] = url_for('channels.channel_detail', channel_id=row.row.id)
         if row.left_out:
-            view['problem'] = 'Not on the output: its account is switched off below.'
+            view['problem'] = ('Not on the output: its account is switched off under Accounts it may '
+                               'play from, on the IPTV Output page.')
             view['switchable'] = False
-            view['switch_tip'] = ('Its account is switched off for the output, below. Switch the '
-                                  'account on to put this channel back.')
+            view['switch_tip'] = ('Its account is switched off under Accounts it may play from, on the '
+                                  'IPTV Output page. Switch the account on to put this channel back.')
         elif row.row.account_id in blocked:
             # The play itself is what refuses this (the seat is never given), so the row
             # says it before a player finds out.
@@ -365,22 +364,11 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
         view['switchable'] = False
         view['switch_tip'] = 'Turned on and off on its league\'s page in Sports Schedules.'
         from . import sports_words
-        from .sports_feed import (PHASE_AFTER, PHASE_BEFORE, PHASE_LIVE_NOW, PHASE_ON, event_word, live_now_offer,
-                                  live_now_on)
+        from .sports_feed import PHASE_AFTER, PHASE_BEFORE, PHASE_LIVE_NOW, PHASE_ON, event_word
         entry = sports.get(served.row.id, _NO_SPORTS)
         tuned, phase = _sports_tuned(entry, now, window)
         following = entry[2]
         view['sports_now'] = tuned.title if tuned is not None else ''
-
-        def offer(program):
-            return live_now_offer(program.event, program.listings, carrying.get(program.event.id, ()),
-                                  now, window[0], window[1], tz, h24, blocked=blocked, allowed=allowed,
-                                  named=program.named)
-
-        # Stop broadcast stays on the row while the game it started is what the row shows, until
-        # the game's own time on air comes (live_now_offer() is None from then).
-        if tuned is not None and tuned.event is not None and live_now_on(tuned.event, now):
-            view['live'] = offer(tuned)
         if phase == PHASE_LIVE_NOW:
             view['sports_when'] = ('playing ahead of its start' if tuned.named is not None
                                    else 'playing ahead of its listing')
@@ -401,19 +389,8 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
             view['note'] = (f'Next: {following.title}, {day_label(following.start, now, tz)} at '
                             f'{format_local(following.start, "clock", tz=tz, h24=h24)}'
                             if following is not None else f'No {event_word(served.league)} is waiting for it')
-            if following is not None and following.event is not None:
-                view['live'] = offer(following)
         else:
             raise ValueError(f'Unknown play phase "{phase}"')
-        # Channel it would use (dev/changelog/1639), for the game the row names: asked on click,
-        # and only once a guide lists the game or a channel's name gives it (dev/changelog/1643).
-        shown = tuned if tuned is not None else following
-        if shown is not None and shown.event is not None:
-            view['channel_now'] = {'event': shown.event.id, 'why': '' if shown.playable else (
-                f"No channel's guide lists {shown.title} yet, and it is not one Record would take from a "
-                "channel's name either, so there is no channel to show. ChannelBin looks again after each "
-                'guide update.')}
-        view['game_note'] = view['note']     # a league's row (_league_view) names it without the line below
         if row.left_out:
             # Not a fault: a tune-in from a player that kept it still plays (dev/changelog/1621).
             view['note'] = (f'Not in the channel list right now: {row.left_out}. It comes back as the same '
@@ -449,10 +426,9 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
         raise ValueError(f'Unknown feed row kind "{row.kind}"')
     if row.category_hidden and row.on_output and not view['problem']:
         # Its own switch is on and nothing is wrong with it: its category is hidden
-        # (DESIGN-output-feed.md 16.10), which only the category's own switch undoes.
+        # (DESIGN-output-feed.md 16.10), which only the category's own switch undoes. The
+        # channel's switch still works, so showing the category sends what it is set to send.
         view['problem'] = f'Not on the output: its category "{row.category}" is hidden from IPTV players.'
-        view['switchable'] = False
-        view['switch_tip'] = 'Its category is hidden. Show the category again to send it.'
     # Preview (dev/changelog/1645): a provider's channel previews as itself; ChannelBin's own channels
     # play as a player gets them, a group whether or not it is on the output. A group or an Up next
     # channel that cannot play says why instead; a sports channel always has its waiting screen.
@@ -464,66 +440,6 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, carrying: dic
     view['hay'] = ' '.join(x for x in (row.name, view['sent_as'], row.category,
                                         (view['plays'] or {}).get('name', '')) if x).lower()
     return view
-
-
-#: The games a league's row on the Channels card names at once; the rest are counted.
-LEAGUE_GAMES_SHOWN = 6
-
-
-def _fold_leagues(rows, views: list, sports: dict) -> list:
-    """The Channels card's rows with each league's numbered sports channels folded into one, in
-    the first one's place (dev/changelog/1842): a numbered channel is a slot for whatever game
-    lands on it that day, so the card shows the league, as the Arrange page and the Choose
-    channels dialog do. Its row names each game a tune-in would play now, with the channel it is
-    on and the same Start broadcast and Channel it would use as a channel's own row, or the next
-    game when none is near. A team's channel keeps its own row."""
-    out, by_league = [], {}
-    for row, view in zip(rows, views):
-        if not _is_numbered(row):
-            out.append(view)
-            continue
-        folded = by_league.get(row.row.league.id)
-        if folded is None:
-            folded = by_league[row.row.league.id] = dict(view, members=[])
-            out.append(folded)
-        folded['members'].append((row, view))
-    for folded in by_league.values():
-        _league_view(folded, sports)
-    return out
-
-
-def _league_view(view: dict, sports: dict) -> None:
-    """Make `view` (its first numbered channel's, with `members`, [(row, view)]) the league's row."""
-    members = view.pop('members')
-    first, last = members[0][0], members[-1][0]
-    league = first.row.league
-    listed = [v for _r, v in members if v['on']]
-    nums = [v['num'] for v in listed]
-
-    def game(v):
-        return {'channel': v['name'], 'now': v['sports_now'], 'when': v['sports_when'], 'note': v['game_note'],
-                'live': v['live'], 'channel_now': v['channel_now']}
-
-    games = [game(v) for _r, v in members if v['sports_now']]
-    following = [(sports.get(r.row.row.id, _NO_SPORTS)[2], v) for r, v in members]
-    following = [(p.start, v) for p, v in following if p is not None]
-    view.update({
-        'is_league': True, 'is_sports': False,
-        'name': first.name if len(members) == 1 else f'{first.name} to {last.name}',
-        'sub': f'Sports channels - {league.name}',
-        'num': (f'{nums[0]}-{nums[-1]}' if len(nums) > 1 else nums[0]) if nums else '-',
-        'on': bool(listed), 'state': 'on' if listed else 'left_out', 'listed': len(listed),
-        'summary': numbered_summary(len(members), len(listed)),
-        # Why a number is not listed, which the summary only counts (dev/changelog/1621).
-        'summary_tip': next((f'A number is not listed while {r.left_out}.' for r, _v in members if r.left_out), ''),
-        'games': games[:LEAGUE_GAMES_SHOWN], 'games_more': max(0, len(games) - LEAGUE_GAMES_SHOWN),
-        'next': None if games or not following else game(min(following, key=lambda f: f[0])[1]),
-        'live': None, 'channel_now': None, 'note': '',
-        'watching': sum(v['watching'] for _r, v in members),
-        'previews': [{'name': v['name'], 'feed': v['feed_id']} for v in (listed or [members[0][1]])],
-        'hay': ' '.join([league.name, view['category']] + [v['name'] for _r, v in members]
-                        + [g['now'] for g in games]).lower(),
-    })
 
 
 def _pip_plays(d, label: str, accounts: dict) -> dict:
@@ -951,7 +867,7 @@ def _logins(sessions, rows, accounts: dict, now: datetime, tz, h24: bool) -> lis
                 'own_accounts': own is not None,
                 'provider_direct': bool(row.provider_direct),
                 'full_refusals': bool(row.full_refusals),
-                # Anything of its own on the Arrange page (dev/changelog/1804).
+                # Anything of its own on Channels on the IPTV output (dev/changelog/1804).
                 'own_arrangement': row.id in arranged or row.category_order is not None}
         view.update(_watched(row, playing.get(row.id, 0), live_seconds.get(row.id, 0), now, tz, h24))
         if own is not None:
@@ -1013,7 +929,7 @@ def _as_choices(keys, rows) -> set:
 
 def numbered_summary(total: int, listed: int, tail: str = '') -> str:
     """What a league's numbered channels come to right now, for the one row each page gives
-    them (the Arrange page, the IPTV Output page and its Choose channels dialog,
+    them (Channels on the IPTV output, the IPTV Output page and its Choose channels dialog,
     dev/changelog/1842): how many, how many an IPTV player lists, and that the rest come back.
     `tail` follows the count."""
     lead = counted(total, 'numbered sports channel') + tail
@@ -1189,6 +1105,51 @@ def _public_proxy() -> dict:
             'direct': seen['direct_peer'], 'ignored': seen['ignored_recent']}
 
 
+def seen_sessions(fcfg: dict, state: str) -> list:
+    """The live plays ChannelBin can see while the output is on: in redirect mode its own
+    pictures, a sports channel's waiting screen and an Up next channel, its own stream there too
+    (dev/changelog/1534, 1614), and every play on a login not sent straight to the provider, which
+    is always relayed (dev/changelog/1760, 1781)."""
+    if state != STATE_ON:
+        return []
+    mode = output_feed.mode_of(fcfg)
+    return [s for s in output_feed.live_sessions() if output_feed.seen_in_mode(s, mode)]
+
+
+class RowFacts:
+    """What a page says about each feed row of a catalog() build: where a play would come from,
+    why one would not start, its switch and its Preview, and how many players watch it. The IPTV
+    Output page and the Channels on the IPTV output pages (app/output_arrangement_view.py) both
+    read it, so the two can never say different things about one channel (DESIGN-output-feed.md
+    16.10). A fixed number of queries for the whole build: the accounts, the blocked accounts,
+    the sports channels' games and the picture-in-picture channels' pictures."""
+
+    def __init__(self, cfg: dict, rows: list, sessions: list, now=None):
+        from .channel_groups import blocked_account_ids_now
+        self.fcfg = output_feed.feed_config(cfg)
+        self.now = now or datetime.utcnow()
+        self.tz, self.h24 = get_display_tz(), is_24h()
+        self.accounts = {a.id: a for a in Account.query.all()}
+        self.window = output_feed.sports_window(self.fcfg)
+        self.blocked = blocked_account_ids_now()
+        self.allowed = output_feed.allowed_account_ids(self.fcfg)
+        self.sports, _carrying = _sports_programs(rows, self.now, output_feed.guide_days(self.fcfg),
+                                                      self.window[1], blocked=self.blocked, allowed=self.allowed)
+        self.watching = {}
+        for s in sessions:
+            self.watching[s.feed_id] = self.watching.get(s.feed_id, 0) + 1
+        self.pip_rows = list({r.row.row.id: r.row.row for r in rows if r.kind == output_feed.KIND_PIP}.values())
+        self.described = (pip_channels.describe(
+            self.pip_rows, self.now,
+            guide=[r for r in rows if r.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP)],
+            after=self.window[1]) if self.pip_rows else {})
+
+    def view(self, row) -> dict:
+        """_row_view() of one of the build's rows."""
+        return _row_view(row, self.accounts, self.blocked, self.allowed, self.sports,
+                         self.watching, self.now, self.tz, self.h24, self.window, self.fcfg, self.described)
+
+
 def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
     """Everything templates/iptv_output.html draws. `host_url` is the address the page was
     opened on, used only when ChannelBin's own address is not set; `proxy` is proxy_state()."""
@@ -1196,33 +1157,14 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
     state = feed_state(fcfg, output_feed.has_login())
     mode = output_feed.mode_of(fcfg)
     redirect = mode == output_feed.MODE_REDIRECT
-    now = datetime.utcnow()
-    tz, h24 = get_display_tz(), is_24h()
-    accounts = {a.id: a for a in Account.query.all()}
     rows = output_feed.catalog(cfg, everything=True)
     by_feed = {r.feed_id: r for r in rows}
-    window = output_feed.sports_window(fcfg)
-    from .channel_groups import blocked_account_ids_now
-    blocked = blocked_account_ids_now()
-    allowed = output_feed.allowed_account_ids(fcfg)
-    sports, carrying = _sports_programs(rows, now, output_feed.guide_days(fcfg), window[1],
-                                        blocked=blocked, allowed=allowed)
-    # In redirect mode the plays ChannelBin can see are its own pictures, a sports channel's
-    # waiting screen and an Up next channel, its own stream there too (dev/changelog/1534, 1614),
-    # and every play on a login not sent straight to the provider, which is always relayed
-    # (dev/changelog/1760, 1781).
-    sessions = ([s for s in output_feed.live_sessions() if output_feed.seen_in_mode(s, mode)]
-                if state == STATE_ON else [])
-    watching = {}
-    for s in sessions:
-        watching[s.feed_id] = watching.get(s.feed_id, 0) + 1
-    pip_rows = list({r.row.row.id: r.row.row for r in rows if r.kind == output_feed.KIND_PIP}.values())
-    described = (pip_channels.describe(
-        pip_rows, now, guide=[r for r in rows if r.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP)],
-        after=window[1]) if pip_rows else {})
-    views = _fold_leagues(rows, [_row_view(r, accounts, blocked, allowed, sports, carrying, watching, now, tz,
-                                           h24, window, fcfg, described)
-                                 for r in rows], sports)
+    sessions = seen_sessions(fcfg, state)
+    facts = RowFacts(cfg, rows, sessions)
+    now, tz, h24 = facts.now, facts.tz, facts.h24
+    accounts, sports, window, described = facts.accounts, facts.sports, facts.window, facts.described
+    pip_rows = facts.pip_rows
+    from .output_arrangement_view import channel_counts
     where = address(cfg, host_url)
     max_viewers = int(fcfg.get('max_viewers') or 1)
     logins = _logins(output_feed.live_sessions() if state == STATE_ON else [], rows, accounts,
@@ -1241,7 +1183,7 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
                         or any(not login['provider_direct'] for login in logins)),
         'redirects_some': output_feed.redirects_some(fcfg),
         'dormant': state != STATE_ON, 'mask': MASK_SENTINEL, 'bounds': output_feed.SETTING_BOUNDS,
-        'address': where, 'proxy': proxy, 'channels_per_page': CHANNELS_PER_PAGE,
+        'address': where, 'proxy': proxy,
         'address_notice': {'hidden': where['state'] == ADDRESS_UNSET and address_notice_hidden(),
                            'pref': ADDRESS_NOTICE_PREF, 'version': ADDRESS_NOTICE_VERSION},
         'connect': connect,
@@ -1250,16 +1192,10 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'login_password': output_feed.generated_password(),
         'login_streams': output_feed.MAX_STREAMS_BOUNDS,
         'password_slot': PASSWORD_SLOT,
-        'rows': views,
-        'categories': sorted({v['category'] for v in views}, key=str.lower),
-        # The heading counts what an IPTV player lists, a league's row its listed numbers; the
-        # chips count the rows they show.
-        'counts': {'all': len(views), 'on': sum(1 for v in views if v['on']),
-                   'listed': sum(v.get('listed', 1) for v in views if v['on']),
-                   'hidden': sum(1 for v in views if v['state'] == 'hidden'),
-                   'problem': sum(1 for v in views if v['problem'])},
+        # Counted the way Channels on the IPTV output counts them, so the two pages agree.
+        'counts': channel_counts(rows, {r.feed_id: facts.view(r) for r in rows}),
         'watching': _watching(sessions, by_feed, accounts, sports, now, tz, h24, window, described),
-        'pips': _pip_card(rows, described, watching),
+        'pips': _pip_card(rows, described, facts.watching),
         'pip_gpu_why': pip_engine.gpu_notice(cfg) if pip_rows else '',
         'pip_boot': {'boxes': pip_boxes(), 'corners': pip_channels.CORNER_WORDS, 'sizes': pip_channels.SIZE_WORDS,
                      'name_max': pip_channels.NAME_MAX, 'query_max': pip_channels.QUERY_MAX},

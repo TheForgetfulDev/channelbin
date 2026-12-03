@@ -1,27 +1,43 @@
 {% extends "base.html" %}
 {% from "_macros.html" import beta_mark, page_about %}
-{% block title %}Arrange the IPTV output - ChannelBin{% endblock %}
+{% block title %}Channels on the IPTV output - ChannelBin{% endblock %}
 
-{#  The Arrange page (mockup 67, dev/docs/DESIGN-output-feed.md 16.10, dev/changelog/1800): the
-    IPTV output's list as a player gets it, categories in order with their channels, and the
-    name each is sent as. Every value comes from output_arrangement_view.arrange_context(), a
-    fixed number of queries. static/js/iptv-output-arrange.js saves a change and swaps #oa-bar,
-    #oa-chips and #oa-list for the server's render, so this template stays the one renderer.
-    Categories render closed and nothing filtered: the script opens and filters. #}
+{#  Channels on the IPTV output (mockup 76, dev/docs/DESIGN-output-feed.md 16.10,
+    dev/changelog/1867): every category as one row of the Channel Groups list, in the order a
+    player gets them. Every value comes from output_arrangement_view.arrange_context(), a fixed
+    number of queries. static/js/iptv-output-arrange.js saves a change and swaps the regions with
+    ids for the server's render, so this template stays the one renderer. Rows render closed and
+    nothing filtered: the script opens and filters. A category's channels are changed on its own
+    page (iptv_output_category.html). #}
 
-{% macro badge(cls, text, tip) -%}
-<span class="badge {{ cls }} tip-plain" data-tip="{{ tip }}">{{ text }}</span>
+{% macro badge(b) -%}
+<span class="badge {{ b.cls }} tip-plain" data-tip="{{ b.label }}.&#10;{{ b.tip }}">{{ b.label }}</span>
+{%- endmacro %}
+
+{% macro sort_ctl(id, label, s, lock) -%}
+<span class="oa-order{{ ' tip-plain' if lock else '' }}"{% if lock %} data-tip="{{ lock }}"{% endif %}>
+  <label class="oa-for">{{ label }} <select class="form-control" id="{{ id }}" data-was="{{ s.key }}" aria-label="{{ label }}"{{ ' disabled' if lock else '' }}>
+    {%- for k, w in s['keys'] %}<option value="{{ k }}"{{ ' selected' if k == s.key else '' }}>{{ w }}</option>{% endfor %}</select></label>
+  {%- if s.dir_words %}
+  <button type="button" class="btn oa-dir" data-act="{{ id }}-dir" data-dir="{{ s.dir }}" aria-label="{{ s.dir_words }}. Click to reverse."{{ ' disabled' if lock else '' }}>{{ s.dir_words }} {{ icon('sort-desc' if s.dir < 0 else 'sort-asc') }}</button>
+  {%- endif %}
+</span>
 {%- endmacro %}
 
 {% block content %}
+{% set who = login.name if login else '' %}
+{% set for_all = ' (arrange for Everyone to do this)' if login else '' %}
 <div class="page-head">
-  <h1>Arrange the IPTV output {{ beta_mark('IPTV Output') }}</h1>
-  <a class="btn" href="{{ url_for('iptv_output.page') }}">{{ icon('back') }} IPTV Output</a>
+  <h1>Channels on the IPTV output {{ beta_mark('IPTV Output') }}</h1>
+  <div class="oa-headbtns">
+    <a class="btn" href="{{ url_for('iptv_output.page') }}">{{ icon('back') }} IPTV Output</a>
+    <button class="btn btn-primary" data-act="cat-new">{{ icon('add') }} New category</button>
+  </div>
 </div>
 {% call page_about() %}
-  <p>This is the list an IPTV player gets from ChannelBin, in the order it gets it: the categories from top to bottom, and the channels inside each. Change the order of the categories and of the channels inside each, move a channel to another category, make a category of your own, or give a channel, a channel group or a category another name. Every IPTV player picks the change up the next time it refreshes its channel list. Your TV Guide and the rest of ChannelBin keep the real names and their own order.</p>
-  <p>Arranging for Everyone sets it for every login. Pick a login to change it for that login only. It keeps following Everyone except where you changed it, and each change can be put back by itself.</p>
-  <p>Channel numbers count from 1 down this list. A category with nothing on the output in it is not sent. A league's numbered sports channels are one row here and move together. ChannelBin names its own channels (sports, Up next and picture-in-picture), so those keep their names; their categories can be renamed.</p>
+  <p>This is the list an IPTV player gets from ChannelBin, in the order it gets it: the categories from top to bottom, and the channels inside each. Its channels are the ones in your <a href="{{ url_for('guide.guide') }}">TV Guide</a>, and ChannelBin's own sports, Up next and picture-in-picture channels. Open a category to change its channels: turn one off or on, preview it, rename it, move it. The arrows on a category's row move the category itself, and Sort categories by can keep them in order by name or date instead. A category's switch hides the whole category from players.</p>
+  <p>Arranging for Everyone sets it for every login. Pick a login to change it for that login only. It keeps following Everyone except where you changed it, and each change can be put back by itself. An IPTV player picks up a change the next time it refreshes its channel list.</p>
+  <p>Channel numbers count from 1 down this list, counting only what is sent. A league's numbered sports channels are one row and move together. ChannelBin names its own channels, so those keep their names; their categories can be renamed.</p>
 {% endcall %}
 
 <div class="gd-statezone" id="oa-bar">
@@ -34,123 +50,93 @@
   {% for c in gone %}
   <div class="notice notice-warn" data-gone="{{ c.id }}"><div><strong>{{ c.gone_text }}</strong> Nothing moved: {% if c.sent %}what is in it stays in it, and players still see it as "{{ c.name }}".{% elif c.held %}what is in it stays in it, though none of it is on the output right now, so players are not sent it.{% else %}it is empty, and you can forget it from its menu.{% endif %}</div></div>
   {% endfor %}
-  <div class="gd-actionbar">
-    {% if logins %}
-    <label class="oa-for">Arranging for <select class="form-control" id="oa-who" aria-label="Arranging for">
-      <option value=""{{ '' if login else ' selected' }}>Everyone</option>
-      {% for lg in logins %}<option value="{{ lg.id }}"{{ ' selected' if lg.picked else '' }}>{{ lg.name }}{{ ' (has its own)' if lg.own else '' }}</option>{% endfor %}
-    </select></label>
-    {% endif %}
-    <span class="gd-ab-msg" id="oa-msg">{{ msg }}</span>
-    {% if own_cat_order or has_own %}
-    <div class="gd-ab-actions">
-      {% if own_cat_order %}<button class="btn btn-sm" data-act="back-cats">Use Everyone's category order</button>{% endif %}
-      {% if has_own %}<button class="btn btn-sm" data-act="back-all">Put everything back</button>{% endif %}
-    </div>
-    {% endif %}
-  </div>
+  {% if login_notice %}
+  <div class="notice notice-info{{ ' notice-act' if login_notice.has_own else '' }}"><div><strong>Arranging for {{ who }}.</strong> {{ login_notice.msg }}</div>
+    {%- if login_notice.has_own %}<div class="notice-btns">{% if login_notice.own_cat_order %}<button class="btn btn-sm" data-act="back-cats">Use Everyone's category order</button>{% endif %}<button class="btn btn-sm" data-act="back-all">Put everything back</button></div>{% endif %}</div>
+  {% endif %}
 </div>
 
-<div class="toolbar of-tools" id="oa-tools">
-  <input class="search" id="oa-q" type="search" placeholder="Search channels and categories" aria-label="Search channels and categories">
-  <div class="rl-filter" id="oa-chips">
-    {% set chip_list = (('all', 'All'), ('renamed', 'Renamed')) + ((('differs', 'Differs for ' ~ login.name),) if login else ()) + (('off', 'Off the output'),) %}
-    {% for key, label in chip_list %}
-    <button class="chip{{ ' active' if key == 'all' else '' }}" data-act="show" data-show="{{ key }}">{{ label }}<span class="n">{{ counts[key] }}</span></button>
-    {% endfor %}
-  </div>
-  <button class="btn" data-act="fold">Open all</button>
-  <button class="btn" data-act="cat-new">{{ icon('add') }} New category</button>
+<div class="toolbar oa-tools" id="oa-tools">
+  <span class="search-wrap"><input class="search" id="oa-q" type="search" placeholder="Search categories and channels..." aria-label="Search categories and channels"></span>
+  <span id="oa-order">{{ sort_ctl('oa-sort', 'Sort categories by', cat_sort, ('Sort categories by.\nSet for Everyone: pick Everyone in Arranging for to change it. The arrows here give ' ~ who ~ ' an order of its own.') if login else '') }}</span>
+  {% if logins %}
+  <label class="oa-for" id="oa-pick">Arranging for <select class="form-control" id="oa-who" aria-label="Arranging for">
+    <option value=""{{ '' if login else ' selected' }}>Everyone</option>
+    {% for lg in logins %}<option value="{{ lg.id }}"{{ ' selected' if lg.picked else '' }}>{{ lg.name }}{{ ' (has its own)' if lg.own else '' }}</option>{% endfor %}
+  </select></label>
+  {% endif %}
 </div>
+<div class="rl-filter oa-chips" id="oa-chips">
+  {% for key, label, tip in (('all', 'All', 'Every channel, sent or not.'), ('hidden', 'Hidden', 'Channels players do not get because their switch is off, or their category is hidden.'), ('problem', 'Cannot play', 'Channels players get that a play could not come from right now. Point at the reason in the list.')) %}
+  <button class="chip tip-plain{{ ' active' if key == 'all' else '' }}" data-act="show" data-show="{{ key }}" data-tip="{{ label }}.&#10;{{ tip }}"{{ ' disabled' if key != 'all' and not counts[key] else '' }}>{{ label }}<span class="n">{{ counts[key] }}</span></button>
+  {% endfor %}
+</div>
+<div class="sec-head" id="oa-sec">Categories <span class="cnt">{{ categories | length }}</span><span class="line"></span><span class="sec-note">{{ line }}</span></div>
 
-{% set who = login.name if login else '' %}
-{% set for_all = ' (arrange for Everyone to do this)' if login else '' %}
-<div class="gd-sections" id="oa-list" data-name-max="{{ name_max }}" data-login="{{ login.id if login else '' }}" data-login-name="{{ who }}">
+<div class="grp-list-compact" id="oa-list" data-name-max="{{ name_max }}" data-login="{{ login.id if login else '' }}" data-login-name="{{ who }}">
   {% for c in categories %}
-  <div class="card oa-cat{{ '' if c.sent else ' oa-unsent' }}" data-cat="{{ c.id }}" data-name="{{ c.name }}" data-everyone="{{ c.everyone_name }}" data-source="{{ c.source }}" data-renamed="{{ 1 if c.renamed else 0 }}" data-own-name="{{ 1 if c.own_name else 0 }}" data-made="{{ 1 if c.made else 0 }}" data-recorded="{{ 1 if c.recorded else 0 }}" data-sent="{{ c.sent }}" data-held="{{ c.held }}" data-login-held="{{ c.login_held }}" data-differs="{{ 1 if c.own_name or c.own_order or c.own_place else 0 }}" data-hay="{{ (c.name ~ ' ' ~ c.everyone_name ~ ' ' ~ c.source) | lower }}">
-    <div class="card-head oa-head">
-      <button class="btn btn-sm btn-icon oa-tog" data-act="toggle" aria-expanded="false" aria-label="Show or hide what is in {{ c.name }}">{{ icon('expand') }}</button>
-      <div class="oa-headmain">
-      <span class="oa-name">{{ c.name }}</span><span class="cnt tip-plain" data-tip="How many channels an IPTV player is sent in this category.">{{ c.sent }}</span>
-      {% if c.range %}<span class="oa-range tip-plain" data-tip="The channel numbers an IPTV player shows for this category.">{{ c.range }}</span>{% endif %}
-      {%- set not_sent_tip = 'It is hidden from every IPTV player. Its channels keep their own switches.' if c.hidden else ('Nothing in it is on the output right now' ~ (' for ' ~ who if login else '') ~ ', so an IPTV player is not sent this category. It keeps its place for when something is.') if c['items'] else ('Nothing is in it' ~ (' for ' ~ who if login else '') ~ ', so an IPTV player is not sent this category.') %}
-      {%- if c.made or c.gone or c.renamed or c.shares_name or not c.sent or c.own_order or c.own_place %}<span class="oa-notes">
-        {%- if c.made %}{{ badge('b-abort', 'Made by you', 'A category you made. It holds only what you move into it.') }}{% endif %}
-        {%- if c.gone %}{{ badge('b-warn', c.gone, c.gone_text ~ (' What is in it stays in it until you move it.' if c.held else ' It is empty, so you can forget it from its menu.')) }}{% endif %}
-        {%- if c.own_name %}{{ badge('b-paused', 'Own name for ' ~ who, 'Everyone else gets "' ~ c.everyone_name ~ '".') }}
-        {%- elif c.renamed %}{{ badge('b-sched', 'Renamed', 'It arrives as "' ~ c.source ~ '". Players show your name.') }}{% endif %}
-        {%- if c.own_order %}{{ badge('b-paused', 'Own order for ' ~ who, 'The order inside this category is ' ~ who ~ '\'s own. A channel added later lands after the channel ahead of it in Everyone\'s order.') }}{% endif %}
-        {%- if c.own_place %}{{ badge('b-paused', 'Moved for ' ~ who, 'This category sits somewhere else in Everyone\'s order.') }}{% endif %}
-        {%- if c.shares_name %}{{ badge('b-warn', 'Shares a name', 'Another category is sent under this name too, so an IPTV player shows two folders it cannot tell apart. Rename one of them.') }}{% endif %}
-        {%- if not c.sent %}{{ badge('b-abort', 'Not sent', not_sent_tip) }}{% endif %}
-      </span>{% endif %}
+  {% set href = url_for('iptv_output.arrange_category_page', category_id=c.id, login=login.id if login else none) if c.recorded else '' %}
+  <div class="grp-item oa-catrow" data-cat="{{ c.id }}" data-health="{{ c.health }}" data-sent="{{ c.sent }}" data-name="{{ c.name }}" data-everyone="{{ c.everyone_name }}" data-source="{{ c.source }}" data-renamed="{{ 1 if c.renamed else 0 }}" data-own-name="{{ 1 if c.own_name else 0 }}" data-made="{{ 1 if c.made else 0 }}" data-recorded="{{ 1 if c.recorded else 0 }}" data-hidden="{{ 1 if c.hidden else 0 }}" data-held="{{ c.held }}" data-login-held="{{ c.login_held }}" data-watching="{{ c['items'] | sum(attribute='watching') }}" data-hay="{{ c.hay }}">
+    <div class="grp-summary">
+      <button type="button" class="grp-expand" data-act="toggle" aria-expanded="false" aria-label="Show or hide what is in {{ c.name }}"{{ '' if c['items'] else ' disabled' }}><span class="grp-caret"></span></button>
+      <div class="grp-row"{% if href %} data-href="{{ href }}"{% endif %}>
+        <span class="grp-kind tip-plain" data-tip="{{ c.origin_text }}">{{ icon(c.icon) }}</span>
+        <span class="grp-name">{{ c.name }}</span>
+        <span class="oa-rowsub"><span class="grp-meta">{{ c.meta }}</span>{% if c.badge %}{{ badge(c.badge) }}{% endif %}</span>
+        {% if c.recorded %}
+        <div class="grp-actions">
+          {%- set sw_tip = ('Hiding a category is for every login. To leave it out for ' ~ who ~ ' alone, use Choose channels on the IPTV Output page.') if login else ('Hidden from IPTV players.\nTurn on to send this category again.' if c.hidden else 'On the IPTV output.\nTurn off to hide this whole category from IPTV players; its channels keep their own switches.') %}
+          <label class="switch oa-catsw tip-plain" data-tip="{{ sw_tip }}"><input type="checkbox" data-act="cat-shown" aria-label="{{ c.name }} on the IPTV output"{{ '' if c.hidden else ' checked' }}{{ ' disabled' if login else '' }}><span class="knob"></span></label>
+          <button class="btn btn-sm btn-icon oa-arrow" data-act="cat-up" aria-label="Move {{ c.name }} up"{{ ' disabled' if c.first else '' }}>{{ icon('move-up') }}</button>
+          <button class="btn btn-sm btn-icon oa-arrow" data-act="cat-down" aria-label="Move {{ c.name }} down"{{ ' disabled' if c.last else '' }}>{{ icon('move-down') }}</button>
+          <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ c.name }}">{{ icon('more') }}</button>
+            <div class="menu pop-left">
+              <a class="menu-item" href="{{ href }}">Open {{ icon('forward') }}</a>
+              <button class="menu-item" data-act="cat-rename">Rename</button>
+              {% if c.own_name %}<button class="menu-item" data-act="cat-clear">Use Everyone's name</button>
+              {%- elif c.renamed_all and not login %}<button class="menu-item" data-act="cat-clear">Use the name it arrives with</button>{% endif %}
+              <button class="menu-item{{ ' disabled' if login else '' }}" data-act="cat-hide"{% if login %} aria-disabled="true" data-why="Hiding a category is for every login. To leave it out for {{ who }} alone, use Choose channels on the IPTV Output page."{% endif %}>{{ 'Show to players' if c.hidden else 'Hide from players' }}{{ for_all }}</button>
+              <div class="sep"></div>
+              <button class="menu-item" data-act="cat-up" data-move{{ ' disabled' if c.first else '' }}>Move up</button>
+              <button class="menu-item" data-act="cat-down" data-move{{ ' disabled' if c.last else '' }}>Move down</button>
+              <button class="menu-item" data-act="cat-top" data-move{{ ' disabled' if c.first else '' }}>Move to the top</button>
+              <button class="menu-item" data-act="cat-bottom" data-move{{ ' disabled' if c.last else '' }}>Move to the bottom</button>
+              {% if c.own_order %}<button class="menu-item" data-act="cat-back-order">Use Everyone's order in here</button>{% endif %}
+              {% if c.made or c.forgettable %}<div class="sep"></div>{% endif %}
+              {% if c.made %}<button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-delete"{% if login %} aria-disabled="true" data-why="Deleting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Delete{{ for_all }}</button>{% endif %}
+              {% if c.forgettable %}<button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-forget"{% if login %} aria-disabled="true" data-why="Forgetting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Forget this category{{ for_all }}</button>{% endif %}
+            </div></span>
+        </div>
+        {% endif %}
       </div>
-      {% if c.recorded %}
-      <div class="card-head-actions oa-acts">
-        <button class="btn btn-sm btn-icon" data-act="cat-up" aria-label="Move {{ c.name }} up"{{ ' disabled' if c.first else '' }}>{{ icon('move-up') }}</button>
-        <button class="btn btn-sm btn-icon" data-act="cat-down" aria-label="Move {{ c.name }} down"{{ ' disabled' if c.last else '' }}>{{ icon('move-down') }}</button>
-        <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ c.name }}">{{ icon('more') }}</button>
-          <div class="menu pop-left">
-            <button class="menu-item" data-act="cat-rename">Rename</button>
-            {% if c.own_name %}<button class="menu-item" data-act="cat-clear">Use Everyone's name</button>
-            {%- elif c.renamed_all and not login %}<button class="menu-item" data-act="cat-clear">Use the name it arrives with</button>{% endif %}
-            {% if not c.first %}<button class="menu-item" data-act="cat-top">Move to the top</button>{% endif %}
-            {% if not c.last %}<button class="menu-item" data-act="cat-bottom">Move to the bottom</button>{% endif %}
-            {% if c.own_order %}<button class="menu-item" data-act="cat-back-order">Use Everyone's order in here</button>{% endif %}
-            {% if c.made %}<button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-delete"{% if login %} aria-disabled="true" data-why="Deleting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Delete{{ for_all }}</button>{% endif %}
-            {% if c.forgettable %}<button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-forget"{% if login %} aria-disabled="true" data-why="Forgetting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Forget this category{{ for_all }}</button>{% endif %}
-          </div></span>
-      </div>
-      {% endif %}
     </div>
-    <div class="card-body">
-      <p class="card-note">{{ c.origin_text }}</p>
-      {% if c['items'] %}
-      <div class="table-scroll"><table class="tbl tbl-cards rl-tbl">
-        <thead><tr><th class="tip-plain" data-tip="The channel number the IPTV player shows.&#10;It counts down this list, only what is on the output.">#</th><th>Channel</th><th></th></tr></thead>
+    {% if c['items'] %}
+    <div class="grp-detail" hidden>
+      <p class="grp-mnote"><span class="oa-found"></span>{% if href %}<a href="{{ href }}">Open {{ c.name }}</a> to change its channels.{% endif %}</p>
+      <div class="table-scroll"><table class="grp-mtable tbl-cards oa-prev">
+        <thead><tr>
+          <th class="sortable sorted" data-act="prev-sort" data-k="num" data-tip="Sort by channel number.&#10;Click again to reverse.">#<span class="arr"></span></th>
+          <th class="sortable" data-act="prev-sort" data-k="name" data-tip="Sort by channel.&#10;Click again to reverse.">Channel<span class="arr"></span></th>
+          <th class="sortable" data-act="prev-sort" data-k="kind" data-tip="Sort by what it is.&#10;Click again to reverse.">What it is<span class="arr"></span></th>
+        </tr></thead>
         <tbody>
           {% for it in c['items'] %}
-          <tr{{ ' class="of-off"' | safe if it.off else '' }} data-item="{{ it.id }}" data-name="{{ it.name }}" data-real="{{ it.real }}" data-everyone="{{ it.everyone }}" data-renamed="{{ 1 if it.renamed else 0 }}" data-own-name="{{ 1 if it.own_name else 0 }}" data-state="{{ it.state }}" data-differs="{{ 1 if it.differs else 0 }}" data-hay="{{ it.hay }}">
-            <td data-label="#" class="of-num">{{ it.num }}</td>
-            <td data-label="Channel" class="rl-prog"><span class="t{{ ' tip-plain' if it.tip else '' }}"{% if it.tip %} data-tip="{{ it.tip }}"{% endif %}>{{ it.name }}</span><span class="s">{{ it.kind_text }}</span>
-              {%- if it.own_name %}<span class="s">Everyone else gets: {{ it.everyone }}</span>{% endif %}
-              {%- if it.renamed %}<span class="s">In ChannelBin: {{ it.real }}</span>{% endif %}
-              {%- if it.own_cat %}<span class="s">Everyone else has it in {{ it.everyone_cat }}.</span>
-              {%- elif it.home_id %}<span class="s">It arrived in {{ it.home_name }}.</span>{% endif %}
-              {%- if it.refiled %}<span class="s text-warning">Your IPTV provider now files it under "{{ it.refiled }}". It stays here until you move it.</span>{% endif %}
-              {%- if it.off %}<span class="s">{{ it.off }}</span>{% endif %}
-              {%- if it.renamed or it.differs %}<span class="s oa-notes">
-                {%- if it.own_name %}{{ badge('b-paused', 'Own name for ' ~ who, 'Only ' ~ who ~ '\'s IPTV player shows this name.') }}
-                {%- elif it.renamed %}{{ badge('b-sched', 'Renamed', 'Every IPTV player shows this name. ChannelBin\'s own pages keep the real one.') }}{% endif %}
-                {%- if it.own_cat %}{{ badge('b-paused', 'Moved here for ' ~ who, 'Only ' ~ who ~ ' has it in this category.') }}{% endif %}
-                {%- if it.own_place %}{{ badge('b-paused', 'Own place for ' ~ who, 'It sits somewhere else in this category for everyone else.') }}{% endif %}
-              </span>{% endif %}</td>
-            <td data-label="" class="of-prev">{% if it.id %}<span class="oa-acts oa-rowacts">
-              <button class="btn btn-sm btn-icon" data-act="item-up" aria-label="Move {{ it.name }} up"{{ ' disabled' if it.first else '' }}>{{ icon('move-up') }}</button>
-              <button class="btn btn-sm btn-icon" data-act="item-down" aria-label="Move {{ it.name }} down"{{ ' disabled' if it.last else '' }}>{{ icon('move-down') }}</button>
-              <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ it.name }}">{{ icon('more') }}</button>
-              <div class="menu pop-left">
-                {% if it.renamable %}<button class="menu-item" data-act="item-rename">Rename</button>
-                {%- else %}<button class="menu-item disabled" data-act="item-rename" aria-disabled="true" data-why="ChannelBin names its own channels, so this one keeps its name. Its category can be renamed.">Rename (ChannelBin names this one)</button>{% endif %}
-                {% if it.own_name %}<button class="menu-item" data-act="item-clear">Use Everyone's name</button>
-                {%- elif it.renamed_all and not login %}<button class="menu-item" data-act="item-clear">Use the real name</button>{% endif %}
-                <button class="menu-item" data-act="item-move">Move to...</button>
-                {% if not it.first %}<button class="menu-item" data-act="item-top">Move to the top of {{ c.name }}</button>{% endif %}
-                {% if not it.last %}<button class="menu-item" data-act="item-bottom">Move to the bottom of {{ c.name }}</button>{% endif %}
-                {% if it.own_cat %}<button class="menu-item" data-act="item-back-cat">Put back in Everyone's category</button>
-                {%- elif it.home_id and not login %}<button class="menu-item" data-act="item-home" data-home="{{ it.home_id }}">Put back in {{ it.home_name }}</button>{% endif %}
-              </div></span></span>{% endif %}</td>
+          <tr data-item="{{ it.id }}" data-status="{{ it.status }}" data-sent="{{ it.sent }}" data-num="{{ it.num_sort if it.num_sort is not none else '' }}" data-name="{{ it.name }}" data-kind="{{ it.kind_text }}" data-hay="{{ it.hay }}" hidden>
+            <td data-label="#" class="oa-num">{{ it.num or '-' }}</td>
+            <td data-label="Channel">{% if it.url %}<a class="name-link" href="{{ it.url }}">{{ it.name }}</a>{% else %}{{ it.name }}{% endif %}
+              {%- if it.status != 'in' %} {% set w = status_words[it.status] %}<span class="badge {{ w[0] }} tip-plain" data-tip="{{ w[1] }}.&#10;{{ it.why }}">{{ w[1] }}</span>{% endif %}
+              {%- if it.renamed %}<span class="oa-real">In ChannelBin: {{ it.real }}</span>{% endif %}</td>
+            <td data-label="What it is" class="text-muted">{{ it.kind_text }}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table></div>
-      {% else %}
-      <p class="card-note">Nothing on the output is in it right now{{ ' for ' ~ who if login else '' }}.{% if c.made %} Move a channel here with Move to... in the channel's menu.{% endif %}</p>
-      {% endif %}
+      <p class="text-muted small oa-none oa-more" hidden></p>
     </div>
+    {% endif %}
   </div>
   {% endfor %}
-  <div class="card" id="oa-none" hidden><div class="card-body"><p class="card-note">Nothing matches. Clear the search or pick another filter.</p></div></div>
+  <div class="empty-state" id="oa-none" hidden><p>Nothing matches. Clear the search or pick All.</p></div>
 </div>
 {% endblock %}
 

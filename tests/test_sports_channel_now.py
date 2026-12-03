@@ -292,8 +292,9 @@ class ChannelNowTests(_GameCase):
 
 
 class ChannelNowButtonTests(_GameCase):
-    """The buttons that ask: beside Record on a league page and in its menu, beside Go live now on
-    the IPTV Output page, greyed out with the reason until a guide lists the game."""
+    """The buttons that ask: beside Record on a league page and in its menu, greyed out with the
+    reason until a guide lists the game. The IPTV Output page's sports rows carried one too until
+    that card became a summary (dev/changelog/1867)."""
 
     def page(self, url):
         db.session.remove()
@@ -353,21 +354,6 @@ class ChannelNowButtonTests(_GameCase):
         self.assertTrue(found)
         for b in found:
             self.assertIn('Not in your guide yet, so there is no channel to show.', b)
-
-    def test_iptv_output_page_offers_it_on_the_sports_row(self):
-        self.listed(self.channel(80))
-        found = self.buttons(self.page('/iptv-output'))
-        self.assertEqual(len(found), 1, found)
-        self.assertIn(f'data-event="{self.event_id}"', found[0])
-        self.assertNotIn('data-why', found[0])
-
-    def test_iptv_output_page_greys_it_out_before_the_guide_lists_it(self):
-        self.event.start_at = self.now + timedelta(hours=2)
-        db.session.commit()
-        found = self.buttons(self.page('/iptv-output'))
-        self.assertEqual(len(found), 1, found)
-        self.assertIn('aria-disabled="true"', found[0])
-        self.assertIn("No channel&#39;s guide lists", found[0])
 
 
 if __name__ == '__main__':

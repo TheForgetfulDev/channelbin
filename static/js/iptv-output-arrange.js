@@ -1,63 +1,140 @@
-/* The Arrange page for the IPTV output (templates/iptv_output_arrange.html, mockup 67,
-   dev/docs/DESIGN-output-feed.md 16.10, dev/changelog/1800).
+/* Channels on the IPTV output (templates/iptv_output_arrange.html, mockup 76,
+   dev/docs/DESIGN-output-feed.md 16.10, dev/changelog/1867): every category as a row, in the
+   order a player gets them. A category's channels are changed on its own page
+   (iptv-output-category.js); this one moves, names, hides, sorts and makes categories.
 
-   A name or a move is saved by a POST and the page's regions are swapped for the server's
-   fresh render (swapFromServer), so the template stays the one renderer. What a swap would
-   lose is held here and put back after it: which categories are open, the search and the chip.
+   A change is saved by a POST and the page's regions are swapped for the server's fresh render
+   (swapFromServer), so the template stays the one renderer. What a swap would lose is held here
+   and put back after it: which rows are open, the search, the chip and each opened table's sort.
    Clicks are delegated, since a swap rebuilds the nodes.
 
    "Arranging for" picks Everyone or one login (16.6, dev/changelog/1804). The login is in the
    address (?login=<id>), so a reload and every swap keep it, and #oa-list carries its id, which
    every write sends as `login`. */
 (() => {
-  const REGIONS = ['#oa-bar', '#oa-chips', '#oa-list'];
-  const view = { q: '', show: 'all', open: new Set() };
+  const REGIONS = ['#oa-bar', '#oa-order', '#oa-pick', '#oa-chips', '#oa-sec', '#oa-list'];
+  // Rows an opened category shows before "Open it for all of them".
+  const PREVIEW = 25;
+  const view = { q: '', show: 'all', open: new Set(), psort: {} };
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const norm = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
   const post = (url, body) => jsonFetch(url, { method: 'POST', body: JSON.stringify(body) });
   const fail = (err) => showToast(err.message || 'That did not work.', { type: 'error' });
+  const players = (n) => `${n} IPTV player${n === 1 ? '' : 's'}`;
   const nameMax = () => Number(($('#oa-list') || {}).dataset?.nameMax) || 100;
   // The login being arranged: its id (null for Everyone) and its name.
   const loginId = () => Number(($('#oa-list') || {}).dataset?.login) || null;
   const loginName = () => ($('#oa-list') || {}).dataset?.loginName || '';
   const onlyFor = () => (loginId() ? ` Kept for ${loginName()} only.` : '');
   const postFor = (url, body) => post(url, loginId() ? { ...body, login: loginId() } : body);
+  const rowOf = (t) => t.closest('.oa-catrow');
+  const catRows = () => $$('#oa-list .oa-catrow');
+  const recordedCats = () => catRows().filter((c) => c.dataset.recorded === '1');
+  const filtering = () => !!norm(view.q) || view.show !== 'all';
+
+  // Which channels a chip finds, by their status (output_arrangement_view.STATUS_*).
+  const SHOW = {
+    hidden: (tr) => ['off', 'cathid'].includes(tr.dataset.status),
+    problem: (tr) => tr.dataset.status === 'problem',
+  };
 
   /* ---- Held state, re-applied after every swap ------------------------------------------- */
+  function sortRows(rows, ps) {
+    const val = (tr) => {
+      if (ps.k === 'num') return tr.dataset.num === '' ? null : Number(tr.dataset.num);
+      return (ps.k === 'name' ? tr.dataset.name : tr.dataset.kind).toLowerCase();
+    };
+    return rows.slice().sort((a, b) => {
+      const va = val(a);
+      const vb = val(b);
+      if (va == null || vb == null) return (va == null) - (vb == null);
+      return (typeof va === 'string' ? va.localeCompare(vb) : va - vb) * ps.dir;
+    });
+  }
+
+  // An opened category's view-only table: what a player is sent, or what a search or a chip
+  // found in it, sent or not, sorted by its headers, the first PREVIEW of them.
+  function fillPreview(row, hits) {
+    const detail = $('.grp-detail', row);
+    if (!detail) return;
+    const all = $$('tbody tr', detail);
+    const list = hits || all.filter((tr) => Number(tr.dataset.sent) > 0);
+    const ps = view.psort[row.dataset.cat] || { k: 'num', dir: 1 };
+    const sorted = sortRows(list, ps);
+    const shown = new Set(sorted.slice(0, PREVIEW));
+    const body = $('tbody', detail);
+    sorted.forEach((tr) => body.appendChild(tr));
+    all.forEach((tr) => { tr.hidden = !shown.has(tr); });
+    $$('th[data-k]', detail).forEach((th) => {
+      const on = th.dataset.k === ps.k;
+      th.classList.toggle('sorted', on);
+      $('.arr', th).innerHTML = on ? ` ${icon(ps.dir < 0 ? 'sort-desc' : 'sort-asc')}` : '';
+    });
+    const found = $('.oa-found', detail);
+    const words = view.show === 'all' ? 'the search' : `"${$(`#oa-chips [data-show="${view.show}"]`).firstChild.textContent}"${norm(view.q) ? ' and the search' : ''}`;
+    found.textContent = hits ? `${hits.length} channel${hits.length === 1 ? ' matches' : 's match'} ${words}. ` : '';
+    const more = $('.oa-more', detail);
+    const open = $('.grp-mnote a', detail);
+    if (sorted.length > PREVIEW) {
+      more.hidden = false;
+      more.innerHTML = `Showing ${PREVIEW} of ${sorted.length}.${open ? ` <a href="${escHtml(open.getAttribute('href'))}">Open ${escHtml(row.dataset.name)}</a> for all of them.` : ''}`;
+    } else if (!sorted.length) {
+      more.hidden = false;
+      more.textContent = 'Nothing in it is on the output right now.';
+    } else {
+      more.hidden = true;
+    }
+    $('.table-scroll', detail).hidden = !sorted.length;
+  }
+
   function apply() {
     const chips = $$('#oa-chips .chip');
-    // A chip the swapped-in bar no longer has ("Differs for" after picking Everyone) is All.
-    if (chips.length && !chips.some((c) => c.dataset.show === view.show)) view.show = 'all';
+    // A chip with nothing left to find (its last channel turned back on) is All again.
+    const chip = chips.find((c) => c.dataset.show === view.show);
+    if (!chip || chip.disabled) view.show = 'all';
     const q = norm(view.q);
-    const filtering = !!q || view.show !== 'all';
+    const pred = SHOW[view.show] || null;
+    const busy = filtering();
     let shownCats = 0;
-    $$('#oa-list .oa-cat').forEach((card) => {
-      const catHit = !!q && view.show === 'all' && card.dataset.hay.includes(q);
-      const catChip = ((view.show === 'renamed' && card.dataset.renamed === '1')
-        || (view.show === 'differs' && card.dataset.differs === '1')) && (!q || card.dataset.hay.includes(q));
-      let rows = 0;
-      $$('tr[data-item]', card).forEach((tr) => {
-        const chipOk = view.show === 'all' || (view.show === 'renamed' && tr.dataset.renamed === '1')
-          || (view.show === 'differs' && tr.dataset.differs === '1')
-          || (view.show === 'off' && tr.dataset.state === 'off');
-        const ok = (catHit || catChip) || (chipOk && (!q || tr.dataset.hay.includes(q)));
-        tr.hidden = filtering && !ok;
-        if (!tr.hidden) rows++;
-      });
-      const shown = !filtering || rows > 0 || catHit || catChip;
-      card.hidden = !shown;
+    catRows().forEach((row) => {
+      const catHit = !!q && !pred && row.dataset.hay.includes(q);
+      let hits = null;
+      if (busy && !catHit) {
+        hits = $$('tbody tr', row).filter((tr) => (!q || tr.dataset.hay.includes(q)) && (!pred || pred(tr)));
+      }
+      const shown = !hits || hits.length > 0;
+      row.hidden = !shown;
       if (shown) shownCats++;
-      const open = filtering ? shown : view.open.has(card.dataset.cat);
-      card.classList.toggle('open', open);
-      const tog = $('.oa-tog', card);
-      if (tog) tog.setAttribute('aria-expanded', open ? 'true' : 'false');
+      const open = shown && (!!hits || view.open.has(row.dataset.cat));
+      const detail = $('.grp-detail', row);
+      if (detail) detail.hidden = !open;
+      const caret = $('.grp-expand', row);
+      if (caret) caret.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) fillPreview(row, hits);
+      // The arrows wait while a search or a chip hides rows: an arrow moves one place in the
+      // whole list, which the person cannot see then.
+      $$('[data-act="cat-up"], [data-act="cat-down"], [data-act="cat-top"], [data-act="cat-bottom"]', row).forEach((b) => {
+        if (busy && !b.disabled) {
+          b.disabled = true;
+          b.dataset.wait = '1';
+          b.classList.add('tip-plain');
+          b.dataset.tip = 'Clear the search and pick All to move categories.';
+        } else if (!busy && b.dataset.wait) {
+          b.disabled = false;
+          delete b.dataset.wait;
+          delete b.dataset.tip;
+          b.classList.remove('tip-plain');
+        }
+      });
     });
     const none = $('#oa-none');
     if (none) none.hidden = shownCats > 0;
-    chips.forEach((c) => c.classList.toggle('active', c.dataset.show === view.show));
-    const fold = $('[data-act="fold"]');
-    if (fold) fold.textContent = view.open.size ? 'Close all' : 'Open all';
+    chips.forEach((c) => {
+      const on = c.dataset.show === view.show;
+      c.classList.toggle('active', on);
+      c.classList.toggle('tone-warn', on && c.dataset.show === 'problem');
+    });
   }
 
   async function refresh() {
@@ -70,48 +147,49 @@
     apply();
   }
 
+  // POST, then the toast (`said`, or a function of the answer) and the swap. False on a refusal,
+  // whose words are the toast, so a dialog can stay open to fix it.
+  async function saved(url, body, said) {
+    try {
+      const done = await postFor(url, body);
+      const text = typeof said === 'function' ? said(done) : said;
+      if (text) showToast(text);
+      await refresh();
+      return true;
+    } catch (err) {
+      fail(err);
+      return false;
+    }
+  }
+
   /* ---- Renaming ---------------------------------------------------------------------------- */
-  // The toast after a name was saved or cleared, for Everyone or for the login being arranged.
-  function namedToast(done, isCat, made) {
+  function namedToast(done, made) {
     if (loginId()) {
       return done.renamed ? `Sent to ${loginName()}'s player as ${done.name}.${onlyFor()}`
         : `${loginName()} gets Everyone's name for it again, ${done.name}.`;
     }
     return done.renamed || made ? `Players are sent it as ${done.name}.`
-      : `Players are sent its ${isCat ? 'name as it arrives' : 'real name'} again, ${done.name}.`;
+      : `Players are sent its name as it arrives again, ${done.name}.`;
   }
 
-  // `what` is 'item' or 'cat'. The dialog's "back" button clears the owner's name: for Everyone
-  // back to the real one, for a login back to Everyone's.
-  function askName(what, el) {
-    const isCat = what === 'cat';
+  // The dialog's "back" button clears the owner's name: for Everyone back to the name it arrives
+  // with, for a login back to Everyone's.
+  function askName(row) {
     const lg = loginId();
-    const id = isCat ? el.dataset.cat : el.dataset.item;
-    const current = el.dataset.name;
-    const real = isCat ? el.dataset.source : el.dataset.real;
-    const made = isCat && el.dataset.made === '1';
-    const renamed = el.dataset.renamed === '1';
-    const url = `/api/iptv-output/arrange/${isCat ? 'categories' : 'items'}/${id}/name`;
+    const current = row.dataset.name;
+    const real = row.dataset.source;
+    const made = row.dataset.made === '1';
+    const url = `/api/iptv-output/arrange/categories/${row.dataset.cat}/name`;
     const lead = lg
-      ? `The name ${escHtml(loginName())}'s IPTV player shows for ${isCat ? 'this category' : 'it'}. Everyone else keeps "${escHtml(el.dataset.everyone)}".`
-      : (isCat ? 'The name every IPTV player shows for this category.'
-        : "The name every IPTV player shows for it. ChannelBin's own pages keep the real name.");
+      ? `The name ${escHtml(loginName())}'s IPTV player shows for this category. Everyone else keeps "${escHtml(row.dataset.everyone)}".`
+      : 'The name every IPTV player shows for this category.';
     const body = `<p class="card-note">${lead}</p>
-${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <strong>${escHtml(real)}</strong></p>` : ''}
-<input class="form-control" id="oa-name-in" maxlength="${nameMax()}" value="${escHtml(current)}" aria-label="${isCat ? 'Category name' : 'Name'} on the IPTV output">`;
-    const save = async (close, name) => {
-      try {
-        const done = await postFor(url, { name });
-        close();
-        showToast(namedToast(done, isCat, made));
-        await refresh();
-      } catch (err) {
-        fail(err);
-      }
-    };
+${real ? `<p class="card-note">It arrives as: <strong>${escHtml(real)}</strong></p>` : ''}
+<input class="form-control" id="oa-name-in" maxlength="${nameMax()}" value="${escHtml(current)}" aria-label="Category name on the IPTV output">`;
+    const save = (close, name) => saved(url, { name }, (done) => namedToast(done, made)).then((ok) => { if (ok) close(); });
     const footer = [];
-    if (lg ? el.dataset.ownName === '1' : renamed && !made) {
-      footer.push({ label: lg ? "Use Everyone's name" : (isCat ? 'Use the name it arrives with' : 'Use the real name'), class: 'btn',
+    if (lg ? row.dataset.ownName === '1' : row.dataset.renamed === '1' && !made) {
+      footer.push({ label: lg ? "Use Everyone's name" : 'Use the name it arrives with', class: 'btn',
         onClick: (close) => { save(close, null); return false; } });
     }
     footer.push({ label: 'Cancel', class: 'btn' });
@@ -121,7 +199,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
       save(close, value);
       return false;
     } });
-    const modal = buildModal({ title: `Rename ${current}`, body, footer });
+    const modal = buildModal({ title: `Rename ${current}`, body, footer, panelClass: 'modal-xwide' });
     const input = modal.querySelector('#oa-name-in');
     input.select();
     input.addEventListener('keydown', (e) => {
@@ -131,130 +209,41 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     });
   }
 
-  async function clearName(what, el) {
-    const isCat = what === 'cat';
-    const id = isCat ? el.dataset.cat : el.dataset.item;
-    try {
-      const done = await postFor(`/api/iptv-output/arrange/${isCat ? 'categories' : 'items'}/${id}/name`, { name: null });
-      showToast(namedToast(done, isCat, false));
-      await refresh();
-    } catch (err) {
-      fail(err);
-    }
-  }
+  const clearName = (row) => saved(`/api/iptv-output/arrange/categories/${row.dataset.cat}/name`, { name: null },
+    (done) => namedToast(done, false));
 
   /* ---- Moving ------------------------------------------------------------------------------ */
-  const filtering = () => !!norm(view.q) || view.show !== 'all';
-  const recordedCats = () => $$('#oa-list .oa-cat').filter((c) => c.dataset.recorded === '1');
-  const catLabel = (card) => card.dataset.name;
-  const itemRows = (card) => $$('tr[data-item]', card).filter((tr) => tr.dataset.item !== '0');
+  // `where` is { place: 'top' | 'bottom' } or { place: 'after', after: id }. On a sorted list the
+  // server saves the sorted order first and switches it to Manual, and says so.
+  const moveCatTo = (row, where) => saved(`/api/iptv-output/arrange/categories/${row.dataset.cat}/move`, where,
+    (done) => (done.manual ? `Sort categories by is Manual now, starting from the order it showed. ${row.dataset.name} moved.` : ''));
 
-  // POST, then the toast (`said`, or a function of the answer) and the swap. False on a refusal,
-  // whose words are the toast, so a dialog can stay open to fix it.
-  async function saved(url, body, said) {
-    try {
-      const done = await postFor(url, body);
-      if (said) showToast(typeof said === 'function' ? said(done) : said);
-      await refresh();
-      return true;
-    } catch (err) {
-      fail(err);
-      return false;
-    }
-  }
-
-  // `where` is { place: 'top' | 'bottom' } or { place: 'after', after: id }.
-  const moveCatTo = (card, where) => saved(`/api/iptv-output/arrange/categories/${card.dataset.cat}/move`, where);
-
-  // One press of an arrow moves past the next category a player is actually sent, stepping over
-  // any in between that are not (empty, or with nothing on the output), so a press always
-  // changes what the player shows. With none sent that way it moves one place.
-  function stepCat(card, dir) {
-    if (filtering()) {
-      showToast('Clear the search and the filter to move things: an arrow steps past what they hide.', { type: 'info' });
-      return null;
-    }
+  // One press of an arrow moves a category exactly one place, sent or not.
+  function stepCat(row, dir) {
     const list = recordedCats();
-    const i = list.indexOf(card);
-    let j = i + dir;
-    for (let k = i + dir; k >= 0 && k < list.length; k += dir) {
-      if (Number(list[k].dataset.sent) > 0) { j = k; break; }
-    }
-    if (j < 0 || j >= list.length || j === i) return null;
-    if (dir > 0) return moveCatTo(card, { place: 'after', after: Number(list[j].dataset.cat) });
-    return moveCatTo(card, j === 0 ? { place: 'top' } : { place: 'after', after: Number(list[j - 1].dataset.cat) });
-  }
-
-  // A channel's arrows inside its category, the same way: past the next channel a player is
-  // sent, stepping over any that are off the output or not listed now (dev/changelog/1803).
-  const moveItemTo = (tr, where) => saved(`/api/iptv-output/arrange/items/${tr.dataset.item}/move`,
-    { category: Number(tr.closest('.oa-cat').dataset.cat), ...where });
-
-  function stepItem(tr, dir) {
-    if (filtering()) {
-      showToast('Clear the search and the filter to move things: an arrow steps past what they hide.', { type: 'info' });
-      return null;
-    }
-    const list = itemRows(tr.closest('.oa-cat'));
-    const i = list.indexOf(tr);
-    let j = i + dir;
-    for (let k = i + dir; k >= 0 && k < list.length; k += dir) {
-      if (list[k].dataset.state === 'sent') { j = k; break; }
-    }
-    if (j < 0 || j >= list.length || j === i) return null;
-    if (dir > 0) return moveItemTo(tr, { place: 'after', after: Number(list[j].dataset.item) });
-    return moveItemTo(tr, j === 0 ? { place: 'top' } : { place: 'after', after: Number(list[j - 1].dataset.item) });
-  }
-
-  // The "Where in it" choices for a category's card: first, last, or after each item in it.
-  function placeOptions(card, exceptId) {
-    const rows = card ? itemRows(card).filter((tr) => tr.dataset.item !== exceptId) : [];
-    return ['<option value="bottom">At the bottom</option>', '<option value="top">At the top</option>']
-      .concat(rows.map((tr) => `<option value="after:${tr.dataset.item}">After ${escHtml(tr.dataset.name)}</option>`)).join('');
-  }
-  const whereOf = (value) => (value.startsWith('after:')
-    ? { place: 'after', after: Number(value.slice(6)) } : { place: value });
-
-  function askMove(tr) {
-    const id = tr.dataset.item;
-    const here = tr.closest('.oa-cat');
-    const cats = recordedCats().map((c) => `<option value="${c.dataset.cat}"${c === here ? ' selected' : ''}>${escHtml(catLabel(c))}</option>`).join('');
-    const body = `<p class="card-note">${loginId() ? `Where ${escHtml(loginName())}'s IPTV player lists it. Everyone else is unchanged.`
-    : 'Where every IPTV player lists it.'}</p>
-<p class="card-note"><label for="oa-move-cat">Category</label></p>
-<select class="form-control" id="oa-move-cat">${cats}</select>
-<p class="card-note"><label for="oa-move-at">Where in it</label></p>
-<select class="form-control" id="oa-move-at">${placeOptions(here, id)}</select>`;
-    const modal = buildModal({ title: `Move ${tr.dataset.name}`, body, footer: [
-      { label: 'Cancel', class: 'btn' },
-      { label: 'Move', class: 'btn btn-primary', onClick: (close) => {
-        const cid = Number(modal.querySelector('#oa-move-cat').value);
-        const where = whereOf(modal.querySelector('#oa-move-at').value);
-        saved(`/api/iptv-output/arrange/items/${id}/move`, { category: cid, ...where },
-          (done) => `${tr.dataset.name} is in ${done.category}.${onlyFor()}`).then((ok) => { if (ok) close(); });
-        return false;
-      } },
-    ] });
-    modal.querySelector('#oa-move-cat').addEventListener('change', (e) => {
-      const card = $(`#oa-list .oa-cat[data-cat="${e.target.value}"]`);
-      modal.querySelector('#oa-move-at').innerHTML = placeOptions(card, id);
-    });
+    const i = list.indexOf(row);
+    const j = i + dir;
+    if (j < 0 || j >= list.length) return null;
+    if (dir > 0) return moveCatTo(row, { place: 'after', after: Number(list[j].dataset.cat) });
+    return moveCatTo(row, j === 0 ? { place: 'top' } : { place: 'after', after: Number(list[j - 1].dataset.cat) });
   }
 
   function askNewCat() {
-    const cats = recordedCats().map((c) => `<option value="after:${c.dataset.cat}">After ${escHtml(catLabel(c))}</option>`).join('');
+    const cats = recordedCats().map((c) => `<option value="after:${c.dataset.cat}">After ${escHtml(c.dataset.name)}</option>`).join('');
     const forLogin = loginId() ? ` It is made for everyone; put channels in it while arranging for ${escHtml(loginName())} and only ${escHtml(loginName())} is sent it.` : '';
     const body = `<p class="card-note">A category of your own. It holds what you move into it, and an IPTV player is sent it once something in it is on the output.${forLogin}</p>
 <input class="form-control" id="oa-new-name" maxlength="${nameMax()}" placeholder="Name" aria-label="Category name">
 <p class="card-note"><label for="oa-new-at">Where in the list</label></p>
 <select class="form-control" id="oa-new-at"><option value="top">At the top</option><option value="bottom">At the bottom</option>${cats}</select>`;
-    const modal = buildModal({ title: 'New category', body, footer: [
+    const modal = buildModal({ title: 'New category', body, panelClass: 'modal-xwide', footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Make it', class: 'btn btn-primary', onClick: (close) => {
         const name = modal.querySelector('#oa-new-name').value.trim();
         if (!name) { fail({ message: 'Type a name.' }); return false; }
-        saved('/api/iptv-output/arrange/categories', { name, ...whereOf(modal.querySelector('#oa-new-at').value) },
-          (done) => `${done.name} was made. Move channels into it with Move to... in a channel's menu.`)
+        const at = modal.querySelector('#oa-new-at').value;
+        const where = at.startsWith('after:') ? { place: 'after', after: Number(at.slice(6)) } : { place: at };
+        saved('/api/iptv-output/arrange/categories', { name, ...where },
+          (done) => `${done.name} was made. Open a category and use Move to another category in a channel's menu to fill it.`)
           .then((ok) => { if (ok) close(); });
         return false;
       } },
@@ -262,39 +251,83 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     modal.querySelector('#oa-new-name').focus();
   }
 
-  function askDeleteCat(card) {
-    const held = Number(card.dataset.held) || 0;
-    const loginHeld = Number(card.dataset.loginHeld) || 0;
-    const others = recordedCats().filter((c) => c !== card)
-      .map((c) => `<option value="${c.dataset.cat}">${escHtml(catLabel(c))}</option>`).join('');
+  function askDeleteCat(row) {
+    const held = Number(row.dataset.held) || 0;
+    const loginHeld = Number(row.dataset.loginHeld) || 0;
+    const others = recordedCats().filter((c) => c !== row)
+      .map((c) => `<option value="${c.dataset.cat}">${escHtml(c.dataset.name)}</option>`).join('');
     const one = held === 1;
+    const name = row.dataset.name;
     const body = `<p>${held
-      ? `${escHtml(catLabel(card))} has ${held} channel${one ? '' : 's'} in it. Where should ${one ? 'it' : 'they'} go?`
-      : `${escHtml(catLabel(card))} has nothing in it.`}</p>
+      ? `${escHtml(name)} has ${held} channel${one ? '' : 's'} in it. Where should ${one ? 'it' : 'they'} go?`
+      : `${escHtml(name)} has nothing in it.`}</p>
 ${held ? `<select class="form-control" id="oa-del-to" aria-label="Where what is in it goes"><option value="home">Back to the category each one arrived in</option>${others}</select>` : ''}
 ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' : 's'} moved here for a login go${loginHeld === 1 ? 'es' : ''} back to where everyone else has ${loginHeld === 1 ? 'it' : 'them'}.</p>` : ''}
 <p class="card-note">An IPTV player that had this category stops showing it the next time it refreshes its channel list.</p>`;
-    const modal = buildModal({ title: `Delete ${catLabel(card)}`, body, footer: [
+    const modal = buildModal({ title: `Delete ${name}`, body, panelClass: 'modal-xwide', footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Delete', class: 'btn btn-danger', onClick: (close) => {
         const sel = modal.querySelector('#oa-del-to');
         const to = !sel || sel.value === 'home' ? 'home' : Number(sel.value);
-        saved(`/api/iptv-output/arrange/categories/${card.dataset.cat}/delete`, { to },
-          `${catLabel(card)} was deleted.`).then((ok) => { if (ok) close(); });
+        saved(`/api/iptv-output/arrange/categories/${row.dataset.cat}/delete`, { to }, `${name} was deleted.`)
+          .then((ok) => { if (ok) close(); });
         return false;
       } },
     ] });
   }
 
-  async function forgetCat(card) {
+  async function forgetCat(row) {
     const yes = await confirmModal({
-      title: `Forget ${card.dataset.source}`,
-      message: `ChannelBin stops keeping a place for "${card.dataset.source}". If it arrives again later it comes back as a new category at the end of the list.`,
+      title: `Forget ${row.dataset.source}`,
+      message: `ChannelBin stops keeping a place for "${row.dataset.source}". If it arrives again later it comes back as a new category at the end of the list.`,
       confirmLabel: 'Forget',
       danger: true,
     });
     if (!yes) return;
-    await saved(`/api/iptv-output/arrange/categories/${card.dataset.cat}/forget`, {}, `"${card.dataset.source}" was forgotten.`);
+    await saved(`/api/iptv-output/arrange/categories/${row.dataset.cat}/forget`, {}, `"${row.dataset.source}" was forgotten.`);
+  }
+
+  /* ---- Hiding ------------------------------------------------------------------------------ */
+  // Hiding a category ends the plays of its channels, as turning one off does (16.10), so it
+  // asks first when any is being watched and names how many it cuts.
+  async function setShown(row, shown, input) {
+    const name = row.dataset.name;
+    const watching = Number(row.dataset.watching) || 0;
+    if (!shown && watching) {
+      const ok = await confirmModal({
+        title: `Hide ${name}?`,
+        message: `${name} is no longer sent to IPTV players, and the channels after it move up a number.`,
+        consequence: `${players(watching)} watching a channel in it right now ${watching === 1 ? 'is' : 'are'} cut.`,
+        confirmLabel: 'Hide',
+      });
+      if (!ok) { if (input) input.checked = true; return; }
+    }
+    const ok = await saved(`/api/iptv-output/arrange/categories/${row.dataset.cat}/hidden`, { hidden: !shown }, (done) => {
+      const cut = done.cut ? ` ${players(done.cut)} watching ${done.cut === 1 ? 'was' : 'were'} cut.` : '';
+      return shown ? `${name} is sent to IPTV players again, in its place in the list.`
+        : `${name} is hidden from IPTV players. Its channels keep their own switches.${cut}`;
+    });
+    if (!ok && input) input.checked = !shown;
+  }
+
+  /* ---- Sorting ----------------------------------------------------------------------------- */
+  // A key whose first direction is the high end: the newest, the best.
+  const DESC_FIRST = new Set(['added', 'changed']);
+  async function setCatSort(key, dir) {
+    const sel = $('#oa-sort');
+    const was = sel ? sel.dataset.was : '';
+    // Leaving Manual asks first: the next return to Manual starts from the sorted order, not
+    // the one made by hand.
+    if (was === 'manual' && key !== 'manual') {
+      const ok = await confirmModal({
+        title: 'Sort the categories?',
+        message: 'Players get the categories in the new order. Picking Manual again later starts from the sorted order, not the order you made by hand.',
+        confirmLabel: 'Sort them',
+      });
+      if (!ok) { sel.value = 'manual'; return; }
+    }
+    await saved('/api/iptv-output/arrange/sort', { sort: key, dir },
+      key === 'manual' ? 'The categories keep the order they had, and the arrows move them by hand.' : 'Players get the categories in the new order.');
   }
 
   // Put one of the login's differences back to Everyone's (output_arrangement.BACKS).
@@ -328,46 +361,30 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
   /* ---- Events ------------------------------------------------------------------------------ */
   const ACTS = {
     toggle: (t) => {
-      const id = t.closest('.oa-cat').dataset.cat;
+      const id = rowOf(t).dataset.cat;
       if (view.open.has(id)) view.open.delete(id); else view.open.add(id);
     },
-    fold: () => {
-      if (view.open.size) view.open.clear();
-      else $$('#oa-list .oa-cat').forEach((c) => view.open.add(c.dataset.cat));
-    },
     show: (t) => { view.show = t.dataset.show; },
-    'cat-rename': (t) => askName('cat', t.closest('.oa-cat')),
-    'cat-clear': (t) => clearName('cat', t.closest('.oa-cat')),
-    'item-rename': (t) => {
-      if (t.getAttribute('aria-disabled') === 'true') { showToast(t.dataset.why, { type: 'info' }); return; }
-      askName('item', t.closest('tr'));
+    'prev-sort': (t) => {
+      const id = rowOf(t).dataset.cat;
+      const ps = view.psort[id] || { k: 'num', dir: 1 };
+      view.psort[id] = ps.k === t.dataset.k ? { k: ps.k, dir: -ps.dir } : { k: t.dataset.k, dir: 1 };
     },
-    'item-clear': (t) => clearName('item', t.closest('tr')),
-    'cat-up': (t) => stepCat(t.closest('.oa-cat'), -1),
-    'cat-down': (t) => stepCat(t.closest('.oa-cat'), 1),
-    'cat-top': (t) => moveCatTo(t.closest('.oa-cat'), { place: 'top' }),
-    'cat-bottom': (t) => moveCatTo(t.closest('.oa-cat'), { place: 'bottom' }),
+    'cat-rename': (t) => askName(rowOf(t)),
+    'cat-clear': (t) => clearName(rowOf(t)),
+    'cat-hide': (t) => { if (!blocked(t)) setShown(rowOf(t), rowOf(t).dataset.hidden === '1', null); },
+    'cat-up': (t) => stepCat(rowOf(t), -1),
+    'cat-down': (t) => stepCat(rowOf(t), 1),
+    'cat-top': (t) => moveCatTo(rowOf(t), { place: 'top' }),
+    'cat-bottom': (t) => moveCatTo(rowOf(t), { place: 'bottom' }),
     'cat-new': () => askNewCat(),
-    'cat-delete': (t) => { if (!blocked(t)) askDeleteCat(t.closest('.oa-cat')); },
-    'cat-forget': (t) => { if (!blocked(t)) forgetCat(t.closest('.oa-cat')); },
-    'cat-back-order': (t) => putBack('category-order', Number(t.closest('.oa-cat').dataset.cat),
-      `${loginName()} follows Everyone's order in ${t.closest('.oa-cat').dataset.name} again.`),
-    'item-back-cat': (t) => {
-      const tr = t.closest('tr');
-      return putBack('item-category', Number(tr.dataset.item), `${tr.dataset.name} is back where Everyone has it.`);
-    },
+    'cat-delete': (t) => { if (!blocked(t)) askDeleteCat(rowOf(t)); },
+    'cat-forget': (t) => { if (!blocked(t)) forgetCat(rowOf(t)); },
+    'cat-back-order': (t) => putBack('category-order', Number(rowOf(t).dataset.cat),
+      `${loginName()} follows Everyone's order in ${rowOf(t).dataset.name} again.`),
     'back-cats': () => putBack('categories', null, `${loginName()} follows Everyone's category order again.`),
     'back-all': () => backAll(),
-    'item-move': (t) => askMove(t.closest('tr')),
-    'item-up': (t) => stepItem(t.closest('tr'), -1),
-    'item-down': (t) => stepItem(t.closest('tr'), 1),
-    'item-top': (t) => moveItemTo(t.closest('tr'), { place: 'top' }),
-    'item-bottom': (t) => moveItemTo(t.closest('tr'), { place: 'bottom' }),
-    'item-home': (t) => {
-      const tr = t.closest('tr');
-      return saved(`/api/iptv-output/arrange/items/${tr.dataset.item}/move`,
-        { category: Number(t.dataset.home), place: 'bottom' }, (done) => `${tr.dataset.name} is back in ${done.category}.`);
-    },
+    'oa-sort-dir': (t) => setCatSort($('#oa-sort').value, -Number(t.dataset.dir)),
     record: async () => {
       try {
         const done = await post('/api/iptv-output/arrange/record', {});
@@ -381,16 +398,25 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
 
   document.addEventListener('click', (e) => {
     const t = e.target.closest('[data-act]');
-    if (!t || !ACTS[t.dataset.act]) return;
+    if (!t || !ACTS[t.dataset.act] || t.matches('input')) return;
     e.preventDefault();
     const out = ACTS[t.dataset.act](t);
     if (!(out instanceof Promise)) apply();
   });
+  // A click on a category's row outside its own controls opens its page, as a link would.
+  bindNavClicks(document, (e) => {
+    const row = e.target.closest('.oa-catrow .grp-row[data-href]');
+    if (!row || e.target.closest('.grp-actions, a, button, input, label, .menu')) return null;
+    return row.dataset.href;
+  });
   const q = $('#oa-q');
   if (q) q.addEventListener('input', () => { view.q = q.value; apply(); });
-  // Delegated: the picker is inside #oa-bar, which a swap rebuilds.
+  // Delegated: the controls are inside regions a swap rebuilds.
   document.addEventListener('change', (e) => {
-    if (e.target.id === 'oa-who') pickLogin(e.target.value);
+    const t = e.target;
+    if (t.id === 'oa-who') pickLogin(t.value);
+    else if (t.id === 'oa-sort') setCatSort(t.value, DESC_FIRST.has(t.value) ? -1 : 1);
+    else if (t.dataset.act === 'cat-shown') setShown(rowOf(t), t.checked, t);
   });
   apply();
 })();

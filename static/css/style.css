@@ -1730,6 +1730,9 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
    (templates/_macros.html::group_member_stats_table) with a DIFFERENT row anatomy
    (a rank "#" column, 0.5 opacity) - this is a deliberately separate component,
    not a restyle of that one. */
+/* The list the rows sit in: the Groups page's sections and the IPTV output's categories
+   (templates/iptv_output_arrange.html). */
+.grp-list-compact { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.5rem; }
 .grp-item {
   border: 1px solid var(--border-soft); border-left: none; border-radius: var(--radius); background: var(--bg1);
   overflow: hidden; position: relative; box-shadow: var(--shadow-row);
@@ -5162,52 +5165,74 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .ai-key-once .of-conn { border-bottom: none; padding: 8px 0 2px; }
 @media (min-width: 961px) { .ai-when { width: 1%; white-space: nowrap; color: var(--text-muted); } }
 
-/* The channel list's tools sit inside the card, so the toolbar's page margins come off. */
-.of-tools { margin: 8px 0 10px; }
-.of-tools .search { flex: 1 1 180px; max-width: 280px; }
-.of-tools select.form-control { flex: 0 1 220px; width: auto; height: var(--ctl-h); }
-.of-tools .rl-filter { margin: 0; }
 .of-num { width: 1%; white-space: nowrap; color: var(--text-muted); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .of-sw, .of-prev { width: 1%; white-space: nowrap; }
 /* A row that is off stays in the list, quieter, with its switch and its Preview at full strength. */
 .of-off td:not(.of-sw):not(.of-prev) { opacity: .55; }
 .of-plays .ch-pill { margin-left: 6px; vertical-align: baseline; }
 .of-plays .ch-pill:first-child { margin-left: 0; }
-/* Start broadcast under a sports row's game (dev/changelog/1530, 1644), and Channel it would use beside it
-   (dev/changelog/1639), wrapping under it on a narrow row. Its sentence takes a line of its own. */
-.of-live { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
-.of-live .s { flex-basis: 100%; margin-bottom: -2px; }
 .of-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .of-pager-n { color: var(--text-muted); font-size: var(--fs-sm); margin-right: 4px; }
 
-/* The Arrange page (templates/iptv_output_arrange.html, mockup 67, dev/changelog/1800). A
-   category is a card whose head is three pieces on one line: the toggle, what it says (which
-   wraps inside itself, so a long provider name and its badges fit a phone) and the menu, which
-   stays at the end of the line - measured at 375px, a head that wrapped as a whole put the menu
-   alone on a second line under eight of eighteen names. Its name is not .card-head h2, which
-   upper-cases: this is a name a player shows exactly as written. */
-.gd-sections > .oa-cat { margin-top: 10px; }
-.oa-head { flex-wrap: nowrap; justify-content: flex-start; gap: 8px 10px; }
-.oa-headmain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; flex: 1 1 auto; min-width: 0; }
-.oa-head .oa-name { font-size: var(--fs-base); font-weight: 600; color: var(--text); overflow-wrap: anywhere; min-width: 0; }
-.oa-range { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.oa-tog { padding: 4px 6px; flex: none; }
-.oa-tog .icon { transition: transform .15s; }
-.oa-cat.open .oa-tog .icon { transform: rotate(90deg); }
-.oa-cat:not(.open) > .card-head { border-bottom: none; }
-.oa-cat:not(.open) > .card-body { display: none; }
-/* A category no player is sent right now: dimmed the way an off row is. */
-.oa-cat.oa-unsent .oa-name, .oa-cat.oa-unsent .cnt { opacity: .55; }
-.oa-notes { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
-.rl-prog .s.oa-notes { display: flex; margin-top: 3px; }
-/* The move arrows and the menu, kept on one line at the end of a category's head and of a
-   channel's row. */
-.oa-acts { flex-wrap: nowrap; gap: 4px; }
-.oa-acts .btn-icon { padding: 5px 7px; }
-.oa-rowacts { display: inline-flex; align-items: center; white-space: nowrap; }
-/* "Arranging for": Everyone or one login (16.6, dev/changelog/1804), at the start of the bar. */
+/* Channels on the IPTV output (templates/iptv_output_arrange.html, mockup 76, dev/changelog/1867).
+   A category is a row of the Channel Groups list (.grp-list-compact, .grp-item, .grp-summary,
+   .grp-expand, .grp-row, .grp-kind, .grp-name, .grp-meta, .grp-actions, .grp-detail, .grp-mnote,
+   .grp-mtable, .sec-head). What these add: the head's two buttons side by side, the search taking
+   the room its words need with the login picker at the toolbar's right edge, and the chips on a
+   row of their own under the toolbar (in it they pushed Arranging for onto a second line at
+   1440). */
+.oa-headbtns { display: flex; gap: 8px; flex-wrap: wrap; }
+.oa-tools .search-wrap { flex: 1 1 20rem; max-width: 20rem; }
+.oa-tools .search-wrap .search { width: 100%; }
+.oa-tools > .oa-for { margin-left: auto; }
+.oa-chips { margin: -4px 0 12px; }
+/* A sort setting: its key and the button that names and flips its direction, kept together. */
+.oa-order { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.oa-order select.form-control { min-width: 9rem; }
+.oa-dir { height: var(--ctl-h); white-space: nowrap; }
+/* A category no player is sent (hidden, or nothing in it on the output) sits back from the rest:
+   the page's own darker background, a dashed edge, no lift, and its icon, name and counts dimmed
+   the way an off row is. Its switch, arrows and menu stay at full strength. */
+.oa-catrow[data-sent="0"] { background: var(--bg0); border-style: dashed; border-color: var(--border); box-shadow: none; }
+.oa-catrow[data-sent="0"]:hover { background: var(--bg1); }
+.oa-catrow[data-sent="0"] :is(.grp-kind, .grp-name) { opacity: .45; }
+.oa-catrow[data-sent="0"] .oa-rowsub { opacity: .7; }
+/* The counts and the one badge: in line on a desktop, a line of their own under the name on a
+   phone, so every row there is the same two lines whatever its name's length. */
+.oa-rowsub { display: contents; }
+.oa-catsw { margin-right: 6px; }
+/* An opened category's view-only table: the number mono and narrow, a renamed channel's real
+   name under the name a player gets. */
+.oa-prev .oa-num { width: 1%; white-space: nowrap; font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.oa-prev .oa-real { display: block; font-size: var(--fs-sm); color: var(--text-faint); margin-top: 2px; }
+.oa-none { padding: .2rem .25rem .4rem; }
+/* "Arranging for": Everyone or one login (16.6, dev/changelog/1804). */
 .oa-for { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--fs-md); }
 .oa-for select.form-control { width: auto; min-width: 11rem; height: var(--ctl-h); }
+
+/* A category's own page (templates/iptv_output_category.html): the channel group page's Channels
+   card (.gd-table, .gd-row, .gd-namecell, .gd-sub, .gd-bulkbar, .gd-phonebar, .gm-list, .gm-card,
+   the + Filter bar and the Columns popover). What these add: the channel number narrow and mono,
+   "What it is" and "Plays from" wrapping as the sentences they are, and the switch as narrow as
+   itself. */
+.gd-table td.ct-num { width: 1%; font-family: var(--font-mono); color: var(--text-muted); }
+.gd-table td.ct-what, .gd-table td.ct-plays { white-space: normal; min-width: 160px; }
+.gd-table td.ct-sw { width: 1%; }
+.ct-shown { margin-left: auto; }
+.ct-plays .ch-pill { margin-left: 6px; vertical-align: baseline; }
+.ct-plays .ch-pill:first-child { margin-left: 0; }
+/* A phone card kept to two lines: the number, the name and the menu, then the facts, with the
+   badges under them. The number slot is one width, --cnum-w, set from the widest number in the
+   list as a length in rem (a ch would resolve in each line's own font). */
+.ct-list { gap: 6px; }
+.ct-card { padding: 8px 8px 8px calc(10px + var(--edge-w)); }
+.ct-card .gm-top { align-items: flex-start; gap: 6px; }
+.ct-card .gm-name { font-size: var(--fs-md); }
+.ct-card .gm-stats { margin-top: 3px; gap: 5px; padding-left: calc(var(--cnum-w, 2ch) + 6px); }
+.ct-card .gm-flags { margin-top: 5px; padding-left: calc(var(--cnum-w, 2ch) + 6px); }
+.ct-card .gm-flags:empty { display: none; }
+.ct-card .menu-wrap .btn-icon { padding: 4px 8px; margin-top: -3px; }
+.ct-cnum { flex: 0 0 var(--cnum-w, 2ch); padding-top: 2px; font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text-faint); }
 
 /* The accounts table: every column starts at its heading's left edge, and the columns sit
    together at the left in place of spreading across the card. */
@@ -5332,17 +5357,23 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .of-conn { flex-wrap: wrap; gap: 4px 10px; }
   .of-conn .k { flex-basis: 100%; }
   .of-num, .of-sw, .of-prev { width: auto; }
-  .of-tools .search { max-width: none; }
-  /* A category's menu stays at the end of its head's line rather than taking a line of its
-     own, as .card-head and .card-head-actions do at this width. */
-  .card-head.oa-head { flex-wrap: nowrap; }
-  .oa-head .oa-acts { width: auto; margin-left: auto; flex: none; }
-  /* The arrows are thumb targets on a phone. */
-  .oa-acts .btn-icon { padding: 9px 11px; }
+  /* A category's row on a phone: its switch and arrows are in its menu, which is a thumb-sized
+     target, and its counts go under its name. */
+  .oa-catrow .oa-arrow, .oa-catrow .oa-catsw { display: none; }
+  .oa-catrow .grp-row { flex-wrap: wrap; row-gap: 2px; }
+  .oa-catrow .grp-name { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .oa-catrow .oa-rowsub { order: 5; flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-left: 24px; }
+  .oa-catrow .grp-actions .btn-icon { padding: 8px 10px; }
   /* The login picker takes the bar's width, so a long login name is not cut. */
   .oa-for { width: 100%; }
   .oa-for select.form-control { flex: 1 1 auto; min-width: 0; }
+  .oa-tools .search-wrap { max-width: none; }
   /* The notice's button goes under its sentence, which had a word or two to a line beside it. */
   .of-addr { flex-direction: column; }
 }
 .of-conn-pane .of-conn:last-of-type { border-bottom: none; }
+/* On a narrow phone a category page's card padding is the gutter: the card body's on top of the
+   page's left a wide empty strip down the left. */
+@media (max-width: 480px) {
+  #ct-card > .card-body { padding-left: 6px; padding-right: 6px; }
+}

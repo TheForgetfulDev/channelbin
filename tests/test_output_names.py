@@ -5,7 +5,9 @@ dev/changelog/1800).
 
   python3 -m unittest tests.test_output_names
 """
+import json
 import os
+import re
 import sys
 import unittest
 from unittest import mock
@@ -99,7 +101,8 @@ class ThePlayerGetsTheOutputNameTests(_NamesCase):
         """16.7: the output name is never read as the channel's name. The rows behind the
         player's answers still carry the real one, the picture-in-picture search matches the
         guide's rows by the real one, and the IPTV Output page names the row by the real one
-        with what it is sent as under it."""
+        with what it is sent as under it: on a category's page since the IPTV Output page's
+        card became a summary (dev/changelog/1867)."""
         alpha_id, group_id = self.alpha.id, self.group.id
         db.session.remove()
         self.assertEqual(db.session.get(Channel, alpha_id).name, 'ALPHA | HD')
@@ -108,16 +111,18 @@ class ThePlayerGetsTheOutputNameTests(_NamesCase):
         self.assertEqual((rows[self.alpha_fid].name, rows[self.alpha_fid].sent_name), ('ALPHA | HD', 'Alpha'))
         guide = {r.feed_id: r.name for r in feed.guide_rows(feed.feed_config())}
         self.assertEqual(guide[self.alpha_fid], 'ALPHA | HD')
-        page = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('>ALPHA | HD</a>', page)
-        self.assertIn('Sent as Alpha', page)
+        news = self.cat('US| NEWS').id
+        page = self.client.get(f'/iptv-output/arrange/{news}').get_data(as_text=True)
+        boot = json.loads(page.split('id="ct-boot">')[1].split('</script>')[0])
+        alpha = next(it for it in boot['items'] if it['feed_id'] == self.alpha_fid)
+        self.assertEqual((alpha['real'], alpha['name'], alpha['renamed']), ('ALPHA | HD', 'Alpha', True))
         from app.output_feed_view import lineup_choices
         choice = next(c for c in lineup_choices({}, None)['rows'] if c['id'] == self.alpha_fid)
         self.assertEqual((choice['name'], choice['sent_as']), ('ALPHA | HD', 'Alpha'))
 
     def test_the_arrange_page_shows_both_names(self):
         page = self.client.get('/iptv-output/arrange').get_data(as_text=True)
-        self.assertIn('In ChannelBin: ALPHA | HD', page)
+        self.assertIn('<span class="oa-real">In ChannelBin: ALPHA | HD</span>', page)
         self.assertIn('It arrives as &#34;US| NEWS&#34;.', page)
 
 
@@ -237,8 +242,8 @@ class ArrangePageTests(_NamesCase):
         with self.assertLogs('app.output_arrangement', level='WARNING'):
             page = self.page()
         self.assertIn('1 channel has no place recorded on the output.', page)
-        self.assertIn('Not recorded yet.', page)
-        self.assertIn('>Zulu</span>', page)
+        self.assertIn('data-tip="Not recorded yet."', page)
+        self.assertIn('data-name="Zulu"', page)
         self.assertEqual(OutputCategory.query.filter_by(source_name='Movies').count(), 0)
         r = self.client.post('/api/iptv-output/arrange/record', json={})
         self.assertEqual(r.status_code, 200)
@@ -268,14 +273,12 @@ class ArrangePageTests(_NamesCase):
         output_arrangement.reconcile()
         self.t.sandbox_config({'integrations': {'output_feed': {'enabled': True, 'accounts': [self.account.id]}}})
         page = self.page()
-        alpha = page.split('data-real="ALPHA | HD"')[1].split('</tr>')[0]
-        yankee = page.split('data-real="Yankee"')[1].split('</tr>')[0]
-        self.assertIn('data-state="off"', alpha)
-        self.assertIn('Off the output.', alpha)
-        self.assertIn('data-state="left_out"', yankee)
-        self.assertIn(f'Not sent right now: {feed.LEFT_OUT_ACCOUNT}.', yankee)
-        chip = page.split('data-show="off"')[1].split('</button>')[0]
-        self.assertIn('<span class="n">1</span>', chip, 'the Off the output chip counts only what was switched off')
+        status = dict((name, st) for st, name in re.findall(r'<tr data-item="\d+" data-status="(\w+)"[^>]*data-name="([^"]+)"', page))
+        self.assertEqual(status['ALPHA | HD'], 'off')
+        self.assertEqual(status['Yankee'], 'unlisted')
+        self.assertIn(f'Not on the output right now: {feed.LEFT_OUT_ACCOUNT}.', page.split('data-name="Yankee"')[1].split('</tr>')[0])
+        chip = page.split('data-show="hidden"')[1].split('</button>')[0]
+        self.assertIn('<span class="n">1</span>', chip, 'the Hidden chip counts only what was switched off')
 
     def test_a_unicode_line_break_is_refused(self):
         item_id = self.item(feed.feed_id_for_channel(self.alpha.id)).id

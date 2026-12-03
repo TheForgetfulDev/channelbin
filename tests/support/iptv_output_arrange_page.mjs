@@ -1,224 +1,208 @@
-/* Drives the REAL Arrange page (static/js/iptv-output-arrange.js over the markup the app
-   rendered) in jsdom and prints what it observed as JSON. Called by
-   tests/test_iptv_output_arrange_js.py, which owns every assertion - this file only reports.
-   Faked: fetch (every request recorded; a GET of the page answers the same render) and layout
+/* Drives the REAL Channels on the IPTV output list page (static/js/iptv-output-arrange.js over
+   two renders the app made: Everyone's, page.html, and one login's, login.html) in jsdom and
+   prints what it observed as JSON. Called by tests/test_iptv_output_arrange_js.py, which owns
+   every assertion - this file only reports. Faked: fetch (every request recorded; a GET of the
+   page answers the login's render when the address names a login, else Everyone's) and layout
    (jsdom_layout.mjs). */
 import fs from 'fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { fakeLayout } from './jsdom_layout.mjs';
 
 const [, , DIR, REPO] = process.argv;
-const HTML = fs.readFileSync(`${DIR}/page.html`, 'utf8');
+const EVERYONE = fs.readFileSync(`${DIR}/page.html`, 'utf8');
+const LOGIN = fs.readFileSync(`${DIR}/login.html`, 'utf8');
 const JS = ['util.js', 'iptv-output-arrange.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 const errors = [];
 const vc = new VirtualConsole();
 vc.on('jsdomError', (e) => { errors.push(e.message); });
-const dom = new JSDOM(HTML, { runScripts: 'outside-only', pretendToBeVisual: true,
-                              url: 'http://localhost:5000/iptv-output/arrange', virtualConsole: vc });
+const dom = new JSDOM(EVERYONE, { runScripts: 'outside-only', pretendToBeVisual: true,
+                                  url: 'http://localhost:5000/iptv-output/arrange', virtualConsole: vc });
 const w = dom.window;
 const d = w.document;
 fakeLayout(w);
 w.scrollTo = () => {};
 const requests = [];
 const REFUSE = new Set();
+let ANSWER = {};
 w.fetch = (url, opts = {}) => {
   const method = (opts.method || 'GET').toUpperCase();
   const path = String(url).replace('http://localhost:5000', '');
   const body = opts.body ? JSON.parse(opts.body) : null;
   requests.push({ method, path, body });
+  const page = path.includes('login=') ? LOGIN : EVERYONE;
   const json = (status, payload) => Promise.resolve({ ok: status < 400, status, statusText: 'x',
-    json: () => Promise.resolve(payload), text: () => Promise.resolve(HTML) });
+    json: () => Promise.resolve(payload), text: () => Promise.resolve(page) });
   if (REFUSE.has(path)) return json(409, { error: 'Refused by the server.' });
-  if (method === 'POST') return json(200, { success: true, name: body && body.name ? body.name : 'Real', renamed: !!(body && body.name) });
-  return json(200, { success: true });
+  return json(200, { success: true, name: body && body.name ? body.name : 'Real', renamed: !!(body && body.name),
+                     category: 'News', manual: false, cut: 0, ...ANSWER });
 };
 w.eval(JS[0]);
 w.eval(JS[1]);
 
 const click = async (el) => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await wait(); };
+const change = async (el) => { el.dispatchEvent(new w.Event('change', { bubbles: true })); await wait(40); };
 const type = (el, value) => { el.value = value; el.dispatchEvent(new w.Event('input', { bubbles: true })); };
-const cards = () => Array.from(d.querySelectorAll('#oa-list .oa-cat'));
-const openCards = () => cards().filter((c) => c.classList.contains('open')).map((c) => c.dataset.name);
-const shownCards = () => cards().filter((c) => !c.hidden).map((c) => c.dataset.name);
-const shownRows = () => Array.from(d.querySelectorAll('#oa-list tr[data-item]')).filter((tr) => !tr.hidden && !tr.closest('.oa-cat').hidden).map((tr) => tr.dataset.name);
+const rows = () => Array.from(d.querySelectorAll('#oa-list .oa-catrow'));
+const row = (name) => d.querySelector(`#oa-list .oa-catrow[data-name="${name}"]`);
+const openRows = () => rows().filter((r) => !r.querySelector('.grp-detail')?.hidden && r.querySelector('.grp-detail')).map((r) => r.dataset.name);
+const shownRows = () => rows().filter((r) => !r.hidden).map((r) => r.dataset.name);
+const shownItems = (name) => Array.from(row(name).querySelectorAll('tbody tr')).filter((tr) => !tr.hidden).map((tr) => tr.dataset.name);
 const modal = () => d.querySelector('.modal');
 const modalButton = (label) => Array.from(modal().querySelectorAll('.modal-foot .btn')).find((b) => b.textContent.trim() === label);
 const since = (n) => requests.slice(n).map((r) => ({ method: r.method, path: r.path, body: r.body }));
+const posts = (n) => since(n).filter((r) => r.method === 'POST');
 const toast = () => (d.getElementById('app-toast') || { textContent: '' }).textContent.trim();
-const row = (name) => d.querySelector(`#oa-list tr[data-real="${name}"]`);
-const card = (name) => d.querySelector(`#oa-list .oa-cat[data-name="${name}"]`);
+const clearToast = () => { if (d.getElementById('app-toast')) d.getElementById('app-toast').textContent = ''; };
 const out = { errors };
 
-/* Closed to start, nothing filtered; a toggle opens one, Open all opens every one. */
-out.open_at_start = openCards();
-out.fold_text = d.querySelector('[data-act="fold"]').textContent.trim();
-await click(cards()[1].querySelector('[data-act="toggle"]'));
-out.open_after_toggle = openCards();
-out.toggle_expanded = cards()[1].querySelector('[data-act="toggle"]').getAttribute('aria-expanded');
-await click(d.querySelector('[data-act="fold"]'));
-out.fold_text_after_toggle = d.querySelector('[data-act="fold"]').textContent.trim();
-await click(d.querySelector('[data-act="fold"]'));
-out.open_after_open_all = openCards();
-await click(d.querySelector('[data-act="fold"]'));
-await click(cards()[1].querySelector('[data-act="toggle"]'));
+/* Closed to start; the arrow opens a row on what a player is sent, the first of them. */
+out.open_at_start = openRows();
+await click(row('Sports').querySelector('[data-act="toggle"]'));
+out.open_after_toggle = openRows();
+out.toggle_expanded = row('Sports').querySelector('.grp-expand').getAttribute('aria-expanded');
+out.sports_shown = shownItems('Sports');
+/* Its headers sort it; again reverses. */
+await click(row('Sports').querySelector('th[data-k="name"]'));
+await click(row('Sports').querySelector('th[data-k="name"]'));
+out.sports_by_name_desc = shownItems('Sports');
+out.sorted_header = row('Sports').querySelector('th.sorted').dataset.k;
 
-/* The search matches a row's either name; the chip keeps renamed rows only. */
+/* A search finds channels across every row, sent or not, and opens the rows they are in. */
 const q = d.getElementById('oa-q');
 type(q, 'alpha | hd');
 out.searched_rows = shownRows();
-out.searched_cards = shownCards();
-out.searched_open = openCards();
+out.searched_items = shownItems('News');
+out.searched_found = row('News').querySelector('.oa-found').textContent.trim();
+type(q, 'charlie');
+out.searched_unsent = shownItems('Sports');
 type(q, 'zzz');
 out.none_shown = !d.getElementById('oa-none').hidden;
+type(q, 'news');
+out.category_hit_rows = shownRows();
 type(q, '');
-await click(d.querySelector('[data-show="renamed"]'));
-out.renamed_rows = shownRows();
-await click(d.querySelector('[data-show="off"]'));
-out.off_rows = shownRows();
+await click(d.querySelector('[data-show="hidden"]'));
+out.hidden_rows = shownRows();
+out.hidden_items = shownItems('Sports');
+out.cannot_play_disabled = d.querySelector('[data-show="problem"]').disabled;
+
+/* While a chip or a search hides rows, the arrows wait and say why. */
+out.arrow_waits = row('Sports').querySelector('[data-act="cat-up"]').disabled;
+out.arrow_wait_tip = row('Sports').querySelector('[data-act="cat-up"]').dataset.tip;
 await click(d.querySelector('[data-show="all"]'));
-out.open_after_filters = openCards();
+out.open_after_filters = openRows();
+out.arrow_back = row('Sports').querySelector('[data-act="cat-up"]').disabled;
 
-/* Rename a channel: the dialog holds the name a player gets now and the real one; Save posts
-   the trimmed name, then the page is swapped and the open category stays open. */
-let mark = requests.length;
-await click(row('Bravo').querySelector('[data-act="item-rename"]'));
-out.item_dialog = modal() ? { title: modal().querySelector('h2').textContent.trim(),
-                              value: modal().querySelector('#oa-name-in').value,
-                              body: modal().querySelector('.modal-body').textContent.replace(/\s+/g, ' ').trim(),
-                              buttons: Array.from(modal().querySelectorAll('.modal-foot .btn')).map((b) => b.textContent.trim()) } : null;
-modal().querySelector('#oa-name-in').value = '   ';
-await click(modalButton('Save'));
-out.blank_posts = since(mark);
-out.blank_toast = toast();
-modal().querySelector('#oa-name-in').value = '  Bravo East ';
-await click(modalButton('Save'));
-await wait(40);
-out.item_save = since(mark);
-out.modal_closed = !modal();
-out.open_after_save = openCards();
-out.save_toast = toast();
-
-/* A renamed channel's "Use the real name", from the menu: null clears. */
-mark = requests.length;
-await click(row('ALPHA | HD').querySelector('[data-act="item-clear"]'));
-await wait(40);
-out.item_clear = since(mark);
-
-/* The dialog of a renamed channel offers the way back too. */
-mark = requests.length;
-await click(row('ALPHA | HD').querySelector('[data-act="item-rename"]'));
-out.renamed_dialog_buttons = Array.from(modal().querySelectorAll('.modal-foot .btn')).map((b) => b.textContent.trim());
-await click(modalButton('Use the real name'));
-await wait(40);
-out.dialog_clear = since(mark);
-
-/* ChannelBin's own channel: no dialog, the reason in a toast, nothing posted. */
-mark = requests.length;
-const pip = d.querySelector('#oa-list [data-act="item-rename"][aria-disabled="true"]');
-await click(pip);
-out.pip_modal = Boolean(modal());
-out.pip_posts = since(mark);
-out.pip_toast = toast();
-
-/* A renamed category's way back, and the unrecorded notice's button. */
-mark = requests.length;
-await click(card('News').querySelector('[data-act="cat-clear"]'));
-await wait(40);
-out.cat_clear = since(mark);
-mark = requests.length;
-await click(d.querySelector('[data-act="record"]'));
-await wait(40);
-out.record = since(mark);
-
-/* A category's rename, and a refusal kept in the dialog with the server's words. */
-const cat = card('News');
-mark = requests.length;
-REFUSE.add(`/api/iptv-output/arrange/categories/${cat.dataset.cat}/name`);
-await click(cat.querySelector('[data-act="cat-rename"]'));
-out.cat_dialog_body = modal().querySelector('.modal-body').textContent.replace(/\s+/g, ' ').trim();
-modal().querySelector('#oa-name-in').value = 'Sports';
-await click(modalButton('Save'));
-await wait(40);
-out.cat_refused = { posts: since(mark), modal_open: Boolean(modal()), toast: toast() };
-await click(modalButton('Cancel'));
-REFUSE.clear();
-
-/* A category's arrows step past the categories a player is not sent; with none sent that way
-   they move one place. While a search is on they say why and post nothing. */
+/* An arrow moves a category exactly one place, sent or not. */
 const arrow = async (name, act) => {
   const m = requests.length;
-  await click(card(name).querySelector(`[data-act="${act}"]`));
+  await click(row(name).querySelector(`.grp-actions > [data-act="${act}"], .menu [data-act="${act}"]`));
   await wait(40);
-  return since(m).filter((r) => r.method === 'POST');
+  return posts(m);
 };
 out.down_news = await arrow('News', 'cat-down');
-out.down_sports = await arrow('Sports', 'cat-down');
-out.up_locals = await arrow('Locals', 'cat-up');
 out.up_sports = await arrow('Sports', 'cat-up');
-out.top_locals = await arrow('Locals', 'cat-top');
-type(q, 'bravo');
-out.filtered_arrow = await arrow('Sports', 'cat-down');
-out.filtered_toast = toast();
-type(q, '');
+out.up_locals = await arrow('Locals', 'cat-up');
+out.bottom_news = await arrow('News', 'cat-bottom');
+ANSWER = { manual: true };
+clearToast();
+out.down_sports = await arrow('Sports', 'cat-down');
+out.manual_toast = toast();
+ANSWER = {};
 
-/* A channel's arrows inside its category step past the channels a player is not sent (Charlie
-   is off); top and bottom from its menu. While a search is on they post nothing. */
-const rowAct = async (name, act) => {
-  const m = requests.length;
-  await click(row(name).querySelector(`[data-act="${act}"]`));
-  await wait(40);
-  return since(m).filter((r) => r.method === 'POST');
-};
-out.item_down_bravo = await rowAct('Bravo', 'item-down');
-out.item_up_echo = await rowAct('Echo', 'item-up');
-out.item_down_charlie = await rowAct('Charlie', 'item-down');
-out.item_up_charlie = await rowAct('Charlie', 'item-up');
-out.item_top_echo = await rowAct('Echo', 'item-top');
-out.item_bottom_bravo = await rowAct('Bravo', 'item-bottom');
-out.item_up_disabled = row('Bravo').querySelector('[data-act="item-up"]').disabled;
-out.item_down_disabled = row('Echo').querySelector('[data-act="item-down"]').disabled;
-type(q, 'echo');
-if (d.getElementById('app-toast')) d.getElementById('app-toast').textContent = '';
-out.item_filtered = await rowAct('Echo', 'item-up');
-out.item_filtered_toast = toast();
-type(q, '');
-
-/* Move to...: every recorded category, and "Where in it" follows the category picked. */
+/* A category's switch hides it; with someone watching it asks first and names how many it
+   cuts, and backing out puts the switch back and posts nothing. */
+let mark = requests.length;
+const sw = row('Sports').querySelector('[data-act="cat-shown"]');
+sw.checked = false;
+await change(sw);
+out.hide_posts = posts(mark);
+row('News').dataset.watching = '2';
 mark = requests.length;
-await click(row('Bravo').querySelector('[data-act="item-move"]'));
-const sel = (id) => modal().querySelector(id);
-const opts = (id) => Array.from(sel(id).options).map((o) => o.textContent.trim());
-out.move_cats = opts('#oa-move-cat');
-out.move_at_here = opts('#oa-move-at');
-const pick = (id, value) => { sel(id).value = value; sel(id).dispatchEvent(new w.Event('change', { bubbles: true })); };
-pick('#oa-move-cat', card('News').dataset.cat);
-out.move_at_news = opts('#oa-move-at');
-pick('#oa-move-at', Array.from(sel('#oa-move-at').options).find((o) => o.textContent.includes('Alpha')).value);
-await click(modalButton('Move'));
+const sw2 = row('News').querySelector('[data-act="cat-shown"]');
+sw2.checked = false;
+await change(sw2);
+out.hide_confirm = modal() ? modal().querySelector('.modal-body').textContent.replace(/\s+/g, ' ').trim() : '';
+await click(modalButton('Cancel'));
 await wait(40);
-out.move_posts = since(mark);
-out.move_closed = !modal();
+out.hide_cancel_posts = posts(mark);
+out.hide_cancel_checked = row('News').querySelector('[data-act="cat-shown"]').checked;
+
+/* Sort categories by: leaving Manual asks first, then posts the key and its direction. */
+mark = requests.length;
+const sort = d.getElementById('oa-sort');
+sort.value = 'changed';
+await change(sort);
+out.sort_confirm = Boolean(modal());
+await click(modalButton('Sort them'));
+await wait(40);
+out.sort_posts = posts(mark);
+
+/* Renaming a category, and a refusal keeps the dialog open with the server's words. */
+mark = requests.length;
+await click(row('Sports').querySelector('[data-act="cat-rename"]'));
+out.cat_dialog_title = modal().querySelector('.modal-head h2').textContent;
+out.cat_dialog_buttons = Array.from(modal().querySelectorAll('.modal-foot .btn')).map((b) => b.textContent.trim());
+REFUSE.add(`/api/iptv-output/arrange/categories/${row('Sports').dataset.cat}/name`);
+modal().querySelector('#oa-name-in').value = 'Games';
+await click(modalButton('Save'));
+await wait(40);
+out.cat_refused = { posts: posts(mark), modal_open: Boolean(modal()), toast: toast() };
+await click(modalButton('Cancel'));
+REFUSE.clear();
+mark = requests.length;
+await click(row('News').querySelector('[data-act="cat-clear"]'));
+await wait(40);
+out.cat_clear = posts(mark);
 
 /* New category: a name and a place in the list. A blank name posts nothing. */
 mark = requests.length;
 await click(d.querySelector('[data-act="cat-new"]'));
 await click(modalButton('Make it'));
-out.new_blank = since(mark);
-sel('#oa-new-name').value = ' Kids ';
-sel('#oa-new-at').value = `after:${card('Sports').dataset.cat}`;
+out.new_blank = posts(mark);
+modal().querySelector('#oa-new-name').value = ' Kids ';
+modal().querySelector('#oa-new-at').value = `after:${row('Sports').dataset.cat}`;
 await click(modalButton('Make it'));
 await wait(40);
-out.new_posts = since(mark);
+out.new_posts = posts(mark);
 
 /* Deleting a category you made, with nothing in it: no destination to pick. */
 mark = requests.length;
-await click(card('Locals').querySelector('[data-act="cat-delete"]'));
-out.delete_has_select = Boolean(sel('#oa-del-to'));
-out.delete_body = modal().querySelector('.modal-body').textContent.replace(/\s+/g, ' ').trim();
+await click(row('Locals').querySelector('[data-act="cat-delete"]'));
+out.delete_has_select = Boolean(modal().querySelector('#oa-del-to'));
 await click(modalButton('Delete'));
 await wait(40);
-out.delete_posts = since(mark);
+out.delete_posts = posts(mark);
+
+/* The unrecorded notice records on a press. */
+mark = requests.length;
+await click(d.querySelector('[data-act="record"]'));
+await wait(40);
+out.record = since(mark);
+
+/* Picking a login: its version swapped in, the address keeps it, and every write names it. */
+mark = requests.length;
+const who = d.getElementById('oa-who');
+who.value = who.options[1].value;
+await change(who);
+out.login_address = w.location.search;
+out.login_fetch = since(mark);
+out.login_notice = d.querySelector('#oa-bar .notice-info').textContent.replace(/\s+/g, ' ').trim();
+clearToast();
+mark = requests.length;
+await click(row('Games').querySelector('[data-act="cat-hide"]'));
+await click(row('Locals').querySelector('[data-act="cat-delete"]'));
+out.login_blocked = { posts: posts(mark), toast: toast(), modal: Boolean(modal()) };
+mark = requests.length;
+await click(row('News').querySelector('.grp-actions > [data-act="cat-down"]'));
+await wait(40);
+out.login_move = posts(mark);
+mark = requests.length;
+await click(d.querySelector('[data-act="back-all"]'));
+out.back_all_confirm = Boolean(modal());
+await click(modalButton('Put everything back'));
+await wait(40);
+out.back_all = posts(mark);
 
 console.log(JSON.stringify(out));
