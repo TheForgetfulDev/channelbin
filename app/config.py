@@ -606,6 +606,10 @@ _DEFAULTS = {
             # (dev/changelog/1529). 0 and 0 is the listing's own time.
             'sports_before_minutes': 60,
             'sports_after_minutes': 120,
+            # True = a sports channel's icon is its team's or league's badge from TheSportsDB,
+            # ChannelBin's own until it is downloaded; Up next and picture-in-picture channels
+            # always carry ChannelBin's (output_feed.sports_logos_on, dev/changelog/1857).
+            'sports_logos': True,
             # True = it answers on the public port too (public.port). Every play there is
             # relayed whatever `mode` says. Read per request.
             'public': False,

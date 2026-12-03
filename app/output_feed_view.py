@@ -1236,6 +1236,7 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'recent': _recent(args, mode, by_feed, accounts, now, tz, h24),
         'accounts': _accounts(rows, sessions, accounts, cfg, fcfg),
         'feedcfg': fcfg,
+        'sports_logos': output_feed.sports_logos_on(fcfg),
         'modes': MODE_LABELS,
         'mode_help': (MODE_HELP[mode] + (LOGIN_MODE_NOTE if output_feed.redirects_some(fcfg) else '')
                       + (PUBLIC_MODE_NOTE if public_relays else '')),

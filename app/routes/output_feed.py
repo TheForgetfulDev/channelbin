@@ -19,7 +19,7 @@ calls get.php, and builds `/live/<user>/<pass>/<id>.ts` against the address it w
 import logging
 import os
 
-from flask import Blueprint, Response, g, jsonify, redirect, request, send_from_directory
+from flask import Blueprint, Response, current_app, g, jsonify, redirect, request, send_from_directory
 
 from .. import output_feed, proxy_trust, public_listener
 from ..auth import lockout_key, lockout_words
@@ -215,6 +215,29 @@ def logo(username, password, channel_id):
     return Response(body, mimetype=content_type,
                     headers={'Cache-Control': f'max-age={_LOGO_MAX_AGE}',
                              'X-Content-Type-Options': 'nosniff'})
+
+
+@output_feed_bp.route('/logo/<username>/<password>/sports/<name>')
+def sports_logo(username, password, name):
+    """A sports channel's icon for the IPTV player (output_feed.logo_url): a team's or league's
+    badge, downloaded from TheSportsDB by the image worker, by its stored name. Nothing is fetched
+    here. The name is a hash of the badge's address, so the bytes behind one name never change
+    and a player may keep them; a badge whose file has gone gets ChannelBin's own icon, kept by
+    nobody, until the worker downloads it again (dev/changelog/1857). Any login may have any
+    badge: they are TheSportsDB's public pictures and already on disk, and only a badge, never a
+    recording's poster, is served."""
+    from ..sports_images import badge_file
+    from ..storage_dirs import SPORTS_IMAGES, image_dir
+    path = badge_file(g.cfg, name)
+    if path is None:
+        return jsonify({'error': 'No such icon on the IPTV output'}), 404
+    if path:
+        resp = send_from_directory(image_dir(g.cfg, SPORTS_IMAGES), name, max_age=_LOGO_MAX_AGE)
+    else:
+        resp = send_from_directory(current_app.static_folder, output_feed.OWN_LOGO_FILE, max_age=0)
+        resp.headers['Cache-Control'] = 'no-store'
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    return resp
 
 
 @output_feed_bp.route('/live/<username>/<password>/<int:feed_id>.ts')

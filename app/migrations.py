@@ -4344,6 +4344,25 @@ def _m163_channel_group_delete_at(conn, cur):
     conn.commit()
 
 
+def _m164_sports_league_badge(conn, cur):
+    """sports_leagues.badge_url: a league's badge, the icon its numbered channels carry on the
+    output feed (dev/changelog/1857). Filled by the league's own lookupleague call, which runs
+    weekly; every league's call is made due now so an existing install has its badges within a few
+    of the worker's turns rather than up to a week. That costs one call per league, at the worker's
+    own pace. Re-runnable from the top: running it twice makes the calls due twice, which is the
+    same thing."""
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(sports_leagues)').fetchall()}
+    if not cols:
+        return
+    if 'badge_url' not in cols:
+        cur.execute('ALTER TABLE sports_leagues ADD COLUMN badge_url TEXT')
+    if {r[1] for r in cur.execute('PRAGMA table_info(sports_fetches)').fetchall()}:
+        now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S.%f')
+        cur.execute("UPDATE sports_fetches SET next_due_at = ? WHERE kind = 'league' "
+                    "AND next_due_at IS NOT NULL AND next_due_at > ?", (now, now))
+    conn.commit()
+
+
 #: epg_sources as of step 148: owner_account_id nullable, owner_provider_id beside it and
 #: exactly one of the two set, is_account_guide. Frozen here, compiled from the model at the
 #: time; the rebuild test holds step 148's output to this text, and the column list after
@@ -5265,6 +5284,8 @@ SCHEMA_MIGRATIONS = [
     (162, 'mcp_events: the AI MCP page\'s History', _m162_mcp_events),
     (163, 'channel_groups.delete_at: when a person wants a group and its health check deleted',
      _m163_channel_group_delete_at),
+    (164, 'sports_leagues.badge_url: a league\'s badge, its numbered channels\' icon on the IPTV output',
+     _m164_sports_league_badge),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

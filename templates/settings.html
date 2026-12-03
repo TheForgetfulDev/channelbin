@@ -829,6 +829,9 @@
       {{ field_number('integrations.output_feed.sports_after_minutes', 'Sports channels: keep playing after (minutes)',
          'How long after a game\'s guide listing ends its sports channel still plays the channel that carried it, because games run long. Counted from the end of the listing, not the start of the game. When this runs into the next game\'s early start, the game that just ended keeps the channel until the next one\'s listing begins. A play already running is never cut either way, even when its channel fails and it moves to another one carrying the game. 0 stops at the listing\'s end. Every mode.',
          feedcfg.get('sports_after_minutes', 120), tier='advanced', gated_by=['integrations.output_feed.enabled']) }}
+      {{ field_bool('integrations.output_feed.sports_logos', 'Sports channels: team and league badges as icons',
+         'A team\'s sports channel shows the team\'s badge as its icon in an IPTV player, and a league\'s numbered channels the league\'s, both from TheSportsDB. Until a badge is downloaded the channel shows ChannelBin\'s icon, and the Up next and picture-in-picture channels always do. Off: every sports channel shows ChannelBin\'s icon. An IPTV player picks up a changed icon when it next reloads its channel list. Every mode.',
+         feedcfg.get('sports_logos', true) is not sameas false, tier='advanced', gated_by=['integrations.output_feed.enabled']) }}
       {{ field_number('integrations.output_feed.idle_seconds', 'Cut when the player reads nothing for (seconds)',
          'Proxy and mixed modes. An IPTV player that has read nothing for this long is treated as gone and its stream ended, so a device switched off at the wall does not hold a provider connection.',
          feedcfg.get('idle_seconds', 30), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect']) }}

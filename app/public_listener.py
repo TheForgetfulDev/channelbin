@@ -40,7 +40,7 @@ SERVICE_MCP = 'mcp'
 SERVICES = {
     SERVICE_OUTPUT_FEED: frozenset({
         'output_feed.player_api', 'output_feed.get_php', 'output_feed.xmltv',
-        'output_feed.logo', 'output_feed.live',
+        'output_feed.logo', 'output_feed.sports_logo', 'output_feed.live',
     }),
     SERVICE_MCP: frozenset({'mcp.endpoint'}),
 }

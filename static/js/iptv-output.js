@@ -258,7 +258,8 @@
   // which is the one validator of these keys.
   async function saveSetting(el) {
     const path = el.dataset.settingPath;
-    let value = el.value;
+    const box = el.type === 'checkbox';
+    let value = box ? el.checked : el.value;
     if (el.type === 'number') {
       value = Math.round(Number(el.value));
       if (!Number.isFinite(value) || el.value.trim() === '') { refresh(); return; }
@@ -268,7 +269,7 @@
     const mode = path.endsWith('.mode');
     try {
       await post(FIELD_URL, { path, value });
-      el.value = value;
+      if (!box) el.value = value;
       await refresh(mode ? ALL : STATE_ONLY);
       if (mode) {
         const said = {
@@ -278,9 +279,10 @@
         };
         if (!(value in said)) throw new Error(`Unknown feed mode "${value}"`);
         showToast(said[value]);
-      } else showToast(`Saved. ${el.dataset.label}: ${value}.`);
+      } else showToast(`Saved. ${el.dataset.label}: ${box ? (value ? 'on' : 'off') : value}.`);
     } catch (err) {
       fail(err);
+      if (box) el.checked = !value;
       refresh();   // the field goes back to what is stored
     }
   }

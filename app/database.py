@@ -3976,6 +3976,10 @@ class SportsLeague(db.Model):
     # A person's switch: serve this league's games as numbered channels on the output feed
     # (app/sports_feed.py, dev/changelog/1518). Read only while the league is followed whole.
     feed_league_channels = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    # strBadge from lookupleague, NULL when TheSportsDB has none: the icon a league's numbered
+    # channels carry on the output feed (output_feed.logo_url, dev/changelog/1857). The download is
+    # the sports_images row for this address, as a team's badge's is.
+    badge_url = db.Column(db.Text)
 
 
 class SportsLeagueCategory(db.Model):
@@ -4537,9 +4541,10 @@ class RecordingSports(db.Model):
 
 class SportsImage(db.Model):
     """One image downloaded from TheSportsDB, by address: a recording's poster or background
-    (dev/changelog/1465), or a team's badge for a sports channel's waiting screen
-    (app/sports_images.py). Written only by that module's worker step, and deleted once no
-    recording_sports row and no sports_teams row names its address."""
+    (dev/changelog/1465), a team's badge for a sports channel's waiting screen or its icon, or a
+    league's badge for its numbered channels' icon (app/sports_images.py, dev/changelog/1857).
+    Written only by that module's worker step, and deleted once no recording_sports row, no
+    sports_teams row and no sports_leagues row names its address."""
     __tablename__ = 'sports_images'
     id          = db.Column(db.Integer, primary_key=True)
     url         = db.Column(db.Text, nullable=False, unique=True)

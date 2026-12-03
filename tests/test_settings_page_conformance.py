@@ -708,6 +708,7 @@ class GatingAndOverrideTests(unittest.TestCase):
         # The sports window applies in both modes (dev/changelog/1529).
         f'{OF}.sports_before_minutes': [f'{OF}.enabled'],
         f'{OF}.sports_after_minutes': [f'{OF}.enabled'],
+        f'{OF}.sports_logos': [f'{OF}.enabled'],
     }
 
     # Each is read with its apparent gate off, so dimming it would be a false claim.

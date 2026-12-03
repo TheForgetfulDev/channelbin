@@ -27,6 +27,10 @@ the frame it would otherwise fall back to is landscape as well (dev/changelog/14
   of a sports channel the output feed serves (sports_feed.screen_team_ids()), after any recording's
   image, through the same checks. It is kept while its team's row names its address, so the daily
   prune takes it once the team is gone or TheSportsDB gives it another badge.
+- **A sports channel's icon on the output feed is a badge too** (dev/changelog/1857): a team
+  channel's team's, a league's numbered channels' the league's own (SportsLeague.badge_url). Both
+  are downloaded while the output's sports icons are on and kept while a team or league row names
+  their address, the same as a waiting screen's.
 """
 import hashlib
 import logging
@@ -44,7 +48,7 @@ from urllib3.util import parse_url
 from . import db
 from .database import (
     REC_ENDED_STATUSES, SPORTS_FETCH_OK, SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_REFUSED, Recording,
-    RecordingSports, SportsImage, SportsTeam,
+    RecordingSports, SportsImage, SportsLeague, SportsTeam,
 )
 from .db_utils import retry_on_locked
 from .profile_posters import EXTENSIONS, MAX_BYTES, sniff_image, write_image_file
@@ -138,19 +142,25 @@ def _wanting():
 
 
 def _badge_urls(cfg: dict, now: datetime) -> list:
-    """The badge addresses a waiting screen or an Up next channel that is on would draw now, or []
-    while the output feed is off: nobody can tune in to either then. A few queries, whatever the
-    count."""
-    from .output_feed import feed_config, is_enabled
-    if not is_enabled(feed_config(cfg)):
+    """The badge addresses a waiting screen or an Up next channel that is on would draw now, and
+    with the output's sports icons on (output_feed.sports_logos_on) the badges its sports channels
+    carry as icons: each team channel's team's and each served league's. [] while the output feed
+    is off: nobody can tune in to any of them then. A few queries, whatever the count."""
+    from .output_feed import feed_config, is_enabled, sports_logos_on
+    fcfg = feed_config(cfg)
+    if not is_enabled(fcfg):
         return []
-    from .sports_feed import screen_team_ids
+    from .sports_feed import screen_team_ids, served_channels
     from .sports_up_next import team_ids as up_next_team_ids
     ids = screen_team_ids(now) | up_next_team_ids(now)
-    if not ids:
-        return []
-    return [u for (u,) in db.session.query(SportsTeam.badge_url).filter(
-        SportsTeam.tsdb_id.in_(ids), SportsTeam.badge_url.isnot(None)).order_by(SportsTeam.tsdb_id)]
+    league_urls = []
+    if sports_logos_on(fcfg):
+        served = served_channels()
+        ids |= {s.row.team_tsdb_id for s in served if s.is_team}
+        league_urls = sorted({s.league.badge_url for s in served if s.league.badge_url})
+    team_urls = [u for (u,) in db.session.query(SportsTeam.badge_url).filter(
+        SportsTeam.tsdb_id.in_(ids), SportsTeam.badge_url.isnot(None)).order_by(SportsTeam.tsdb_id)] if ids else []
+    return team_urls + league_urls
 
 
 def needed() -> bool:
@@ -168,8 +178,9 @@ def _file_present(cfg: dict, img) -> bool:
 
 def next_due(cfg: dict, now: datetime, recordings_only: bool = False):
     """The address to download next, or None. A recording's image only for a recording whose
-    metadata file is on, since that is the only place one is used, and a badge only for a team a
-    waiting screen would draw: nothing is fetched that nobody gets. A recording's come first, since
+    metadata file is on, since that is the only place one is used, and a badge only for one a
+    waiting screen or an Up next channel would draw or a sports channel shows as its icon
+    (_badge_urls()): nothing is fetched that nobody gets. A recording's come first, since
     it has a deadline, and `recordings_only` asks for nothing else: the turn tick() gives an image
     ahead of team lookups. A file that went missing is downloaded again. A few queries, whatever
     the count."""
@@ -352,16 +363,46 @@ def badge_paths(cfg: dict, urls) -> dict:
     return out
 
 
+def downloaded_names(cfg: dict, urls) -> dict:
+    """{url: stored name} for each of `urls` whose download is recorded, {} with downloading off.
+    Reads the rows only, never the folder: the output feed's channel list is built from it on
+    every ask (output_feed._set_sports_logos), and badge_file() answers a file gone since. One
+    query."""
+    urls = {u for u in urls if u}
+    if not urls or not enabled(cfg):
+        return {}
+    return dict(db.session.query(SportsImage.url, SportsImage.file_name).filter(
+        SportsImage.url.in_(urls), SportsImage.file_name.isnot(None)))
+
+
+def badge_file(cfg: dict, name: str):
+    """The output feed's sports icon by its stored name (routes/output_feed.py::sports_logo): its
+    path when the file is there, '' when the name is a team's or league's badge whose file is
+    gone (the worker downloads it again), None when it is no badge at all, which includes a
+    recording's poster: the route serves badges and nothing else. A few queries."""
+    if not FILENAME_RE.match(name or ''):
+        return None
+    img = SportsImage.query.filter_by(file_name=name).first()
+    if img is None:
+        return None
+    named = (db.session.query(SportsTeam.id).filter(SportsTeam.badge_url == img.url).first()
+             or db.session.query(SportsLeague.id).filter(SportsLeague.badge_url == img.url).first())
+    if named is None:
+        return None
+    return image_path(cfg, img.file_name) if _file_present(cfg, img) else ''
+
+
 # ---------------------------------------------------------------------------
 # Teardown
 # ---------------------------------------------------------------------------
 
 def _named(url_column):
-    """Whether any recording_sports row or any team names this address, as a SQL condition:
+    """Whether any recording_sports row, team or league names this address, as a SQL condition:
     subqueries, so the cost does not grow with a list of bound values."""
     return or_(url_column.in_(db.session.query(RecordingSports.poster_url).filter(RecordingSports.poster_url.isnot(None))),
                url_column.in_(db.session.query(RecordingSports.thumb_url).filter(RecordingSports.thumb_url.isnot(None))),
-               url_column.in_(db.session.query(SportsTeam.badge_url).filter(SportsTeam.badge_url.isnot(None))))
+               url_column.in_(db.session.query(SportsTeam.badge_url).filter(SportsTeam.badge_url.isnot(None))),
+               url_column.in_(db.session.query(SportsLeague.badge_url).filter(SportsLeague.badge_url.isnot(None))))
 
 
 def owned_paths(recording_id: int, cfg: dict) -> list:
@@ -375,6 +416,7 @@ def owned_paths(recording_id: int, cfg: dict) -> list:
         RecordingSports.recording_id != recording_id,
         or_(RecordingSports.poster_url.in_(mine), RecordingSports.thumb_url.in_(mine))) for u in row if u}
     shared.update(u for (u,) in db.session.query(SportsTeam.badge_url).filter(SportsTeam.badge_url.in_(mine)))
+    shared.update(u for (u,) in db.session.query(SportsLeague.badge_url).filter(SportsLeague.badge_url.in_(mine)))
     out = []
     for img in SportsImage.query.filter(SportsImage.url.in_(set(mine) - shared), SportsImage.file_name.isnot(None)):
         try:
