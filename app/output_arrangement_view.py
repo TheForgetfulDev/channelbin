@@ -10,15 +10,23 @@ arrangement (Arrangement, with the login's rows when one is picked), what the IP
 says about each row (output_feed_view.RowFacts, so the two pages agree on a channel's Plays from,
 Cannot play, switch and Preview), every login's own rows for the picker, and the two lists of
 names that arrive now (output_arrangement.sent_names_now()), so either page costs the same
-queries however many channels the output has."""
+queries however many channels the output has.
+
+A category a search fills (17, app/dynamic_categories.py) is drawn by the same two templates. On
+the list it shows the channels it sends, from the catalog's rows; on its own page every channel
+its search has matched, sent or not (_member_items()), with what fills it (_dynamic_page())."""
 
 from flask import url_for
 
 from . import db, output_feed
-from .database import (OUTPUT_BUILTIN_CHANNELBIN, OUTPUT_BUILTIN_UNCATEGORIZED, OUTPUT_CATEGORY_ARRIVED,
-                       OUTPUT_CATEGORY_MADE, OUTPUT_SORT_ADDED, OUTPUT_SORT_CHANGED, OUTPUT_SORT_MANUAL,
-                       OUTPUT_SORT_NAME, OUTPUT_SORT_PROVIDER, OUTPUT_SORT_SCORE, OutputFeedLogin,
-                       OutputLoginItem)
+from .database import (DYNAMIC_IN, DYNAMIC_NO_MATCH, DYNAMIC_SORTS, DYNAMIC_TRIGGER_CHECK,
+                       DYNAMIC_TRIGGER_DELETED, DYNAMIC_TRIGGER_EDIT, DYNAMIC_TRIGGER_EPG,
+                       DYNAMIC_TRIGGER_HOURLY, DYNAMIC_TRIGGER_SYNC, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING,
+                       OUTPUT_BUILTIN_CHANNELBIN, OUTPUT_BUILTIN_UNCATEGORIZED, OUTPUT_CATEGORY_ARRIVED,
+                       OUTPUT_CATEGORY_DYNAMIC, OUTPUT_CATEGORY_MADE, OUTPUT_SORT_ADDED,
+                       OUTPUT_SORT_CHANGED, OUTPUT_SORT_MANUAL, OUTPUT_SORT_NAME, OUTPUT_SORT_PROVIDER,
+                       OUTPUT_SORT_SCORE, Channel, OutputDynamicCategory, OutputDynamicMember,
+                       OutputFeedLogin, OutputLoginItem)
 from .fmt_utils import counted, join_labels
 from .output_arrangement import (NAME_MAX, Arrangement, category_name, item_sorts_of, logins_with_own,
                                  renamable, sent_names_now, source_key)
@@ -45,7 +53,34 @@ STATUS_WORDS = {
                                               'it. It keeps its place here for when it is turned on.'),
 }
 
+#: Where a channel a search matched stands in its category, beside the five above, which a
+#: channel it sends can also be in (_member_status()): the owner left it out, or the refresh
+#: found it does not match, is under the bar, or has never been checked.
+STATUS_LEFT_OUT = 'leftout'
+STATUS_NO_MATCH = 'nomatch'
+STATUS_UNDER = 'under'
+STATUS_WAITING = 'waiting'
+#: Every status a dynamic category's page can show, in the order a sort by Status puts them.
+DYNAMIC_STATUS_WORDS = {
+    STATUS_IN: STATUS_WORDS[STATUS_IN],
+    STATUS_PROBLEM: STATUS_WORDS[STATUS_PROBLEM],
+    STATUS_UNLISTED: ('b-abort', 'Not listed now', 'Its search finds it, and it is not on the output right now.'),
+    STATUS_CATHID: STATUS_WORDS[STATUS_CATHID],
+    STATUS_UNDER: ('b-warn', 'Under the bar', 'Its search finds it, and its latest check is under the bar.'),
+    STATUS_WAITING: ('b-paused', 'Untested', 'Its search finds it, and it has not been checked yet.'),
+    STATUS_LEFT_OUT: ('b-abort', 'Left out', 'You left it out of this category, so IPTV players do not get it '
+                                             'here. Put it back from its menu.'),
+    STATUS_NO_MATCH: ('b-abort', 'No longer matches', 'The search does not find it any more. It keeps its '
+                                                      'place, and comes back as the same channel if it '
+                                                      'matches again.'),
+}
+#: What ran a category's last refresh, in words.
+_TRIGGER_WORDS = {DYNAMIC_TRIGGER_SYNC: 'after an account sync', DYNAMIC_TRIGGER_EPG: 'after a guide import',
+                  DYNAMIC_TRIGGER_CHECK: 'after a health check', DYNAMIC_TRIGGER_HOURLY: 'on the hour',
+                  DYNAMIC_TRIGGER_EDIT: 'when you changed it', DYNAMIC_TRIGGER_DELETED: 'when a channel was deleted'}
+
 #: Who sends a category now (_origin()), with the icon its row carries.
+ORIGIN_SEARCH = 'search'
 ORIGIN_MADE = 'made'
 ORIGIN_CHANNELBIN = 'channelbin'
 ORIGIN_UNCATEGORIZED = 'uncategorized'
@@ -54,13 +89,14 @@ ORIGIN_PROVIDER = 'provider'
 ORIGIN_NOBODY = 'nobody'
 
 _ORIGIN_TEXT = {
+    ORIGIN_SEARCH: 'A category a search fills. Channels join and leave it as the search finds them.',
     ORIGIN_MADE: 'A category you made. It holds what you move into it.',
     ORIGIN_CHANNELBIN: "ChannelBin's own channels.",
     ORIGIN_UNCATEGORIZED: 'Channels that arrived with no category.',
     ORIGIN_LEAGUE: "A league's own category: its sports channels.",
     ORIGIN_PROVIDER: "Your IPTV provider's category.",
 }
-_ORIGIN_ICON = {ORIGIN_MADE: 'layout', ORIGIN_CHANNELBIN: 'nav-iptv-output', ORIGIN_UNCATEGORIZED: 'channel',
+_ORIGIN_ICON = {ORIGIN_SEARCH: 'search', ORIGIN_MADE: 'layout', ORIGIN_CHANNELBIN: 'nav-iptv-output', ORIGIN_UNCATEGORIZED: 'channel',
                 ORIGIN_LEAGUE: 'nav-sports', ORIGIN_PROVIDER: 'channel', ORIGIN_NOBODY: 'channel'}
 
 #: The words of each sort, and of its two directions (1 is ascending: A to Z, oldest, worst).
@@ -68,6 +104,7 @@ CATEGORY_SORT_WORDS = {OUTPUT_SORT_MANUAL: 'Manual', OUTPUT_SORT_NAME: 'Name', O
                        OUTPUT_SORT_CHANGED: 'Date changed'}
 ITEM_SORT_WORDS = {OUTPUT_SORT_PROVIDER: "In provider's order", OUTPUT_SORT_MANUAL: 'Manual',
                    OUTPUT_SORT_NAME: 'Name', OUTPUT_SORT_ADDED: 'Date added', OUTPUT_SORT_SCORE: 'Health score'}
+assert set(DYNAMIC_SORTS) <= set(ITEM_SORT_WORDS)
 DIRECTION_WORDS = {OUTPUT_SORT_NAME: {'1': 'A to Z', '-1': 'Z to A'},
                    OUTPUT_SORT_ADDED: {'1': 'Oldest first', '-1': 'Newest first'},
                    OUTPUT_SORT_CHANGED: {'1': 'Oldest first', '-1': 'Newest first'},
@@ -76,7 +113,7 @@ DIRECTION_WORDS = {OUTPUT_SORT_NAME: {'1': 'A to Z', '-1': 'Z to A'},
 #: The short name of what a row is, for the category page's What it is filter.
 _KIND_LABEL = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Channel group',
                output_feed.KIND_SPORTS: 'Sports channel', output_feed.KIND_UP_NEXT: 'Up next channel',
-               output_feed.KIND_PIP: 'Picture in picture'}
+               output_feed.KIND_PIP: 'Picture in picture', output_feed.KIND_DYNAMIC: 'Channel'}
 _LEAGUE_LABEL = 'Numbered sports channels'
 
 
@@ -85,6 +122,8 @@ def _origin(cat, provider: set, leagues: set) -> str:
     arrives right now, never from what is in it, since the owner moves things in and out."""
     if cat.origin == OUTPUT_CATEGORY_MADE:
         return ORIGIN_MADE
+    if cat.origin == OUTPUT_CATEGORY_DYNAMIC:
+        return ORIGIN_SEARCH
     if cat.origin != OUTPUT_CATEGORY_ARRIVED:
         raise ValueError(f'unknown output category origin {cat.origin!r}')
     if cat.builtin == OUTPUT_BUILTIN_CHANNELBIN:
@@ -158,7 +197,9 @@ def channel_counts(rows: list, facts: dict) -> dict:
     (Cannot play). `facts` is {feed id: RowFacts.view()}."""
     items = {}
     for row in rows:
-        items.setdefault(row.item_id or ('row', output_feed.lineup_key(row.feed_id)), []).append(row)
+        # A search's channels share their category's one item, and each is a row of its own.
+        own_row = not row.item_id or row.kind == output_feed.KIND_DYNAMIC
+        items.setdefault(('row', output_feed.lineup_key(row.feed_id)) if own_row else row.item_id, []).append(row)
     statuses = [_status(group, facts[group[0].feed_id])[0] for group in items.values()]
     offered = [r for r in rows if r.offered]
     listed, categories = len(offered), len({r.category_id for r in offered})
@@ -298,6 +339,147 @@ def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
     }
 
 
+def _member_status(member, row, view) -> tuple:
+    """(STATUS_*, the reason in words) of one channel a search matched. `row` is its feed row in
+    this build, None when the build has none for it; `view` that row's facts. A channel the owner
+    left out is Left out whatever its state (17.2), and every state is named."""
+    if member.left_out_at is not None:
+        return STATUS_LEFT_OUT, DYNAMIC_STATUS_WORDS[STATUS_LEFT_OUT][2]
+    if member.state == DYNAMIC_NO_MATCH:
+        return STATUS_NO_MATCH, f'{member.reason or "The search no longer finds it"}. It keeps its place here.'
+    if member.state == DYNAMIC_UNDER_BAR:
+        return STATUS_UNDER, member.reason or DYNAMIC_STATUS_WORDS[STATUS_UNDER][2]
+    if member.state == DYNAMIC_WAITING:
+        return STATUS_WAITING, member.reason or DYNAMIC_STATUS_WORDS[STATUS_WAITING][2]
+    if member.state != DYNAMIC_IN:
+        raise ValueError(f'unknown dynamic member state {member.state!r}')
+    if row is None:
+        return STATUS_UNLISTED, "Not one of this login's channels."
+    if row.offered:
+        if view['problem']:
+            return STATUS_PROBLEM, f"{STATUS_WORDS[STATUS_PROBLEM][2]}: {view['problem']}"
+        return STATUS_IN, STATUS_WORDS[STATUS_IN][2]
+    if row.category_hidden and not row.left_out:
+        return STATUS_CATHID, STATUS_WORDS[STATUS_CATHID][2]
+    return STATUS_UNLISTED, f'Not sent: {row.left_out}.' if row.left_out else DYNAMIC_STATUS_WORDS[STATUS_UNLISTED][2]
+
+
+def _member_item(member, ch, row, ctx: dict) -> dict:
+    """One channel of a dynamic category as both pages show it, in the shape _item_view() gives an
+    arranged item, so one table draws either. It has no item of its own (`id` 0): it is not
+    renamed, moved or switched, and its menu leaves it out or puts it back (`member`)."""
+    view = ctx['facts'][row.feed_id] if row is not None else None
+    status, why = _member_status(member, row, view)
+    account = _account(ctx['accounts'].get(ch.account_id))
+    plays = {'text': '', 'sub': '', 'channel': None, 'account': account, 'warn': False, 'how': '', 'how_tip': ''}
+    if view is not None:
+        plays.update(how=view['how'], how_tip=view['how_tip'])
+        if view['problem'] and status in (STATUS_PROBLEM, STATUS_UNLISTED):
+            plays.update(text=view['problem'], warn=True)
+    num = row.num if row is not None and row.offered else 0
+    since = format_local(member.state_since if member.left_out_at is None else member.left_out_at,
+                         'date', none_value='', tz=ctx['tz'], h24=False)
+    return {
+        'id': 0, 'member': member.id, 'feed_id': output_feed.feed_id_for_dynamic(member.id),
+        'name': ch.name, 'real': ch.name, 'everyone': ch.name, 'renamed': False, 'renamed_all': False,
+        'renamable': False, 'kind': output_feed.KIND_DYNAMIC, 'kind_label': 'Channel', 'kind_text': 'Channel',
+        'url': url_for('channels.channel_detail', channel_id=ch.id),
+        'num': str(num) if num else '', 'num_sort': num or None, 'sent': 1 if num else 0,
+        'status': status, 'why': why, 'score': ch.health_score, 'plays': plays,
+        'switch': {'feed': 0, 'on': False, 'can': False, 'tip': ''},
+        'watching': view['watching'] if view is not None else 0,
+        'previews': [{'name': ch.name, 'feed': None, 'channel': ch.id, 'why': ''}],
+        'home_id': 0, 'home_name': '', 'refiled': '', 'first': False, 'last': False,
+        'own_name': False, 'own_cat': False, 'everyone_cat': '', 'own_place': False, 'differs': False,
+        'tip': '', 'hay': ch.name.lower(),
+        'left_out': member.left_out_at is not None, 'matches': member.state != DYNAMIC_NO_MATCH,
+        'since': since, 'since_sort': (member.left_out_at or member.state_since).isoformat(),
+    }
+
+
+def _sent_item(row, ctx: dict) -> dict:
+    """One channel a dynamic category sends, for the list page's row of it: built from its feed
+    row alone, with no read of its member row."""
+    view = ctx['facts'][row.feed_id]
+    if row.offered:
+        status = STATUS_PROBLEM if view['problem'] else STATUS_IN
+        why = f"{STATUS_WORDS[STATUS_PROBLEM][2]}: {view['problem']}" if view['problem'] else STATUS_WORDS[STATUS_IN][2]
+    elif row.category_hidden and not row.left_out:
+        status, why = STATUS_CATHID, STATUS_WORDS[STATUS_CATHID][2]
+    else:
+        status = STATUS_UNLISTED
+        why = f'Not sent: {row.left_out}.' if row.left_out else STATUS_WORDS[STATUS_UNLISTED][2]
+    num = row.num if row.offered else 0
+    return {'id': 0, 'feed_id': row.feed_id, 'name': row.name, 'real': row.name, 'renamed': False,
+            'kind': row.kind, 'kind_label': 'Channel', 'kind_text': 'Channel',
+            'url': url_for('channels.channel_detail', channel_id=row.row.id),
+            'num': str(num) if num else '', 'num_sort': num or None, 'sent': 1 if num else 0,
+            'status': status, 'why': why, 'watching': view['watching'], 'own_cat': False,
+            'hay': row.name.lower()}
+
+
+def _member_items(cat, rows: list, ctx: dict) -> list:
+    """Every channel a dynamic category's search has matched, for its own page: the ones it
+    sends first, in the order a player gets them, then the rest by name. One query."""
+    by_feed = {r.feed_id: r for r in rows}
+    found = (db.session.query(OutputDynamicMember, Channel)
+             .join(Channel, Channel.id == OutputDynamicMember.channel_id)
+             .filter(OutputDynamicMember.category_id == cat.id).all())
+    order = {r.feed_id: n for n, r in enumerate(rows)}
+    items = []
+    for member, ch in found:
+        feed_id = output_feed.feed_id_for_dynamic(member.id)
+        items.append((order.get(feed_id, len(order)), ch.name.lower(), member.id,
+                      _member_item(member, ch, by_feed.get(feed_id), ctx)))
+    items.sort(key=lambda t: t[:3])
+    return [t[3] for t in items]
+
+
+def _dynamic_page(cat, dyn, ctx: dict) -> dict:
+    """What a dynamic category's page says about what fills it (17.14): its search in words, how
+    many channels it finds now and how many hiding and the one-copy-per-stream fold left out,
+    with a link to each, and how its last refresh went. A fixed number of queries."""
+    from urllib.parse import urlencode
+    from dataclasses import replace
+    from . import auto_rules, dynamic_categories
+    from .auto_rules_view import _searches
+    from .channel_search import SearchContext, SearchStateError, standing_counts
+    base = url_for('channels.channel_browser')
+    out = {'lines': None, 'open_url': f'{base}?{dyn.search_params}',
+           'edit_url': f'{base}?{urlencode([("outcat", str(cat.id))])}',
+           'found': None, 'hidden': 0, 'copies': 0, 'hidden_url': '', 'copies_url': '', 'missing': '',
+           'folds_groups': False,
+           'waiting': dyn.refresh_waiting or '', 'error': dyn.refresh_error or '',
+           'refreshed': format_local(dyn.refreshed_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
+           'trigger': _TRIGGER_WORDS.get(dyn.refresh_trigger, '')}
+    try:
+        state = dynamic_categories.parse_search(dyn.search_params)
+    except SearchStateError:
+        return out
+    out['edit_url'] = f'{base}?{urlencode(replace(state, outcat=str(cat.id)).to_params(explicit=True))}'
+    described = _searches([dyn], ctx['tz'], ctx['h24'], with_gone=True).get(dyn.id)
+    out['lines'] = described['lines'] if described else None
+    out['missing'] = auto_rules.missing_names(state, auto_rules.known_names([state]))
+    # With "Show group members as their own rows" off, the search answers a channel that is in
+    # a group with the group's row, and a category holds channels only.
+    out['folds_groups'] = 'showmembers' not in state.standing
+    # Three counts: what it finds, with the copies put back, and with hidden channels too.
+    wide = dynamic_categories.with_standing(state, show_hidden=True, show_duplicates=True)
+    try:
+        sctx = SearchContext.build()
+        total = standing_counts(state, sctx)[1]
+        everything = standing_counts(wide, sctx)[1]
+        with_copies = standing_counts(dynamic_categories.with_standing(state, show_duplicates=True), sctx)[1]
+    except SearchStateError:
+        return out
+    out['found'] = total
+    out['copies'] = max(0, with_copies - total)
+    out['hidden'] = max(0, everything - with_copies)
+    out['copies_url'] = f'{base}?{urlencode(dynamic_categories.with_standing(state, show_duplicates=True).to_params(explicit=True))}'
+    out['hidden_url'] = f'{base}?{urlencode(wide.to_params(explicit=True))}'
+    return out
+
+
 def _logins_summary(arr_login_id) -> list:
     """Every login for the picker, each with whether it has anything of its own: three queries,
     whatever the number of logins."""
@@ -372,8 +554,13 @@ def _build(cfg: dict, login_id=None) -> dict:
     cats_by_id = arr.cats
     provider, leagues = sent_names_now()
     by_cat = {}
+    dyn_rows = {}
     unrecorded = 0
     for row in rows:
+        if row.kind == output_feed.KIND_DYNAMIC:
+            # A search's channels are one item to the arrangement and one row each on a page.
+            dyn_rows.setdefault(row.dynamic_category, []).append(row)
+            continue
         groups = by_cat.setdefault(row.category_id, [])
         key = row.item_id or ('row', output_feed.lineup_key(row.feed_id))
         if not row.item_id:
@@ -397,7 +584,16 @@ def _build(cfg: dict, login_id=None) -> dict:
     if arr.cat_order is not None:
         keep = in_step(cat_ids, arr.everyone_cat_ids())
         moved_cats = {cid for cid in cat_ids if cid not in keep}
+    # What each dynamic category holds beside what it sends: {category id: {(state, left out): n}}.
+    dyn_counts = {}
+    for cat_id, state, left_out, n in (
+            db.session.query(OutputDynamicMember.category_id, OutputDynamicMember.state,
+                             OutputDynamicMember.left_out_at.isnot(None), db.func.count(OutputDynamicMember.id))
+            .group_by(OutputDynamicMember.category_id, OutputDynamicMember.state,
+                      OutputDynamicMember.left_out_at.isnot(None))):
+        dyn_counts.setdefault(cat_id, {})[(state, bool(left_out))] = n
     ctx = {'arr': arr, 'login': login, 'provider': provider, 'leagues': leagues, 'tz': row_facts.tz,
+           'h24': row_facts.h24, 'accounts': row_facts.accounts, 'dyn_rows': dyn_rows, 'dyn_counts': dyn_counts,
            'held': held, 'login_held': login_held, 'moved_cats': moved_cats, 'facts': facts}
     views = [_category_view(cats_by_id[cat_id], by_cat.get(cat_id, []), ctx) for cat_id in cat_ids]
     # A category this answer made up for an unrecorded row (arrange()) is shown last, as it sends.
@@ -419,7 +615,7 @@ def _build(cfg: dict, login_id=None) -> dict:
     for n, view in enumerate(recorded):
         view['first'], view['last'] = n == 0, n == len(recorded) - 1
     who = (login.name or login.username) if login is not None else ''
-    return {'arr': arr, 'login_row': login, 'who': who, 'login_missing': login_missing,
+    return {'arr': arr, 'login_row': login, 'who': who, 'login_missing': login_missing, 'ctx': ctx,
             'categories': views, 'unrecorded': unrecorded, 'sent_everyone': sent_everyone,
             'counts': channel_counts(rows, facts)}
 
@@ -488,6 +684,8 @@ def category_context(cfg: dict, category_id: int, login_id=None):
         return None
     arr = build['arr']
     cat = arr.cats[category_id]
+    if cat.origin == OUTPUT_CATEGORY_DYNAMIC:
+        return _dynamic_context(build, view, views, cat)
     sorts = item_sorts_of(cat)
     sorted_by = arr.sorted_by(category_id)
     item_sort, sort_note = None, ''
@@ -511,14 +709,50 @@ def category_context(cfg: dict, category_id: int, login_id=None):
     else:
         lead = f"Nothing in it is on the output right now, so a player is not sent this category. {view['origin_text']}"
     common = _page_common(build)
-    boot = {'category': {k: view[k] for k in ('id', 'name', 'everyone_name', 'source', 'made', 'hidden',
+    boot = {'category': {k: view[k] for k in ('id', 'name', 'everyone_name', 'source', 'made', 'dynamic', 'hidden',
                                               'renamed', 'renamed_all', 'own_name', 'own_order', 'first',
                                               'last', 'forgettable', 'held', 'login_held', 'gone')},
             'items': view['items'], 'item_sort': item_sort,
             'categories': [{'id': c['id'], 'name': c['name']} for c in views],
             'login': common['login'], 'name_max': NAME_MAX,
             'status_words': {k: list(v) for k, v in STATUS_WORDS.items()}}
-    return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note=sort_note, boot=boot)
+    return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note=sort_note, boot=boot,
+                fills=None)
+
+
+def _dynamic_context(build: dict, view: dict, views: list, cat) -> dict:
+    """category_context() for a category a search fills (17.14): every channel its search has
+    matched, what fills it, and the order players get its channels in."""
+    ctx = build['ctx']
+    dyn = OutputDynamicCategory.query.filter_by(category_id=cat.id).first()
+    if dyn is None:
+        return None
+    items = _member_items(cat, ctx['dyn_rows'].get(cat.id, []), ctx)
+    view = dict(view, items=items)
+    sort = dyn.sort if dyn.sort in DYNAMIC_SORTS else OUTPUT_SORT_NAME
+    item_sort = _sort_view({k: ITEM_SORT_WORDS[k] for k in DYNAMIC_SORTS}, sort, -1 if dyn.sort_dir < 0 else 1)
+    fills = _dynamic_page(cat, dyn, ctx)
+    sent = view['sent']
+    held_back = sum(1 for it in items if it['matches'] and not it['sent'])
+    if view['hidden']:
+        lead = f"Hidden from IPTV players. {view['origin_text']}"
+    elif sent:
+        numbers = (f"channel number {view['range']}" if '-' not in view['range']
+                   else f"channel numbers {view['range'].replace('-', ' to ')}")
+        lead = f"{counted(sent, 'channel')} included, {numbers}. {view['origin_text']}"
+    else:
+        lead = f"Nothing in it is on the output right now, so a player is not sent this category. {view['origin_text']}"
+    if held_back:
+        lead += f" {counted(held_back, 'channel')} its search finds {'is' if held_back == 1 else 'are'} not sent."
+    common = _page_common(build)
+    boot = {'category': {k: view[k] for k in ('id', 'name', 'everyone_name', 'source', 'made', 'dynamic', 'hidden',
+                                              'renamed', 'renamed_all', 'own_name', 'own_order', 'first',
+                                              'last', 'forgettable', 'held', 'login_held', 'gone')},
+            'items': items, 'item_sort': item_sort,
+            'categories': [{'id': c['id'], 'name': c['name']} for c in views],
+            'login': common['login'], 'name_max': NAME_MAX,
+            'status_words': {k: list(v) for k, v in DYNAMIC_STATUS_WORDS.items()}}
+    return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note='', boot=boot, fills=fills)
 
 
 def _category_badge(view: dict, login) -> dict:
@@ -548,8 +782,16 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
         keep = in_step(mine, arr.present_in(cat.id))
         moved_here = {iid for iid in mine if iid not in keep
                       and arr.own_cat_of(arr.items[iid]) is None}
-    items = [_item_view(rows, arr.items.get(key) if isinstance(key, int) else None, ctx, moved_here)
-             for key, rows in groups]
+    dynamic = cat is not None and cat.origin == OUTPUT_CATEGORY_DYNAMIC
+    if dynamic:
+        # The channels it sends, in the order a player gets them; its own page lists the rest
+        # too (category_context()).
+        mine = ctx['dyn_rows'].get(cat.id, [])
+        items = [_sent_item(r, ctx) for r in mine]
+        groups = [(None, [r]) for r in mine]
+    else:
+        items = [_item_view(rows, arr.items.get(key) if isinstance(key, int) else None, ctx, moved_here)
+                 for key, rows in groups]
     # The ends of a category's order, for its rows' arrows: only a recorded item can move, so an
     # unrecorded one (which arrange() put at the end) is no end.
     recorded = [it for it in items if it['id']]
@@ -563,7 +805,7 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
                 'made': False, 'recorded': False, 'origin_text': 'Not recorded yet.', 'hidden': False,
                 'gone': '', 'gone_text': '', 'forgettable': False, 'held': 0, 'login_held': 0,
                 'own_name': False, 'own_order': False, 'own_place': False, 'renamed_all': False,
-                'icon': 'channel'}
+                'icon': 'channel', 'dynamic': False}
     else:
         renamed_all = cat.origin == OUTPUT_CATEGORY_ARRIVED and cat.name is not None
         own_name = lg is not None and bool(arr.own_cat_name(cat.id))
@@ -601,7 +843,7 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
         view = {'id': cat.id, 'name': arr.cat_name(cat), 'everyone_name': everyone_name,
                 'hidden': bool(cat.hidden), 'source': cat.source_name or '',
                 'renamed': renamed_all or own_name, 'renamed_all': renamed_all,
-                'made': cat.origin == OUTPUT_CATEGORY_MADE, 'recorded': True,
+                'made': cat.origin == OUTPUT_CATEGORY_MADE, 'dynamic': dynamic, 'recorded': True,
                 'origin_text': origin_text, 'gone': gone,
                 'gone_text': gone_text, 'forgettable': bool(gone) and not held and not login_held,
                 'held': held, 'login_held': login_held,
@@ -626,6 +868,15 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
         meta = counted(len(nums), 'channel')
     if nums:
         meta += f' · #{_span(nums)}'
+    if dynamic:
+        counts = ctx['dyn_counts'].get(cat.id, {})
+        left_out = sum(n for (state, out), n in counts.items() if out and state != DYNAMIC_NO_MATCH)
+        matching = sum(n for (state, _out), n in counts.items() if state != DYNAMIC_NO_MATCH)
+        if not view['hidden'] and not nums:
+            meta = 'Not sent: its search finds nothing right now' if not matching else \
+                f"Not sent: {counted(matching, 'channel')} found, none on the output"
+        if left_out:
+            meta += f' · {left_out} left out'
     problem = any(it['status'] == STATUS_PROBLEM for it in items)
     health = 'st-none' if not nums else 'st-warn' if view['gone'] or problem else 'st-ok'
     view.update({'items': items, 'sent': len(nums), 'would': would, 'range': _span(nums), 'meta': meta,

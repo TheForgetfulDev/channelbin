@@ -509,6 +509,10 @@ def replace(old, new, options, surface, *, cfg, link=None, health=None):
 
     _move_memberships(old, new, result)
     moved_groups = {g['id'] for g in result['groups']}
+    # Its row in each dynamic category on the IPTV output goes to the new channel, so the feed
+    # id a player has there keeps playing (DESIGN-output-feed.md 17.4).
+    from .dynamic_categories import carry_member
+    carry_member(old.id, new.id)
 
     if CARRY_GUIDE in options:
         record(CARRY_GUIDE, _carry_guide(old, new, result))

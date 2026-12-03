@@ -44,8 +44,10 @@ def arrange_page():
     return render_template('iptv_output_arrange.html', **arrange_context(load_config(), login_id))
 
 
-#: Where a category page keeps its Columns choice (static/js/column-picker.js).
+#: Where a category page keeps its Columns choice (static/js/column-picker.js): one for the
+#: categories whose channels are arranged, one for those a search fills, whose columns differ.
 CATEGORY_COLUMNS_PREF = 'iptv_output_category_columns'
+DYNAMIC_COLUMNS_PREF = 'iptv_output_dynamic_columns'
 
 
 @iptv_output_bp.route('/iptv-output/arrange/<int:category_id>')
@@ -57,8 +59,9 @@ def arrange_category_page(category_id):
     ctx = category_context(load_config(), category_id, request.args.get('login', type=int))
     if ctx is None:
         abort(404)
-    ctx['boot']['columns'] = read_section_pref(CATEGORY_COLUMNS_PREF)
-    ctx['boot']['columns_pref'] = CATEGORY_COLUMNS_PREF
+    pref = DYNAMIC_COLUMNS_PREF if ctx['category']['dynamic'] else CATEGORY_COLUMNS_PREF
+    ctx['boot']['columns'] = read_section_pref(pref)
+    ctx['boot']['columns_pref'] = pref
     return render_template('iptv_output_category.html', **ctx)
 
 
@@ -168,12 +171,27 @@ def _arranged(fn, *args, what=''):
 
 @iptv_output_bp.route('/api/iptv-output/arrange/categories', methods=['POST'])
 def arrange_category_make():
-    """Make a category of the owner's own (DESIGN-output-feed.md 16.2)."""
+    """Make a category of the owner's own (DESIGN-output-feed.md 16.2). With `search`, a
+    channel search's parameters, it is one that search fills (17.3): made at the end of the
+    list, filled in this request, and answered with its page's address."""
     from ..output_arrangement import make_category
     data = request.get_json(silent=True) or {}
     name, bad = _typed_name(data)
     if bad:
         return bad
+    if 'search' in data:
+        from flask import url_for
+        from .. import dynamic_categories
+        from ..output_arrangement import Refused
+        if not isinstance(data['search'], str) or not isinstance(name, str):
+            return jsonify({'error': 'Send the name and the search as text'}), 400
+        try:
+            done = dynamic_categories.make(name, data['search'])
+        except Refused as exc:
+            return jsonify({'error': exc.message}), exc.status
+        log.info('IPTV output: made the category "%s", filled by a search', done['name'])
+        return jsonify({'success': True, **done,
+                        'url': url_for('iptv_output.arrange_category_page', category_id=done['id'])})
     place, after, bad = _where(data)
     if bad:
         return bad
@@ -267,7 +285,9 @@ def arrange_category_sort():
 
 @iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/sort', methods=['POST'])
 def arrange_item_sort(category_id):
-    """How a category's channels are ordered for everyone (16.10). Everyone's alone."""
+    """How a category's channels are ordered for everyone (16.10). Everyone's alone. A category
+    a search fills has its own sort and no order by hand (17.3)."""
+    from ..database import OUTPUT_CATEGORY_DYNAMIC, OutputCategory
     from ..output_arrangement import set_item_sort
     data = request.get_json(silent=True) or {}
     bad = _everyone_only(data)
@@ -276,8 +296,61 @@ def arrange_item_sort(category_id):
     sort, direction, bad = _sort_of(data)
     if bad:
         return bad
+    cat = db.session.get(OutputCategory, category_id)
+    if cat is not None and cat.origin == OUTPUT_CATEGORY_DYNAMIC:
+        from .. import dynamic_categories
+        return _arranged(dynamic_categories.set_sort, category_id, sort, direction,
+                         what='the channels in "{name}" are sorted by {sort}')
     return _arranged(set_item_sort, category_id, sort, direction,
                      what='the channels in "{name}" are sorted by {sort}')
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/search', methods=['POST'])
+def arrange_category_search(category_id):
+    """Replace the search that fills a category and run it (DESIGN-output-feed.md 17.6).
+    Everyone's alone."""
+    from .. import dynamic_categories
+    data = request.get_json(silent=True) or {}
+    bad = _everyone_only(data)
+    if bad:
+        return bad
+    if not isinstance(data.get('search'), str):
+        return jsonify({'error': 'Send the search as text'}), 400
+    return _arranged(dynamic_categories.set_search, category_id, data['search'],
+                     what='the category "{name}" has a new search')
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/refresh', methods=['POST'])
+def arrange_category_refresh(category_id):
+    """Run a category's search again now (17.6). When other work holds it back, the answer says
+    what it waits for and a run is queued. Everyone's alone: the search is run for every login
+    at once."""
+    from .. import dynamic_categories
+    from ..output_arrangement import Refused
+    bad = _everyone_only(request.get_json(silent=True) or {})
+    if bad:
+        return bad
+    try:
+        dynamic_categories.settings(category_id)
+    except Refused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    return jsonify({'success': True, **dynamic_categories.refresh_now(category_id, 'asked for by you')})
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/members/<int:member_id>/left-out', methods=['POST'])
+def arrange_member_left_out(member_id):
+    """Leave one channel out of the category a search fills, or put it back (17.2). Everyone's
+    alone: leaving a channel out for one login is Choose channels on the IPTV Output page. A play
+    of it is never cut (17.6)."""
+    from .. import dynamic_categories
+    data = request.get_json(silent=True) or {}
+    bad = _everyone_only(data)
+    if bad:
+        return bad
+    if not isinstance(data.get('left_out'), bool):
+        return jsonify({'error': 'Say whether the channel is left out'}), 400
+    return _arranged(dynamic_categories.set_left_out, member_id, data['left_out'],
+                     what=f'member {member_id} of category ' + '{category_id}: left out is {left_out}')
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/hidden', methods=['POST'])
@@ -341,6 +414,9 @@ def set_row(feed_id):
     if kind == output_feed.KIND_SPORTS:
         return jsonify({'error': 'A sports channel is turned on and off on its league\'s page '
                                  'in Sports Schedules'}), 400
+    if kind == output_feed.KIND_DYNAMIC:
+        return jsonify({'error': 'A search fills its category. Leave the channel out on the '
+                                 'category\'s page instead'}), 400
     if kind == output_feed.KIND_PIP and output_feed.pip_swapped(feed_id):
         return jsonify({'error': 'A swapped copy follows its channel. Turn it off with Swapped copy, under '
                                  'Picture-in-picture channels'}), 400

@@ -89,7 +89,7 @@ MODE_LABELS = [(output_feed.MODE_PROXY, 'Proxy, everything through ChannelBin'),
 
 KIND_TEXT = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Channel group',
              output_feed.KIND_SPORTS: 'Sports channel', output_feed.KIND_UP_NEXT: 'Up next channel',
-             output_feed.KIND_PIP: 'Picture-in-picture channel'}
+             output_feed.KIND_PIP: 'Picture-in-picture channel', output_feed.KIND_DYNAMIC: 'Channel'}
 _PLAY_CHIPS = {FEED_PLAY_ENDED: 'Ended', FEED_PLAY_REFUSED: 'Refused',
                FEED_PLAY_REDIRECTED: 'Tuned in', FEED_PLAY_PICTURE: 'Small picture'}
 #: What the Logins card says about the public port (_public()), one per case, each drawn by its
@@ -331,8 +331,14 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
                 'url': url_for('channels.channel_detail', channel_id=channel.id),
                 'account': account}
 
-    if row.kind == output_feed.KIND_CHANNEL:
+    if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
         view['url'] = url_for('channels.channel_detail', channel_id=row.row.id)
+        if row.kind == output_feed.KIND_DYNAMIC:
+            # A search put it in its category: it has no On the output switch there, and is
+            # left out on the category's own page (DESIGN-output-feed.md 17.2).
+            view['switchable'] = False
+            view['switch_tip'] = ("A search fills this category. Leave the channel out on the category's "
+                                  'page to keep it from IPTV players.')
         if row.left_out:
             view['problem'] = ('Not on the output: its account is switched off under Accounts it may '
                                'play from, on the IPTV Output page.')
@@ -432,7 +438,7 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
     # Preview (dev/changelog/1645): a provider's channel previews as itself; ChannelBin's own channels
     # play as a player gets them, a group whether or not it is on the output. A group or an Up next
     # channel that cannot play says why instead; a sports channel always has its waiting screen.
-    if row.kind == output_feed.KIND_CHANNEL:
+    if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
         view['preview'] = {'channel': row.row.id, 'feed': None, 'why': ''}
     else:
         why = view['problem'] if row.kind in (output_feed.KIND_GROUP, output_feed.KIND_UP_NEXT) else ''
@@ -608,9 +614,10 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
                 view['pip'] = {'big': big.title, 'small': small.title}
             view['pip_live'] = _pip_live(s, accounts)
             view['combine_off'] = s.combine_off
-        elif row is not None and row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP):
+        elif row is not None and row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP,
+                                              output_feed.KIND_DYNAMIC):
             view['row_url'] = (url_for('channels.channel_detail', channel_id=row.row.id)
-                               if row.kind == output_feed.KIND_CHANNEL
+                               if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC)
                                else url_for('channel_groups.group_detail', group_id=row.row.id))
             hit = programs.get(row.listings_channel_id)
             if hit is not None:
@@ -796,7 +803,7 @@ def _accounts(rows, sessions, accounts: dict, cfg: dict, fcfg: dict) -> list:
     for row in rows:
         if not row.on_output:
             continue
-        if row.kind == output_feed.KIND_CHANNEL:
+        if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
             on = {row.row.account_id}
         elif row.kind == output_feed.KIND_GROUP:
             on = {m.channel.account_id for m in row.row.memberships if m.recording_enabled}

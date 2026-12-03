@@ -369,6 +369,7 @@ def init_scheduler(app):
     schedule_epg_source_expiry_check(app)
     schedule_unarmed_start_check(app)
     schedule_auto_rule_sweep(app)
+    schedule_output_categories_refresh(app)
     schedule_sports_worker(app)
     schedule_group_deletes()
 
@@ -2778,6 +2779,59 @@ def schedule_auto_rule_sweep(app):
     _add_job(func=_auto_rule_sweep_job, trigger='interval', hours=hours,
              id=AUTO_RULE_SWEEP_JOB_ID, replace_existing=True)
     log.info('Auto-record rule sweep scheduled every %s', counted(hours, 'hour'))
+
+
+OUTPUT_CATEGORIES_REFRESH_JOB_ID = 'output_categories_refresh'
+OUTPUT_CATEGORIES_HOURLY_JOB_ID = 'output_categories_hourly'
+
+
+def queue_output_categories_refresh(trigger: str, label: str = '', delay_seconds: int = 30) -> bool:
+    """Arm the one-shot that refreshes every dynamic category on the IPTV output
+    (DESIGN-output-feed.md 17.6). A fixed id and replace_existing, so a sync that imports four
+    EPG sources refreshes once; the run carries the last ask's trigger and label. False, and
+    nothing queued, when no scheduler is running. max_instances=2 for
+    queue_auto_rule_evaluation()'s reason: a second instance is refused by admission and queues
+    itself again, where a skipped date job would be dropped."""
+    if not scheduler_is_live():
+        return False
+    run_date = datetime.utcnow() + timedelta(seconds=delay_seconds)
+    _add_job(func=_output_categories_refresh_job, trigger='date', run_date=run_date,
+             id=OUTPUT_CATEGORIES_REFRESH_JOB_ID, replace_existing=True, max_instances=2,
+             kwargs={'trigger': trigger, 'label': label or '', 'reason': label or None})
+    log.info('IPTV output dynamic categories refresh queued for %s%s', run_date,
+             f' ({label})' if label else '')
+    return True
+
+
+def _output_categories_refresh_job(trigger: str, label: str = '', reason: str = None):
+    """The queued refresh. `reason` only names why it was queued, for /jobs. A refusal queues
+    its own retry and records why on each category (dynamic_categories.refresh())."""
+    with _app.app_context():
+        from .dynamic_categories import refresh
+        refresh(None, trigger, label)
+
+
+def _output_categories_hourly_job():
+    """The hourly refresh: a search can read a health score or a tag that a recording, a check
+    or the owner moved, and none of those is a trigger of its own (17.6). One read and no
+    ticket when there is no dynamic category."""
+    with _app.app_context():
+        from .database import DYNAMIC_TRIGGER_HOURLY
+        from .dynamic_categories import refresh
+        try:
+            refresh(None, DYNAMIC_TRIGGER_HOURLY)
+        except Exception:
+            log.exception('IPTV output dynamic categories hourly refresh failed')
+
+
+def schedule_output_categories_refresh(app):
+    """Register the hourly refresh of the IPTV output's dynamic categories. Left alone when it
+    is already armed, so a restart does not push the next tick back by an hour."""
+    existing = _scheduler.get_job(OUTPUT_CATEGORIES_HOURLY_JOB_ID)
+    if existing is not None and existing.next_run_time is not None:
+        return
+    _add_job(func=_output_categories_hourly_job, trigger='interval', hours=1,
+             id=OUTPUT_CATEGORIES_HOURLY_JOB_ID, replace_existing=True)
 
 
 def scheduler_app():

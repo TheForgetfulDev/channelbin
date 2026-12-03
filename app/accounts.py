@@ -1099,6 +1099,11 @@ def sync_account(app, account_id: int, use_dump: bool = False, force_epg_resync:
                 # stamps, and never moves anything (DESIGN-output-feed.md 16.4).
                 from .output_arrangement import reconcile_guarded
                 reconcile_guarded(f'the sync of account {account_id}')
+                # And what each dynamic category's search finds, whatever the sync's guide
+                # import did: the channel list is what the search reads (17.6).
+                from .database import DYNAMIC_TRIGGER_SYNC
+                from .dynamic_categories import queue_refresh_guarded
+                queue_refresh_guarded(DYNAMIC_TRIGGER_SYNC, f'the sync of account {account_id}')
         finally:
             with _sync_locks_mutex:
                 _sync_threads.pop(account_id, None)
@@ -3665,6 +3670,11 @@ def import_source(source: EpgSource, xml_bytes: bytes, epg_days: int,
     if result.lost_channel_ids is not None:
         from .auto_rules import queue_evaluation
         queue_evaluation(f'EPG source #{source_id} imported')
+        # A category's search can filter on listings, so it is run again too
+        # (DESIGN-output-feed.md 17.6).
+        from .database import DYNAMIC_TRIGGER_EPG
+        from .dynamic_categories import queue_refresh_guarded
+        queue_refresh_guarded(DYNAMIC_TRIGGER_EPG, f'the guide import of EPG source #{source_id}')
         # And TheSportsDB's events are matched to it again, when anything is followed (design 6.6).
         from .sports_match import run_needed
         if run_needed():

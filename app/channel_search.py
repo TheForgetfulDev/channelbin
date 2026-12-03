@@ -1036,6 +1036,11 @@ class SearchState:
     #: other two - it narrows nothing and is dismissable - and like them it is never part of a
     #: rule's stored spelling or a saved search's identity (dev/changelog/1189).
     rule: str | None = None
+    #: The fourth action context: `new` ("you came here to make an IPTV output category a
+    #: search fills") or a dynamic category's id ("you came here to change that category's
+    #: search"). Same rules as the other three, and never part of a category's stored
+    #: spelling (app/dynamic_categories.py, dev/changelog/1869).
+    outcat: str | None = None
 
     def __post_init__(self):
         # object.__setattr__ because the value is frozen - the alternative is every caller
@@ -1161,6 +1166,7 @@ class SearchState:
             add_to_group=_optional_int(one('add_to_group')),
             replace_rec=_optional_int(one('replace_rec')),
             rule=rule_context_value(one('rule')),
+            outcat=rule_context_value(one('outcat')),
         )
 
     def to_params(self, explicit: bool = False) -> list:
@@ -1209,6 +1215,8 @@ class SearchState:
             out.append(('replace_rec', str(self.replace_rec)))
         if self.rule is not None:
             out.append(('rule', self.rule))
+        if self.outcat is not None:
+            out.append(('outcat', self.outcat))
         return out
 
 
@@ -3798,6 +3806,33 @@ def search_counts(state: SearchState, ctx: SearchContext) -> tuple:
         total += groups
         pages = (total + state.page_size - 1) // state.page_size
     return hidden, total, pages, groups, matched
+
+
+def matching_channels(state: SearchState, ctx: SearchContext | None = None) -> list:
+    """Every channel a channel-grain search finds, as (id, name, account_id, last_seen_at) rows:
+    the whole result with no paging, order, counts or facets, for a caller that keeps a list in
+    step with a search (app/dynamic_categories.py, dev/changelog/1869). The same narrowing and
+    standing predicates the page's rows are filtered by, in one statement. Group rows are a
+    separate row kind (matching_groups()) and are not among them."""
+    if state.grain != GRAIN_CHANNELS:
+        raise SearchStateError('only a channel search has channels to list')
+    ctx = ctx or SearchContext.build()
+    narrowing = text_predicates(state, ctx) + dimension_predicates(state, ctx)
+    kept = standing_predicates(state, ctx, narrowing)
+    return (db.session.query(Channel.id, Channel.name, Channel.account_id, Channel.last_seen_at)
+            .filter(*narrowing, *kept).all())
+
+
+def standing_counts(state: SearchState, ctx: SearchContext | None = None) -> tuple:
+    """({standing option key: rows it hides from this search}, rows it finds): the count line's
+    numbers alone, for a page that shows a stored search's size beside what its standing
+    options left out. One query (_standing_breakdown())."""
+    if state.grain not in IMPLEMENTED_GRAINS:
+        raise SearchStateError(f'unknown result grain {state.grain!r}')
+    ctx = ctx or SearchContext.build()
+    narrowing = text_predicates(state, ctx) + dimension_predicates(state, ctx)
+    hidden, total, _matched = _standing_breakdown(state, ctx, narrowing)
+    return hidden, total
 
 
 def _order_key(element):

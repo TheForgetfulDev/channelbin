@@ -89,6 +89,14 @@ RECURRING_META = {
                               'and arms one that does not.'),
     'auto_rule_sweep': ('Auto-record Rules', '/rules',
                         'Schedules what your auto-record rules match.'),
+    'output_categories_hourly': ('IPTV Output Categories', '/iptv-output/arrange',
+                                 'Runs the search of each IPTV output category that a search '
+                                 'fills, so channels join and leave it.'),
+    # The one-shot a sync or a guide import (or a refused run) queues
+    # (app/scheduler.py::queue_output_categories_refresh).
+    'output_categories_refresh': ('IPTV Output Categories refresh', '/iptv-output/arrange',
+                                  'Runs the search of each IPTV output category that a search '
+                                  'fills, after a sync or a guide import.'),
     'sports_worker': ('Sports Schedules', '/sports',
                       'Keeps the schedules of the leagues you follow up to date, one call at a '
                       'time. Only here while something is followed.'),
@@ -915,7 +923,8 @@ def _build_job_list():
             continue
 
         display_name, edit_url, what = RECURRING_META.get(job.id, (job.id, None, None))
-        if job.id in ('auto_rules_evaluate', 'account_sync_queue', 'sports_match', 'epg_check'):
+        if job.id in ('auto_rules_evaluate', 'account_sync_queue', 'sports_match', 'epg_check',
+                      'output_categories_refresh'):
             if job.id == 'account_sync_queue':
                 left = len((job.kwargs or {}).get('pending') or [])
                 reason = f'{counted(left, "account")} left to sync, one at a time'

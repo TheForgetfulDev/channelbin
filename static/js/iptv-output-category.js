@@ -8,7 +8,11 @@
    then the head, the bar and the boot block are read again from the server's render of the page
    (swapFromServer), so the search, the filters and the sort a person set stay put.
 
-   "Arranging for" is in the address (?login=<id>); every write sends it as `login`. */
+   "Arranging for" is in the address (?login=<id>); every write sends it as `login`.
+
+   A category a search fills (B.category.dynamic, DESIGN-output-feed.md 17.14) is drawn by the
+   same table: its rows have no arranged item (`id` 0), so they carry no arrows, rename or move,
+   and a row's menu leaves the channel out of the category or puts it back (`member`). */
 (() => {
   let B = readBootJson('ct-boot', null);
   if (!B) return;
@@ -27,18 +31,22 @@
   // Rows a long list shows before "Show more".
   const PAGE = 100;
 
-  const COLS = { status: 'Status', score: 'Score', plays: 'Plays from', kind: 'What it is', output: 'On the output' };
+  const DYNAMIC = !!B.category.dynamic;
+  const COLS = DYNAMIC ? { status: 'Status', score: 'Score', plays: 'Account', since: 'Since' }
+    : { status: 'Status', score: 'Score', plays: 'Plays from', kind: 'What it is', output: 'On the output' };
   const COL_TIPS = {
     num: 'The channel number an IPTV player shows for it.',
     status: 'Whether IPTV players get it, and if not, why. Point at a badge for the reason.',
     plays: 'What a play would come from if an IPTV player tuned in right now. It can be a different channel the next time.',
     output: 'Off keeps it from IPTV players while it stays in your TV Guide.',
     score: 'Its health score, 0-100, from every check and recording of it. A channel group shows its best channel\'s.',
+    since: 'When it came to be as its Status says: when it joined, left, or was left out.',
   };
   // A column's first click: highest first for a measurement, A to Z for the rest.
   const DESC_FIRST = new Set(['score']);
-  const STATUS_RANK = { in: 0, problem: 1, unlisted: 2, cathid: 3, off: 4 };
-  const HEALTH = { in: 'st-ok', problem: 'st-warn', unlisted: 'st-none', cathid: 'st-none', off: 'st-none' };
+  const STATUS_RANK = { in: 0, problem: 1, unlisted: 2, cathid: 3, off: 4, under: 5, waiting: 6, leftout: 7, nomatch: 8 };
+  const HEALTH = { in: 'st-ok', problem: 'st-warn', unlisted: 'st-none', cathid: 'st-none', off: 'st-none',
+    under: 'st-warn', waiting: 'st-none', leftout: 'st-none', nomatch: 'st-none' };
 
   const st = { sort: 'num', dir: 1, q: '', more: PAGE };
   const picker = createColumnPicker({
@@ -121,6 +129,12 @@
     // On a phone the card has no switch or Preview button: both are here.
     if (r.switch.can) m.push(`<button class="menu-item" data-act="item-flip" data-id="${r.feed_id}">${r.switch.on ? 'Turn off for players' : 'Turn on for players'}</button>`);
     r.previews.forEach((p) => m.push(`<button class="menu-item" ${previewAttrs(p)}>${escHtml(r.previews.length > 1 ? `Preview ${p.name}` : 'Preview')}</button>`));
+    if (r.member) {
+      // Leaving a channel out is for every login, as the search is.
+      const why = loginId() ? `Leaving a channel out of ${cat().name} is for every login. To leave it out for ${loginName()} alone, use Choose channels on the IPTV Output page.` : '';
+      m.push('<div class="sep"></div>');
+      m.push(`<button class="menu-item${why ? ' disabled' : ''}" data-act="${r.left_out ? 'member-in' : 'member-out'}" data-member="${r.member}"${why ? ` aria-disabled="true" data-why="${escHtml(why)}"` : ''}>${escHtml(r.left_out ? `Put back in ${cat().name}` : `Leave out of ${cat().name}`)}</button>`);
+    }
     if (r.id) {
       m.push('<div class="sep"></div>');
       m.push(r.renamable ? menuBtn('item-rename', 'Rename', r)
@@ -155,6 +169,7 @@
       case 'score': return `<td>${scoreHtml(r)}</td>`;
       case 'plays': return `<td class="ct-plays">${playsHtml(r)}</td>`;
       case 'output': return `<td class="ct-sw">${switchHtml(r)}</td>`;
+      case 'since': return `<td class="text-muted">${escHtml(r.since || '-')}</td>`;
       case 'acts': {
         const stay = !canMove();
         const why = stay ? ' data-tip="Sort by # and clear the search and filters to move channels."' : '';
@@ -193,6 +208,7 @@
       case 'score': return r.score;
       case 'plays': return (r.plays.channel ? r.plays.channel.name : r.plays.text || '').toLowerCase();
       case 'output': return r.switch.on ? 0 : 1;
+      case 'since': return r.since_sort;
       default: throw new Error(`a sort the page does not know: ${k}`);
     }
   }
@@ -339,7 +355,7 @@
   async function refresh() {
     let doc;
     try {
-      doc = await swapFromServer(['.gd-head', '#ct-bar', '#ct-note']);
+      doc = await swapFromServer(['.gd-head', '#ct-bar', '#ct-note', '#ct-fills']);
     } catch (err) {
       followHref(null, listUrl());
       return;
@@ -373,7 +389,7 @@
       return done.renamed ? `Sent to ${loginName()}'s player as ${done.name}.${onlyFor()}`
         : `${loginName()} gets Everyone's name for it again, ${done.name}.`;
     }
-    return done.renamed || (isCat && cat().made) ? `Players are sent it as ${done.name}.`
+    return done.renamed || (isCat && (cat().made || cat().dynamic)) ? `Players are sent it as ${done.name}.`
       : `Players are sent its ${isCat ? 'name as it arrives' : 'real name'} again, ${done.name}.`;
   }
 
@@ -393,7 +409,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
 <input class="form-control" id="ct-name-in" maxlength="${B.name_max}" value="${escHtml(current)}" aria-label="${isCat ? 'Category name' : 'Name'} on the IPTV output">`;
     const save = (close, name) => saved(url, { name }, (done) => namedToast(done, isCat)).then((ok) => { if (ok) close(); });
     const own = isCat ? c.own_name : r.own_name;
-    const back = loginId() ? own : (isCat ? c.renamed && !c.made : r.renamed_all);
+    const back = loginId() ? own : (isCat ? c.renamed && !c.made && !c.dynamic : r.renamed_all);
     const footer = [];
     if (back) {
       footer.push({ label: loginId() ? "Use Everyone's name" : (isCat ? 'Use the name it arrives with' : 'Use the real name'), class: 'btn',
@@ -523,7 +539,51 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
       key === 'manual' ? 'They keep the order they had, and the arrows move them by hand.' : 'Players get them in the new order.');
   }
 
+  // A category a search fills: nothing in it was put there by hand, so nothing is asked about
+  // where its channels go. They stop being sent from it.
+  async function askDeleteDynamic() {
+    const c = cat();
+    const sent = B.items.filter((r) => r.sent).length;
+    const yes = await confirmModal({
+      title: `Delete ${c.name}`,
+      message: `${c.name} and its search are deleted, with its history.`,
+      consequence: sent ? `IPTV players lose the ${sent} channel${sent === 1 ? '' : 's'} they get from it the next time they refresh their channel list. The channels themselves stay in ChannelBin.` : '',
+      confirmLabel: 'Delete',
+      danger: true,
+    });
+    if (!yes) return;
+    try {
+      await post(catUrl('delete'), { to: 'home' });
+      showToastAfterLoad(`${c.name} was deleted.`);
+      followHref(null, listUrl());
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  // Leaving a channel out, or putting it back, runs the search again, which is what writes the
+  // line in the category's history. A play of it is never cut.
+  function setLeftOut(t, leftOut) {
+    if (blocked(t)) return null;
+    const r = B.items.find((x) => String(x.member) === t.dataset.member);
+    return saved(`/api/iptv-output/arrange/members/${r.member}/left-out`, { left_out: leftOut }, () => (leftOut
+      ? `${r.name} is left out of ${cat().name}. An IPTV player drops it the next time it refreshes its channel list; one watching it now keeps watching.`
+      : `${r.name} is back in ${cat().name}${r.matches ? '' : ', and is sent again once the search finds it'}.`));
+  }
+
+  async function runSearchNow(t) {
+    if (blocked(t)) return;
+    await saved(catUrl('refresh'), {}, (done) => {
+      if (done.queued) return `Waiting to refresh: ${done.waiting_for} is running. The search runs by itself when that finishes.`;
+      if (done.error) return '';
+      const n = (done.joined || 0) + (done.left || 0) + (done.no_longer_match || 0);
+      const gone = done.no_longer_match ? `, ${done.no_longer_match} left out by you no longer match` : '';
+      return n ? `The search ran: ${done.joined} joined, ${done.left} left${gone}.` : 'The search ran. Nothing joined or left.';
+    });
+  }
+
   function askDelete() {
+    if (cat().dynamic) { askDeleteDynamic(); return; }
     const c = cat();
     const held = c.held;
     const others = B.categories.filter((x) => x.id !== c.id).map((x) => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('');
@@ -607,6 +667,9 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
     'cat-back-order': () => putBack('category-order', cat().id, `${loginName()} follows Everyone's order in ${cat().name} again.`),
     'cat-delete': (t) => { if (!blocked(t)) askDelete(); },
     'cat-forget': (t) => { if (!blocked(t)) forget(); },
+    'member-out': (t) => setLeftOut(t, true),
+    'member-in': (t) => setLeftOut(t, false),
+    'dyn-refresh': (t) => runSearchNow(t),
     'ct-order-dir': (t) => setItemSort(byId('ct-order').value, -Number(t.dataset.dir)),
   };
 

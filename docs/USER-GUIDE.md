@@ -502,6 +502,20 @@ later goes where its list's sort puts it, or to the end. If your IPTV provider s
 category, nothing moves: the page says so, and once nothing is in it you can **Forget this
 category**. A league's numbered sports channels move as one row.
 
+A category can also be filled by a search. On **Search Channels**, search for the channels you
+want (the movie channels of one provider category, say), then use **Make an IPTV output
+category**. ChannelBin runs that search again after every account sync and guide import, every
+hour and whenever you change it, so a channel your IPTV provider adds joins the category and one
+it drops leaves, without any of them needing to be in your TV Guide. Each channel plays as itself.
+The category's page shows the search with **Edit search**, how many channels it finds, and every
+channel it has matched with its status: Included, Left out or No longer matches. **Leave out of
+...** in a channel's menu keeps one channel out, and **Put back in ...** returns it. A category
+keeps one copy of each stream and never holds a hidden channel. A channel that leaves while someone
+is watching keeps playing, and drops off the IPTV player's list the next time the player refreshes
+it; one that comes back later is the same channel to the player. **Players get them by** orders
+its channels by name, date added or health score, and the category itself can be renamed, moved
+and hidden like any other.
+
 A recording always wins. In the default **Proxy** mode ChannelBin holds the provider connection
 for the IPTV player, and when a recording needs it a group or sports channel moves to another of its
 channels that has a connection free. With nowhere to go, or on any other channel, the player is cut and

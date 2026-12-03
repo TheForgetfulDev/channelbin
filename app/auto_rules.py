@@ -66,7 +66,7 @@ GUIDE_REACH_MIN = timedelta(hours=24)
 
 #: Search parameters that describe a page rather than a result set (§3.1). A stored rule never
 #: carries them; the engine sets its own sort and paging.
-_PAGE_ONLY = ('sort', 'page', 'per_page', 'facets', 'add_to_group', 'replace_rec', 'rule')
+_PAGE_ONLY = ('sort', 'page', 'per_page', 'facets', 'add_to_group', 'replace_rec', 'rule', 'outcat')
 
 #: A rule recording "spoken for" exactly as the search page's Record button reads it.
 _ABORTED_BY_A_PERSON = (CANCEL_BEFORE_START, CANCEL_DURING_CAPTURE,
@@ -188,7 +188,7 @@ def clean_search(raw_params: str):
                                 'remove it.')
     state = replace(state, sort=DEFAULT_SORT_BY_GRAIN[GRAIN_AIRINGS], sort_desc=False, page=1,
                     page_size=DEFAULT_PAGE_SIZE, facets=None, add_to_group=None,
-                    replace_rec=None, rule=None)
+                    replace_rec=None, rule=None, outcat=None)
     return state, urlencode(state.to_params(explicit=True))
 
 

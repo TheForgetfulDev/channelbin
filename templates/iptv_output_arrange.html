@@ -35,7 +35,7 @@
   </div>
 </div>
 {% call page_about() %}
-  <p>This is the list an IPTV player gets from ChannelBin, in the order it gets it: the categories from top to bottom, and the channels inside each. Its channels are the ones in your <a href="{{ url_for('guide.guide') }}">TV Guide</a>, and ChannelBin's own sports, Up next and picture-in-picture channels. Open a category to change its channels: turn one off or on, preview it, rename it, move it. The arrows on a category's row move the category itself, and Sort categories by can keep them in order by name or date instead. A category's switch hides the whole category from players.</p>
+  <p>This is the list an IPTV player gets from ChannelBin, in the order it gets it: the categories from top to bottom, and the channels inside each. Its channels are the ones in your <a href="{{ url_for('guide.guide') }}">TV Guide</a>, and ChannelBin's own sports, Up next and picture-in-picture channels. Open a category to change its channels: turn one off or on, preview it, rename it, move it. The arrows on a category's row move the category itself, and Sort categories by can keep them in order by name or date instead. A category's switch hides the whole category from players. A category with the search icon is filled by a search you saved: channels join and leave it by themselves, and New category makes one.</p>
   <p>Arranging for Everyone sets it for every login. Pick a login to change it for that login only. It keeps following Everyone except where you changed it, and each change can be put back by itself. An IPTV player picks up a change the next time it refreshes its channel list.</p>
   <p>Channel numbers count from 1 down this list, counting only what is sent. A league's numbered sports channels are one row and move together. ChannelBin names its own channels, so those keep their names; their categories can be renamed.</p>
 {% endcall %}
@@ -73,10 +73,10 @@
 </div>
 <div class="sec-head" id="oa-sec">Categories <span class="cnt">{{ categories | length }}</span><span class="line"></span><span class="sec-note">{{ line }}</span></div>
 
-<div class="grp-list-compact" id="oa-list" data-name-max="{{ name_max }}" data-login="{{ login.id if login else '' }}" data-login-name="{{ who }}">
+<div class="grp-list-compact" id="oa-list" data-search-url="{{ url_for('channels.channel_browser', outcat='new') }}" data-name-max="{{ name_max }}" data-login="{{ login.id if login else '' }}" data-login-name="{{ who }}">
   {% for c in categories %}
   {% set href = url_for('iptv_output.arrange_category_page', category_id=c.id, login=login.id if login else none) if c.recorded else '' %}
-  <div class="grp-item oa-catrow" data-cat="{{ c.id }}" data-health="{{ c.health }}" data-sent="{{ c.sent }}" data-name="{{ c.name }}" data-everyone="{{ c.everyone_name }}" data-source="{{ c.source }}" data-renamed="{{ 1 if c.renamed else 0 }}" data-own-name="{{ 1 if c.own_name else 0 }}" data-made="{{ 1 if c.made else 0 }}" data-recorded="{{ 1 if c.recorded else 0 }}" data-hidden="{{ 1 if c.hidden else 0 }}" data-held="{{ c.held }}" data-login-held="{{ c.login_held }}" data-watching="{{ c['items'] | sum(attribute='watching') }}" data-hay="{{ c.hay }}">
+  <div class="grp-item oa-catrow" data-cat="{{ c.id }}" data-health="{{ c.health }}" data-sent="{{ c.sent }}" data-name="{{ c.name }}" data-everyone="{{ c.everyone_name }}" data-source="{{ c.source }}" data-renamed="{{ 1 if c.renamed else 0 }}" data-own-name="{{ 1 if c.own_name else 0 }}" data-made="{{ 1 if c.made else 0 }}" data-dynamic="{{ 1 if c.dynamic else 0 }}" data-recorded="{{ 1 if c.recorded else 0 }}" data-hidden="{{ 1 if c.hidden else 0 }}" data-held="{{ c.held }}" data-login-held="{{ c.login_held }}" data-watching="{{ c['items'] | sum(attribute='watching') }}" data-hay="{{ c.hay }}">
     <div class="grp-summary">
       <button type="button" class="grp-expand" data-act="toggle" aria-expanded="false" aria-label="Show or hide what is in {{ c.name }}"{{ '' if c['items'] else ' disabled' }}><span class="grp-caret"></span></button>
       <div class="grp-row"{% if href %} data-href="{{ href }}"{% endif %}>
@@ -102,8 +102,8 @@
               <button class="menu-item" data-act="cat-top" data-move{{ ' disabled' if c.first else '' }}>Move to the top</button>
               <button class="menu-item" data-act="cat-bottom" data-move{{ ' disabled' if c.last else '' }}>Move to the bottom</button>
               {% if c.own_order %}<button class="menu-item" data-act="cat-back-order">Use Everyone's order in here</button>{% endif %}
-              {% if c.made or c.forgettable %}<div class="sep"></div>{% endif %}
-              {% if c.made %}<button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-delete"{% if login %} aria-disabled="true" data-why="Deleting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Delete{{ for_all }}</button>{% endif %}
+              {% if c.made or c.dynamic or c.forgettable %}<div class="sep"></div>{% endif %}
+              {% if c.made or c.dynamic %}<button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-delete"{% if login %} aria-disabled="true" data-why="Deleting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Delete{{ for_all }}</button>{% endif %}
               {% if c.forgettable %}<button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-forget"{% if login %} aria-disabled="true" data-why="Forgetting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Forget this category{{ for_all }}</button>{% endif %}
             </div></span>
         </div>
@@ -112,7 +112,7 @@
     </div>
     {% if c['items'] %}
     <div class="grp-detail" hidden>
-      <p class="grp-mnote"><span class="oa-found"></span>{% if href %}<a href="{{ href }}">Open {{ c.name }}</a> to change its channels.{% endif %}</p>
+      <p class="grp-mnote"><span class="oa-found"></span>{% if href %}<a href="{{ href }}">Open {{ c.name }}</a> to {{ 'see every channel its search finds, and leave one out' if c.dynamic else 'change its channels' }}.{% endif %}</p>
       <div class="table-scroll"><table class="grp-mtable tbl-cards oa-prev">
         <thead><tr>
           <th class="sortable sorted" data-act="prev-sort" data-k="num" data-tip="Sort by channel number.&#10;Click again to reverse.">#<span class="arr"></span></th>

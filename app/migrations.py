@@ -4323,6 +4323,75 @@ def _m160_output_login_arrangement(conn, cur):
     conn.commit()
 
 
+def _m167_output_dynamic_categories(conn, cur):
+    """The four tables of a dynamic category on the IPTV output (DESIGN-output-feed.md 17.2,
+    17.3, 17.11, dev/changelog/1869): its settings, the channels its search has matched, and
+    its history.
+
+    No backfill and no obligation to register (dev/changelog/686): no dynamic category exists
+    before this step. Re-runnable from the top: every statement is IF NOT EXISTS.
+    output_dynamic_members is AUTOINCREMENT because its id is a feed id an IPTV player caches."""
+    cur.executescript("""
+        CREATE TABLE IF NOT EXISTS output_dynamic_categories (
+            id INTEGER NOT NULL PRIMARY KEY,
+            category_id INTEGER NOT NULL UNIQUE REFERENCES output_categories (id),
+            search_params TEXT NOT NULL,
+            bar_alive BOOLEAN NOT NULL DEFAULT 0,
+            bar_min_score INTEGER,
+            bar_min_height INTEGER,
+            sort VARCHAR(16) NOT NULL DEFAULT 'name',
+            sort_dir INTEGER NOT NULL DEFAULT 1,
+            refreshed_at DATETIME,
+            refresh_trigger VARCHAR(16),
+            refresh_waiting VARCHAR(255),
+            refresh_error VARCHAR(255)
+        );
+        CREATE TABLE IF NOT EXISTS output_dynamic_members (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            category_id INTEGER NOT NULL REFERENCES output_categories (id),
+            channel_id INTEGER,
+            group_id INTEGER,
+            state VARCHAR(16) NOT NULL,
+            reason VARCHAR(255),
+            state_since DATETIME NOT NULL,
+            first_matched_at DATETIME NOT NULL,
+            last_matched_at DATETIME,
+            left_out_at DATETIME,
+            sent BOOLEAN NOT NULL DEFAULT 0,
+            added_at DATETIME,
+            CONSTRAINT uq_output_dynamic_member_channel UNIQUE (category_id, channel_id),
+            CONSTRAINT uq_output_dynamic_member_group UNIQUE (category_id, group_id)
+        );
+        CREATE INDEX IF NOT EXISTS ix_output_dynamic_members_channel
+            ON output_dynamic_members (channel_id);
+        CREATE TABLE IF NOT EXISTS output_category_changes (
+            id INTEGER NOT NULL PRIMARY KEY,
+            category_id INTEGER NOT NULL REFERENCES output_categories (id),
+            at DATETIME NOT NULL,
+            "trigger" VARCHAR(16) NOT NULL,
+            trigger_label VARCHAR(255),
+            joined INTEGER NOT NULL DEFAULT 0,
+            "left" INTEGER NOT NULL DEFAULT 0,
+            new_waiting INTEGER NOT NULL DEFAULT 0,
+            no_longer_match INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS ix_output_category_changes_category_at
+            ON output_category_changes (category_id, at);
+        CREATE TABLE IF NOT EXISTS output_category_change_rows (
+            id INTEGER NOT NULL PRIMARY KEY,
+            change_id INTEGER NOT NULL REFERENCES output_category_changes (id),
+            channel_id INTEGER,
+            group_id INTEGER,
+            name VARCHAR(255) NOT NULL,
+            kind VARCHAR(16) NOT NULL,
+            reason VARCHAR(255)
+        );
+        CREATE INDEX IF NOT EXISTS ix_output_category_change_rows_change
+            ON output_category_change_rows (change_id, kind);
+    """)
+    conn.commit()
+
+
 def _m161_sports_channel_check(conn, cur):
     """sports_events.channel_check_at and channel_check: the last check of a game's channels and
     what it found (app/game_check.py, dev/changelog/1806). No backfill and no obligation to
@@ -5406,6 +5475,9 @@ SCHEMA_MIGRATIONS = [
     (166, 'output_categories.hidden + changed_at + item_sort, output_arrangement_state, '
           'channels.provider_position, placed_auto dropped: the Channels on the IPTV output page\'s '
           'hiding and sorts', _m166_output_sorts),
+    (167, 'output_dynamic_categories, output_dynamic_members, output_category_changes, '
+          'output_category_change_rows: an IPTV output category a saved search fills',
+     _m167_output_dynamic_categories),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
