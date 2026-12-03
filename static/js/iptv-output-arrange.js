@@ -72,8 +72,13 @@
       $('.arr', th).innerHTML = on ? ` ${icon(ps.dir < 0 ? 'sort-desc' : 'sort-asc')}` : '';
     });
     const found = $('.oa-found', detail);
-    const words = view.show === 'all' ? 'the search' : `"${$(`#oa-chips [data-show="${view.show}"]`).firstChild.textContent}"${norm(view.q) ? ' and the search' : ''}`;
-    found.textContent = hits ? `${hits.length} channel${hits.length === 1 ? ' matches' : 's match'} ${words}. ` : '';
+    // What a chip found is said as what those channels are, never as a word searched for.
+    const one = hits && hits.length === 1;
+    const chipWords = { hidden: one ? 'is hidden' : 'are hidden', problem: 'cannot play' };
+    const searched = norm(view.q) ? `${one ? ' matches' : ' match'} the search` : '';
+    let said = `${one ? ' matches' : 's match'} the search`;
+    if (view.show !== 'all') said = `${one ? '' : 's'} ${chipWords[view.show]}${searched ? ` and${searched}` : ''}`;
+    found.textContent = hits ? `${hits.length} channel${said}. ` : '';
     const more = $('.oa-more', detail);
     const open = $('.grp-mnote a', detail);
     if (sorted.length > PREVIEW) {

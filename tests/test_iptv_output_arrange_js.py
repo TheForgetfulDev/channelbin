@@ -111,6 +111,7 @@ class ArrangeScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['category_hit_rows'], ['News'], "a category's own name finds it")
         self.assertEqual(self.obs['hidden_rows'], ['Sports', 'ChannelBin'])
         self.assertEqual(self.obs['hidden_items'], ['Charlie'])
+        self.assertEqual(self.obs['hidden_found'], '1 channel is hidden.', 'a chip is not a word searched for')
         self.assertTrue(self.obs['cannot_play_disabled'])
         self.assertEqual(self.obs['open_after_filters'], ['Sports'], 'clearing a filter puts back what was open')
 
