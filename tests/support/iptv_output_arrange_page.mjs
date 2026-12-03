@@ -85,6 +85,7 @@ type(q, '');
 await click(d.querySelector('[data-show="hidden"]'));
 out.hidden_rows = shownRows();
 out.hidden_items = shownItems('Sports');
+out.hidden_found = row('Sports').querySelector('.oa-found').textContent.trim();
 out.cannot_play_disabled = d.querySelector('[data-show="problem"]').disabled;
 
 /* While a chip or a search hides rows, the arrows wait and say why. */
