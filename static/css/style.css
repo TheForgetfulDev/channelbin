@@ -5326,8 +5326,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 @media (max-width: 480px) {
   .pip-ch { flex-direction: column; }
   .pip-thumb { width: 100%; max-width: 16rem; }
-  /* The Arrange page's notice with two buttons puts them under its sentence. */
-  #oa-bar .notice-act { flex-direction: column; }
 }
 
 @media (max-width: 960px) {

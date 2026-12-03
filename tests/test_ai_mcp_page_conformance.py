@@ -77,6 +77,15 @@ class NoticeActWrapsTests(unittest.TestCase):
         child = re.search(r'^\.notice-act > :first-child \{([^}]*)\}', css, re.M)
         self.assertRegex(child.group(1), r'flex:\s*1 1 [1-9][\d.]*rem')
 
+    def test_no_notice_is_turned_into_a_column(self):
+        """dev/docs/BUGS.md 2026-12-03 @ 08:53:37 AM: in a column a flex-basis is a height, so a
+        `.notice-act` turned into a column held its sentence in a 14rem-tall box, about half
+        a phone screen of blank space. The wrap above already puts the buttons under it."""
+        for path in [os.path.join('static', 'css', f) for f in os.listdir(os.path.join(ROOT, 'static', 'css'))
+                     if f.endswith('.css')]:
+            for sel, body in re.findall(r'([^{}]*\.notice-act[^{}]*)\{([^}]*)\}', _read(path)):
+                self.assertNotRegex(body, r'flex-direction:\s*column', f'{path}: {sel.strip()}')
+
 
 if __name__ == '__main__':
     unittest.main()
