@@ -36,7 +36,7 @@
 {% call page_about() %}
   <p>An IPTV player (like TiviMate) can connect to ChannelBin as if it were an IPTV provider. Everything it plays still comes from your own IPTV provider. What the player gets is your TV Guide: the same channels and channel groups, with the same listings, in the order and under the names set on Channels on the IPTV output. A group plays as one channel and moves to another of its channels if the one playing dies.</p>
   <p>This page is where you find the details you would enter into your IPTV player, see and manage what channels and categories are offered, see who is watching, and more.</p>
-  <p>Note: A recording always wins. If ChannelBin needs the connection to your IPTV provider to complete a recording and someone is streaming from that account, the recording takes the connection. A group or sports channel moves to another of its channels that has a connection free; anything else, or one with nowhere to go, is cut so the recording can run.</p>
+  <p>Note: A recording always wins. If ChannelBin needs the connection to your IPTV provider to complete a recording and someone is streaming from that account, the recording takes the connection. A group or sports channel moves to another of its channels that has a connection free, and a channel moves to a copy of its stream on another of your accounts; one with nowhere to go is cut so the recording can run.</p>
 {% endcall %}
 
 <div class="gd-statezone" id="of-state" data-state="{{ state }}" data-watching="{{ watching | length }}">

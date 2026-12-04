@@ -9,7 +9,7 @@ async function movePlay(el) {
   const ok = await confirmModal({
     title: 'Move this play to another channel?',
     message: `The IPTV player at ${d.client} moves off "${d.channel}" to the next best channel that plays ${d.name}.`,
-    consequence: `"${d.channel}" gets a score adjustment of -100, so it is tried last, for a play or a recording, until you set it back on its channel page.`,
+    consequence: `"${d.channel}" gets a score adjustment of -100, and so does every other copy of its stream on your accounts except the one the play moves to. A channel group, a game or a recording tries them last, until you set it back on each channel's page.`,
     confirmLabel: 'Move',
   });
   if (!ok) return false;

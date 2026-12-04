@@ -664,7 +664,8 @@ def move_play(session_id):
         return jsonify({'error': 'Nothing else would start, so it is showing its card. It tries again by itself.'}), 409
     if done.outcome == output_feed.MOVE_ADJUSTED:
         said = (f' {left} now has a score adjustment of {output_feed.HAND_MOVE_ADJUSTMENT}, so it '
-                f'is tried last, for a play or a recording, until you set it back on its channel page.')
+                f'is tried last by a channel group, a game or a recording, until you set it back on its '
+                f'channel page.')
     elif done.outcome == output_feed.MOVE_ALREADY:
         said = f' {left} already had a score adjustment of {output_feed.HAND_MOVE_ADJUSTMENT}.'
     elif done.outcome == output_feed.MOVE_CHANNEL_GONE:
@@ -674,8 +675,13 @@ def move_play(session_id):
                 f'{done.error}')
     else:
         raise ValueError(f'Unknown move outcome "{done.outcome}"')
-    log.info('IPTV output: play %s moved by hand from %s to "%s"', session_id, left,
-             done.to_name)
+    if done.copies_marked:
+        # The other rows of the same provider stream on the user's other accounts are one feed
+        # with the channel left, so they were given the adjustment too (dev/changelog/1876).
+        said += (f' {counted(done.copies_marked, "other copy", "other copies")} of its stream '
+                 f'{"was" if done.copies_marked == 1 else "were"} given the same adjustment.')
+    log.info('IPTV output: play %s moved by hand from %s to "%s" (%d other copies of its stream marked)',
+             session_id, left, done.to_name, done.copies_marked)
     return jsonify({'success': True, 'moved_to': done.to_name, 'left': done.from_name,
                     'left_channel_id': done.from_id,
                     'adjusted': done.outcome == output_feed.MOVE_ADJUSTED,

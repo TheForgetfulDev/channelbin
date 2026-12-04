@@ -211,7 +211,7 @@ class EachLaunchSiteTests(_Rig):
         from app.database import Channel
         self.resellers()
         ch = db.session.get(Channel, self.channel_ids[0])
-        play = SimpleNamespace(member=ch, fault=None, label=ch.name, note=None, why_none='')
+        play = SimpleNamespace(member=ch, fault=None, label=ch.name, note=None, why_none='', copy_why='')
         self.assertServed(feed.redirect_target(1, '127.0.0.1', play=play), self.h1, REED)
 
 

@@ -560,7 +560,7 @@ class RedirectTests(_Case):
     def _redirect(self, ch):
         from types import SimpleNamespace
         from app import output_feed
-        play = SimpleNamespace(member=ch, fault=None, label=ch.name, note=None, why_none='')
+        play = SimpleNamespace(member=ch, fault=None, label=ch.name, note=None, why_none='', copy_why='')
         return output_feed.redirect_target(1, '127.0.0.1', play=play)
 
     def test_the_redirect_goes_to_the_next_logins_own_host(self):

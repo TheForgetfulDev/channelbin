@@ -237,6 +237,21 @@ def same_stream_ids(channel_id) -> frozenset:
     return frozenset(rows)
 
 
+def playable_copies(channel, cfg=None) -> list:
+    """The other rows of `channel`'s stream that could play in its place, best first: its
+    cluster, less itself and less any copy the provider has stopped listing, by the score the
+    badges show and then the lowest id. A hidden copy is kept - hiding is about what a search
+    shows, and the stream behind it plays the same. Whose account may be used is the caller's
+    to narrow. No query for a channel in no cluster, one otherwise (dev/changelog/1876)."""
+    if channel is None or channel.duplicate_cluster_id is None:
+        return []
+    return list(db.session.execute(
+        select(Channel)
+        .where(Channel.duplicate_cluster_id == channel.duplicate_cluster_id,
+               Channel.id != channel.id, ~missing_expr(cfg))
+        .order_by(effective_health().desc(), Channel.id.asc())).scalars())
+
+
 def _rerank_ids(session, ids, cfg=None) -> int:
     touched = (select(Channel.duplicate_cluster_id)
                .where(Channel.id.in_(sorted(ids)),
