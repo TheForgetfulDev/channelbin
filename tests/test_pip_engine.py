@@ -619,6 +619,31 @@ class WhatItSaysTests(_Engine):
 
 
 class SamePictureTests(_Engine):
+    def test_a_copy_of_the_big_pictures_stream_is_the_same_picture(self):
+        """dev/changelog/1876: a plain channel plays from any copy of its stream, so the small
+        picture asked for the big one's channel must not come back on another account's copy."""
+        from app import db
+        from app.database import Channel
+        from tests.support.seed import make_account
+        big = db.session.get(Channel, self.big.id)
+        other = make_account('Copy account', max_connections=1)
+        copy = Channel(account_id=other.id, stream_id=9001, name='Big copy', stream_url=big.stream_url,
+                       raw_stream_url=big.stream_url, pace_realtime=True)
+        db.session.add(copy)
+        db.session.flush()
+        big.duplicate_cluster_id = copy.duplicate_cluster_id = big.id
+        db.session.commit()
+        row = self.make(name='One stream twice', main=src(PIP_SOURCE_CHANNEL, big.id),
+                        inset=src(PIP_SOURCE_SEARCH, query='Big'), swapped_copy=False)
+        resp = self.play(feed_id_for_pip(row.id))
+        s = self.only_session()
+        self.assertTrue(wait_for(lambda: s.state == feed.STATE_STREAMING, 20), s)
+        big_picture, small = self.pictures(row)
+        self.assertTrue(big_picture.live)
+        self.assertFalse(small.live)
+        self.assertEqual(small.pane.state, pip.PANE_SAME)
+        resp.close()
+
     def test_the_small_picture_never_plays_the_channel_the_big_one_is_on(self):
         row = self.make(name='Two searches', main=src(PIP_SOURCE_CHANNEL, self.big.id),
                         inset=src(PIP_SOURCE_SEARCH, query='Big'), swapped_copy=False)

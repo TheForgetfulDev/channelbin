@@ -234,7 +234,9 @@ def same_now(a: Source, b: Source, cfg: dict, now: Optional[datetime] = None) ->
         return False
     member = pane.play.member
     if other.kind == PIP_SOURCE_CHANNEL:
-        return member.id == other.ref
+        # A copy of the channel's provider stream is the channel's picture (dev/changelog/1876).
+        from .duplicate_streams import same_stream_ids
+        return member.id == other.ref or member.id in same_stream_ids(other.ref)
     if other.kind == PIP_SOURCE_GROUP:
         return db.session.query(ChannelGroupMember.id).filter_by(
             group_id=other.ref, channel_id=member.id).first() is not None

@@ -622,12 +622,15 @@ class Picture:
         context."""
         from . import db
         from .database import PipChannel
+        from .duplicate_streams import same_stream_ids
         row = db.session.get(PipChannel, self.pair.row_id)
         source = self.source = pip_channels.source_of(row, self.role) if row is not None else None
         exclude = frozenset(exclude_ids)
         other = self.other.session
         other_id = other.channel_id if other is not None and other.live else None
-        both = exclude | {other_id} if other_id is not None else exclude
+        # The other rows of its provider stream are that picture too (dev/changelog/1876).
+        same = ({other_id} | same_stream_ids(other_id)) if other_id is not None else frozenset()
+        both = exclude | same
         feed_id = feed.feed_id_for_pip(self.pair.row_id)
         pane = pip_channels.resolve_source(source, cfg, feed_id=feed_id, label=self.label(),
                                            exclude_ids=both, event_id=event_id, viewer_id=viewer_id)
@@ -635,7 +638,7 @@ class Picture:
                 and self.role != self.pair.first_role):
             alone = pip_channels.resolve_source(source, cfg, feed_id=feed_id, label=self.label(),
                                                 exclude_ids=exclude, event_id=event_id, viewer_id=viewer_id)
-            if alone.state == pip_channels.PANE_LIVE and alone.play.member.id == other_id:
+            if alone.state == pip_channels.PANE_LIVE and alone.play.member.id in same:
                 pane.state, pane.why = pip_channels.PANE_SAME, 'it would be the same channel as the big picture'
         self._resolved = pane
         if pane.state == pip_channels.PANE_LIVE:

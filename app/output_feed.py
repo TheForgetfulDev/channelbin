@@ -208,6 +208,12 @@ SPORTS_REASON_TEXT = {
     REASON_NO_MEMBER: 'Nothing left to play - every channel carrying the game failed or is unavailable.',
 }
 
+#: A plain channel's play that moves between copies of its stream (RelaySession.copies).
+COPY_REASON_TEXT = {
+    REASON_FAILED_OVER: 'Moved to another copy of the same provider stream.',
+    REASON_NO_MEMBER: 'Nothing left to play - the channel and every other copy of its stream failed or is unavailable.',
+}
+
 REASON_TEXT = {
     REASON_CLIENT_GONE: 'The IPTV player stopped watching.',
     REASON_CLIENT_TOO_SLOW: 'Cut - the IPTV player fell further behind than the buffer holds.',
@@ -2103,6 +2109,12 @@ class Play:
     #: `why_none` is that the play's login's own accounts leave out everything it could play
     #: (dev/changelog/1765): refused by name with no alert, since nothing is broken.
     own_accounts: bool = False
+    #: A plain channel's play: other rows of its provider stream could play in its place
+    #: (_channel_play), so the play moves to one when its channel dies or loses its seat.
+    copies: bool = False
+    #: Why a plain channel's play starts on a copy and not the channel itself, as a sentence
+    #: for the play's notes; '' when it starts on the channel.
+    copy_why: str = ''
 
 
 def _resolve_sports_play(feed_id: int, row_id: int, allowed, exclude_ids, event_id, now,
@@ -2382,7 +2394,8 @@ def _sports_walk(sources, groups, singles, latest, blocked, allowed, exclude_ids
 
 def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int = None,
                  now: Optional[datetime] = None, viewer_id=None, preview: bool = False,
-                 any_switch: bool = False, accounts: Optional[frozenset] = None) -> Optional[Play]:
+                 any_switch: bool = False, accounts: Optional[frozenset] = None,
+                 leaving_id=None) -> Optional[Play]:
     """The member `feed_id` plays right now, or None when the id names nothing served.
     A group is re-asked here on every tune-in and every failover (`exclude_ids` drops the
     members that already failed this play), so the IPTV player always gets the member a recording
@@ -2400,7 +2413,9 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
     the play's login's own account list (RelaySession.login_accounts), which takes the place of
     the output's list everywhere below (play_accounts); with one, a picture-in-picture channel is
     refused by name, since its pictures are shared by everyone watching and come from the
-    output's list (dev/changelog/1765)."""
+    output's list (dev/changelog/1765). `leaving_id` is the play the same IPTV player is changing
+    channel from (_leaving_play_of): a plain channel does not read that play's seat as its
+    account being full, since the tune-in ends it to take the seat (_take_over)."""
     from .database import Channel, ChannelGroup, OutputDynamicMember
     from . import db
 
@@ -2420,18 +2435,8 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
         ch = db.session.get(Channel, member.channel_id) if member is not None and member.channel_id else None
         if ch is None:
             return None
-        play = Play(feed_id, f'channel {ch.id} ({ch.name})', preview=preview)
-        if allowed is not None and ch.account_id not in allowed:
-            if isinstance(allowed, LoginAccounts):
-                play.why_none, play.own_accounts = WHY_LOGIN_ACCOUNT, True
-            else:
-                play.why_none = 'its account is one the IPTV output is not allowed to serve from'
-            return play
-        if ch.id in exclude_ids:
-            play.why_none = 'it already failed this play'
-            return play
-        play.member = ch
-        return play
+        return _channel_play(Play(feed_id, f'channel {ch.id} ({ch.name})', preview=preview),
+                             ch, allowed, exclude_ids, viewer_id or leaving_id, cfg)
     if kind == KIND_DYNAMIC_GROUP:
         # A channel group in a dynamic category plays as the group does, from the member
         # serving_member() picks, and fails over through this same call (17.13). The group's
@@ -2469,17 +2474,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
         if not ch.on_output and not any_switch:
             play.why_none, play.fault = WHY_TAKEN_OFF, False
             return play
-        if allowed is not None and ch.account_id not in allowed:
-            if isinstance(allowed, LoginAccounts):
-                play.why_none, play.own_accounts = WHY_LOGIN_ACCOUNT, True
-            else:
-                play.why_none = 'its account is one the IPTV output is not allowed to serve from'
-            return play
-        if ch.id in exclude_ids:
-            play.why_none = 'it already failed this play'
-            return play
-        play.member = ch
-        return play
+        return _channel_play(play, ch, allowed, exclude_ids, viewer_id or leaving_id, cfg)
     group = db.session.get(ChannelGroup, row_id)
     if group is None or (not group.in_guide and not preview):
         return None
@@ -2488,6 +2483,54 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
         play.why_none, play.fault = WHY_TAKEN_OFF, False
         return play
     return _group_play(play, group, allowed, exclude_ids, viewer_id)
+
+
+def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Play':
+    """`play` given what plain channel `ch` plays now, or why it has nothing: the one pick a
+    channel's guide row and a channel in a dynamic category both make (resolve_play()).
+
+    The channel itself while its account can take the play. Otherwise the best other row of the
+    same provider stream (duplicate_streams.playable_copies) on an account with a connection
+    free; with none free, the channel itself again, so the refusal names its own account. The
+    copies are narrowed before a seat is asked about: a blocked account, one outside `allowed`
+    and one in `exclude_ids` are never chosen. A channel whose own account `allowed` leaves out
+    is refused as it is left off the list, whatever copies it has. A channel in no cluster costs
+    no query here (dev/changelog/1876)."""
+    from .channel_groups import blocked_account_ids_now
+    from .duplicate_streams import playable_copies
+    if allowed is not None and ch.account_id not in allowed:
+        if isinstance(allowed, LoginAccounts):
+            play.why_none, play.own_accounts = WHY_LOGIN_ACCOUNT, True
+        else:
+            play.why_none = 'its account is one the IPTV output is not allowed to serve from'
+        return play
+    copies = playable_copies(ch, cfg)
+    if not copies:
+        if ch.id in exclude_ids:
+            play.why_none = 'it already failed this play'
+            return play
+        play.member = ch
+        return play
+    blocked = blocked_account_ids_now()
+    copies = [c for c in copies
+              if c.account_id not in blocked and (allowed is None or c.account_id in allowed)]
+    play.copies = bool(copies)
+    left = [c for c in [ch] + copies if c.id not in exclude_ids]
+    if not left:
+        play.why_none = ('it and every other copy of its stream already failed this play'
+                         if copies else 'it already failed this play')
+        return play
+    standing = _viewer_standing({c.account_id for c in left}, viewer_id)
+    free = [c for c in left
+            if c.account_id not in blocked and standing.get(c.account_id) == connlim.SEAT_FREE]
+    play.member = free[0] if free else left[0]
+    if play.member is not ch and left[0] is ch:
+        own = ch.account.name if ch.account else f'account {ch.account_id}'
+        other = play.member.account.name if play.member.account else f'account {play.member.account_id}'
+        play.copy_why = (f'Started on the copy of "{ch.name}" on {other}: {own} '
+                         + ('is blocked right now.' if ch.account_id in blocked
+                            else 'had no connection free.'))
+    return play
 
 
 def _group_play(play: 'Play', group, allowed, exclude_ids, viewer_id) -> 'Play':
@@ -2709,6 +2752,9 @@ class RelaySession:
     event_id: Optional[int] = None
     # Whether another channel can take over when the one playing dies: a group, a sports channel.
     fails_over: bool = False
+    # A plain channel's play that fails over between the rows of its one provider stream
+    # (_channel_play): it words its moves and its end for copies, never for a group.
+    copies: bool = False
     app: Optional[object] = field(default=None, repr=False)
     # A sports channel's waiting screen (dev/changelog/1534). The row it is drawn for, the clip
     # playing and its cache key, whether that clip is the quick still, what it shows
@@ -2854,6 +2900,8 @@ class RelaySession:
             return ''
         if self.event_id is not None and self.reason in SPORTS_REASON_TEXT:
             return SPORTS_REASON_TEXT[self.reason]
+        if self.copies and self.reason in COPY_REASON_TEXT:
+            return COPY_REASON_TEXT[self.reason]
         return REASON_TEXT.get(self.reason, '')
 
     def to_dict(self) -> dict:
@@ -3334,7 +3382,12 @@ def _start_session(feed_id: int, client: str, cfg, preview: bool, player: str,
     cfg = cfg or load_config()
     fcfg = feed_config(cfg)
     accounts = login.accounts if login is not None else None
-    play = resolve_play(feed_id, cfg, preview=preview, accounts=accounts)
+    # An IPTV player asks for the new channel before it closes the old one, so the seat its
+    # old play holds is about to be this one's and must not send a channel to a copy.
+    leaving = (None if preview else
+               _leaving_play_of(player, login.feed_login_id if login is not None else None, feed_id))
+    play = resolve_play(feed_id, cfg, preview=preview, accounts=accounts,
+                        leaving_id=leaving.id if leaving is not None else None)
     if play is None:
         raise FeedRefused('No such channel on the IPTV output', 404)
     if login is not None and not login.offers(feed_id):
@@ -3389,7 +3442,8 @@ def _start_session(feed_id: int, client: str, cfg, preview: bool, player: str,
         **_session_limits(cfg, fcfg),
         started_mono=time.monotonic(),
         event_id=play.event_id,
-        fails_over=play.group is not None or play.sports or play.pip is not None,
+        fails_over=play.group is not None or play.sports or play.pip is not None or play.copies,
+        copies=play.copies and play.group is None and not play.sports and play.pip is None,
         app=current_app._get_current_object(), preview=preview,
         pip_row_id=play.pip.row_id if play.pip is not None else None,
         # A set-up picture-in-picture channel reaching here plays its big picture alone, a
@@ -3423,9 +3477,12 @@ def _start_session(feed_id: int, client: str, cfg, preview: bool, player: str,
             return start_card(play, client, cfg, held=_screen_mod().HELD_NO_CONNECTION)
         return start_waiting(play, client, cfg, held=_screen_mod().HELD_NO_CONNECTION)
     _ensure_reaper()
+    if play.copy_why and session.channel_id == member.id:
+        _note_once(session, play.copy_why)
     log.info('Viewer %s from %s%s: %s playing channel %d (%s) on account %d%s%s', session.id,
              client, _on_login(session.feed_login), session.label, session.channel_id, session.channel_name, session.account_id,
-             f' ({play.note})' if play.note else '', f' Why this channel: {play.picked}' if play.picked else '')
+             f' ({play.note})' if play.note else '',
+             f' Why this channel: {play.picked or play.copy_why}' if play.picked or play.copy_why else '')
     return session
 
 
@@ -4524,7 +4581,8 @@ def preempt_for_account(app, account_id: int, recording_id: int, movers: Optiona
     A session with proc=None is inside its launch window and is flagged so it never runs on
     the stripped seat.
 
-    With `movers`, a play that can move to another channel (a group, a sports channel) is not
+    With `movers`, a play that can move to another channel (a group, a sports channel, a
+    channel with a copy of its stream) is not
     ended: its ffmpeg is stopped here, so the provider connection is closed before the
     recording opens its own, and the play is appended to `movers` as (session, account_id) for
     move_preempted() to move once the recording holds its seat (dev/changelog/1642). Until the
@@ -4566,7 +4624,8 @@ def preempt_for_account(app, account_id: int, recording_id: int, movers: Optiona
 
 def _can_move(session: RelaySession) -> bool:
     """Whether a play a recording is preempting can move to another channel instead of ending:
-    one that fails over (a group, a sports channel), relaying a channel now, and not already
+    one that fails over (a group, a sports channel, a channel with a copy of its stream on
+    another account), relaying a channel now, and not already
     between channels or ending. The caller holds _lock."""
     return (session.fails_over and session.app is not None and session.proc is not None
             and not session._failing_over and not session._carding and not session._finishing
@@ -4969,7 +5028,8 @@ PLAY_CREDIT_MAX_QUIET_SECONDS = 15
 
 def _member_died(session: RelaySession, reason: str, detail: str) -> None:
     """The member being relayed stopped delivering: fail over inside the same response when
-    the play is a group or a sports channel with somebody left, else end the session by the
+    the play is a group, a sports channel or a channel with a copy of its stream, with somebody
+    left, else end the session by the
     member's reason. Either way a verdict on the feed scores the channel left - only once
     this call owns the end or the move: the reaper may judge an ffmpeg a stop by the player, a
     take-over or a preemption has just killed, and that channel did nothing wrong."""
@@ -5060,7 +5120,8 @@ def _failover(session: RelaySession, reason: str, detail: str):
     """Take `session` off the channel it is on and onto the best one left, in place. The channel
     it lands on, or None when nothing would start: the play then ended REASON_NO_MEMBER; for a
     picture-in-picture channel went to its card, and for a sports channel to its waiting screen,
-    both still live (`session.on_card`, `session.waiting`) and trying again by themselves.
+    both still live (`session.on_card`, `session.waiting`) and trying again by themselves. A
+    plain channel whose copies could only not be seated ends on `reason` itself, with no alert.
 
     Another row of the stream that died (duplicate_streams.same_stream_ids) is tried only when
     nothing else plays, and the move then says it is the same stream. A channel on the account
@@ -5116,6 +5177,16 @@ def _failover(session: RelaySession, reason: str, detail: str):
             if held is not None and _put_on_screen(session, play, cfg, failed_name, reason, held,
                                                    refused):
                 return None
+            if (play is not None and play.member is None and play.copies and refused
+                    and session.copies and reason != REASON_MOVED_BY_HAND):
+                # A plain channel whose copies were passed over for want of a seat, not because
+                # they died: the play ends as the channel alone would have, with no alert, and
+                # says the copies had no connection free.
+                rest = session.failed_ids - refused - {failed_id}
+                _finish(session, reason, detail=(
+                    f'{detail + "; " if detail else ""}no other copy of its stream was on an account '
+                    f'with a connection free' + (', and the rest had already failed' if rest else '')))
+                return None
             if play is None or play.member is None:
                 gone = 'the group' if session.group_id is not None else 'the channel'
                 why = play.why_none if play is not None else f'{gone} is no longer served'
@@ -5143,18 +5214,21 @@ def _failover(session: RelaySession, reason: str, detail: str):
                 refused.add(member.id)
                 continue
             break
+        # Read before the move is published: a page that sees the move sees its note too.
+        on = member.account.name if member.account else f'account {member.account_id}'
+        copy_note = (f'Nothing but another copy of the provider stream "{failed_name}" was on could '
+                     f'play {session.label}, so it moved to that copy, on {on}.')
         with _lock:
             if not session.live:
                 return None
             session.state = STATE_STARTING
             session.last_data_mono = None
+            if same_stream and copy_note not in session.notes:
+                session.notes.append(copy_note)
             session.failovers.append((failed_name, member.name, reason))
         why = _died_phrase(reason) + (f' ({detail})' if detail else '')
         log.warning('Viewer %s: "%s" %s - moved to "%s"%s', session.id, failed_name, why,
                     member.name, ', another copy of the same provider stream' if same_stream else '')
-        if same_stream:
-            _note_once(session, f'Nothing but another copy of the provider stream "{failed_name}" was '
-                                f'on could play {session.label}, so it moved to that copy.')
 
         if session.group_id is not None:
             # A sports channel has no group whose timeline could carry this. The move is in
@@ -5316,9 +5390,13 @@ class MoveResult:
     """What move_by_hand() did: the channel the play left, the name of the one it is on now ('' for
     MOVE_ENDED), and one of the MOVE_* outcomes above."""
 
-    def __init__(self, from_id: int, from_name: str, to_name: str, outcome: str, error: str = ''):
+    def __init__(self, from_id: int, from_name: str, to_name: str, outcome: str, error: str = '',
+                 copies_marked: int = 0):
         self.from_id, self.from_name, self.to_name = from_id, from_name, to_name
         self.outcome, self.error = outcome, error
+        #: How many other rows of the left channel's provider stream were given the adjustment
+        #: by this move (_avoid_left_channel).
+        self.copies_marked = copies_marked
 
 
 #: The score adjustment a move by hand writes on the channel it leaves: the lowest there is, so
@@ -5327,6 +5405,13 @@ class MoveResult:
 HAND_MOVE_ADJUSTMENT = -100
 HAND_MOVE_NOTE = ('An IPTV player was moved off this channel by hand, from Watching now. Set the '
                   'score adjustment back to 0 in Settings on this page to rank it normally again.')
+
+
+def hand_move_copy_note(from_name: str) -> str:
+    """The adjustment note on a copy of the stream a move by hand left."""
+    return (f'An IPTV player was moved by hand off "{from_name}", another copy of this provider '
+            f'stream, from Watching now. Set the score adjustment back to 0 in Settings on this '
+            f'page to rank it normally again.')
 
 
 def move_by_hand(session_id: str) -> MoveResult:
@@ -5392,7 +5477,7 @@ def move_by_hand(session_id: str) -> MoveResult:
         session._swap_lock.release()
     if not moved:
         return MoveResult(from_id, from_name, '', MOVE_TO_CARD if session.live and session.on_card else MOVE_ENDED)
-    return _avoid_left_channel(from_id, from_name, session.channel_name)
+    return _avoid_left_channel(from_id, from_name, session.channel_name, session.channel_id)
 
 
 def _next_channel_or_refuse(session: RelaySession) -> None:
@@ -5420,36 +5505,55 @@ def _next_channel_or_refuse(session: RelaySession) -> None:
                           f'which has no connection free right now. {stays}', 409)
 
 
-def _avoid_left_channel(from_id: int, from_name: str, to_name: str) -> MoveResult:
-    """Write HAND_MOVE_ADJUSTMENT on the channel a move by hand left. The play has already
-    moved, so a write that fails is said in the result and the log, never raised."""
+def _avoid_left_channel(from_id: int, from_name: str, to_name: str,
+                        to_id: Optional[int] = None) -> MoveResult:
+    """Write HAND_MOVE_ADJUSTMENT on the channel a move by hand left, and on every other row of
+    its provider stream (duplicate_streams.same_stream_ids): they are one feed, so a group, a
+    recording and a plain channel's own copies all try them last too. The one the play is on
+    now (`to_id`) is left alone - nobody has said that one is bad, and a move off it marks it
+    then (dev/changelog/1876). The play has already moved, so a write that fails is said in the
+    result and the log, never raised."""
     from sqlalchemy.exc import SQLAlchemyError
     from . import db
     from .database import Channel
     from .db_utils import retry_on_locked
+    from .duplicate_streams import same_stream_ids
     from .health_score import set_manual_adjustment
 
     @retry_on_locked()
     def _adjust_and_commit():
         channel = db.session.get(Channel, from_id)
         if channel is None:
-            return MOVE_CHANNEL_GONE
-        if (channel.manual_health_adjustment or 0) == HAND_MOVE_ADJUSTMENT:
-            return MOVE_ALREADY
-        set_manual_adjustment(channel, HAND_MOVE_ADJUSTMENT, HAND_MOVE_NOTE,
-                              why='an IPTV player was moved off it by hand, from Watching now',
-                              extra={'cause': 'hand_move'})
-        db.session.commit()
-        return MOVE_ADJUSTED
+            return MOVE_CHANNEL_GONE, 0
+        copy_ids = sorted(same_stream_ids(from_id) - {to_id})
+        copies = Channel.query.filter(Channel.id.in_(copy_ids)).all() if copy_ids else []
+        marked = 0
+        for copy in copies:
+            if (copy.manual_health_adjustment or 0) == HAND_MOVE_ADJUSTMENT:
+                continue
+            marked += set_manual_adjustment(
+                copy, HAND_MOVE_ADJUSTMENT, hand_move_copy_note(from_name),
+                why=f'an IPTV player was moved by hand off "{from_name}", another copy of its '
+                    f'provider stream, from Watching now',
+                extra={'cause': 'hand_move', 'copy_of': from_id})
+        outcome = MOVE_ALREADY
+        if (channel.manual_health_adjustment or 0) != HAND_MOVE_ADJUSTMENT:
+            set_manual_adjustment(channel, HAND_MOVE_ADJUSTMENT, HAND_MOVE_NOTE,
+                                  why='an IPTV player was moved off it by hand, from Watching now',
+                                  extra={'cause': 'hand_move'})
+            outcome = MOVE_ADJUSTED
+        if outcome == MOVE_ADJUSTED or marked:
+            db.session.commit()
+        return outcome, marked
 
     try:
-        outcome = _adjust_and_commit()
+        outcome, marked = _adjust_and_commit()
     except SQLAlchemyError as exc:
         db.session.rollback()
         log.exception('Channel %d: the play moved off it, but its score adjustment could not be '
                       'written', from_id)
         return MoveResult(from_id, from_name, to_name, MOVE_UNSAVED, error=str(exc))
-    return MoveResult(from_id, from_name, to_name, outcome)
+    return MoveResult(from_id, from_name, to_name, outcome, copies_marked=marked)
 
 
 def _moves_note(session: 'RelaySession') -> str:
@@ -6414,14 +6518,19 @@ def redirect_target(feed_id: int, client: str, cfg=None, play: Play = None) -> s
     with _lock:
         _redirects.append({'at': datetime.utcnow(), 'feed_id': feed_id, 'label': label,
                            'client': client, 'feed_login': login or '', 'channel_id': member.id,
-                           'channel_name': member.name, 'account_id': member.account_id})
+                           'channel_name': member.name, 'account_id': member.account_id,
+                           'message': play.copy_why})
         del _redirects[:-_KEEP_ENDED]
     _queue_play(None, {'kind': FEED_PLAY_REDIRECTED, 'at': datetime.utcnow(), 'feed_id': feed_id,
                        'label': label, 'client': client, 'feed_login': login, 'channel_id': member.id,
                        'channel_name': member.name, 'account_id': member.account_id,
+                       # The line is all a redirect leaves, so it says why the player was sent
+                       # to a copy and not the channel itself.
+                       'message': play.copy_why or None,
                        _LOGIN_ID_KEY: _tuning_login_id()})
-    log.info('Viewer from %s: %s redirected to channel %d (%s) on account %d', client,
-             label, member.id, member.name, member.account_id)
+    log.info('Viewer from %s: %s redirected to channel %d (%s) on account %d%s', client,
+             label, member.id, member.name, member.account_id,
+             f' ({play.copy_why})' if play.copy_why else '')
     # What the channel page's Copy hands out: the host and credentials the next stream on the
     # account would be launched with, never the stored URL's playlist host and login when the
     # user turned them off (DESIGN-account-providers.md §14.4). The stored URL, byte for byte,

@@ -1192,6 +1192,157 @@ class LivePickPrefersAFreeAccountTests(_FeedCase):
         self.assertEqual(serving_member(self.group).member.id, self.a.id)
 
 
+class PlainChannelCopyPickTests(_FeedCase):
+    """A plain channel's play takes another row of the same provider stream when its own account
+    cannot take it (output_feed._channel_play, dev/changelog/1876): the channel itself first, a
+    copy only for want of a seat, and the copies narrowed before a seat is asked about."""
+
+    def setUp(self):
+        super().setUp()
+        self.second = make_account('Second', max_connections=1)
+        self.third = make_account('Third', max_connections=1)
+        self.ch = make_channel(self.account, name='HBO', in_guide=True)
+        self.copy = make_channel(self.second, name='HBO')
+        self.copy3 = make_channel(self.third, name='HBO')
+        self.copy.health_score, self.copy3.health_score = 80.0, 60.0
+        for c in (self.ch, self.copy, self.copy3):
+            c.duplicate_cluster_id = self.ch.id
+        db.session.commit()
+        self.feed_id = feed.feed_id_for_channel(self.ch.id)
+
+    def _fill(self, account, holder=4242):
+        self.assertTrue(connlim.try_acquire(account.id, 'recording', holder))
+        self.addCleanup(connlim.release, account.id, 'recording', holder)
+
+    def test_the_channel_itself_plays_while_its_account_has_a_seat(self):
+        play = feed.resolve_play(self.feed_id)
+        self.assertEqual(play.member.id, self.ch.id)
+        self.assertTrue(play.copies)
+        self.assertEqual(play.copy_why, '')
+
+    def test_a_full_account_sends_the_play_to_the_best_copy_and_says_why(self):
+        self._fill(self.account)
+        play = feed.resolve_play(self.feed_id)
+        self.assertEqual(play.member.id, self.copy.id, 'the better-scored copy with a seat free')
+        self.assertEqual(play.copy_why,
+                         'Started on the copy of "HBO" on Second: Acct had no connection free.')
+        self.assertEqual(play.feed_id, self.feed_id)
+        self.assertEqual(play.label, f'channel {self.ch.id} (HBO)', 'the play is still that channel')
+
+    def test_a_copy_on_a_full_account_is_passed_over_for_one_with_a_seat(self):
+        self._fill(self.account)
+        self._fill(self.second, 4243)
+        self.assertEqual(feed.resolve_play(self.feed_id).member.id, self.copy3.id)
+
+    def test_with_no_seat_anywhere_the_channel_itself_is_named(self):
+        for n, account in enumerate((self.account, self.second, self.third)):
+            self._fill(account, 4242 + n)
+        play = feed.resolve_play(self.feed_id)
+        self.assertEqual(play.member.id, self.ch.id, 'the refusal then names its own account')
+        self.assertEqual(play.copy_why, '')
+
+    def test_a_blocked_account_is_never_a_copy_and_sends_the_channel_to_one(self):
+        from app.account_blocks import add_account_block
+        add_account_block(self.second.id, None)
+        self._fill(self.account)
+        self.assertEqual(feed.resolve_play(self.feed_id).member.id, self.copy3.id)
+        connlim.release(self.account.id, 'recording', 4242)
+        add_account_block(self.account.id, None)
+        play = feed.resolve_play(self.feed_id)
+        self.assertEqual(play.member.id, self.copy3.id)
+        self.assertIn('Acct is blocked right now.', play.copy_why)
+
+    def test_the_outputs_account_list_narrows_the_copies(self):
+        self.t.sandbox_config(_feed_cfg(accounts=[self.account.id, self.third.id]))
+        self._fill(self.account)
+        self.assertEqual(feed.resolve_play(self.feed_id).member.id, self.copy3.id)
+
+    def test_a_logins_own_accounts_narrow_the_copies(self):
+        self._fill(self.account)
+        own = feed.LoginAccounts({self.account.id, self.third.id})
+        self.assertEqual(feed.resolve_play(self.feed_id, accounts=own).member.id, self.copy3.id)
+
+    def test_a_channel_whose_own_account_is_left_out_is_still_refused(self):
+        own = feed.LoginAccounts({self.second.id})
+        play = feed.resolve_play(self.feed_id, accounts=own)
+        self.assertIsNone(play.member)
+        self.assertTrue(play.own_accounts)
+
+    def test_a_copy_the_provider_stopped_listing_is_not_used(self):
+        self.copy.last_seen_at = datetime.utcnow() - timedelta(days=30)
+        self.second.last_sync_at = datetime.utcnow()
+        db.session.commit()
+        self._fill(self.account)
+        self.assertEqual(feed.resolve_play(self.feed_id).member.id, self.copy3.id)
+
+    def test_a_hidden_copy_still_plays(self):
+        self.copy.hidden = True
+        db.session.commit()
+        self._fill(self.account)
+        self.assertEqual(feed.resolve_play(self.feed_id).member.id, self.copy.id)
+
+    def test_what_failed_is_left_out_and_the_end_says_every_copy_failed(self):
+        play = feed.resolve_play(self.feed_id, exclude_ids=frozenset({self.ch.id}))
+        self.assertEqual(play.member.id, self.copy.id)
+        self.assertEqual(play.copy_why, '', 'a failover says its own reason')
+        play = feed.resolve_play(self.feed_id, exclude_ids=frozenset(
+            {self.ch.id, self.copy.id, self.copy3.id}))
+        self.assertIsNone(play.member)
+        self.assertEqual(play.why_none, 'it and every other copy of its stream already failed this play')
+
+    def test_a_channel_in_no_cluster_is_asked_nothing_more(self):
+        alone = make_channel(self.account, name='Alone', in_guide=True)
+        db.session.commit()
+        self._fill(self.account)
+        play = feed.resolve_play(feed.feed_id_for_channel(alone.id))
+        self.assertEqual(play.member.id, alone.id)
+        self.assertFalse(play.copies)
+        play = feed.resolve_play(feed.feed_id_for_channel(alone.id), exclude_ids=frozenset({alone.id}))
+        self.assertEqual(play.why_none, 'it already failed this play')
+
+    def test_a_dynamic_categorys_channel_takes_a_copy_the_same_way(self):
+        from app.database import DYNAMIC_IN, OUTPUT_CATEGORY_MADE, OutputCategory, OutputDynamicMember
+        self.ch.in_guide = False
+        cat = OutputCategory(origin=OUTPUT_CATEGORY_MADE, name='Movies')
+        db.session.add(cat)
+        db.session.flush()
+        member = OutputDynamicMember(category_id=cat.id, channel_id=self.ch.id, state=DYNAMIC_IN)
+        db.session.add(member)
+        db.session.commit()
+        feed_id = feed.feed_id_for_dynamic(member.id)
+        self.assertEqual(feed.resolve_play(feed_id).member.id, self.ch.id)
+        self._fill(self.account)
+        play = feed.resolve_play(feed_id)
+        self.assertEqual(play.member.id, self.copy.id)
+        self.assertIn('on Second', play.copy_why)
+
+
+class PlainChannelCopyRedirectTests(_FeedCase):
+    FEED = _feed_cfg(mode='redirect')
+
+    def test_a_redirect_goes_to_the_copy_and_its_line_says_why(self):
+        from app.database import OutputFeedPlay
+        second = make_account('Second', max_connections=1)
+        ch = make_channel(self.account, name='HBO', in_guide=True)
+        copy = make_channel(second, name='HBO')
+        ch.duplicate_cluster_id = copy.duplicate_cluster_id = ch.id
+        db.session.commit()
+        url = f'/live/{USER}/{PASS}/{feed.feed_id_for_channel(ch.id)}.ts'
+        self.assertEqual(self.client.get(url).headers['Location'], ch.stream_url)
+        self.assertTrue(connlim.try_acquire(self.account.id, 'recording', 4242))
+        self.addCleanup(connlim.release, self.account.id, 'recording', 4242)
+        resp = self.client.get(url)
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.headers['Location'], copy.stream_url)
+        last = feed.recent_redirects()[0]
+        self.assertEqual((last['channel_id'], last['account_id']), (copy.id, second.id))
+        feed.flush_play_log()
+        db.session.remove()
+        line = OutputFeedPlay.query.filter_by(channel_id=last["channel_id"]).one()
+        self.assertEqual(line.message,
+                         'Started on the copy of "HBO" on Second: Acct had no connection free.')
+
+
 class ReasonVocabularyTests(unittest.TestCase):
     def test_every_reason_has_user_facing_text(self):
         reasons = {v for k, v in vars(feed).items() if k.startswith('REASON_') and k != 'REASON_TEXT'}
@@ -1498,6 +1649,121 @@ class RelayLifecycleTests(_Relay):
         self.assertFalse(session.live)
         self.assertEqual(session.reason, feed.REASON_SHUTDOWN)
         self.assertIsNotNone(session.proc.poll())
+
+
+class PlainChannelCopyRelayTests(_Relay):
+    """A plain channel's play on the relay, where another row of its provider stream can stand
+    in (dev/changelog/1876): a tune-in with its account full starts on the copy, a dead channel
+    moves to it, and a recording taking its connection moves it there."""
+
+    def _pair(self):
+        second = make_account('Second', max_connections=1)
+        ch = self._clip_channel('HBO', clip='a.ts')
+        copy = self._clip_channel('HBO', clip='b.ts', account=second)
+        ch.in_guide = True
+        ch.duplicate_cluster_id = copy.duplicate_cluster_id = ch.id
+        db.session.commit()
+        return second, ch, copy
+
+    def test_a_tune_in_with_the_account_full_plays_the_copy_and_notes_it(self):
+        second, ch, copy = self._pair()
+        self.assertTrue(connlim.try_acquire(self.account.id, 'recording', 4242))
+        self.addCleanup(connlim.release, self.account.id, 'recording', 4242)
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        self.assertEqual((session.channel_id, session.account_id), (copy.id, second.id))
+        self.assertEqual(session.feed_id, feed.feed_id_for_channel(ch.id))
+        self.assertEqual(connlim._holders.get(second.id), [('viewer', session.id)])
+        self.assertEqual(feed.play_notes(session),
+                         'Started on the copy of "HBO" on Second: Acct had no connection free.')
+
+    def test_a_dead_channel_moves_to_its_copy_in_the_same_response(self):
+        second, ch, copy = self._pair()
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        self.assertEqual(session.channel_id, ch.id)
+        self.assertTrue(session.fails_over)
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
+        self.assertTrue(session.live)
+        self.assertEqual((session.channel_id, session.account_id), (copy.id, second.id))
+        self.assertEqual(connlim._holders.get(self.account.id, []), [])
+        self.assertIn('so it moved to that copy, on Second.', feed.play_notes(session))
+        before = session.bytes_sent
+        self._read(resp, 2)
+        self.assertGreater(session.bytes_sent, before)
+
+    def test_when_every_copy_has_died_the_play_ends_by_name(self):
+        second, ch, copy = self._pair()
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
+        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
+        self.assertEqual(session.reason, feed.REASON_NO_MEMBER)
+        self.assertIn('every other copy of its stream already failed this play', session.detail)
+        self.assertEqual(connlim._holders.get(second.id, []), [])
+
+    def test_a_death_with_the_copy_out_of_seats_ends_as_the_channel_alone_would(self):
+        second, ch, copy = self._pair()
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        self.assertTrue(connlim.try_acquire(second.id, 'recording', 4242))
+        self.addCleanup(connlim.release, second.id, 'recording', 4242)
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
+        self.assertEqual(session.reason, feed.REASON_FFMPEG_EXITED,
+                         'a copy that never played did not fail')
+        self.assertIn('no other copy of its stream was on an account with a connection free',
+                      session.detail)
+        self.assertNotIn('already failed', session.detail)
+        self.assertEqual(Alert.query.filter_by(alert_type='FEED_NO_MEMBER').count(), 0)
+        self.assertEqual(connlim._holders.get(self.account.id, []), [])
+
+    def test_a_copy_plays_words_its_moves_for_copies_never_for_a_group(self):
+        second, ch, copy = self._pair()
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        self.assertTrue(session.copies)
+        session.reason = feed.REASON_NO_MEMBER
+        self.assertNotIn('group', session.reason_text())
+        self.assertIn('every other copy of its stream', session.reason_text())
+        session.reason = ''
+
+    def test_a_channel_with_no_copy_still_ends_on_its_own_reason(self):
+        ch = self._clip_channel('Alone')
+        ch.in_guide = True
+        db.session.commit()
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        self.assertFalse(session.fails_over)
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
+        self.assertEqual(session.reason, feed.REASON_FFMPEG_EXITED)
+
+    def test_a_recording_taking_the_connection_moves_the_play_to_the_copy(self):
+        second, ch, copy = self._pair()
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        rec = make_recording(status='SCHEDULED', name='Taker', channel_id=ch.id)
+        db.session.commit()
+        from app.recorder import _try_acquire_slot_with_preemption
+        self.assertTrue(_try_acquire_slot_with_preemption(self.t.app, rec.id, self.account.id))
+        self.addCleanup(connlim.release, self.account.id, 'recording', rec.id)
+        self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
+        self.assertTrue(session.live)
+        self.assertEqual((session.channel_id, session.account_id), (copy.id, second.id))
+        self.assertEqual(connlim._holders.get(self.account.id), [('recording', rec.id)])
+        self.assertEqual(session.failovers[-1][2], feed.REASON_MOVED_FOR_RECORDING)
 
 
 class RelayFailoverTests(_Relay):
@@ -2283,7 +2549,7 @@ class HandMoveTests(_Relay):
         body = self._move(session)
         self.assertTrue(body['success'])
         self.assertEqual(body['moved_to'], 'Feed b')
-        self.assertIn('score adjustment of -100, so it is tried last', body['message'])
+        self.assertIn('score adjustment of -100, so it is tried last by a channel group', body['message'])
         self.assertTrue(body['adjusted'])
         self.assertIsNotNone(old_proc.poll(), 'the channel it left is stopped')
         self.assertTrue(session.live)
@@ -2407,6 +2673,68 @@ class HandMoveTests(_Relay):
         self._move(session)
         self.assertEqual((session.channel_id, session.account_id), (b.id, self.account.id))
         self.assertEqual(connlim._holders.get(self.account.id), [('viewer', session.id)])
+
+    def test_a_move_marks_every_copy_of_the_stream_it_left_but_not_the_one_playing(self):
+        from app.database import Channel, ChannelEvent, CHANNEL_HEALTH_OVERRIDE_CHANGED
+        other, a, b, group = self._group()
+        third = make_account('Third', max_connections=1)
+        fourth = make_account('Fourth', max_connections=1)
+        a_copy = self._clip_channel('Feed a', clip='a.ts', account=third)
+        a_marked = self._clip_channel('Feed a', clip='a.ts', account=fourth)
+        a_marked.manual_health_adjustment = feed.HAND_MOVE_ADJUSTMENT
+        for c in (a, a_copy, a_marked):
+            c.duplicate_cluster_id = a.id
+        db.session.commit()
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        self.assertEqual(session.channel_id, a.id)
+        body = self._move(session)
+        self.assertEqual(session.channel_id, b.id, 'a copy of the stream it left is tried last')
+        self.assertIn('1 other copy of its stream was given the same adjustment.', body['message'])
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Channel, a.id).manual_health_adjustment, feed.HAND_MOVE_ADJUSTMENT)
+        copy = db.session.get(Channel, a_copy.id)
+        self.assertEqual(copy.manual_health_adjustment, feed.HAND_MOVE_ADJUSTMENT)
+        self.assertEqual(copy.manual_health_note, feed.hand_move_copy_note('Feed a'))
+        event = ChannelEvent.query.filter_by(channel_id=a_copy.id,
+                                             event_type=CHANNEL_HEALTH_OVERRIDE_CHANGED).one()
+        self.assertIn('another copy of its provider stream', event.detail)
+        self.assertEqual(ChannelEvent.query.filter_by(
+            channel_id=a_marked.id, event_type=CHANNEL_HEALTH_OVERRIDE_CHANGED).count(), 0,
+            'one already marked is written nothing')
+        self.assertEqual(db.session.get(Channel, b.id).manual_health_adjustment, 0)
+
+    def test_a_plain_channels_move_goes_to_a_copy_and_leaves_that_copy_unmarked(self):
+        from app.database import Channel
+        second = make_account('Second', max_connections=1)
+        third = make_account('Third', max_connections=1)
+        ch = self._clip_channel('HBO', clip='a.ts')
+        copy = self._clip_channel('HBO', clip='b.ts', account=second)
+        copy3 = self._clip_channel('HBO', clip='b.ts', account=third)
+        copy.health_score, copy3.health_score = 80.0, 60.0
+        ch.in_guide = True
+        for c in (ch, copy, copy3):
+            c.duplicate_cluster_id = ch.id
+        db.session.commit()
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        self.assertEqual(feed.move_offer(session), feed.MOVE_OFFERED)
+        body = self._move(session)
+        self.assertEqual((session.channel_id, session.account_id), (copy.id, second.id))
+        self.assertIn('1 other copy of its stream was given the same adjustment.', body['message'])
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Channel, ch.id).manual_health_adjustment, feed.HAND_MOVE_ADJUSTMENT)
+        self.assertEqual(db.session.get(Channel, copy3.id).manual_health_adjustment, feed.HAND_MOVE_ADJUSTMENT)
+        self.assertEqual(db.session.get(Channel, copy.id).manual_health_adjustment, 0,
+                         'nobody has said the copy now playing is bad')
+        resp.close()
+        self.assertTrue(_wait(lambda: not feed.live_sessions(), 5))
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        self.assertEqual(self._session().channel_id, ch.id,
+                         'the channel itself still starts its own play while its account is free')
 
     def test_a_single_channel_says_there_is_nowhere_to_go(self):
         from app.database import Channel
@@ -2931,6 +3259,34 @@ class ChannelChangeTakeOverTests(_Relay):
         with session._teardown_lock:
             pass
         return session.live, session.reason
+
+    def test_a_channel_change_takes_the_old_plays_seat_and_never_a_copy_on_another_account(self):
+        """A plain channel with a copy of its stream elsewhere (dev/changelog/1876): the seat
+        its own player's old play holds is not its account being full."""
+        ch, ch2 = self._two_channels(same_account=True)
+        other = make_account('Other', max_connections=1)
+        copy = self._clip_channel('Second', account=other)
+        ch2.duplicate_cluster_id = copy.duplicate_cluster_id = ch2.id
+        db.session.commit()
+        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
+        old = self._session()
+        self._play_from('10.0.0.5', feed.feed_id_for_channel(ch2.id))
+        self.assertEqual(self._ended(old), (False, feed.REASON_REPLACED))
+        new = self._session()
+        self.assertEqual((new.channel_id, new.account_id), (ch2.id, self.account.id))
+        self.assertEqual(connlim._holders.get(other.id, []), [], 'one TV, one connection')
+        self.assertEqual(feed.play_notes(new), '')
+
+    def test_another_players_play_on_the_account_still_sends_the_channel_to_its_copy(self):
+        ch, ch2 = self._two_channels(same_account=True)
+        other = make_account('Other', max_connections=1)
+        copy = self._clip_channel('Second', account=other)
+        ch2.duplicate_cluster_id = copy.duplicate_cluster_id = ch2.id
+        db.session.commit()
+        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
+        self._play_from('10.0.0.6', feed.feed_id_for_channel(ch2.id))
+        live = {s.channel_id: s.account_id for s in feed.live_sessions()}
+        self.assertEqual(live, {ch.id: self.account.id, copy.id: other.id})
 
     def test_at_the_viewer_cap_the_same_player_changing_channel_ends_its_old_play_at_once(self):
         self.t.sandbox_config(_feed_cfg(max_viewers=1))
