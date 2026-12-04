@@ -5,6 +5,60 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.56.0 - 2026-12-04
+
+The IPTV output can now have dynamic categories based on saved searches, each with a bar a channel
+has to clear and a health check of its own. The Arrange page is now Channels on the IPTV output,
+and a channel the output plays can use another account's copy of the same stream.
+
+**Added**
+
+- Dynamic categories on the IPTV output, based on saved channel searches. Choose "Make an IPTV
+  output category" on Search Channels; ChannelBin runs the search again after every account sync
+  and guide import, every hour and whenever the search changes, and every channel it finds is sent
+  to players whether or not it is in the TV Guide. The category's page shows the search, what it
+  finds and every channel it has matched, and any one of them can be left out.
+- A History card on a dynamic category's page: one line for each refresh that changed anything,
+  each count opening Search Channels on exactly those channels. A login's channel list can pick a
+  dynamic category whole, so the login also gets the channels that join it later.
+- A bar for a dynamic category: passed its last health check, a health score of at least a number
+  you choose, a picture of at least 720p, 1080p or 2160p, in any mix. A channel under the bar is
+  held back with its reason and comes back on the next check it passes. Each dynamic category has
+  its own health check, with a schedule, Check now and an estimate of how many nights a full pass
+  takes.
+- A dynamic category can hold a channel group. Players get the group as one channel that plays
+  the group's best member and fails over when a stream drops. Add a group by hand from the
+  category's page, or let a search that folds group members bring it in by itself.
+- Team and league badges as the icons of ChannelBin's sports channels on the IPTV output: a team's
+  channel shows the team's badge and a league's numbered channels show the league's, from
+  TheSportsDB. A switch, on by default, turns them off. (#210)
+- A Watched column on the IPTV Output page's Logins card: each login's total time watched through
+  ChannelBin, and when it last watched, or "Watching now".
+- Sort the IPTV output's categories (Manual, Name, Date added, Date changed) and a category's
+  channels (In provider's order, Manual, Name, Date added, Health score), and hide a category from
+  every player.
+
+**Changed**
+
+- The Arrange page is now Channels on the IPTV output. Every category is one row of a list like
+  Channel Groups, with its kind, its counts, its channel numbers, a switch, arrows and a menu.
+  Each category has its own page with a sortable channel table, Columns and + Filter, and cards on
+  a phone, where each channel is turned on or off, previewed, renamed and moved. The IPTV Output
+  page's Channels card is now a summary with a button to this page.
+- A channel on the IPTV output plays from another account's copy of the same stream on the same
+  IPTV provider when its own account's connection is busy, moves to a copy when its stream dies or
+  a recording takes the connection, and says which copy it played and why. This holds for a guide
+  row and a dynamic category's channel, in proxy and redirect mode alike.
+- A sports listing that opens up to 30 minutes early for the pregame and runs through the game now
+  counts as carrying it, so Record, rules, the sports channels and a recording's failover can use
+  it. In one NFL game this took the channels to record from from 2 to 113.
+
+**Fixed**
+
+- The channel page no longer says "No EPG channel ID is set" for a channel that gets its guide
+  from a key you set or a name match you accepted. The source already in use now offers "Always
+  use this source" instead of "Use this source". (#204)
+
 ## 0.55.0 - 2026-12-01
 
 Check a game's channels, see how they did and make a channel group from them, all from the sports
