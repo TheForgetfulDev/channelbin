@@ -4950,8 +4950,12 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 
 /* The listings dialog: a section per kind of listing (dev/changelog/1845), each holding one closed
    group per wording, the expand caret turned a quarter when open (the Readiness rows' pattern),
-   Wrong match on a group and on each channel. The panel is .modal-xwide. */
+   Wrong match on a group and on each channel. A row is a provider stream with a pill per account
+   carrying it (dev/changelog/1879), so the panel is wider than .modal-xwide, which was too narrow
+   for what each row carries. */
+.modal-panel.sp-listings-dialog { max-width: 1100px; }
 .sp-dialog-body { min-height: 2rem; }
+.sp-copies { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
 .sp-kind { border-top: 1px solid var(--border); margin-top: 14px; }
 .sp-kind:first-of-type { border-top: none; margin-top: 4px; }
 .sp-kind > .sp-h3 { margin-top: 14px; }

@@ -29,6 +29,7 @@ from datetime import datetime, time, timedelta
 from sqlalchemy import and_, or_
 
 from . import admission, db, event_names, sports_skips, sports_words
+from .duplicate_streams import stream_key, stream_keys
 from .database import (
     Account, Channel, EPGEntry, SPORTS_AIRING_FIRST, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN,
     SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_KIND_GUIDE, SPORTS_MATCH_STRONG, SPORTS_MATCH_WEAK, SportsEvent, SportsLeague,
@@ -2065,13 +2066,16 @@ def _kind_rank(now: datetime):
 
 
 def carrying_channel_ids(event_id: int, now: datetime = None) -> set:
-    """The channels game_counts() counts as `carrying` the game `event_id`, as ids."""
+    """The channel rows carrying the game `event_id`, as ids: each copy whose own listing carries it,
+    so several rows can be one stream game_counts() counts once. What a group made from the game
+    holds (dev/changelog/1879)."""
     return carrying_channels([event_id], now).get(event_id, set())
 
 
 def carrying_channels(event_ids: list, now: datetime = None) -> dict:
-    """{event id: the channel ids game_counts() counts as `carrying` it} in one query. A game
-    nothing carries has no key."""
+    """{event id: the channel ids carrying it} in one query: each copy whose own listing carries it,
+    so a caller counting them as game_counts() does folds them by duplicate_streams.stream_keys()
+    first (dev/changelog/1879). A game nothing carries has no key."""
     if not event_ids:
         return {}
     out = {}
@@ -2107,14 +2111,16 @@ def game_counts(event_ids: list, now: datetime = None) -> dict:
     whose every listing was marked still says so. A hide takes effect here at once: the matcher runs
     only after a sync, a guide import or a schedule update, and hiding is none of them.
 
-    `channels` is every channel with a listing naming the game: weak matches, replays and other
-    starts included. `carrying` is the channels Record, a rule and a game's health check take it
-    from (_carrying()). `carrying_first` is those whose listing the guide marks the live airing.
-    `kinds` is {LISTING_KINDS member: channels}, each channel under the first kind any of its
-    listings has, so the kinds add up to `channels` and `kinds['carrying']` is `carrying`: the
-    listings dialog's sections, in the cell's own numbers (dev/changelog/1845). `first`, `replay`
-    and `unknown` count listings. The page names every number, so none is left for a person to
-    explain (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM)."""
+    Every channel count counts provider streams (duplicate_streams.stream_key()): one stream on
+    four accounts is one channel, and two streams of one name on one account are two
+    (dev/changelog/1879). `channels` is every stream with a listing naming the game: weak
+    matches, replays and other starts included. `carrying` is the streams Record, a rule and a
+    game's health check take it from (_carrying()). `carrying_first` is those with a listing the
+    guide marks the live airing. `kinds` is {LISTING_KINDS member: streams}, each stream under
+    the first kind any of its copies' listings has, so the kinds add up to `channels` and
+    `kinds['carrying']` is `carrying`: the listings dialog's sections, in the cell's own numbers
+    (dev/changelog/1845). `first`, `replay` and `unknown` count listings. The page names every
+    number, so none is left for a person to explain (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM)."""
     if not event_ids:
         return {}
     now = now or datetime.utcnow()
@@ -2122,9 +2128,9 @@ def game_counts(event_ids: list, now: datetime = None) -> dict:
 
     def listings(airing):
         return db.func.sum(db.case(((ok & (SportsMatch.airing == airing)), 1), else_=0))
-    # One row per (game, channel): the channel's best kind over its listings not marked wrong (NULL
-    # when every one is), then the game's sums over its channels.
-    per_channel = (db.session.query(
+    # One row per (game, stream): the stream's best kind over its copies' listings not marked wrong
+    # (NULL when every one is), then the game's sums over its streams.
+    per_stream = (db.session.query(
         SportsMatch.event_id.label('event_id'),
         db.func.min(db.case((ok, _kind_rank(now)), else_=None)).label('rank'),
         db.func.max(db.case((ok & _carrying(now) & (SportsMatch.airing == SPORTS_AIRING_FIRST), 1),
@@ -2136,15 +2142,15 @@ def game_counts(event_ids: list, now: datetime = None) -> dict:
         .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
         .filter(SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
                 SportsMatch.gone_since.is_(None), _offered())
-        .group_by(SportsMatch.event_id, SportsMatch.channel_id).subquery())
+        .group_by(SportsMatch.event_id, stream_key()).subquery())
 
     def ranked(i):
-        return db.func.sum(db.case((per_channel.c.rank == i, 1), else_=0))
+        return db.func.sum(db.case((per_stream.c.rank == i, 1), else_=0))
     rows = (db.session.query(
-        per_channel.c.event_id, db.func.count(per_channel.c.rank), db.func.sum(per_channel.c.carried_first),
-        db.func.sum(per_channel.c.first), db.func.sum(per_channel.c.replay), db.func.sum(per_channel.c.unknown),
-        db.func.sum(per_channel.c.wrong), *(ranked(i) for i in range(len(LISTING_KINDS))))
-        .group_by(per_channel.c.event_id).all())
+        per_stream.c.event_id, db.func.count(per_stream.c.rank), db.func.sum(per_stream.c.carried_first),
+        db.func.sum(per_stream.c.first), db.func.sum(per_stream.c.replay), db.func.sum(per_stream.c.unknown),
+        db.func.sum(per_stream.c.wrong), *(ranked(i) for i in range(len(LISTING_KINDS))))
+        .group_by(per_stream.c.event_id).all())
     out = {}
     for event_id, channels, carried_first, first, replay, unknown, wrong, *by_kind in rows:
         kinds = {k: int(n or 0) for k, n in zip(LISTING_KINDS, by_kind)}
@@ -2340,21 +2346,25 @@ NAME_AIRING_BADGES = {SPORTS_AIRING_FIRST: ('b-done', 'Live'), SPORTS_AIRING_REP
 
 def name_counts(event_ids: list) -> dict:
     """{event id: {channels, live, wrong}} for the event channels naming each event, in one grouped
-    query. `channels` leaves out the ones marked a wrong match and `wrong` counts them, as
-    game_counts() does; `live` is those of `channels` whose name does not say replay: a channel set
-    up for one game is almost always live, so only a name saying otherwise keeps "Live" off the
-    count (dev/changelog/1845). Kept apart from game_counts(), which every guide reader shares: a
-    name match has no listing."""
+    query, counted in provider streams as game_counts() counts (dev/changelog/1879). `channels`
+    leaves out a stream whose every copy is marked a wrong match and `wrong` counts those; `live`
+    is those of `channels` with a copy whose name does not say replay: a channel set up for one
+    game is almost always live, so only a name saying otherwise keeps "Live" off the count
+    (dev/changelog/1845). Kept apart from game_counts(), which every guide reader shares: a name
+    match has no listing."""
     if not event_ids:
         return {}
     ok = SportsMatch.rejected_at.is_(None)
-    rows = (db.session.query(SportsMatch.event_id, db.func.sum(db.case((ok, 1), else_=0)),
-                             db.func.sum(db.case((ok & (SportsMatch.airing != SPORTS_AIRING_REPLAY), 1), else_=0)),
-                             db.func.sum(db.case((ok, 0), else_=1)))
-            .join(Channel, Channel.id == SportsMatch.channel_id)
-            .filter(SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME,
-                    SportsMatch.gone_since.is_(None), _offered())
-            .group_by(SportsMatch.event_id).all())
+    per_stream = (db.session.query(
+        SportsMatch.event_id.label('event_id'), db.func.max(db.case((ok, 1), else_=0)).label('kept'),
+        db.func.max(db.case((ok & (SportsMatch.airing != SPORTS_AIRING_REPLAY), 1), else_=0)).label('live'))
+        .join(Channel, Channel.id == SportsMatch.channel_id)
+        .filter(SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME,
+                SportsMatch.gone_since.is_(None), _offered())
+        .group_by(SportsMatch.event_id, stream_key()).subquery())
+    rows = (db.session.query(per_stream.c.event_id, db.func.sum(per_stream.c.kept), db.func.sum(per_stream.c.live),
+                             db.func.sum(1 - per_stream.c.kept))
+            .group_by(per_stream.c.event_id).all())
     return {event_id: {'channels': int(kept or 0), 'live': int(live or 0), 'wrong': int(wrong or 0)}
             for event_id, kept, live, wrong in rows}
 
@@ -2367,24 +2377,78 @@ def _name_why(reason: str) -> str:
     return rest[:1].upper() + rest[1:]
 
 
-# The account columns the listings dialog draws beside each channel (its pill), read in the same query.
+# The account columns the listings dialog draws beside each channel (its pill), then which stream
+# the channel is and whether it is a copy the duplicate fold hides, read in the same query.
 _ACCOUNT_COLS = (Account.id, Account.name, Account.color)
+_STREAM_COLS = (stream_key(), Channel.is_duplicate_loser)
+
+
+@dataclass
+class _Copy:
+    """One channel row of a stream in the listings dialog, with the listing it is read by there."""
+    match: object
+    name: str
+    category: str
+    account: dict
+    stream: int
+    loser: bool
+
+
+def _copy(m, name, category, acct_id, acct_name, acct_color, stream, loser) -> _Copy:
+    return _Copy(m, name, category or '', {'id': acct_id, 'name': acct_name, 'color': acct_color}, stream,
+                 bool(loser))
+
+
+def _stream_row(copies: list, lead_match=None) -> dict:
+    """One provider stream as a row of the listings dialog (dev/changelog/1879): named by its lead
+    copy - the one the duplicate fold keeps when it is here, else the one whose listing placed the
+    row, else the first - with one entry in `copies` per account carrying it, each naming that
+    account's channel row (the lowest id when an account has two rows of one stream, with how many
+    in `rows`). `channel_id`, `name`, `category` and `account` are the lead copy's."""
+    kept = [c for c in copies if not c.loser]
+    placed = [c for c in copies if lead_match is not None and c.match is lead_match]
+    lead = (kept or placed or copies)[0]
+    by_account = {}
+    for c in sorted(copies, key=lambda c: c.match.channel_id):
+        entry = by_account.get(c.account['id'])
+        if entry is None:
+            by_account[c.account['id']] = {'channel_id': c.match.channel_id, 'account': dict(c.account),
+                                           'rows': {c.match.channel_id}}
+        else:
+            entry['rows'].add(c.match.channel_id)
+    lead_acct = lead.account['id']
+    accounts = sorted(by_account.values(),
+                      key=lambda e: (e['account']['id'] != lead_acct, (e['account']['name'] or '').lower()))
+    for e in accounts:
+        e['rows'] = len(e['rows'])
+    return {'id': lead.match.id, 'channel_id': lead.match.channel_id, 'name': lead.name,
+            'category': lead.category, 'account': dict(lead.account), 'copies': accounts,
+            'match_ids': list(dict.fromkeys(c.match.id for c in copies))}
 
 
 def name_rows(event_id: int) -> list:
     """The event channels naming one event, as the listings dialog lists them: still named, on a channel
-    not hidden, strong before weak, then by name, wrong matches included and flagged, each with the
-    account it is on. One query, whatever the size."""
-    rows = (db.session.query(SportsMatch, Channel.name, Channel.category_name, *_ACCOUNT_COLS)
+    not hidden, strong before weak, then by name, wrong matches included and flagged. One row per
+    provider stream (dev/changelog/1879) and per whether it is marked wrong, with every account
+    carrying it, so a Wrong match or an Undo reaches every copy the row names. One query, whatever
+    the size."""
+    rows = (db.session.query(SportsMatch, Channel.name, Channel.category_name, *_ACCOUNT_COLS, *_STREAM_COLS)
             .join(Channel, Channel.id == SportsMatch.channel_id)
             .join(Account, Account.id == Channel.account_id)
             .filter(SportsMatch.event_id == event_id, SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME,
                     SportsMatch.gone_since.is_(None), _offered())
             .order_by(db.case((SportsMatch.strength == SPORTS_MATCH_WEAK, 1), else_=0), Channel.name).all())
-    return [{'id': m.id, 'channel_id': m.channel_id, 'name': name, 'category': category or '',
-             'account': {'id': acct_id, 'name': acct_name, 'color': acct_color},
-             'why': _name_why(m.reason), 'badge': NAME_AIRING_BADGES[m.airing], 'wrong': m.rejected_at is not None}
-            for m, name, category, acct_id, acct_name, acct_color in rows]
+    by_stream = {}
+    for m, *rest in rows:
+        c = _copy(m, *rest)
+        by_stream.setdefault((c.stream, m.rejected_at is not None), []).append(c)
+    out = []
+    for (_stream, wrong), copies in by_stream.items():
+        row = _stream_row(copies)
+        lead = next(c.match for c in copies if c.match.id == row['id'])
+        row.update({'why': _name_why(lead.reason), 'badge': NAME_AIRING_BADGES[lead.airing], 'wrong': wrong})
+        out.append(row)
+    return out
 
 
 def _also_words(kind: str, airing: str, when: str, title: str = '') -> str:
@@ -2401,19 +2465,22 @@ def _also_words(kind: str, airing: str, when: str, title: str = '') -> str:
 
 def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict:
     """An event's guide matches as the listings dialog shows them (dev/changelog/1845):
-    {sections: {kind: [group]}, counts: {kind: channels}, every, wrong: [group]}. Each channel not
-    marked wrong is placed once, under the first of LISTING_KINDS its listings have (the earliest
-    such listing), with its other listings named on its row (`also`), so `counts` is
-    game_counts()'s `kinds` and the sections add up to `every`. A group is one way a listing is
-    worded, aired and started, holding the channels placed by a listing of its kind; `wrong` groups
-    the listings a person marked a wrong match the same way. Wrong match has to reach every listing
-    whatever row it is named on: a group's `match_ids` are every listing of its wording not marked
-    wrong, a channel's placed elsewhere included, and a channel's `match_ids` are every listing its
-    row names. Rows gone from the guide and rows on a hidden channel are left out. Each channel
-    carries the account it is on. One query, whatever the size."""
+    {sections: {kind: [group]}, counts: {kind: channels}, every, wrong: [group], wrong_every}. A row is a
+    provider stream, with every account carrying it (dev/changelog/1879), so the numbers are
+    game_counts()' own. Each stream not marked wrong is placed once, under the first of
+    LISTING_KINDS any of its copies' listings has (the earliest such listing), with its other
+    listings named on its row (`also`), so `counts` is game_counts()'s `kinds` and the sections
+    add up to `every`. A group is one way a listing is worded, aired and started, holding the
+    streams placed by a listing of its kind; `wrong` groups the listings a person marked a wrong
+    match the same way, a stream per row. Wrong match has to reach every listing whatever row it
+    is named on: a group's `match_ids` are every listing of its wording not marked wrong, a
+    stream's placed elsewhere included, and a row's `match_ids` are every listing of every copy
+    it names. Rows gone from the guide and rows on a hidden channel are left out. One query,
+    whatever the size."""
     from .fmt_utils import join_labels
     now = now or datetime.utcnow()
-    rows = (db.session.query(SportsMatch, _kind_rank(now), Channel.name, Channel.category_name, *_ACCOUNT_COLS)
+    rows = (db.session.query(SportsMatch, _kind_rank(now), Channel.name, Channel.category_name, *_ACCOUNT_COLS,
+                             *_STREAM_COLS)
             .join(Channel, Channel.id == SportsMatch.channel_id)
             .join(Account, Account.id == Channel.account_id)
             .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
@@ -2422,12 +2489,12 @@ def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict
             .order_by(SportsMatch.program_start_time, Channel.name).all())
     ok, marked = [], []
     for m, rank, *rest in rows:
-        (marked if m.rejected_at is not None else ok).append((m, LISTING_KINDS[rank], *rest))
-    by_channel = defaultdict(list)
-    for row in ok:
-        by_channel[row[0].channel_id].append(row)
-    best = {cid: min(own, key=lambda r: (LISTING_KINDS.index(r[1]), r[0].program_start_time))
-            for cid, own in by_channel.items()}
+        (marked if m.rejected_at is not None else ok).append((LISTING_KINDS[rank], _copy(m, *rest)))
+    by_stream = defaultdict(list)
+    for kind, c in ok:
+        by_stream[c.stream].append((kind, c))
+    best = {key: min(own, key=lambda r: (LISTING_KINDS.index(r[0]), r[1].match.program_start_time))
+            for key, own in by_stream.items()}
     when = {}
 
     def clock(at):
@@ -2438,10 +2505,10 @@ def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict
     def wording(m):
         return m.program_title, m.program_sub_title, m.airing, m.program_start_time
     by_wording = defaultdict(list)
-    for m, _kind, *_rest in ok:
-        by_wording[wording(m)].append(m.id)
+    for _kind, c in ok:
+        by_wording[wording(c.match)].append(c.match.id)
 
-    def place(groups, m, kind, name, category, acct_id, acct_name, acct_color, also='', ids=None):
+    def group_of(groups, m, kind):
         key = (kind,) + wording(m)
         g = groups.get(key)
         if g is None:
@@ -2450,26 +2517,39 @@ def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict
                                'start': m.program_start_time, 'when': clock(m.program_start_time),
                                'reason': m.reason, 'channels': [],
                                'match_ids': by_wording.get(wording(m)) or []}
-        g['channels'].append({'id': m.id, 'channel_id': m.channel_id, 'name': name, 'category': category or '',
-                              'account': {'id': acct_id, 'name': acct_name, 'color': acct_color}, 'also': also,
-                              'match_ids': ids or [m.id]})
+        return g
 
     groups = {}
-    for m, kind, *rest in ok:
-        if best[m.channel_id][0] is not m:
+    for kind, c in ok:
+        lead_kind, lead = best[c.stream]
+        if lead is not c:
             continue
-        others = [o_k for o_k in by_channel[m.channel_id] if o_k[0] is not m]
-        words = [_also_words(k, o.airing, clock(o.program_start_time),
-                             o.program_title if (o.program_title, o.program_sub_title) !=
-                             (m.program_title, m.program_sub_title) else '')
-                 for o, k, *_r in others]
-        place(groups, m, kind, *rest, also=f'Also listed {join_labels(words)}' if words else '',
-              ids=[m.id] + [o.id for o, *_r in others])
+        m = lead.match
+        own = by_stream[c.stream]
+        # The stream's other listings, each named once however many copies carry it.
+        seen, words = {(kind,) + wording(m)}, []
+        for k, o in own:
+            w = (k,) + wording(o.match)
+            if w in seen:
+                continue
+            seen.add(w)
+            words.append(_also_words(k, o.match.airing, clock(o.match.program_start_time),
+                                     o.match.program_title if (o.match.program_title, o.match.program_sub_title) !=
+                                     (m.program_title, m.program_sub_title) else ''))
+        row = _stream_row([o for _k, o in own], lead_match=m)
+        row['also'] = f'Also listed {join_labels(words)}' if words else ''
+        group_of(groups, m, lead_kind)['channels'].append(row)
     wrong = {}
-    for m, kind, *rest in marked:
-        place(wrong, m, kind, *rest)
+    marked_by = defaultdict(list)
+    for kind, c in marked:
+        marked_by[((kind,) + wording(c.match), c.stream)].append((kind, c))
+    for (_w, _stream), own in marked_by.items():
+        kind, first = own[0]
+        row = _stream_row([o for _k, o in own], lead_match=first.match)
+        row['also'] = ''
+        group_of(wrong, first.match, kind)['channels'].append(row)
     for g in wrong.values():
-        g['match_ids'] = [c['id'] for c in g['channels']]
+        g['match_ids'] = [i for ch in g['channels'] for i in ch['match_ids']]
 
     def ordered(gs):
         out = sorted(gs, key=lambda g: (-len(g['channels']), g['start']))
@@ -2478,7 +2558,8 @@ def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict
         return out
     sections = {k: ordered([g for g in groups.values() if g['kind'] == k]) for k in LISTING_KINDS}
     counts = {k: sum(len(g['channels']) for g in sections[k]) for k in LISTING_KINDS}
-    return {'sections': sections, 'counts': counts, 'every': len(best), 'wrong': ordered(list(wrong.values()))}
+    return {'sections': sections, 'counts': counts, 'every': len(best), 'wrong': ordered(list(wrong.values())),
+            'wrong_every': len({c.stream for _k, c in marked})}
 
 
 def skipped_listings(event_id: int, tz, h24: bool, skip_rules=None, one: str = None) -> list:
@@ -2530,10 +2611,13 @@ def skipped_listings(event_id: int, tz, h24: bool, skip_rules=None, one: str = N
             'title': row.title or '', 'sub': row.sub_title or '', 'start': row.start,
             'when': format_local(row.start, 'clock', tz=tz, h24=h24), 'why': why, 'channels': set()})
         g['channels'].add(row.channel_id)
-    out = sorted(groups.values(), key=lambda g: (g['start'], -len(g['channels']), g['title']))
+    # Counted in provider streams, as every other count of the dialog is (dev/changelog/1879).
+    streams = stream_keys(c for g in groups.values() for c in g['channels'])
+    for g in groups.values():
+        g['channels'] = len({streams.get(c, c) for c in g['channels']})
+    out = sorted(groups.values(), key=lambda g: (g['start'], -g['channels'], g['title']))
     for g in out:
         g['start'] = g['start'].isoformat()
-        g['channels'] = len(g['channels'])
     return out
 
 

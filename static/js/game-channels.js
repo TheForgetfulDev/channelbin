@@ -553,8 +553,8 @@ async function openGameChannels(eventId) {
   const groupBtn = overlay.querySelectorAll('.modal-foot .btn')[1];
   list = gcList(eventId, region, {
     onState: (running, broken = false) => {
-      // Nothing carrying it live is nothing to put in a group: the channels the league page counts,
-      // which the walk listed here can differ from (dev/changelog/1839).
+      // Nothing carrying it live is nothing to put in a group: the copies carrying it, which the walk
+      // listed here can differ from (dev/changelog/1839), read only as yes or no.
       groupBtn.disabled = broken || !list.st.data.carrying;
       checkBtn.disabled = running || broken || !list.st.data.channels.length;
       checkBtn.textContent = running ? 'Checking...' : 'Run a health check...';

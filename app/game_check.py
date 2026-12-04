@@ -427,23 +427,35 @@ def walk_note(found, event, now: datetime, one: str = 'game') -> str:
     """How the channels a recording of `event` would walk (`found`, recorder.event_failover_channels()'
     GameChannels) differ from the league page's count of the channels carrying it
     (sports_match.game_counts()' `carrying`), '' when they are the same channels or the page counts
-    none (a game only event channels name, which the page counts as those). A channel group differs
-    both ways: its members are walked whether or not their own guide lists the game, and a member
-    with the group's Recording off is never walked, though it lists the game. A difference neither
-    explains is named without a reason, never given a group's (dev/docs/BUGS.md 2026-12-01 @
-    06:21:23 AM)."""
+    none (a game only event channels name, which the page counts as those). Both sides are counted
+    in provider streams, as the page counts (dev/changelog/1879): a stream is walked when any copy
+    of it is. A channel group differs both ways: its members are walked whether or not their own
+    guide lists the game, and a member with the group's Recording off is never walked, though it
+    lists the game. A difference neither explains is named without a reason, never given a group's
+    (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM)."""
     from . import db
     from .database import ChannelGroupMember
+    from .duplicate_streams import stream_keys
     from .sports_match import carrying_channel_ids
-    listed, walked = carrying_channel_ids(event.id, now), {c.id for c in found.channels}
-    if not listed:
+    listed_rows, walked_rows = carrying_channel_ids(event.id, now), {c.id for c in found.channels}
+    if not listed_rows:
         return ''
+    stream_of = stream_keys(listed_rows | walked_rows)
+
+    def streams(rows):
+        return {stream_of.get(cid, cid) for cid in rows}
+    listed, walked = streams(listed_rows), streams(walked_rows)
     added, left = walked - listed, listed - walked
     if not added and not left:
         return ''
-    grouped = added & set(found.group_ids)
-    off = {cid for (cid,) in db.session.query(ChannelGroupMember.channel_id).filter(
-        ChannelGroupMember.channel_id.in_(sorted(left)), ChannelGroupMember.recording_enabled.is_(False))} if left else set()
+    grouped = added & streams(walked_rows & set(found.group_ids))
+    # A stream left out is put down to Recording off only when every copy that lists the game is
+    # a member with it off; anything less is named without a reason.
+    left_rows = {cid for cid in listed_rows if stream_of.get(cid, cid) in left}
+    off_rows = {cid for (cid,) in db.session.query(ChannelGroupMember.channel_id).filter(
+        ChannelGroupMember.channel_id.in_(sorted(left_rows)),
+        ChannelGroupMember.recording_enabled.is_(False))} if left_rows else set()
+    off = {k for k in left if all(cid in off_rows for cid in left_rows if stream_of.get(cid, cid) == k)}
 
     def one_or_many(n, single, several):
         return single if n == 1 else several
@@ -959,13 +971,16 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
 @dataclass
 class Summary:
     """What a game's channels come to at a glance (the league page and Sports Schedules,
-    dev/changelog/1838): over the channels carrying it (sports_match.carrying_channels(), the
-    count the page leads with), each one's latest health check, the same check its row in the
-    channel list shows. `works` finished COMPLETED and `failed` finished FAILED; `unchecked` have
-    no finished result (never checked, a check running now, or one stopped before it finished),
-    so the three always add up to `carrying`. `quality` is the league's recording quality over
-    them (game_quality.Verdict), `at` how many that work measured the format it lands on, `best`
-    the largest picture among those that work, and `health` the best health score among them."""
+    dev/changelog/1838): over the provider streams carrying it (sports_match.carrying_channels()
+    folded by duplicate_streams.stream_keys(), the count the page leads with, dev/changelog/1879),
+    each copy's latest health check, the same check its row in the channel list shows. A stream
+    `works` when any copy's latest check finished COMPLETED - a copy failing can be its account or
+    its host, not the stream - and `failed` when it has a finished check and none worked;
+    `unchecked` have no finished result on any copy (never checked, a check running now, or one
+    stopped before it finished), so the three always add up to `carrying`. `quality` is the
+    league's recording quality over the copies (game_quality.Verdict), `at` how many streams that
+    work have a working copy that measured the format it lands on, `best` the largest picture
+    among the copies that work, and `health` the best health score among them."""
     carrying: int
     works: int
     failed: int
@@ -994,6 +1009,7 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     from .database import TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, Channel, SportsLeague
     from .game_quality import Choice, judge, load_window
     from .test_lookup import latest_tests_by_channel
+    from .duplicate_streams import stream_keys
     from .sports_match import carrying_channels
     from .sports_times import SIDE_RECORD, Rules
     events = [e for e in events if e is not None]
@@ -1002,6 +1018,7 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     if not ids:
         return {}
     channels = {c.id: c for c in Channel.query.filter(Channel.id.in_(ids))}
+    stream_of = stream_keys(ids)
     latest = latest_tests_by_channel(ids)
     tsdb = dict(db.session.query(SportsLeague.id, SportsLeague.tsdb_id)
                 .filter(SportsLeague.id.in_({e.league_id for e in events})))
@@ -1013,6 +1030,9 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     # One window serves every league that ranks on bitrate: it is the same recency window over
     # the same channels, whichever of the two strategies asks.
     window = next((w for w in (load_window(ids, c, cfg) for c in choices.values()) if w is not None), None)
+
+    def streams(pairs):
+        return {stream_of.get(c.id, c.id) for c, _t in pairs}
     out = {}
     for e in events:
         mine = [channels[cid] for cid in sorted(carried.get(e.id, ())) if cid in channels]
@@ -1024,11 +1044,14 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
         verdict = judge(choices[e.id], mine, latest, window_by_channel=window)
         keys = [k for _c, t in works if (k := format_key(t)) is not None]
         scores = [round(effective_score(c)) for c, _t in works if c.health_score is not None]
+        working, checked = streams(works), streams(done)
+        at_format = streams((c, t) for c, t in works
+                            if verdict.key is not None and format_key(t) == verdict.key)
         out[e.id] = Summary(
-            carrying=len(mine), works=len(works), failed=len(done) - len(works),
+            carrying=len({stream_of.get(c.id, c.id) for c in mine}), works=len(working),
+            failed=len(checked - working),
             newest=max((t.test_ended_at for _c, t in done), default=None), quality=verdict,
-            at=sum(1 for k in keys if verdict.key is not None and k == verdict.key),
-            best=max(keys, key=_picture, default=None), health=max(scores, default=None))
+            at=len(at_format), best=max(keys, key=_picture, default=None), health=max(scores, default=None))
     return out
 
 

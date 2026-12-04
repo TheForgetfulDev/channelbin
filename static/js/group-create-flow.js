@@ -75,6 +75,12 @@ const CG_TOAST_MS = 12000;
 const cgWhen = (d) => `${fmtDateTz(d, { weekday: 'short', month: 'short', day: 'numeric' })} at ${fmtTimeTz(d)}`;
 const cgDeleteAt = (g) => (g && g.delete_at ? new Date(`${g.delete_at}Z`) : null);
 
+/* What a group made from a game holds, against its league page's count: the page counts a provider
+   stream once, and the group takes every account's copy (dev/changelog/1879). */
+const cgPickedWhy = (n, streams) => (streams == null || streams === n
+  ? `The ${n} channels carrying it live, the same ${n} its league page counts, healthiest first.`
+  : `The ${n} channels carrying it live, healthiest first: every account's copy of the ${streams} its league page counts.`);
+
 /* Words (case-insensitive) common to every selected name, in the first name's order. On a
    set of copies of one channel those common words ARE the channel, which is what the rule
    was written for; on an unrelated set they produce a word or two of noise, so a single
@@ -267,8 +273,7 @@ function openGroupCreateFlow(opts) {
       }) : '')
       + fieldRow({
         full: true, label: `Channels in it (${picked.length})`,
-        meta: (game ? `<p class="cg-picked-why">The ${picked.length} channels carrying it live, the same ${
-          picked.length} its league page counts, healthiest first.</p>` : '')
+        meta: (game ? `<p class="cg-picked-why">${cgPickedWhy(picked.length, game.streams)}</p>` : '')
           + `<div id="cg-picked-host">${cgPickedHtml(picked, formatOf, formats !== null)}</div>`,
       })
       + '</fieldset>'

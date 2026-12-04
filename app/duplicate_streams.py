@@ -222,6 +222,23 @@ def rerank(channel_ids, cfg=None) -> int:
     return _rerank_ids(db.session, ids, cfg)
 
 
+def stream_key():
+    """Which stream a channel row is, as a SQL expression over `Channel`: its cluster, or the
+    channel itself when it shares its key with nobody. Two rows with one value are one provider
+    stream however many accounts carry it; rows of one name on one account with different
+    provider stream ids are different streams and get different values. The one spelling of
+    the unit a game's counts are taken in (dev/changelog/1879)."""
+    return func.coalesce(Channel.duplicate_cluster_id, Channel.id)
+
+
+def stream_keys(channel_ids) -> dict:
+    """{channel id: stream_key()} for these channels, in one query (none for no ids)."""
+    ids = sorted({c for c in channel_ids if c is not None})
+    if not ids:
+        return {}
+    return dict(db.session.execute(select(Channel.id, stream_key()).where(Channel.id.in_(ids))).all())
+
+
 def same_stream_ids(channel_id) -> frozenset:
     """The other channels that are the same stream as `channel_id` (its cluster, less itself),
     read from the stored fold: what a play leaving a dead feed tries last, since a copy of a
