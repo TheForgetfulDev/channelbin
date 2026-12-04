@@ -2002,6 +2002,122 @@ class OneChannelCountTests(MatchCase):
         self.assertEqual(game_check.channel_list(event, {}, NOW)['note'], note)
 
 
+class ProviderStreamCountTests(MatchCase):
+    """dev/docs/BUGS.md 2026-12-04 @ 09:05:08 AM: a game's counts, its listings dialog and its walk
+    note counted every account's copy of one provider stream as its own channel (Abu Dhabi Grand
+    Prix Practice 2: 402 channel rows, 96 streams, the dialog saying "326 channels"). A stream is
+    the duplicate cluster, or the channel itself; three rows of one name on one account with
+    different provider stream ids are three streams (dev/changelog/1879)."""
+
+    TEAMS = 'Harborview Gulls at Ironvale Bears'
+
+    def setUp(self):
+        super().setUp()
+        from app import account_links, duplicate_streams
+        self.trust(self.football)
+        self.event = self.game(2, 1)
+        self.strong = [make_account(name=f'Strong {n}') for n in (2, 3, 5)]
+        db.session.commit()
+        self._urls = 0
+        # "CA: TSN 2 RAW": one provider stream on three accounts, a replay later on one copy.
+        self.tsn = [self.copy(a, 'CA: TSN 2 RAW', '1239040') for a in self.strong]
+        self.row('PFL Football', sub_title=self.TEAMS, start=KICKOFF + timedelta(hours=5), channel=self.tsn[2])
+        # "CA: TSN 2 (BK) RAW": three rows of one name on ONE account, three provider streams.
+        self.bk = [self.copy(self.strong[0], 'CA: TSN 2 (BK) RAW', str(sid)) for sid in (1239036, 1239037, 1239038)]
+        account_links.create_provider('Strong', [a.id for a in self.strong])
+        duplicate_streams.recompute()
+        db.session.commit()
+        self.run_match()
+
+    def copy(self, account, name, provider_stream_id):
+        self._urls += 1
+        ch = make_channel(account, name=name, provider_stream_id=provider_stream_id)
+        # A host per account, as a provider's resellers have, so no two copies share a URL key.
+        ch.stream_url = ch.raw_stream_url = f'http://{account.id}.example.test/live/u/p/{self._urls}.ts'
+        self.row('PFL Football', sub_title=self.TEAMS, start=KICKOFF, channel=ch)
+        return ch
+
+    def test_the_folded_copies_are_one_cluster_and_the_same_name_is_not(self):
+        db.session.expire_all()
+        clusters = {db.session.get(type(c), c.id).duplicate_cluster_id for c in self.tsn}
+        self.assertEqual(len(clusters), 1)
+        self.assertIsNotNone(clusters.pop())
+        self.assertEqual({db.session.get(type(c), c.id).duplicate_cluster_id for c in self.bk}, {None})
+
+    def test_the_counts_count_streams(self):
+        counts = sports_match.game_counts([self.event.id], NOW)[self.event.id]
+        self.assertEqual((counts['carrying'], counts['channels']), (4, 4))
+        self.assertEqual(sum(counts['kinds'].values()), counts['channels'])
+        self.assertEqual(len(sports_match.carrying_channel_ids(self.event.id, NOW)), 6,
+                         'a group made from the game still takes every copy')
+        # Listings are still counted one by one: six at kickoff and the replay.
+        self.assertEqual((counts['first'] + counts['unknown'], counts['replay']), (6, 1))
+
+    def test_the_dialog_has_one_row_per_stream_with_every_account_on_it(self):
+        found = sports_match.listing_sections(self.event.id, None, False, NOW)
+        counts = sports_match.game_counts([self.event.id], NOW)[self.event.id]
+        self.assertEqual((found['counts'], found['every']), (counts['kinds'], counts['channels']))
+        rows = [c for g in found['sections']['carrying'] for c in g['channels']]
+        self.assertEqual(len(rows), 4)
+        tsn = [r for r in rows if r['name'] == 'CA: TSN 2 RAW']
+        self.assertEqual(len(tsn), 1, 'one stream on three accounts is one row')
+        self.assertEqual(sorted(cp['account']['name'] for cp in tsn[0]['copies']),
+                         ['Strong 2', 'Strong 3', 'Strong 5'])
+        self.assertEqual(sorted(cp['channel_id'] for cp in tsn[0]['copies']), sorted(c.id for c in self.tsn))
+        self.assertEqual(sorted(tsn[0]['match_ids']),
+                         sorted(m.id for m in self.matches(self.event) if m.channel_id in {c.id for c in self.tsn}),
+                         "a row's Wrong match reaches every copy's listings, the replay included")
+        self.assertRegex(tsn[0]['also'], r'^Also listed as a replay at ')
+        self.assertEqual(tsn[0]['also'].count('replay'), 1)
+        bk = [r for r in rows if r['name'] == 'CA: TSN 2 (BK) RAW']
+        self.assertEqual(len(bk), 3, 'three streams of one name on one account stay three rows')
+        self.assertEqual(sorted(r['channel_id'] for r in bk), sorted(c.id for c in self.bk))
+        self.assertTrue(all(len(r['copies']) == 1 for r in bk))
+
+    def test_a_stream_marked_wrong_is_one_wrong_row(self):
+        for m in self.matches(self.event):
+            if m.channel_id in {c.id for c in self.tsn} and m.program_start_time == KICKOFF:
+                m.rejected_at = NOW
+        db.session.commit()
+        found = sports_match.listing_sections(self.event.id, None, False, NOW)
+        wrong_rows = [c for g in found['wrong'] for c in g['channels']]
+        self.assertEqual((len(wrong_rows), found['wrong_every']), (1, 1))
+        self.assertEqual(len(wrong_rows[0]['copies']), 3)
+
+    def test_the_cell_counts_streams(self):
+        from app import sports_view
+        counts = sports_match.game_counts([self.event.id], NOW)[self.event.id]
+        cell = sports_view._guide_cell(self.event, counts, None, NOW, KICKOFF + timedelta(days=1), NOW, None)
+        self.assertEqual(cell['text'], 'Live on 4 channels')
+
+    def test_the_walk_note_counts_streams(self):
+        from app import game_check
+        # A walk that takes one copy of each stream is the page's count exactly: no note.
+        one_each = [self.tsn[1]] + self.bk
+        self.assertEqual(game_check.walk_note(SimpleNamespace(channels=one_each, group_ids=frozenset()),
+                                              self.event, NOW), '')
+        stray = self.channel('Stray')
+        note = game_check.walk_note(SimpleNamespace(channels=list(self.tsn) + [stray], group_ids=frozenset()),
+                                    self.event, NOW)
+        self.assertEqual(note, 'The league page counts 4 channels carrying this game. 1 other channel is in the '
+                               'order a recording takes too. 3 other channels that list it are not in the order a '
+                               'recording takes.')
+
+    def test_event_channels_count_streams_too(self):
+        from app.database import SPORTS_MATCH_KIND_CHANNEL_NAME
+        for c in self.tsn:
+            db.session.add(SportsMatch(event_id=self.event.id, channel_id=c.id, kind=SPORTS_MATCH_KIND_CHANNEL_NAME,
+                                       strength=SPORTS_MATCH_STRONG, airing=SPORTS_AIRING_FIRST,
+                                       reason='Read from the channel\'s name: matched.'))
+        db.session.commit()
+        self.assertEqual(sports_match.name_counts([self.event.id])[self.event.id],
+                         {'channels': 1, 'live': 1, 'wrong': 0})
+        rows = sports_match.name_rows(self.event.id)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows[0]['copies']), 3)
+        self.assertEqual(len(rows[0]['match_ids']), 3)
+
+
 class TrustAndRunTests(MatchCase):
     def test_trust_counts_events_the_guide_identified(self):
         for day in range(12):

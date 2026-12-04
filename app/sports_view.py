@@ -1174,11 +1174,12 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
                 'sub_tip': '',
                 'also': f'Also named by {named}' if named else '',
                 'also_tip': (f'{counted(others, "other channel")}: {join_labels(_kind_words(c["kinds"]))}. None of '
-                             'them is one a recording takes. Open the listings for each one.'
+                             f'them is one a recording takes. {COUNTED_ONCE} Open the listings for each one.'
                              if others else ''),
                 'open': True, 'names_only': False,
-                # What Make a channel group puts in a group: the count this cell leads with
-                # (dev/changelog/1839). Every other state has none to offer.
+                # Whether Make a channel group has anything to put in a group (dev/changelog/1839):
+                # read only as yes or no, since the group takes every account's copy and this counts
+                # streams (dev/changelog/1879). Every other state has none to offer.
                 'carrying': carrying}
     if c and c['wrong']:
         return {'state': 'all_wrong', 'text': 'On 0 channels', 'open': True, 'also': also, 'names_only': False,
@@ -1291,23 +1292,32 @@ def _summary_badge(s):
     return None
 
 
+#: What a game's channel count counts, said wherever the count is explained: a provider stream on
+#: several accounts is one channel, as far as the duplicate fold knows them to be one
+#: (dev/changelog/1879).
+COUNTED_ONCE = ('Copies of one stream on several of your accounts count as one channel: the copies Show '
+                'duplicates folds in a channel search.')
+
+
 def summary_view(s, league_name: str, one: str, now: datetime) -> dict:
     """What a game's channel summary draws (dev/changelog/1838): the bar's three parts, its words,
     the quality badge, the best health and a tooltip saying what each one counts. Pure: everything
     it reads is in `s` (game_check.Summary)."""
     n = s.carrying
-    lines = [f'{counted(n, "channel")} {plural(n, "carries", "carry")} this {one} live.']
+    lines = [f'{counted(n, "channel")} {plural(n, "carries", "carry")} this {one} live. {COUNTED_ONCE}']
     if s.checked:
         rest = (f', and {s.unchecked} {plural(s.unchecked, "has", "have")} no result: never checked, or a check '
                 f'running now or stopped' if s.unchecked else '')
         lines.append(f'{s.works} worked on {plural(s.works, "its", "their")} latest health check, {s.failed} failed '
-                     f'{plural(s.failed, "its", "theirs")}{rest}. A latest check counts however long ago it ran; the '
-                     f'newest here ran {ago(s.newest, now)}.')
+                     f'{plural(s.failed, "its", "theirs")}{rest}. A channel on several accounts works when any of '
+                     f'them worked. A latest check counts however long ago it ran; the newest here ran '
+                     f'{ago(s.newest, now)}.')
     else:
         lines.append(('It has not been checked yet.' if n == 1 else 'None have been checked yet.')
                      + ' Run a health check to find out which work.')
     lead = f'Recording quality for {league_name}' if league_name else 'Recording quality'
-    lines.append(f'{lead}: {s.quality.words()}')
+    # The quality is judged over every copy, as a recording judges it, so its numbers count copies.
+    lines.append(f"{lead}, judged over every account's copy: {s.quality.words()}")
     if s.quality.key is not None and s.works:
         lines.append(f'{s.at} of the {s.works} that work measured it.')
     if s.health is not None:
@@ -1355,7 +1365,7 @@ def _section_intro(kind: str, n: int, unsure: int, at: str, until: str, started:
                 else f'Listed, not as a replay, and not over: this {one} has no time in your guide.')
         doubt = f' The guide does not mark {_those(unsure, n)} live or a replay.' if unsure else ''
         return (f'{when} A recording, an auto-record rule and a health check take the {one} from these, and the '
-                f'league page counts them.{doubt}')
+                f'league page counts them. {COUNTED_ONCE}{doubt}')
     if kind == sports_match.LISTING_LATER:
         return (f'Listed, but starting after {until}, {mins} minutes after {since}. Each one counts as carrying it '
                 f'once its start is {mins} minutes away.')
@@ -1390,8 +1400,7 @@ def listings_view(event, league, cfg: dict, now: datetime, tz, h24: bool) -> dic
                  'groups': found['sections'][kind]}
                 for kind in sports_match.LISTING_KINDS]
     return {'every': found['every'], 'sections': sections,
-            'wrong': {'count': len({ch['channel_id'] for g in found['wrong'] for ch in g['channels']}),
-                      'groups': found['wrong']},
+            'wrong': {'count': found['wrong_every'], 'groups': found['wrong']},
             'summary': summary_view(s, league.name if league is not None else '', one, now) if s else None,
             'one': one}
 

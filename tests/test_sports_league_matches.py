@@ -352,7 +352,9 @@ class ListingsAndWrongMatchTests(LeaguePageCase):
         self.assertEqual(data['tsdb_url'], 'https://www.thesportsdb.com/event/7001')
 
     def test_each_channel_links_to_its_page_and_names_its_account(self):
-        """The dialog links every channel and the account it is on (dev/changelog/1638)."""
+        """The dialog links every channel and the account it is on (dev/changelog/1638). A row is a
+        provider stream since dev/changelog/1879: each account carrying it is a copy, linked to that
+        account's channel page."""
         league, (soon_ev, _), ch, soon = seed_league()
         other = make_account(name='Second login', color='#a1b2c3')
         on_other = make_channel(other, name='Elsewhere', category_name='PFL Package')
@@ -365,13 +367,14 @@ class ListingsAndWrongMatchTests(LeaguePageCase):
         data = self.client.get(f'/api/sports/events/{soon_ev.id}/listings').get_json()
         rows = {c['name']: c for s in data['sections'] for g in s['groups'] for c in g['channels']}
         self.assertEqual(rows['Elsewhere']['url'], f'/channels/{on_other.id}')
-        self.assertEqual(rows['Elsewhere']['account'], {'id': other.id, 'name': 'Second login', 'color': '#a1b2c3',
-                                                        'url': f'/accounts/{other.id}'})
+        self.assertEqual(rows['Elsewhere']['copies'], [
+            {'channel_id': on_other.id, 'rows': 1, 'url': f'/channels/{on_other.id}',
+             'account': {'id': other.id, 'name': 'Second login', 'color': '#a1b2c3'}}])
         self.assertEqual(rows['Local 0']['account']['id'], ch[0].account_id)
-        self.assertEqual(rows['Local 0']['account']['url'], f'/accounts/{ch[0].account_id}')
+        self.assertEqual(rows['Local 0']['copies'][0]['url'], f'/channels/{ch[0].id}')
         name = data['names'][0]
-        self.assertEqual((name['url'], name['account']['name'], name['account']['url']),
-                         (f'/channels/{named.id}', 'Second login', f'/accounts/{other.id}'))
+        self.assertEqual((name['url'], name['account']['name'], name['copies'][0]['url']),
+                         (f'/channels/{named.id}', 'Second login', f'/channels/{named.id}'))
 
     def test_the_accounts_cost_no_query_per_channel(self):
         """CLAUDE.md, no hidden I/O in per-row loops: the account comes in the same query as its channel,
@@ -630,7 +633,8 @@ class LeaguePageScriptTests(unittest.TestCase):
         self.assertTrue(self.obs['closed'])
         self.assertEqual(self.obs['group_counts'], ['3 channels', '1 channel'])
         self.assertEqual(self.obs['intro'], 'Every channel whose guide listing names this game: 4 channels, each counted '
-                                            'once, under the first of these it fits.')
+                                            'once under the first of these it fits. Copies of one stream on several '
+                                            'of your accounts are one channel, with a pill for each account.')
         self.assertIn('Nothing is recorded, cancelled or deleted', self.obs['wrong_tip'])
 
     def test_the_sections_lead_with_the_carrying_channels_and_their_summary(self):
@@ -674,13 +678,14 @@ class LeaguePageScriptTests(unittest.TestCase):
 
     def test_every_channel_links_its_page_and_names_its_account_linked(self):
         """dev/changelog/1638: a listing's channel and an event channel each link to the channel page,
-        with the account it is on beside it, linked to the account page."""
-        listed, (slot_id, slot_name, slot_acct) = self.linked
+        with the account it is on beside it. A row is a provider stream since dev/changelog/1879, so
+        each account's pill opens that account's copy of the channel."""
+        listed, (slot_id, slot_name, _slot_acct) = self.linked
         self.assertEqual(self.obs['channel_links'], [
-            {'name': name, 'href': f'/channels/{cid}', 'account': 'Test M3U', 'account_href': f'/accounts/{acct}'}
-            for cid, name, acct in listed])
+            {'name': name, 'href': f'/channels/{cid}', 'account': 'Test M3U', 'account_href': f'/channels/{cid}'}
+            for cid, name, _acct in listed])
         self.assertEqual(self.obs['name_links'], [
-            {'name': slot_name, 'href': f'/channels/{slot_id}', 'account': 'Slots', 'account_href': f'/accounts/{slot_acct}'}])
+            {'name': slot_name, 'href': f'/channels/{slot_id}', 'account': 'Slots', 'account_href': f'/channels/{slot_id}'}])
 
     def test_names_are_removed_added_and_a_suggestion_accepted(self):
         puts = [p['body']['terms'] for p in self.obs['term_puts']]

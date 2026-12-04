@@ -537,7 +537,8 @@ def _ids(raw):
 def event_listings(event_id):
     """The listings dialog (dev/changelog/1845): every channel whose guide listing names this event,
     each once, in a section per kind of listing (sports_view.listings_view()), the listings marked a
-    wrong match, and the event channels whose names name it."""
+    wrong match, and the event channels whose names name it. A row is a provider stream, with every
+    account carrying it (dev/changelog/1879)."""
     from datetime import datetime
     from ..config import load_config
     from ..database import SportsEvent, SportsLeague
@@ -553,7 +554,9 @@ def event_listings(event_id):
     groups = [g for sec in view['sections'] for g in sec['groups']] + view['wrong']['groups']
     for row in [c for g in groups for c in g['channels']] + names:
         row['url'] = url_for('channels.channel_detail', channel_id=row['channel_id'])
-        row['account']['url'] = url_for('accounts.account_detail', account_id=row['account']['id'])
+        # A row is a provider stream: each account's pill opens that account's copy of it.
+        for copy in row['copies']:
+            copy['url'] = url_for('channels.channel_detail', channel_id=copy['channel_id'])
     return jsonify({'success': True, **view, 'names': names,
                     'skipped': sports_match.skipped_listings(event_id, tz, h24, one=view['one']),
                     'league': league.name if league is not None else '',
@@ -610,8 +613,9 @@ def event_channels(event_id):
     return jsonify({
         'success': True, 'game': listed['game'], 'one': one, 'channels': listed['channels'],
         'note': listed['note'],
-        # What Make a channel group would put in a group: the count the league page leads with, which
-        # the walk above can differ from (dev/changelog/1839).
+        # What Make a channel group would put in a group, read as yes or no: the copies carrying it,
+        # which the walk above can differ from (dev/changelog/1839). The league page counts them
+        # by stream (dev/changelog/1879).
         'carrying': len(sports_match.carrying_channel_ids(event.id, datetime.utcnow())),
         # The league's two quality choices over this game's channels (app/game_quality.py,
         # dev/changelog/1807), and where they are set.
@@ -677,7 +681,8 @@ def event_check_setup(event_id):
 @sports_bp.route('/api/sports/events/<int:event_id>/group')
 def event_group_offer(event_id):
     """What Make a channel group opens the New channel group flow on (dev/changelog/1839, mockup
-    73): the channels carrying the game, the count its league page leads with, healthiest first;
+    73): the channels carrying the game, each copy whose own listing carries it, healthiest first,
+    with how many streams its league page counts them as;
     the name the group starts with; the explainer in the sport's word; when the game ends (the
     latest end among those listings, read once, where a delete date starts); and what the flow's
     health check screen offers. 409 when nothing carries the game. Reads only."""
@@ -688,6 +693,7 @@ def event_group_offer(event_id):
     from ..check_window import format_window_label
     from ..config import load_config
     from ..database import Account, Channel, HealthCheckProfile, SportsEvent, UserPref
+    from ..duplicate_streams import stream_keys
     from ..sports_match import carrying_ends
     from ..tz_utils import to_local
     from .channels import GROUP_INTRO_SEEN_PREF
@@ -724,6 +730,9 @@ def event_group_offer(event_id):
                 f"league's usual channels between {one}s."),
         'end': iso_or_none(end),
         'channels': rows,
+        # How many of them the league page counts: it counts a provider stream once, and the group
+        # takes every account's copy (dev/changelog/1879).
+        'streams': len(set(stream_keys(ends).values())),
         'intro_seen_version': (json.loads(intro.value) if intro and intro.value else 0),
         'check': {
             'profiles': health_check_profile_payload(

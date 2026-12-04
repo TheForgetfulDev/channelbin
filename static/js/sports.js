@@ -555,8 +555,15 @@
   /* ---- Listings on your guide, Wrong match (app/sports_match.py, mockup 51) ---------------- */
   const leagueId = () => Number((document.getElementById('sp-actionbar') || {}).dataset.league);
 
-  /* A matched channel: its name linking to its channel page, and the account it is on. */
-  const channelHtml = (c) => `<a class="name-link" href="${escHtml(c.url)}">${escHtml(c.name)}</a> ${accountPill(c.account)}`;
+  /* A matched channel, which is one provider stream (dev/changelog/1879): its name linking to its
+     lead copy's channel page, then a pill per account carrying it, each opening that account's copy. */
+  const copyPill = (cp) => {
+    const tip = cp.rows > 1
+      ? `${cp.rows} channels on ${cp.account.name} are this stream. This opens the first.`
+      : `This channel on ${cp.account.name}.`;
+    return `<span class="tip-plain" data-tip="${escHtml(tip)}">${accountPill({ ...cp.account, url: cp.url })}</span>`;
+  };
+  const channelHtml = (c) => `<a class="name-link" href="${escHtml(c.url)}">${escHtml(c.name)}</a> <span class="sp-copies">${c.copies.map(copyPill).join('')}</span>`;
 
   /* The Wrong match tooltip: what marking a group or a channel does, said once on the button. */
   const WRONG_TIP = 'These listings no longer count anywhere: the count on the league page, the live airing, the guide\'s time, and anything that later uses this match, such as a recording\'s details or an auto-record rule. Nothing is recorded, cancelled or deleted, and Undo puts them back. ChannelBin reads what the listing says. It cannot see what the channel shows.';
@@ -599,10 +606,10 @@
      reason comes without its "Read from the channel's name" clause, which the intro says once. */
   function namesHtml(names, one) {
     if (!names.length) return '';
-    const rows = names.map((n) => {
+    const rows = names.map((n, ni) => {
       const act = n.wrong
-        ? `<span class="sp-rej">Wrong match</span><button class="btn btn-sm" data-wrong="0" data-match="${n.id}">Undo</button>`
-        : `<button class="btn btn-sm" data-wrong="1" data-match="${n.id}">Wrong match</button>`;
+        ? `<span class="sp-rej">Wrong match</span><button class="btn btn-sm" data-wrong="0" data-name-row="${ni}">Undo</button>`
+        : `<button class="btn btn-sm" data-wrong="1" data-name-row="${ni}">Wrong match</button>`;
       const badge = n.badge ? ` <span class="badge ${n.badge[0]}">${escHtml(n.badge[1])}</span>` : '';
       return `<div class="sp-chan sp-ename${n.wrong ? ' rejected' : ''}"><span class="sp-cname">${channelHtml(n)}${badge}<span class="sp-cat">${escHtml(n.category)}</span><span class="sp-why">${escHtml(n.why)}</span></span><span class="sp-cact">${previewButton({ channelId: n.channel_id, name: n.name })}${act}</span></div>`;
     }).join('');
@@ -638,7 +645,7 @@
     const opened = new Set();
     const modal = buildModal({
       title: namesOnly ? `${name}: event channels naming it` : `${name}: where it is in your guide`,
-      panelClass: 'modal-xwide',
+      panelClass: 'sp-listings-dialog',
       body: '<div class="sp-dialog-body"><p class="sp-intro">Loading&hellip;</p></div>',
       footer: [{ label: 'Close', class: 'btn' }],
       onClose: () => { if (changed) refresh(); },
@@ -656,7 +663,7 @@
       const foot = `<p class="sp-foot">Is it wrong on TheSportsDB itself, like its time or teams? <a href="${escHtml(data.tsdb_url)}" target="_blank" rel="noopener">Edit it on TheSportsDB ${icon('forward')}</a></p>`;
       const parts = [];
       if (data.every) {
-        parts.push(`<p class="sp-intro">Every channel whose guide listing names this ${escHtml(data.one)}: <strong>${counted(data.every, 'channel')}</strong>, each counted once, under the first of these it fits.</p>`);
+        parts.push(`<p class="sp-intro">Every channel whose guide listing names this ${escHtml(data.one)}: <strong>${counted(data.every, 'channel')}</strong>, each counted once under the first of these it fits. Copies of one stream on several of your accounts are one channel, with a pill for each account.</p>`);
         data.sections.forEach((sec, i) => {
           if (i && !sec.count) return;
           const lead = i === 0 && sec.count
@@ -692,8 +699,9 @@
       const btn = e.target.closest('[data-wrong]');
       if (!btn) return;
       let ids;
-      // A group's ids are every listing of its wording, and a channel's every listing its row
-      // names (sports_match.listing_sections()), so no listing is out of a Wrong match's reach.
+      // A group's ids are every listing of its wording, and a row's every listing of every copy
+      // it names (sports_match.listing_sections(), name_rows()), so no listing is out of a Wrong
+      // match's reach.
       if (btn.dataset.group !== undefined) {
         const [where, gi] = btn.dataset.group.split(':');
         ids = groupsOf(where)[Number(gi)].match_ids;
@@ -701,7 +709,7 @@
         const [where, gi, ci] = btn.dataset.row.split(':');
         ids = groupsOf(where)[Number(gi)].channels[Number(ci)].match_ids;
       } else {
-        ids = [Number(btn.dataset.match)];
+        ids = data.names[Number(btn.dataset.nameRow)].match_ids;
       }
       const wrong = btn.dataset.wrong === '1';
       btn.disabled = true;

@@ -106,6 +106,18 @@ class GroupOfferTests(Case):
         self.assertIn('<template id="cc-schedule-fields">', d['check']['schedule_fields'])
         self.assertIn('profiles', d['check'])
 
+    def test_names_the_streams_the_league_page_counts(self):
+        """dev/docs/BUGS.md 2026-12-04 @ 09:05:08 AM: the group takes every account's copy of a
+        stream and the league page counts the stream once, so the flow is told both numbers."""
+        ev = self.game(self.league())
+        a, b, c = self.channel(70), self.channel(60), self.channel(50)
+        b.duplicate_cluster_id = a.duplicate_cluster_id = a.id
+        for ch in (a, b, c):
+            make_guide_match(ev, ch, start=self.kickoff)
+        db.session.commit()
+        d = self.client.get(f'/api/sports/events/{ev.id}/group').get_json()
+        self.assertEqual((len(d['channels']), d['streams']), (3, 2))
+
     def test_the_word_is_the_sports(self):
         lg = self.league(sport='Motorsport', name='Pretend Racing Series')
         ev = self.game(lg, matchup=False)

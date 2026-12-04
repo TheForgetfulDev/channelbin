@@ -171,6 +171,42 @@ class CountsTests(SummaryCase):
         self.assertTrue(all(s.works == 3 for s in big.values()))
 
 
+
+class ProviderStreamTests(SummaryCase):
+    """dev/docs/BUGS.md 2026-12-04 @ 09:05:08 AM: the summary counted each account's copy of one
+    provider stream as its own channel ("None of the 276 checked yet" for 96 streams). It counts
+    streams now, and a stream works when any copy's latest check worked (dev/changelog/1879)."""
+
+    def copies(self, n):
+        """`n` carriers that are one stream, as the duplicate fold stores it."""
+        chans = [self.carrier() for _ in range(n)]
+        for ch in chans:
+            ch.duplicate_cluster_id = chans[0].id
+        db.session.flush()
+        return chans
+
+    def test_copies_of_one_stream_are_one_channel(self):
+        one = self.copies(3)
+        other = self.copies(2)
+        self.carrier()
+        self.check(one[0], 'FAILED')
+        self.check(one[1], 'COMPLETED', '1920x1080', 60)
+        self.check(other[0], 'FAILED')
+        self.check(other[1], 'FAILED')
+        s = self.summary(FMT)
+        self.assertEqual((s.carrying, s.works, s.failed, s.unchecked), (3, 1, 1, 1))
+        self.assertEqual(s.at, 1)
+        self.assertEqual(sports_view._summary_counts(s), '1 works, 1 failed, 1 not checked')
+        tip = sports_view.summary_view(s, self.league.name, 'game', self.now)['tip']
+        self.assertIn(sports_view.COUNTED_ONCE, tip)
+        self.assertIn('works when any of them worked', tip)
+
+    def test_nothing_checked_counts_streams(self):
+        self.copies(4)
+        self.carrier()
+        self.assertEqual(sports_view._summary_counts(self.summary()), 'None of the 2 checked yet')
+
+
 class QualityTests(SummaryCase):
     def test_channels_working_at_the_chosen_format_are_counted(self):
         for res, fps in (('1920x1080', 60), ('1920x1080', 60), ('1280x720', 60)):
@@ -231,7 +267,8 @@ class WordsTests(SummaryCase):
         self.assertEqual(v['segs'], [('pass', 1), ('fail', 1), ('untested', 2)])
         self.assertEqual(v['health'], 91)
         self.assertIn('however long ago it ran; the newest here ran 1 hour ago', v['tip'])
-        self.assertIn('Recording quality for Pretend Hockey League: A format you choose', v['tip'])
+        self.assertIn("Recording quality for Pretend Hockey League, judged over every account's copy: A format you "
+                      'choose', v['tip'])
         self.assertIn('1 of the 1 that work measured it.', v['tip'])
         self.assertIn('Best health 91', v['tip'])
 
