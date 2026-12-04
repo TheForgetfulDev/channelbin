@@ -68,8 +68,8 @@ class DeferralDuringARunTests(_Case):
 
     def test_a_run_defers_every_test_to_its_own_settle_pass(self):
         ch = self._channel('Feed 0', HD)
-        with mock.patch.object(channel_tester, 'run_channel_test') as spy:
-            channel_tester._run_channel_loop(self.t.app, [ch], 0, job_id=7)
+        with mock.patch.object(channel_tester, 'run_channel_test', return_value=None) as spy:
+            channel_tester._run_channel_loop(self.t.app, [[ch]], 0, job_id=7)
         self.assertTrue(spy.call_args.kwargs.get('defer_group_format'),
                         'a test inside a run must leave its groups to the run-end settle')
 

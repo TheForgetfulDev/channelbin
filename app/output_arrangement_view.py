@@ -383,7 +383,7 @@ def _measured(member, ch, ctx: dict, checks_off: bool = False) -> dict:
     if ch is None:
         # A channel group with no channel it could play from: nothing was measured for it.
         return {'score': None, 'format': '', 'format_sort': None, 'checked': '', 'checked_sort': None,
-                'checked_ok': False, 'checks_off': False, 'miss': {}}
+                'checked_ok': False, 'checked_on': '', 'checks_off': False, 'miss': {}}
     last, passed = ctx['dyn_last'].get(ch.id), ctx['dyn_passed'].get(ch.id)
     height = picture_height(passed.resolution) if passed is not None else None
     fps = round(passed.fps) if passed is not None and passed.fps else None
@@ -397,6 +397,8 @@ def _measured(member, ch, ctx: dict, checks_off: bool = False) -> dict:
         'checked': ctx['dyn_when'](last.test_ended_at) if last is not None else '',
         'checked_sort': last.test_ended_at.isoformat() if last is not None else None,
         'checked_ok': last is not None and last.status == TEST_STATUS_COMPLETED,
+        # The account whose copy of this stream the check ran on, '' when it ran on this row.
+        'checked_on': ctx.get('dyn_checked_on', {}).get(ch.id, ''),
         'checks_off': checks_off or not ch.test_enabled,
         'miss': misses,
     }
@@ -536,6 +538,16 @@ def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
     ctx.update(dyn_bar=bar_of(dyn), dyn_when=check_time_words(ctx['tz'], ctx['h24']),
                dyn_last=latest_finished_tests_by_channel(ids),
                dyn_passed=latest_finished_tests_by_channel(ids, passed_only=True))
+    from .database import Account
+    # A channel whose latest check ran on another account's copy of its stream says which
+    # account (app/test_lookup.py). One query per 900 copies that stood in.
+    stood_in = {cid: t.channel_id for cid, t in ctx['dyn_last'].items() if t.channel_id != cid}
+    names, others = {}, sorted(set(stood_in.values()))
+    for start in range(0, len(others), 900):
+        names.update(db.session.query(Channel.id, Account.name)
+                     .join(Account, Account.id == Channel.account_id)
+                     .filter(Channel.id.in_(others[start:start + 900])).all())
+    ctx['dyn_checked_on'] = {cid: names.get(other, '') for cid, other in stood_in.items()}
     order = {r.feed_id: n for n, r in enumerate(rows)}
     items = []
     for member, ch in found:

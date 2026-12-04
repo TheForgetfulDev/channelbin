@@ -426,18 +426,109 @@ def _note_check_ended():
                     'hourly refresh covers it', exc_info=True)
 
 
-def _run_channel_loop(app, channels, wait_sec, job_id=None, test_duration_sec=None):
-    """Inner loop: iterate through channels, calling run_channel_test for each.
+def _pick_for_stream(app, target_ids, never):
+    """stream_tests.pick() for one stream's targets, in its own short context."""
+    with app.app_context():
+        from .config import load_config
+        from .stream_tests import pick
+        return pick(target_ids, load_config(), never)
 
-    Called by run_on_demand_test_job for custom and system jobs alike.
+
+def _show_testing(choice):
+    """Point the live status at the row about to be tested. The caller holds _lock."""
+    _state.current_phase = 'testing'
+    _state.current_channel_id = choice.channel_id
+    _state.current_channel_name = choice.name
+    _state.current_channel_url = choice.stream_url
+    _state.current_test_started_at = None
+    _state.current_test_drop_count = 0
+    _state.current_test_screenshot_path = None
+    _state.current_live_bytes = 0
+    _state.current_connect_attempt = 0
+
+
+def _second_test(app, first_test_id, target_ids, wait_sec, job_id, never):
+    """The one more test a stream gets, on another account's copy, when its test failed for
+    a reason that is the account's or not yet anyone's (stream_tests.needs_second,
+    DESIGN-provider-streams.md 4.3), and the settling of the pair. Never a third: this runs
+    once per stream and tests one row. Says what it did, and why not when it did nothing."""
+    with app.app_context():
+        from . import db
+        from .config import load_config
+        from .database import ChannelTest
+        from .stream_tests import needs_second, second_pick
+        first = db.session.get(ChannelTest, first_test_id)
+        if first is None or not needs_second(first):
+            return
+        choice = second_pick(first.channel_id, target_ids, load_config(), never)
+    if choice is None:
+        _append_log('INFO', 'That failure could be the stream\'s or one account\'s, and no copy '
+                            'on another account can take a test now to tell which. It stays '
+                            'on this copy.')
+        return
+    with _lock:
+        if _state.stop_requested:
+            return
+        _state.current_phase = 'waiting'
+        _state.current_channel_id = None
+        _state.next_channel_name = choice.name
+        _state.next_channel_id = choice.channel_id
+        _state.wait_started_at = datetime.utcnow()
+        _state.wait_duration_seconds = float(wait_sec)
+    _append_log('INFO', choice.why)
+    _append_log('INFO', f'Waiting {wait_sec}s before that test…')
+    _interruptible_sleep(wait_sec)
+    with _lock:
+        _state.wait_started_at = None
+        _state.wait_duration_seconds = None
+        if _state.stop_requested:
+            return
+        _show_testing(choice)
+    _append_log('INFO', f'URL: {mask_creds(choice.stream_url)}')
+    second_id = run_channel_test(app, choice.channel_id, job_id=job_id, defer_group_format=True)
+    if second_id is None:
+        _append_log('INFO', 'That test did not run, so nothing was learned. The first failure '
+                            'stays on its own copy.')
+        return
+    with app.app_context():
+        from . import db
+        from .config import load_config
+        from .db_utils import retry_on_locked
+        from .stream_tests import SETTLED_WORDS, settle
+        cfg = load_config()
+
+        @retry_on_locked()
+        def _settle_and_commit():
+            found = settle(first_test_id, second_id, cfg)
+            db.session.commit()
+            return found
+
+        _append_log('INFO', SETTLED_WORDS[_settle_and_commit()])
+
+
+def _run_channel_loop(app, streams, wait_sec, job_id=None, test_duration_sec=None,
+                      never=frozenset()):
+    """Inner loop: one test for each provider stream among a check's targets.
+
+    Called by run_on_demand_test_job for custom and system jobs alike. `streams` is
+    stream_tests.fold() over the targets: each entry is the target rows that are one stream
+    (a list of one for a channel no other account carries). The row to test is picked when
+    the stream's turn comes (stream_tests.pick), since an account free when the run began
+    may not be an hour in; the rows not tested read the same test through
+    app/test_lookup.py. The run's total and its progress count streams. `never` is the ids
+    the check lists and skips (a Health check switch a person turned off), which are never
+    tested in a target's place.
 
     test_duration_sec is the job's resolved per-channel test length. Together with
     wait_sec it is what one channel is expected to cost, which is the denominator the
     ETA measures itself against; it falls back to the configured default so a caller
-    that does not resolve settings still gets a usable estimate.
+    that does not resolve settings still gets a usable estimate. A stream's second test
+    (_second_test) is not in that plan: the estimate corrects itself against the measured
+    rate.
     """
     global _eta_smoother
-    n = len(channels)
+    n = len(streams)
+    rows = sum(len(s) for s in streams)
     if test_duration_sec is None:
         test_duration_sec = config_default('channel_testing.test_duration_seconds')
     with _lock:
@@ -446,32 +537,46 @@ def _run_channel_loop(app, channels, wait_sec, job_id=None, test_duration_sec=No
         _eta_smoother = EtaSmoother(float(n))
 
     _append_log('INFO', f'Starting run - {n} channel{"s" if n != 1 else ""} to test')
-    log.info('Starting channel test run: %d channels', n)
+    if rows != n:
+        _append_log('INFO', f'The {rows} channels listed are {n} provider streams: a stream '
+                            f'several accounts carry is tested once, and its other copies '
+                            f'read that test.')
+    log.info('Starting channel test run: %d streams over %d channel rows', n, rows)
 
-    for i, ch in enumerate(channels):
+    for i, targets in enumerate(streams):
         with _lock:
             if _state.stop_requested:
                 log.info('Channel test run cancelled after %d/%d channels', i, n)
                 _append_log('WARN', f'Run stopped by user after {i}/{n} channels')
                 return False  # cancelled
 
-            _state.current_phase = 'testing'
-            _state.current_channel_id = ch.id
-            _state.current_channel_name = ch.name
-            _state.current_channel_url = ch.stream_url
-            _state.current_test_started_at = None
-            _state.current_test_drop_count = 0
-            _state.current_test_screenshot_path = None
-            _state.current_live_bytes = 0
-            _state.current_connect_attempt = 0
+        target_ids = [t.id for t in targets]
+        ch = _pick_for_stream(app, target_ids, never)
+        test_id = None
+        if ch is None:
+            _append_log('WARN', f'[{i + 1}/{n}] {targets[0].name} is no longer in the channel '
+                                f'list - not tested')
+        else:
+            with _lock:
+                _show_testing(ch)
 
-        log.info('Testing channel %d/%d: %s (id=%d)', i + 1, n, ch.name, ch.id)
-        _append_log('INFO', f'[{i + 1}/{n}] Testing: {ch.name}')
-        _append_log('INFO', f'URL: {mask_creds(ch.stream_url)}')
+            log.info('Testing channel %d/%d: %s (id=%d)', i + 1, n, ch.name, ch.channel_id)
+            _append_log('INFO', f'[{i + 1}/{n}] Testing: {ch.name}')
+            if ch.why:
+                _append_log('INFO', ch.why)
+            if len(targets) > 1:
+                others = len(targets) - 1
+                _append_log('INFO', f'Same stream as {others} other listed '
+                                    f'channel{"s" if others != 1 else ""}: tested once, on '
+                                    f'account "{ch.account_name}"')
+            _append_log('INFO', f'URL: {mask_creds(ch.stream_url)}')
 
-        # defer_group_format: a run settles its groups' formats once at the end, over a
-        # complete test map - see _settle_group_formats (dev/changelog/934).
-        run_channel_test(app, ch.id, job_id=job_id, defer_group_format=True)
+            # defer_group_format: a run settles its groups' formats once at the end, over a
+            # complete test map - see _settle_group_formats (dev/changelog/934).
+            test_id = run_channel_test(app, ch.channel_id, job_id=job_id, defer_group_format=True)
+
+        if test_id is not None:
+            _second_test(app, test_id, target_ids, wait_sec, job_id, never)
 
         with _lock:
             _state.completed_channels = i + 1
@@ -489,12 +594,12 @@ def _run_channel_loop(app, channels, wait_sec, job_id=None, test_duration_sec=No
             return False  # cancelled
 
         if i < n - 1:
-            next_ch = channels[i + 1]
+            next_ch = streams[i + 1][0]
             with _lock:
                 _state.current_phase = 'waiting'
                 _state.current_channel_id = None
-                _state.last_channel_name = ch.name
-                _state.last_channel_id = ch.id
+                _state.last_channel_name = ch.name if ch is not None else targets[0].name
+                _state.last_channel_id = ch.channel_id if ch is not None else targets[0].id
                 _state.next_channel_name = next_ch.name
                 _state.next_channel_id = next_ch.id
                 _state.current_channel_name = ''
@@ -871,6 +976,8 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
         return
 
     channels = []
+    streams = []
+    skipped_ids = set()
     wait_sec = 180
     completed = False
     skipped = False
@@ -937,10 +1044,16 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
 
             if check_owner.kind(job) == check_owner.OWNER_NONE:
                 log.error('run_on_demand_test_job: job %d has no group and no category', job_id)
-            candidates = check_owner.run_channels(job)
+            listed, skipped_ids = check_owner.target_lists(job)
+            candidates = [ch for ch in listed if ch.id not in skipped_ids]
             subset_set = set(channel_id_subset) if channel_id_subset is not None else None
             channels = [ch for ch in candidates
                         if subset_set is None or ch.id in subset_set]
+            # One test per provider stream (DESIGN-provider-streams.md 6.1). Folded after
+            # the subset: a resume names the rows still owed, and a row whose stream was
+            # answered through another copy is not among them.
+            from .stream_tests import fold
+            streams = fold(channels)
         # Phase 1 context closed - connection released; channel objects are now
         # detached but their column attributes (id, name, stream_url) are intact.
 
@@ -955,8 +1068,9 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
             # run_channel_test() opens its own short-lived context per channel,
             # so there are no nested/concurrent sessions to cause lock conflicts.
             loop_started = datetime.utcnow()
-            completed = _run_channel_loop(app, channels, wait_sec, job_id=job_id,
-                                          test_duration_sec=test_duration_sec)
+            completed = _run_channel_loop(app, streams, wait_sec, job_id=job_id,
+                                          test_duration_sec=test_duration_sec,
+                                          never=frozenset(skipped_ids))
 
     finally:
         # ── Phase 3: save final status + clear module state ───────────────────
@@ -1033,9 +1147,17 @@ def _settle_group_formats(app, tested_channel_ids):
             streak_threshold = cfg.get('channel_testing', {}).get(
                 'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
             window_days = bitrate_window_days(cfg)
-            groups = {m.group for m in ChannelGroupMember.query.filter(
-                ChannelGroupMember.channel_id.in_(list(tested_channel_ids))).all()
-                if m.group is not None}
+            # A test of one row is the format of every copy of its stream
+            # (app/test_lookup.py), so a group that holds any of them has new data.
+            from .test_lookup import stream_rows
+            measured = set(tested_channel_ids)
+            for rows in stream_rows(measured).values():
+                measured.update(rows)
+            groups = set()
+            for start in range(0, len(measured), 900):
+                groups.update(m.group for m in ChannelGroupMember.query.filter(
+                    ChannelGroupMember.channel_id.in_(sorted(measured)[start:start + 900])).all()
+                    if m.group is not None)
         except Exception:
             log.exception('format strategy: could not resolve the groups for this run')
             return
@@ -1601,7 +1723,9 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
     ends the run. Stops once `plan` (game_check.Plan) has what it looks for, after its ceiling of
     checks, when `out_of_time()` says the connection must be left free, when `yield_to()` says a
     recording's check or a health check wants the tester soon, or when a person presses Stop. A
-    channel that passed within game_check.RECENT_PASS is counted, not checked; an account that
+    channel that passed within game_check.RECENT_PASS is counted, not checked; a channel that is
+    the same provider stream as one this pass already checked takes that answer when it was
+    about the stream (game_check.covered_turn) and is not checked either; an account that
     refuses a connection is skipped with its other channels. Each test runs on `settings` (a
     health check profile's, resolve_health_check_settings()) or the global ones, and is stamped
     with `recording_id` (None for a game nobody's recording is being checked for).
@@ -1645,6 +1769,12 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
             pending.pop(0)
             p.turns.append(gc.Turn(cand, gc.OUTCOME_RECENT, rank=rank))
             continue
+        if cand.answered_by is not None:
+            # The same stream as a channel this pass just checked, whose answer was about the
+            # stream: it takes that answer, and no connection is opened to learn it again.
+            pending.pop(0)
+            p.turns.append(gc.covered_turn(cand, rank))
+            continue
         if cand.account_id in refused:
             pending.pop(0)
             continue
@@ -1658,7 +1788,8 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
         rest_left, pick = min((max(wait_seconds - (now - rested_at[c.account_id]), 0)
                                if c.account_id in rested_at else 0, i)
                               for i, (_r, c) in enumerate(pending)
-                              if not c.recent_pass and c.account_id not in refused)
+                              if not c.recent_pass and c.answered_by is None
+                              and c.account_id not in refused)
         rank, cand = pending.pop(pick)
         if rest_left > 0:
             _interruptible_sleep(rest_left)
@@ -1689,6 +1820,7 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
         turn = _game_check_turn(app, cand, test_id, recording_id, cfg)
         turn.rank = rank
         p.turns.append(turn)
+        p.note_stream(turn, pending)
         _judge()
         with _lock:
             _state.completed_channels += 1
@@ -1905,7 +2037,8 @@ def _refusal_words(app, cand) -> str:
 def _game_check_turn(app, cand, test_id: int, recording_id: int, cfg: dict):
     """What one finished check came to, with the test stamped as the recording's."""
     from . import game_check as gc
-    from .database import Channel, ChannelTest, TEST_STATUS_COMPLETED, TEST_STATUS_FAILED
+    from .database import (Channel, ChannelTest, SCOPE_STREAM, TEST_STATUS_COMPLETED,
+                           TEST_STATUS_FAILED)
     from .db_utils import retry_on_locked
     with app.app_context():
         from . import db
@@ -1918,19 +2051,19 @@ def _game_check_turn(app, cand, test_id: int, recording_id: int, cfg: dict):
                 return None
             t.pre_check_recording_id = recording_id
             db.session.commit()
-            return t.status, t.error_detail
+            return t.status, t.error_detail, t.scope == SCOPE_STREAM
         found = _stamp()
         if found is None:
             return gc.Turn(cand, gc.OUTCOME_CANCELLED, 'its result was not kept', test_id)
-        status, error = found
+        status, error, stream_fact = found
         if status == TEST_STATUS_COMPLETED:
-            return gc.Turn(cand, gc.OUTCOME_PASSED, '', test_id)
+            return gc.Turn(cand, gc.OUTCOME_PASSED, '', test_id, stream_fact=stream_fact)
         if status == TEST_STATUS_FAILED:
             test = db.session.get(ChannelTest, test_id)
             channel = db.session.get(Channel, cand.channel_id)
             reason = (channel_failing_reason(test, channel, cfg)
                       if channel is not None and test is not None else None) or error or ''
-            return gc.Turn(cand, gc.OUTCOME_FAILED, reason, test_id)
+            return gc.Turn(cand, gc.OUTCOME_FAILED, reason, test_id, stream_fact=stream_fact)
         # CANCELLED: a recording took the connection mid-check, or a person pressed Stop. Not
         # the channel's verdict.
         return gc.Turn(cand, gc.OUTCOME_CANCELLED, error or '', test_id)
@@ -2780,9 +2913,16 @@ def _recheck_group_format(app, channel_id: int):
             # Hoisted once for this channel's groups (CLAUDE.md no-hidden-I/O-in-loops).
             streak_threshold = load_config().get('channel_testing', {}).get(
                 'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
-            # A channel may be in several groups now - re-evaluate each one.
-            for m in ch.group_memberships:
-                evaluate_and_reconcile_group(m.group, streak_threshold)
+            # A channel may be in several groups now - re-evaluate each one, and each group
+            # that holds another copy of its stream, whose format this test also is
+            # (app/test_lookup.py).
+            from .database import ChannelGroupMember
+            from .test_lookup import stream_rows
+            rows = stream_rows([channel_id]).get(channel_id, [channel_id])
+            groups = {m.group for m in ChannelGroupMember.query.filter(
+                ChannelGroupMember.channel_id.in_(rows)).all() if m.group is not None}
+            for group in sorted(groups, key=lambda g: g.id):
+                evaluate_and_reconcile_group(group, streak_threshold)
         except Exception:
             log.exception('group format re-check failed for channel %d', channel_id)
 

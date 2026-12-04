@@ -4468,6 +4468,18 @@ def _m169_observation_scope(conn, cur):
     conn.commit()
 
 
+def _m170_test_confirms(conn, cur):
+    """channel_tests.confirms_test_id: the earlier test a health check's second test, on
+    another account's copy of the stream, was run to settle
+    (dev/docs/DESIGN-provider-streams.md 4.3, dev/changelog/1884). No backfill and no
+    obligation to register (dev/changelog/686): NULL is "not a confirming test", true of
+    every test before this step. Re-runnable from the top."""
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(channel_tests)').fetchall()}
+    if cols and 'confirms_test_id' not in cols:
+        cur.execute('ALTER TABLE channel_tests ADD COLUMN confirms_test_id INTEGER')
+    conn.commit()
+
+
 def _m163_channel_group_delete_at(conn, cur):
     """channel_groups.delete_at: when a person wants the group and its health check deleted
     (app/channel_groups.py::set_delete_at, dev/changelog/1839). No backfill and no obligation to
@@ -5546,6 +5558,8 @@ SCHEMA_MIGRATIONS = [
           'category owns', _m168_dynamic_category_checks),
     (169, 'channel_tests.scope + channels.stream_observed + health_rescore_pending: whose fact a '
           'health observation is, the stream\'s or one account\'s', _m169_observation_scope),
+    (170, 'channel_tests.confirms_test_id: the test a second account\'s test was run to settle',
+     _m170_test_confirms),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

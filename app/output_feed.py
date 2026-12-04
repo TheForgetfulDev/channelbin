@@ -2492,12 +2492,13 @@ def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Pl
     The channel itself while its account can take the play. Otherwise the best other row of the
     same provider stream (duplicate_streams.playable_copies) on an account with a connection
     free; with none free, the channel itself again, so the refusal names its own account. The
-    copies are narrowed before a seat is asked about: a blocked account, one outside `allowed`
+    copies are narrowed before a seat is asked about (duplicate_streams.narrow_copies): a
+    blocked account, one outside `allowed`, one whose logins or hosts are all switched off
     and one in `exclude_ids` are never chosen. A channel whose own account `allowed` leaves out
     is refused as it is left off the list, whatever copies it has. A channel in no cluster costs
     no query here (dev/changelog/1876)."""
     from .channel_groups import blocked_account_ids_now
-    from .duplicate_streams import playable_copies
+    from .duplicate_streams import narrow_copies, playable_copies
     if allowed is not None and ch.account_id not in allowed:
         if isinstance(allowed, LoginAccounts):
             play.why_none, play.own_accounts = WHY_LOGIN_ACCOUNT, True
@@ -2512,8 +2513,7 @@ def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Pl
         play.member = ch
         return play
     blocked = blocked_account_ids_now()
-    copies = [c for c in copies
-              if c.account_id not in blocked and (allowed is None or c.account_id in allowed)]
+    copies = narrow_copies(copies, blocked, allowed)
     play.copies = bool(copies)
     left = [c for c in [ch] + copies if c.id not in exclude_ids]
     if not left:

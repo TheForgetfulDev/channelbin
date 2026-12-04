@@ -366,6 +366,9 @@ tr.cd-inherited td { background: var(--bg2); }
   <span class="badge b-abort">{{ latest_test.status | title }}</span>
   <span class="gd-ab-msg">Last test {{ latest_test.test_started_at | local_time }}.</span>
   {% endif %}
+  {% if latest_test_copy %}
+  <span class="gd-ab-msg tip-plain" data-tip="Same stream, tested once.&#10;A health check tests each provider stream once. This is the same stream as that copy, and what a test learns about the stream is the same on every account that carries it.">That test ran on <a href="{{ latest_test_copy.url }}">{{ latest_test_copy.name }}</a>{% if latest_test_copy.account %} ({{ latest_test_copy.account }}){% endif %}, another account's copy of this stream.</span>
+  {% endif %}
 
   <div class="gd-ab-actions">
     {# Guide toggle stays a form post: the route flashes the duplicate-conflict prompt and
@@ -706,7 +709,7 @@ tr.cd-inherited td { background: var(--bg2); }
         <div class="hs-rule"></div>
         <div class="hl-tests">
           <div class="latest-line">
-            Latest test {{ latest_test.test_started_at | local_time }}
+            Latest test {{ latest_test.test_started_at | local_time }}{% if latest_test_copy %}, on <a href="{{ latest_test_copy.url }}">{{ latest_test_copy.account or latest_test_copy.name }}</a>'s copy of this stream{% endif %}
             {% if latest_test.id == in_progress_test_id %}
             {{ m.status_badge('b-running', 'IN PROGRESS') }}
             {% else %}

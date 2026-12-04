@@ -1,0 +1,317 @@
+"""A health check tests each provider stream once (dev/docs/DESIGN-provider-streams.md 6 and
+4.3, dev/changelog/1884).
+
+A check's targets are channel rows, and several of them can be one provider stream reached
+through different accounts. This module is the four decisions a check makes about that:
+
+- `fold()`: which of its targets are one stream;
+- `pick()`: which row of a stream to test, asked when the stream's turn comes;
+- `second_pick()` and `settle()`: the one more test on another account after a failure that
+  could not be called the stream's, and what the pair of answers says;
+- `coverage()`: for a page, which row stood in for each row that was not itself tested.
+
+Nothing is stored for a covered row: every reader of "this row's latest test" goes through
+app/test_lookup.py, which reads a stream-scoped test from whichever copy it ran on.
+
+Must be called inside an app context. Nothing here opens a stream or holds a seat:
+channel_tester.run_channel_test() does both, and its try_acquire() stays the only thing that
+decides whether a test may connect.
+"""
+from __future__ import annotations
+
+import logging
+from typing import NamedTuple, Optional
+
+from . import db
+from .database import SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED
+
+log = logging.getLogger(__name__)
+
+#: Which row pick() chose, in the order it prefers them.
+PICK_TARGET = 'target'          # the first target row of the stream
+PICK_OTHER_TARGET = 'other'     # another target row of the same stream
+PICK_COPY = 'copy'              # a copy of the stream the check does not list
+PICKS = (PICK_TARGET, PICK_OTHER_TARGET, PICK_COPY)
+
+#: What settle() found, for the run's log and the second test's row.
+SETTLED_STREAM = 'stream'           # the second account failed too: the stream's fault
+SETTLED_ACCOUNT = 'account'         # the second account played: the first account's fault
+SETTLED_NOTHING = 'nothing'         # the second test could not answer the question
+SETTLEMENTS = (SETTLED_STREAM, SETTLED_ACCOUNT, SETTLED_NOTHING)
+
+
+class Pick(NamedTuple):
+    """The row a check tests for one stream. `why` is a sentence for the run's log when the
+    row is not the stream's first target, '' when it is."""
+    channel_id: int
+    name: str
+    stream_url: str
+    account_name: str
+    kind: str
+    why: str
+
+
+def fold(channels) -> list:
+    """`channels` (a check's targets, in the order a run takes them) as a list of lists: the
+    rows of one provider stream together, each stream at the place of its first row. A
+    channel in no cluster is a list of one. One query."""
+    from .duplicate_streams import stream_keys
+    keys = stream_keys(ch.id for ch in channels)
+    by_stream: dict = {}
+    for ch in channels:
+        by_stream.setdefault(keys.get(ch.id, ch.id), []).append(ch)
+    return list(by_stream.values())
+
+
+def _account_name(ch) -> str:
+    return ch.account.name if ch.account is not None else f'account {ch.account_id}'
+
+
+def _why_not(ch, blocked, off, full) -> str:
+    """Why `ch`'s account cannot take a test now, as the end of a sentence. Every reason
+    _can_take() refuses for is named; the last one is the seat."""
+    from .account_links import describe_unusable
+    name = _account_name(ch)
+    if ch.account_id in off:
+        return describe_unusable(name, off[ch.account_id])
+    if ch.account_id in blocked:
+        return f'account "{name}" is blocked right now'
+    if ch.account_id in full:
+        return f'account "{name}" has no connection free'
+    raise ValueError(f'account {ch.account_id} can take a test')
+
+
+def _usable_now(rows) -> tuple:
+    """(blocked account ids, {account id: UNUSABLE_*}, the account ids with no seat a test
+    could take) for the accounts of `rows`: the three reads _can_take() needs, each asked
+    once for all of them. The seat is connection_limits.seat_standing() asked as a test,
+    which counts every holder as the test's own try_acquire() does."""
+    from . import connection_limits as connlim
+    from .account_blocks import blocked_account_ids
+    from .account_links import unusable_reasons
+    accounts = {r.account_id for r in rows}
+    standing = connlim.seat_standing(accounts, 'test')
+    return (blocked_account_ids(None), unusable_reasons(accounts),
+            {a for a in accounts if standing.get(a) != connlim.SEAT_FREE})
+
+
+def _can_take(ch, blocked, off, full) -> bool:
+    return (ch.account_id not in blocked and ch.account_id not in off
+            and ch.account_id not in full)
+
+
+def _load(channel_ids) -> list:
+    """The Channel rows for `channel_ids`, in that order, accounts loaded; a row that has
+    been deleted since the run began is left out."""
+    from sqlalchemy.orm import joinedload
+    from .database import Channel
+    ids = list(channel_ids)
+    rows = {}
+    for start in range(0, len(ids), 900):
+        rows.update((c.id, c) for c in Channel.query.options(joinedload(Channel.account))
+                    .filter(Channel.id.in_(ids[start:start + 900])))
+    return [rows[i] for i in ids if i in rows]
+
+
+def pick(target_ids, cfg=None, never=frozenset()) -> Optional[Pick]:
+    """The row to test for the stream whose targets are `target_ids`, asked now
+    (DESIGN-provider-streams.md 6.1): the first target when its account can take a test,
+    else the first other target whose account can, else the best copy the check does not
+    list whose account can (duplicate_streams.usable_copies(), less a copy whose own health
+    checks are switched off). With nobody able to, the first target again, so the skip that
+    follows names its own account as it always has. None when every target is gone.
+
+    `never` is the ids this check lists and skips: a group member whose Health check switch
+    is off in the group, a channel a category's check leaves out. That switch is a person's
+    answer (the participation-switch rule), so such a row never stands in for a target
+    either, however its account is doing.
+
+    "Can take a test" is advisory, as connection_limits.at_limit() documents: it
+    chooses which row to try, and the test's own try_acquire() still decides."""
+    from .duplicate_streams import usable_copies
+    targets = _load(target_ids)
+    if not targets:
+        return None
+    first = targets[0]
+    if len(targets) == 1 and first.duplicate_cluster_id is None:
+        return Pick(first.id, first.name, first.stream_url, _account_name(first), PICK_TARGET, '')
+    listed = {t.id for t in targets}
+    copies = [c for c in usable_copies(first, cfg)
+              if c.id not in listed and c.id not in never and c.test_enabled]
+    blocked, off, full = _usable_now(targets + copies)
+    if _can_take(first, blocked, off, full):
+        return Pick(first.id, first.name, first.stream_url, _account_name(first), PICK_TARGET, '')
+    reason = _why_not(first, blocked, off, full)
+    for kind, rows in ((PICK_OTHER_TARGET, targets[1:]), (PICK_COPY, copies)):
+        for ch in rows:
+            if _can_take(ch, blocked, off, full):
+                return Pick(ch.id, ch.name, ch.stream_url, _account_name(ch), kind,
+                            f'Testing the copy of "{first.name}" on account "{_account_name(ch)}": '
+                            f'{reason}.')
+    return Pick(first.id, first.name, first.stream_url, _account_name(first), PICK_TARGET, '')
+
+
+def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset()) -> Optional[Pick]:
+    """The one copy to test after `first_channel_id`'s test could not be called the stream's
+    (DESIGN-provider-streams.md 4.3): a row of the same stream on a DIFFERENT account that
+    can take a test now. A copy that shares neither a login nor a stream host with the first
+    is preferred, since its answer rules out the most; one that shares both proves nothing
+    and is never used. Among equals a row the check lists goes before one it does not, then
+    the better score. None when no such copy exists - nothing is learned then, and nothing
+    else is tried. `never` as in pick(): a row the check lists and skips is not tested."""
+    from .account_links import host_of, login_siblings
+    from .database import Channel
+    from .duplicate_streams import usable_copies
+    first = db.session.get(Channel, first_channel_id)
+    if first is None:
+        return None
+    listed = set(target_ids)
+    copies = [c for c in usable_copies(first, cfg)
+              if c.account_id != first.account_id and c.id not in never and c.test_enabled]
+    if not copies:
+        return None
+    blocked, off, full = _usable_now(copies)
+    shared_logins = login_siblings([first.account_id]).get(first.account_id, {})
+    first_host = host_of(first.stream_url)
+    ranked = []
+    for order, ch in enumerate(copies):
+        if not _can_take(ch, blocked, off, full):
+            continue
+        same_login = ch.account_id in shared_logins
+        same_host = first_host is not None and host_of(ch.stream_url) == first_host
+        if same_login and same_host:
+            continue
+        ranked.append((int(same_login) + int(same_host), 0 if ch.id in listed else 1, order, ch))
+    if not ranked:
+        return None
+    ch = min(ranked, key=lambda r: r[:3])[3]
+    return Pick(ch.id, ch.name, ch.stream_url, _account_name(ch), PICK_COPY,
+                f'Testing "{first.name}" once more on account "{_account_name(ch)}", to learn '
+                f'whether that failure was the stream\'s or account "{_account_name(first)}"\'s.')
+
+
+def needs_second(test) -> bool:
+    """Whether `test`'s result leaves the stream unanswered, so one copy on another account
+    is worth a test: a failure that is the account's, or not yet anyone's. A stream fact
+    (it played, or the offline clip) answered already, and a test with no scope observed
+    nothing (never ran, interrupted) and is not a reason to open a second connection. Every
+    scope is named."""
+    scope = test.scope if test is not None else None
+    if scope in (SCOPE_ACCOUNT, SCOPE_UNCONFIRMED):
+        return True
+    if scope == SCOPE_STREAM or scope is None:
+        return False
+    raise ValueError(f'unknown observation scope {scope!r}')
+
+
+def settle(first_test_id: int, second_test_id: int, cfg) -> str:
+    """Record that `second_test_id` was run to settle `first_test_id`, and raise what the
+    pair of answers allows (DESIGN-provider-streams.md 4.3). Returns a SETTLED_*. Mutates
+    and does NOT commit: the caller's one retry_on_locked unit owns it.
+
+    - The second played: an unconfirmed first failure was its account's.
+    - The second failed and not for an account reason (the offline clip, or another failure
+      that could be either): the stream is the problem, and each of the two that was
+      unconfirmed becomes the stream's.
+    - The second failed for an account reason, or observed nothing: nothing was learned.
+
+    A first failure that was already the account's is never raised: it was known whose it
+    was, and the second test was the stream's one chance of an answer in this run."""
+    from .database import ChannelTest
+    from .health_recompute import SOURCE_TEST, raise_scope
+    from .stream_outcome import OUT_PLAYED, stored_outcome
+    first = db.session.get(ChannelTest, first_test_id)
+    second = db.session.get(ChannelTest, second_test_id)
+    if first is None or second is None:
+        return SETTLED_NOTHING
+    second.confirms_test_id = first.id
+    if second.scope == SCOPE_STREAM and stored_outcome(second) == OUT_PLAYED:
+        if first.scope == SCOPE_UNCONFIRMED:
+            raise_scope(SOURCE_TEST, first.id, SCOPE_ACCOUNT, cfg)
+        return SETTLED_ACCOUNT
+    if second.scope in (SCOPE_STREAM, SCOPE_UNCONFIRMED):
+        if first.scope != SCOPE_UNCONFIRMED:
+            return SETTLED_NOTHING
+        raise_scope(SOURCE_TEST, first.id, SCOPE_STREAM, cfg)
+        if second.scope == SCOPE_UNCONFIRMED:
+            raise_scope(SOURCE_TEST, second.id, SCOPE_STREAM, cfg)
+        return SETTLED_STREAM
+    if second.scope == SCOPE_ACCOUNT or second.scope is None:
+        return SETTLED_NOTHING
+    raise ValueError(f'unknown observation scope {second.scope!r}')
+
+
+SETTLED_WORDS = {
+    SETTLED_STREAM: 'It failed there too, so the failure is counted as the stream\'s, on every '
+                    'account\'s copy.',
+    SETTLED_ACCOUNT: 'It played there, so the first failure is counted against its own account '
+                     'only.',
+    SETTLED_NOTHING: 'That did not answer it, so the first failure stays on its own copy. No '
+                     'other copy is tried.',
+}
+
+
+def coverage(channels, latest_by_channel, for_job_id=None) -> dict:
+    """{channel id: {...}} for the rows among `channels` whose answer in `latest_by_channel`
+    (an app/test_lookup.py answer for the same job) is not a test of the row itself, for a
+    check's page to say so on the row (DESIGN-provider-streams.md 6.1: a row with no test
+    and no reason looks like a row the check forgot):
+
+    - `kind: 'covered'`: the row reads a test of another copy of its stream. `channel_id`,
+      `channel_name`, `account_name` and `account_color` name the copy that was tested.
+    - `kind: 'not_shared'`: the row has no newer answer than a test of another copy that
+      failed for a reason about that copy's account, or one not yet known to be the
+      stream's, so that result is not this row's. The same fields name that copy.
+
+    `for_job_id` narrows the second kind to one check's tests (None for any). A fixed number
+    of queries, none per row."""
+    from .database import ChannelTest
+    from .test_lookup import stream_rows
+    out = {}
+    stood_in = {ch.id: latest_by_channel[ch.id] for ch in channels
+                if ch.id in latest_by_channel and latest_by_channel[ch.id].channel_id != ch.id}
+    reach = stream_rows(ch.id for ch in channels)
+    # The latest test of each row of these streams, of any scope: a row's own answer loses
+    # to a newer one on a copy only for saying "that one was not yours".
+    others = {c for rows in reach.values() for c in rows}
+    newest = {}
+    for start in range(0, len(others), 900):
+        chunk = sorted(others)[start:start + 900]
+        q = (db.session.query(ChannelTest.channel_id, db.func.max(ChannelTest.id))
+             .filter(ChannelTest.channel_id.in_(chunk), ChannelTest.test_ended_at.isnot(None)))
+        if for_job_id is not None:
+            q = q.filter(ChannelTest.job_id == for_job_id)
+        newest.update(q.group_by(ChannelTest.channel_id).all())
+    unshared = {}
+    for ch in channels:
+        if ch.id in stood_in:
+            continue
+        own = latest_by_channel.get(ch.id)
+        best = max(((newest[c], c) for c in reach.get(ch.id, ()) if c != ch.id and c in newest),
+                   default=None)
+        if best is not None and (own is None or best[0] > own.id):
+            unshared[ch.id] = best
+    scopes = {}
+    ids = sorted({tid for tid, _ in unshared.values()})
+    for start in range(0, len(ids), 900):
+        scopes.update(db.session.query(ChannelTest.id, ChannelTest.scope)
+                      .filter(ChannelTest.id.in_(ids[start:start + 900])).all())
+    names = {c.id: c for c in _load(sorted({t.channel_id for t in stood_in.values()}
+                                           | {c for _, c in unshared.values()}))}
+
+    def _named(kind, cid):
+        src = names.get(cid)
+        account = src.account if src is not None else None
+        return {'kind': kind, 'channel_id': cid,
+                'channel_name': src.name if src is not None else f'channel {cid}',
+                'account_name': _account_name(src) if src is not None else '',
+                'account_color': account.color if account is not None else None}
+
+    for cid, t in stood_in.items():
+        out[cid] = _named('covered', t.channel_id)
+    for cid, (tid, other) in unshared.items():
+        # Only a result that did not reach this row: a stream-scoped one would have been
+        # its answer already.
+        if scopes.get(tid) in (SCOPE_ACCOUNT, SCOPE_UNCONFIRMED):
+            out[cid] = _named('not_shared', other)
+    return out

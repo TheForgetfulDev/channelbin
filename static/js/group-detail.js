@@ -22,7 +22,7 @@
   // account's last sync did not list (channel_successors.group_stranded_view).
   let STRANDED = G.stranded || {};
   let COUNTS = G.counts;
-  let TOTAL = G.total;
+  let ROW_TOTAL = G.total;
   // Everything section 16's banners are gated and counted on, decided server-side in
   // routes/channel_groups.py::_banner_facts and re-read on every refresh. Null on the
   // system group, which has no memberships and therefore nothing to warn about.
@@ -595,7 +595,39 @@
     return rows;
   }
 
+  // The line under a row's status when its answer is another account's copy of the same
+  // stream (a check tests each provider stream once), or when the copy that was tested
+  // failed for a reason that is not this row's. The reason is in the tooltip.
+  // `card`: the phone card draws it among its notes, as a wrapping line of its own - beside
+  // the status badge it took the name's width and wrapped the name a letter a line.
+  function coveredNote(r, card) {
+    const c = r.covered;
+    if (!c) return '';
+    const open = card ? '<span class="gd-note tip-plain"' : '<div class="gd-sub tip-plain"';
+    const close = card ? '</span>' : '</div>';
+    // In the table the pill takes a line of its own, so the Status column grows by the
+    // account's name and not by the words in front of it as well.
+    const sep = card ? ' ' : '<br>';
+    const where = `"${c.channel_name}"${c.account_name ? ` on account "${c.account_name}"` : ''}`;
+    const pill = c.account_name ? accountPill({ name: c.account_name, color: c.account_color }) : '';
+    if (c.kind === 'covered') {
+      return `${open} data-tip="Same stream, tested once.&#10;${escHtml(
+        `This is the same provider stream as ${where}, which is the copy the health check tested. ` +
+        'What a test learns about the stream is the same on every account that carries it, so this row shows that result.')}">Tested on${sep}${pill}${close}`;
+    }
+    if (c.kind === 'not_shared') {
+      return `${open} data-tip="Tested on another account, not counted here.&#10;${escHtml(
+        `The health check tested this stream on ${where} and it failed for a reason about that account, ` +
+        'or one not yet known to be the stream\'s. Nothing since has answered for the stream itself, so that result stays on that copy.')}">Only tried on${sep}${pill}${close}`;
+    }
+    return '';
+  }
+
   function statusBadge(r) {
+    return statusBadgeOwn(r) + (rowStatus(r) === 'TESTING' ? '' : coveredNote(r));
+  }
+
+  function statusBadgeOwn(r) {
     const st = rowStatus(r);
     const t = r.last_test;
     if (st === 'DISABLED') {
@@ -1056,7 +1088,7 @@
         return out;
       }).join('');
     }
-    byId('gd-row-count').textContent = `Showing ${rows.length} of ${TOTAL}`;
+    byId('gd-row-count').textContent = `Showing ${rows.length} of ${ROW_TOTAL}`;
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -1195,7 +1227,7 @@
         `${escHtml(r.account_name || 'Account')}</div>`;
     }
     h += '</div>';
-    if (fieldOn('status')) h += `<span class="gm-status">${statusBadge(r)}</span>`;
+    if (fieldOn('status')) h += `<span class="gm-status">${statusBadgeOwn(r)}</span>`;
     h += '</div>';
 
     // Same pills, same copy and same order as the desktop name cell - they are built from
@@ -1204,6 +1236,7 @@
     if (r.disabled && st !== 'DISABLED') {
       flags.push(`<span class="badge b-fail tip-plain" data-tip="Disabled.&#10;${escHtml(r.disabled_tip || '')}">${icon('failed')} disabled</span>`);
     }
+    if (fieldOn('status') && st !== 'TESTING' && coveredNote(r, true)) flags.push(coveredNote(r, true));
     flags.push(...rowFlags(r));
     if (dupBadge(r)) flags.push(dupBadge(r));
     flags.push(...strandedBadges(r));
@@ -1303,7 +1336,7 @@
     // out of - a permanent "6 of 6" is noise. On a desktop the bulk bar's own
     // "Showing N of M" already answers it, so the head stays the total there.
     const shown = visibleRows().length;
-    byId('gd-chan-count').textContent = (phone && shown !== TOTAL) ? `${shown} of ${TOTAL}` : TOTAL;
+    byId('gd-chan-count').textContent = (phone && shown !== ROW_TOTAL) ? `${shown} of ${ROW_TOTAL}` : ROW_TOTAL;
     renderChipsRow();
     syncSelection();
   }
@@ -1612,6 +1645,10 @@
     const track = byId('gd-sum-track');
     if (!track) return;
     const c = COUNTS;
+    // Counted in provider streams: a channel several accounts carry is tested once and
+    // counted once, so the total can be smaller than the number of rows listed.
+    const TOTAL = c.total === undefined ? ROW_TOTAL : c.total;
+    const folded = TOTAL !== ROW_TOTAL;
     const untested = Math.max(0, TOTAL - c.tested_count);
     const seg = (kind, n) => (n ? `<div class="stackbar-seg ${kind}" style="flex:${n}"></div>` : '');
     const segs = seg('pass', c.pass_count) + seg('warn', c.warn_count) + seg('fail', c.fail_count) + seg('untested', untested);
@@ -1621,7 +1658,8 @@
     track.setAttribute('data-tip',
       `Last run results.&#10;The most recent run of "${G.jobName || 'this check'}": ` +
       `${c.tested_count} of ${TOTAL} tested - ${c.pass_count} passed, ${c.warn_count} warned, ${c.fail_count} failed` +
-      (untested ? `, ${untested} not tested` : '') + '.');
+      (untested ? `, ${untested} not tested` : '') + '.' +
+      (folded ? `&#10;The ${ROW_TOTAL} channels listed are ${TOTAL} provider streams: a channel several of your accounts carry is tested once and counted once.` : ''));
     byId('gd-sum-legend').innerHTML =
       `<span class="stackbar-key"><i class="stackbar-dot pass"></i>Passed <strong>${c.pass_count}</strong> (${pct(c.pass_count)}%)</span>` +
       `<span class="stackbar-key"><i class="stackbar-dot warn"></i>Warned <strong>${c.warn_count}</strong> (${pct(c.warn_count)}%)</span>` +
@@ -1715,7 +1753,7 @@
     items.push({
       focus: 'check', label: 'Schedule',
       value: (G.schedule && G.schedule.label) || 'None',
-      tip: 'When this health check re-tests every channel: nothing automatic, a single run at a set time, or a recurring day and time. Times use your configured timezone.',
+      tip: 'When this health check re-tests its channels: nothing automatic, a single run at a set time, or a recurring day and time. A channel several of your accounts carry is tested once. Times use your configured timezone.',
     });
     items.push({
       focus: 'check', label: 'Test profile',
@@ -2402,7 +2440,7 @@
     h += fieldRow({
       full: true,
       label: '',
-      meta: escHtml(formatPlanSummary(plan, strategy, fmtEdit.pin, derived, TOTAL,
+      meta: escHtml(formatPlanSummary(plan, strategy, fmtEdit.pin, derived, ROW_TOTAL,
                                       measuredMemberCount())) +
         (manages && fmtEdit.planState === 'ready'
           ? `<div class="cg-auto-details">${formatPlanTable(plan, strategy, fmtEdit.pin, derived)}</div>`
@@ -3286,7 +3324,7 @@
         MISSING_CHANNELS = data.missing_channels;
         STRANDED = data.stranded || {};
         COUNTS = data.counts;
-        TOTAL = data.total;
+        ROW_TOTAL = data.total;
         // The lock can move under a refresh (a check run re-evaluates the strategy), and
         // 16.1's mismatch pill names it - a stale label here would name a format the group
         // is no longer locked to.

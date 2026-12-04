@@ -54,13 +54,18 @@ def run_ids(job) -> list:
 
 
 def run_count(job) -> int:
-    """How many channels a run of `job` tests, for an estimate. A category's is one count
-    query, since it can hold thousands of channels and nothing here needs their rows."""
+    """How many tests a run of `job` makes, for an estimate: one for each provider stream
+    among its channels, however many accounts' rows of it the check lists
+    (app/stream_tests.py, dev/changelog/1884). A category's is one count query, since it can
+    hold thousands of channels and nothing here needs their rows."""
     owner = kind(job)
     if owner == OWNER_CATEGORY:
         from .dynamic_categories import check_target_count
         return check_target_count(job.output_category_id)
-    return len(run_channels(job))
+    from .duplicate_streams import stream_keys
+    from .test_lookup import stream_total
+    ids = [ch.id for ch in run_channels(job)]
+    return stream_total(ids, stream_keys(ids))
 
 
 def owner_name(job) -> str:

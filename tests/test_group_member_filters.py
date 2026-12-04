@@ -146,7 +146,7 @@ class MemberTagPayloadTests(unittest.TestCase):
         src = _read('app/routes/channel_groups.py')
         body = src[src.index('def group_detail_rows('):src.index('def _banner_facts(')]
         self.assertIn('selectinload(Tag.patterns)', body)
-        loop = body[body.index('rows = ['):body.index('counts = _tally(')]
+        loop = body[body.index('rows = ['):body.index('counts = stream_tally(')]
         self.assertNotIn('Tag.query', loop)
         self.assertIn('tags_matching(all_tags, ch.name)', loop)
 
@@ -304,7 +304,7 @@ class EpgDimensionPayloadTests(unittest.TestCase):
         regression test (CLAUDE.md §No hidden I/O in per-row loops)."""
         src = _read('app/routes/channel_groups.py')
         body = src[src.index('def group_detail_rows('):src.index('def _banner_facts(')]
-        loop = body[body.index('rows = ['):body.index('counts = _tally(')]
+        loop = body[body.index('rows = ['):body.index('counts = stream_tally(')]
         self.assertIn('epg_channel_id=ch.epg_channel_id', loop)
         self.assertNotIn('Channel.query', loop)
 

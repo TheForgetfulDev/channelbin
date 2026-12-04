@@ -3149,6 +3149,11 @@ class ChannelTest(db.Model):
     # copy's score; NULL is a test scored before scopes existed and is its own row's
     # (dev/docs/DESIGN-provider-streams.md 5.4: nothing is backfilled).
     scope                = db.Column(db.String(16))
+    # The earlier test this one was run to settle: a health check's one more test, on another
+    # account's copy, after a failure that could not be called the stream's
+    # (app/stream_tests.py, dev/docs/DESIGN-provider-streams.md 4.3). NULL for any other test.
+    # No foreign key: the test it names can be pruned first, and the pair is history then.
+    confirms_test_id     = db.Column(db.Integer)
     quality_score        = db.Column(db.Integer)  # this test's own 0-100 health-score contribution, frozen at computation time
     lifetime_score_after = db.Column(db.Integer)  # snapshot of Channel.health_score immediately after this test was folded in
     quality_breakdown    = db.Column(db.Text)      # JSON: per-penalty math behind quality_score

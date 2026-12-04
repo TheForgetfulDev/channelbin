@@ -341,7 +341,7 @@ class CheckJobTests(_BarCase):
         job_id = self.job(cat_id).id
         ran = []
         with mock.patch.object(channel_tester, '_run_channel_loop',
-                               side_effect=lambda app, channels, *a, **k: ran.extend(c.name for c in channels) or True), \
+                               side_effect=lambda app, streams, *a, **k: ran.extend(c.name for s in streams for c in s) or True), \
                 mock.patch.object(channel_tester, 'imminent_recording_conflict', return_value=None):
             channel_tester.run_on_demand_test_job(self.t.app, job_id, force=True)
         self.assertEqual(sorted(ran), ['Action', 'Cinema', 'Drama'])

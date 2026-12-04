@@ -66,7 +66,7 @@ from ..tz_utils import local_input_value, format_local
 from .channel_tests import (
     _serialize_dup_groups, _suggested_keep_id, _latest_tests_by_channel, _test_status_label,
     _recent_tests_by_channel,
-    _channel_result_row, _tally, get_job_result_counts, get_job_result_counts_batch,
+    _channel_result_row, stream_tally, get_job_result_counts, get_job_result_counts_batch,
     tally_tests, _recur_label, _fmt_et,
     ANY_JOB,
 )
@@ -362,9 +362,7 @@ def _check_ctx(job, channel_ids, inherited, tests_by_job=None, ct_cfg=None):
     if tests_by_job is None:
         counts = get_job_result_counts(job.id, channel_ids)
     else:
-        by_channel = tests_by_job.get(job.id, {})
-        counts = tally_tests([t for t in (by_channel.get(cid) for cid in channel_ids)
-                              if t is not None])
+        counts = tally_tests(tests_by_job.get(job.id, {}), channel_ids, tests_by_job.stream_keys)
     return {
         'job_id': job.id,
         'name': job.name,
@@ -1201,9 +1199,14 @@ def group_detail_rows(group, job):
     # tests/test_scaling_pages.py's two group cases).
     all_tags = Tag.query.options(selectinload(Tag.patterns)).all()
 
+    # Which copy stood in for each row the check did not itself test, read once
+    # (stream_tests.coverage, DESIGN-provider-streams.md 6.1).
+    from ..stream_tests import coverage
+    covered = coverage(channels, latest, for_job_id=job.id if job else None)
+
     rows = [
         _channel_result_row(
-            ch, latest.get(ch.id), test_duration, dup_titles,
+            ch, latest.get(ch.id), test_duration, dup_titles, covered,
             in_guide=ch.in_guide,
             disabled=ch.id in disabled_ids,
             disabled_tip=(_TEST_DISABLED_TOOLTIP if ch.id in disabled_ids else None),
@@ -1236,7 +1239,8 @@ def group_detail_rows(group, job):
         )
         for ch in channels
     ]
-    counts = _tally([t for t in (latest.get(cid) for cid in channel_ids) if t is not None])
+    from ..duplicate_streams import stream_keys
+    counts = stream_tally(latest, channel_ids, stream_keys(channel_ids))
     missing_channels = [
         {'channel_id': ch.id, 'channel_name': ch.name, 'account_name': ch.account.name,
          'lifecycle_date': lifecycle_by_channel[ch.id][1].strftime('%Y-%m-%d')}
@@ -1529,8 +1533,9 @@ def build_group_detail_context(group):
     tester_status = get_status()
     in_progress_test_id = None
     if tester_status['is_running'] and tester_status['current_channel_id'] is not None:
+        # The row under test's own newest row, never a copy's result (own_only).
         running_test = _latest_tests_by_channel(
-            [tester_status['current_channel_id']], for_job_id=ANY_JOB
+            [tester_status['current_channel_id']], for_job_id=ANY_JOB, own_only=True
         ).get(tester_status['current_channel_id'])
         if running_test is not None:
             in_progress_test_id = running_test.id
