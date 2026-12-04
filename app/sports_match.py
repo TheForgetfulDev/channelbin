@@ -29,7 +29,7 @@ from datetime import datetime, time, timedelta
 from sqlalchemy import and_, or_
 
 from . import admission, db, event_names, sports_skips, sports_words
-from .duplicate_streams import stream_key, stream_keys
+from .duplicate_streams import stream_key
 from .database import (
     Account, Channel, EPGEntry, SPORTS_AIRING_FIRST, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN,
     SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_KIND_GUIDE, SPORTS_MATCH_STRONG, SPORTS_MATCH_WEAK, SportsEvent, SportsLeague,
@@ -63,11 +63,13 @@ EARLY_CARRY = timedelta(minutes=30)
 #: always wins over one outside it (_guide_start).
 DISAGREE = timedelta(minutes=90)
 #: A start that far off is believed only when it is marked live or listed on at least this many
-#: channels: one unmarked listing hours away is an event channel's placeholder (dev/changelog/1620).
+#: streams: one unmarked listing hours away is an event channel's placeholder (dev/changelog/1620),
+#: however many accounts carry that channel (dev/changelog/1881).
 FAR_MIN_CHANNELS = 2
 #: In a league not trusted, listings at TheSportsDB's time check a game's time only on at least this
-#: share of the channels at its most listed other start (_voters). Chosen from one snapshot
-#: (dev/changelog/1846): Texans at Steelers' 2 against 113 was 2%, every other game 17% or more.
+#: share of the streams at its most listed other start (_voters). Chosen from one snapshot in channel
+#: rows (dev/changelog/1846): Texans at Steelers' 2 against 113 was 2%, every other game 17% or more.
+#: Counted in streams since dev/changelog/1881; the closest game on the 2026-12-04 guide was 160%.
 ON_TIME_MIN_SHARE = 0.10
 #: A guide start this close to TheSportsDB's previous start, and closer to it than to the new one,
 #: is the guide still listing a game TheSportsDB has moved (dev/changelog/1623). Mavericks-Warriors
@@ -447,6 +449,15 @@ class Row:
     text: str = ''
     #: The description's first OPENING_CHARS characters, read only through _opening_teams().
     opening: str = ''
+    #: Which provider stream the channel is (duplicate_streams.stream_key()); None reads as the
+    #: channel itself. A start's votes are counted in streams (_starts()).
+    stream: int | None = None
+
+    @property
+    def voter(self) -> int:
+        """What one vote on a start is: the provider stream, so a stream carried on four accounts of
+        one provider votes once, as a game's counts count it (dev/changelog/1879, 1881)."""
+        return self.channel_id if self.stream is None else self.stream
 
     @property
     def minutes(self) -> float:
@@ -498,15 +509,16 @@ def _candidate_rows(lt: LeagueText, lo: datetime, hi: datetime, model=EPGEntry, 
         return []
     q = (db.session.query(model.channel_id, Channel.category_name, model.title, model.sub_title,
                           model.start_time, model.stop_time, model.is_live,
-                          db.func.substr(model.description, 1, OPENING_CHARS))
+                          db.func.substr(model.description, 1, OPENING_CHARS), stream_key())
          .join(Channel, Channel.id == model.channel_id)
          .filter(model.start_time >= lo, model.start_time < hi, or_(*conds), ~_filler(model), _offered(),
                  *scope))
     out = []
-    for channel_id, category, title, sub_title, start, stop, is_live, opening in q.all():
+    for channel_id, category, title, sub_title, start, stop, is_live, opening, stream in q.all():
         row = Row(channel_id, category, title, sub_title, start, stop, bool(is_live) or _marked_live(title))
         row.text = normalize(f'{title} {sub_title or ""}')
         row.opening = opening or ''
+        row.stream = stream
         out.append(row)
     return out
 
@@ -725,20 +737,21 @@ def _anchor(event) -> datetime:
 
 
 def _starts(rows: list) -> tuple:
-    """({start: {channel ids}}, {start: whether any row there is marked live})."""
+    """({start: {streams}}, {start: whether any row there is marked live}). Every count of a start's
+    listings is of streams (Row.voter)."""
     by_start, live = defaultdict(set), defaultdict(bool)
     for row in rows:
-        by_start[row.start].add(row.channel_id)
+        by_start[row.start].add(row.voter)
         live[row.start] |= row.is_live
     return by_start, live
 
 
 def _guide_start(rows: list, event) -> tuple:
-    """(start, channels): the start the game is given. TheSportsDB's time is what the rest of the app
+    """(start, streams): the start the game is given. TheSportsDB's time is what the rest of the app
     relies on, so a start within DISAGREE of it beats any start further off; then one marked live;
-    then the most channels; then the nearest. 104 NFL Network feeds listing a 12:30 AM replay once
-    outvoted the 48 channels carrying the 8:15 PM game live, and every listing of the live game was
-    then dropped as too early (dev/changelog/1620). A start further off is used only when none is
+    then the most streams (_starts()); then the nearest. 104 NFL Network feeds listing a 12:30 AM
+    replay once outvoted the 48 channels carrying the 8:15 PM game live, and every listing of the
+    live game was then dropped as too early (dev/changelog/1620). A start further off is used only when none is
     near, and only when it is marked live or on FAR_MIN_CHANNELS: the 12-hour typo case (6.3). With
     no time from TheSportsDB, any start the guide gives is used. (None, 0) when none qualifies.
     For a game TheSportsDB has moved, a start nearer its old time than its new one is not near:
@@ -788,19 +801,19 @@ def _voters(hits: list, event, trusted: bool, rejected) -> tuple:
 
 
 def _holds_its_own(on_time: list, named: list, event) -> bool:
-    """The channels listing a game at TheSportsDB's time are at least ON_TIME_MIN_SHARE of those
-    at the most listed other start within DISAGREE of it."""
+    """The streams listing a game at TheSportsDB's time are at least ON_TIME_MIN_SHARE of those at
+    the most listed other start within DISAGREE of it."""
     others = defaultdict(set)
     for r in named:
         if AGREE < abs(r.start - event.start_at) <= DISAGREE:
-            others[r.start].add(r.channel_id)
+            others[r.start].add(r.voter)
     most = max((len(ids) for ids in others.values()), default=0)
-    return len({r.channel_id for r in on_time}) >= ON_TIME_MIN_SHARE * most
+    return len({r.voter for r in on_time}) >= ON_TIME_MIN_SHARE * most
 
 
 def _best_start(by_start: dict, live: dict, event, moved: bool) -> tuple:
     """(start, whether it is near TheSportsDB's): the ranking games and races share. A start within
-    DISAGREE of TheSportsDB's beats any further off, then one marked live, then the most channels,
+    DISAGREE of TheSportsDB's beats any further off, then one marked live, then the most streams,
     then the nearest. With `moved`, a start nearer TheSportsDB's previous time than its new one is
     not near (dev/changelog/1623)."""
     anchor, timed = _anchor(event), event.start_at is not None
@@ -1154,7 +1167,7 @@ def _session_hit(row, said: Session, lt: LeagueText, events: list, kinds: dict):
 
 
 def _race_start(items: list, event) -> tuple:
-    """(start, channels) a race is given, from its strong listings when it has any: a weak one is
+    """(start, streams) a race is given, from its strong listings when it has any: a weak one is
     another series on the same day as often as this race, and an F1 Academy listing at 6:00 PM ET
     once set the Las Vegas Grand Prix's start five hours early and made replays of the 82 channels
     carrying it replays (dev/changelog/1627). They are ranked as a game's are (_best_start), except
@@ -2610,11 +2623,10 @@ def skipped_listings(event_id: int, tz, h24: bool, skip_rules=None, one: str = N
         g = groups.setdefault((row.title, row.sub_title, row.start), {
             'title': row.title or '', 'sub': row.sub_title or '', 'start': row.start,
             'when': format_local(row.start, 'clock', tz=tz, h24=h24), 'why': why, 'channels': set()})
-        g['channels'].add(row.channel_id)
-    # Counted in provider streams, as every other count of the dialog is (dev/changelog/1879).
-    streams = stream_keys(c for g in groups.values() for c in g['channels'])
+        # Counted in provider streams, as every other count of the dialog is (dev/changelog/1879).
+        g['channels'].add(row.voter)
     for g in groups.values():
-        g['channels'] = len({streams.get(c, c) for c in g['channels']})
+        g['channels'] = len(g['channels'])
     out = sorted(groups.values(), key=lambda g: (g['start'], -g['channels'], g['title']))
     for g in out:
         g['start'] = g['start'].isoformat()

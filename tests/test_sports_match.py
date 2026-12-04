@@ -2118,6 +2118,73 @@ class ProviderStreamCountTests(MatchCase):
         self.assertEqual(len(rows[0]['match_ids']), 3)
 
 
+class ProviderStreamVoteTests(MatchCase):
+    """dev/docs/BUGS.md 2026-12-04 @ 11:00:01 AM: a game's start was voted on by channel rows, so one
+    stream carried on four accounts of a provider cast four votes and could outvote three different
+    streams listing another start. A vote is a stream: the duplicate cluster, or the channel itself;
+    three rows of one name on one account with different provider stream ids are three votes."""
+
+    TEAMS = 'Harborview Gulls at Ironvale Bears'
+
+    def setUp(self):
+        super().setUp()
+        from app import account_links
+        self.strong = [make_account(name=f'Strong {n}') for n in (2, 3, 4, 5)]
+        db.session.commit()
+        account_links.create_provider('Strong', [a.id for a in self.strong])
+        self._urls = 0
+
+    def copy(self, account, name, provider_stream_id, start):
+        self._urls += 1
+        ch = make_channel(account, name=name, provider_stream_id=provider_stream_id)
+        ch.stream_url = ch.raw_stream_url = f'http://{account.id}.example.test/live/u/p/{self._urls}.ts'
+        self.row('PFL Football', sub_title=self.TEAMS, start=start, channel=ch)
+        return ch
+
+    def fold(self):
+        from app import duplicate_streams
+        duplicate_streams.recompute()
+        db.session.commit()
+
+    def test_one_stream_on_four_accounts_is_one_vote(self):
+        """Neither start is at TheSportsDB's, so the most listed start wins: three streams beat one
+        stream's four copies."""
+        event = self.game(2, 1)
+        early, late = KICKOFF - timedelta(minutes=30), KICKOFF + timedelta(minutes=30)
+        copies = [self.copy(a, 'CA: TSN 2 RAW', '1239040', early) for a in self.strong]
+        bk = [self.copy(self.strong[0], 'CA: TSN 2 (BK) RAW', str(sid), late) for sid in (1239036, 1239037, 1239038)]
+        self.fold()
+        self.run_match()
+        self.assertEqual(len({db.session.get(type(c), c.id).duplicate_cluster_id for c in copies}), 1)
+        self.assertEqual({db.session.get(type(c), c.id).duplicate_cluster_id for c in bk}, {None})
+        self.assertEqual((event.guide_start, event.guide_channels), (late, 3))
+
+    def test_the_on_time_share_counts_streams(self):
+        """In a league not trusted, the listings at TheSportsDB's time check the game's time only on
+        ON_TIME_MIN_SHARE of the most listed other start: twelve copies of one stream are one stream
+        there, not twelve channels the one on-time stream falls short of."""
+        event = self.game(2, 1)
+        early = KICKOFF - timedelta(minutes=30)
+        for n in range(3):
+            for a in self.strong:
+                self.copy(a, f'Sports {n}', '77', early)
+        self.copy(self.strong[0], 'Local', '81', KICKOFF)
+        self.fold()
+        self.run_match()
+        self.assertEqual((event.guide_start, event.guide_channels), (KICKOFF, 1))
+
+    def test_a_far_start_on_one_streams_copies_is_not_believed(self):
+        """A start hours from TheSportsDB's is believed only on FAR_MIN_CHANNELS streams: one event
+        channel's unmarked placeholder carried on two accounts is still one channel's placeholder."""
+        event = self.game(2, 1)
+        far = KICKOFF - timedelta(hours=9)
+        for a in self.strong[:2]:
+            self.copy(a, 'PFL Event 1', '91', far)
+        self.fold()
+        self.run_match()
+        self.assertEqual((event.guide_start, event.guide_channels), (None, None))
+
+
 class TrustAndRunTests(MatchCase):
     def test_trust_counts_events_the_guide_identified(self):
         for day in range(12):
