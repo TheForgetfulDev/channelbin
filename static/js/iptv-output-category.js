@@ -80,6 +80,8 @@
   };
   function notes(r) {
     const subs = [];
+    // A channel group in a category a search fills: one channel on the TV, with failover.
+    if (r.is_group) subs.push(r.kind_text);
     if (r.own_name) subs.push(`Everyone else gets: ${r.everyone}`);
     if (r.renamed) subs.push(`In ChannelBin: ${r.real}`);
     if (r.own_cat) subs.push(`Everyone else has it in ${r.everyone_cat}`);
@@ -149,7 +151,13 @@
       // Leaving a channel out is for every login, as the search is.
       const why = loginId() ? `Leaving a channel out of ${cat().name} is for every login. To leave it out for ${loginName()} alone, use Choose channels on the IPTV Output page.` : '';
       m.push('<div class="sep"></div>');
-      m.push(`<button class="menu-item${why ? ' disabled' : ''}" data-act="${r.left_out ? 'member-in' : 'member-out'}" data-member="${r.member}"${why ? ` aria-disabled="true" data-why="${escHtml(why)}"` : ''}>${escHtml(r.left_out ? `Put back in ${cat().name}` : `Leave out of ${cat().name}`)}</button>`);
+      if (r.by_hand && !r.left_out) {
+        // A group you added is taken out the way it came in; the search may still keep it.
+        const whyOut = loginId() ? `A channel group is in ${cat().name} for every login. Pick Everyone in Arranging for to take it out.` : '';
+        m.push(`<button class="menu-item${whyOut ? ' disabled' : ''}" data-act="member-remove" data-member="${r.member}"${whyOut ? ` aria-disabled="true" data-why="${escHtml(whyOut)}"` : ''}>${escHtml(`Take out of ${cat().name}`)}</button>`);
+      } else {
+        m.push(`<button class="menu-item${why ? ' disabled' : ''}" data-act="${r.left_out ? 'member-in' : 'member-out'}" data-member="${r.member}"${why ? ` aria-disabled="true" data-why="${escHtml(why)}"` : ''}>${escHtml(r.left_out ? `Put back in ${cat().name}` : `Leave out of ${cat().name}`)}</button>`);
+      }
     }
     if (r.id) {
       m.push('<div class="sep"></div>');
@@ -595,6 +603,48 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
       : `${r.name} is back in ${cat().name}${r.matches ? '' : ', and is sent again once the search finds it'}.`));
   }
 
+  // A channel group added by hand (DESIGN-output-feed.md 17.13): it plays as one channel with
+  // failover, and stays whatever the search finds until it is taken out.
+  function addGroup(t) {
+    if (blocked(t)) return;
+    const groups = B.groups || [];
+    if (!groups.length) {
+      showToast('There is no channel group to add. Make one under Channel Groups first, or every one you have is already here.', { type: 'info' });
+      return;
+    }
+    const body = `<div class="gd-fset">${fieldRow({
+      label: 'Channel group',
+      meta: 'IPTV players get it as one channel. It plays the best channel in the group and moves to another when the stream drops.',
+      control: `<select class="form-control" id="ct-add-group" aria-label="Channel group">${groups.map((g) => `<option value="${g.id}">${escHtml(g.name)}</option>`).join('')}</select>`,
+      wide: true,
+    })}</div>
+<p class="card-note">It stays in ${escHtml(cat().name)} whatever the search finds, until you take it out. Its channels are not taken out of the category: one the search finds by itself is still listed beside the group, and Leave out drops it.${B.bar && B.bar.set ? ' The bar still applies: it is judged by the channel it would play from.' : ''} The group does not need to be in your TV Guide.</p>`;
+    const modal = buildModal({ title: `Add a channel group to ${cat().name}`, body, panelClass: 'modal-xwide', footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Add', class: 'btn btn-primary', onClick: (close) => {
+        const id = Number(modal.querySelector('#ct-add-group').value);
+        saved(catUrl('groups'), { group_id: id }, (done) => {
+          const r = done.refresh || {};
+          if (r.queued) return `${done.group} was added. It joins once ${r.waiting_for} finishes and the search runs again.`;
+          if (r.joined) return `${done.group} is in ${cat().name}. An IPTV player lists it the next time it refreshes its channel list.`;
+          return `${done.group} was added, and is held back for now. Its Status says why.`;
+        }).then((ok) => { if (ok) close(); });
+        return false;
+      } },
+    ] });
+  }
+  function removeGroup(t) {
+    if (blocked(t)) return null;
+    const r = B.items.find((x) => String(x.member) === t.dataset.member);
+    return saved(`/api/iptv-output/arrange/members/${r.member}/taken-out`, {}, (done) => {
+      // The search decides whether it stays, and that is not known while the refresh waits.
+      if ((done.refresh || {}).queued) return `${r.name} is no longer added by you. Whether it stays is decided once ${done.refresh.waiting_for} finishes and the search runs again.`;
+      return done.stays
+        ? `${r.name} stays in ${cat().name}: the category's search finds it too. Leave it out to keep it from IPTV players.`
+        : `${r.name} was taken out of ${cat().name}. An IPTV player drops it the next time it refreshes its channel list; one watching it now keeps watching.`;
+    });
+  }
+
   async function runSearchNow(t) {
     if (blocked(t)) return;
     await saved(catUrl('refresh'), {}, (done) => {
@@ -762,7 +812,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     if (!open || box.dataset.loaded) return;
     try {
       const res = await jsonFetch(`/api/iptv-output/arrange/changes/${row.dataset.change}`);
-      const lines = res.rows.map((r) => `<div class="gd-sub"><strong>${escHtml(r.label)}:</strong> ${escHtml(r.name)}${r.reason ? ` <span class="text-muted">(${escHtml(r.reason)})</span>` : ''}</div>`);
+      const lines = res.rows.map((r) => `<div class="gd-sub"><strong>${escHtml(r.label)}:</strong> ${escHtml(r.name)}${r.group ? ' <span class="text-muted">channel group</span>' : ''}${r.reason ? ` <span class="text-muted">(${escHtml(r.reason)})</span>` : ''}</div>`);
       if (res.total > res.rows.length) lines.push(`<div class="gd-sub text-muted">And ${res.total - res.rows.length} more. The counts above open a search of them all.</div>`);
       box.innerHTML = lines.join('');
       box.dataset.loaded = '1';
@@ -858,6 +908,8 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
     'cat-forget': (t) => { if (!blocked(t)) forget(); },
     'member-out': (t) => setLeftOut(t, true),
     'member-in': (t) => setLeftOut(t, false),
+    'member-remove': (t) => removeGroup(t),
+    'dyn-add-group': (t) => addGroup(t),
     'dyn-refresh': (t) => runSearchNow(t),
     'bar-edit': (t) => editBar(t),
     'check-start': (t) => startCheck(t),

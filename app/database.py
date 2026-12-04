@@ -4485,8 +4485,10 @@ class OutputCategoryChange(db.Model):
 
 
 class OutputCategoryChangeRow(db.Model):
-    """One channel in one history line (17.11). It keeps the channel's id and its name as it
-    was, never the member row, so it outlives the member and the channel it describes."""
+    """One channel or channel group in one history line (17.11). It keeps the channel's id and
+    its name as it was, never the member row, so it outlives the member and the channel it
+    describes. `group_id` marks a row that was a channel group (17.13) and is kept after the
+    group is deleted: it is never joined to a group, whose id can be issued again."""
     __tablename__ = 'output_category_change_rows'
     __table_args__ = (db.Index('ix_output_category_change_rows_change', 'change_id', 'kind'),)
     id         = db.Column(db.Integer, primary_key=True)

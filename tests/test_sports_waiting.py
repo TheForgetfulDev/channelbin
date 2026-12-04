@@ -90,7 +90,10 @@ class WaitingScreenTests(_Waiting):
         self.assertIn('-stream_loop', s.proc.args)
 
     def test_the_still_plays_first_and_the_moving_clip_is_swapped_in_when_made(self):
-        self.render_delay = 0.5
+        # Long enough that the read below still finds the still on a busy box: at 0.5 s the
+        # moving clip could be swapped in before this thread ran again (dev/docs/BUGS.md
+        # 2026-12-04).
+        self.render_delay = 3
         resp = self.play()
         s = self.only_session()
         self.assertTrue(s.screen_still)
