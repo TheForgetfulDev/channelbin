@@ -27,7 +27,8 @@ import app.output_feed as feed  # noqa: E402
 import app.pip_channels as pip  # noqa: E402
 import app.pip_engine as engine  # noqa: E402
 from app.config import load_config  # noqa: E402
-from app.database import PIP_SOURCE_CHANNEL, PIP_SOURCE_SEARCH, Alert, OutputFeedPlay  # noqa: E402
+from app.database import (FEED_PLAY_ENDED, FEED_PLAY_PICTURE, PIP_SOURCE_CHANNEL, PIP_SOURCE_SEARCH,  # noqa: E402
+                          Alert, OutputFeedPlay)
 from app.output_feed import feed_id_for_pip  # noqa: E402
 
 
@@ -580,10 +581,15 @@ class TeardownTests(_Engine):
         self.assertTrue(wait_for(lambda: not s.live, 10))
         self.assertEqual(set(s.account_seconds), {self.account.id, self.small.account.id})
         self.assertTrue(all(v > 0.5 for v in s.account_seconds.values()), s.account_seconds)
-        # One line in Recent plays for the play, naming both pictures; none for a picture.
+        # One line in Recent plays for the play, naming both pictures; none for a picture. A
+        # small window slow to its first frame on a loaded box also earns its card note
+        # (pip_engine.SMALL_CARD_NOTE_SECONDS), which is not a line for a picture's own play.
         self.assert_nothing_left(s)
         feed.flush_play_log()
-        line = OutputFeedPlay.query.one()
+        rows = OutputFeedPlay.query.all()
+        self.assertEqual({r.kind for r in rows} - {FEED_PLAY_ENDED, FEED_PLAY_PICTURE}, set(),
+                         [(r.kind, r.message) for r in rows])
+        line = OutputFeedPlay.query.filter_by(kind=FEED_PLAY_ENDED).one()
         self.assertEqual((line.channel_name, line.feed_id), ('Big one + Small one', self.feed_id))
         self.assertEqual(set(json.loads(line.account_seconds)),
                          {str(self.account.id), str(self.small.account.id)})
