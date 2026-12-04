@@ -245,12 +245,12 @@ def build_group_rows(groups, ctx) -> list:
     clicking Record does.
     """
     from .channel_groups import blocked_account_ids_now, format_label, serving_member
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     if not groups:
         return []
 
     member_ids = [m.channel_id for g in groups for m in g.memberships]
-    latest = _latest_tests_by_channel(member_ids)
+    latest = latest_tests_by_channel(member_ids)
     bands = health_bands.resolve_bands(ctx.cfg)
 
     blocked = blocked_account_ids_now()

@@ -663,6 +663,9 @@ def rename_category(category_id: int, name, login_id=None) -> dict:
             _check_everyone_name(name, cats, except_id=cat.id)
         cat.name = None if name is None or name == cat.source_name else name
         cat.changed_at = datetime.utcnow()
+        if cat.origin == OUTPUT_CATEGORY_DYNAMIC:
+            from .dynamic_categories import rename_check
+            rename_check(cat.id, category_name(cat))
         db.session.commit()
         return {'name': category_name(cat), 'source': cat.source_name or '',
                 'renamed': cat.name is not None and cat.origin == OUTPUT_CATEGORY_ARRIVED}
@@ -987,15 +990,17 @@ def delete_category(category_id: int, to=TO_HOME) -> dict:
             # channels' rows and feed ids, its history and every login's own rows for it.
             # Nothing is moved anywhere: its channels were never arranged by hand.
             from .dynamic_categories import forget_category as forget_dynamic
+            # First, since it refuses while the category's check is running and nothing may
+            # be half-deleted behind a refusal.
+            sent, shots = forget_dynamic(cat.id)
             own = [i for i in placer.items.values() if i.category_id == cat.id]
             _forget_items_for_logins(i.id for i in own)
             for item in own:
                 db.session.delete(item)
-            sent = forget_dynamic(cat.id)
             logins_moved = _forget_category_for_logins(cat.id)
             db.session.delete(cat)
             db.session.commit()
-            return {'moved': 0, 'logins_moved': logins_moved, 'channels': sent}
+            return {'moved': 0, 'logins_moved': logins_moved, 'channels': sent}, shots
         if cat.origin != OUTPUT_CATEGORY_MADE:
             raise ValueError(f'unknown output category origin {cat.origin!r}')
         target = None
@@ -1017,9 +1022,14 @@ def delete_category(category_id: int, to=TO_HOME) -> dict:
         logins_moved = _forget_category_for_logins(cat.id)
         db.session.delete(cat)
         db.session.commit()
-        return {'moved': len(held), 'logins_moved': logins_moved}
+        return {'moved': len(held), 'logins_moved': logins_moved}, []
 
-    return _delete_and_commit()
+    done, shots = _delete_and_commit()
+    if shots:
+        # Its check's screenshots, only once the delete has durably landed.
+        from .recorder import delete_files
+        delete_files(shots)
+    return done
 
 
 def forget_category(category_id: int) -> dict:

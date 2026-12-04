@@ -6138,7 +6138,7 @@
   function openCategoryFromSearch() {
     if (isAirings() || !CFG.outCat) return;
     const params = snapshot();
-    const body = `<p class="card-note">A category on the IPTV output that this search keeps filled. ChannelBin runs the search again after every account sync and guide import, and every hour, so channels join and leave it by themselves. ${esc(OUTCAT_ALWAYS)}</p>
+    const body = `<p class="card-note">A category on the IPTV output that this search keeps filled. ChannelBin runs the search again after every account sync and guide import, and every hour, so channels join and leave it by themselves. It gets a health check of its own, every night in the maintenance window, and its page can set a bar that keeps out channels that fail a check or fall under a score or a picture size. ${esc(OUTCAT_ALWAYS)}</p>
 <p class="card-note">${esc(describeSaved(params))}</p>
 <input class="form-control" id="mkcat-name" maxlength="${CFG.outCat.nameMax}" placeholder="Name" aria-label="Category name" value="${esc(state.q || '')}">`;
     const modal = buildModal({ title: 'Make an IPTV output category', body, panelClass: 'modal-xwide', footer: [

@@ -126,15 +126,13 @@ def next_occurrence_start(ct_cfg: dict, job, now_utc: datetime) -> datetime:
 
 
 def estimate_job_seconds(job, ct_cfg: dict) -> int:
-    """n*duration + (n-1)*wait for testing job's group, honoring any profile override.
+    """n*duration + (n-1)*wait for testing job's channels, honoring any profile override.
     duplicated from static/js/check-modal.js::ccRunSeconds - the modal needs a live
     estimate without a round trip."""
+    from . import check_owner
     from .channel_tester import resolve_health_check_settings
-    from .channel_groups import check_run_channels
 
-    if job.group is None:
-        return 0
-    n = len(check_run_channels(job.group))
+    n = check_owner.run_count(job)
     if not n:
         return 0
     settings = resolve_health_check_settings(ct_cfg, job.profile)
@@ -147,11 +145,18 @@ def _day_matches(job, day_num: int) -> bool:
     return job.recur_day in (0, None) or job.recur_day == day_num
 
 
+def _after_groups(job) -> int:
+    """0 for a group's check, 1 for a dynamic category's, which the window runs last."""
+    from . import check_owner
+    return 1 if check_owner.kind(job) == check_owner.OWNER_CATEGORY else 0
+
+
 def _window_eligible_for_day(occurrence_start_utc: datetime, statuses):
     """Window-dispatched recurring checks whose recur_day matches this occurrence's local
     day and are not paused, in `statuses`. Ordered (0 if is_system else 1, last_full_run_at
     ASC nulls first, id) - the system 'TV Guide health check' always first, then a
-    self-stabilizing least-recently-fully-run rotation (see due_jobs() for the reasoning)."""
+    self-stabilizing least-recently-fully-run rotation (see due_jobs() for the reasoning),
+    with every dynamic category's check after every group's."""
     from .database import OnDemandTestJob
 
     day_num = _recur_day_for_date(to_local(occurrence_start_utc).date())
@@ -168,6 +173,11 @@ def _window_eligible_for_day(occurrence_start_utc: datetime, statuses):
                   OnDemandTestJob.id.asc())
         .all()
     )
+    # A dynamic category's check after every group's (DESIGN-output-feed.md 17.8): one too
+    # big for a night never finishes, so its last_full_run_at would put it first every night
+    # and no group check would ever start. It takes what the night has left; several keep
+    # the same oldest-first order among themselves. The sort is stable.
+    candidates.sort(key=_after_groups)
     return [j for j in candidates if _day_matches(j, day_num)]
 
 
@@ -256,6 +266,20 @@ def window_close(app):
         # already fully completed tonight, leaving exactly "never started".
         never_started = due_jobs(occurrence_start_utc)
 
+        # A dynamic category's check takes what the night has left and carries on the next
+        # night from the channels it did not reach (DESIGN-output-feed.md 17.8), so one
+        # stopped at the close, or not reached, is how it is meant to run and not a window
+        # that is too small. Its own page says how far it got; here it is a log line.
+        leftover_categories = [j for j in never_started if _after_groups(j)]
+        never_started = [j for j in never_started if not _after_groups(j)]
+        if stopped_job is not None and _after_groups(stopped_job):
+            log.info('Maintenance window closed: stopped "%s" after %d of %d channels; it carries on '
+                     'in the next window', stopped_job.name, stopped_tested, stopped_total)
+            stopped_job = None
+        for j in leftover_categories:
+            log.info('Maintenance window closed before "%s" could start; it is due again in the '
+                     'next window', j.name)
+
         if stopped_job is None and not never_started:
             # Nothing was stopped and nothing was left unstarted, so this window drained
             # cleanly - which also means an earlier window's leftover warning is no longer
@@ -274,8 +298,9 @@ def window_close(app):
         # The reporting cohort ("due tonight") includes the job just stopped (RUNNING at
         # query time) and anything already completed, which due_jobs()'s SCHEDULED-only /
         # completed_at filtering deliberately excludes for its own (start-able-now) purpose.
-        cohort = _window_eligible_for_day(
+        cohort = [j for j in _window_eligible_for_day(
             occurrence_start_utc, (OD_JOB_STATUS_SCHEDULED, OD_JOB_STATUS_RUNNING))
+            if not _after_groups(j)]
         cohort_total = sum(estimate_job_seconds(j, ct_cfg) for j in cohort)
 
         window_label = format_window_label(ct_cfg)
@@ -316,7 +341,8 @@ def window_plan(ct_cfg: dict) -> dict:
     'days' is keyed 0-7 in the same encoding as OnDemandTestJob.recur_day: 0 lists the
     every-day checks on their own (informational), and 1-7 each roll every-day checks into
     that weekday's total too, since an every-day check occupies every calendar day's
-    capacity even though it is not filed under any single weekday key."""
+    capacity even though it is not filed under any single weekday key. 'categories' lists the
+    dynamic IPTV output categories' checks, which are in no day's total."""
     from sqlalchemy.orm import selectinload
     from .database import OnDemandTestJob, ChannelGroup
 
@@ -338,6 +364,13 @@ def window_plan(ct_cfg: dict) -> dict:
     def entry(job):
         return {'id': job.id, 'name': job.name, 'seconds': estimate_job_seconds(job, ct_cfg)}
 
+    # A dynamic category's check runs after every group's and takes what is left
+    # (_window_eligible_for_day), so it is not part of what a night has to fit: listed apart,
+    # with the day it runs on, for the category page's own estimate.
+    category_jobs = [j for j in jobs if _after_groups(j)]
+    jobs = [j for j in jobs if not _after_groups(j)]
+    categories = [dict(entry(j), recur_day=j.recur_day or 0) for j in category_jobs]
+
     every_day_entries = [entry(j) for j in jobs if not j.recur_day]
     days = {0: {'checks': every_day_entries,
                 'total_seconds': sum(e['seconds'] for e in every_day_entries)}}
@@ -345,4 +378,4 @@ def window_plan(ct_cfg: dict) -> dict:
         day_entries = [entry(j) for j in jobs if j.recur_day == d] + every_day_entries
         days[d] = {'checks': day_entries, 'total_seconds': sum(e['seconds'] for e in day_entries)}
 
-    return {'window_seconds': window_seconds, 'days': days}
+    return {'window_seconds': window_seconds, 'days': days, 'categories': categories}

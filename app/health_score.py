@@ -1141,11 +1141,11 @@ def _group_failing_reason(group, cfg) -> Optional[str]:
     test" for a whole group. Shared by evaluate_and_alert_recording (creation-time
     check) and assess_scheduled_recording_impact's group loop below."""
     from .channel_groups import pick_best_member, recording_members, DEFAULT_FAILING_STREAK_THRESHOLD
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     streak_threshold = cfg.get('channel_testing', {}).get(
         'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
     members = recording_members(group.memberships)
-    latest_by_channel = _latest_tests_by_channel([ch.id for ch in members])
+    latest_by_channel = latest_tests_by_channel([ch.id for ch in members])
     best = pick_best_member(members, latest_by_channel, streak_threshold=streak_threshold)
     if best is None:
         return 'no active channel available in the group'

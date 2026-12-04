@@ -825,7 +825,7 @@ def _channel_health(arguments: dict) -> dict:
     from .database import Channel
     from .health_bands import BAND_NAMES, UNTESTED_LABEL
     from .health_score import channel_failing_reason
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     query = _str_arg(arguments, 'channel')
     if not query:
         raise ToolArgumentError('channel must name the channel to look for, such as ESPN')
@@ -842,7 +842,7 @@ def _channel_health(arguments: dict) -> dict:
     fmt, scrub = _formatter(), scrubber()
     ids = [r['id'] for r in body['rows'] if r['kind'] == CHANNEL_ROW]
     channels = {c.id: c for c in Channel.query.filter(Channel.id.in_(ids))} if ids else {}
-    tests = _latest_tests_by_channel(ids)
+    tests = latest_tests_by_channel(ids)
 
     def band(row):
         return BAND_NAMES.get(row['health_band'], UNTESTED_LABEL)

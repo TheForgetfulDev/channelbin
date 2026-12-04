@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import beta_mark %}
+{% import "_macros.html" as m %}
 {% block title %}{{ category.name }} - Channels on the IPTV output - ChannelBin{% endblock %}
 
 {#  One category of the IPTV output (mockup 76, dev/docs/DESIGN-output-feed.md 16.10,
@@ -29,7 +30,7 @@
   <div class="gd-head-main">
     <div class="gd-title"><h2>{{ c.name }}</h2>
       {%- if c.made %}{{ badge('b-abort', 'Made by you', 'A category you made. It holds what you move into it.') }}{% endif %}
-      {%- if c.dynamic %}{{ badge('b-abort', 'Filled by a search', 'A category you made from a channel search. ChannelBin runs the search again after every account sync and guide import, and every hour, so channels join and leave by themselves.') }}{% endif %}
+      {%- if c.dynamic %}{{ badge('b-abort', 'Filled by a search', 'A category you made from a channel search. ChannelBin runs the search again after every account sync and guide import, after a health check when a category has a bar, and every hour, so channels join and leave by themselves.') }}{% endif %}
       {%- if c.hidden %}{{ badge('b-abort', 'Hidden', 'Hidden from IPTV players. Its channels keep their own switches.') }}{% endif %}
       {%- if c.gone %}{{ badge('b-warn', c.gone, c.gone_text) }}{% endif %}
       {%- if c.shares_name %}{{ badge('b-warn', 'Shares a name', 'Another category is sent under this name too, so an IPTV player shows two folders it cannot tell apart. Rename one of them.') }}{% endif %}</div>
@@ -127,7 +128,89 @@
         {%- if fills.hidden %} <a href="{{ fills.hidden_url }}">{{ fills.hidden }} more {{ 'is a hidden channel' if fills.hidden == 1 else 'are hidden channels' }}</a>, which a category never holds.{% endif %}
         {% endif %}
         {%- if fills.refreshed %} Last run {{ fills.refreshed }}{{ ', ' ~ fills.trigger if fills.trigger else '' }}.{% endif %}
-        It runs again after every account sync and guide import, and every hour. A channel that is watched when it leaves keeps playing, and drops off an IPTV player's list the next time the player refreshes it.</p>
+        It runs again after every account sync and guide import, after a health check when the category has a bar, and every hour. A channel that is watched when it leaves keeps playing, and drops off an IPTV player's list the next time the player refreshes it.</p>
+    </div>
+  </div>
+  {% endif %}
+  {% if bar %}
+  {% set everyone_why = 'The bar is the same for every login. Pick Everyone in Arranging for to change it.' %}
+  <div class="card" data-section="bar" id="ct-barcard">
+    <div class="card-head">
+      <h2>The bar</h2>
+      <div class="card-head-actions">
+        <button class="btn btn-sm{{ ' disabled' if login else '' }}" data-act="bar-edit"{% if login %} aria-disabled="true" data-why="{{ everyone_why }}"{% endif %}>Edit bar</button>
+      </div>
+    </div>
+    <div class="card-body">
+      {% if bar.set %}
+      <div class="statlist rl-search-lines">
+        {% if bar.alive %}<div class="srow"><span class="sk">Alive</span><span class="sv">Passed its last health check</span></div>{% endif %}
+        {% if bar.min_score is not none %}<div class="srow"><span class="sk">Score</span><span class="sv">At least {{ bar.min_score }}</span></div>{% endif %}
+        {% if bar.min_height %}<div class="srow"><span class="sk">Picture</span><span class="sv">{{ bar.min_height }}p or higher</span></div>{% endif %}
+      </div>
+      <p class="card-note">A channel the search finds is in the category only while it clears every line.
+        {%- if bar.under %} {{ bar.under }} {{ 'is' if bar.under == 1 else 'are' }} under the bar right now.{% endif %}
+        {%- if bar.waiting %} {{ bar.waiting }} {{ 'is' if bar.waiting == 1 else 'are' }} waiting: a channel that has never been checked is held back until a check measures it.{% endif %}
+        {%- if bar.checks_off %} {{ bar.checks_off }} of the waiting {{ 'has' if bar.checks_off == 1 else 'have' }} health checks switched off, so no check will measure {{ 'it' if bar.checks_off == 1 else 'them' }}: turn {{ 'its' if bar.checks_off == 1 else 'their' }} checks back on, or leave {{ 'it' if bar.checks_off == 1 else 'them' }} out.{% endif %}
+        A channel is judged on its latest check that measured something, whichever health check ran it, and comes back by itself on the next check it passes. One that is watched when it drops under the bar keeps playing.</p>
+      {% else %}
+      <p class="card-note">No bar: every channel the search finds is in the category, working or not. Edit bar can keep it to channels that passed their last health check, have at least a health score you choose, or have a picture of 720p, 1080p or 2160p and up.</p>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+  {% if fills %}
+  <div class="card" data-section="check" id="ct-check"{% if check and check.state == 'running' %} data-running="1"{% endif %}>
+    <div class="card-head">
+      <h2>Health check</h2>
+      {% if check %}
+      {% set everyone_check = 'The category has one health check for every login. Pick Everyone in Arranging for to change it.' %}
+      {% set st = check.state %}
+      <div class="card-head-actions">
+        {% if st == 'running' %}
+        <button class="btn btn-sm" data-act="check-stop">{{ icon('stop') }} Stop</button>
+        {% elif st == 'stuck' %}
+        <button class="btn btn-sm" data-act="check-force-cancel">Force cancel</button>
+        {% elif st in ('scheduled_once', 'scheduled_recurring', 'queued', 'completed', 'cancelled') %}
+        <button class="btn btn-sm{{ ' disabled' if login or check.busy_with_other or not check.estimate.count else '' }}" data-act="check-start"
+          {%- if login %} aria-disabled="true" data-why="{{ everyone_check }}"
+          {%- elif check.busy_with_other %} aria-disabled="true" data-why="Another health check is running. ChannelBin runs one at a time, so this one can start when that finishes."
+          {%- elif not check.estimate.count %} aria-disabled="true" data-why="There is no channel for it to check: the search finds none with health checks switched on."{% endif %}>{{ icon('health-check') }} Check now</button>
+        {% else %}
+        <span class="badge b-abort">Unknown state</span>
+        {% endif %}
+        <button class="btn btn-sm{{ ' disabled' if login else '' }}" data-act="check-schedule"{% if login %} aria-disabled="true" data-why="{{ everyone_check }}"{% endif %}>Edit schedule</button>
+      </div>
+      {% endif %}
+    </div>
+    <div class="card-body">
+      {% if check %}
+      {% set s = check.schedule %}
+      {% set e = check.estimate %}
+      <div class="statlist rl-search-lines">
+        <div class="srow"><span class="sk">Schedule</span><span class="sv">{{ s.label }}{% if s.next_run_et %}, next run {{ s.next_run_et }}{% endif %}</span></div>
+        <div class="srow"><span class="sk">Checks</span><span class="sv">{% if e.count %}{{ e.count }} channel{{ '' if e.count == 1 else 's' }}, {{ e.phrase }} for a full pass{% else %}No channel right now{% endif %}</span></div>
+        {% if st == 'running' and check.progress %}
+        <div class="srow"><span class="sk">Running now</span><span class="sv">{{ check.progress.done }} of {{ check.progress.total }} checked{% if check.progress.channel %}, on {{ check.progress.channel }}{% endif %}</span></div>
+        {% elif st == 'stuck' %}
+        <div class="srow"><span class="sk">Running now</span><span class="sv">Marked as running, but nothing is running it. Force cancel lets it run again.</span></div>
+        {% endif %}
+        <div class="srow"><span class="sk">Last run</span><span class="sv">{% if check.last_run %}{{ check.last_run }}{% else %}It has not run yet{% endif %}{% if check.last_full and check.last_full != check.last_run %}. Last full pass in the maintenance window {{ check.last_full }}{% endif %}</span></div>
+      </div>
+      <p class="card-note">
+        {%- if s.mode == 'manual' %}It has no schedule, so it runs only when you press Check now.{% if bar and bar.set %} The bar reads whatever checks its channels get from other health checks in the meantime.{% endif %}
+        {%- elif e.window %}It runs in the maintenance window ({{ e.window.label }}), after every channel group's check, and takes what the night has left.
+          {%- if e.window.others %} The window's other checks take {{ e.window.others }} on their busiest night{% if e.window.left %}, which leaves {{ e.window.left }}{% endif %}.{% endif %}
+          {%- if e.window.nights is none %} Those checks fill the window, so this one does not get a turn: widen the window in Settings, or give this check a time of its own.
+          {%- elif e.window.nights > 1 %} A full pass takes about {{ e.window.nights }} nights. Each night starts with the channels checked longest ago, so none is skipped.
+          {%- elif e.count %} A full pass fits in one night.{% endif %}
+          {%- if e.window.shared_with %} {{ e.window.shared_with }} other categor{{ 'y' if e.window.shared_with == 1 else 'ies' }} share{{ 's' if e.window.shared_with == 1 else '' }} that time.{% endif %}
+        {%- endif %}
+        It checks every channel the search finds that you have not left out, never-checked ones first, one at a time like every health check. A recording that needs the account takes it from a check.
+        {%- if bar and bar.never %} {{ bar.never }} of its channels {{ 'has' if bar.never == 1 else 'have' }} never been checked.{% endif %}</p>
+      {% else %}
+      <p class="card-note">This category has no health check, which should not happen. Its channels are still judged on the checks other health checks give them.</p>
+      {% endif %}
     </div>
   </div>
   {% endif %}
@@ -154,7 +237,7 @@
     </div>
     <div class="card-body">
       {% if c.dynamic %}
-      <p class="card-note" id="ct-note">Every channel the search has found, the ones players get first, in the order they get them. A channel's menu leaves it out of this category or puts it back, and Preview plays it here. One that no longer matches keeps its place, so it comes back as the same channel on an IPTV player if it matches again.</p>
+      <p class="card-note" id="ct-note">Every channel the search has found, the ones players get first, in the order they get them. A cell in amber is the part of the bar that channel misses; point at it for the numbers. A channel's menu leaves it out of this category or puts it back, and Preview plays it here. One that no longer matches keeps its place, so it comes back as the same channel on an IPTV player if it matches again.</p>
       {% else %}
       <p class="card-note" id="ct-note">In the order a player gets them{{ sort_note }}. The arrows reorder them; On the output turns one off for every player while it stays in your TV Guide, and Preview plays it here. On a phone all of these are in a channel's menu, which also renames a channel or puts it in another category.</p>
       {% endif %}
@@ -199,10 +282,16 @@
 {% endblock %}
 
 {% block scripts %}
+{% if check %}
+<template id="ct-schedule-fields">
+  {{ m.recur_schedule_fields('ctsched', 'Start Time', window_label) }}
+</template>
+{% endif %}
 <script type="application/json" id="ct-boot">{{ boot | tojson }}</script>
 <script src="{{ url_for('static', filename='js/live-preview.js') }}"
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
 <script src="{{ url_for('static', filename='js/column-picker.js') }}"></script>
+{% if check %}<script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='js/iptv-output-category.js') }}"></script>
 {% endblock %}

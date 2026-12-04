@@ -197,19 +197,19 @@ def load_window(channel_ids, choice: Choice, cfg: dict):
     """The recency window judge() ranks bitrate on (channel_groups.format_buckets), for a strategy
     that ranks on bitrate only, else None. One query at most."""
     from .channel_groups import bitrate_window_days
-    from .routes.channel_tests import _recent_tests_by_channel
+    from .test_lookup import recent_tests_by_channel
     if choice.quality not in _BITRATE_QUALITIES or not channel_ids:
         return None
-    return _recent_tests_by_channel(sorted(set(channel_ids)), bitrate_window_days(cfg))
+    return recent_tests_by_channel(sorted(set(channel_ids)), bitrate_window_days(cfg))
 
 
 def load_tests(channel_ids, choice: Choice, cfg: dict) -> tuple:
     """(latest test by channel, recent tests by channel or None) for judge(), nothing at all under
     no format preference. One or two queries."""
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     if not choice.filters:
         return {}, None
-    return _latest_tests_by_channel(sorted(set(channel_ids))), load_window(channel_ids, choice, cfg)
+    return latest_tests_by_channel(sorted(set(channel_ids))), load_window(channel_ids, choice, cfg)
 
 
 def judge_channels(choice: Choice, channels, group_ids, cfg: dict, also_passed=frozenset()) -> Verdict:
@@ -226,7 +226,7 @@ def measured_formats(league_ids, now, days: int = FORMATS_DAYS) -> list:
     from . import db
     from .channel_groups import format_key
     from .database import SportsEvent, SportsMatch
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     q = (db.session.query(SportsMatch.channel_id).join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
          .filter(SportsEvent.start_at >= now - timedelta(days=days)).distinct())
     if league_ids is not None:
@@ -235,7 +235,7 @@ def measured_formats(league_ids, now, days: int = FORMATS_DAYS) -> list:
         q = q.filter(SportsEvent.league_id.in_(list(league_ids)))
     ids = [cid for (cid,) in q]
     counts = {}
-    for t in _latest_tests_by_channel(ids).values():
+    for t in latest_tests_by_channel(ids).values():
         k = format_key(t)
         if k is not None:
             counts[k] = counts.get(k, 0) + 1

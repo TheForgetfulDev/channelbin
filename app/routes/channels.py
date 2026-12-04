@@ -607,14 +607,17 @@ def test_run_detail(job_id):
 
 @channels_bp.route('/channels/health-checks/<int:job_id>')
 def health_check_detail(job_id):
-    """A health check IS its group's page. The URL is kept for bookmarks, alert links
-    and the Jobs page, and redirects to `/channel-groups/<id>` - since every group
+    """A health check IS its owner's page. The URL is kept for bookmarks, alert links
+    and the Jobs page, and redirects to the group's page, or to the page of the dynamic
+    IPTV output category the check belongs to (check_owner.page()) - since every owner
     carries exactly one check there is nothing for a check-shaped URL to pin
     (dev/changelog/1077; the shared page itself is dev/changelog/273)."""
+    from .. import check_owner
     job = db.session.get(OnDemandTestJob, job_id)
-    if job is None or job.group is None:
+    page = check_owner.page(job) if job is not None else None
+    if page is None:
         abort(404)
-    return redirect(url_for('channel_groups.group_detail', group_id=job.group_id))
+    return redirect(page)
 
 
 # ── Channel detail (drill-down, not a tab) ──────────────────────────────────
@@ -713,7 +716,9 @@ def _health_checks_for_channel(channel):
     "TV Guide health check" group's membership is computed (in_guide, minus
     test_enabled=False) and would otherwise load the entire guide. The
     disabled-member rule matches channel_groups.check_run_channels(): a run tests a
-    member when both its membership's test_enabled and the channel-wide one are on."""
+    member when both its membership's test_enabled and the channel-wide one are on. A
+    dynamic IPTV output category's check is one more query
+    (dynamic_categories.check_jobs_for_channel())."""
     membership_by_group = {m.group_id: m for m in channel.group_memberships}
     jobs = OnDemandTestJob.query.filter(OnDemandTestJob.group_id.isnot(None)).all()
     enrolled = []
@@ -731,6 +736,8 @@ def _health_checks_for_channel(channel):
         if not membership.test_enabled:
             continue
         enrolled.append(job)
+    from ..dynamic_categories import check_jobs_for_channel
+    enrolled += check_jobs_for_channel(channel)
     enrolled.sort(key=lambda j: j.id, reverse=True)
     return enrolled
 

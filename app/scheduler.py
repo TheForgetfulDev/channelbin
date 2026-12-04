@@ -2803,6 +2803,17 @@ def queue_output_categories_refresh(trigger: str, label: str = '', delay_seconds
     return True
 
 
+def note_check_ended() -> bool:
+    """A health check run of any kind ended (channel_tester._end_run()): queue the dynamic
+    categories' refresh when one of them has a bar. In an app context of its own, since a run
+    ends on a thread that may hold none; one indexed read. False when nothing was queued."""
+    if _app is None or not scheduler_is_live():
+        return False
+    with _app.app_context():
+        from .dynamic_categories import check_ended
+        return check_ended()
+
+
 def _output_categories_refresh_job(trigger: str, label: str = '', reason: str = None):
     """The queued refresh. `reason` only names why it was queued, for /jobs. A refusal queues
     its own retry and records why on each category (dynamic_categories.refresh())."""

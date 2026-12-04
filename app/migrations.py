@@ -4392,6 +4392,49 @@ def _m167_output_dynamic_categories(conn, cur):
     conn.commit()
 
 
+#: Backfill ledger name of step 168's health check for each dynamic category that has none.
+_BF_DYNAMIC_CATEGORY_CHECKS = 'on_demand_test_jobs.output_category_id'
+
+
+def _m168_dynamic_category_checks(conn, cur):
+    """on_demand_test_jobs.output_category_id and its unique index: a dynamic IPTV output
+    category owns a health check as a channel group does (DESIGN-output-feed.md 17.8,
+    dev/changelog/1871).
+
+    Ledger-gated backfill: every dynamic category made before this step gets its check, with
+    no schedule (QUEUED, as a new group's is). A category made from here on is given a daily
+    one in the maintenance window; switching a nightly check on for a category that already
+    exists is its owner's call. Re-runnable from the top: a category that already has a job is
+    skipped, and no web UI write can happen before this step finishes."""
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(on_demand_test_jobs)').fetchall()}
+    if not cols:
+        return
+    added = 'output_category_id' not in cols
+    if added:
+        _register_backfill(conn, cur, _BF_DYNAMIC_CATEGORY_CHECKS)
+        cur.execute('ALTER TABLE on_demand_test_jobs ADD COLUMN output_category_id INTEGER '
+                    'REFERENCES output_categories (id)')
+    cur.execute('CREATE UNIQUE INDEX IF NOT EXISTS uq_on_demand_test_jobs_output_category '
+                'ON on_demand_test_jobs (output_category_id)')
+    conn.commit()
+    if not _backfill_needed(cur, _BF_DYNAMIC_CATEGORY_CHECKS, added):
+        return
+    if {r[1] for r in cur.execute('PRAGMA table_info(output_dynamic_categories)').fetchall()}:
+        # Frozen literals: OD_JOB_STATUS_QUEUED, and the name a category's check is made with.
+        rows = cur.execute("""
+            SELECT c.id, COALESCE(c.name, c.source_name, 'Category')
+            FROM output_dynamic_categories d JOIN output_categories c ON c.id = d.category_id
+            WHERE c.id NOT IN (SELECT output_category_id FROM on_demand_test_jobs
+                               WHERE output_category_id IS NOT NULL)""").fetchall()
+        for cat_id, name in rows:
+            cur.execute(
+                'INSERT INTO on_demand_test_jobs (name, is_system, status, created_at, recurring, '
+                'recur_paused, recur_use_window, output_category_id) VALUES (?, 0, ?, ?, 0, 0, 0, ?)',
+                (f'{name} - health check'[:512], 'QUEUED', _utc_stamp(), cat_id))
+        conn.commit()
+    _finish_backfill(conn, cur, _BF_DYNAMIC_CATEGORY_CHECKS)
+
+
 def _m161_sports_channel_check(conn, cur):
     """sports_events.channel_check_at and channel_check: the last check of a game's channels and
     what it found (app/game_check.py, dev/changelog/1806). No backfill and no obligation to
@@ -5478,6 +5521,8 @@ SCHEMA_MIGRATIONS = [
     (167, 'output_dynamic_categories, output_dynamic_members, output_category_changes, '
           'output_category_change_rows: an IPTV output category a saved search fills',
      _m167_output_dynamic_categories),
+    (168, 'on_demand_test_jobs.output_category_id: the health check a dynamic IPTV output '
+          'category owns', _m168_dynamic_category_checks),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

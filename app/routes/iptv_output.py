@@ -320,6 +320,27 @@ def arrange_category_search(category_id):
                      what='the category "{name}" has a new search')
 
 
+@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/bar', methods=['POST'])
+def arrange_category_bar(category_id):
+    """Set the bar a channel must clear to be in a category a search fills, and judge its
+    channels against it now (DESIGN-output-feed.md 17.7): `alive` true or false, `min_score` 0
+    to 100 or null, `min_height` 720, 1080, 2160 or null. Everyone's alone. A play is never cut
+    by a channel leaving (17.6)."""
+    from .. import dynamic_categories
+    data = request.get_json(silent=True) or {}
+    bad = _everyone_only(data)
+    if bad:
+        return bad
+    if not isinstance(data.get('alive'), bool):
+        return jsonify({'error': 'Say whether a channel must have passed its last health check'}), 400
+    for key in ('min_score', 'min_height'):
+        value = data.get(key)
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+            return jsonify({'error': 'Send the score and the picture as whole numbers, or leave them out'}), 400
+    return _arranged(dynamic_categories.set_bar, category_id, data['alive'], data.get('min_score'),
+                     data.get('min_height'), what='the category "{name}" has a new bar')
+
+
 @iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/refresh', methods=['POST'])
 def arrange_category_refresh(category_id):
     """Run a category's search again now (17.6). When other work holds it back, the answer says

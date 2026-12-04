@@ -372,6 +372,30 @@ def _member_status(member, row, view) -> tuple:
     return STATUS_UNLISTED, f'Not sent: {row.left_out}.' if row.left_out else DYNAMIC_STATUS_WORDS[STATUS_UNLISTED][2]
 
 
+def _measured(member, ch, ctx: dict) -> dict:
+    """What the checks say about one channel of a dynamic category: its score as the bar
+    reads it, the picture its latest passing check measured, when it was last checked and
+    how, and which parts of the bar it misses, each with its words (17.7, 17.14)."""
+    from .channel_groups import effective_score
+    from .dynamic_categories import judge, picture_height
+    from .database import TEST_STATUS_COMPLETED
+    last, passed = ctx['dyn_last'].get(ch.id), ctx['dyn_passed'].get(ch.id)
+    height = picture_height(passed.resolution) if passed is not None else None
+    fps = round(passed.fps) if passed is not None and passed.fps else None
+    misses = {}
+    if member.state != DYNAMIC_NO_MATCH:
+        misses = judge(ctx['dyn_bar'], bool(ch.test_enabled), effective_score(ch), last, passed).misses
+    return {
+        'score': effective_score(ch) if ch.health_score is not None else None,
+        'format': f'{height}p{fps or ""}' if height else '', 'format_sort': height,
+        'checked': ctx['dyn_when'](last.test_ended_at) if last is not None else '',
+        'checked_sort': last.test_ended_at.isoformat() if last is not None else None,
+        'checked_ok': last is not None and last.status == TEST_STATUS_COMPLETED,
+        'checks_off': not ch.test_enabled,
+        'miss': misses,
+    }
+
+
 def _member_item(member, ch, row, ctx: dict) -> dict:
     """One channel of a dynamic category as both pages show it, in the shape _item_view() gives an
     arranged item, so one table draws either. It has no item of its own (`id` 0): it is not
@@ -397,7 +421,7 @@ def _member_item(member, ch, row, ctx: dict) -> dict:
         'renamable': False, 'kind': output_feed.KIND_DYNAMIC, 'kind_label': 'Channel', 'kind_text': 'Channel',
         'url': ctx['channel_url'](ch.id),
         'num': str(num) if num else '', 'num_sort': num or None, 'sent': 1 if num else 0,
-        'status': status, 'why': why, 'score': ch.health_score, 'plays': plays,
+        'status': status, 'why': why, 'plays': plays, **_measured(member, ch, ctx),
         'switch': {'feed': 0, 'on': False, 'can': False, 'tip': ''},
         'watching': view['watching'] if view is not None else 0,
         'previews': [{'name': ch.name, 'feed': None, 'channel': ch.id, 'why': ''}],
@@ -430,13 +454,20 @@ def _sent_item(row, ctx: dict) -> dict:
             'hay': row.name.lower()}
 
 
-def _member_items(cat, rows: list, ctx: dict) -> list:
+def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
     """Every channel a dynamic category's search has matched, for its own page: the ones it
-    sends first, in the order a player gets them, then the rest by name. One query."""
+    sends first, in the order a player gets them, then the rest by name. One query for the
+    channels and two per 900 of them for their latest checks."""
+    from .dynamic_categories import bar_of, check_time_words
+    from .test_lookup import latest_finished_tests_by_channel
     by_feed = {r.feed_id: r for r in rows}
     found = (db.session.query(OutputDynamicMember, Channel)
              .join(Channel, Channel.id == OutputDynamicMember.channel_id)
              .filter(OutputDynamicMember.category_id == cat.id).all())
+    ids = [ch.id for _m, ch in found]
+    ctx.update(dyn_bar=bar_of(dyn), dyn_when=check_time_words(ctx['tz'], ctx['h24']),
+               dyn_last=latest_finished_tests_by_channel(ids),
+               dyn_passed=latest_finished_tests_by_channel(ids, passed_only=True))
     order = {r.feed_id: n for n, r in enumerate(rows)}
     items = []
     for member, ch in found:
@@ -492,24 +523,105 @@ def _dynamic_page(cat, dyn, ctx: dict) -> dict:
     return out
 
 
+def _bar_view(dyn, items: list) -> dict:
+    """The bar card: the bar in words, its stored parts for the Edit dialog, and how many of
+    the search's channels are in, under it and waiting (17.7)."""
+    from .dynamic_categories import BAR_HEIGHTS, bar_of
+    bar = bar_of(dyn)
+    matching = [it for it in items if it['matches'] and not it['left_out']]
+    return {'set': bar.set, 'words': bar.words(), 'alive': bar.alive, 'min_score': bar.min_score,
+            'min_height': bar.min_height, 'heights': list(BAR_HEIGHTS),
+            'under': sum(1 for it in matching if it['status'] == STATUS_UNDER),
+            'waiting': sum(1 for it in matching if it['status'] == STATUS_WAITING),
+            'never': sum(1 for it in matching if not it['checked'] and not it['checks_off']),
+            'checks_off': sum(1 for it in matching if it['checks_off']),
+            'matching': len(matching)}
+
+
+def _check_estimate(job, ct_cfg: dict, count: int) -> dict:
+    """How long a category's check takes, and for one in the maintenance window what the
+    window's other checks leave it a night and how many nights a full pass takes (17.8). A
+    default and an estimate, never a cap. The other checks' time is the busiest night's for an
+    every-day check, since that is the night that decides how long a pass takes."""
+    import math
+    from .check_window import estimate_job_seconds, format_window_label, window_plan
+    from .fmt_utils import fmt_duration_phrase
+    seconds = estimate_job_seconds(job, ct_cfg)
+    out = {'count': count, 'seconds': seconds, 'phrase': fmt_duration_phrase(seconds) if seconds else '',
+           'window': None}
+    if not (job.recurring and job.recur_use_window) or not seconds:
+        return out
+    plan = window_plan(ct_cfg)
+    day = job.recur_day or 0
+    days = [plan['days'][day]] if day else [plan['days'][d] for d in range(1, 8)]
+    others = max(d['total_seconds'] for d in days)
+    left = max(0, plan['window_seconds'] - others)
+    ahead = sum(1 for c in plan['categories'] if c['id'] != job.id and c['recur_day'] in (0, day) or
+                (c['id'] != job.id and not day))
+    out['window'] = {
+        'label': format_window_label(ct_cfg),
+        'others': fmt_duration_phrase(others) if others else '',
+        'left': fmt_duration_phrase(left) if left else '',
+        'nights': math.ceil(seconds / left) if left else None,
+        'shared_with': ahead,
+    }
+    return out
+
+
+def _check_view(cat, dyn, cfg: dict, ctx: dict) -> dict:
+    """The Health check card of a dynamic category (17.8, 17.14): its schedule, its estimate,
+    how its last run went and what it can be asked to do now. None when the category has no
+    check, which the card says. A fixed number of queries."""
+    from . import check_owner, dynamic_categories
+    from .channel_tester import get_status, health_check_profile_payload
+    from .check_window import format_window_label
+    from .database import HealthCheckProfile
+    from .routes.channel_groups import _action_bar_state, _schedule_ctx
+    job = dynamic_categories.check_job(cat.id)
+    if job is None:
+        return None
+    ct_cfg = cfg.get('channel_testing', {})
+    tester = get_status()
+    state = _action_bar_state(job, tester)
+    profiles = HealthCheckProfile.query.order_by(HealthCheckProfile.name).all()
+    live = tester if tester.get('is_running') and tester.get('current_job_id') == job.id else None
+    return {
+        'job_id': job.id, 'name': job.name, 'state': state,
+        'schedule': _schedule_ctx(job, ct_cfg),
+        'window_label': format_window_label(ct_cfg),
+        'profile_id': job.profile_id,
+        'profiles': [{'id': p.id, 'name': p.name} for p in profiles],
+        'check_profiles': health_check_profile_payload(ct_cfg, profiles),
+        'estimate': _check_estimate(job, ct_cfg, check_owner.run_count(job)),
+        'last_run': format_local(job.completed_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
+        'last_full': format_local(job.last_full_run_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
+        'progress': ({'done': live.get('completed_channels', 0), 'total': live.get('total_channels', 0),
+                      'channel': live.get('current_channel_name') or ''} if live else None),
+        'busy_with_other': bool(tester.get('is_running')) and live is None,
+    }
+
+
 def _history_view(cat, ctx: dict) -> dict:
     """A dynamic category's history for its page (17.11): one line per refresh that changed
-    anything, newest first, each count a link to a search of exactly those channels. Two
+    anything, newest first, each count a link to a search of exactly those channels. Three
     queries; a line's channels are fetched when it is opened."""
     from urllib.parse import urlencode
     from . import dynamic_categories
     from .channel_search import catchange_url_params
     from .database import (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_NO_MATCH,
-                           DYNAMIC_CHANGE_WAITING)
+                           DYNAMIC_CHANGE_UNDER, DYNAMIC_CHANGE_WAITING)
     base = url_for('channels.channel_browser')
     lines, total = dynamic_categories.history(cat.id)
+    under = dynamic_categories.under_counts([line.id for line in lines])
     out = []
     for line in lines:
         counts = []
         for kind, n, one, many in ((DYNAMIC_CHANGE_JOINED, line.joined, 'joined', 'joined'),
                                    (DYNAMIC_CHANGE_LEFT, line.left, 'left', 'left'),
-                                   (DYNAMIC_CHANGE_WAITING, line.new_waiting, 'new match waiting for a check',
-                                    'new matches waiting for a check'),
+                                   (DYNAMIC_CHANGE_WAITING, line.new_waiting, 'waiting for a check',
+                                    'waiting for a check'),
+                                   (DYNAMIC_CHANGE_UNDER, under.get(line.id, 0), 'not sent and now under the bar',
+                                    'not sent and now under the bar'),
                                    (DYNAMIC_CHANGE_NO_MATCH, line.no_longer_match, 'no longer matches',
                                     'no longer match')):
             if n:
@@ -738,7 +850,7 @@ def category_context(cfg: dict, category_id: int, login_id=None):
     arr = build['arr']
     cat = arr.cats[category_id]
     if cat.origin == OUTPUT_CATEGORY_DYNAMIC:
-        return _dynamic_context(build, view, views, cat)
+        return _dynamic_context(build, view, views, cat, cfg)
     sorts = item_sorts_of(cat)
     sorted_by = arr.sorted_by(category_id)
     item_sort, sort_note = None, ''
@@ -770,17 +882,19 @@ def category_context(cfg: dict, category_id: int, login_id=None):
             'login': common['login'], 'name_max': NAME_MAX,
             'status_words': {k: list(v) for k, v in STATUS_WORDS.items()}}
     return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note=sort_note, boot=boot,
-                fills=None, history=None)
+                fills=None, history=None, bar=None, check=None, window_label='')
 
 
-def _dynamic_context(build: dict, view: dict, views: list, cat) -> dict:
+def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> dict:
     """category_context() for a category a search fills (17.14): every channel its search has
     matched, what fills it, and the order players get its channels in."""
     ctx = build['ctx']
     dyn = OutputDynamicCategory.query.filter_by(category_id=cat.id).first()
     if dyn is None:
         return None
-    items = _member_items(cat, ctx['dyn_rows'].get(cat.id, []), ctx)
+    items = _member_items(cat, dyn, ctx['dyn_rows'].get(cat.id, []), ctx)
+    bar = _bar_view(dyn, items)
+    check = _check_view(cat, dyn, cfg, ctx)
     view = dict(view, items=items)
     sort = dyn.sort if dyn.sort in DYNAMIC_SORTS else OUTPUT_SORT_NAME
     item_sort = _sort_view({k: ITEM_SORT_WORDS[k] for k in DYNAMIC_SORTS}, sort, -1 if dyn.sort_dir < 0 else 1)
@@ -797,6 +911,13 @@ def _dynamic_context(build: dict, view: dict, views: list, cat) -> dict:
         lead = f"Nothing in it is on the output right now, so a player is not sent this category. {view['origin_text']}"
     if held_back:
         lead += f" {counted(held_back, 'channel')} its search finds {'is' if held_back == 1 else 'are'} not sent."
+        held_why = []
+        if bar['under']:
+            held_why.append(f"{bar['under']} under the bar")
+        if bar['waiting']:
+            held_why.append(f"{bar['waiting']} waiting for a check")
+        if held_why:
+            lead += f" ({', '.join(held_why)})"
     common = _page_common(build)
     boot = {'category': {k: view[k] for k in ('id', 'name', 'everyone_name', 'source', 'made', 'dynamic', 'hidden',
                                               'renamed', 'renamed_all', 'own_name', 'own_order', 'first',
@@ -804,9 +925,13 @@ def _dynamic_context(build: dict, view: dict, views: list, cat) -> dict:
             'items': items, 'item_sort': item_sort,
             'categories': [{'id': c['id'], 'name': c['name']} for c in views],
             'login': common['login'], 'name_max': NAME_MAX,
-            'status_words': {k: list(v) for k, v in DYNAMIC_STATUS_WORDS.items()}}
+            'status_words': {k: list(v) for k, v in DYNAMIC_STATUS_WORDS.items()},
+            'bar': bar,
+            'check': ({k: check[k] for k in ('job_id', 'name', 'state', 'schedule', 'profile_id', 'profiles',
+                                             'check_profiles')} if check else None)}
     return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note='', boot=boot, fills=fills,
-                history=_history_view(cat, ctx))
+                history=_history_view(cat, ctx), bar=bar, check=check,
+                window_label=check['window_label'] if check else '')
 
 
 def _category_badge(view: dict, login) -> dict:

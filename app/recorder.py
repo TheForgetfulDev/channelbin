@@ -1064,8 +1064,8 @@ def start_recording(app, recording_id: int):
                 skipped_blocked = []
             if not game_override:
                 members = by_game.preferred(members)
-            from .routes.channel_tests import _latest_tests_by_channel
-            latest_by_channel = _latest_tests_by_channel([ch.id for ch in members])
+            from .test_lookup import latest_tests_by_channel
+            latest_by_channel = latest_tests_by_channel([ch.id for ch in members])
             # Format lock filters, health score ranks (DESIGN-channel-groups-model.md 5).
             # A member whose measured format differs from the lock is skipped HERE, where
             # the member is chosen - never by unticking its Recording switch, which is
@@ -2881,7 +2881,7 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     from .auto_rules import PICK_EVENT, PICK_LIVE, game_sources
     from .channel_groups import format_eligible_members, member_eager_options
     from .database import ChannelGroup
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     from .sports_data import event_game_name
     game = event_game_name(event)
     now = now or datetime.utcnow()
@@ -2904,7 +2904,7 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     single_ids = sorted({s.channel_id for s in showings if s.group_id is None})
     singles = ({c.id: c for c in Channel.query.filter(Channel.id.in_(single_ids))}
                if single_ids else {})
-    latest = (_latest_tests_by_channel(sorted({m.channel_id for g in groups.values() for m in g.memberships}))
+    latest = (latest_tests_by_channel(sorted({m.channel_id for g in groups.values() for m in g.memberships}))
               if groups else {})
     out, seen, from_group, group_passed = [], set(exclude_ids), set(), {}
     for s in showings:
@@ -3036,7 +3036,7 @@ def switch_choices(recording_id: int) -> list:
     offered and marked `warn` - the lock filters, it never refuses. Requires an app context;
     [] for anything that is not a group recording running in this process."""
     from .account_blocks import blocked_account_ids
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     from . import connection_limits as connlim
     rec = db.session.get(Recording, recording_id)
     state = get_state(recording_id)
@@ -3050,7 +3050,7 @@ def switch_choices(recording_id: int) -> list:
     full = {a for a, s in standing.items() if s == connlim.SEAT_NONE}
     from .account_links import describe_unusable, unusable_reasons
     switched_off = unusable_reasons(account_ids)
-    latest = _latest_tests_by_channel([ch.id for ch in members])
+    latest = latest_tests_by_channel([ch.id for ch in members])
     pin = recording_format_pin(recording_id)
     by_game = game_members(rec, members)
     shows_other = dict((ch.id, what) for ch, what in by_game.skipped)
@@ -3112,7 +3112,7 @@ def block_move_preview(recording_id: int, pending: dict):
     recording stays put. Advisory: a partial block that still leaves the account a slot
     reads as no move here even where the watchdog's own seat count would say otherwise."""
     from .account_blocks import blocked_account_ids, split_blocked
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     rec = db.session.get(Recording, recording_id)
     state = get_state(recording_id)
     if rec is None or rec.group is None or state is None or rec.channel is None:
@@ -3127,7 +3127,7 @@ def block_move_preview(recording_id: int, pending: dict):
     members, _ = split_blocked(members, blocked)
     by_game = game_members(rec, members)
     members = by_game.preferred(by_game.members)
-    latest = _latest_tests_by_channel([ch.id for ch in members])
+    latest = latest_tests_by_channel([ch.id for ch in members])
     selection = format_eligible_members(rec.group, members, latest)
     members, _ = _pin_eligible_members(selection.members, recording_format_pin(recording_id),
                                        latest)
@@ -3241,8 +3241,8 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
         from .account_blocks import blocked_account_ids, split_blocked
         members, skipped_blocked = split_blocked(
             members, blocked_account_ids({ch.account_id for ch in members}))
-        from .routes.channel_tests import _latest_tests_by_channel
-        latest_by_channel = _latest_tests_by_channel([ch.id for ch in members])
+        from .test_lookup import latest_tests_by_channel
+        latest_by_channel = latest_tests_by_channel([ch.id for ch in members])
         pin_mismatch = False
         target_key = None
         # The member health score alone would have picked, when the dead feed's backend
@@ -3600,7 +3600,7 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     from .account_blocks import blocked_account_ids, split_blocked
     from .account_links import unusable_reasons
     from .accounts import normalize_url
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     recording_id = rec.id
     tried = set(state.failed_member_ids)
     if rec.channel_id is not None:
@@ -3626,7 +3626,7 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
 
     no_seat = [ch for ch in members if not _can_seat(ch)]
     members = [ch for ch in members if _can_seat(ch)]
-    latest = _latest_tests_by_channel([ch.id for ch in members])
+    latest = latest_tests_by_channel([ch.id for ch in members])
     pin = recording_format_pin(recording_id)
     # The league's recording quality chooses the format only until something is captured: after
     # that the recording keeps the format it started in (its pin). It judges every channel here,

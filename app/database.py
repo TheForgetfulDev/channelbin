@@ -3369,6 +3369,13 @@ class OnDemandTestJob(db.Model):
     # schedule the group carries, never an object of its own, so it is minted with the
     # group (channel_groups.build_group_with_members) and dies with it (dev/changelog/1077).
     group_id             = db.Column(db.Integer, db.ForeignKey('channel_groups.id'))
+    # The dynamic IPTV output category this check belongs to, in place of a group
+    # (DESIGN-output-feed.md 17.8, dev/changelog/1871): exactly one of group_id and
+    # output_category_id is set, and one job per category, enforced by
+    # uq_on_demand_test_jobs_output_category below. Minted and deleted with the category by
+    # app/dynamic_categories.py. No reader branches on the two columns itself:
+    # app/check_owner.py answers whose a job is and what it tests.
+    output_category_id   = db.Column(db.Integer, db.ForeignKey('output_categories.id'))
     scheduler_job_id     = db.Column(db.String(255))            # APScheduler job ID if SCHEDULED
     profile_id           = db.Column(db.Integer, db.ForeignKey('health_check_profiles.id'))  # None = use global channel_testing.* config
 
@@ -3384,6 +3391,7 @@ class OnDemandTestJob(db.Model):
     # migrations (see EPGEntry.__table_args__ for the same reasoning).
     __table_args__ = (
         db.Index('uq_on_demand_test_jobs_group', 'group_id', unique=True),
+        db.Index('uq_on_demand_test_jobs_output_category', 'output_category_id', unique=True),
     )
 
 
@@ -4470,6 +4478,8 @@ class OutputCategoryChange(db.Model):
     trigger_label   = db.Column(db.String(255))
     joined          = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
     left            = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    # Every channel the line names as waiting for a check: a new match, and one already matched
+    # that moved to waiting while a player was not sent it (dev/changelog/1871).
     new_waiting     = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
     no_longer_match = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
 
