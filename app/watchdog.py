@@ -2410,7 +2410,14 @@ class WatchdogThread(threading.Thread):
         from .alerts import clear_recording_retrying_alert
         clear_recording_retrying_alert(self.recording_id)
         from .health_score import apply_recording_health_observation
-        apply_recording_health_observation(self.app, self.recording_id, 'failed')
+        # What ffmpeg said about the read the recording gave up on, from which whose fact
+        # the failure is gets read (app/stream_outcome.py). The collect above consumed the
+        # spool when one was open; a give-up that arrives from the stall handling closed its
+        # segment already, and that collect's tail is what the state still holds.
+        from .recorder import departure_stderr
+        apply_recording_health_observation(
+            self.app, self.recording_id, 'failed',
+            stderr_tail=self._give_up_diagnostics[1] or departure_stderr(self.state))
         from .recorder import persist_final_thumbnail
         persist_final_thumbnail(self.recording_id)
 

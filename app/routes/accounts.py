@@ -1103,6 +1103,9 @@ def _delete_account_and_jobs(account_id):
             detach_channel_references(chunk, pip_rows=pip_rows)
         # hidden-recompute-ok: the cascade takes memberships only of channels it deletes
         # too, so no surviving channel loses a protection.
+        # Before the cascade takes the channels and their observations: the copies on other
+        # accounts that read their facts about the stream are owed a replay without them.
+        duplicate_streams.queue_rescores_for_deleted(account_id=account.id)
         db.session.delete(account)
         # A deleted channel may have been the copy its cluster kept; without this the
         # copies on other accounts stay folded behind a row that no longer exists.

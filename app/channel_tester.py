@@ -2732,7 +2732,11 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                        })
 
         from .health_score import apply_test_health_observation, assess_scheduled_recording_impact
-        apply_test_health_observation(app, test_id)
+        # This test's own raw signals, from which its outcome and so whose fact it is are read
+        # (app/stream_outcome.py): reset at the test's start, so never an earlier test's.
+        with _lock:
+            signals = _state.last_signals
+        apply_test_health_observation(app, test_id, signals=signals)
         assess_scheduled_recording_impact(app, test_id)
 
         # A test inside a health check run leaves this to that run's own settle pass, which

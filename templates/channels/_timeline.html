@@ -2,7 +2,11 @@
    channels/group_detail.html (per-group). Context in:
      entries            - list of dicts: {kind, ts, obj, [quality_breakdown],
                           [blend_breakdown], [source], [source_url], [run_label]}; kind ∈
-                          test|recording|recording_event|channel_event|group_event
+                          test|recording|recording_event|channel_event|group_event|
+                          copy_observation (a fact about the stream observed on another
+                          account's copy: {label, copy_channel_id}, no obj)
+     scope              - on an entry that moved the health score, {short, long}: whose fact
+                          it was (app/stream_outcome.py). Absent on anything older.
      run_label          - on a `test` entry, which run produced it (a health check's
                           name, or "Pre-recording check"). The group page sets it; the
                           channel page does not, since every test there is that
@@ -63,7 +67,8 @@
   {% set test_in_progress = entry.kind == 'test' and in_progress_test_id is defined
                              and in_progress_test_id and entry.obj.id == in_progress_test_id %}
   {% set dot_key = 'test:IN_PROGRESS' if test_in_progress else
-       ((entry.kind ~ ':' ~ entry.obj.status) if entry.kind in ('test', 'recording') else entry.obj.event_type) %}
+       ((entry.kind ~ ':' ~ entry.obj.status) if entry.kind in ('test', 'recording')
+        else 'copy_observation' if entry.kind == 'copy_observation' else entry.obj.event_type) %}
   <div class="ch-timeline-row">
     <span class="tl-dot ch-timeline-dot tl-dot-{{ ch_dot.get(dot_key, 'neutral') }}"></span>
     <div class="ch-timeline-body">
@@ -104,6 +109,16 @@
       {% elif entry.kind == 'group_event' %}
         <span>{{ entry.obj.event_type | event_label }}</span>
         {% if entry.obj.detail %}<span class="text-muted small">{{ entry.obj.detail }}</span>{% endif %}
+      {% elif entry.kind == 'copy_observation' %}
+        <span>Counted from another copy of this stream</span>
+        <span class="text-muted small">{{ entry.label }}</span>
+        <a class="small" href="{{ url_for('channels.channel_detail', channel_id=entry.copy_channel_id) }}">Open that copy</a>
+      {% endif %}
+
+      {# Whose fact it was: the stream's is counted on every account's copy, the account's
+         and one not yet known on this copy only (dev/changelog/1883). #}
+      {% if entry.scope %}
+      <span class="text-muted small" data-tip="{{ entry.scope.long }}.">· about {{ entry.scope.short }}</span>
       {% endif %}
 
       {# The user rolled the score back past this observation, so the "lifetime N" it

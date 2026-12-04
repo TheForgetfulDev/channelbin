@@ -189,13 +189,16 @@ class RecomputeStatementShapeTests(_Base):
 
     def test_recompute_is_one_statement_regardless_of_how_many_rows_flip(self):
         """Both directions of the flip in one pass - not one UPDATE per changed row, and
-        not a count that grows with the table."""
+        not a count that grows with the table. The one statement beside it reads which
+        streams somebody has observed, off a partial index that holds none of these rows
+        (duplicate_streams._observed_streams, dev/changelog/1883)."""
         self._seed(n_dup_pairs=6, n_unique=8, n_stale_flags=4)
         with IOCounter(all_engines()) as c:
             _recompute_duplicate_stream_urls()
-        self.assertEqual(c.queries, 1, c.statements)
-        self.assertTrue(all(s.strip().upper().startswith('UPDATE') for s in c.statements),
-                        c.statements)
+        self.assertEqual(c.queries, 2, c.statements)
+        updates = [s for s in c.statements if s.strip().upper().startswith('UPDATE')]
+        self.assertEqual(len(updates), 1, c.statements)
+        self.assertIn('stream_observed', c.statements[0])
 
     def test_recompute_leaves_nothing_dirty_in_the_session(self):
         """The flip lands in the transaction, not in pending ORM state - which is what lets

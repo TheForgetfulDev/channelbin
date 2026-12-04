@@ -101,6 +101,11 @@ class RecordingState:
     # design: a service restart forgets the set, worst case costing one wasted retry
     # cycle per previously-failed member.
     failed_member_ids: set = field(default_factory=set)
+    # ffmpeg's stderr for the segment that last closed, as collect_segment_diagnostics()
+    # returned it: the collect consumes the spool, and a move off the feed still has to say
+    # whose fact the failure was (departure_stderr(), dev/changelog/1883). Cleared when the
+    # next segment's spool opens, so it is never read as a later segment's.
+    last_stderr_tail: str = ''
     # Members this recording moved off because they stalled repeatedly while every
     # restart succeeded (dev/changelog/889). Deliberately NOT failed_member_ids, which is
     # permanent for the run: nothing here died, so a demoted member merely ranks below the
@@ -2253,7 +2258,22 @@ def collect_segment_diagnostics(recording_id: int):
             os.unlink(path)
         except OSError:
             pass  # best-effort; the glob reap in _open_segment_stderr_spool collects strays
+    state.last_stderr_tail = tail
     return exit_code, tail, reconnects, spool_missing, jumps
+
+
+def departure_stderr(state) -> str:
+    """ffmpeg's stderr for the read a recording is giving up on, for
+    stream_outcome.departure_scope(): the spool of the segment still open, read without
+    consuming it (a restart that produced no data is left before its segment is closed), else
+    what the last collect returned for the segment that just closed. '' when there is neither,
+    which reads as a failure nobody can yet place. Never raises."""
+    if state is None:
+        return ''
+    path = getattr(state, 'stderr_path', None)
+    if path:
+        return read_stderr_tail(path)
+    return getattr(state, 'last_stderr_tail', '') or ''
 
 
 def record_segment_diagnostics(recording_id: int, seg, exit_code, tail, reconnects=(0, True),
@@ -2641,6 +2661,7 @@ def _launch_segment(app, recording_id: int, seg_num: int) -> str:
             _discard_stderr_spool(state.stderr_path, state.stderr_fh)
         state.stderr_fh = stderr_fh
         state.stderr_path = stderr_path
+        state.last_stderr_tail = ''
 
         ev.publish(recording_id, SEGMENT_STARTED, {
             'segment_number': seg_num,
@@ -3565,7 +3586,8 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
             else:
                 from .health_score import apply_failover_health_observation
                 apply_failover_health_observation(app, old_channel.id, recording_id,
-                                                  reason=reason)
+                                                  reason=reason,
+                                                  stderr_tail=departure_stderr(state))
 
         ev.publish(recording_id, GROUP_FAILOVER, {
             'group_id': rec.group_id,
@@ -3739,7 +3761,8 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     _switch_to_game_channel_and_commit()
     if old_channel is not None and score_departure:
         from .health_score import apply_failover_health_observation
-        apply_failover_health_observation(app, old_channel.id, recording_id, reason=reason)
+        apply_failover_health_observation(app, old_channel.id, recording_id, reason=reason,
+                                          stderr_tail=departure_stderr(state))
     ev.publish(recording_id, GROUP_FAILOVER, {
         'group_id': rec.group_id,
         'from_channel': old_name,

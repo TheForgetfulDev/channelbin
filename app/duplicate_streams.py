@@ -51,11 +51,12 @@ import contextlib
 import contextvars
 import logging
 
+from flask import g, has_request_context
 from sqlalchemy import and_, case, event, func, inspect, null, or_, select, update
 
 from . import db
 from .database import Account, Channel, ChannelGroupMember, Provider
-from .db_utils import retry_on_locked
+from .db_utils import chunked, retry_on_locked
 
 log = logging.getLogger(__name__)
 
@@ -176,6 +177,7 @@ def recompute(cfg=None) -> int:
     if _suspended.get():
         return 0
     db.session.flush()
+    before = _observed_streams()
     inputs = _ranking_inputs(cfg)
     partition = [inputs.c.key_provider, inputs.c.key, inputs.c.key_own]
     ranked = select(
@@ -194,16 +196,62 @@ def recompute(cfg=None) -> int:
                    Channel.is_duplicate_loser != loser))
         .values(duplicate_cluster_id=cluster, is_duplicate_loser=loser),
         execution_options={'synchronize_session': False})
+    if result.rowcount:
+        _queue_rescores(before)
     return result.rowcount
 
 
+def _observed_streams() -> dict:
+    """{channel id: frozenset of the ids of its stream's rows} for every row whose score reads
+    a fact about its stream (`Channel.stream_observed`), as the stored fold has it right now.
+    Two small queries off the partial index and the cluster index: the rows somebody has
+    observed are a few hundred of a table of hundreds of thousands (dev/changelog/1883)."""
+    observed = db.session.execute(
+        select(Channel.id, Channel.duplicate_cluster_id)
+        .where(Channel.stream_observed)).all()
+    clusters = sorted({cluster for _cid, cluster in observed if cluster is not None})
+    members = {}
+    for chunk in chunked(clusters, 500):
+        for cid, cluster in db.session.execute(
+                select(Channel.id, Channel.duplicate_cluster_id)
+                .where(Channel.duplicate_cluster_id.in_(chunk))):
+            members.setdefault(cluster, set()).add(cid)
+    return {cid: frozenset(members[cluster]) if cluster is not None else frozenset({cid})
+            for cid, cluster in observed}
+
+
+def _queue_rescores(before: dict) -> int:
+    """Queue a score replay for every row of a stream somebody has observed whose set of
+    copies this recompute changed (HealthRescorePending), in the transaction that moved the
+    fold: a copy that joined reads facts it did not, and one that left stops reading them
+    (dev/docs/DESIGN-provider-streams.md 5.3). A cluster that only changed its id (its lowest
+    row went) or its kept copy queues nothing. `before` is `_observed_streams()` from before
+    the write. health_recompute.settle_stream_changes() does the replays, after the commit."""
+    if not before:
+        return 0
+    after = _observed_streams()
+    owed = set()
+    for cid, was in before.items():
+        now = after.get(cid, frozenset())
+        if was != now:
+            owed |= was | now
+    return _queue(owed)
+
+
 @retry_on_locked()
-def recompute_and_commit() -> None:
-    """`recompute()` as its own retried commit unit. Kept bare: whatever else shares a
-    `retry_on_locked` closure with a whole-table write is redone on every lock retry and
-    holds the write lock while it runs (dev/changelog/685)."""
+def _recompute_and_commit() -> None:
     recompute()
     db.session.commit()
+
+
+def recompute_and_commit() -> None:
+    """`recompute()` as its own retried commit unit, then the score replays it queued, in
+    theirs. The commit unit is kept bare: whatever else shares a `retry_on_locked` closure
+    with a whole-table write is redone on every lock retry and holds the write lock while it
+    runs (dev/changelog/685)."""
+    _recompute_and_commit()
+    from .health_recompute import settle_stream_changes
+    settle_stream_changes()
 
 
 def rerank(channel_ids, cfg=None) -> int:
@@ -252,6 +300,66 @@ def same_stream_ids(channel_id) -> frozenset:
                                  Channel.duplicate_cluster_id == cluster,
                                  Channel.id != channel_id)).scalars()
     return frozenset(rows)
+
+
+def stream_copy_rows(channel) -> list:
+    """Every other row of `channel`'s stream, lowest id first: its cluster, less itself. A
+    copy the provider has stopped listing or a person has hidden is still the same stream and
+    is included, which is what a fact about the stream has to reach (dev/changelog/1883);
+    `playable_copies()` is the narrower list a play may use. No query for a channel in no
+    cluster, one otherwise."""
+    if channel is None or channel.duplicate_cluster_id is None:
+        return []
+    return list(db.session.execute(
+        select(Channel)
+        .where(Channel.duplicate_cluster_id == channel.duplicate_cluster_id,
+               Channel.id != channel.id)
+        .order_by(Channel.id.asc())).scalars())
+
+
+def queue_rescores_for_deleted(channel_ids=None, account_id=None) -> int:
+    """Queue a score replay for the surviving copies of channels that are about to be
+    deleted, when their stream is one somebody has observed. Call BEFORE the delete, in its
+    unit: afterwards the rows and their observations are gone, the fold's own recompute sees
+    a cluster that merely shrank by a row nobody can name, and the copies would go on
+    counting facts that no longer exist (dev/changelog/1883). `channel_ids` names the rows
+    going, or `account_id` every row of an account that is. Does not commit. Returns how many
+    rows were queued."""
+    # Off the partial index first: the rows somebody has observed are few, whatever is going.
+    observed = select(Channel.id, Channel.duplicate_cluster_id).where(
+        Channel.stream_observed, Channel.duplicate_cluster_id.isnot(None))
+    going = {int(c) for c in channel_ids or () if c is not None}
+    if account_id is not None:
+        rows = db.session.execute(observed.where(Channel.account_id == account_id)).all()
+    else:
+        rows = [r for r in db.session.execute(observed).all() if r[0] in going]
+    owed = set()
+    for chunk in chunked(sorted({cluster for _cid, cluster in rows}), 500):
+        staying = select(Channel.id).where(Channel.duplicate_cluster_id.in_(chunk))
+        if account_id is not None:
+            staying = staying.where(Channel.account_id != account_id)
+        owed.update(db.session.execute(staying).scalars())
+    return _queue(owed - going)
+
+
+def _queue(owed) -> int:
+    """Write a HealthRescorePending row for each of `owed` that is a live channel and not
+    already queued, and mark the request (if there is one) as owing a settle."""
+    from .database import HealthRescorePending
+    queued = 0
+    for chunk in chunked(sorted(owed), 500):
+        have = {c for (c,) in db.session.execute(
+            select(HealthRescorePending.channel_id)
+            .where(HealthRescorePending.channel_id.in_(chunk)))}
+        for cid in db.session.execute(select(Channel.id).where(Channel.id.in_(chunk))).scalars():
+            if cid not in have:
+                db.session.add(HealthRescorePending(channel_id=cid))
+                queued += 1
+    if queued:
+        db.session.flush()
+        if has_request_context():
+            g.health_rescore_queued = True
+    return queued
 
 
 def playable_copies(channel, cfg=None) -> list:

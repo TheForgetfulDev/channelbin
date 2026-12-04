@@ -5086,7 +5086,27 @@ def _departure_score(session: RelaySession, reason: str, detail: str) -> Optiona
         return None
     return {_SCORE_KEY: {
         'channel_id': session.channel_id, 'reason': reason, 'words': _died_phrase(reason),
-        'detail': detail, 'seconds_on_channel': seconds, 'flat': reason in FLAT_VERDICTS}}
+        'detail': detail, 'seconds_on_channel': seconds, 'flat': reason in FLAT_VERDICTS,
+        'scope': _departure_scope(reason, detail)}}
+
+
+def _departure_scope(reason: str, detail: str) -> str:
+    """Whose fact a play's departure for a feed verdict is, through the classifier a
+    recording's departure and a health test read (app/stream_outcome.py, dev/changelog/1883).
+    The offline clip and a feed racing ahead are the stream's, the same on every account. An
+    ffmpeg that exited or never connected is read from its own stderr, which `detail` carries:
+    a refused login or a host that cannot be reached is the account's. Every other verdict has
+    been seen from a dead stream and from one bad host, and is unconfirmed. Every member of
+    FEED_VERDICTS is named; another reason is an error, never a default."""
+    from .database import SCOPE_STREAM, SCOPE_UNCONFIRMED
+    from .stream_outcome import departure_scope
+    if reason in FLAT_VERDICTS:
+        return SCOPE_STREAM
+    if reason in (REASON_FFMPEG_EXITED, REASON_CONNECT_TIMEOUT):
+        return departure_scope(detail)
+    if reason in (REASON_NO_DATA, REASON_TOO_SLOW, REASON_REPLAYING, REASON_VIDEO_STOPPED):
+        return SCOPE_UNCONFIRMED
+    raise ValueError(f'{reason!r} is not a verdict on a feed')
 
 
 def _login_pool(account_id: Optional[int]) -> frozenset:

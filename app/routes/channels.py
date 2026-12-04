@@ -652,8 +652,14 @@ def _build_channel_timeline(channel_id):
     that number no longer matches the channel's score - saying so is the point, since a row
     that silently disagrees with the score is the unexplainable number this app exists to
     avoid. One query for the whole set, not one per row.
+
+    Each of the channel's own observations carries `scope`, the words for whose fact it was
+    (app/stream_outcome.py), and a fact about the stream that was observed on another
+    account's copy is a `copy_observation` entry of its own: this channel's score counted it,
+    so its timeline has to say where the number came from (dev/changelog/1883).
     """
-    from ..health_recompute import (excluded_keys, SOURCE_CAPTURE_CORRECTION,
+    from ..health_recompute import (RECORDING_SOURCE_KINDS, observation_ledger,
+                                    excluded_keys, SOURCE_CAPTURE_CORRECTION,
                                     SOURCE_FAILOVER, SOURCE_FAST_DELIVERY, SOURCE_PLACEHOLDER,
                                     SOURCE_PLAY, SOURCE_PLAY_CLEAN,
                                     SOURCE_RECORDING, SOURCE_STALL_DEMOTION, SOURCE_TEST)
@@ -663,6 +669,12 @@ def _build_channel_timeline(channel_id):
                             CHANNEL_PLAY_HEALTH_OBSERVATION,
                             CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
                             CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION)
+
+    from ..stream_outcome import SCOPE_SHORT, SCOPE_WORDS
+
+    def scope_words(scope):
+        # None for an observation stored before scopes existed, and for a row that is none.
+        return {'short': SCOPE_SHORT[scope], 'long': SCOPE_WORDS[scope]} if scope in SCOPE_WORDS else None
 
     excluded = excluded_keys(channel_id)
     event_source_kind = {
@@ -680,6 +692,7 @@ def _build_channel_timeline(channel_id):
             'quality_breakdown': json.loads(t.quality_breakdown) if t.quality_breakdown else None,
             'blend_breakdown': json.loads(t.blend_breakdown) if t.blend_breakdown else None,
             'excluded': (SOURCE_TEST, t.id) in excluded,
+            'scope': scope_words(t.scope),
         })
     for r in Recording.query.filter_by(channel_id=channel_id).all():
         entries.append({
@@ -689,13 +702,25 @@ def _build_channel_timeline(channel_id):
             'correction_breakdown': json.loads(r.capture_quality_breakdown) if r.capture_quality_breakdown else None,
             'excluded': (SOURCE_RECORDING, r.id) in excluded,
             'correction_excluded': (SOURCE_CAPTURE_CORRECTION, r.id) in excluded,
+            'scope': scope_words(json.loads(r.health_blend_breakdown).get('scope')
+                                 if r.health_blend_breakdown else None),
         })
     for e in ChannelEvent.query.filter_by(channel_id=channel_id).all():
         extra = json.loads(e.extra_data) if e.extra_data else {}
         kind = event_source_kind.get(e.event_type)
         entries.append({'kind': 'channel_event', 'ts': e.timestamp, 'obj': e,
                          'blend_breakdown': extra.get('blend_breakdown'),
-                         'excluded': kind is not None and (kind, e.id) in excluded})
+                         'excluded': kind is not None and (kind, e.id) in excluded,
+                         'scope': scope_words(extra.get('scope')) if kind is not None else None})
+    # The stream's facts this channel's score read from its other copies.
+    for o in observation_ledger(channel_id, load_config()):
+        if not o.from_copy:
+            continue
+        entries.append({
+            'kind': 'copy_observation', 'ts': o.observed_at, 'obj': None, 'label': o.label,
+            'copy_channel_id': o.channel_id, 'excluded': o.excluded,
+            'bucket': ('tests' if o.kind == SOURCE_TEST
+                       else 'recordings' if o.kind in RECORDING_SOURCE_KINDS else 'changes')})
     entries.sort(key=lambda e: e['ts'], reverse=True)
     return entries
 
@@ -970,7 +995,7 @@ def channel_detail(channel_id):
     timeline_hist_qs = f'&hist={timeline_hist}' if timeline_hist != history_filter.ALL else ''
     timeline_chips, all_timeline_entries = history_filter.apply(
         _build_channel_timeline(channel_id),
-        lambda e: history_filter.TIMELINE_KIND_BUCKETS.get(e['kind']),
+        lambda e: e.get('bucket') or history_filter.TIMELINE_KIND_BUCKETS.get(e['kind']),
         history_filter.TIMELINE_FILTERS, timeline_hist,
         lambda key: url_for('channels.channel_detail', channel_id=channel_id,
                             timeline_per_page=(timeline_per_page if timeline_per_page != '25' else None),
@@ -1549,6 +1574,9 @@ def missing_delete():
                 .filter(ChannelGroupMember.channel_id.in_(chunk)).distinct().all())
 
         clear_guide_listings_pins_on(ids)
+        # Before the rows and their observations go: the copies on other accounts that read
+        # these channels' facts about the stream are owed a replay without them.
+        duplicate_streams.queue_rescores_for_deleted(ids)
 
         unlinked_recordings = 0
         for chunk in chunked(ids, _DELETE_CHUNK_SIZE):
