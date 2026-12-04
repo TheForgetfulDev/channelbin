@@ -166,7 +166,9 @@ class CountsTests(SummaryCase):
         self.assertGreater(one, 0, 'the counter sees the queries')
         self.assertEqual(one, many)
         plain, _ = count(games, HEALTHIEST)
-        self.assertEqual(many, plain + 1, 'the bitrate window is read, and read once')
+        # Two queries: which of the channels share a stream with another row, and the tests
+        # (app/test_lookup.py reads a copy's measurements into the window, dev/changelog/1884).
+        self.assertEqual(many, plain + 2, 'the bitrate window is read, and read once')
         self.assertEqual(len(big), 4)
         self.assertTrue(all(s.works == 3 for s in big.values()))
 

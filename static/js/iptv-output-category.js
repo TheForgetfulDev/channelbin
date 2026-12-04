@@ -103,7 +103,10 @@
       return `<span class="text-muted tip-plain" data-tip="${r.checks_off ? 'Health checks are off.&#10;Its health checks are switched off on its own page, so no check measures it.' : 'Never checked.&#10;No health check has measured it yet. This category\'s check takes never-checked channels first.'}">${r.checks_off ? 'Checks off' : 'Never'}</span>`;
     }
     const text = `${escHtml(r.checked)}${r.checked_ok ? '' : ', failed'}`;
-    return missed(r, 'alive', r.checked_ok ? `<span class="text-muted">${text}</span>` : text);
+    // The check ran on another account's copy of the same stream, which is tested once.
+    const on = r.checked_on ? ` <span class="text-faint tip-plain" data-tip="${escHtml(
+      `Same stream, tested once.\nThe health check tested this stream on account "${r.checked_on}". What a test learns about the stream is the same on every account that carries it.`)}">on ${escHtml(r.checked_on)}</span>` : '';
+    return missed(r, 'alive', r.checked_ok ? `<span class="text-muted">${text}</span>` : text) + on;
   }
   function scoreHtml(r) {
     if (r.score == null) return '<span class="text-muted tip-plain" data-tip="No score.&#10;A score needs at least one completed test or recording, and ChannelBin\'s own channels have none.">&mdash;</span>';

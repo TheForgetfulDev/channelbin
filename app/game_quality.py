@@ -235,7 +235,9 @@ def measured_formats(league_ids, now, days: int = FORMATS_DAYS) -> list:
         q = q.filter(SportsEvent.league_id.in_(list(league_ids)))
     ids = [cid for (cid,) in q]
     counts = {}
-    for t in latest_tests_by_channel(ids).values():
+    # One count per test: copies of one provider stream read the same test
+    # (app/test_lookup.py), and a format several accounts carry is still one format seen once.
+    for t in {t.id: t for t in latest_tests_by_channel(ids).values()}.values():
         k = format_key(t)
         if k is not None:
             counts[k] = counts.get(k, 0) + 1

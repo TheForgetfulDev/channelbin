@@ -251,10 +251,11 @@ def gpu_decode_failure(stderr_path: str) -> str:
 
 
 def _latest_test(channel_id):
-    """The channel's latest ChannelTest row, or None."""
-    from .database import ChannelTest
-    return (ChannelTest.query.filter_by(channel_id=channel_id)
-            .order_by(ChannelTest.id.desc()).first())
+    """The channel's latest ChannelTest, or None: its own or, for a row a health check
+    covered through another account's copy, that copy's (app/test_lookup.py) - the codec
+    and scan type it reads are the stream's."""
+    from .test_lookup import latest_tests_by_channel
+    return latest_tests_by_channel([channel_id]).get(channel_id)
 
 
 def _latest_interlaced(channel_id):

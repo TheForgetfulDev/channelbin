@@ -557,6 +557,11 @@ def seat_standing(account_ids, holder_kind: str, exclude_holder=None) -> dict:
     For a 'viewer': the question try_acquire() would answer - a viewer preempts nobody, so every
     holder counts and its account's held seats are its own. SEAT_FREE or SEAT_NONE.
 
+    For a 'test': the same question for a channel test, which preempts nobody either, so every
+    holder counts; the output feed's held seats are not its own and stay taken. SEAT_FREE or
+    SEAT_NONE. What a health check asks before choosing which copy of a stream to test
+    (app/stream_tests.py, dev/changelog/1884).
+
     `exclude_holder` is a (holder_kind, holder_id) pair to discount: a live recording or play
     asking where it could move to must not see its own seat as somebody else's.
 
@@ -584,8 +589,10 @@ def seat_standing(account_ids, holder_kind: str, exclude_holder=None) -> dict:
                         for a in Account.query.filter(Account.id.in_(ids)).all()}
     # The viewers a recording's preemption leaves seated (preempt_viewers_for_slot keeps up to
     # an account's held seats, dev/changelog/1536) are in its way as surely as a recording.
-    held = {} if holder_kind == 'viewer' else held_seats_now(None, cfg)
-    give_way = {} if holder_kind == 'viewer' else viewer_give_way()
+    # Only a recording weighs which viewers it would cut; the other two kinds cut nobody.
+    cuts_nobody = holder_kind in ('viewer', 'test')
+    held = {} if cuts_nobody else held_seats_now(None, cfg)
+    give_way = {} if cuts_nobody else viewer_give_way()
     out = {}
     with _lock:
         for account_id in ids:
@@ -629,7 +636,8 @@ def _in_the_way(pool, holder_kind: str, exclude_holder, held: dict, kept: dict,
     already found on its held seats in the pools before this one; the held seats go to the
     watched viewers first, as _strip_kind keeps them. The caller holds _lock."""
     others = [h for h in _held_in(pool) if h != exclude_holder]
-    if holder_kind == 'viewer':
+    if holder_kind in ('viewer', 'test'):
+        # Neither preempts anybody, so every holder is in its way.
         return len(others), 0, 0
     hard = soft = light = 0
     hard += sum(1 for h in others if h[0] == 'recording')

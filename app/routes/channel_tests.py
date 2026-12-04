@@ -6,7 +6,6 @@ from flask import (
     Blueprint, request, jsonify, redirect,
     send_from_directory, current_app, url_for,
 )
-from sqlalchemy import func
 
 from .. import db
 from ..fmt_utils import iso_or_none
@@ -187,9 +186,12 @@ def _build_test_dict(t, test_duration_seconds=config_default('channel_testing.te
     }
 
 
-def _channel_result_row(ch, t, test_duration_seconds, dup_titles, **extra):
-    """Common per-channel row for test-results JSON endpoints; extras are caller-specific keys."""
+def _channel_result_row(ch, t, test_duration_seconds, dup_titles, coverage=None, **extra):
+    """Common per-channel row for test-results JSON endpoints; extras are caller-specific keys.
+    `coverage` is stream_tests.coverage() for the page's rows, read once above the loop: a
+    row whose answer is another copy's test says which copy (`covered`)."""
     row = {
+        'covered': (coverage or {}).get(ch.id),
         'channel_id': ch.id,
         'channel_name': ch.name,
         'category_name': ch.category_name or '',
@@ -208,39 +210,58 @@ def _channel_result_row(ch, t, test_duration_seconds, dup_titles, **extra):
     return row
 
 
-def get_job_result_counts_batch(job_ids, channel_ids):
-    """{job_id: {channel_id: latest ChannelTest}} for every (job, channel) pair at once.
+class JobTests(dict):
+    """{job_id: {channel_id: latest ChannelTest}}, with the stream each channel is
+    (`stream_keys`, duplicate_streams.stream_keys() over the same channels) so a tally of
+    one job's channels counts each provider stream once without asking again per job."""
+    stream_keys: dict = {}
 
-    The per-job `get_job_result_counts()` below is one query per job, which is an N+1 on
-    any page listing several checks - the Groups tab reaches it once per attached check
-    (caught by tests/test_scaling_pages.py::test_groups_page_with_attached_checks). Grouping the
-    max-id subquery by (job_id, channel_id) instead of channel_id alone answers all of
-    them in one round trip; the per-job function stays for single-job callers.
+
+def get_job_result_counts_batch(job_ids, channel_ids):
+    """{job_id: {channel_id: latest ChannelTest}} for every (job, channel) pair at once
+    (test_lookup.latest_tests_by_job: stream-aware, so a row a check covered through another
+    account's copy of its stream reads that copy's test).
+
+    The per-job `get_job_result_counts()` below is a fixed handful of queries per job, which
+    is an N+1 on any page listing several checks - the Groups tab reaches it once per
+    attached check (caught by tests/test_scaling_pages.py::test_groups_page_with_attached_checks).
     """
+    from ..duplicate_streams import stream_keys
+    from ..test_lookup import latest_tests_by_job
+    out = JobTests()
     if not job_ids or not channel_ids:
-        return {}
-    sub = (db.session.query(func.max(ChannelTest.id).label('max_id'))
-           .filter(ChannelTest.channel_id.in_(channel_ids),
-                   ChannelTest.job_id.in_(job_ids))
-           .group_by(ChannelTest.job_id, ChannelTest.channel_id).subquery())
-    out = {}
-    for t in ChannelTest.query.filter(ChannelTest.id.in_(db.session.query(sub.c.max_id))).all():
-        out.setdefault(t.job_id, {})[t.channel_id] = t
+        return out
+    out.update(latest_tests_by_job(job_ids, channel_ids))
+    out.stream_keys = stream_keys(channel_ids)
     return out
 
 
-def tally_tests(tests):
-    """Public name for the pass/warn/fail tally, for callers that already hold the tests
-    (the batched path above) and must not re-query for them."""
-    return _tally(tests)
+def tally_tests(by_channel, channel_ids, stream_keys):
+    """The pass/warn/fail tally of `channel_ids` from an already-fetched {channel_id: test}
+    map, for callers that must not re-query (the batched path above). One count per provider
+    stream, with `total` the number of streams (stream_tally())."""
+    return stream_tally(by_channel, channel_ids, stream_keys)
+
+
+def stream_tally(by_channel, channel_ids, stream_keys):
+    """_tally() over one test per provider stream among `channel_ids`, plus `total`: how
+    many streams those channels are. A check tests each stream once and the rows it covered
+    read the same test, so a tally per row would count one test once per account
+    (DESIGN-provider-streams.md 6.1). Pure."""
+    from ..test_lookup import one_per_stream, stream_total
+    wanted = set(channel_ids)
+    counts = _tally(one_per_stream(by_channel, stream_keys, wanted))
+    counts['total'] = stream_total(wanted, stream_keys)
+    return counts
 
 
 def get_job_result_counts(job_id, channel_ids):
-    """Pass/warn/fail counts for an on-demand job, one tally per channel (latest test only -
-    a channel re-tested via Test Again/Resume can have multiple ChannelTest rows for the
-    same job)."""
-    tests = _latest_tests_by_channel(channel_ids, for_job_id=job_id).values()
-    return _tally(tests)
+    """Pass/warn/fail counts for an on-demand job, one tally per provider stream (latest
+    test only - a channel re-tested via Test Again/Resume can have multiple ChannelTest rows
+    for the same job), and `total`, how many streams the channels are."""
+    from ..duplicate_streams import stream_keys
+    return stream_tally(_latest_tests_by_channel(channel_ids, for_job_id=job_id),
+                        channel_ids, stream_keys(channel_ids))
 
 
 def _tally(tests):
@@ -900,10 +921,12 @@ def on_demand_job_results(job_id):
     dup_groups = _serialize_dup_groups(duplicate_groups_within(channels), cfg,
                                        tests_by_channel, set(disabled_ids))
 
+    from ..stream_tests import coverage
+    covered = coverage(channels, tests_by_channel, for_job_id=job_id)
     rows = []
     for ch in channels:
         t = tests_by_channel.get(ch.id)
-        rows.append(_channel_result_row(ch, t, test_duration_seconds, dup_titles,
+        rows.append(_channel_result_row(ch, t, test_duration_seconds, dup_titles, covered,
                                         in_guide=ch.in_guide, disabled=ch.id in disabled_ids))
 
     tester_status = get_status()

@@ -581,12 +581,18 @@ def _run_members(category_id: int):
 
 
 def check_target_count(category_id: int) -> int:
-    """How many channels a run of a category's check tests. One count and one small query
-    with no channel group in the category; with one, the ids are read and counted."""
+    """How many tests a run of a category's check makes: one for each provider stream among
+    the channels it tests (app/stream_tests.py, dev/changelog/1884). One count and one small
+    query with no channel group in the category; with one, the ids are read and counted."""
+    from sqlalchemy import func
+    from .duplicate_streams import stream_key, stream_keys
+    from .test_lookup import stream_total
     extra = {ch.id for ch, tested in _check_group_channels(category_id) if tested}
     if not extra:
-        return _run_members(category_id).count()
-    return len(extra | {cid for (cid,) in _run_members(category_id).with_entities(OutputDynamicMember.channel_id)})
+        return _run_members(category_id).with_entities(
+            func.count(func.distinct(stream_key()))).scalar() or 0
+    ids = extra | {cid for (cid,) in _run_members(category_id).with_entities(OutputDynamicMember.channel_id)}
+    return stream_total(ids, stream_keys(ids))
 
 
 def check_target_ids(category_id: int) -> list:

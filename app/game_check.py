@@ -29,9 +29,12 @@ LAST_PASS_LEAD = timedelta(minutes=20)
 _LAST_PASS_SLACK = timedelta(minutes=5)
 
 # What each channel's turn came to. Every value is named wherever an outcome is read.
-OUTCOME_PASSED = 'passed'        # checked in this pass and worked
+# PASSED and FAILED are what this pass learned about the channel's stream: by checking the
+# channel itself, or (Turn.covered) by checking another account's copy of the same stream,
+# whose answer was about the stream (dev/changelog/1884).
+OUTCOME_PASSED = 'passed'        # its stream worked in this pass
 OUTCOME_RECENT = 'recent'        # not checked: it passed a check within RECENT_PASS
-OUTCOME_FAILED = 'failed'        # checked in this pass and did not work
+OUTCOME_FAILED = 'failed'        # its stream did not work in this pass
 OUTCOME_CANCELLED = 'cancelled'  # its check was cut off: a recording took the connection, or Stop
 OUTCOME_REFUSED = 'refused'      # not checked: no connection to take (full, blocked, switched off)
 
@@ -60,17 +63,30 @@ class Candidate:
     account_id: Optional[int]
     account_name: str
     recent_pass: bool = False
+    #: Which provider stream the channel is (duplicate_streams.stream_key()): two candidates
+    #: with one value are the same stream on different accounts, and a pass checks it once
+    #: (DESIGN-provider-streams.md 6.1, dev/changelog/1884).
+    stream_key: Optional[int] = None
+    #: The turn of another candidate of this stream whose check, in this pass, gave an answer
+    #: about the stream (it played, or failed for a reason every account would meet): this
+    #: one takes that answer and is not checked.
+    answered_by: Optional['Turn'] = None
 
 
 @dataclass
 class Turn:
     """What one candidate's turn came to. `rank` is the candidate's place in the order (a pass that
-    staggers its checks across accounts takes them out of it)."""
+    staggers its checks across accounts takes them out of it). `stream_fact`: the check's
+    result is about the provider's stream, the same on every account (ChannelTest.scope).
+    `covered`: the candidate was not itself checked, its stream's answer having come from
+    another candidate's check in this pass; nothing was learned about its own account."""
     candidate: Candidate
     outcome: str
     reason: str = ''
     test_id: Optional[int] = None
     rank: int = 0
+    stream_fact: bool = False
+    covered: bool = False
 
 
 @dataclass
@@ -95,17 +111,46 @@ class Pass:
         return [t for t in self.working_any() if not self.passed_over(t)]
 
     def working_accounts(self) -> set:
-        return {t.candidate.account_id for t in self.working()}
+        """The accounts a working channel was seen on. A covered turn says its stream works,
+        not that its own account does, so it adds none."""
+        return {t.candidate.account_id for t in self.working() if not t.covered}
 
     def checked(self) -> int:
-        return sum(1 for t in self.turns if t.outcome in (OUTCOME_PASSED, OUTCOME_FAILED,
-                                                          OUTCOME_CANCELLED))
+        """How many checks the pass made: a candidate that took another copy's answer
+        opened no connection and is not one."""
+        return sum(1 for t in self.turns if not t.covered
+                   and t.outcome in (OUTCOME_PASSED, OUTCOME_FAILED, OUTCOME_CANCELLED))
+
+    def note_stream(self, turn: Turn, pending) -> None:
+        """Carry a checked turn whose result is about the stream to the candidates of the
+        same stream still waiting in `pending` ((rank, Candidate) pairs), which take its
+        answer when their turn comes (covered_turn())."""
+        key = turn.candidate.stream_key
+        if not turn.stream_fact or key is None or turn.outcome not in (OUTCOME_PASSED, OUTCOME_FAILED):
+            return
+        for _rank, cand in pending:
+            if cand.stream_key == key:
+                cand.answered_by = turn
 
     def outcome_of(self, channel_id: int) -> Optional[str]:
         for t in self.turns:
             if t.candidate.channel_id == channel_id:
                 return t.outcome
         return None
+
+
+def covered_turn(cand: Candidate, rank: int) -> Turn:
+    """The turn of a candidate that takes another copy's answer about its stream
+    (Candidate.answered_by) instead of a check of its own."""
+    first = cand.answered_by
+    if first.outcome == OUTCOME_PASSED:
+        reason = f'the same stream as {_label(first.candidate)}, which worked'
+    elif first.outcome == OUTCOME_FAILED:
+        reason = (f'the same stream as {_label(first.candidate)}, which failed'
+                  + (f': {first.reason}' if first.reason else ''))
+    else:
+        raise ValueError(f'a turn that answers for a stream passed or failed, not {first.outcome!r}')
+    return Turn(cand, first.outcome, reason, rank=rank, stream_fact=True, covered=True)
 
 
 def settings(cfg: dict) -> dict:
@@ -599,13 +644,16 @@ def _screen(channels, at: datetime, now: datetime) -> List[Row]:
         name = names.get(a) or f'account {a}'
         why_account[a] = (unusable_reason(a, name) if a in unusable else blocked_reason(a, name, at=at)) or \
             f'{name} cannot be used right now'
+    from .duplicate_streams import stream_keys
     latest = latest_tests_by_channel([c.id for c in channels])
+    streams = stream_keys(c.id for c in channels)
     out = []
     for c in channels:
         t = latest.get(c.id)
         recent = (t is not None and t.status == TEST_STATUS_COMPLETED
                   and (t.test_ended_at or t.test_started_at) >= now - RECENT_PASS)
-        cand = Candidate(c.id, c.name, c.account_id, names.get(c.account_id) or f'account {c.account_id}', recent)
+        cand = Candidate(c.id, c.name, c.account_id, names.get(c.account_id) or f'account {c.account_id}', recent,
+                         stream_key=streams.get(c.id, c.id))
         if not c.test_enabled:
             why = 'Health checks are off for this channel.'
         elif c.account_id in why_account:
@@ -665,6 +713,9 @@ def _turn_words(t: Turn, p: Pass = None) -> str:
     off = ''
     if p is not None and p.passed_over(t):
         off = f", at {_fmt(p.quality.measured_of.get(c.channel_id))}, which the league's recording quality passes over"
+    if t.covered:
+        # Not checked itself: the answer is its stream's, from another account's copy.
+        return f'{_label(c)} was not checked, being {t.reason}{off}'
     if t.outcome == OUTCOME_PASSED:
         return f'{_label(c)} worked{off}'
     if t.outcome == OUTCOME_RECENT:

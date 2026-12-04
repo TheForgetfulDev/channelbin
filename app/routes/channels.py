@@ -942,8 +942,20 @@ def channel_detail(channel_id):
         test_pagination = test_query.paginate(page=page, per_page=int(per_page), error_out=False)
         test_history = test_pagination.items
 
-    latest_test = ChannelTest.query.filter_by(channel_id=channel_id)\
-        .order_by(ChannelTest.test_started_at.desc()).first()
+    # The latest test as every other page reads it (app/test_lookup.py): the row's own, or
+    # the stream-scoped test of another account's copy when a health check tested the stream
+    # there. `latest_test_copy` names that copy so the page says whose test it is showing.
+    from ..test_lookup import latest_tests_by_channel
+    own_latest = latest_tests_by_channel([channel_id], own_only=True).get(channel_id)
+    latest_test = latest_tests_by_channel([channel_id]).get(channel_id)
+    latest_test_copy = None
+    if latest_test is not None and latest_test.channel_id != channel_id:
+        tested_on = db.session.get(Channel, latest_test.channel_id)
+        if tested_on is not None:
+            latest_test_copy = {
+                'name': tested_on.name,
+                'account': tested_on.account.name if tested_on.account else '',
+                'url': url_for('channels.channel_detail', channel_id=tested_on.id)}
 
     # A test row is created with status='FAILED' as a placeholder and only updated to its
     # real terminal status when it finishes (channel_tester.py::_finalize_test) - so a test
@@ -954,8 +966,8 @@ def channel_detail(channel_id):
     # branch (CLAUDE.md "one flag, one meaning; states are enumerated").
     tester_status = get_status()
     in_progress_test_id = (
-        latest_test.id
-        if latest_test and tester_status['is_running']
+        own_latest.id
+        if own_latest and tester_status['is_running']
            and tester_status['current_channel_id'] == channel_id
         else None
     )
@@ -1144,6 +1156,7 @@ def channel_detail(channel_id):
         test_pagination=test_pagination,
         per_page=per_page,
         latest_test=latest_test,
+        latest_test_copy=latest_test_copy,
         manual_shot=manual_shot,
         in_progress_test_id=in_progress_test_id,
         hc_sig=hc_sig,

@@ -280,11 +280,13 @@ def stream_key():
 
 
 def stream_keys(channel_ids) -> dict:
-    """{channel id: stream_key()} for these channels, in one query (none for no ids)."""
+    """{channel id: stream_key()} for these channels, one query per 900 ids (none for no ids)."""
     ids = sorted({c for c in channel_ids if c is not None})
-    if not ids:
-        return {}
-    return dict(db.session.execute(select(Channel.id, stream_key()).where(Channel.id.in_(ids))).all())
+    out = {}
+    for chunk in chunked(ids, 900):
+        out.update(db.session.execute(
+            select(Channel.id, stream_key()).where(Channel.id.in_(chunk))).all())
+    return out
 
 
 def same_stream_ids(channel_id) -> frozenset:
@@ -375,6 +377,36 @@ def playable_copies(channel, cfg=None) -> list:
         .where(Channel.duplicate_cluster_id == channel.duplicate_cluster_id,
                Channel.id != channel.id, ~missing_expr(cfg))
         .order_by(effective_health().desc(), Channel.id.asc())).scalars())
+
+
+def narrow_copies(copies, blocked, allowed=None) -> list:
+    """`copies` less the ones whose account cannot be used right now: an account under a block
+    (`blocked`, the caller's one read of account_blocks.blocked_account_ids()), one outside
+    `allowed` (None for no such list), and one whose logins or hosts are all switched off
+    (account_links.unusable_reasons()). The order is kept. Whether an account has a seat
+    free is the caller's to ask afterward, since a play, a test and a recording each ask it
+    as a different holder. The one narrowing the IPTV output and a health check share
+    (DESIGN-provider-streams.md 3). A fixed handful of queries, none for no copies."""
+    kept = [c for c in copies
+            if c.account_id not in blocked and (allowed is None or c.account_id in allowed)]
+    if not kept:
+        return kept
+    from .account_links import unusable_reasons
+    off = unusable_reasons({c.account_id for c in kept})
+    return [c for c in kept if c.account_id not in off]
+
+
+def usable_copies(channel, cfg=None, blocked=None, allowed=None) -> list:
+    """playable_copies() narrowed by narrow_copies(): the other rows of `channel`'s stream on
+    an account that could be used right now, best first. `blocked` is read here when the
+    caller has not already. No query for a channel in no cluster."""
+    copies = playable_copies(channel, cfg)
+    if not copies:
+        return copies
+    if blocked is None:
+        from .account_blocks import blocked_account_ids
+        blocked = blocked_account_ids(None)
+    return narrow_copies(copies, blocked, allowed)
 
 
 def _rerank_ids(session, ids, cfg=None) -> int:
