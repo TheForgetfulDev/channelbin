@@ -159,9 +159,8 @@ def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset()) 
     and is never used. Among equals a row the check lists goes before one it does not, then
     the better score. None when no such copy exists - nothing is learned then, and nothing
     else is tried. `never` as in pick(): a row the check lists and skips is not tested."""
-    from .account_links import host_of, login_siblings
     from .database import Channel
-    from .duplicate_streams import usable_copies
+    from .duplicate_streams import copies_by_independence, usable_copies
     first = db.session.get(Channel, first_channel_id)
     if first is None:
         return None
@@ -171,17 +170,11 @@ def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset()) 
     if not copies:
         return None
     blocked, off, full = _usable_now(copies)
-    shared_logins = login_siblings([first.account_id]).get(first.account_id, {})
-    first_host = host_of(first.stream_url)
     ranked = []
-    for order, ch in enumerate(copies):
+    for order, (shared, ch) in enumerate(copies_by_independence(first, copies)):
         if not _can_take(ch, blocked, off, full):
             continue
-        same_login = ch.account_id in shared_logins
-        same_host = first_host is not None and host_of(ch.stream_url) == first_host
-        if same_login and same_host:
-            continue
-        ranked.append((int(same_login) + int(same_host), 0 if ch.id in listed else 1, order, ch))
+        ranked.append((shared, 0 if ch.id in listed else 1, order, ch))
     if not ranked:
         return None
     ch = min(ranked, key=lambda r: r[:3])[3]

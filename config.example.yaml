@@ -115,6 +115,11 @@ recording:
   # tried first, then channels never checked. Overridable per recording profile and per
   # recording.
   move_when_account_full: true
+  # When a recording's own account cannot carry it - no connection free, blocked, switched
+  # off, or its login or stream server failing - record the same provider stream through
+  # another of your accounts that carries it. It is the same stream, so what is recorded does
+  # not change. A stream that is itself down is tried on one other account at most.
+  use_stream_copies: true
   live_thumbnail:
     enabled: true
     min_regen_interval_seconds: 10

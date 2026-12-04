@@ -59,6 +59,7 @@ RESET = {
                            '_worker', '_finished', '_spacing_seen'},
     'app/account_stats.py': {'_catch_up'},
     'app/provider_stalls.py': {'_recent'},
+    'app/recorder.py': {'_copy_memory'},
     'app/accounts.py': {'_sync_progress'},
     'app/admission.py': {'_active', '_next_seq'},
     'app/sync_queue.py': {'_state'},
