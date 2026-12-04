@@ -5078,6 +5078,13 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .sp-gmeta { padding-left: calc(.8rem + 6px); }
   .sp-skipped .sp-gmeta { padding-left: 0; }
 }
+/* A portrait phone: a listings row's name and its account pills take the whole width and its
+   buttons go under them. Beside the buttons the pills had ~150px and stacked one per line, a
+   280px row for a stream on four accounts (dev/changelog/1880). */
+@media (max-width: 480px) {
+  .sp-chan { flex-wrap: wrap; row-gap: 6px; }
+  .sp-chan .sp-cname { flex: 1 1 100%; }
+}
 
 /* What it searches for: one row per part of the search, one column, because a value is a
    phrase rather than a number - so the statlist's two-column border rule is undone. */
