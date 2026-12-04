@@ -410,6 +410,20 @@ def _end_run():
         _state.admission_ticket = None
         _state.clear()
     admission.release(ticket)
+    _note_check_ended()
+
+
+def _note_check_ended():
+    """Tell the IPTV output's dynamic categories that a check run ended: any check can move a
+    channel across a category's bar (DESIGN-output-feed.md 17.6). Best-effort, since this runs
+    in every run's teardown: a failure is logged and the hourly refresh covers it."""
+    from sqlalchemy.exc import SQLAlchemyError
+    from .scheduler import note_check_ended
+    try:
+        note_check_ended()
+    except SQLAlchemyError:
+        log.warning('Could not queue the dynamic categories\' refresh after a health check; the '
+                    'hourly refresh covers it', exc_info=True)
 
 
 def _run_channel_loop(app, channels, wait_sec, job_id=None, test_duration_sec=None):
@@ -636,16 +650,18 @@ def monitored_channel_ids():
       - custom job: its group's members that a run would actually test
         (channel_groups.check_run_channels - the memberships whose test_enabled is on,
         minus any whose channel-wide Channel.test_enabled is off).
+      - a dynamic IPTV output category's job: the channels its search matches that are not
+        left out and have checks switched on (dynamic_categories.check_targets).
+    Which of the three a job is comes from check_owner, never from its columns.
 
     Single batched computation - call once and membership-test against the returned set.
     Must be called inside an app context."""
-    from .channel_groups import check_run_channels, active_recurring_jobs
+    from . import check_owner
+    from .channel_groups import active_recurring_jobs
 
     monitored: set[int] = set()
     for job in active_recurring_jobs():
-        if job.group is None:
-            continue
-        monitored.update(ch.id for ch in check_run_channels(job.group))
+        monitored.update(check_owner.run_ids(job))
     return monitored
 
 
@@ -814,10 +830,10 @@ def _revert_job_status_after_busy_skip(app, job_id: int):
 
 def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[int]] = None,
                             force: bool = False):
-    """Test the channels of the job's attached group (channel_groups.check_run_channels:
-    stored membership in position order, or the live in-guide+test_enabled set for the
-    system 'TV Guide health check' group, which also honors
-    channel_testing.skip_if_recording_active).
+    """Test the channels of the job's owner (check_owner.run_channels: a group's stored
+    membership in position order, the live in-guide+test_enabled set for the system 'TV Guide
+    health check' group, which also honors channel_testing.skip_if_recording_active, or what a
+    dynamic IPTV output category's search matches, least recently checked first).
 
     Called from a background thread. Only one run can be active at a time.
     channel_id_subset: if provided, only test channels whose IDs appear in this list
@@ -867,7 +883,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
             from .config import load_config
             from .database import (OnDemandTestJob, Recording, REC_STATUS_IN_PROGRESS,
                                    OD_JOB_STATUS_RUNNING)
-            from .channel_groups import check_run_channels
+            from . import check_owner
 
             from .db_utils import retry_on_locked
 
@@ -919,11 +935,9 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
             wait_sec = job_settings['wait_between_channels_seconds']
             test_duration_sec = job_settings['test_duration_seconds']
 
-            if job.group is None:
-                log.error('run_on_demand_test_job: job %d has no attached group', job_id)
-                candidates = []
-            else:
-                candidates = check_run_channels(job.group)
+            if check_owner.kind(job) == check_owner.OWNER_NONE:
+                log.error('run_on_demand_test_job: job %d has no group and no category', job_id)
+            candidates = check_owner.run_channels(job)
             subset_set = set(channel_id_subset) if channel_id_subset is not None else None
             channels = [ch for ch in candidates
                         if subset_set is None or ch.id in subset_set]
@@ -1170,7 +1184,7 @@ def _group_check_target(rec, recording_id: int, ct_cfg: dict) -> Optional[int]:
                                  format_eligible_members,
                                  DEFAULT_FAILING_STREAK_THRESHOLD)
     from .recorder import _busy_channel_ids
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     members = recording_members(rec.group.memberships)
     # Blocks are asked about at the recording's START, not now: a block
     # set on this recording begins when it does, and this runs minutes
@@ -1184,7 +1198,7 @@ def _group_check_target(rec, recording_id: int, ct_cfg: dict) -> Optional[int]:
     from .recorder import game_members
     by_game = game_members(rec, members)
     members = by_game.preferred(by_game.members) or members
-    latest_by_channel = _latest_tests_by_channel([ch.id for ch in members])
+    latest_by_channel = latest_tests_by_channel([ch.id for ch in members])
     # The format lock filters here too, or this pre-checks a member
     # record start would have skipped - the shape this block promises
     # to mirror (DESIGN-channel-groups-model.md 5).

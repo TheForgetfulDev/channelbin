@@ -1559,7 +1559,7 @@ def guide_rows(fcfg: dict, plays: bool = False, accounts: Optional[frozenset] = 
     from .channel_groups import (blocked_account_ids_now, guide_listings_member,
                                  guide_row_sort_key, member_eager_options, serving_member)
     from .database import Channel, ChannelGroup
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
 
     allowed = play_accounts(fcfg, accounts)
     blocked = blocked_account_ids_now()
@@ -1568,7 +1568,7 @@ def guide_rows(fcfg: dict, plays: bool = False, accounts: Optional[frozenset] = 
     groups = (ChannelGroup.query.filter(ChannelGroup.in_guide.is_(True))
               .options(*member_eager_options(with_accounts=True)).all())
     member_ids = {m.channel_id for g in groups for m in g.memberships}
-    latest = _latest_tests_by_channel(list(member_ids)) if member_ids else {}
+    latest = latest_tests_by_channel(list(member_ids)) if member_ids else {}
 
     entries = []
     for ch in channels:
@@ -2216,13 +2216,13 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     before the answer) and 'override' (the answer came from that second walk)."""
     from .channel_groups import member_eager_options
     from .database import Channel, ChannelGroup
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     group_ids = sorted({s.group_id for s in sources if s.group_id is not None})
     groups = ({g.id: g for g in ChannelGroup.query.options(*member_eager_options())
                .filter(ChannelGroup.id.in_(group_ids))} if group_ids else {})
     single_ids = sorted({s.channel_id for s in sources if s.group_id is None})
     singles = {c.id: c for c in Channel.query.filter(Channel.id.in_(single_ids))} if single_ids else {}
-    latest = _latest_tests_by_channel(sorted(set(singles) | {m.channel_id for g in groups.values()
+    latest = latest_tests_by_channel(sorted(set(singles) | {m.channel_id for g in groups.values()
                                                              for m in g.memberships}))
     standing = (_viewer_standing({m.channel.account_id for g in groups.values() for m in g.memberships
                                   if m.channel is not None}, viewer_id)
@@ -2327,7 +2327,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
     output's list (dev/changelog/1765)."""
     from .channel_groups import blocked_account_ids_now, serving_member
     from .database import Channel, ChannelGroup, OutputDynamicMember
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     from . import db
 
     if cfg is None:
@@ -2407,7 +2407,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
     if not members:
         play.why_none, play.own_accounts = _GROUP_WHY[why], why == _DROP_LOGIN
         return play
-    latest = _latest_tests_by_channel([m.id for m in members])
+    latest = latest_tests_by_channel([m.id for m in members])
     choice = serving_member(group, latest, blocked_account_ids=blocked, members=members,
                             exclude_ids=exclude_ids,
                             seat_standing=_viewer_standing({m.account_id for m in members}, viewer_id))

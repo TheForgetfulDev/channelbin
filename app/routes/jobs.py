@@ -229,11 +229,14 @@ def _relative(dt_utc: datetime) -> str:
 
 
 def _check_group_url(od) -> str:
-    """Where a health-check row's Edit goes: its group's page, since a check is its
-    group's one schedule (dev/changelog/1077). `od` may be None for an APScheduler entry
-    whose job row is gone; the check URL then 404s honestly rather than guessing."""
-    if od is not None and od.group_id is not None:
-        return f'/channel-groups/{od.group_id}'
+    """Where a health-check row's Edit goes: its owner's page, a group's or a dynamic IPTV
+    output category's, since a check is its owner's one schedule (dev/changelog/1077,
+    check_owner.page()). `od` may be None for an APScheduler entry whose job row is gone;
+    the check URL then 404s honestly rather than guessing."""
+    from .. import check_owner
+    page = check_owner.page(od) if od is not None else None
+    if page is not None:
+        return page
     return f'/channels/health-checks/{od.id if od is not None else 0}'
 
 

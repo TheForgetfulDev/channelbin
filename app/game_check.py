@@ -573,7 +573,7 @@ def _screen(channels, at: datetime, now: datetime) -> List[Row]:
     from .account_blocks import blocked_account_ids, blocked_reason
     from .account_links import unusable_reason, unusable_reasons
     from .database import Account, TEST_STATUS_COMPLETED
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     channels = [c for c in channels if c is not None]
     if not channels:
         return []
@@ -587,7 +587,7 @@ def _screen(channels, at: datetime, now: datetime) -> List[Row]:
         name = names.get(a) or f'account {a}'
         why_account[a] = (unusable_reason(a, name) if a in unusable else blocked_reason(a, name, at=at)) or \
             f'{name} cannot be used right now'
-    latest = _latest_tests_by_channel([c.id for c in channels])
+    latest = latest_tests_by_channel([c.id for c in channels])
     out = []
     for c in channels:
         t = latest.get(c.id)
@@ -911,7 +911,7 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
     from .channel_groups import effective_score
     from .database import Account, ChannelGroup, ChannelGroupMember
     from .recorder import event_failover_channels, game_failover_channels
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     if rec is not None:
         found = game_failover_channels(rec, now=now, cfg=cfg)
         channels = _first(found.channels, rec.channel_id if rec.group_id is None else None)
@@ -930,7 +930,7 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
                                .filter(ChannelGroupMember.channel_id.in_(ids))
                                .order_by(ChannelGroupMember.group_id)):
             groups.setdefault(cid, (gid, name))
-    latest = _latest_tests_by_channel(ids)
+    latest = latest_tests_by_channel(ids)
     verdicts = _list_verdicts(event if rec is None else found.event, [r.channel for r in rows], latest,
                               {'record': frozenset(), 'output': found.group_ids}, cfg)
     out = []
@@ -993,7 +993,7 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     from .channel_groups import effective_score, format_key
     from .database import TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, Channel, SportsLeague
     from .game_quality import Choice, judge, load_window
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     from .sports_match import carrying_channels
     from .sports_times import SIDE_RECORD, Rules
     events = [e for e in events if e is not None]
@@ -1002,7 +1002,7 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     if not ids:
         return {}
     channels = {c.id: c for c in Channel.query.filter(Channel.id.in_(ids))}
-    latest = _latest_tests_by_channel(ids)
+    latest = latest_tests_by_channel(ids)
     tsdb = dict(db.session.query(SportsLeague.id, SportsLeague.tsdb_id)
                 .filter(SportsLeague.id.in_({e.league_id for e in events})))
     rules = Rules(cfg)

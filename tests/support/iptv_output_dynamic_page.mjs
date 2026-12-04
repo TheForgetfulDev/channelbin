@@ -1,5 +1,5 @@
 /* Drives the REAL page of an IPTV output category a search fills
-   (static/js/iptv-output-category.js with filter-bar.js and column-picker.js over the markup the
+   (static/js/iptv-output-category.js with filter-bar.js, column-picker.js and schedule-fields.js over the markup the
    app rendered) in jsdom and prints what it observed as JSON. Called by
    tests/test_dynamic_categories.py, which owns every assertion - this file only reports.
    Faked: fetch (every request recorded; a GET of the page answers the same render) and layout
@@ -11,7 +11,7 @@ import { fakeLayout } from './jsdom_layout.mjs';
 const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const URL_ = fs.readFileSync(`${DIR}/url.txt`, 'utf8').trim();
-const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'iptv-output-category.js']
+const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'schedule-fields.js', 'iptv-output-category.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
@@ -79,6 +79,42 @@ state.answer = { queued: false, joined: 2, left: 1, no_longer_match: 0, error: '
 await click(d.querySelector('[data-act="dyn-refresh"]'));
 out.run_now = posts(n);
 out.run_now_toast = toast();
+
+// The bar: its dialog, a score typed, saved (DESIGN-output-feed.md 17.7).
+const foot = (label) => Array.from(d.querySelectorAll('.modal .modal-foot .btn')).find((b) => b.textContent.trim() === label);
+n = requests.length;
+state.answer = { name: 'Films', refresh: { queued: false, joined: 0, left: 2 } };
+await click(d.querySelector('[data-act="bar-edit"]'));
+out.bar_dialog = d.querySelector('.modal') ? d.querySelector('.modal').textContent.replace(/\s+/g, ' ').trim() : '';
+d.getElementById('ct-bar-alive').checked = true;
+d.getElementById('ct-bar-score').value = '60';
+d.getElementById('ct-bar-height').value = '1080';
+await click(foot('Save'));
+out.bar_saved = posts(n);
+out.bar_toast = toast();
+out.bar_dialog_closed = !d.querySelector('.modal');
+
+// A score a bar cannot have is refused in the dialog, and nothing is posted.
+n = requests.length;
+await click(d.querySelector('[data-act="bar-edit"]'));
+d.getElementById('ct-bar-score').value = '140';
+await click(foot('Save'));
+out.bar_bad = posts(n);
+out.bar_bad_toast = toast();
+await click(foot('Cancel'));
+
+// The health check: Check now, then its schedule set to None (17.8).
+out.check_card = d.getElementById('ct-check').textContent.replace(/\s+/g, ' ').trim();
+n = requests.length;
+state.answer = {};
+await click(d.querySelector('[data-act="check-start"]'));
+out.check_started = posts(n);
+n = requests.length;
+await click(d.querySelector('[data-act="check-schedule"]'));
+out.schedule_modes = Array.from(d.querySelectorAll('#ct-sched-mode option')).map((o) => `${o.textContent}${o.selected ? '*' : ''}`);
+d.getElementById('ct-sched-mode').value = 'manual';
+await click(foot('Save'));
+out.unscheduled = posts(n);
 
 n = requests.length;
 await click(d.querySelector('#ct-bar [data-act="cat-delete"]'));

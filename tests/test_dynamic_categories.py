@@ -538,7 +538,8 @@ class PageTests(_Case):
         res = self.post('/categories', name='Films', search=MOVIES)
         self.assertEqual(res.status_code, 200, res.get_json())
         body = res.get_json()
-        self.assertEqual(body['refresh'], {'queued': False, 'joined': 3, 'left': 0, 'no_longer_match': 0, 'error': ''})
+        self.assertEqual(body['refresh'], {'queued': False, 'joined': 3, 'left': 0, 'no_longer_match': 0, 'under_bar': 0,
+                                           'waiting': 0, 'error': ''})
         self.assertEqual(body['url'], f"/iptv-output/arrange/{body['id']}")
         again = self.post('/categories', name='Films', search=MOVIES)
         self.assertEqual(again.status_code, 409)
@@ -688,7 +689,7 @@ class PageScriptTests(_Case):
         obs = self.obs
         # The delete ends by going to the list, which jsdom reports as navigation it does not do.
         self.assertEqual([e for e in obs['errors'] if 'navigation' not in e], [])
-        self.assertEqual(obs['heads'], ['#', 'Channel', 'Status', 'Score', 'Account', 'Since', ''])
+        self.assertEqual(obs['heads'], ['#', 'Channel', 'Status', 'Score', 'Format', 'Last checked', 'Account', 'Since', ''])
         self.assertEqual(obs['names'], ['Cinema', 'Action', 'Drama'])
         self.assertEqual(obs['statuses'], ['Included', 'Left out', 'No longer matches'])
         self.assertEqual(obs['numbers'], ['2', '-', '-'])
@@ -705,6 +706,19 @@ class PageScriptTests(_Case):
         self.assertEqual(obs['preview'], [{'method': 'PREVIEW', 'path': f"channel:{self.ids['Cinema']}", 'body': None}])
         self.assertEqual(obs['run_now'], [{'method': 'POST', 'path': f'{api}/categories/{self.cat_id}/refresh', 'body': {}}])
         self.assertEqual(obs['run_now_toast'], 'The search ran: 2 joined, 1 left.')
+        # The bar's dialog and the health check's card (17.7, 17.8, dev/changelog/1871).
+        self.assertIn('Score at least', obs['bar_dialog'])
+        self.assertEqual(obs['bar_saved'], [{'method': 'POST', 'path': f'{api}/categories/{self.cat_id}/bar',
+                                             'body': {'alive': True, 'min_score': 60, 'min_height': 1080}}])
+        self.assertEqual(obs['bar_toast'], 'The bar is saved: 0 joined, 2 left.')
+        self.assertTrue(obs['bar_dialog_closed'])
+        self.assertEqual(obs['bar_bad'], [])
+        self.assertIn('whole number from 0 to 100', obs['bar_bad_toast'])
+        self.assertIn('Every day in the maintenance window', obs['check_card'])
+        job = '/api/channel-tests/on-demand/%d' % dc.check_job(self.cat_id).id
+        self.assertEqual(obs['check_started'], [{'method': 'POST', 'path': f'{job}/start', 'body': {}}])
+        self.assertEqual(obs['schedule_modes'], ['None', 'One time', 'Recurring*'])
+        self.assertEqual(obs['unscheduled'], [{'method': 'POST', 'path': f'{job}/unschedule', 'body': {}}])
         self.assertIn('Films and its search are deleted', obs['delete_text'])
         self.assertIn('lose the 1 channel they get from it', obs['delete_text'])
         self.assertEqual(obs['deleted'], [{'method': 'POST', 'path': f'{api}/categories/{self.cat_id}/delete',

@@ -33,9 +33,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from . import admission, db
 from .database import (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_NO_MATCH,
                        DYNAMIC_CHANGE_UNDER, DYNAMIC_CHANGE_WAITING, DYNAMIC_IN, DYNAMIC_NO_MATCH,
-                       DYNAMIC_SORTS, DYNAMIC_TRIGGER_DELETED, DYNAMIC_TRIGGER_EDIT,
+                       DYNAMIC_SORTS, DYNAMIC_TRIGGER_CHECK, DYNAMIC_TRIGGER_DELETED, DYNAMIC_TRIGGER_EDIT,
                        DYNAMIC_TRIGGER_HOURLY, DYNAMIC_TRIGGERS, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING,
-                       OUTPUT_CATEGORY_DYNAMIC, OUTPUT_SORT_NAME, Channel, OutputCategory,
+                       OUTPUT_CATEGORY_DYNAMIC, OUTPUT_SORT_NAME, TEST_STATUS_COMPLETED, Channel,
+                       OD_JOB_STATUS_QUEUED, OD_JOB_STATUS_RUNNING, OD_JOB_STATUS_SCHEDULED,
+                       OnDemandTestJob, OutputCategory,
                        OutputCategoryChange, OutputCategoryChangeRow, OutputDynamicCategory,
                        OutputDynamicMember)
 from .db_utils import retry_on_locked
@@ -59,6 +61,17 @@ REASON_NO_MATCH = 'The search no longer finds it'
 REASON_LEFT_OUT = 'Left out by you'
 REASON_DELETED = 'Deleted from ChannelBin'
 REASON_REPLACED = 'Replaced by a channel that is already in the category'
+REASON_NEVER_CHECKED = 'Never checked'
+REASON_FAILED_CHECK = 'Failed its last check'
+REASON_CHECKS_OFF = 'Its health checks are switched off'
+REASON_NO_PICTURE = 'No check that passed has measured its picture yet'
+
+#: The picture heights a bar can ask for (17.7).
+BAR_HEIGHTS = (720, 1080, 2160)
+#: The bar's parts, in the order a channel under more than one is given its reason.
+PART_ALIVE = 'alive'
+PART_SCORE = 'score'
+PART_PICTURE = 'picture'
 
 _NOT_HERE = 'That category is not on the IPTV output any more.'
 _NOT_DYNAMIC = 'That category is not one a search fills.'
@@ -85,7 +98,7 @@ def clean_search(raw_params: str) -> tuple:
     out, and the result is re-serialized explicit, so what is stored is the category's own and
     not whatever the defaults are when it runs."""
     from .channel_search import (DEFAULT_PAGE_SIZE, DEFAULT_SORT_BY_GRAIN, GRAIN_CHANNELS,
-                                 SearchStateError)
+                                 OTHER_MONITORED, SearchStateError)
     try:
         state = parse_search(raw_params)
     except SearchStateError as exc:
@@ -97,6 +110,12 @@ def clean_search(raw_params: str) -> tuple:
         raise Refused('A category cannot be made from one line of a category\'s history: the line is '
                       'deleted after 90 days and the category would empty with it. Search for the '
                       'channels by name, category or tag instead.')
+    other = state.filter_for('other')
+    if other is not None and OTHER_MONITORED in tuple(other.values) + tuple(other.ex):
+        raise Refused('A category cannot be filled by whether a channel is health checked: the '
+                      'category\'s own health check tests every channel it finds, so the search '
+                      'would change its own answer. Take that filter off, and use the category\'s '
+                      'bar to keep it to channels that pass.')
     if not state.q.strip() and not any(f.values or f.ex for f in state.filters):
         raise Refused('Type something to search for or add a filter first: a category of every '
                       'channel you have is not one a player could use.')
@@ -140,9 +159,21 @@ def make(name, raw_params: str) -> dict:
     from .output_arrangement import make_category
     _state, params = clean_search(raw_params)
 
+    from .check_window import next_occurrence_start
+    from .config import load_config
+    ct_cfg = load_config().get('channel_testing', {})
+
     def _settings_row(cat):
         db.session.add(OutputDynamicCategory(category_id=cat.id, search_params=params,
                                              sort=OUTPUT_SORT_NAME, sort_dir=1))
+        # Its one health check, made with it and deleted with it (17.8): every day in the
+        # maintenance window, which needs no scheduler entry (check_window's dispatcher starts
+        # it), so the whole of it is this row. With no bar nothing reads its results yet.
+        job = OnDemandTestJob(name=check_name(cat.name), output_category_id=cat.id,
+                              status=OD_JOB_STATUS_SCHEDULED, status_before_schedule=OD_JOB_STATUS_QUEUED,
+                              recurring=True, recur_use_window=True, recur_day=0, recur_paused=False)
+        job.scheduled_start_time = next_occurrence_start(ct_cfg, job, datetime.utcnow())
+        db.session.add(job)
 
     made = make_category(name, origin=OUTPUT_CATEGORY_DYNAMIC, also=_settings_row)
     made['refresh'] = refresh_now(made['id'], 'made')
@@ -207,6 +238,221 @@ def set_left_out(member_id: int, left_out: bool) -> dict:
     return out
 
 
+# ── The bar ────────────────────────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Bar:
+    """What a match must clear to be in its category (17.7). Each part is optional; with none
+    of them every match is in and nothing is judged."""
+    alive: bool = False
+    min_score: int = None
+    min_height: int = None
+
+    @property
+    def set(self) -> bool:
+        return bool(self.alive or self.min_score is not None or self.min_height is not None)
+
+    def words(self) -> list:
+        """Its parts as short phrases, in the bar's order."""
+        out = ['passed its last health check'] if self.alive else []
+        if self.min_score is not None:
+            out.append(f'score at least {self.min_score}')
+        if self.min_height is not None:
+            out.append(f'{self.min_height}p or higher')
+        return out
+
+
+def bar_of(dyn) -> Bar:
+    """A category's bar from its settings row. A stored height that is not one a bar can ask
+    for is read as no picture part."""
+    height = dyn.bar_min_height if dyn.bar_min_height in BAR_HEIGHTS else None
+    return Bar(alive=bool(dyn.bar_alive), min_score=dyn.bar_min_score, min_height=height)
+
+
+def picture_height(resolution):
+    """720 from '1280x720'; None for a resolution that was not measured or cannot be read."""
+    try:
+        return int(str(resolution or '').lower().split('x')[1])
+    except (IndexError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """Where one matching channel stands against a bar: its state, the reason stored with it
+    (the first part it misses, in the bar's order), and every part it misses with its words."""
+    state: str
+    reason: str = None
+    misses: dict = field(default_factory=dict)
+
+
+def judge(bar: Bar, test_enabled: bool, score: int, last, last_pass) -> Verdict:
+    """Judge one matching channel (17.7). `last` is its latest check that measured something,
+    whichever check ran it, and `last_pass` its latest that passed (test_lookup.
+    latest_finished_tests_by_channel()); `score` is channel_groups.effective_score(). A reason
+    is stored, so it names no time: the page shows when the check was, in the display timezone
+    of the day it is read. A channel that cannot be judged waits and is never under the bar:
+    one never measured, one whose health checks are switched off (no check will measure it
+    again), and one whose picture no passing check has measured when the bar asks for one."""
+    if not bar.set:
+        return Verdict(DYNAMIC_IN)
+    if not test_enabled:
+        return Verdict(DYNAMIC_WAITING, REASON_CHECKS_OFF)
+    if last is None:
+        return Verdict(DYNAMIC_WAITING, REASON_NEVER_CHECKED)
+    misses = {}
+    if bar.alive and last.status != TEST_STATUS_COMPLETED:
+        misses[PART_ALIVE] = REASON_FAILED_CHECK
+    if bar.min_score is not None and score < bar.min_score:
+        misses[PART_SCORE] = f'Score {score}, the bar is {bar.min_score}'
+    unmeasured = False
+    if bar.min_height is not None:
+        height = picture_height(last_pass.resolution) if last_pass is not None else None
+        if height is None:
+            unmeasured = True
+        elif height < bar.min_height:
+            misses[PART_PICTURE] = f'{height}p, the bar is {bar.min_height}p'
+    if misses:
+        return Verdict(DYNAMIC_UNDER_BAR, next(iter(misses.values())), misses)
+    if unmeasured:
+        return Verdict(DYNAMIC_WAITING, REASON_NO_PICTURE)
+    return Verdict(DYNAMIC_IN)
+
+
+def judging_inputs(channel_ids, bar: Bar) -> tuple:
+    """(latest measuring check, latest passing check) by channel id for `channel_ids`: what
+    judge() reads, in at most two grouped lookups, and none for a category with no bar."""
+    if not bar.set or not channel_ids:
+        return {}, {}
+    from .test_lookup import latest_finished_tests_by_channel
+    last = latest_finished_tests_by_channel(channel_ids)
+    if bar.min_height is None:
+        return last, {}
+    return last, latest_finished_tests_by_channel(channel_ids, passed_only=True)
+
+
+def check_time_words(tz=None, h24=None):
+    """The formatter a page names a check's time with, the display settings read once."""
+    from .tz_utils import format_local, get_display_tz, is_24h
+    tz = tz or get_display_tz()
+    h24 = is_24h() if h24 is None else h24
+    return lambda dt: format_local(dt, 'short_datetime', none_value='at an unknown time', tz=tz, h24=h24)
+
+
+def set_bar(category_id: int, alive: bool, min_score, min_height) -> dict:
+    """Store a category's bar and judge its channels against it. `min_score` is 0 to 100 or
+    None, `min_height` one of BAR_HEIGHTS or None. Its own commit, then a refresh, which is
+    what moves channels and writes the history line. Raises Refused."""
+    if min_score is not None and not (isinstance(min_score, int) and not isinstance(min_score, bool)
+                                      and 0 <= min_score <= 100):
+        raise Refused('A score for the bar is a whole number from 0 to 100, or none.')
+    if min_height is not None and min_height not in BAR_HEIGHTS:
+        raise Refused(f'A picture for the bar is one of {", ".join(f"{h}p" for h in BAR_HEIGHTS)}, or none.')
+
+    @retry_on_locked()
+    def _store_and_commit():
+        cat, dyn = settings(category_id)
+        dyn.bar_alive, dyn.bar_min_score, dyn.bar_min_height = bool(alive), min_score, min_height
+        db.session.commit()
+        return cat.name or ''
+
+    name = _store_and_commit()
+    return {'name': name, 'refresh': refresh_now(category_id, 'its bar was changed')}
+
+
+# ── The health check ───────────────────────────────────────────────────────────────────────
+
+def check_name(category_name: str) -> str:
+    """The name a category's health check carries on the Jobs page, in alerts and in the log."""
+    return f'{category_name or "Category"} - health check'[:512]
+
+
+def check_job(category_id: int):
+    """A dynamic category's one health check (uq_on_demand_test_jobs_output_category), None
+    when it has none."""
+    return OnDemandTestJob.query.filter_by(output_category_id=category_id).first()
+
+
+def rename_check(category_id: int, name: str) -> None:
+    """The category was renamed for everyone: its check's name follows. Mutates without
+    committing, inside the rename's unit."""
+    job = check_job(category_id)
+    if job is not None:
+        job.name = check_name(name)
+
+
+def _check_members(category_id: int):
+    """The members a category's check is for: every one its search still matches that the
+    owner has not left out (17.8). Each state is named."""
+    return OutputDynamicMember.query.filter(
+        OutputDynamicMember.category_id == category_id,
+        OutputDynamicMember.channel_id.isnot(None),
+        OutputDynamicMember.state.in_([DYNAMIC_IN, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING]),
+        OutputDynamicMember.left_out_at.is_(None))
+
+
+def check_targets(category_id: int) -> tuple:
+    """(the channels a category's check lists, the ids among them a run skips), worked out now
+    (17.8): never-checked channels first, then by the age of their latest check that measured
+    something, oldest first, so a run the maintenance window stops partway starts the next
+    night with the channels it did not reach. A channel whose health checks are switched off
+    is listed and skipped. Three queries per 900 channels."""
+    from .test_lookup import latest_finished_tests_by_channel
+    ids = [cid for (cid,) in _check_members(category_id).with_entities(OutputDynamicMember.channel_id)]
+    channels = []
+    for chunk in _chunks(ids):
+        channels += Channel.query.filter(Channel.id.in_(chunk)).all()
+    last = latest_finished_tests_by_channel(ids)
+
+    def order(ch):
+        test = last.get(ch.id)
+        return (test is not None, test.test_ended_at if test is not None else datetime.min,
+                (ch.name or '').lower(), ch.id)
+
+    channels.sort(key=order)
+    return channels, {ch.id for ch in channels if not ch.test_enabled}
+
+
+def _run_members(category_id: int):
+    return (_check_members(category_id)
+            .join(Channel, Channel.id == OutputDynamicMember.channel_id)
+            .filter(Channel.test_enabled.is_(True)))
+
+
+def check_target_count(category_id: int) -> int:
+    """How many channels a run of a category's check tests. One count."""
+    return _run_members(category_id).count()
+
+
+def check_target_ids(category_id: int) -> list:
+    """The ids of the channels a run of a category's check tests, in no order. One query of
+    ids, for the monitored set, which a search can ask for."""
+    return [cid for (cid,) in _run_members(category_id).with_entities(OutputDynamicMember.channel_id)]
+
+
+def check_jobs_for_channel(channel) -> list:
+    """The category checks whose run would test `channel`. One query."""
+    if not channel.test_enabled:
+        return []
+    return (OnDemandTestJob.query
+            .join(OutputDynamicMember, OutputDynamicMember.category_id == OnDemandTestJob.output_category_id)
+            .filter(OutputDynamicMember.channel_id == channel.id,
+                    OutputDynamicMember.state.in_([DYNAMIC_IN, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING]),
+                    OutputDynamicMember.left_out_at.is_(None)).all())
+
+
+def check_ended() -> bool:
+    """A health check run of any kind ended: ask for a refresh, since any check can move a
+    channel across a bar (17.6). Does nothing when no category has a bar."""
+    barred = db.session.query(OutputDynamicCategory.id).filter(db.or_(
+        OutputDynamicCategory.bar_alive.is_(True), OutputDynamicCategory.bar_min_score.isnot(None),
+        OutputDynamicCategory.bar_min_height.isnot(None))).first()
+    if barred is None:
+        return False
+    from .scheduler import queue_output_categories_refresh
+    return queue_output_categories_refresh(DYNAMIC_TRIGGER_CHECK, '')
+
+
 def rename_in_searches(dimension: str, old: str, new: str) -> int:
     """Rewrite every category whose search names `old` in `dimension` ('tag' or 'group') to
     name `new`, as auto_rules.rename_in_rules() does for rules. Mutates without committing: it
@@ -243,16 +489,18 @@ class Refreshed:
     joined: int = 0
     left: int = 0
     no_longer_match: int = 0
+    under_bar: int = 0
+    waiting: int = 0
     error: str = ''
     changes: list = field(default_factory=list, repr=False)
 
     @property
     def changed(self) -> bool:
-        return bool(self.joined or self.left or self.no_longer_match)
+        return bool(self.changes)
 
     def payload(self) -> dict:
         return {'joined': self.joined, 'left': self.left, 'no_longer_match': self.no_longer_match,
-                'error': self.error}
+                'under_bar': self.under_bar, 'waiting': self.waiting, 'error': self.error}
 
 
 def has_any() -> bool:
@@ -347,8 +595,9 @@ def refresh(category_ids=None, trigger: str = DYNAMIC_TRIGGER_HOURLY, label: str
             log.warning('IPTV output: dynamic category %d was not refreshed: %s', r.category_id, r.error)
         elif r.changed:
             log.info('IPTV output: dynamic category %d refreshed (%s%s): %d joined, %d left, %d no '
-                     'longer match', r.category_id, trigger, f', {label}' if label else '',
-                     r.joined, r.left, r.no_longer_match)
+                     'longer match, %d moved under the bar, %d waiting for a check', r.category_id,
+                     trigger, f', {label}' if label else '', r.joined, r.left, r.no_longer_match,
+                     r.under_bar, r.waiting)
     return done
 
 
@@ -400,6 +649,31 @@ def _write_change(category_id: int, now: datetime, trigger: str, label: str, cha
     return line
 
 
+#: The history kind of a state a channel moved to while a player was not sent it.
+_HELD_KIND = {DYNAMIC_UNDER_BAR: DYNAMIC_CHANGE_UNDER, DYNAMIC_WAITING: DYNAMIC_CHANGE_WAITING,
+              DYNAMIC_NO_MATCH: DYNAMIC_CHANGE_NO_MATCH}
+
+
+def _verdicts(bar: Bar, listed: dict) -> dict:
+    """{channel id: Verdict} for every listed match. With no bar every one is in and nothing is
+    read; otherwise one read of the channels' score columns and judging_inputs()'s lookups."""
+    if not bar.set:
+        return {cid: Verdict(DYNAMIC_IN) for cid in listed}
+    from .channel_groups import effective_score
+    last, last_pass = judging_inputs(list(listed), bar)
+    out = {}
+    for chunk in _chunks(listed):
+        for ch in db.session.query(Channel.id, Channel.test_enabled, Channel.health_score,
+                                   Channel.manual_health_adjustment).filter(Channel.id.in_(chunk)):
+            out[ch.id] = judge(bar, bool(ch.test_enabled), effective_score(ch), last.get(ch.id),
+                               last_pass.get(ch.id))
+    for cid in listed:
+        # A channel deleted between the search and this read: it waits, and its teardown takes
+        # the row.
+        out.setdefault(cid, Verdict(DYNAMIC_WAITING, REASON_NEVER_CHECKED))
+    return out
+
+
 def _refresh_one(category_id: int, trigger: str, label: str, ctx, bounds: dict):
     """One category's refresh, as one retried unit: read the search's whole result, judge every
     member against it, write what changed and one history line. A run that changes nothing
@@ -435,6 +709,7 @@ def _refresh_one(category_id: int, trigger: str, label: str, ctx, bounds: dict):
         before = dyn.refreshed_at or now
         listed = {}
         gone_from_provider = set()
+        bar = bar_of(dyn)
         for row in found:
             if channel_unlisted(row, bounds):
                 gone_from_provider.add(row.id)
@@ -451,17 +726,21 @@ def _refresh_one(category_id: int, trigger: str, label: str, ctx, bounds: dict):
                 names[row.id] = row.name
                 if channel_unlisted(row, bounds):
                     gone_from_provider.add(row.id)
+        verdicts = _verdicts(bar, listed)
         changes = []
         for cid, row in listed.items():
             if cid in members:
                 continue
-            db.session.add(OutputDynamicMember(category_id=category_id, channel_id=cid, state=DYNAMIC_IN,
-                                               state_since=now, first_matched_at=now,
-                                               last_matched_at=now, sent=True))
-            changes.append((DYNAMIC_CHANGE_JOINED, cid, row.name, None))
+            verdict = verdicts[cid]
+            is_in = verdict.state == DYNAMIC_IN
+            db.session.add(OutputDynamicMember(category_id=category_id, channel_id=cid, state=verdict.state,
+                                               reason=verdict.reason, state_since=now, first_matched_at=now,
+                                               last_matched_at=now, sent=is_in))
+            changes.append((DYNAMIC_CHANGE_JOINED if is_in else _HELD_KIND[verdict.state], cid, row.name,
+                            verdict.reason))
         for cid, member in members.items():
             if cid in listed:
-                target, reason = DYNAMIC_IN, None
+                target, reason = verdicts[cid].state, verdicts[cid].reason
             else:
                 target = DYNAMIC_NO_MATCH
                 reason = REASON_UNLISTED if cid in gone_from_provider else REASON_NO_MATCH
@@ -471,6 +750,10 @@ def _refresh_one(category_id: int, trigger: str, label: str, ctx, bounds: dict):
                     # The last refresh that still found it.
                     member.last_matched_at = before
                 member.state, member.reason, member.state_since = target, reason, now
+            elif member.reason != reason:
+                # The same state for a new reason (a score that moved further under): the page
+                # says the current one, and nothing joined or left.
+                member.reason = reason
             sent = _sent(member)
             if sent != member.sent:
                 if sent:
@@ -479,8 +762,9 @@ def _refresh_one(category_id: int, trigger: str, label: str, ctx, bounds: dict):
                     why = REASON_LEFT_OUT if member.state == DYNAMIC_IN else member.reason
                     changes.append((DYNAMIC_CHANGE_LEFT, cid, names.get(cid), why))
                 member.sent = sent
-            elif moved and target == DYNAMIC_NO_MATCH:
-                changes.append((DYNAMIC_CHANGE_NO_MATCH, cid, names.get(cid), reason))
+            elif moved and target != DYNAMIC_IN:
+                # A state it moved to while not sent.
+                changes.append((_HELD_KIND[target], cid, names.get(cid), reason))
         if changes:
             _write_change(category_id, now, trigger, label, changes)
             # A search's category whose channels changed moves its "Date changed" (16.10).
@@ -492,6 +776,8 @@ def _refresh_one(category_id: int, trigger: str, label: str, ctx, bounds: dict):
         out.joined = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_JOINED)
         out.left = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_LEFT)
         out.no_longer_match = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_NO_MATCH)
+        out.under_bar = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_UNDER)
+        out.waiting = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_WAITING)
         return out
 
     return _run_and_commit()
@@ -549,6 +835,18 @@ def history(category_id: int, limit: int = 30) -> tuple:
     q = OutputCategoryChange.query.filter(OutputCategoryChange.category_id == category_id)
     lines = q.order_by(OutputCategoryChange.at.desc(), OutputCategoryChange.id.desc()).limit(limit).all()
     return lines, q.count()
+
+
+def under_counts(change_ids) -> dict:
+    """{history line id: how many channels it names as moving under the bar while a player was
+    not sent them}. The line keeps no count of its own for them. One grouped query."""
+    ids = list(change_ids)
+    if not ids:
+        return {}
+    return dict(db.session.query(OutputCategoryChangeRow.change_id, db.func.count(OutputCategoryChangeRow.id))
+                .filter(OutputCategoryChangeRow.change_id.in_(ids),
+                        OutputCategoryChangeRow.kind == DYNAMIC_CHANGE_UNDER)
+                .group_by(OutputCategoryChangeRow.change_id).all())
 
 
 def change_rows(change_id: int, limit: int = 200) -> tuple:
@@ -652,12 +950,23 @@ def carry_member(old_channel_id: int, new_channel_id: int) -> None:
         forget_lineup_ids(_member_feed_ids(dropped))
 
 
-def forget_category(category_id: int) -> int:
+def forget_category(category_id: int) -> tuple:
     """A dynamic category is being deleted: its settings, its member rows (and their feed ids
-    in every login's channel list) and its history go with it (17.12). Called inside
-    output_arrangement.delete_category()'s unit; mutates without committing. How many channels
-    a player was sent from it."""
+    in every login's channel list), its history and its health check go with it (17.12).
+    Called inside output_arrangement.delete_category()'s unit; mutates without committing.
+    Raises Refused while its check is running, as a group's delete does: cascading through a
+    live run is not safe. Returns (how many channels a player was sent from it, the screenshot
+    files of its check's tests, for the caller to unlink once its commit has landed)."""
+    from .channel_groups import teardown_test_job
     from .output_feed import category_pick, forget_lineup_ids
+    job = check_job(category_id)
+    shots = []
+    if job is not None:
+        if job.status == OD_JOB_STATUS_RUNNING:
+            raise Refused('Its health check is running. Stop the check, or let it finish, then delete '
+                          'the category.', 409)
+        shots = teardown_test_job(job)
+        db.session.delete(job)
     members = db.session.query(OutputDynamicMember.id, OutputDynamicMember.sent).filter(
         OutputDynamicMember.category_id == category_id).all()
     # Its members' own ids, and the pick of the category whole (output_feed.category_pick()).
@@ -671,7 +980,7 @@ def forget_category(category_id: int) -> int:
         synchronize_session=False)
     OutputDynamicCategory.query.filter(OutputDynamicCategory.category_id == category_id).delete(
         synchronize_session=False)
-    return sum(1 for _i, sent in members if sent)
+    return sum(1 for _i, sent in members if sent), shots
 
 
 def sweep_gone() -> int:

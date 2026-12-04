@@ -32,7 +32,7 @@
   const PAGE = 100;
 
   const DYNAMIC = !!B.category.dynamic;
-  const COLS = DYNAMIC ? { status: 'Status', score: 'Score', plays: 'Account', since: 'Since' }
+  const COLS = DYNAMIC ? { status: 'Status', score: 'Score', format: 'Format', checked: 'Last checked', plays: 'Account', since: 'Since' }
     : { status: 'Status', score: 'Score', plays: 'Plays from', kind: 'What it is', output: 'On the output' };
   const COL_TIPS = {
     num: 'The channel number an IPTV player shows for it.',
@@ -41,9 +41,11 @@
     output: 'Off keeps it from IPTV players while it stays in your TV Guide.',
     score: 'Its health score, 0-100, from every check and recording of it. A channel group shows its best channel\'s.',
     since: 'When it came to be as its Status says: when it joined, left, or was left out.',
+    format: 'The picture its latest health check that passed measured: its height and frames a second.',
+    checked: 'When a health check last measured it, whichever check that was, and whether it passed.',
   };
   // A column's first click: highest first for a measurement, A to Z for the rest.
-  const DESC_FIRST = new Set(['score']);
+  const DESC_FIRST = new Set(['score', 'format', 'checked']);
   const STATUS_RANK = { in: 0, problem: 1, unlisted: 2, cathid: 3, off: 4, under: 5, waiting: 6, leftout: 7, nomatch: 8 };
   const HEALTH = { in: 'st-ok', problem: 'st-warn', unlisted: 'st-none', cathid: 'st-none', off: 'st-none',
     under: 'st-warn', waiting: 'st-none', leftout: 'st-none', nomatch: 'st-none' };
@@ -89,9 +91,23 @@
     if (r.refiled) flags.push(badge('b-warn', 'Filed elsewhere now', `Your IPTV provider now files it under "${r.refiled}". It stays here until you move it.`));
     return { subs, flags };
   }
+  // A cell holding the part of the bar its channel misses: amber, with the numbers in its tip.
+  const missed = (r, part, html) => (r.miss && r.miss[part]
+    ? `<span class="badge b-warn tip-plain" data-tip="${escHtml(`Under the bar.\n${r.miss[part]}.`)}">${html}</span>` : html);
+  function formatHtml(r) {
+    if (!r.format) return '<span class="text-muted tip-plain" data-tip="Not measured.&#10;No health check that passed has measured its picture.">-</span>';
+    return missed(r, 'picture', escHtml(r.format));
+  }
+  function checkedHtml(r) {
+    if (!r.checked) {
+      return `<span class="text-muted tip-plain" data-tip="${r.checks_off ? 'Health checks are off.&#10;Its health checks are switched off on its own page, so no check measures it.' : 'Never checked.&#10;No health check has measured it yet. This category\'s check takes never-checked channels first.'}">${r.checks_off ? 'Checks off' : 'Never'}</span>`;
+    }
+    const text = `${escHtml(r.checked)}${r.checked_ok ? '' : ', failed'}`;
+    return missed(r, 'alive', r.checked_ok ? `<span class="text-muted">${text}</span>` : text);
+  }
   function scoreHtml(r) {
     if (r.score == null) return '<span class="text-muted tip-plain" data-tip="No score.&#10;A score needs at least one completed test or recording, and ChannelBin\'s own channels have none.">&mdash;</span>';
-    return `<span class="num hb-text ${healthBandCss(r.score)}">${icon('health-score')}${r.score}</span>`;
+    return missed(r, 'score', `<span class="num hb-text ${healthBandCss(r.score)}">${icon('health-score')}${r.score}</span>`);
   }
   function playsHtml(r) {
     const p = r.plays;
@@ -170,6 +186,8 @@
       case 'plays': return `<td class="ct-plays">${playsHtml(r)}</td>`;
       case 'output': return `<td class="ct-sw">${switchHtml(r)}</td>`;
       case 'since': return `<td class="text-muted">${escHtml(r.since || '-')}</td>`;
+      case 'format': return `<td>${formatHtml(r)}</td>`;
+      case 'checked': return `<td>${checkedHtml(r)}</td>`;
       case 'acts': {
         const stay = !canMove();
         const why = stay ? ' data-tip="Sort by # and clear the search and filters to move channels."' : '';
@@ -183,6 +201,10 @@
   function card(r) {
     const { subs, flags } = notes(r);
     const line = (r.score != null ? [scoreHtml(r)] : []).concat([r.kind_text].concat(subs).map(escHtml));
+    if (DYNAMIC) {
+      if (r.format) line.push(formatHtml(r));
+      line.push(checkedHtml(r));
+    }
     if (r.plays.account && r.status !== 'problem') line.push(escHtml(r.plays.account.name));
     const marks = (r.status === 'in' ? '' : statusBadge(r)) + flags.join('');
     return `<div class="gm-card ct-card" data-health="${HEALTH[r.status]}" data-row="${r.feed_id}">
@@ -209,6 +231,8 @@
       case 'plays': return (r.plays.channel ? r.plays.channel.name : r.plays.text || '').toLowerCase();
       case 'output': return r.switch.on ? 0 : 1;
       case 'since': return r.since_sort;
+      case 'format': return r.format_sort;
+      case 'checked': return r.checked_sort;
       default: throw new Error(`a sort the page does not know: ${k}`);
     }
   }
@@ -355,7 +379,7 @@
   async function refresh() {
     let doc;
     try {
-      doc = await swapFromServer(['.gd-head', '#ct-bar', '#ct-note', '#ct-fills', '#ct-history']);
+      doc = await swapFromServer(['.gd-head', '#ct-bar', '#ct-note', '#ct-fills', '#ct-barcard', '#ct-check', '#ct-history']);
     } catch (err) {
       followHref(null, listUrl());
       return;
@@ -582,6 +606,151 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     });
   }
 
+  /* ---- The bar and the health check (DESIGN-output-feed.md 17.7, 17.8) --------------------- */
+  function editBar(t) {
+    if (blocked(t)) return;
+    const b = B.bar;
+    const heights = b.heights.map((h) => `<option value="${h}"${b.min_height === h ? ' selected' : ''}>${h}p or higher</option>`).join('');
+    const body = `<div class="gd-fset">${fieldRow({
+      label: 'Alive',
+      meta: 'Only channels that passed their latest health check. One that fails a check leaves, and comes back on the next check it passes.',
+      control: `<label class="switch"><input type="checkbox" id="ct-bar-alive" aria-label="Passed its last health check"${b.alive ? ' checked' : ''}><span class="knob"></span></label>`,
+    })}${fieldRow({
+      label: 'Score at least',
+      meta: 'A health score from 0 to 100, the number every page shows for a channel. Leave it empty for no score part.',
+      control: `<input type="number" class="form-control" id="ct-bar-score" min="0" max="100" step="1" inputmode="numeric" aria-label="Score at least" value="${b.min_score == null ? '' : b.min_score}">`,
+    })}${fieldRow({
+      label: 'Picture',
+      meta: 'The height its latest passing check measured.',
+      control: `<select class="form-control" id="ct-bar-height" aria-label="Picture"><option value="">Any picture</option>${heights}</select>`,
+    })}</div>
+<p class="card-note">A channel that has never been checked waits outside the category until a check measures it, and the page says so. A channel someone is watching when it leaves keeps playing.</p>`;
+    const modal = buildModal({ title: `The bar for ${cat().name}`, body, panelClass: 'modal-xwide', footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
+        const raw = modal.querySelector('#ct-bar-score').value.trim();
+        const score = raw === '' ? null : Number(raw);
+        if (score !== null && (!Number.isInteger(score) || score < 0 || score > 100)) {
+          showToast('A score for the bar is a whole number from 0 to 100, or empty.', { type: 'error' });
+          return false;
+        }
+        const height = modal.querySelector('#ct-bar-height').value;
+        saved(catUrl('bar'), { alive: modal.querySelector('#ct-bar-alive').checked, min_score: score,
+          min_height: height ? Number(height) : null }, (done) => {
+          const r = done.refresh || {};
+          if (r.queued) return `The bar is saved. Waiting to judge the channels against it: ${r.waiting_for} is running.`;
+          return `The bar is saved: ${r.joined || 0} joined, ${r.left || 0} left.`;
+        }).then((ok) => { if (ok) close(); });
+        return false;
+      } },
+    ] });
+  }
+
+  const jobApi = (tail) => `/api/channel-tests/on-demand/${B.check.job_id}/${tail}`;
+  // A request to the check's own routes, then the page again from the server.
+  async function checkDo(tail, body, said) {
+    try {
+      await post(jobApi(tail), body || {});
+      if (said) showToast(said);
+      await refresh();
+      watchCheck();
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  function startCheck(t) {
+    if (blocked(t)) return;
+    const s = B.check.schedule || {};
+    if (B.check.state !== 'scheduled_once') { checkDo('start', {}, 'The health check has started.'); return; }
+    // Running a one-time check early would use up its schedule: the owner says which.
+    buildModal({
+      title: `Run ${B.check.name} now`,
+      body: `<p>This check is scheduled to run at <strong>${escHtml(s.next_run_et || 'a time that is not known')}</strong>. Running it now does not change that unless you say so.</p>`,
+      footer: [
+        { label: 'Cancel', class: 'btn' },
+        { label: 'Run and drop the schedule', class: 'btn', onClick: (c) => { c(); checkDo('start', { keep_schedule: false }, 'The health check has started.'); } },
+        { label: 'Run and keep it', class: 'btn btn-primary', onClick: (c) => { c(); checkDo('start', { keep_schedule: true }, 'The health check has started.'); } },
+      ],
+    });
+  }
+
+  function editSchedule(t) {
+    if (blocked(t)) return;
+    const s = B.check.schedule || { mode: 'manual' };
+    const body = document.createElement('div');
+    const profiles = B.check.profiles.map((p) => `<option value="${p.id}"${p.id === B.check.profile_id ? ' selected' : ''}>${escHtml(p.name)}</option>`).join('');
+    const mode = (v, label) => `<option value="${v}"${s.mode === v ? ' selected' : ''}>${label}</option>`;
+    body.innerHTML = `<div class="gd-fset">${fieldRow({
+      label: 'Schedule',
+      meta: '<p><strong>None</strong> means no automatic schedule: it runs only from Check now. <strong>Recurring</strong> in the maintenance window runs after every channel group\'s check and carries on the next night from where it stopped.</p>',
+      control: `<select class="form-control" id="ct-sched-mode" aria-label="Schedule">${mode('manual', 'None')}${mode('once', 'One time')}${mode('recur', 'Recurring')}</select>`,
+    })}<div id="ct-sched-fields"></div>${fieldRow({
+      label: 'Test profile',
+      meta: 'How long each channel is tested and what counts as a pass. The default is Settings, Channel Testing.',
+      control: `<select class="form-control" id="ct-sched-profile" aria-label="Test profile"><option value="">Default</option>${profiles}</select>`,
+      wide: true,
+    })}</div>`;
+    const fields = mountScheduleFields({ host: body.querySelector('#ct-sched-fields'), templateId: 'ct-schedule-fields', prefix: 'ctsched' });
+    fields.prefill({ oneoff_value: s.oneoff_value, oneoff_utc: s.oneoff_utc, recur_day: s.recur_day,
+      recur_time: s.recur_time, use_window: s.use_window });
+    fields.setMode(s.mode);
+    body.querySelector('#ct-sched-mode').addEventListener('change', (e) => fields.setMode(e.target.value));
+    buildModal({ title: `Schedule ${B.check.name}`, body, panelClass: 'modal-xwide', footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
+        // The profile and the schedule are two requests, as on a channel group's page: one
+        // failing must not swallow the other.
+        const reqs = [];
+        const profile = body.querySelector('#ct-sched-profile').value || null;
+        if (String(profile || '') !== String(B.check.profile_id == null ? '' : B.check.profile_id)) {
+          reqs.push(post(jobApi('profile'), { profile_id: profile }));
+        }
+        const picked = body.querySelector('#ct-sched-mode').value;
+        if (picked === 'manual') {
+          if (s.mode !== 'manual') reqs.push(post(jobApi('unschedule'), {}));
+        } else {
+          const p = fields.payload();
+          if (p && p.error) { showToast(p.error, { type: 'error' }); return false; }
+          reqs.push(post(jobApi('reschedule'), p));
+        }
+        Promise.all(reqs).then(() => { close(); showToast('The schedule is saved.'); return refresh(); }).catch(fail);
+        return false;
+      } },
+    ] });
+  }
+
+  // While the check runs, its card, the bar's counts and the table follow it every 15 seconds.
+  // Not refresh(): a poll that fails (a restart, a dropped connection) is tried again at the
+  // next tick and never leaves the page, and it swaps nothing a person may have open (the
+  // history's lines), only what the check itself moves.
+  let checkTimer = null;
+  async function pollCheck() {
+    if (document.querySelector('.modal-panel')) return;
+    let doc;
+    try {
+      doc = await swapFromServer(['#ct-barcard', '#ct-check']);
+    } catch (err) {
+      return;
+    }
+    const next = readBootJson('ct-boot', null, doc);
+    if (next && next.items.length) {
+      B = { ...next, columns: B.columns, columns_pref: B.columns_pref };
+      fill();
+    }
+    watchCheck();
+  }
+  function watchCheck() {
+    const card = byId('ct-check');
+    const running = !!(card && card.dataset.running);
+    if (running && !checkTimer) {
+      checkTimer = setInterval(pollCheck, 15000);
+    } else if (!running && checkTimer) {
+      clearInterval(checkTimer);
+      checkTimer = null;
+    }
+  }
+
   // A line of the history, opened: the channels it names with the reason for each, fetched the
   // first time it is opened.
   async function toggleHistory(t) {
@@ -690,6 +859,15 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
     'member-out': (t) => setLeftOut(t, true),
     'member-in': (t) => setLeftOut(t, false),
     'dyn-refresh': (t) => runSearchNow(t),
+    'bar-edit': (t) => editBar(t),
+    'check-start': (t) => startCheck(t),
+    'check-stop': () => checkDo('stop', {}, 'Stopping the health check after the channel it is on.'),
+    'check-force-cancel': () => confirmModal({
+      title: 'Force cancel check',
+      message: 'This check is marked as running, but nothing is running it. Marking it stopped lets it run again; a recurring schedule keeps going.',
+      confirmLabel: 'Force cancel',
+    }).then((ok) => (ok ? checkDo('force-cancel') : null)),
+    'check-schedule': (t) => editSchedule(t),
     'hist-open': (t) => toggleHistory(t),
     'ct-order-dir': (t) => setItemSort(byId('ct-order').value, -Number(t.dataset.dir)),
   };
@@ -716,6 +894,7 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
   const q = byId('ct-q');
   if (q) q.addEventListener('input', () => { st.q = q.value; st.more = PAGE; fill(); });
   if (bar) bar.render();
+  watchCheck();
   MOBILE_MQ.addEventListener('change', () => fill());
   // Within the desktop arrangement the room changes without the breakpoint moving, and a font
   // arriving late changes the table's width (dev/changelog/1503): either re-decides the fit.

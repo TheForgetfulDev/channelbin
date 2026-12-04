@@ -102,7 +102,7 @@ def parse_choice(raw):
 
 def health_tier(latest_test) -> int:
     """`latest_test` is the channel's latest ChannelTest (routes.channel_tests.
-    _latest_tests_by_channel) or None. A canceled test, and one still running (written FAILED
+    latest_tests_by_channel) or None. A canceled test, and one still running (written FAILED
     until it ends, with no test_ended_at), say nothing about the feed yet, so they read as
     untested."""
     if (latest_test is None or latest_test.status == TEST_STATUS_CANCELLED
@@ -115,9 +115,9 @@ def health_tier(latest_test) -> int:
 
 def health_tiers(channel_ids) -> dict:
     """{channel_id: tier} in one query."""
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     ids = [c for c in channel_ids if c is not None]
-    latest = _latest_tests_by_channel(ids)
+    latest = latest_tests_by_channel(ids)
     return {c: health_tier(latest.get(c)) for c in ids}
 
 

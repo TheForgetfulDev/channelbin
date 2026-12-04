@@ -97,7 +97,7 @@ def rank_members(members, latest_by_channel=None, exclude_ids=frozenset(),
     convention: an untested member must never sort as if it had the highest bitrate.
 
     `latest_by_channel` is an optional channel_id -> ChannelTest map (e.g. from
-    _latest_tests_by_channel) supplying those tie-breaks; omit it (or pass None) to fall
+    latest_tests_by_channel) supplying those tie-breaks; omit it (or pass None) to fall
     straight through to the id tie-break, as before this param existed."""
     latest_by_channel = latest_by_channel or {}
 
@@ -2048,7 +2048,7 @@ def system_check_targets(streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD):
 
     Must be called inside an app context."""
     from .database import ChannelGroup
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
 
     groups = (ChannelGroup.query
               .filter(ChannelGroup.is_system.is_(False))
@@ -2058,7 +2058,7 @@ def system_check_targets(streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD):
     # loops below. It is also what makes this agree with the guide: rank_members' bitrate
     # tie-break is only applied when it is handed a map, so a check that ranked without
     # one could probe a different member than the guide is painting.
-    latest = _latest_tests_by_channel([m.channel_id for g in groups for m in g.memberships])
+    latest = latest_tests_by_channel([m.channel_id for g in groups for m in g.memberships])
 
     channels, seen = [], set()
 
@@ -2649,18 +2649,18 @@ def apply_format_strategy(group, streak_threshold=None, window_days=None):
     from .database import (ChannelGroup, ChannelGroupEvent, GROUP_FORMAT_MANUAL,
                            GROUP_FORMAT_STRATEGY_APPLIED, GROUP_FORMAT_STRATEGY_BLOCKED)
     from .db_utils import retry_on_locked
-    from .routes.channel_tests import _latest_tests_by_channel, _recent_tests_by_channel
+    from .test_lookup import latest_tests_by_channel, recent_tests_by_channel
 
     group_id = group.id
     memberships = list(group.memberships)
     members = member_channels(memberships)
     member_ids = [m.channel_id for m in memberships]
-    latest_by_channel = _latest_tests_by_channel(member_ids)
+    latest_by_channel = latest_tests_by_channel(member_ids)
     window_by_channel = None
     if group.format_strategy in FORMAT_STRATEGIES:
         if window_days is None:
             window_days = bitrate_window_days()
-        window_by_channel = _recent_tests_by_channel(member_ids, window_days)
+        window_by_channel = recent_tests_by_channel(member_ids, window_days)
     plan = strategy_lock_plan(group, members, latest_by_channel,
                               rank_ids=lock_ranking_ids(memberships),
                               window_by_channel=window_by_channel)
@@ -2769,9 +2769,9 @@ def evaluate_and_reconcile_group(group, streak_threshold=None):
         from .config import load_config
         streak_threshold = load_config().get('channel_testing', {}).get(
             'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
-    from .routes.channel_tests import _latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel
     memberships = list(group.memberships)
-    latest_by_channel = _latest_tests_by_channel([m.channel_id for m in memberships])
+    latest_by_channel = latest_tests_by_channel([m.channel_id for m in memberships])
     diff = reconcile_group(group, memberships, latest_by_channel, streak_threshold)
     _log_and_alert_reconcile(group, member_channels(memberships), latest_by_channel, diff)
     return diff

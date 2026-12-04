@@ -1,6 +1,6 @@
 import os
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from flask import (
     Blueprint, request, jsonify, redirect,
@@ -21,12 +21,12 @@ from ..accounts import (
     duplicates_within, duplicate_groups_within, lifecycle_states_for_channels,
     transfer_keeper_problem,
 )
-from ..channel_groups import (effective_score, check_target_channels,
+from ..channel_groups import (effective_score,
                               set_participation, build_group_with_members,
                               set_delete_at, parse_delete_at, note_game_channels,
                               group_name_conflict, evaluate_and_reconcile_group,
                               touch_group, schedule_is_live)
-from .. import channel_hiding
+from .. import channel_hiding, check_owner
 from ..config import load_config, config_default
 from ..db_utils import retry_on_locked
 from ..logo_cache import resolve_logo_url
@@ -138,67 +138,10 @@ def _fmt_audio(t) -> str | None:
     return ' '.join(parts)
 
 
-# Sentinel for _latest_tests_by_channel: latest test regardless of job -
-# used by the TV Guide health dots and the Browse tab.
-ANY_JOB = object()
-
-
-def _latest_tests_by_channel(channel_ids, for_job_id=ANY_JOB):
-    """Return dict of channel_id → ChannelTest (latest per channel).
-
-    for_job_id=<id>     → tests for this specific job (incl. the system guide job)
-    for_job_id=ANY_JOB  → latest test regardless of job
-
-    The _m004 backfill closed the old NULL scope (pre-unification guide tests), but
-    job_id NULL did NOT stop existing: a recording's pre-check writes its tests with no
-    job, identified by `pre_check_recording_id` instead. Those rows are reachable only
-    through ANY_JOB, so they feed the format lock and every any-job surface while being
-    invisible to every job-scoped one. That is deliberate - a pre-check is a real, and
-    usually the freshest, measurement of the feed - but it means `for_job_id=None` is
-    never the same thing as "no job selected": it filters on `job_id IS NULL` and returns
-    only pre-check rows. Callers with no job in hand pass ANY_JOB.
-    """
-    if not channel_ids:
-        return {}
-    max_id_q = (
-        db.session.query(func.max(ChannelTest.id).label('max_id'))
-        .filter(ChannelTest.channel_id.in_(channel_ids))
-    )
-    if for_job_id is not ANY_JOB:
-        max_id_q = max_id_q.filter(ChannelTest.job_id == for_job_id)
-    sub = max_id_q.group_by(ChannelTest.channel_id).subquery()
-    tests = ChannelTest.query.filter(
-        ChannelTest.id.in_(db.session.query(sub.c.max_id))
-    ).all()
-    return {t.channel_id: t for t in tests}
-
-
-def _recent_tests_by_channel(channel_ids, days, now=None):
-    """channel_id -> [ChannelTest, ...] for every COMPLETED test of these channels that
-    started inside the last `days` days and measured a bitrate, whatever job ran it (a
-    recording's pre-check included, for the same reason ANY_JOB reads it above).
-
-    The format ranking's window (channel_groups.format_buckets): a channel's bitrate for a
-    ranking is the median over these, not its single latest check. COMPLETED only, which is
-    the PASS and WARN labels: a FAILED test stores the bitrate it measured before the
-    placeholder-clip, short-capture or quality verdict failed it, and that number is the
-    provider's offline clip or a stalled capture, not the feed. One query for the whole
-    list, grouped here - a channel has many tests, so this is a list per key and never a
-    {key: row} map (dev/changelog/1487)."""
-    if not channel_ids or days <= 0:
-        return {}
-    since = (now or datetime.utcnow()) - timedelta(days=days)
-    tests = (ChannelTest.query
-             .filter(ChannelTest.channel_id.in_(channel_ids),
-                     ChannelTest.status == TEST_STATUS_COMPLETED,
-                     ChannelTest.test_started_at >= since,
-                     ChannelTest.bitrate_kbps.isnot(None))
-             .order_by(ChannelTest.test_started_at)
-             .all())
-    out = {}
-    for t in tests:
-        out.setdefault(t.channel_id, []).append(t)
-    return out
+# The two lookups live in app/test_lookup.py; these names are what the route modules and
+# their tests have always imported.
+from ..test_lookup import (ANY_JOB, latest_tests_by_channel as _latest_tests_by_channel,  # noqa: E402,F401
+                           recent_tests_by_channel as _recent_tests_by_channel)
 
 
 def _build_test_dict(t, test_duration_seconds=config_default('channel_testing.test_duration_seconds')):
@@ -566,22 +509,26 @@ def serve_screenshot(filename):
 
 
 def job_channel_lists(job):
-    """(ordered channel list, disabled-id set) for a job's display/run bookkeeping -
-    the job's attached group's membership (channel_groups.check_target_channels;
-    computed live for the system group, stored rows otherwise). A job left with no
-    group (shouldn't happen post-_m011) lists empty."""
-    if job.group is None:
-        return [], set()
-    return check_target_channels(job.group)
+    """(ordered channel list, disabled-id set) for a job's display/run bookkeeping: its
+    group's membership (computed live for the system group, stored rows otherwise) or what
+    its dynamic IPTV output category's search matches, as check_owner.target_lists()
+    answers. A job with neither lists empty."""
+    return check_owner.target_lists(job)
 
 
 def _editable_job_group_or_error(job):
     """(group, None) when a job's channel list may be edited through the job routes,
     else (None, (json, status)). The system group is the one exclusion: its membership is
     computed from the guide rather than stored, so there is no row here to edit."""
-    group = job.group
-    if group is None:
+    owner = check_owner.kind(job)
+    if owner == check_owner.OWNER_CATEGORY:
+        return None, (jsonify({'error': 'This check tests the channels its category\'s search finds. Change '
+                                        'the search, or leave a channel out, on the category\'s page'}), 400)
+    if owner == check_owner.OWNER_NONE:
         return None, (jsonify({'error': 'This check has no attached group'}), 409)
+    if owner != check_owner.OWNER_GROUP:
+        raise ValueError(f'unknown check owner {owner!r}')
+    group = job.group
     if group.is_system:
         return None, (jsonify({'error': 'The TV Guide health check tests whatever is in the guide - manage channels from the guide instead'}), 400)
     return group, None
@@ -706,7 +653,7 @@ def apply_job_schedule(job, sched, prior_status):
         # In this unit rather than the status one below: the recurrence fields are the
         # schedule the user edited, while the second commit only records where the
         # scheduler put it (dev/changelog/1047).
-        touch_group(job.group)
+        check_owner.touch(job)
         db.session.commit()
 
     _set_recurrence_and_commit()
@@ -1055,7 +1002,7 @@ def update_on_demand_job_profile(job_id):
     job.profile_id = profile_id
     # The profile is a health check setting that happens to be stored on the job row, so
     # nothing would otherwise move the group's "Updated" date (dev/changelog/1047).
-    touch_group(job.group)
+    check_owner.touch(job)
     db.session.commit()
     return jsonify({'success': True, 'profile_id': job.profile_id})
 
@@ -1091,7 +1038,7 @@ def unschedule_on_demand_job(job_id):
     job.recur_use_window = False
     job.window_skip_until = None
     job.scheduled_start_time = None
-    touch_group(job.group)  # a schedule setting, stored on the job row
+    check_owner.touch(job)  # a schedule setting, stored on the job row
     db.session.commit()
     return jsonify({'success': True, 'job_id': job_id, 'status': job.status})
 
@@ -1113,7 +1060,7 @@ def pause_on_demand_schedule(job_id):
 
     cancel_on_demand_job_schedule(job)
     job.recur_paused = True
-    touch_group(job.group)  # a schedule setting, stored on the job row
+    check_owner.touch(job)  # a schedule setting, stored on the job row
     db.session.commit()
     return jsonify({'success': True, 'job_id': job_id, 'recur_paused': True, 'recur_description': _recur_label(job)})
 
@@ -1136,7 +1083,7 @@ def resume_on_demand_schedule(job_id):
         job.recur_paused = False
         job.scheduler_job_id = aps_job_id
         job.scheduled_start_time = next_run
-        touch_group(job.group)  # a schedule setting, stored on the job row
+        check_owner.touch(job)  # a schedule setting, stored on the job row
         db.session.commit()
 
     _mark_resumed_and_commit()
