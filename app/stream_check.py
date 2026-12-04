@@ -43,13 +43,17 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from . import db
-from .account_links import is_credential_refusal, is_resolution_failure
 from .database import (Account, AccountStreamCheck, Channel, ChannelTest, EPGEntry,
                        STREAM_CHECK_DONE, STREAM_CHECK_OPEN, STREAM_CHECK_PENDING_SYNC,
-                       STREAM_CHECK_RUNNING, STREAM_CHECK_WAITING, TEST_STATUS_CANCELLED,
-                       ACCOUNT_STATUS_OK)
+                       STREAM_CHECK_RUNNING, STREAM_CHECK_WAITING, ACCOUNT_STATUS_OK)
 from .db_utils import retry_on_locked
 from .fmt_utils import counted
+# The outcome names and their classifier live in app/stream_outcome.py, the one home a test, a
+# recording and a play all read (dev/changelog/1883); re-exported for this module's readers.
+from .stream_outcome import (  # noqa: F401
+    OUT_ACCOUNT_LEVEL, OUT_HTTP_ERROR, OUT_INTERRUPTED, OUT_NO_ANSWER, OUT_NO_DATA, OUT_NO_HOST,
+    OUT_NOT_FOUND, OUT_NOT_RUN, OUT_OFFLINE, OUT_PLAYED, OUT_REFUSED, OUT_UNREACHABLE,
+    OUT_UNTESTED, OUTCOME_WORDS, OUTCOMES, classify, stored_outcome)
 
 log = logging.getLogger(__name__)
 
@@ -74,38 +78,6 @@ SAME_FAILURE_STOP = 2
 LISTINGS_HOURS = 24
 
 # How one channel's test came out, in the order classify() asks.
-OUT_NOT_RUN = 'not_run'             # the test never ran (no free seat, channel gone)
-OUT_INTERRUPTED = 'interrupted'     # a recording took the seat, or Stop was pressed
-OUT_OFFLINE = 'offline_clip'        # the provider served its "channel offline" clip
-OUT_PLAYED = 'played'
-OUT_REFUSED = 'refused'             # 401/403: the login was refused
-OUT_NO_HOST = 'no_such_host'        # the stream server's name does not resolve
-OUT_UNREACHABLE = 'unreachable'     # nothing answers at the stream server's address
-OUT_NOT_FOUND = 'not_found'         # 404/410 for this stream
-OUT_HTTP_ERROR = 'http_error'       # another HTTP error
-OUT_NO_ANSWER = 'no_answer'         # connected or tried to, and nothing came back in time
-OUT_NO_DATA = 'no_data'             # it ended without a picture, for no reason it named
-OUTCOMES = (OUT_NOT_RUN, OUT_INTERRUPTED, OUT_OFFLINE, OUT_PLAYED, OUT_REFUSED, OUT_NO_HOST,
-            OUT_UNREACHABLE, OUT_NOT_FOUND, OUT_HTTP_ERROR, OUT_NO_ANSWER, OUT_NO_DATA)
-#: The outcomes that say something about the account rather than the channel.
-OUT_ACCOUNT_LEVEL = (OUT_REFUSED, OUT_NO_HOST, OUT_UNREACHABLE)
-#: The outcomes of a test that never got to answer anything.
-OUT_UNTESTED = (OUT_NOT_RUN, OUT_INTERRUPTED)
-
-OUTCOME_WORDS = {
-    OUT_NOT_RUN: 'not tested',
-    OUT_INTERRUPTED: 'interrupted before it finished',
-    OUT_OFFLINE: 'the provider answered with its "channel offline" clip',
-    OUT_PLAYED: 'played',
-    OUT_REFUSED: 'the provider refused the login',
-    OUT_NO_HOST: 'the stream server\'s name was not found',
-    OUT_UNREACHABLE: 'nothing answered at the stream server\'s address',
-    OUT_NOT_FOUND: 'the provider said this stream does not exist',
-    OUT_HTTP_ERROR: 'the provider answered with an error',
-    OUT_NO_ANSWER: 'no answer from the stream in time',
-    OUT_NO_DATA: 'no picture came through',
-}
-
 VERDICT_WORKS = 'works'
 VERDICT_LOGIN_OK = 'login_ok'                       # nothing played, but the server answered
 VERDICT_LOGIN_REFUSED = 'login_refused'
@@ -131,9 +103,6 @@ _UNLIKELY = re.compile(
 _LIKELY = re.compile(
     r'\b(locals?|usa?|united\s+states|networks?|abc|nbc|cbs|fox|pbs|cw|news|entertainment'
     r'|general)\b', re.IGNORECASE)
-
-_HTTP_ERROR = re.compile(r'server returned|http error', re.IGNORECASE)
-_NOT_FOUND = re.compile(r'(server returned|http error) (404|410)', re.IGNORECASE)
 
 
 # ── Choosing the channels (pure) ───────────────────────────────────────────────────────────
@@ -208,44 +177,6 @@ def _candidates(account_id: int, now: datetime) -> list:
 
 
 # ── Reading the results (pure) ─────────────────────────────────────────────────────────────
-
-def classify(test, signals) -> str:
-    """One test's outcome from its ChannelTest row (None when the test never ran) and the
-    tester's TestSignals for it. A row that connected played, whatever its quality verdict:
-    the question is whether the URL plays, and a low bitrate is an answer to a different one."""
-    if test is None:
-        return OUT_NOT_RUN
-    if test.status == TEST_STATUS_CANCELLED:
-        return OUT_INTERRUPTED
-    if signals is not None and signals.placeholder:
-        return OUT_OFFLINE
-    if test.connected:
-        return OUT_PLAYED
-    stderr = (signals.stderr if signals is not None else '') or ''
-    if is_credential_refusal(stderr):
-        return OUT_REFUSED
-    if is_resolution_failure(stderr):
-        return OUT_NO_HOST
-    if 'connection refused' in stderr.lower():
-        return OUT_UNREACHABLE
-    if _NOT_FOUND.search(stderr):
-        return OUT_NOT_FOUND
-    if _HTTP_ERROR.search(stderr):
-        return OUT_HTTP_ERROR
-    if (signals is not None and signals.hung) or 'timed out' in stderr.lower():
-        return OUT_NO_ANSWER
-    return OUT_NO_DATA
-
-
-def stored_outcome(test) -> str:
-    """classify() for a test that ran earlier, whose raw signals are gone: read from the
-    row's own masked error text, which carries ffmpeg's error line and the placeholder-clip
-    verdict. A test that hung says so only when its text says it timed out, so it can read
-    as OUT_NO_DATA where classify() would have said OUT_NO_ANSWER. Pure."""
-    from .channel_tester import PLACEHOLDER_DETAIL, TestSignals
-    detail = (test.error_detail or '') if test is not None else ''
-    return classify(test, TestSignals(stderr=detail, placeholder=PLACEHOLDER_DETAIL in detail))
-
 
 def judge(outcomes, sample_size: int) -> Optional[str]:
     """The verdict on the account from its channels' outcomes; None when nothing was actually

@@ -37,6 +37,17 @@ runs later still, at analysis time. Both blends store the instant they ran with,
 ledger reads it back; a health check that ran between them therefore replays between them,
 as it was blended (dev/changelog/992).
 
+**A copy of a stream reads the stream's facts from every other copy.** An observation whose
+scope is SCOPE_STREAM (app/database.py, app/stream_outcome.py) is stored once, on the row it
+was observed on, and enters the ledger of every row sharing that row's stream
+(duplicate_streams.stream_key): a test that played on one account's copy is part of the history
+of the same stream on every other account. An account-scoped or unconfirmed observation, and
+one stored before scopes existed, is in its own row's ledger only. So anything that changes a
+stream-scoped observation - excluding it, deleting it, raising an unconfirmed one to the
+stream's - replays every copy (recompute_copies), and a row whose stream gained or lost a copy
+is replayed after the fold moves (settle_stream_changes). dev/docs/DESIGN-provider-streams.md
+section 5, dev/changelog/1883.
+
 Two places a replay legitimately differs from the number history produced, both surfaced
 rather than absorbed:
 
@@ -98,10 +109,10 @@ class Observation:
     """
 
     __slots__ = ('kind', 'source_id', 'observed_at', 'quality', 'weight', 'label', 'excluded',
-                 'channel_id')
+                 'channel_id', 'scope', 'from_copy')
 
     def __init__(self, kind, source_id, observed_at, quality, weight, label, excluded=False,
-                 channel_id=None):
+                 channel_id=None, scope=None):
         self.kind = kind
         self.source_id = source_id
         self.observed_at = observed_at
@@ -110,6 +121,11 @@ class Observation:
         self.label = label
         self.excluded = excluded
         self.channel_id = channel_id
+        #: A SCOPE_* value, or None for an observation stored before scopes existed.
+        self.scope = scope
+        #: True in a ledger that holds this observation because it is a fact about the stream
+        #: made on another copy of it; `channel_id` is then that copy.
+        self.from_copy = False
 
     @property
     def key(self):
@@ -182,15 +198,36 @@ def _chain(channel_id, through_links):
     return carried_chain(channel_id)
 
 
-def excluded_keys(channel_id, chain=None):
+def copy_labels(channel_id) -> dict:
+    """{channel id: label} for the other rows of this channel's stream, the label naming the
+    copy and its account for a person ('"TSN 2" on Account B'). Empty for a channel in no
+    cluster. Two queries."""
+    from . import db
+    from .database import Account, Channel
+    from .duplicate_streams import same_stream_ids
+    ids = same_stream_ids(channel_id)
+    if not ids:
+        return {}
+    rows = (db.session.query(Channel.id, Channel.name, Account.name)
+            .outerjoin(Account, Account.id == Channel.account_id)
+            .filter(Channel.id.in_(sorted(ids))).all())
+    return {cid: f'"{name}"' + (f' on {account}' if account else '') for cid, name, account in rows}
+
+
+def excluded_keys(channel_id, chain=None, copies=None):
     """{(kind, source_id)} the user has taken out of this channel's score - its own exclusion
-    rows and those of every channel its score reads through a replacement link. Source ids are
-    table ids that do not repeat across channels, so an old channel's exclusions apply as they
-    are (dev/docs/DESIGN-channel-successors.md section 6)."""
+    rows, those of every channel its score reads through a replacement link, and those of the
+    other copies of its stream. Source ids are table ids that do not repeat across channels,
+    so an old channel's exclusions apply as they are (dev/docs/DESIGN-channel-successors.md
+    section 6), and a stream's fact excluded on one copy is excluded on all of them: every
+    copy reads the one stored observation (dev/docs/DESIGN-provider-streams.md 5.3). A copy's
+    exclusion of its own account's observation names a row this channel's ledger never holds."""
     from .database import ChannelHealthExclusion
     if chain is None:
         chain = _chain(channel_id, True)
-    ids = [channel_id] + [c[0] for c in chain]
+    if copies is None:
+        copies = copy_labels(channel_id)
+    ids = [channel_id] + [c[0] for c in chain] + list(copies)
     rows = ChannelHealthExclusion.query.filter(ChannelHealthExclusion.channel_id.in_(ids)).all()
     return {(r.source_kind, r.source_id) for r in rows}
 
@@ -204,9 +241,13 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
     section 6). Off, it is the channel's own rows only, which is what moving them at a delete
     reads.
 
+    It also holds every SCOPE_STREAM observation made on another copy of this channel's
+    stream, labeled with the copy it was made on. A copy's own replacement chain is not read:
+    what a copy's predecessor saw was never observed on this stream's current rows.
+
     Fixed query count regardless of how many observations a channel has - three queries over
-    the chain's ids, plus one per hop to find the chain, none of them per row (CLAUDE.md, no
-    hidden I/O in per-row loops).
+    the chain's and the copies' ids, plus one per hop to find the chain and two to find the
+    copies, none of them per row (CLAUDE.md, no hidden I/O in per-row loops).
     """
     from .database import (ChannelEvent, ChannelTest, Recording,
                            CHANNEL_FAILOVER_HEALTH_OBSERVATION,
@@ -215,13 +256,19 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
                            CHANNEL_PLAY_HEALTH_OBSERVATION,
                            CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
                            CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION)
+    from .stream_outcome import reaches_copies
     from .tz_utils import format_local
 
     chain = _chain(channel_id, through_links)
-    ids = [channel_id] + [c[0] for c in chain]
+    own_ids = [channel_id] + [c[0] for c in chain]
     cutoffs = {c[0]: c[1] for c in chain}
     names = {c[0]: c[2] for c in chain}
-    excluded = excluded_keys(channel_id, chain)
+    # A channel's own rows only (through_links off) are just that: no chain and no copies.
+    copies = copy_labels(channel_id) if through_links else {}
+    for cid in own_ids:
+        copies.pop(cid, None)       # a predecessor that is also a copy is read as the chain's
+    ids = own_ids + list(copies)
+    excluded = excluded_keys(channel_id, chain, copies)
     obs: List[Observation] = []
 
     # A test that was never blended (CANCELLED, or still running) carries no quality_score,
@@ -235,7 +282,7 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
         weight = _stored_weight(breakdown, observation_weight(t.duration_seconds, cfg))
         obs.append(Observation(
             SOURCE_TEST, t.id, t.test_started_at, t.quality_score, weight,
-            _test_label(t), (SOURCE_TEST, t.id) in excluded, t.channel_id))
+            _test_label(t), (SOURCE_TEST, t.id) in excluded, t.channel_id, t.scope))
 
     # Either column alone is enough: the correction can exist on a row whose primary
     # observation was never written (its channel had already been re-observed by the time
@@ -262,7 +309,7 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
                 SOURCE_RECORDING, r.id, observed_at, r.health_quality_score, weight,
                 f'Recording "{r.name}" on {format_local(observed_at)} '
                 f'(scored {r.health_quality_score}/100)',
-                (SOURCE_RECORDING, r.id) in excluded, r.channel_id))
+                (SOURCE_RECORDING, r.id) in excluded, r.channel_id, breakdown.get('scope')))
         correction = _loads(r.capture_quality_breakdown)
         if correction.get('final') is not None:
             # The correction stores no blend_breakdown; its weight is in its own breakdown, or
@@ -278,7 +325,8 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
                 _stored_weight(correction, float(rs_cfg.get('capture_quality_source_weight', 1.0))),
                 f'Post-process check of recording "{r.name}" on {format_local(correction_at)} '
                 f'(scored {correction["final"]}/100)',
-                (SOURCE_CAPTURE_CORRECTION, r.id) in excluded, r.channel_id))
+                (SOURCE_CAPTURE_CORRECTION, r.id) in excluded, r.channel_id,
+                correction.get('scope')))
 
     event_kinds = {
         CHANNEL_FAILOVER_HEALTH_OBSERVATION: (SOURCE_FAILOVER, 'Failed over away from this channel'),
@@ -308,11 +356,13 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
         obs.append(Observation(
             kind, e.id, e.timestamp, quality, weight,
             f'{prose} on {format_local(e.timestamp)} (scored {quality}/100)',
-            (kind, e.id) in excluded, e.channel_id))
+            (kind, e.id) in excluded, e.channel_id, extra.get('scope')))
 
     # A NULL timestamp cannot be ordered against a real one and would crash the sort; such a
     # row also cannot be placed in the replay, so it is dropped rather than guessed at.
     obs = [o for o in obs if o.observed_at is not None]
+    # Another copy's observation counts here only when it is a fact about the stream.
+    obs = [o for o in obs if o.channel_id not in copies or reaches_copies(o.scope)]
     # An old channel's observations count up to the accept and no further: a recording that
     # was already running when it was replaced finishes onto the old channel's own score.
     obs = [o for o in obs
@@ -320,6 +370,9 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
     for o in obs:
         if o.channel_id in names:
             o.label = f'{o.label} - on "{names[o.channel_id]}", which this channel replaced'
+        elif o.channel_id in copies:
+            o.label = f'{o.label} - on {copies[o.channel_id]}, a copy of the same stream'
+            o.from_copy = True
     obs.sort(key=lambda o: (o.observed_at, _KIND_RANK.get(o.kind, 0), o.kind, o.source_id))
     return obs
 
@@ -357,20 +410,25 @@ def recompute_failure_streak(channel_id, excluded=None):
     CANCELLED tests neither extend nor break a streak, so they are skipped entirely.
     """
     from .database import ChannelTest, TEST_STATUS_CANCELLED, TEST_STATUS_FAILED
+    from .stream_outcome import reaches_copies
     # Over the same replacement chain and cutoffs as the score, since it is replayed beside it
-    # (dev/docs/DESIGN-channel-successors.md section 6).
+    # (dev/docs/DESIGN-channel-successors.md section 6), and over the stream's facts from the
+    # other copies, as the score is: the streak follows the scope.
     chain = _chain(channel_id, True)
     cutoffs = {c[0]: c[1] for c in chain}
+    copies = set(copy_labels(channel_id)) - {channel_id} - set(cutoffs)
     if excluded is None:
         excluded = excluded_keys(channel_id, chain)
     tests = (ChannelTest.query
-             .filter(ChannelTest.channel_id.in_([channel_id] + list(cutoffs)),
+             .filter(ChannelTest.channel_id.in_([channel_id] + list(cutoffs) + sorted(copies)),
                      ChannelTest.quality_score.isnot(None))
              .order_by(ChannelTest.test_started_at.desc(), ChannelTest.id.desc())
              .all())
     streak = 0
     for t in tests:
         if t.channel_id in cutoffs and t.test_started_at > cutoffs[t.channel_id]:
+            continue
+        if t.channel_id in copies and not reaches_copies(t.scope):
             continue
         if t.status == TEST_STATUS_CANCELLED:
             continue
@@ -390,11 +448,13 @@ def _rewrite_from_ledger(channel, ledger, cfg):
     result is written to the row, so the three writers below cannot drift on which columns
     a recompute owns.
     """
+    from .stream_outcome import reaches_copies
     score, count, updated_at = replay(ledger, cfg)
     before = channel.health_score
     channel.health_score = score
     channel.health_score_sample_count = count
     channel.health_score_updated_at = updated_at
+    channel.stream_observed = any(reaches_copies(o.scope) and not o.excluded for o in ledger)
     channel.consecutive_test_failures = recompute_failure_streak(
         channel.id, excluded={o.key for o in ledger if o.excluded})
     return before, score, count
@@ -429,6 +489,9 @@ def rollback_preview(channel, cfg):
         'current_score': None if channel.health_score is None else int(round(channel.health_score)),
         'current_effective': effective_score(channel) if channel.health_score is not None else None,
         'next': None,
+        # How many other copies of this stream a reset would also move: those that read the
+        # stream's facts this channel's ledger holds (dev/changelog/1883).
+        'copies': _copies_moved(channel, counting),
     }
     if counting:
         newest = counting[-1]
@@ -440,8 +503,191 @@ def rollback_preview(channel, cfg):
             'label': newest.label,
             'score_after': None if score is None else int(round(score)),
             'observations_after': count,
+            'copies': _copies_moved(channel, [newest]),
         }
     return preview
+
+
+def _copies_moved(channel, observations) -> int:
+    """How many other copies of `channel`'s stream read at least one of `observations`: all
+    of them when any is a fact about the stream, none otherwise. One COUNT, and only then."""
+    from .duplicate_streams import same_stream_ids
+    from .stream_outcome import reaches_copies
+    if not any(reaches_copies(o.scope) for o in observations):
+        return 0
+    return len(same_stream_ids(channel.id))
+
+
+def recompute_copies(channel, cfg, reason: str) -> int:
+    """Replay the score of every other copy of `channel`'s stream, after a stream-scoped
+    observation they all read was excluded, deleted or raised. Mutates and adds; does NOT
+    commit - it rides the caller's unit, so the change and every score it moves land together.
+
+    Unlike recompute_in_place this always takes the ledger, down to no score at all: the copy's
+    ledger held the observation a moment ago, so "nothing left to replay" here means the copy's
+    whole score was that observation. Each copy whose number moved gets its own
+    CHANNEL_HEALTH_RECOMPUTED line saying why. Returns how many copies there were."""
+    from .duplicate_streams import stream_copy_rows
+    copies = stream_copy_rows(channel)
+    for copy in copies:
+        _replay_and_note(copy, cfg, reason)
+    return len(copies)
+
+
+def _moved(before, after) -> bool:
+    if before is None or after is None:
+        return before is not after
+    return abs(before - after) >= 0.005
+
+
+def _replay_and_note(channel, cfg, reason: str) -> bool:
+    """Rewrite one channel from its ledger because the facts about its stream that it reads
+    have changed, and when its number moved, say so on its timeline. Returns whether it moved.
+
+    The line names how many observations the old number counted that the new one does not.
+    Two things are in that count and nothing stored can tell them apart afterwards: facts
+    about a stream this channel no longer reads, and older observations of its own whose
+    records retention has pruned, which no replay can carry (the module docstring's second
+    case). When nothing on record is left to count the score is gone and the line says that
+    too, rather than leaving a number built on facts this channel no longer reads."""
+    samples_before = channel.health_score_sample_count
+    ledger = observation_ledger(channel.id, cfg)
+    dropped = max(0, (samples_before or 0) - len(ledger))
+    before, score, count = _rewrite_from_ledger(channel, ledger, cfg)
+    if not _moved(before, score):
+        return False
+    _note_recompute(channel, reason, before, score, count, samples_before, dropped)
+    return True
+
+
+def _note_recompute(channel, reason, before, score, count, samples_before, dropped=0):
+    """The one CHANNEL_HEALTH_RECOMPUTED line every replay that is not a rollback writes, and
+    the dict its caller returns."""
+    from . import db
+    from .database import ChannelEvent, CHANNEL_HEALTH_RECOMPUTED
+    if count:
+        detail = (f'Health score recomputed from the {count} observation'
+                  f'{"s" if count != 1 else ""} on record - {reason}, '
+                  f'{_score_words(before, score)}')
+    else:
+        detail = (f'Health score cleared - {reason}, and no observation on record is left to '
+                  f'count, {_score_words(before, score)}')
+    if dropped:
+        detail += (f' ({dropped} observation{"s" if dropped != 1 else ""} it counted before no '
+                   f'longer count{"s" if dropped == 1 else ""}: facts about a stream it no '
+                   f'longer reads, or older ones whose records retention has deleted)')
+    db.session.add(ChannelEvent(
+        channel_id=channel.id, timestamp=datetime.utcnow(),
+        event_type=CHANNEL_HEALTH_RECOMPUTED, detail=detail,
+        extra_data=json.dumps({
+            'reason': reason, 'score_before': before, 'score_after': score,
+            'observations_counted': count, 'sample_count_before': samples_before,
+            'no_longer_counted': dropped,
+        })))
+    return {'detail': detail, 'score_before': before, 'score_after': score,
+            'observations_counted': count, 'sample_count_before': samples_before}
+
+
+def raise_scope(kind, source_id, scope, cfg):
+    """Settle an unconfirmed observation as the stream's or the account's, and replay what
+    that changes. Mutates and adds; does NOT commit. Returns the observation's channel, or
+    None when the observation is gone.
+
+    The scope lives where the observation does: `ChannelTest.scope`, a `ChannelEvent`'s
+    `extra_data`, a recording's own blend breakdown. Raised to the stream's, the observation
+    enters every other copy's ledger at the instant it happened, so each copy is replayed;
+    the row it happened on already counted it and is left alone. Raised to the account's,
+    no number moves. Anything but an unconfirmed observation is refused: a scope is written
+    once and raised at most once."""
+    from . import db
+    from .database import (Channel, ChannelEvent, ChannelTest, Recording, SCOPE_ACCOUNT,
+                           SCOPE_STREAM, SCOPE_UNCONFIRMED)
+    if scope not in (SCOPE_STREAM, SCOPE_ACCOUNT):
+        raise ValueError(f'an observation is raised to the stream or the account, not {scope!r}')
+
+    def _check(current):
+        if current != SCOPE_UNCONFIRMED:
+            raise ValueError(f'{kind} {source_id} is {current!r}, not unconfirmed')
+
+    if kind == SOURCE_TEST:
+        row = db.session.get(ChannelTest, source_id)
+        if row is None:
+            return None
+        _check(row.scope)
+        row.scope = scope
+    elif kind == SOURCE_RECORDING:
+        row = db.session.get(Recording, source_id)
+        if row is None:
+            return None
+        breakdown = _loads(row.health_blend_breakdown)
+        _check(breakdown.get('scope'))
+        row.health_blend_breakdown = json.dumps(dict(breakdown, scope=scope))
+    elif kind in (SOURCE_FAILOVER, SOURCE_STALL_DEMOTION, SOURCE_PLAY):
+        row = db.session.get(ChannelEvent, source_id)
+        if row is None:
+            return None
+        extra = _loads(row.extra_data)
+        _check(extra.get('scope'))
+        row.extra_data = json.dumps(dict(extra, scope=scope))
+    elif kind in (SOURCE_CAPTURE_CORRECTION, SOURCE_PLACEHOLDER, SOURCE_FAST_DELIVERY,
+                  SOURCE_PLAY_CLEAN):
+        raise ValueError(f'a {kind} observation is always the stream\'s')
+    else:
+        raise ValueError(f'unknown observation kind {kind!r}')
+
+    channel = db.session.get(Channel, row.channel_id) if row.channel_id is not None else None
+    if channel is None:
+        return None
+    if scope == SCOPE_STREAM:
+        channel.stream_observed = True
+        db.session.flush()
+        recompute_copies(channel, cfg, 'a failure on another copy of this stream was confirmed '
+                                       'as the stream\'s on a second account')
+    return channel
+
+
+def settle_stream_changes(cfg=None, resumed: bool = False) -> int:
+    """Replay every channel the duplicate fold queued because its stream gained or lost a copy
+    somebody has observed (duplicate_streams.recompute, HealthRescorePending). Commits, in its
+    own retried units, each deleting the rows it has replayed - so a crash leaves exactly the
+    channels still owed, and running it again is a replay, never an increment.
+
+    `resumed` is the start-up call: anything found then was queued by a run that stopped
+    before replaying it, or by a change made outside any request, and it says so. Returns how
+    many channels were replayed (a queued channel that has since been deleted is not one)."""
+    from . import db
+    from .config import load_config
+    from .database import Channel, HealthRescorePending
+    from .db_utils import retry_on_locked
+
+    pending = [cid for (cid,) in db.session.query(HealthRescorePending.channel_id)
+               .order_by(HealthRescorePending.channel_id)]
+    if not pending:
+        return 0
+    if resumed:
+        log.warning('Health scores: %d channel(s) were still owed a recompute after their '
+                    'stream gained or lost a copy - the run that queued them stopped, or was '
+                    'not one that could do it, before they were recomputed. Recomputing them '
+                    'now.', len(pending))
+    cfg = cfg if cfg is not None else load_config()
+    reason = 'its stream gained or lost a copy on another account'
+
+    @retry_on_locked()
+    def _settle(batch):
+        channels = Channel.query.filter(Channel.id.in_(batch)).order_by(Channel.id).all()
+        moved = sum(_replay_and_note(channel, cfg, reason) for channel in channels)
+        HealthRescorePending.query.filter(
+            HealthRescorePending.channel_id.in_(batch)).delete(synchronize_session=False)
+        db.session.commit()
+        return len(channels), moved
+
+    replayed = moved = 0
+    for i in range(0, len(pending), 200):
+        n, m = _settle(pending[i:i + 200])
+        replayed, moved = replayed + n, moved + m
+    log.info('Health scores: recomputed %d channel(s) whose stream gained or lost a copy; '
+             '%d score(s) moved', replayed, moved)
+    return replayed
 
 
 def _score_words(before, after):
@@ -472,14 +718,25 @@ def apply_rollback(channel, action, cfg):
     else:
         targets = [counting[-1]]
 
+    # A fact read from another copy is excluded on the row it was observed on, where it
+    # lives and dies with the observation: stored on this channel it would come back for the
+    # other copies the day this one left the stream or was deleted.
     now = datetime.utcnow()
     for o in targets:
         db.session.add(ChannelHealthExclusion(
-            channel_id=channel.id, source_kind=o.kind, source_id=o.source_id,
-            excluded_at=now, action=action))
+            channel_id=o.channel_id if o.from_copy else channel.id,
+            source_kind=o.kind, source_id=o.source_id, excluded_at=now, action=action))
         o.excluded = True
 
     before, score, count = _rewrite_from_ledger(channel, ledger, cfg)
+
+    # A fact about the stream is read by every copy, so taking it out moves them all.
+    from .stream_outcome import reaches_copies
+    copies = 0
+    if any(reaches_copies(o.scope) for o in targets):
+        db.session.flush()
+        copies = recompute_copies(
+            channel, cfg, 'an observation of this stream was taken out of the score on another copy')
 
     # A reset means "as if this channel had never been observed", and a manual offset left
     # standing on a channel with no observations produces exactly the unexplainable number
@@ -501,6 +758,9 @@ def apply_rollback(channel, action, cfg):
     else:
         detail = (f'Stepped back one observation - {targets[0].label} no longer counted, '
                   f'{_score_words(before, score)}')
+    if copies:
+        detail += (f' - a fact about the stream was among them, so {copies} other '
+                   f'cop{"y" if copies == 1 else "ies"} of it recomputed too')
 
     db.session.add(ChannelEvent(
         channel_id=channel.id, timestamp=now, event_type=CHANNEL_HEALTH_ROLLBACK,
@@ -512,6 +772,7 @@ def apply_rollback(channel, action, cfg):
                                        'label': o.label} for o in targets],
             'observations_remaining': count,
             'cleared_manual_adjustment': cleared_adjustment,
+            'copies_recomputed': copies,
         })))
 
     return {
@@ -519,6 +780,7 @@ def apply_rollback(channel, action, cfg):
         'score_before': before, 'score_after': score,
         'excluded': len(targets), 'remaining': count,
         'cleared_manual_adjustment': cleared_adjustment,
+        'copies_recomputed': copies,
     }
 
 
@@ -539,9 +801,6 @@ def recompute_in_place(channel, cfg, reason: str):
     when it was fine. Returns a dict describing the move, or None when the ledger has nothing
     to replay (the score is then left exactly as it is rather than wiped).
     """
-    from . import db
-    from .database import ChannelEvent, CHANNEL_HEALTH_RECOMPUTED
-
     ledger = observation_ledger(channel.id, cfg)
     counting = [o for o in ledger if not o.excluded]
     if not counting:
@@ -549,21 +808,7 @@ def recompute_in_place(channel, cfg, reason: str):
 
     samples_before = channel.health_score_sample_count
     before, score, count = _rewrite_from_ledger(channel, ledger, cfg)
-
-    detail = (f'Health score recomputed from the {count} observation'
-              f'{"s" if count != 1 else ""} on record - {reason}, '
-              f'{_score_words(before, score)}')
-    db.session.add(ChannelEvent(
-        channel_id=channel.id, timestamp=datetime.utcnow(),
-        event_type=CHANNEL_HEALTH_RECOMPUTED, detail=detail,
-        extra_data=json.dumps({
-            'reason': reason,
-            'score_before': before, 'score_after': score,
-            'observations_counted': count,
-            'sample_count_before': samples_before,
-        })))
-    return {'detail': detail, 'score_before': before, 'score_after': score,
-            'observations_counted': count, 'sample_count_before': samples_before}
+    return _note_recompute(channel, reason, before, score, count, samples_before)
 
 
 def _deleted_test_counted(ledger, test_id):
@@ -591,6 +836,8 @@ def preview_test_deletion(channel, test, cfg):
         'observations_after': channel.health_score_sample_count or 0,
         'unledgered': 0,
         'has_screenshot': bool(test.screenshot_path and not test.screenshot_pruned),
+        'copies': _copies_moved(channel, [o for o in ledger
+                                          if o.key == (SOURCE_TEST, test.id) and not o.excluded]),
     }
     if counted:
         remaining = [o for o in ledger if o.key != (SOURCE_TEST, test.id)]
@@ -627,6 +874,8 @@ def apply_test_deletion(channel, test, cfg):
         'quality_score': test.quality_score,
         'job_id': test.job_id,
     }
+    from .stream_outcome import reaches_copies
+    shared = counted and reaches_copies(test.scope)
 
     paths = delete_tests_collecting_screenshots(ChannelTest.query.filter(ChannelTest.id == test.id))
     db.session.expunge(test)
@@ -636,6 +885,9 @@ def apply_test_deletion(channel, test, cfg):
         unledgered = max(0, (channel.health_score_sample_count or 0) - len(ledger))
         before, score, count = _rewrite_from_ledger(channel, remaining, cfg)
         detail = f'Deleted {label} - {_score_words(before, score)}'
+        if shared:
+            db.session.flush()
+            recompute_copies(channel, cfg, 'a health check of this stream on another copy was deleted')
     else:
         unledgered = 0
         before = score = channel.health_score
@@ -679,10 +931,14 @@ def apply_tests_deletion(channel, tests, cfg, reason: str):
     if not counted:
         return None, paths
 
+    from .stream_outcome import reaches_copies
     gone = {(SOURCE_TEST, tid) for tid in counted}
     remaining = [o for o in ledger if o.key not in gone]
     samples_before = channel.health_score_sample_count
     before, score, count = _rewrite_from_ledger(channel, remaining, cfg)
+    if any(o.key in gone and reaches_copies(o.scope) for o in ledger):
+        db.session.flush()
+        recompute_copies(channel, cfg, 'health checks of this stream on another copy were deleted')
     detail = (f'Health score recomputed from the {count} observation'
               f'{"s" if count != 1 else ""} still on record - {reason}, '
               f'{_score_words(before, score)}')

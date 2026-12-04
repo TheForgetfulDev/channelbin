@@ -4447,6 +4447,27 @@ def _m161_sports_channel_check(conn, cur):
     conn.commit()
 
 
+def _m169_observation_scope(conn, cur):
+    """channel_tests.scope, channels.stream_observed and health_rescore_pending: whose fact a
+    health observation is, and the rows a cluster change owes a replay
+    (dev/docs/DESIGN-provider-streams.md sections 4 and 5, dev/changelog/1883). No backfill
+    and no obligation to register (dev/changelog/686): an observation stored before this step
+    has no scope and stays its own row's, by design (section 5.4), so NULL and 0 are true of
+    every row. Re-runnable from the top."""
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(channel_tests)').fetchall()}
+    if cols and 'scope' not in cols:
+        cur.execute('ALTER TABLE channel_tests ADD COLUMN scope VARCHAR(16)')
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(channels)').fetchall()}
+    if cols and 'stream_observed' not in cols:
+        cur.execute('ALTER TABLE channels ADD COLUMN stream_observed BOOLEAN NOT NULL DEFAULT 0')
+    if cols:
+        cur.execute('CREATE INDEX IF NOT EXISTS ix_channels_stream_observed '
+                    'ON channels (id) WHERE stream_observed')
+    cur.execute('CREATE TABLE IF NOT EXISTS health_rescore_pending ('
+                'channel_id INTEGER NOT NULL PRIMARY KEY, queued_at DATETIME NOT NULL)')
+    conn.commit()
+
+
 def _m163_channel_group_delete_at(conn, cur):
     """channel_groups.delete_at: when a person wants the group and its health check deleted
     (app/channel_groups.py::set_delete_at, dev/changelog/1839). No backfill and no obligation to
@@ -5523,6 +5544,8 @@ SCHEMA_MIGRATIONS = [
      _m167_output_dynamic_categories),
     (168, 'on_demand_test_jobs.output_category_id: the health check a dynamic IPTV output '
           'category owns', _m168_dynamic_category_checks),
+    (169, 'channel_tests.scope + channels.stream_observed + health_rescore_pending: whose fact a '
+          'health observation is, the stream\'s or one account\'s', _m169_observation_scope),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

@@ -743,6 +743,7 @@
               + 'A hand-set offset on a channel with no observations behind it is a number '
               + 'nothing can explain.</p>';
       }
+      body += copiesNote(rb.copies, 'Some of these observations are');
       body += '<p>Nothing is deleted: every test, recording and screenshot stays on record and '
             + 'stays visible in the Activity Timeline, marked as no longer counted. The next '
             + 'health check or recording starts the score over from scratch.</p>';
@@ -757,6 +758,7 @@
            + `${next.observations_after === 1 ? '' : 's'}. `
            + `${rb.available - 1} further step-back${rb.available - 1 === 1 ? '' : 's'} `
            + 'would then be available.</p>'
+           + copiesNote(next.copies, 'This observation is')
            + '<p>Nothing is deleted - the observation stays on the Activity Timeline, marked '
            + 'as no longer counted.</p>';
       /* Observations the stored score counted but nothing can replay - a health check old
@@ -800,6 +802,17 @@
     });
   }
 
+  /* A fact about the stream is counted on every account's copy of it, so taking one out of
+     this channel's score takes it out of theirs too. `n` is how many other copies that is
+     (app/health_recompute.py::_copies_moved), 0 when nothing shared is involved. */
+  function copiesNote(n, lead) {
+    if (!n) return '';
+    return `<p>${lead} about the stream itself, which ${n === 1 ? 'one other account\'s copy' : `${n} other copies`} `
+         + `of this channel count${n === 1 ? 's' : ''} too. `
+         + `${n === 1 ? 'That copy\'s' : 'Their'} health score will be recalculated without `
+         + `${lead.startsWith('Some') ? 'them' : 'it'}.</p>`;
+  }
+
   /* Delete one health check from Test History. The row and its screenshot go for good, and
      the score is replayed without it (app/health_recompute.py::apply_test_deletion). The
      dialog's numbers come from the server's own preview of that replay, asked on click
@@ -819,6 +832,7 @@
         body += `<p>The health score ${move}, recalculated from the `
               + `${p.observations_after} observation${p.observations_after === 1 ? '' : 's'} `
               + 'that remain. This cannot be undone.</p>';
+        body += copiesNote(p.copies, 'This health check is');
         /* Same shortfall the step-back dialog names: a replay cannot carry the residual of
            tests retention has already deleted, so it leaves with this one. */
         if (p.unledgered) {

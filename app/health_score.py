@@ -294,12 +294,65 @@ def blend_health_score(channel, quality: int, observed_at, source_weight: float,
     return new_score, new_count, new_updated_at, breakdown
 
 
+def stream_copies(channel, scope) -> list:
+    """The other rows of `channel`'s stream that an observation of this scope reaches: every
+    copy for SCOPE_STREAM, none for the other two or for an observation with no scope. One
+    query for a stream fact on a channel that has copies, none otherwise. A copy the provider
+    has stopped listing or a person has hidden is still the same stream and is included."""
+    from .duplicate_streams import stream_copy_rows
+    from .stream_outcome import reaches_copies
+    return stream_copy_rows(channel) if reaches_copies(scope) else []
+
+
+def blend_observation(channel, quality: int, observed_at, source_weight: float, cfg: dict,
+                      scope, copies=None):
+    """Blend one observation into `channel`'s score columns and, when it is a fact about the
+    stream, into every copy's in the same unit of work (dev/docs/DESIGN-provider-streams.md
+    5.3). Returns blend_health_score()'s tuple for `channel` itself, whose breakdown the
+    caller stores on the observation's own row; the copies' blends are not stored anywhere,
+    because a replay reads the one stored observation for each of them
+    (health_recompute.observation_ledger).
+
+    Mutates and does NOT commit. The copies are ORM rows, so the session's after-flush
+    listener re-ranks the cluster once for all of them (app/duplicate_streams.py)."""
+    from .stream_outcome import reaches_copies
+    shared = reaches_copies(scope)
+    if copies is None:
+        copies = stream_copies(channel, scope)
+    result = blend_health_score(channel, quality, observed_at, source_weight, cfg)
+    for row, blended in [(channel, result)] + [
+            (c, blend_health_score(c, quality, observed_at, source_weight, cfg)) for c in copies]:
+        row.health_score, row.health_score_sample_count, row.health_score_updated_at = blended[:3]
+        if shared:
+            row.stream_observed = True
+    if copies:
+        result[3]['shared_with'] = [c.id for c in copies]
+    return result
+
+
+def shared_note(blend_breakdown) -> str:
+    """The clause an observation's timeline line ends with when it was counted on other
+    copies of the stream, '' otherwise."""
+    n = len(blend_breakdown.get('shared_with') or ())
+    if not n:
+        return ''
+    return (f' - a fact about the stream, so it was counted on its '
+            f'{n} other cop{"y" if n == 1 else "ies"} too')
+
+
 @retry_on_locked()
-def apply_test_health_observation(app, test_id: int):
+def apply_test_health_observation(app, test_id: int, signals=None):
     """Blend a just-finalized ChannelTest's quality score into its channel's score.
 
     Its own commit - called after _finalize_test's commit has already succeeded, never
     combined with it into one multi-commit retry unit (CLAUDE.md commit discipline).
+
+    `signals` is the tester's TestSignals for this test, from which its outcome and so its
+    scope are read (app/stream_outcome.py); without them the row's own stored error text is
+    read instead. A test that played, or met the provider's offline clip, is a fact about the
+    stream: it moves every copy's score and failing streak. A refused login, a stream server
+    that cannot be reached and a failure that could be either move this row's alone
+    (dev/docs/DESIGN-provider-streams.md 4.2, 5.3).
     """
     with app.app_context():
         from . import db
@@ -318,24 +371,26 @@ def apply_test_health_observation(app, test_id: int):
         channel = db.session.get(Channel, test.channel_id)
         if channel is None:
             return
+        from .stream_outcome import classify, scope_of, stored_outcome
+        scope = scope_of(classify(test, signals) if signals is not None else stored_outcome(test))
+        copies = stream_copies(channel, scope)
 
         # Consecutive-failure streak (dev/changelog/478) - a signal distinct from the
         # score blended below, see channel_groups.is_streaking / channel_failing_reason.
         # CANCELLED already returned above (score_test_quality excludes it), so this only
         # ever sees FAILED (increment) or COMPLETED (reset) - the streak is neither
         # extended nor broken by a test that wasn't the channel's fault.
-        if test.status == TEST_STATUS_FAILED:
-            channel.consecutive_test_failures = (channel.consecutive_test_failures or 0) + 1
-        elif test.status == TEST_STATUS_COMPLETED:
-            channel.consecutive_test_failures = 0
+        # The streak follows the scope: `copies` is empty unless this is the stream's fact.
+        for row in [channel] + copies:
+            if test.status == TEST_STATUS_FAILED:
+                row.consecutive_test_failures = (row.consecutive_test_failures or 0) + 1
+            elif test.status == TEST_STATUS_COMPLETED:
+                row.consecutive_test_failures = 0
 
         weight = observation_weight(test.duration_seconds, cfg)
-        new_score, new_count, new_updated_at, blend_breakdown = blend_health_score(
-            channel, quality, test.test_started_at, weight, cfg
-        )
-        channel.health_score = new_score
-        channel.health_score_sample_count = new_count
-        channel.health_score_updated_at = new_updated_at
+        new_score, new_count, new_updated_at, blend_breakdown = blend_observation(
+            channel, quality, test.test_started_at, weight, cfg, scope, copies=copies)
+        test.scope = scope
         test.quality_score = quality
         test.lifetime_score_after = round(new_score)
         test.quality_breakdown = json.dumps(quality_breakdown)
@@ -344,7 +399,8 @@ def apply_test_health_observation(app, test_id: int):
 
 
 @retry_on_locked()
-def apply_failover_health_observation(app, channel_id: int, recording_id: int, reason: str = ''):
+def apply_failover_health_observation(app, channel_id: int, recording_id: int, reason: str = '',
+                                      stderr_tail: str = ''):
     """Blend a fail-floor observation into a channel abandoned mid-recording by a
     failover (app/recorder.py::failover_group_member, a group member or another channel
     carrying the recording's game - dev/changelog/1793) - its feed
@@ -356,6 +412,11 @@ def apply_failover_health_observation(app, channel_id: int, recording_id: int, r
     Also writes a CHANNEL_FAILOVER_HEALTH_OBSERVATION ChannelEvent on the abandoned
     channel - without it this score hit was a silent DB mutation with no entry on the
     channel's own Activity Timeline (dev/docs/BUGS.md 2026-08-10).
+
+    `stderr_tail` is ffmpeg's stderr for the read the recording gave up on. A refusal or a
+    host that cannot be reached makes this the account's fact, anything else one that could
+    be the stream's or the account's (stream_outcome.departure_scope); either way it moves
+    this row's score alone, and the event says which.
     """
     with app.app_context():
         import json
@@ -379,12 +440,10 @@ def apply_failover_health_observation(app, channel_id: int, recording_id: int, r
             elapsed = max((datetime.utcnow() - recording.start_time).total_seconds(), 0.0)
         weight = observation_weight(elapsed, cfg)
         observed_at = datetime.utcnow()
-        new_score, new_count, new_updated_at, blend_breakdown = blend_health_score(
-            channel, quality, observed_at, weight, cfg
-        )
-        channel.health_score = new_score
-        channel.health_score_sample_count = new_count
-        channel.health_score_updated_at = new_updated_at
+        from .stream_outcome import departure_scope
+        scope = departure_scope(stderr_tail)
+        new_score, new_count, new_updated_at, blend_breakdown = blend_observation(
+            channel, quality, observed_at, weight, cfg, scope)
 
         if blend_breakdown['first_observation']:
             score_note = f'score set to {new_score:.0f}'
@@ -398,7 +457,7 @@ def apply_failover_health_observation(app, channel_id: int, recording_id: int, r
             event_type=CHANNEL_FAILOVER_HEALTH_OBSERVATION,
             detail=detail,
             extra_data=json.dumps({
-                'recording_id': recording_id, 'reason': reason,
+                'recording_id': recording_id, 'reason': reason, 'scope': scope,
                 'quality': quality, 'blend_breakdown': blend_breakdown,
             }),
         ))
@@ -423,13 +482,18 @@ def _apply_capture_fail_floor_observation(app, channel_id: int, recording_id: in
 
     Never touches the Recording row: the recording is still running and gets its own
     terminal observation later.
+
+    Both verdicts are facts about the stream (the provider answers every account with the
+    same clip, and a feed that races ahead is a loop at the source), so every copy's score
+    takes the observation.
     """
     with app.app_context():
         import json
         from . import db
         from .config import load_config
-        from .database import Channel, ChannelEvent
+        from .database import Channel, ChannelEvent, SCOPE_STREAM
         from datetime import datetime
+        scope = SCOPE_STREAM
 
         if channel_id is None:
             return
@@ -440,25 +504,21 @@ def _apply_capture_fail_floor_observation(app, channel_id: int, recording_id: in
         rs_cfg = cfg.get('channel_testing', {}).get('recording_score', {})
         quality = rs_cfg.get('fail_floor', RECORDING_FAIL_FLOOR_DEFAULT)
         observed_at = datetime.utcnow()
-        new_score, new_count, new_updated_at, blend_breakdown = blend_health_score(
-            channel, quality, observed_at, 1.0, cfg
-        )
-        channel.health_score = new_score
-        channel.health_score_sample_count = new_count
-        channel.health_score_updated_at = new_updated_at
+        new_score, new_count, new_updated_at, blend_breakdown = blend_observation(
+            channel, quality, observed_at, 1.0, cfg, scope)
 
         if blend_breakdown['first_observation']:
             score_note = f'score set to {new_score:.0f}'
         else:
             score_note = f'health score {blend_breakdown["old_score"]:.0f} -> {new_score:.0f}'
         payload = {'recording_id': recording_id, 'segment_number': segment_number,
-                   'quality': quality, 'blend_breakdown': blend_breakdown}
+                   'scope': scope, 'quality': quality, 'blend_breakdown': blend_breakdown}
         payload.update(extra or {})
         db.session.add(ChannelEvent(
             channel_id=channel_id,
             timestamp=observed_at,
             event_type=event_type,
-            detail=describe(score_note),
+            detail=describe(score_note) + shared_note(blend_breakdown),
             extra_data=json.dumps(payload),
         ))
         db.session.commit()
@@ -516,7 +576,8 @@ def apply_fast_delivery_health_observation(app, channel_id: int, recording_id: i
 
 @retry_on_locked()
 def apply_play_health_observation(channel_id: int, reason: str, words: str, detail: str,
-                                  seconds_on_channel: float, flat: bool, cfg: Optional[dict] = None) -> None:
+                                  seconds_on_channel: float, flat: bool, cfg: Optional[dict] = None,
+                                  scope: Optional[str] = None) -> None:
     """Blend the recording fail floor into a channel an IPTV output play left because its
     stream went bad, and write the CHANNEL_PLAY_HEALTH_OBSERVATION that says so - what a
     recording's departure for the same verdict writes, so a play and a recording of one feed
@@ -528,7 +589,8 @@ def apply_play_health_observation(channel_id: int, reason: str, words: str, deta
     apply_failover_health_observation weighs a recording's time on a member. `reason` is the
     play's REASON_* code, `words` what it means in a sentence. Requires an app context; written
     by the play log's thread (output_feed._log_loop), never by the thread that moved the play.
-    `cfg` is the caller's, read once for a batch.
+    `cfg` is the caller's, read once for a batch. `scope` is whose fact the departure is
+    (output_feed._departure_scope): the stream's reaches every copy's score.
     """
     from datetime import datetime
     from . import db
@@ -543,11 +605,8 @@ def apply_play_health_observation(channel_id: int, reason: str, words: str, deta
         'fail_floor', RECORDING_FAIL_FLOOR_DEFAULT)
     weight = 1.0 if flat else observation_weight(seconds_on_channel, cfg)
     observed_at = datetime.utcnow()
-    new_score, new_count, new_updated_at, blend_breakdown = blend_health_score(
-        channel, quality, observed_at, weight, cfg)
-    channel.health_score = new_score
-    channel.health_score_sample_count = new_count
-    channel.health_score_updated_at = new_updated_at
+    new_score, new_count, new_updated_at, blend_breakdown = blend_observation(
+        channel, quality, observed_at, weight, cfg, scope)
     if blend_breakdown['first_observation']:
         score_note = f'score set to {new_score:.0f}'
     else:
@@ -556,8 +615,9 @@ def apply_play_health_observation(channel_id: int, reason: str, words: str, deta
         channel_id=channel_id, timestamp=observed_at, event_type=CHANNEL_PLAY_HEALTH_OBSERVATION,
         detail=(f'An IPTV player watching through the IPTV output left this channel after '
                 f'{seconds_on_channel:.0f}s: it {words}' + (f' ({detail[:300]})' if detail else '')
-                + f' - {score_note}'),
+                + f' - {score_note}' + shared_note(blend_breakdown)),
         extra_data=json.dumps({'reason': reason, 'seconds_on_channel': round(seconds_on_channel, 1),
+                               'scope': scope,
                                'quality': quality, 'blend_breakdown': blend_breakdown})))
     db.session.commit()
 
@@ -580,8 +640,10 @@ def apply_clean_play_health_observation(channel_id: int, seconds_on_channel: flo
     from datetime import datetime
     from . import db
     from .config import load_config
-    from .database import Channel, ChannelEvent, CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION
+    from .database import Channel, ChannelEvent, CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION, SCOPE_STREAM
     from .fmt_utils import fmt_duration
+    # Content arrived, so the stream and the account both work, and what was measured is the feed.
+    scope = SCOPE_STREAM
 
     channel = db.session.get(Channel, channel_id)
     if channel is None:
@@ -591,11 +653,8 @@ def apply_clean_play_health_observation(channel_id: int, seconds_on_channel: flo
         0, 0, seconds_on_channel, cfg, reconnect_count=reconnects)
     weight = observation_weight(seconds_on_channel, cfg)
     observed_at = datetime.utcnow()
-    new_score, new_count, new_updated_at, blend_breakdown = blend_health_score(
-        channel, quality, observed_at, weight, cfg)
-    channel.health_score = new_score
-    channel.health_score_sample_count = new_count
-    channel.health_score_updated_at = new_updated_at
+    new_score, new_count, new_updated_at, blend_breakdown = blend_observation(
+        channel, quality, observed_at, weight, cfg, scope)
     if blend_breakdown['first_observation']:
         score_note = f'score set to {new_score:.0f}'
     else:
@@ -611,8 +670,9 @@ def apply_clean_play_health_observation(channel_id: int, seconds_on_channel: flo
     db.session.add(ChannelEvent(
         channel_id=channel_id, timestamp=observed_at,
         event_type=CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
-        detail=f'An IPTV player watched this channel through the IPTV output {how} - {score_note}',
-        extra_data=json.dumps({'seconds_on_channel': round(seconds_on_channel, 1),
+        detail=(f'An IPTV player watched this channel through the IPTV output {how} - {score_note}'
+                + shared_note(blend_breakdown)),
+        extra_data=json.dumps({'seconds_on_channel': round(seconds_on_channel, 1), 'scope': scope,
                                'reconnects': reconnects, 'reconnects_complete': reconnects_complete,
                                'quality': quality, 'quality_breakdown': quality_breakdown,
                                'blend_breakdown': blend_breakdown})))
@@ -697,9 +757,11 @@ def apply_stall_demotion_health_observation(app, channel_id: int, recording_id: 
     with app.app_context():
         from . import db
         from .config import load_config
-        from .database import (Channel, ChannelEvent,
+        from .database import (Channel, ChannelEvent, SCOPE_UNCONFIRMED,
                                CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION)
         from datetime import datetime
+        # A feed that keeps stalling has been seen from a bad stream and from one bad host.
+        scope = SCOPE_UNCONFIRMED
 
         channel = db.session.get(Channel, channel_id)
         if channel is None:
@@ -724,12 +786,8 @@ def apply_stall_demotion_health_observation(app, channel_id: int, recording_id: 
         }
         weight = observation_weight(duration, cfg)
         observed_at = datetime.utcnow()
-        new_score, new_count, new_updated_at, blend_breakdown = blend_health_score(
-            channel, quality, observed_at, weight, cfg
-        )
-        channel.health_score = new_score
-        channel.health_score_sample_count = new_count
-        channel.health_score_updated_at = new_updated_at
+        new_score, new_count, new_updated_at, blend_breakdown = blend_observation(
+            channel, quality, observed_at, weight, cfg, scope)
 
         if blend_breakdown['first_observation']:
             score_note = f'score set to {new_score:.0f}'
@@ -745,7 +803,7 @@ def apply_stall_demotion_health_observation(app, channel_id: int, recording_id: 
             event_type=CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION,
             detail=detail,
             extra_data=json.dumps({
-                'recording_id': recording_id, 'reason': reason,
+                'recording_id': recording_id, 'reason': reason, 'scope': scope,
                 'quality': quality, 'quality_breakdown': quality_breakdown,
                 'blend_breakdown': blend_breakdown,
             }),
@@ -804,7 +862,8 @@ def _final_member_success_quality(recording, cfg: dict) -> Tuple[int, dict]:
     return quality, breakdown
 
 
-def apply_recording_health_observation(app, recording_id: int, outcome: str):
+def apply_recording_health_observation(app, recording_id: int, outcome: str,
+                                       stderr_tail: Optional[str] = None):
     """Blend a just-terminated recording's quality into its channel's score, and - for a
     group-backed recording - into the group's own score too.
 
@@ -815,16 +874,24 @@ def apply_recording_health_observation(app, recording_id: int, outcome: str):
 
     The channel blend and the group blend each get their own retry_on_locked commit closure
     (CLAUDE.md: never two commits in one whole-function retry unit).
+
+    A recording that completed scored content that arrived, which is a fact about the stream
+    and reaches every copy's score. One that failed is the account's when `stderr_tail` (ffmpeg's
+    stderr for the read it gave up on) says the login was refused or the host cannot be
+    reached, and otherwise a failure that could be either; both stay on the row it ended on.
+    The scope is stored in the recording's own blend breakdown.
     """
     with app.app_context():
         from . import db
         from .config import load_config
-        from .database import Recording, Channel, ChannelGroup
+        from .database import Recording, Channel, ChannelGroup, SCOPE_STREAM
+        from .stream_outcome import departure_scope
         from datetime import datetime
 
         recording = db.session.get(Recording, recording_id)
         if recording is None:
             return
+        scope = SCOPE_STREAM if outcome == 'success' else departure_scope(stderr_tail)
 
         cfg = load_config()
         rs_cfg = cfg.get('channel_testing', {}).get('recording_score', {})
@@ -856,16 +923,12 @@ def apply_recording_health_observation(app, recording_id: int, outcome: str):
                 channel = db.session.get(Channel, recording.channel_id)
                 if channel is None:
                     return
-                new_score, new_count, new_updated_at, blend_breakdown = blend_health_score(
-                    channel, quality, observed_at, channel_weight, cfg
-                )
-                channel.health_score = new_score
-                channel.health_score_sample_count = new_count
-                channel.health_score_updated_at = new_updated_at
+                new_score, new_count, new_updated_at, blend_breakdown = blend_observation(
+                    channel, quality, observed_at, channel_weight, cfg, scope)
                 rec = db.session.get(Recording, recording_id)
                 rec.health_quality_score = quality
                 rec.health_quality_breakdown = json.dumps(quality_breakdown)
-                rec.health_blend_breakdown = json.dumps(blend_breakdown)
+                rec.health_blend_breakdown = json.dumps(dict(blend_breakdown, scope=scope))
                 db.session.commit()
 
             _blend_channel_and_commit()
@@ -1005,8 +1068,10 @@ def apply_capture_quality_correction(app, recording_id: int, analysis_completed_
     with app.app_context():
         from . import db
         from .config import load_config
-        from .database import Channel, Recording
+        from .database import Channel, Recording, SCOPE_STREAM
         from datetime import datetime
+        # What the finished file shows of the content that arrived: a fact about the stream.
+        scope = SCOPE_STREAM
 
         recording = db.session.get(Recording, recording_id)
         if recording is None:
@@ -1032,16 +1097,12 @@ def apply_capture_quality_correction(app, recording_id: int, analysis_completed_
         if quality < CAPTURE_CORRECTION_FULL_WEIGHT_BELOW:
             weight = max(weight, observation_weight(recording.duration_seconds, cfg))
         observed_at = datetime.utcnow()
-        new_score, new_count, new_updated_at, _ = blend_health_score(
-            channel, quality, observed_at, weight, cfg
-        )
+        blend_observation(channel, quality, observed_at, weight, cfg, scope)
         # The blend instant is not otherwise on the row, and a replay has to place this
         # observation where it actually ran (app/health_recompute.py::observation_ledger).
         breakdown['observed_at'] = _iso(observed_at)
         breakdown['source_weight'] = weight
-        channel.health_score = new_score
-        channel.health_score_sample_count = new_count
-        channel.health_score_updated_at = new_updated_at
+        breakdown['scope'] = scope
         recording.capture_quality_breakdown = json.dumps(breakdown)
         if analysis_completed_at is not None:
             recording.analysis_completed_at = analysis_completed_at

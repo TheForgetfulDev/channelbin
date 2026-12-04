@@ -273,6 +273,10 @@ def create_app(config_overrides=None, start_scheduler=True):
         output_arrangement.backfill(cfg)
         output_arrangement.reconcile_guarded('startup')
         duplicate_streams.install_listener()
+        # Score replays the fold queued and a run that stopped never did
+        # (HealthRescorePending, dev/changelog/1883). After the fold's own backfill above.
+        from .health_recompute import settle_stream_changes
+        settle_stream_changes(cfg, resumed=True)
         _ensure_system_health_job()
         _retire_sports_file_names()
         _move_main_output_login()
@@ -391,6 +395,23 @@ def create_app(config_overrides=None, start_scheduler=True):
     app.jinja_env.globals['icon_names'] = ' '.join(_ICONS)
 
     from . import seat_moves as _seat_moves
+
+    @app.after_request
+    def _settle_health_rescores(response):
+        # A request that moved the duplicate fold may have queued score replays for streams
+        # that gained or lost a copy (duplicate_streams._queue_rescores). They run here, once
+        # the request's own commit is in, and never fail the response: a row left queued is
+        # replayed by the next sync or the next start (dev/changelog/1883).
+        from flask import g
+        if g.pop('health_rescore_queued', False):
+            from .health_recompute import settle_stream_changes
+            try:
+                settle_stream_changes()
+            except Exception:  # noqa: BLE001 - the request's own work is already committed
+                db.session.rollback()
+                app.logger.exception('Health scores: the recompute owed after a change of '
+                                     'copies failed and stays queued for the next sync or start')
+        return response
 
     @app.context_processor
     def inject_globals():

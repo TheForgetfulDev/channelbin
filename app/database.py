@@ -1027,6 +1027,18 @@ STREAM_CHECK_STATUSES = (
 # The ones still to finish: at most one per account (stream_check.request_check).
 STREAM_CHECK_OPEN = (STREAM_CHECK_PENDING_SYNC, STREAM_CHECK_WAITING, STREAM_CHECK_RUNNING)
 
+# The scope of a health observation: whose fact it is (dev/docs/DESIGN-provider-streams.md
+# section 4, dev/changelog/1883). STREAM would be the same on every account that carries the
+# stream, so every copy's score reads it; ACCOUNT is about one account, its login or its host;
+# UNCONFIRMED is a failure that could be either. The last two move only the row they happened
+# on. An observation stored with no scope predates the vocabulary and is its own row's. A
+# branch that reads a scope names all three (app/stream_outcome.py::scope_of is the one
+# classifier).
+SCOPE_STREAM      = 'stream'
+SCOPE_ACCOUNT     = 'account'
+SCOPE_UNCONFIRMED = 'unconfirmed'
+SCOPE_STATUSES = (SCOPE_STREAM, SCOPE_ACCOUNT, SCOPE_UNCONFIRMED)
+
 # What one check of a listed host found (app/host_checks.py, dev/changelog/1674). A full check
 # looks the name up, connects to the stream port and sends one plain request with no login in
 # it; a lookup-only check (the scheduled default) does the first step only. RESOLVES is a
@@ -1057,7 +1069,7 @@ def status_vocabularies():
     spelling and never re-types it. Derived from the module's own constants, so a new member
     is on every surface the moment it is declared."""
     families = ('REC_STATUS', 'TEST_STATUS', 'OD_JOB_STATUS', 'ACCOUNT_STATUS', 'SYNC_LOG',
-                'EPG_STATUS', 'EPG_SCAN', 'JOB_RUN', 'STREAM_CHECK', 'HOST_CHECK')
+                'EPG_STATUS', 'EPG_SCAN', 'JOB_RUN', 'STREAM_CHECK', 'HOST_CHECK', 'SCOPE')
     out = {family: {} for family in families}
     for name, value in globals().items():
         if not isinstance(value, str):
@@ -2853,6 +2865,13 @@ class Channel(db.Model):
     manual_health_adjustment   = db.Column(db.Integer, nullable=False, default=0,
                                            server_default=db.text('0'))  # bounded -100..+100
     manual_health_note         = db.Column(db.Text)
+    # True while this row's score reads at least one SCOPE_STREAM observation, its own or a
+    # copy's (app/health_score.py::blend_observation sets it on every copy as it blends one,
+    # health_recompute._rewrite_from_ledger re-derives it). Its one reader is
+    # duplicate_streams.recompute(), which asks "did a stream somebody has observed gain or
+    # lose a copy" without scanning three tables of JSON for scopes (dev/changelog/1883).
+    stream_observed = db.Column(db.Boolean, nullable=False, default=False,
+                                server_default=db.text('0'))
     # Trailing count of consecutive FAILED ChannelTest rows (CANCELLED skipped, neither
     # extending nor resetting it - not the channel's fault, mirrors score_test_quality's
     # own CANCELLED exclusion), maintained by health_score.py::apply_test_health_observation.
@@ -2951,6 +2970,9 @@ class Channel(db.Model):
         # is why migration 45 dropped them (dev/changelog/781).
         db.Index('ix_channels_in_guide', 'in_guide'),
         db.Index('ix_channels_duplicate_cluster_id', 'duplicate_cluster_id'),
+        # Partial, over the rare value only: the few hundred rows of streams somebody has
+        # observed, which duplicate_streams.recompute() reads around its whole-table write.
+        db.Index('ix_channels_stream_observed', 'id', sqlite_where=db.text('stream_observed')),
         # The standing breakdown's covering index, and the one boolean-led index here that is
         # never SOUGHT - it is SCANNED end to end, which is a third case the rare-vs-common
         # rule above does not cover. `_standing_breakdown_compute()` buckets every channel
@@ -3122,6 +3144,11 @@ class ChannelTest(db.Model):
     timeline_gap_count   = db.Column(db.Integer)       # from scan_video_timeline on the test clip
     timeline_gap_seconds = db.Column(db.Float)
     error_detail     = db.Column(db.Text)
+    # Whose fact this test's result is, a SCOPE_* value written with quality_score
+    # (app/stream_outcome.py::scope_of over the test's outcome). SCOPE_STREAM is read by every
+    # copy's score; NULL is a test scored before scopes existed and is its own row's
+    # (dev/docs/DESIGN-provider-streams.md 5.4: nothing is backfilled).
+    scope                = db.Column(db.String(16))
     quality_score        = db.Column(db.Integer)  # this test's own 0-100 health-score contribution, frozen at computation time
     lifetime_score_after = db.Column(db.Integer)  # snapshot of Channel.health_score immediately after this test was folded in
     quality_breakdown    = db.Column(db.Text)      # JSON: per-penalty math behind quality_score
@@ -3161,6 +3188,20 @@ class ChannelEvent(db.Model):
         db.Index('ix_channel_events_channel_ts', 'channel_id', 'timestamp'),
         {'sqlite_autoincrement': True},
     )
+
+
+class HealthRescorePending(db.Model):
+    """A channel whose health score must be replayed because its stream gained or lost a copy
+    that somebody has observed (dev/changelog/1883).
+
+    The row IS the obligation: duplicate_streams.recompute() writes it in the same transaction
+    that moves the cluster columns, and health_recompute.settle_stream_changes() deletes it in
+    the commit that rewrites the score. A crash between the two leaves the row, and the next
+    start replays it. No foreign key: a channel deleted in the gap is simply skipped."""
+    __tablename__ = 'health_rescore_pending'
+
+    channel_id = db.Column(db.Integer, primary_key=True, autoincrement=False)
+    queued_at  = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 class ChannelHealthExclusion(db.Model):
