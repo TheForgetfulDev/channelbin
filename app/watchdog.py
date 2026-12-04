@@ -2,6 +2,7 @@
 WatchdogThread: polls segment file growth, detects stalls, handles restarts.
 One thread per active recording. Publishes SSE events via app.events.
 """
+import json
 import logging
 import os
 import time
@@ -574,6 +575,12 @@ class WatchdogThread(threading.Thread):
                         retry_alert_checked = True
                         from .alerts import clear_recording_retrying_alert
                         clear_recording_retrying_alert(self.recording_id)
+                        # The same proof answers a failure this recording left on another
+                        # account's copy of the stream (it was that account's), and ends an
+                        # earlier verdict that this stream is dead.
+                        if self.state.unconfirmed_left or self.state.dead_stream_keys:
+                            from .recorder import note_stream_played
+                            note_stream_played(self.app, self.recording_id)
 
                     # Is the CONTENT advancing, or only the file? A provider re-serving the
                     # same few seconds writes bytes at full rate and keeps ffmpeg's frame
@@ -1137,6 +1144,10 @@ class WatchdogThread(threading.Thread):
                             from .health_score import apply_placeholder_health_observation
                             apply_placeholder_health_observation(
                                 self.app, seg_channel_id, self.recording_id, seg_num)
+                            # The provider answers every account with the same clip, so no
+                            # other account's copy of this stream is tried (dev/changelog/1885).
+                            from .recorder import mark_stream_dead
+                            mark_stream_dead(self.recording_id, seg_channel_id)
 
                             # Two shapes, two rules, from the measured cases
                             # (dev/changelog/957). A member that answers its first connect
@@ -1186,7 +1197,11 @@ class WatchdogThread(threading.Thread):
                             member_fast_delivery_strikes += 1
 
                             if member_fast_delivery_strikes >= fast_delivery_strikes:
-                                from .recorder import failover_group_member, _launch_segment
+                                from .recorder import (failover_group_member, _launch_segment,
+                                                       mark_stream_dead)
+                                # Out of strikes: a loop at the source is the same on every
+                                # account, so no copy of this stream is tried either.
+                                mark_stream_dead(self.recording_id, seg_channel_id)
                                 move_reason = (
                                     f'{member_fast_delivery_strikes} fast-delivery '
                                     f'detection(s), the last at '
@@ -1637,14 +1652,15 @@ class WatchdogThread(threading.Thread):
 
         why = (blocked_reason(account_id, channel.account.name, capital=True, partial=True)
                or describe(channel.account.name, None, capital=True))
-        if rec.group_id is not None:
-            from .recorder import failover_group_member, _launch_segment, _close_active_segment
-            if failover_group_member(self.app, self.recording_id, why, block_move=True):
-                terminate_or_kill(self.state.process)
-                _close_active_segment(self.app, self.recording_id, exit_reason='ACCOUNT_BLOCKED')
-                _launch_segment(self.app, self.recording_id, seg_num + 1)
-                self._block_stay_noted = None
-                return True
+        # A group moves to another member; a single channel to another account's copy of its
+        # stream, when it has one (dev/changelog/1885).
+        from .recorder import failover_group_member, _launch_segment, _close_active_segment
+        if failover_group_member(self.app, self.recording_id, why, block_move=True):
+            terminate_or_kill(self.state.process)
+            _close_active_segment(self.app, self.recording_id, exit_reason='ACCOUNT_BLOCKED')
+            _launch_segment(self.app, self.recording_id, seg_num + 1)
+            self._block_stay_noted = None
+            return True
 
         self._block_check_at = time.monotonic() + _BLOCK_STAY_RECHECK_SECONDS
         key = (channel.id, account_id)
@@ -1656,7 +1672,9 @@ class WatchdogThread(threading.Thread):
         # which case the move was refused and the seat kept (dev/changelog/1242).
         where = ('no other member of its group can take over right now - each is on a '
                  'blocked account or on an account at its connection limit'
-                 if rec.group_id is not None else 'it records from a single channel')
+                 if rec.group_id is not None else
+                 'it records from a single channel, with no copy of its stream on another '
+                 'account that it can move to right now')
         channel_name = channel.name
         log.warning('Recording %d: %s, but %s - staying on "%s"',
                     self.recording_id, why, where, channel_name)
@@ -1757,6 +1775,15 @@ class WatchdogThread(threading.Thread):
                       f'recording opened at {format_label(pin)}, so the file changes format '
                       f'here. This is read from the segment\'s first seconds only - it says '
                       f'the format changed, not for how long.')
+            # The two segments came from two accounts' rows of what is stored as ONE provider
+            # stream: one stream has one format, so the rows may not be the same stream after
+            # all. Said on the recording and on both channels, and nothing is re-pinned
+            # (DESIGN-provider-streams.md 7.1).
+            copy_pair = self._copy_format_pair(seg)
+            if copy_pair is not None:
+                detail += (f' Both segments are stored as the same provider stream, on '
+                           f'accounts "{copy_pair[0][1]}" and "{copy_pair[1][1]}"; one stream '
+                           f'has one format, so the two may not be the same stream.')
 
             @retry_on_locked()
             def _log_format_change_and_commit():
@@ -1765,7 +1792,26 @@ class WatchdogThread(threading.Thread):
                                     extra={'basis': 'segment_open',
                                            'segment_number': seg_num,
                                            'opened_format': list(pin),
-                                           'segment_format': list(got)})
+                                           'segment_format': list(got),
+                                           'copy_channel_ids': [c for c, _ in copy_pair]
+                                           if copy_pair else None})
+                if copy_pair is not None:
+                    from .database import CHANNEL_COPY_FORMAT_DIFFERS, ChannelEvent
+                    for (cid, _name), fmt, other_fmt, other in (
+                            (copy_pair[0], pin, got, copy_pair[1]),
+                            (copy_pair[1], got, pin, copy_pair[0])):
+                        db.session.add(ChannelEvent(
+                            channel_id=cid, event_type=CHANNEL_COPY_FORMAT_DIFFERS,
+                            detail=(f'Recording #{self.recording_id} captured this channel at '
+                                    f'{format_label(fmt)} and its copy on account '
+                                    f'"{other[1]}" at {format_label(other_fmt)}. They are '
+                                    f'stored as one provider stream, and one stream has one '
+                                    f'format, so they may not be the same stream.'),
+                            extra_data=json.dumps({
+                                'recording_id': self.recording_id,
+                                'other_channel_id': other[0],
+                                'format': list(fmt),
+                                'other_format': list(other_fmt)})))
                 db.session.commit()
 
             _log_format_change_and_commit()
@@ -1773,6 +1819,28 @@ class WatchdogThread(threading.Thread):
         except Exception:
             log.exception('Recording %d: format-pin check failed on segment %d',
                           self.recording_id, seg_num)
+
+    def _copy_format_pair(self, seg):
+        """((pin channel id, its account), (this segment's channel id, its account)) when
+        `seg` and the segment the recording's format pin comes from were captured from two
+        different rows of one stored provider stream, else None."""
+        from . import db
+        from .database import Channel
+        from .duplicate_streams import row_key
+        from .recorder import recording_format_pin_segment
+        pin_seg = recording_format_pin_segment(self.recording_id)
+        if (pin_seg is None or pin_seg.channel_id is None or seg.channel_id is None
+                or pin_seg.channel_id == seg.channel_id):
+            return None
+        first = db.session.get(Channel, pin_seg.channel_id)
+        now = db.session.get(Channel, seg.channel_id)
+        if first is None or now is None or row_key(first) != row_key(now):
+            return None
+
+        def _named(ch):
+            return ch.id, (ch.account.name if ch.account else f'account {ch.account_id}')
+
+        return _named(first), _named(now)
 
     def _settled_check_deadline(self, seg_id: int, probed_at):
         """When (monotonic) to re-read this segment's settled format, or None when it is

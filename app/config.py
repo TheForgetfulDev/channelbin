@@ -318,6 +318,11 @@ _DEFAULTS = {
         # (app/seat_moves.py, dev/changelog/1611). On by default: a recording from another
         # channel beats one that never starts. Overridable per profile and per recording.
         'move_when_account_full': True,
+        # A recording on one channel whose account cannot carry it (full, blocked, switched
+        # off, or failing for a reason that is the account's) uses another account's copy of
+        # the same provider stream (app/recording_copies.py, dev/changelog/1885). Global only:
+        # a copy is the same stream, so it never changes what is recorded.
+        'use_stream_copies': True,
         # Every image ChannelBin keeps OF a recording, not only the live one: the block
         # also governs the final-frame thumbnail and the poster frame below. Named for the
         # first of the three and left that way deliberately - renaming a config block costs

@@ -163,6 +163,11 @@ RECORDING_REPOINTED                 = 'RECORDING_REPOINTED'
 # (app/seat_moves.py, dev/changelog/1611). extra_data names both channels and accounts and the
 # health tier the new one was taken from.
 RECORDING_MOVED_FOR_CONNECTION      = 'RECORDING_MOVED_FOR_CONNECTION'
+# A single-channel recording that had not started (or was resuming) moved to another account's
+# copy of the same provider stream, because its own account could not carry it
+# (app/recording_copies.py, dev/changelog/1885). extra_data names both rows and both accounts.
+# A move while it is capturing is a GROUP_FAILOVER carrying extra_data['stream_copy'].
+RECORDING_MOVED_TO_COPY             = 'RECORDING_MOVED_TO_COPY'
 # A SCHEDULED single-channel recording of a game moved before it started: its own channel failed
 # the game check and another channel carrying the game passed (app/game_check.py,
 # dev/changelog/1805). extra_data names both channels and accounts and the passing test.
@@ -442,6 +447,11 @@ CHANNEL_REPLACED = 'CHANNEL_REPLACED'
 # channel page. Carries the score before and after, since the score moves with no
 # observation behind it (dev/docs/DESIGN-channel-successors.md section 6).
 CHANNEL_HEALTH_HISTORY_CARRIED = 'CHANNEL_HEALTH_HISTORY_CARRIED'
+# A recording moved between two accounts' rows of what is stored as one provider stream, and
+# the two probed at different formats. One stream has one format, so this is evidence the two
+# rows are not the same stream; written on both, naming the recording and both formats
+# (app/watchdog.py::_check_format_pin, dev/changelog/1885).
+CHANNEL_COPY_FORMAT_DIFFERS = 'CHANNEL_COPY_FORMAT_DIFFERS'
 
 # ── Channel group event type constants ────────────────────────────────────────
 #
@@ -591,7 +601,7 @@ EVENT_LABELS = {
     RECORDING_STOP_TIME_ADJUSTED: 'Stop time changed',
     RECORDING_HANDOFF: 'Handed the channel to the next recording',
     GROUP_MEMBER_SELECTED: 'Channel chosen from the group',
-    GROUP_FAILOVER: 'Switched to another channel',
+    GROUP_FAILOVER: 'Switched to another channel or account',
     RECORDING_FORMAT_OVERRIDE: 'Recorded outside the group\'s format',
     RECORDING_FORMAT_CHANGED: 'Picture format changed',
     RECORDING_URL_RERESOLVED: 'Stream address updated',
@@ -607,6 +617,7 @@ EVENT_LABELS = {
     RECORDING_RULE_RELEASED: 'No longer follows its rule',
     RECORDING_REPOINTED: 'Moved to another copy of the channel',
     RECORDING_MOVED_FOR_CONNECTION: 'Moved to a channel with a free connection',
+    RECORDING_MOVED_TO_COPY: 'Moved to another account\'s copy of the stream',
     RECORDING_MOVED_AFTER_CHECK: 'Moved to a channel that passed its check',
     RECORDING_METADATA_REFRESHED: 'Description updated from the guide',
     RECORDING_METADATA_REFRESH_SKIPPED: 'Description kept as you set it',
@@ -669,6 +680,7 @@ EVENT_LABELS = {
     CHANNEL_EPG_FILL_CHANGED: 'Guide continued from another source',
     CHANNEL_REPLACED: 'One channel took another\'s place',
     CHANNEL_HEALTH_HISTORY_CARRIED: 'Health history carried over',
+    CHANNEL_COPY_FORMAT_DIFFERS: 'Another account\'s copy recorded in a different format',
     # Group events
     GROUP_MEMBER_PARTICIPATION: 'Participation changed',
     CHANNEL_GROUP_FORMAT_MISMATCH: 'Format mismatch',

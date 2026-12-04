@@ -23,7 +23,7 @@ recent observations naturally outweigh old ones without a second staleness formu
 """
 import json
 import logging
-from typing import Optional, Tuple
+from typing import NamedTuple, Optional, Tuple
 
 from .config import config_default
 from .db_utils import retry_on_locked
@@ -398,9 +398,17 @@ def apply_test_health_observation(app, test_id: int, signals=None):
         db.session.commit()
 
 
+class FailoverObservation(NamedTuple):
+    """What apply_failover_health_observation() wrote: the id of its ChannelEvent, which is
+    what health_recompute.raise_scope() takes, and the scope it was stored with."""
+    event_id: int
+    scope: str
+
+
 @retry_on_locked()
 def apply_failover_health_observation(app, channel_id: int, recording_id: int, reason: str = '',
-                                      stderr_tail: str = ''):
+                                      stderr_tail: str = '', scope: Optional[str] = None,
+                                      moved_to: str = 'another channel'):
     """Blend a fail-floor observation into a channel abandoned mid-recording by a
     failover (app/recorder.py::failover_group_member, a group member or another channel
     carrying the recording's game - dev/changelog/1793) - its feed
@@ -416,7 +424,11 @@ def apply_failover_health_observation(app, channel_id: int, recording_id: int, r
     `stderr_tail` is ffmpeg's stderr for the read the recording gave up on. A refusal or a
     host that cannot be reached makes this the account's fact, anything else one that could
     be the stream's or the account's (stream_outcome.departure_scope); either way it moves
-    this row's score alone, and the event says which.
+    this row's score alone, and the event says which. `scope` overrides that reading for a
+    caller that already knows more than the stderr does: a recording that has just seen the
+    same stream fail the same way on a second account passes SCOPE_STREAM
+    (dev/changelog/1885). `moved_to` completes "the recording moved to ..." on the channel's
+    timeline. Returns a FailoverObservation, or None when the channel is gone.
     """
     with app.app_context():
         import json
@@ -440,8 +452,9 @@ def apply_failover_health_observation(app, channel_id: int, recording_id: int, r
             elapsed = max((datetime.utcnow() - recording.start_time).total_seconds(), 0.0)
         weight = observation_weight(elapsed, cfg)
         observed_at = datetime.utcnow()
-        from .stream_outcome import departure_scope
-        scope = departure_scope(stderr_tail)
+        if scope is None:
+            from .stream_outcome import departure_scope
+            scope = departure_scope(stderr_tail)
         new_score, new_count, new_updated_at, blend_breakdown = blend_observation(
             channel, quality, observed_at, weight, cfg, scope)
 
@@ -449,9 +462,9 @@ def apply_failover_health_observation(app, channel_id: int, recording_id: int, r
             score_note = f'score set to {new_score:.0f}'
         else:
             score_note = f'health score {blend_breakdown["old_score"]:.0f} -> {new_score:.0f}'
-        detail = (f'Feed died mid-recording ({reason}) and the recording moved to another '
-                  f'channel - {score_note}')
-        db.session.add(ChannelEvent(
+        detail = (f'Feed died mid-recording ({reason}) and the recording moved to '
+                  f'{moved_to} - {score_note}')
+        event = ChannelEvent(
             channel_id=channel_id,
             timestamp=observed_at,
             event_type=CHANNEL_FAILOVER_HEALTH_OBSERVATION,
@@ -460,8 +473,10 @@ def apply_failover_health_observation(app, channel_id: int, recording_id: int, r
                 'recording_id': recording_id, 'reason': reason, 'scope': scope,
                 'quality': quality, 'blend_breakdown': blend_breakdown,
             }),
-        ))
+        )
+        db.session.add(event)
         db.session.commit()
+        return FailoverObservation(event.id, scope)
 
 
 @retry_on_locked()
@@ -1161,6 +1176,49 @@ def channel_failing_reason(test, channel, cfg) -> Optional[str]:
     return None
 
 
+#: Said in a "channel failing" warning when the trouble is the stream's own.
+STREAM_TROUBLE = 'the stream itself is the trouble, on every account that carries it'
+
+
+def stream_failing_reason(test, channel, cfg) -> Optional[str]:
+    """channel_failing_reason() for a single-channel recording, judged on the stream
+    (DESIGN-provider-streams.md 7.4, dev/changelog/1885): None while the channel is fine, and
+    None too while another account's usable copy of the same stream is - the recording would
+    start there. When it does give a reason it says whose trouble it is, from the test's own
+    scope when there is one: the stream's on every account, this account's alone, or not yet
+    known. With `recording.use_stream_copies` off the channel is judged alone, as before."""
+    reason = channel_failing_reason(test, channel, cfg)
+    if reason is None:
+        return None
+    from . import recording_copies
+    if not recording_copies.enabled(cfg):
+        return reason
+    from .database import (SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED,
+                           TEST_STATUS_FAILED)
+    from .duplicate_streams import usable_copies
+    if (test is not None and test.status == TEST_STATUS_FAILED
+            and test.scope == SCOPE_STREAM):
+        # The test just said the stream itself is down. Every account's copy is that same
+        # stream, so none of them is somewhere to start, whatever its stored standing.
+        return f'{reason} - {STREAM_TROUBLE}'
+    copies = [c for c in usable_copies(channel, cfg) if c.account_id != channel.account_id]
+    # A copy nobody has ever observed is unknown, not healthy, and holds nothing back.
+    if any(c.health_score is not None and channel_failing_reason(None, c, cfg) is None
+           for c in copies):
+        return None
+    scope = test.scope if test is not None else None
+    if scope == SCOPE_STREAM:
+        whose = STREAM_TROUBLE
+    elif scope == SCOPE_ACCOUNT:
+        whose = ('the trouble is this account\'s, and no other account carries a healthy '
+                 'copy of the stream' if copies else 'the trouble is this account\'s')
+    elif scope == SCOPE_UNCONFIRMED or scope is None:
+        whose = ('no other account carries a healthy copy of the stream' if copies else None)
+    else:
+        raise ValueError(f'unknown observation scope {scope!r}')
+    return f'{reason} - {whose}' if whose else reason
+
+
 def _apply_failing_alert(rec, name: str, reason: Optional[str], source: str, is_group: bool):
     """Create-or-dismiss the standing RECORDING_CHANNEL_FAILING alert for one
     (recording, channel-or-group) pair, keyed by `source` - the standing-alert pattern's
@@ -1232,7 +1290,7 @@ def evaluate_and_alert_recording(rec, cfg):
             from .database import Channel
             channel = db.session.get(Channel, rec.channel_id)
             if channel is not None:
-                reason = channel_failing_reason(None, channel, cfg)
+                reason = stream_failing_reason(None, channel, cfg)
                 _apply_failing_alert(rec, channel.name, reason,
                                      source=f'recfail:rec:{rec.id}:ch:{rec.channel_id}', is_group=False)
     except Exception:
@@ -1265,13 +1323,38 @@ def assess_scheduled_recording_impact(app, test_id: int):
             # app/routes/guide.py::_build_rec_indexes). Without this filter a
             # group-backed recording would be wrongly judged by one member's own hard
             # failure instead of the group rule below.
-            reason = channel_failing_reason(test, channel, cfg)
+            reason = stream_failing_reason(test, channel, cfg)
             direct_recs = Recording.query.filter_by(
                 status=REC_STATUS_SCHEDULED, channel_id=channel.id, group_id=None).all()
             for rec in direct_recs:
                 _apply_failing_alert(
                     rec, channel.name, reason,
                     source=f'recfail:rec:{rec.id}:ch:{channel.id}', is_group=False)
+
+            # A test of one account's copy changes the answer for a recording on another
+            # account's copy of the same stream: a pass here clears its warning, and a
+            # failure here may leave it with no healthy copy. Each is judged from its own
+            # row's standing, one read of the copies per channel that has such a recording.
+            from .duplicate_streams import stream_copy_rows
+            copies = {c.id: c for c in stream_copy_rows(channel)}
+            if copies:
+                copy_recs = Recording.query.filter(
+                    Recording.status == REC_STATUS_SCHEDULED,
+                    Recording.channel_id.in_(list(copies)),
+                    Recording.group_id.is_(None)).all()
+                from .database import SCOPE_STREAM, TEST_STATUS_FAILED
+                stream_down = (test.status == TEST_STATUS_FAILED
+                               and test.scope == SCOPE_STREAM)
+                reasons = {}
+                for rec in copy_recs:
+                    copy = copies[rec.channel_id]
+                    if copy.id not in reasons:
+                        # A stream found down on one account is down on this one too.
+                        reasons[copy.id] = (reason if stream_down
+                                            else stream_failing_reason(None, copy, cfg))
+                    _apply_failing_alert(
+                        rec, copy.name, reasons[copy.id],
+                        source=f'recfail:rec:{rec.id}:ch:{copy.id}', is_group=False)
 
             group_ids = {m.group_id for m in channel.group_memberships}
             if group_ids:

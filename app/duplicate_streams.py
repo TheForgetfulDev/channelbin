@@ -409,6 +409,33 @@ def usable_copies(channel, cfg=None, blocked=None, allowed=None) -> list:
     return narrow_copies(copies, blocked, allowed)
 
 
+def row_key(channel):
+    """stream_key() for a loaded Channel row: its cluster, or its own id."""
+    return channel.duplicate_cluster_id or channel.id
+
+
+def copies_by_independence(first, copies) -> list:
+    """[(shared, copy)] for the `copies` of `first`'s stream that could answer a question
+    `first`'s account could not, the order kept: on another account, and not sharing both a
+    login and a stream host with `first`, whose answer would prove nothing. `shared` is how
+    much the copy still shares with it (0 neither, 1 a login or the host), so the copy that
+    rules out the most is the lowest (DESIGN-provider-streams.md 4.3). The one spelling a
+    health check's second test and a recording's move share. One read of the logins."""
+    from .account_links import host_of, login_siblings
+    shared_logins = login_siblings([first.account_id]).get(first.account_id, {})
+    first_host = host_of(first.stream_url)
+    out = []
+    for ch in copies:
+        if ch.account_id == first.account_id:
+            continue
+        same_login = ch.account_id in shared_logins
+        same_host = first_host is not None and host_of(ch.stream_url) == first_host
+        if same_login and same_host:
+            continue
+        out.append((int(same_login) + int(same_host), ch))
+    return out
+
+
 def _rerank_ids(session, ids, cfg=None) -> int:
     touched = (select(Channel.duplicate_cluster_id)
                .where(Channel.id.in_(sorted(ids)),

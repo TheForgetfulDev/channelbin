@@ -460,6 +460,10 @@ def reset_module_globals():
     import app.host_checks as host_checks
     host_checks.reset_for_tests()
     provider_stalls._recent.clear()
+    # What one module's recording learned about its stream's copies would be handed to the
+    # next module's recording with the same id.
+    import app.recorder as recorder
+    recorder._copy_memory.clear()
     # Where each held seat was counted. A seat a module's test took and never released
     # would otherwise be released into the wrong pool by the next module's teardown; the
     # holder lists themselves are cleared by the tests that take seats.

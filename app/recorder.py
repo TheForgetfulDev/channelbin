@@ -27,7 +27,7 @@ from .database import (
     Channel, Recording, RecordingSegment, RecordingEvent, add_recording_event,
     SEGMENT_STARTED, SEGMENT_ENDED, RECORDING_HANDOFF, DIAGNOSTICS, RESTART_ATTEMPTED,
     GROUP_MEMBER_SELECTED, GROUP_FAILOVER, RECORDING_FORMAT_OVERRIDE,
-    RECORDING_MOVED_FOR_CONNECTION,
+    RECORDING_MOVED_FOR_CONNECTION, RECORDING_MOVED_TO_COPY,
     RECORDING_URL_RERESOLVED, RECORDING_RESUME_REFUSED,
     RECORDING_FAILED, RECORDING_START_DEFERRED, RECORDING_ABORTED, RECORDING_PAUSED,
     REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED, REC_STATUS_RETRYING,
@@ -137,6 +137,23 @@ class RecordingState:
     # resolution failure rolls the list the failed launch used (DESIGN-account-providers.md
     # §14.6).
     host_login_id: Optional[int] = None
+    # A single-channel recording and the other accounts' copies of its stream
+    # (DESIGN-provider-streams.md 7.2, dev/changelog/1885). Unlike failed_member_ids these
+    # three outlive this object: a dead-stream retry drops the state and resumes on a new
+    # one, and a recording that forgot which stream it found dead would ask another account
+    # about it again on every retry. _adopt_copy_memory() hands the same three objects to
+    # each state of one recording. A service restart does forget them, which costs one more
+    # try of a copy.
+    #
+    # The departures this run could not place: {stream key: [(account id, the id of the
+    # ChannelEvent that scored it)]}. A second one for the same stream on another account
+    # says the stream is dead; a copy that plays says the earlier ones were their accounts'.
+    unconfirmed_left: dict = field(default_factory=dict)
+    # Streams this run found dead for a reason that is the stream's: no copy of one is tried,
+    # and a game's next channel is never one.
+    dead_stream_keys: set = field(default_factory=set)
+    # Accounts a copy move already left this run, so a later move never goes back to one.
+    copy_left_accounts: set = field(default_factory=set)
 
 
 @dataclass
@@ -190,6 +207,11 @@ def resolve_capture_pacing(cfg: dict, channel_pace, segment_duration):
 
 # recording_id → RecordingState
 _active: dict = {}
+
+# recording_id → (unconfirmed_left, dead_stream_keys, copy_left_accounts): what a recording has
+# learned about its stream's copies, kept across the RecordingStates of one recording
+# (_adopt_copy_memory). Entries of recordings that have ended go at the next adoption.
+_copy_memory: dict = {}
 
 
 def recording_disk_paths(recording_id: int, cfg: dict = None) -> list:
@@ -359,6 +381,9 @@ DIAGNOSTIC_KIND_POSTER_FRAME = 'poster_frame'
 #: extra_data['kind'] of the DIAGNOSTICS event written when a group recording of a game starts on
 #: a member whose guide shows something else, since none showed the game (game_members()).
 DIAGNOSTIC_KIND_OTHER_PROGRAM = 'other_program_override'
+#: What a single-channel recording learned about its stream from another account's copy, or
+#: why it did not use one (dev/changelog/1885).
+DIAGNOSTIC_KIND_STREAM_COPY = 'stream_copy'
 
 #: What is known about the final-frame thumbnail when every poster try was black. Each is
 #: named because each changes what the recording's cover turns out to be.
@@ -822,6 +847,36 @@ def _claim_live_state(recording_id: int, state: RecordingState) -> bool:
         return True
 
 
+def _adopt_copy_memory(recording_id: int, state: RecordingState) -> None:
+    """Give `state` what earlier states of this recording learned about its stream's copies
+    (RecordingState.unconfirmed_left and its neighbours), and keep what it learns for the
+    next one. Called once a start or a resume owns the live state. Requires an app context:
+    the memory of recordings that have ended is dropped here, one query for all of them."""
+    with _lock:
+        kept = _copy_memory.get(recording_id)
+        if kept is not None:
+            state.unconfirmed_left, state.dead_stream_keys, state.copy_left_accounts = kept
+        else:
+            _copy_memory[recording_id] = (state.unconfirmed_left, state.dead_stream_keys,
+                                          state.copy_left_accounts)
+        others = [rid for rid in _copy_memory if rid != recording_id and rid not in _active]
+    if not others:
+        return
+    try:
+        open_ids = {rid for (rid,) in db.session.query(Recording.id).filter(
+            Recording.id.in_(others),
+            Recording.status.in_(WINDOW_OPEN_STATUSES + (REC_STATUS_SCHEDULED,)))}
+    except SQLAlchemyError:
+        log.warning('Recording %d: could not read which recordings have ended', recording_id,
+                    exc_info=True, extra={'recording_id': recording_id})
+        db.session.rollback()
+        return
+    with _lock:
+        for rid in others:
+            if rid not in open_ids and rid not in _active:
+                _copy_memory.pop(rid, None)
+
+
 def has_live_state(recording_id: int) -> bool:
     """Whether a start or resume has registered this recording's live state."""
     with _lock:
@@ -1273,12 +1328,20 @@ def start_recording(app, recording_id: int):
         account_id = rec.channel.account_id if (rec.channel_id and rec.channel) else None
         if account_id is not None:
             if not _try_acquire_slot_with_preemption(app, recording_id, account_id):
-                move = _move_off_full_account(app, recording_id, account_id)
+                # Another account's copy of the same stream first, then another channel
+                # showing the same program (DESIGN-provider-streams.md 7.1).
+                move = _move_to_stream_copy(app, recording_id, account_id)
                 if move.lost:
                     return
                 if move.account_id is None:
-                    _defer_start_for_slot(app, recording_id, account_id, move_note=move.note)
-                    return
+                    copy_note = move.note
+                    move = _move_off_full_account(app, recording_id, account_id)
+                    if move.lost:
+                        return
+                    if move.account_id is None:
+                        note = ' '.join(n for n in (copy_note, move.note) if n) or None
+                        _defer_start_for_slot(app, recording_id, account_id, move_note=note)
+                        return
                 account_id = move.account_id
             # Fairness, checked only now that a slot is actually held: yielding on the
             # mere existence of an earlier waiter would defer this recording even when
@@ -1316,6 +1379,7 @@ def start_recording(app, recording_id: int):
             if account_id is not None:
                 _settle_shared_seat(recording_id, account_id, scheduled_counts=True)
             return
+        _adopt_copy_memory(recording_id, state)
 
         @retry_on_locked()
         def _claim_in_progress_and_commit():
@@ -1930,8 +1994,17 @@ def resume_recording(app, recording_id: int):
         account_id = rec.channel.account_id if (rec.channel_id and rec.channel) else None
         if account_id is not None:
             if not _try_acquire_slot_with_preemption(app, recording_id, account_id):
-                _defer_resume_for_slot(app, recording_id, account_id)
-                return
+                # A retry, an unpause or a crash recovery may come back on whichever
+                # account's copy of the stream is usable now (DESIGN-provider-streams.md 7.2).
+                move = _move_to_stream_copy(app, recording_id, account_id,
+                                            statuses=WINDOW_OPEN_STATUSES)
+                if move.lost:
+                    return
+                if move.account_id is None:
+                    _defer_resume_for_slot(app, recording_id, account_id, move_note=move.note)
+                    return
+                account_id = move.account_id
+                rec = db.session.get(Recording, recording_id, populate_existing=True)
 
         # Same ownership pairing as start_recording: the live state is registered BEFORE any
         # status write, so an abort - which commits ABORTED before its own teardown - either
@@ -1946,6 +2019,7 @@ def resume_recording(app, recording_id: int):
             log.warning('resume_recording: recording %d already has live state - another '
                         'caller owns this capture, so this resume does nothing', recording_id)
             return
+        _adopt_copy_memory(recording_id, state)
 
         # Live state and the seat are held from here, so a raise below is unwound and the
         # resume armed again rather than left to hold both with nothing capturing
@@ -3236,12 +3310,19 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
             # No group: a recording of a game still has the game's other channels
             # (dev/changelog/1793). Only a dead feed moves it; the voluntary moves stay a
             # group's.
-            if demote or block_move or manual:
+            #
+            # Before either, another account's copy of the same stream, by whose fact the
+            # failure was (_plain_feed_died). A block moves it to a copy too. The two
+            # voluntary moves a dead feed does not make stay a group's: Switch channel, and
+            # the demotions, which for a single channel are the offline clip and fast
+            # delivery - facts about the stream, which no copy would answer differently.
+            if manual or demote:
                 return False
-            if rec.channel_id is not None:
-                state.failed_member_ids.add(rec.channel_id)
-            return _fail_over_to_game_channel(app, rec, state, reason, old_channel,
-                                              load_config(), score_departure)
+            if block_move:
+                return _move_live_to_stream_copy(app, rec, state, reason, old_channel,
+                                                 load_config(), block_move=True)
+            return _plain_feed_died(app, rec, state, reason, old_channel, load_config(),
+                                    score_departure)
         if rec.channel_id is not None and not block_move and not manual:
             if demote:
                 state.demoted_member_ids.add(rec.channel_id)
@@ -3600,8 +3681,290 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
         return True
 
 
+def mark_stream_dead(recording_id: int, channel_id) -> None:
+    """Note that this run found `channel_id`'s stream down for a reason that is the stream's
+    (the provider's offline clip, a feed racing ahead): no other account's copy of it is
+    tried, and a game's next channel is never one. Requires an app context. Never raises: it
+    is called from the capture's own thread beside the observation that scores the feed."""
+    state = get_state(recording_id)
+    if state is None or channel_id is None:
+        return
+    try:
+        from .duplicate_streams import stream_keys
+        key = stream_keys([channel_id]).get(channel_id)
+    except SQLAlchemyError:
+        log.warning('Recording %d: could not read the stream of channel %s', recording_id,
+                    channel_id, exc_info=True, extra={'recording_id': recording_id})
+        db.session.rollback()
+        return
+    if key is not None:
+        state.dead_stream_keys.add(key)
+        state.unconfirmed_left.pop(key, None)
+
+
+def _note_stream_copy(recording_id: int, detail: str, extra: dict, raise_ids=(), scope=None,
+                      cfg=None) -> None:
+    """Write what a recording learned from another account's copy of its stream, and settle
+    the earlier departures it answers: each ChannelEvent in `raise_ids` is raised from
+    unconfirmed to `scope` (health_recompute.raise_scope) in the same commit. Best-effort:
+    a failure here is logged and never reaches the capture."""
+    from .health_recompute import SOURCE_FAILOVER, raise_scope
+
+    @retry_on_locked()
+    def _note_and_commit():
+        for event_id in raise_ids:
+            try:
+                raise_scope(SOURCE_FAILOVER, event_id, scope, cfg)
+            except ValueError as exc:
+                # Already settled, by a replay or a second watcher: nothing left to raise.
+                log.info('Recording %d: observation %s not raised - %s', recording_id,
+                         event_id, exc, extra={'recording_id': recording_id})
+        add_recording_event(recording_id, DIAGNOSTICS, detail=detail,
+                            extra=dict(extra, kind=DIAGNOSTIC_KIND_STREAM_COPY))
+        db.session.commit()
+
+    try:
+        _note_and_commit()
+    except SQLAlchemyError:
+        log.warning('Recording %d: could not write its stream-copy note', recording_id,
+                    exc_info=True, extra={'recording_id': recording_id})
+        db.session.rollback()
+    log.warning('Recording %d: %s', recording_id, detail, extra={'recording_id': recording_id})
+
+
+def note_stream_played(app, recording_id: int) -> None:
+    """The feed this recording is on has been delivering past the dead-stream window, so its
+    stream is not dead, whatever this run concluded earlier: the stream leaves
+    dead_stream_keys. And when the recording got here by leaving the same stream on another
+    account for a reason nobody could place, that failure was the other account's: its
+    observation is raised from unconfirmed to the account's and the recording says so
+    (DESIGN-provider-streams.md 4.3). A no-op for a recording with nothing waiting on an
+    answer, which is every recording but a handful."""
+    state = get_state(recording_id)
+    if state is None or not (state.unconfirmed_left or state.dead_stream_keys):
+        return
+    from .database import SCOPE_ACCOUNT
+    from .duplicate_streams import row_key
+    with app.app_context():
+        rec = db.session.get(Recording, recording_id, populate_existing=True)
+        channel = rec.channel if rec is not None and rec.channel_id else None
+        if channel is None:
+            return
+        key = row_key(channel)
+        state.dead_stream_keys.discard(key)
+        earlier = [d for d in state.unconfirmed_left.get(key, ())
+                   if d[0] != channel.account_id]
+        if not earlier:
+            return
+        state.unconfirmed_left.pop(key, None)
+        accounts = ', '.join(f'"{_account_label(a)}"'
+                             for a in dict.fromkeys(a for a, _ in earlier))
+        here = channel.account.name if channel.account else f'account {channel.account_id}'
+        _note_stream_copy(
+            recording_id,
+            f'The same stream is playing through account "{here}", so the failure on '
+            f'account {accounts} was that account\'s trouble and not the stream\'s.',
+            {'channel_id': channel.id, 'answer': SCOPE_ACCOUNT,
+             'account_ids': [a for a, _ in earlier]},
+            raise_ids=[e for _, e in earlier if e is not None], scope=SCOPE_ACCOUNT,
+            cfg=load_config())
+
+
+def _plain_feed_died(app, rec, state, reason: str, old_channel, cfg,
+                     score_departure: bool = True) -> bool:
+    """A single-channel recording's feed died. Try another account's copy of the same stream
+    when the reason leaves that worth trying, then the game's other channels
+    (DESIGN-provider-streams.md 7.2). True when it moved; the caller relaunches.
+
+    Whose fact the failure was comes from ffmpeg's own stderr for the read
+    (stream_outcome.departure_scope), and every scope is named:
+
+      - the account's (a refused login, a stream server that cannot be reached): a copy on
+        another account, and again from there while the reasons stay the account's;
+      - unconfirmed (anything else): one copy, on an account that shares the least with this
+        one. When that copy later fails unconfirmed too, the stream is dead - the earlier
+        departure becomes a fact about the stream and no further copy is tried;
+      - the stream's: no copy. A dead stream is the same on every account, and asking each
+        one is the hammering principle 2 rules out.
+
+    A stream this run found dead stays dead, across the retry ladder too, until the watchdog
+    sees it playing again (note_stream_played)."""
+    from .database import SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED
+    from .duplicate_streams import row_key
+    from .stream_outcome import departure_scope
+    game_scope = None
+    if old_channel is not None:
+        key = row_key(old_channel)
+        scope = departure_scope(departure_stderr(state))
+        if scope == SCOPE_STREAM:
+            state.dead_stream_keys.add(key)
+            game_scope = SCOPE_STREAM
+        elif key in state.dead_stream_keys:
+            # Found dead earlier this run and not seen playing since. No copy is asked; a
+            # failure nobody can place is one more of the stream's, and one that is the
+            # account's own (a refused login) keeps its own scope.
+            if scope == SCOPE_UNCONFIRMED:
+                game_scope = SCOPE_STREAM
+            elif scope != SCOPE_ACCOUNT:
+                raise ValueError(f'unknown observation scope {scope!r}')
+        elif scope == SCOPE_UNCONFIRMED:
+            earlier = [d for d in state.unconfirmed_left.get(key, ())
+                       if d[0] != old_channel.account_id]
+            if earlier:
+                state.dead_stream_keys.add(key)
+                state.unconfirmed_left.pop(key, None)
+                game_scope = SCOPE_STREAM
+                here = old_channel.account.name if old_channel.account else '?'
+                accounts = ', '.join(f'"{_account_label(a)}"'
+                                     for a in dict.fromkeys(a for a, _ in earlier))
+                _note_stream_copy(
+                    rec.id,
+                    f'"{old_channel.name}" failed on account "{here}" the way the same stream '
+                    f'did on account {accounts} ({reason}), so the stream itself is down and '
+                    f'not either account. No other account\'s copy of it is tried.',
+                    {'channel_id': old_channel.id, 'answer': SCOPE_STREAM,
+                     'account_ids': [a for a, _ in earlier]},
+                    raise_ids=[e for _, e in earlier if e is not None], scope=SCOPE_STREAM,
+                    cfg=cfg)
+        elif scope == SCOPE_ACCOUNT:
+            pass
+        else:
+            raise ValueError(f'unknown observation scope {scope!r}')
+        if key not in state.dead_stream_keys and _move_live_to_stream_copy(
+                app, rec, state, reason, old_channel, cfg, scope=scope,
+                score_departure=score_departure):
+            return True
+    if rec.channel_id is not None:
+        state.failed_member_ids.add(rec.channel_id)
+    return _fail_over_to_game_channel(app, rec, state, reason, old_channel, cfg,
+                                      score_departure, scope=game_scope)
+
+
+def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, scope=None,
+                              score_departure: bool = True, block_move: bool = False) -> bool:
+    """Move a capturing single-channel recording to another account's copy of its stream
+    (recording_copies.after_failure). True when it moved; the caller owns stopping the old
+    ffmpeg and launching the next segment, as for every failover.
+
+    `scope` is whose fact the failure was, SCOPE_ACCOUNT or SCOPE_UNCONFIRMED; `block_move`
+    is the watchdog moving it off an account the user just blocked, where nothing failed and
+    nothing is scored. The copy is the same stream, so the recording's format pin is not
+    asked: a copy that probes differently is evidence the two are not one stream, and the
+    watchdog's own format check says so. The seat moves in one step, as a group's does."""
+    from . import connection_limits as connlim
+    from . import recording_copies
+    from .accounts import normalize_url
+    from .database import SCOPE_ACCOUNT, SCOPE_UNCONFIRMED
+    from .duplicate_streams import row_key, usable_copies
+    from .stream_outcome import OUTCOME_WORDS, failure_outcome
+    recording_id = rec.id
+    if old_channel is None:
+        return False
+    old_name = old_channel.name
+    old_account_id = old_channel.account_id
+    old_account = (old_channel.account.name if old_channel.account
+                   else f'account {old_account_id}')
+    if not recording_copies.enabled(cfg):
+        # Said once per recording, and asked of its events: the state that would remember
+        # is replaced at every retry.
+        if (any(c.account_id != old_account_id for c in usable_copies(old_channel, cfg))
+                and not RecordingEvent.query.filter_by(
+                    recording_id=recording_id, event_type=DIAGNOSTICS,
+                    detail=recording_copies.NOTE_TURNED_OFF).first()):
+            _note_stream_copy(recording_id, recording_copies.NOTE_TURNED_OFF,
+                              {'channel_id': old_channel.id, 'answer': None})
+        return False
+    left = set(state.copy_left_accounts) | {old_account_id}
+    best = None
+    for ch in recording_copies.after_failure(old_channel, recording_id, cfg, left_accounts=left,
+                                             tried_ids=frozenset(state.failed_member_ids)):
+        target = ch.account_id
+
+        def _move_seat(target=target):
+            return connlim.move_seat('recording', recording_id, old_account_id, target)
+
+        if _try_acquire_slot_with_preemption(app, recording_id, target, acquire=_move_seat):
+            best = ch
+            break
+    if best is None:
+        log.info('Recording %d: no other account\'s copy of "%s" could take it (%s)',
+                 recording_id, old_name, reason, extra={'recording_id': recording_id})
+        return False
+    new_account = best.account.name if best.account else f'account {best.account_id}'
+    where = (f'recording the same stream through account "{new_account}" ("{best.name}", '
+             f'score {effective_score(best)})')
+    if block_move:
+        detail = f'{reason} - {where}'
+    else:
+        words = OUTCOME_WORDS[failure_outcome(departure_stderr(state))]
+        head = f'Feed "{old_name}" on account "{old_account}" stopped ({reason}: {words})'
+        if scope == SCOPE_ACCOUNT:
+            detail = f'{head}. That is the account\'s trouble, not the stream\'s - {where}'
+        elif scope == SCOPE_UNCONFIRMED:
+            detail = (f'{head}. That could be the stream or the account, so the stream is '
+                      f'tried once more on another account - {where}. If it fails there the '
+                      f'same way, the stream itself is down and no further account is tried.')
+        else:
+            raise ValueError(f'a recording does not move to a copy for scope {scope!r}')
+    log.warning('Recording %d: %s', recording_id, detail, extra={'recording_id': recording_id})
+    pin = recording_format_pin(recording_id)
+
+    @retry_on_locked()
+    def _switch_to_copy_and_commit():
+        r = db.session.get(Recording, recording_id)
+        snapshot = {'total_stall_count': r.total_stall_count or 0,
+                    'total_restart_count': r.total_restart_count or 0,
+                    'consecutive_failures_peak': r.consecutive_failures_peak or 0,
+                    'total_downtime_seconds': r.total_downtime_seconds or 0}
+        r.channel_id = best.id
+        r.url = normalize_url(best.stream_url, best.account)
+        r.consecutive_failures = 0
+        add_recording_event(recording_id, GROUP_FAILOVER, detail=detail,
+                            extra={'group_id': None, 'reason': reason,
+                                   # Another account's copy of the same provider stream, not
+                                   # another channel: what is recorded did not change.
+                                   'stream_copy': True, 'scope': scope,
+                                   'from_channel_id': old_channel.id,
+                                   'from_account_id': old_account_id,
+                                   'to_channel_id': best.id,
+                                   'to_account_id': best.account_id,
+                                   'to_effective_score': effective_score(best),
+                                   'format_pin': list(pin) if pin else None,
+                                   'pin_override': False,
+                                   'demoted': False, 'block_move': block_move,
+                                   'manual': False,
+                                   'counters_at_failover': snapshot})
+        db.session.commit()
+
+    _switch_to_copy_and_commit()
+    state.copy_left_accounts.add(old_account_id)
+    if not block_move:
+        state.failed_member_ids.add(old_channel.id)
+        event_id = None
+        if score_departure:
+            from .health_score import apply_failover_health_observation
+            scored = apply_failover_health_observation(
+                app, old_channel.id, recording_id, reason=reason,
+                stderr_tail=departure_stderr(state),
+                moved_to='another account\'s copy of the same stream')
+            event_id = scored.event_id if scored is not None else None
+        if scope == SCOPE_UNCONFIRMED:
+            state.unconfirmed_left.setdefault(row_key(old_channel), []).append(
+                (old_account_id, event_id))
+    ev.publish(recording_id, GROUP_FAILOVER, {
+        'group_id': None,
+        'from_channel': old_name,
+        'to_channel': best.name,
+        'reason': reason,
+        'demoted': False,
+        'manual': False,
+        'stream_copy': True,
+    })
+    return True
+
+
 def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
-                               score_departure: bool = True) -> bool:
+                               score_departure: bool = True, scope=None) -> bool:
     """Move a recording of a game whose feed died onto the next channel carrying the game
     (game_failover_channels(), dev/changelog/1793): a recording outside a group, or a group
     recording whose members are used up. True when it moved; the caller relaunches. False when
@@ -3617,7 +3980,12 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     read or written: the game's channels are no group. The channel moved off is scored as a
     group member that died is (apply_failover_health_observation), and the move is a
     GROUP_FAILOVER event carrying the game, so everything that reads a recording's moves -
-    the health score's per-channel share among them - reads this one too."""
+    the health score's per-channel share among them - reads this one too.
+
+    A channel that is a copy of a stream this run found dead (state.dead_stream_keys) is
+    never the next pick: it is the same dead feed through another account
+    (DESIGN-provider-streams.md 7.2). `scope` overrides whose fact the departure is scored
+    as, for a caller that has already learned it is the stream's."""
     from . import connection_limits as connlim
     from .account_blocks import blocked_account_ids, split_blocked
     from .account_links import unusable_reasons
@@ -3633,7 +4001,9 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     found = game_failover_channels(rec, frozenset(tried), cfg=cfg)
     if found.event is None:
         return False
-    members = found.channels
+    from .duplicate_streams import row_key
+    dead_copies = [ch for ch in found.channels if row_key(ch) in state.dead_stream_keys]
+    members = [ch for ch in found.channels if row_key(ch) not in state.dead_stream_keys]
     account_ids = {ch.account_id for ch in members}
     members, skipped_blocked = split_blocked(members, blocked_account_ids(account_ids))
     switched_off = unusable_reasons(account_ids)
@@ -3693,8 +4063,9 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     old_name = old_channel.name if old_channel is not None else '?'
     if best is None:
         why = (f'{counted(len(no_seat), "channel")} carrying it had no connection free'
-               if no_seat else 'every channel carrying it was already tried'
-               if not skipped_blocked else 'the rest are on blocked accounts')
+               if no_seat else 'the rest are on blocked accounts' if skipped_blocked
+               else 'the rest are the same stream that just failed, on other accounts'
+               if dead_copies else 'every channel carrying it was already tried')
         log.warning('Recording %d: no other channel carrying %s to move to from "%s" - %s (%s)',
                     recording_id, found.game, old_name, why, reason)
         return False
@@ -3725,6 +4096,10 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
                    + ', '.join(f'"{ch.name}" ({ch.account.name})'
                                for ch in skipped_blocked[:3])
                    + (f' and {len(skipped_blocked) - 3} more' if len(skipped_blocked) > 3 else ''))
+    if dead_copies:
+        detail += (f' - passed over {counted(len(dead_copies), "channel")} that '
+                   f'{"is" if len(dead_copies) == 1 else "are"} the stream that just failed, '
+                   f'on another account')
     log.warning('Recording %d: %s', recording_id, detail)
 
     @retry_on_locked()
@@ -3752,6 +4127,8 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
                                    'skipped_no_seat_channel_ids': [ch.id for ch in no_seat],
                                    'skipped_blocked_channel_ids': [
                                        ch.id for ch in skipped_blocked],
+                                   'skipped_dead_stream_channel_ids': [
+                                       ch.id for ch in dead_copies],
                                    # Through the channel just left, before the reset above, so
                                    # the terminal observation scores the last channel on its own
                                    # share (health_score._final_member_success_quality).
@@ -3760,9 +4137,17 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
 
     _switch_to_game_channel_and_commit()
     if old_channel is not None and score_departure:
+        from .database import SCOPE_UNCONFIRMED
         from .health_score import apply_failover_health_observation
-        apply_failover_health_observation(app, old_channel.id, recording_id, reason=reason,
-                                          stderr_tail=departure_stderr(state))
+        scored = apply_failover_health_observation(app, old_channel.id, recording_id,
+                                                   reason=reason,
+                                                   stderr_tail=departure_stderr(state),
+                                                   scope=scope)
+        if rec.group_id is None and scored is not None and scored.scope == SCOPE_UNCONFIRMED:
+            # The game's next channel may be this stream on another account, and what
+            # happens there answers this departure too.
+            state.unconfirmed_left.setdefault(row_key(old_channel), []).append(
+                (old_channel.account_id, scored.event_id))
     ev.publish(recording_id, GROUP_FAILOVER, {
         'group_id': rec.group_id,
         'from_channel': old_name,
@@ -4137,52 +4522,128 @@ def _move_off_full_account(app, recording_id: int, account_id: int) -> StartMove
                   f'"{new_name}" shows the same program on an account with one free. Chosen '
                   f'because {seat_moves.TIER_WORDS[tier]}; {setting} when the account is full.')
 
-        @retry_on_locked()
-        def _move_and_commit():
-            # A conditional UPDATE, as _claim_status_row is and for its reason: two starts
-            # that both read the row SCHEDULED on the old channel would both write, each to
-            # the channel it picked, and neither would learn it lost.
-            moved_rows = Recording.query.filter(
-                Recording.id == recording_id,
-                Recording.status == REC_STATUS_SCHEDULED,
-                Recording.channel_id == old_id,
-            ).update({Recording.channel_id: new_id, Recording.url: new_url},
-                     synchronize_session='fetch')
-            if not moved_rows:
-                db.session.rollback()
-                return False
-            add_recording_event(recording_id, RECORDING_MOVED_FOR_CONNECTION, detail=detail,
-                                extra={'from_channel_id': old_id, 'from_account_id': account_id,
-                                       'to_channel_id': new_id, 'to_account_id': new_account_id,
-                                       'health_tier': tier, 'setting_level': level})
-            db.session.commit()
-            return True
-
-        try:
-            moved = _move_and_commit()
-        except Exception:
-            # The write decided nothing, so the seat goes where the row is: back to another
-            # start that moved it meanwhile, or released when the row is still on the full
-            # account. A settle that cannot read the row leaves the seat rather than strip
-            # one a winner may hold; the scheduler's retry of this start finds it.
-            try:
-                db.session.rollback()
-                _settle_shared_seat(recording_id, new_account_id, scheduled_counts=True)
-            except SQLAlchemyError:
-                log.warning('Recording %d: could not settle its seat after a move that '
-                            'raised', recording_id, exc_info=True,
-                            extra={'recording_id': recording_id})
-                db.session.rollback()
-            raise
-        if not moved:
-            _settle_shared_seat(recording_id, new_account_id, scheduled_counts=True)
-            log.info('Recording %d: not moved to "%s" - another start already moved or claimed '
-                     'it, so this start stops', recording_id, new_name,
-                     extra={'recording_id': recording_id})
-            return StartMove(lost=True)
-        log.info('Recording %d: %s', recording_id, detail, extra={'recording_id': recording_id})
-        return StartMove(account_id=new_account_id)
+        return _write_start_move(
+            recording_id, old_id, ch, new_url, RECORDING_MOVED_FOR_CONNECTION, detail,
+            {'from_channel_id': old_id, 'from_account_id': account_id,
+             'to_channel_id': new_id, 'to_account_id': new_account_id,
+             'health_tier': tier, 'setting_level': level})
     return StartMove(note=seat_moves.NOTE_NONE_FREE)
+
+
+def _write_start_move(recording_id: int, old_id: int, ch, new_url: str, event_type: str,
+                      detail: str, extra: dict, statuses=(REC_STATUS_SCHEDULED,)) -> StartMove:
+    """Repoint a recording that is not capturing from channel `old_id` to `ch`, whose
+    account's seat the caller already holds for it, and write the event that says so. The
+    write tail of every move made before a capture is launched.
+
+    A conditional UPDATE, as _claim_status_row is and for its reason: two starts that both
+    read the row on the old channel would both write, each to the channel it picked, and
+    neither would learn it lost. `statuses` are the ones the row may be in: SCHEDULED for a
+    start, the window-open ones for a resume. A write that raises decided nothing, so the seat
+    goes where the row is (_settle_shared_seat) and the error is raised on."""
+    new_account_id, new_id, new_name = ch.account_id, ch.id, ch.name
+
+    @retry_on_locked()
+    def _move_and_commit():
+        moved_rows = Recording.query.filter(
+            Recording.id == recording_id,
+            Recording.status.in_(statuses),
+            Recording.channel_id == old_id,
+        ).update({Recording.channel_id: new_id, Recording.url: new_url},
+                 synchronize_session='fetch')
+        if not moved_rows:
+            db.session.rollback()
+            return False
+        add_recording_event(recording_id, event_type, detail=detail, extra=extra)
+        db.session.commit()
+        return True
+
+    try:
+        moved = _move_and_commit()
+    except Exception:
+        # A settle that cannot read the row leaves the seat rather than strip one a winner
+        # may hold; the scheduler's retry of this start finds it.
+        try:
+            db.session.rollback()
+            _settle_shared_seat(recording_id, new_account_id, scheduled_counts=True)
+        except SQLAlchemyError:
+            log.warning('Recording %d: could not settle its seat after a move that '
+                        'raised', recording_id, exc_info=True,
+                        extra={'recording_id': recording_id})
+            db.session.rollback()
+        raise
+    if not moved:
+        _settle_shared_seat(recording_id, new_account_id, scheduled_counts=True)
+        log.info('Recording %d: not moved to "%s" - another start already moved or claimed '
+                 'it, so this start stops', recording_id, new_name,
+                 extra={'recording_id': recording_id})
+        return StartMove(lost=True)
+    log.info('Recording %d: %s', recording_id, detail, extra={'recording_id': recording_id})
+    return StartMove(account_id=new_account_id)
+
+
+def _cannot_carry_reason(account_id: int) -> str:
+    """Why a recording cannot have a connection on `account_id` right now, in the words its
+    wait would use: a block, every host or login turned off, or no connection free."""
+    from .account_blocks import describe, free_at
+    from .account_links import unusable_reason
+    label = _account_label(account_id)
+    block_until = free_at(account_id, datetime.utcnow())
+    if block_until is not None:
+        return describe(label, block_until)
+    return unusable_reason(account_id, label) or _slot_wait_reason(account_id)
+
+
+#: Said in a start's wait when its stream has copies and none could take it.
+NOTE_NO_COPY_FREE = ('No other account that carries the same stream could take it '
+                     'either.')
+
+
+def _move_to_stream_copy(app, recording_id: int, account_id: int,
+                         statuses=(REC_STATUS_SCHEDULED,)) -> StartMove:
+    """Move a single-channel recording that is not capturing, and whose account cannot carry
+    it (full, blocked, switched off, its logins refused), to another account's copy of the
+    same provider stream, holding a seat there (app/recording_copies.py,
+    DESIGN-provider-streams.md 7.1). Returns the account it moved to, or why it did not. A
+    group recording returns an empty StartMove: its member choice is the group's.
+
+    Asked before the move to another channel with the same program (_move_off_full_account):
+    a copy is the same stream, where a same-program channel is another feed the guide says
+    carries the same thing. Not gated by `move_when_account_full`, which is about ending up
+    on a different channel. The seat is taken before the row is rewritten and given back if
+    the write fails, exactly as that move does (_write_start_move)."""
+    from . import recording_copies
+    from .accounts import normalize_url
+    rec = db.session.get(Recording, recording_id)
+    if rec is None or rec.group_id is not None or rec.channel is None:
+        return StartMove()
+    cfg = load_config()
+    old = rec.channel
+    from .duplicate_streams import playable_copies
+    elsewhere = any(c.account_id != old.account_id for c in playable_copies(old, cfg))
+    if not elsewhere:
+        return StartMove()
+    if not recording_copies.enabled(cfg):
+        return StartMove(note=recording_copies.NOTE_TURNED_OFF)
+    copies = recording_copies.for_start(old, recording_id, cfg)
+    old_id, old_name = old.id, old.name
+    old_account = old.account.name if old.account else f'account {account_id}'
+    why = _cannot_carry_reason(account_id)
+    for ch in copies[:MAX_START_MOVE_TRIES]:
+        if not _try_acquire_slot_with_preemption(app, recording_id, ch.account_id):
+            continue
+        new_account = ch.account.name if ch.account else f'account {ch.account_id}'
+        detail = (f'Recording the same stream through account "{new_account}" ("{ch.name}") '
+                  f'instead of "{old_name}" on "{old_account}": {why}. Both are the same '
+                  f'provider stream, so what is recorded does not change.')
+        return _write_start_move(
+            recording_id, old_id, ch, normalize_url(ch.stream_url, ch.account, cfg),
+            RECORDING_MOVED_TO_COPY, detail,
+            {'from_channel_id': old_id, 'from_account_id': account_id,
+             'to_channel_id': ch.id, 'to_account_id': ch.account_id,
+             'stream_key': old.duplicate_cluster_id, 'why': why},
+            statuses=statuses)
+    return StartMove(note=NOTE_NO_COPY_FREE)
 
 
 def _defer_start_for_slot(app, recording_id: int, account_id: int, waiting_on=None,
@@ -4420,7 +4881,7 @@ def _defer_start_switched_off(rec, account_id: int, why: str, now: datetime, mov
     reschedule_recording_start(recording_id, now + timedelta(seconds=SLOT_WAIT_POLL_SECONDS))
 
 
-def _defer_resume_for_slot(app, recording_id: int, account_id: int) -> None:
+def _defer_resume_for_slot(app, recording_id: int, account_id: int, move_note=None) -> None:
     """Hold a recording that is resuming (crash recovery, unpause, dead-stream retry) but
     cannot have a connection slot yet.
 
@@ -4428,7 +4889,8 @@ def _defer_resume_for_slot(app, recording_id: int, account_id: int) -> None:
     the recording's own stop_<id> job fires at stop_time independently and concatenates
     whatever was already captured, which is the right answer for a recording that has
     segments on disk (principle 2 - salvage what exists). All this owes the user is to
-    stop re-arming and say why.
+    stop re-arming and say why. `move_note` is why the resume did not use another account's
+    copy of the stream (_move_to_stream_copy), said in the first deferral event.
     """
     now = datetime.utcnow()
     rec = db.session.get(Recording, recording_id)
@@ -4440,7 +4902,7 @@ def _defer_resume_for_slot(app, recording_id: int, account_id: int) -> None:
         # Blocked by the user: the same wait, noted without an alert (see
         # _note_block_wait_once), and re-armed for when the block ends.
         why = describe(_account_label(account_id), block_until)
-        _note_block_wait_once(recording_id, account_id, why)
+        _note_block_wait_once(recording_id, account_id, why, move_note)
         if rec.stop_time <= now:
             log.warning('Recording "%s" (#%d): %s and its window ended - not resuming; '
                         'whatever was already captured is finalized by its stop job',
@@ -4459,7 +4921,7 @@ def _defer_resume_for_slot(app, recording_id: int, account_id: int) -> None:
     if off is not None:
         # Every host or login turned off: the same wait as a block's, noted without an alert;
         # whatever was already captured is the stop job's to finalize (dev/changelog/1670).
-        _note_switched_off_once(recording_id, account_id, off)
+        _note_switched_off_once(recording_id, account_id, off, move_note)
         if rec.stop_time <= now:
             log.warning('Recording "%s" (#%d): %s and its window ended - not resuming; '
                         'whatever was already captured is finalized by its stop job',
@@ -4476,14 +4938,14 @@ def _defer_resume_for_slot(app, recording_id: int, account_id: int) -> None:
         log.error('Recording "%s" (#%d): %s, and its window ended before a slot freed - '
                   'not resuming; whatever was already captured is finalized by its stop job',
                   rec.name, recording_id, why, extra={'recording_id': recording_id})
-        _note_slot_wait_once(recording_id, account_id, why)
+        _note_slot_wait_once(recording_id, account_id, why, move_note=move_note)
         # Noted, then cleared: the deferral event is the durable record of why the resume
         # never happened, and it stays on the recording. The alert says the recording is
         # waiting, which stopped being true the moment its window closed.
         end_capture_wait(recording_id)
         return
 
-    _note_slot_wait_once(recording_id, account_id, why)
+    _note_slot_wait_once(recording_id, account_id, why, move_note=move_note)
     log.info('Recording %d: deferring resume - %s', recording_id, why)
     from .scheduler import reschedule_recording_resume
     reschedule_recording_resume(

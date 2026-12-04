@@ -1357,10 +1357,14 @@ def run_pre_check(app, recording_id: int):
     from .database import Recording, ChannelTest, Channel, add_recording_event
     from .database import PRE_CHECK_PASSED, PRE_CHECK_FAILED, REC_STATUS_SCHEDULED
     from .db_utils import retry_on_locked
+    from .recording_copies import start_target
 
     channel_id = None
     skip_reason = None
     rec_name = None
+    # Set when the check tests another account's copy of the recording's stream, because
+    # that is where the recording would start (dev/changelog/1885).
+    copy_note = ''
 
     # ── Phase 1: load recording + run every guard (short-lived context) ────────
     with app.app_context():
@@ -1434,6 +1438,20 @@ def run_pre_check(app, recording_id: int):
                         channel_id = _group_check_target(rec, recording_id, ct_cfg)
                     else:
                         channel_id = rec.channel_id
+                        own = db.session.get(Channel, channel_id) if channel_id else None
+                        if own is not None:
+                            # The copy the start would use, so the check never passes on one
+                            # account for a recording about to start on another
+                            # (DESIGN-provider-streams.md 7.1).
+                            target = start_target(own, recording_id, cfg, at=rec.start_time)
+                            if not target.own:
+                                channel_id = target.channel.id
+                                on = target.channel.account
+                                copy_note = (
+                                    f' Tested on account '
+                                    f'"{on.name if on else target.channel.account_id}", '
+                                    f'where this recording would start right now: '
+                                    f'{target.why}.')
                 except Exception:
                     log.exception('run_pre_check: recording %d - could not resolve a channel',
                                   recording_id)
@@ -1484,7 +1502,10 @@ def run_pre_check(app, recording_id: int):
         if test.status == TEST_STATUS_COMPLETED:
             from .channel_groups import effective_score
             score = effective_score(channel) if channel is not None else None
-            detail = f'{channel.name if channel else "channel"} tested OK (effective score {score})'
+            detail = (f'{channel.name if channel else "channel"} tested OK '
+                      f'(effective score {score}).{copy_note}' if copy_note else
+                      f'{channel.name if channel else "channel"} tested OK '
+                      f'(effective score {score})')
 
             @retry_on_locked()
             def _finish_passed():
@@ -1500,6 +1521,8 @@ def run_pre_check(app, recording_id: int):
             reason = (channel_failing_reason(test, channel, load_config())
                      if channel is not None else test.error_detail)
             detail = f'{channel.name if channel else "channel"}: {reason or test.error_detail}'
+            if copy_note:
+                detail += f'.{copy_note}'
 
             @retry_on_locked()
             def _finish_failed():
