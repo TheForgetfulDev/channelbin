@@ -80,8 +80,6 @@
   };
   function notes(r) {
     const subs = [];
-    // A channel group in a category a search fills: one channel on the TV, with failover.
-    if (r.is_group) subs.push(r.kind_text);
     if (r.own_name) subs.push(`Everyone else gets: ${r.everyone}`);
     if (r.renamed) subs.push(`In ChannelBin: ${r.real}`);
     if (r.own_cat) subs.push(`Everyone else has it in ${r.everyone_cat}`);
@@ -184,6 +182,10 @@
       case 'num': return `<td class="ct-num">${escHtml(r.num || '-')}</td>`;
       case 'name': {
         const { subs, flags } = notes(r);
+        // A channel group in a category a search fills says so under its name. Here and not
+        // in notes(): a phone's card already carries kind_text on its line, and would say it
+        // twice (dev/docs/BUGS.md 2026-12-04).
+        if (r.is_group) subs.unshift(r.kind_text);
         const tip = r.tip ? ` tip-plain" data-tip="${escHtml(r.tip)}` : '';
         const name = r.url ? `<a class="gd-name-link${tip}" href="${escHtml(r.url)}">${escHtml(r.name)}</a>` : `<span class="${tip}">${escHtml(r.name)}</span>`;
         return `<td class="gd-c-name"><div class="gd-namecell">${name}${flags.length ? `<span class="gd-flags">${flags.join('')}</span>` : ''}</div>${subs.map((s) => `<div class="gd-sub">${escHtml(s)}</div>`).join('')}</td>`;
