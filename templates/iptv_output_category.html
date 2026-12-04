@@ -57,9 +57,6 @@
   {% if fills.missing %}
   <div class="notice notice-warn"><div><strong>{{ fills.missing }}</strong> A name that is gone finds nothing, so channels it was the reason for have left the category.</div></div>
   {% endif %}
-  {% if fills.folds_groups %}
-  <div class="notice notice-info"><div><strong>Channels in a channel group are not in this category.</strong> Its search has "Show group members as their own rows" off, so it finds the group in place of its channels, and a category holds channels only. Turn that option on in Edit search to include them.</div></div>
-  {% endif %}
   {% if fills.waiting %}
   <div class="notice notice-info"><div><strong>Waiting to refresh: {{ fills.waiting }} is running.</strong> The search runs again by itself when that finishes. Until then the category holds what it held.</div></div>
   {% endif %}
@@ -86,6 +83,7 @@
       <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ c.name }}">{{ icon('more') }}</button>
         <div class="menu pop-left">
           <button class="menu-item{{ ' disabled' if login else '' }}" data-act="cat-hide"{% if login %} aria-disabled="true" data-why="Hiding a category is for every login. To leave it out for {{ who }} alone, use Choose channels on the IPTV Output page."{% endif %}>{{ 'Show to players' if c.hidden else 'Hide from players' }}{{ for_all }}</button>
+          {% if c.dynamic %}<button class="menu-item{{ ' disabled' if login else '' }}" data-act="dyn-add-group"{% if login %} aria-disabled="true" data-why="A channel group is added for every login, as the search is. Pick Everyone in Arranging for to add one."{% endif %}>Add a channel group...{{ for_all }}</button>{% endif %}
           <button class="menu-item" data-act="cat-top"{{ ' disabled' if c.first else '' }}>Move this category to the top</button>
           <button class="menu-item" data-act="cat-bottom"{{ ' disabled' if c.last else '' }}>Move this category to the bottom</button>
           {% if c.own_name %}<button class="menu-item" data-act="cat-clear">Use Everyone's name</button>
@@ -120,6 +118,12 @@
         {% endfor %}
         {% else %}
         <div class="srow"><span class="sk">Search</span><span class="sv"><span class="gone">Its search can no longer be read</span></span></div>
+        {% endif %}
+        {% if fills.lines is not none %}
+        <div class="srow"><span class="sk">Channel groups</span><span class="sv">
+          {%- if fills.shows_members %}Only the ones you add. Its search has "Show group members as their own rows" on, so a channel in a group is listed by itself.
+          {%- else %}A channel in a group that has no TV Guide row of its own is listed as its group, one channel for IPTV players that plays the group's best channel. Its search has "Show group members as their own rows" off.{% endif -%}
+        </span></div>
         {% endif %}
       </div>
       <p class="card-note">

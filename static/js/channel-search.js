@@ -2433,8 +2433,8 @@
      and the results bar's Make an IPTV output category becomes the primary button. A category's
      id is its Edit search: the bar names it and offers Save to category.
 
-     Channels only: a category holds channels, and a Programs search would turn it over every
-     hour as programs start and end. */
+     A Channels search only: a Programs search would turn the category over every hour as
+     programs start and end. */
   const outcatMode = () => (state.outcat == null || !CFG.outCatCtx ? null : CFG.outCatCtx.mode);
   // What a category's search always has off, whatever the page shows (app/dynamic_categories.py).
   const OUTCAT_ALWAYS = 'A category keeps one copy of each stream and never holds a hidden channel, whatever Show duplicates and Show hidden channels say here.';
@@ -2930,7 +2930,13 @@
     // channel it named, and one deleted since is not here to show, so the difference is said.
     state.filters.filter((f) => f.key === 'catchange').forEach((f) => f.values.forEach((v) => {
       const line = (CFG.catchangeLabels || {})[String(v)];
-      if (!line || !line.gone) return;
+      if (!line) return;
+      if (line.groups) {
+        parts.push(`<span class="sep">&middot;</span> <span class="text-muted" data-tip="${tipAttr(
+          `The history line names ${nf(line.total)}. ${nf(line.groups)} of them ${line.groups === 1 ? 'is a channel group' : 'are channel groups'}, `
+          + `which this list of channels does not show. The line on the category's page names ${line.groups === 1 ? 'it' : 'them'}.`)}">${nf(line.groups)} of its ${nf(line.total)} ${line.groups === 1 ? 'is a channel group' : 'are channel groups'}</span>`);
+      }
+      if (!line.gone) return;
       parts.push(`<span class="sep">&middot;</span> <span class="text-muted" data-tip="${tipAttr(
         `The history line names ${nf(line.total)} channel${line.total === 1 ? '' : 's'}. ${nf(line.gone)} of them `
         + `${line.gone === 1 ? 'has' : 'have'} been deleted from ChannelBin since, so ${line.gone === 1 ? 'it is' : 'they are'} not in this list.`)}">${nf(line.gone)} of its ${nf(line.total)} no longer exist${line.gone === 1 ? 's' : ''}</span>`);

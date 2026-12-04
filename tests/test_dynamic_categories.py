@@ -805,7 +805,7 @@ class HistoryTests(_Case):
     def test_a_line_opens_to_name_each_channel_with_its_reason(self):
         body = self.client.get(f'/api/iptv-output/arrange/changes/{self.second_id}').get_json()
         self.assertEqual(body['rows'], [{'name': 'Drama', 'kind': DYNAMIC_CHANGE_LEFT, 'reason': dc.REASON_NO_MATCH,
-                                         'label': 'Left'}])
+                                         'label': 'Left', 'group': False}])
         self.assertEqual(self.client.get('/api/iptv-output/arrange/changes/999999').status_code, 404)
 
     def test_lines_older_than_ninety_days_are_pruned_with_their_rows(self):

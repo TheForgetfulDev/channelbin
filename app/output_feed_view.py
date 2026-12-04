@@ -89,7 +89,8 @@ MODE_LABELS = [(output_feed.MODE_PROXY, 'Proxy, everything through ChannelBin'),
 
 KIND_TEXT = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Channel group',
              output_feed.KIND_SPORTS: 'Sports channel', output_feed.KIND_UP_NEXT: 'Up next channel',
-             output_feed.KIND_PIP: 'Picture-in-picture channel', output_feed.KIND_DYNAMIC: 'Channel'}
+             output_feed.KIND_PIP: 'Picture-in-picture channel', output_feed.KIND_DYNAMIC: 'Channel',
+             output_feed.KIND_DYNAMIC_GROUP: 'Channel group'}
 _PLAY_CHIPS = {FEED_PLAY_ENDED: 'Ended', FEED_PLAY_REFUSED: 'Refused',
                FEED_PLAY_REDIRECTED: 'Tuned in', FEED_PLAY_PICTURE: 'Small picture'}
 #: What the Logins card says about the public port (_public()), one per case, each drawn by its
@@ -363,8 +364,14 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
         else:
             # A channel plays from itself, so only its account is worth saying.
             view['plays'] = dict(plays_from(row.row), name='')
-    elif row.kind == output_feed.KIND_GROUP:
+    elif row.kind in (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP):
         view['url'] = url_for('channel_groups.group_detail', group_id=row.row.id)
+        if row.kind == output_feed.KIND_DYNAMIC_GROUP:
+            # In its category by a search or by hand: no On the output switch there, and it is
+            # left out on the category's own page (DESIGN-output-feed.md 17.13).
+            view['switchable'] = False
+            view['switch_tip'] = ("This group is in a category a search fills. Leave it out on the "
+                                  "category's page to keep it from IPTV players.")
         if row.plays is not None:
             view['plays'] = plays_from(row.plays)
             view['note'] = (f'The best of {counted(len(row.members), "channel")} it can play right '
@@ -452,7 +459,8 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
     if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
         view['preview'] = {'channel': row.row.id, 'feed': None, 'why': ''}
     else:
-        why = view['problem'] if row.kind in (output_feed.KIND_GROUP, output_feed.KIND_UP_NEXT) else ''
+        why = view['problem'] if row.kind in (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP,
+                                              output_feed.KIND_UP_NEXT) else ''
         view['preview'] = {'channel': None, 'feed': row.feed_id, 'why': why}
     view['hay'] = ' '.join(x for x in (row.name, view['sent_as'], row.category,
                                         (view['plays'] or {}).get('name', '')) if x).lower()
@@ -626,7 +634,7 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
             view['pip_live'] = _pip_live(s, accounts)
             view['combine_off'] = s.combine_off
         elif row is not None and row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP,
-                                              output_feed.KIND_DYNAMIC):
+                                              *output_feed.DYNAMIC_KINDS):
             view['row_url'] = (url_for('channels.channel_detail', channel_id=row.row.id)
                                if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC)
                                else url_for('channel_groups.group_detail', group_id=row.row.id))
@@ -816,7 +824,7 @@ def _accounts(rows, sessions, accounts: dict, cfg: dict, fcfg: dict) -> list:
             continue
         if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
             on = {row.row.account_id}
-        elif row.kind == output_feed.KIND_GROUP:
+        elif row.kind in (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP):
             on = {m.channel.account_id for m in row.row.memberships if m.recording_enabled}
         elif row.kind == output_feed.KIND_SPORTS:
             on = set()      # a sports channel plays from whichever account lists the game then
@@ -945,7 +953,7 @@ def _whole_pick(row):
     category (output_feed.category_pick()). None for a row picked by its own feed id."""
     if _is_numbered(row):
         return output_feed.league_pick(row.row.league.id)
-    if row.kind == output_feed.KIND_DYNAMIC:
+    if row.kind in output_feed.DYNAMIC_KINDS:
         return output_feed.category_pick(row.dynamic_category)
     return None
 
@@ -986,7 +994,7 @@ def lineup_choices(cfg: dict, lineup, accounts=None, excluded=frozenset()) -> di
     rows = output_feed.catalog(cfg, everything=True)
     searched = {}
     for r in rows:
-        if r.kind == output_feed.KIND_DYNAMIC:
+        if r.kind in output_feed.DYNAMIC_KINDS:
             # A category a search fills is one choice (dev/changelog/1870): its pick stands for
             # every channel it holds now and any that join later.
             key = output_feed.category_pick(r.dynamic_category)

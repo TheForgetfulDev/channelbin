@@ -86,7 +86,7 @@ def item_key(row) -> tuple:
     from . import output_feed as of
     if row.kind == of.KIND_SPORTS and not row.row.is_team:
         return OUTPUT_ITEM_LEAGUE, row.row.league.id
-    if row.kind == of.KIND_DYNAMIC:
+    if row.kind in of.DYNAMIC_KINDS:
         return OUTPUT_ITEM_DYNAMIC, row.dynamic_category
     if row.kind in (of.KIND_CHANNEL, of.KIND_GROUP, of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP):
         return OUTPUT_ITEM_FEED, of.lineup_key(row.feed_id)
@@ -105,7 +105,7 @@ def renamable(kind: str) -> bool:
     from . import output_feed as of
     if kind in (of.KIND_CHANNEL, of.KIND_GROUP):
         return True
-    if kind in (of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP, of.KIND_DYNAMIC):
+    if kind in (of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP, of.KIND_DYNAMIC, of.KIND_DYNAMIC_GROUP):
         return False
     raise ValueError(f'unknown feed row kind {kind!r}')
 
@@ -204,7 +204,7 @@ def sort_keys(rows, items_by_key: dict) -> dict:
             real = row.name
         elif item.item_kind == OUTPUT_ITEM_LEAGUE:
             real = row.row.league.name
-        elif row.kind in (of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP, of.KIND_DYNAMIC):
+        elif row.kind in (of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP, of.KIND_DYNAMIC, of.KIND_DYNAMIC_GROUP):
             real = row.name
         else:
             raise ValueError(f'unknown feed row kind {row.kind!r}')
@@ -1172,7 +1172,7 @@ def hidden_category_of(feed_id: int, login_id=None) -> str:
     from .database import SportsFeedChannel
     keys = [(OUTPUT_ITEM_FEED, of.lineup_key(feed_id))]
     kind, row_id = of.decode_feed_id(feed_id)
-    if kind == of.KIND_DYNAMIC:
+    if kind in of.DYNAMIC_KINDS:
         from .database import OutputDynamicMember
         member = db.session.get(OutputDynamicMember, row_id)
         if member is None:
@@ -1233,7 +1233,7 @@ def sender_of_row(row) -> str:
         return SENDER_LEAGUE
     if row.kind == of.KIND_UP_NEXT:
         return SENDER_LEAGUE if row.category != of.UP_NEXT_CATEGORY else SENDER_CHANNELBIN
-    if row.kind in (of.KIND_PIP, of.KIND_DYNAMIC):
+    if row.kind in (of.KIND_PIP, of.KIND_DYNAMIC, of.KIND_DYNAMIC_GROUP):
         return SENDER_CHANNELBIN
     raise ValueError(f'unknown feed row kind {row.kind!r}')
 

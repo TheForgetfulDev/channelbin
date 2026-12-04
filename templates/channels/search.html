@@ -208,7 +208,8 @@
 
     {# The FOURTH action context (dev/changelog/1869): making an IPTV output category a search
        fills, or changing one category's search. Served hidden; renderOutcatBar() draws it from
-       the server's own resolution of the category. Channels only: a category holds channels. #}
+       the server's own resolution of the category. A Channels search only: a category is never
+       filled by a Programs search. #}
     <div class="cs-replace-bar" id="outcat-bar" style="display:none">
       <span class="cs-replace-lbl" id="outcat-lbl"></span>
       <button class="btn btn-sm btn-primary" id="outcat-save" type="button" style="display:none">Save to category</button>

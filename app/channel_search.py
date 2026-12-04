@@ -3856,7 +3856,7 @@ def matching_channels(state: SearchState, ctx: SearchContext | None = None) -> l
     the whole result with no paging, order, counts or facets, for a caller that keeps a list in
     step with a search (app/dynamic_categories.py, dev/changelog/1869). The same narrowing and
     standing predicates the page's rows are filtered by, in one statement. Group rows are a
-    separate row kind (matching_groups()) and are not among them."""
+    separate row kind and are not among them (matching_group_rows())."""
     if state.grain != GRAIN_CHANNELS:
         raise SearchStateError('only a channel search has channels to list')
     ctx = ctx or SearchContext.build()
@@ -3864,6 +3864,18 @@ def matching_channels(state: SearchState, ctx: SearchContext | None = None) -> l
     kept = standing_predicates(state, ctx, narrowing)
     return (db.session.query(Channel.id, Channel.name, Channel.account_id, Channel.last_seen_at)
             .filter(*narrowing, *kept).all())
+
+
+def matching_group_rows(state: SearchState, ctx: SearchContext | None = None) -> list:
+    """Every channel group a channel-grain search returns as a row, as (id, name): the group
+    half of matching_channels(), for the same caller (DESIGN-output-feed.md 17.13). The page's
+    own answer (matching_groups() through group_member_preds()), so a category holds the groups
+    Search Channels shows for its search. One query."""
+    if state.grain != GRAIN_CHANNELS:
+        raise SearchStateError('only a channel search has channel groups to list')
+    ctx = ctx or SearchContext.build()
+    narrowing = text_predicates(state, ctx) + dimension_predicates(state, ctx)
+    return [(g.id, g.name) for g in matching_groups(state, ctx, group_member_preds(state, ctx, narrowing))]
 
 
 def standing_counts(state: SearchState, ctx: SearchContext | None = None) -> tuple:

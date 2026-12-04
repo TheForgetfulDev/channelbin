@@ -117,7 +117,8 @@ DIRECTION_WORDS = {OUTPUT_SORT_NAME: {'1': 'A to Z', '-1': 'Z to A'},
 #: The short name of what a row is, for the category page's What it is filter.
 _KIND_LABEL = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Channel group',
                output_feed.KIND_SPORTS: 'Sports channel', output_feed.KIND_UP_NEXT: 'Up next channel',
-               output_feed.KIND_PIP: 'Picture in picture', output_feed.KIND_DYNAMIC: 'Channel'}
+               output_feed.KIND_PIP: 'Picture in picture', output_feed.KIND_DYNAMIC: 'Channel',
+               output_feed.KIND_DYNAMIC_GROUP: 'Channel group'}
 _LEAGUE_LABEL = 'Numbered sports channels'
 
 
@@ -203,12 +204,12 @@ def channel_counts(rows: list, facts: dict) -> dict:
     items = {}
     for row in rows:
         # A search's channels share their category's one item, and each is a row of its own.
-        own_row = not row.item_id or row.kind == output_feed.KIND_DYNAMIC
+        own_row = not row.item_id or row.kind in output_feed.DYNAMIC_KINDS
         items.setdefault(('row', output_feed.lineup_key(row.feed_id)) if own_row else row.item_id, []).append(row)
     statuses = [_status(group, facts[group[0].feed_id])[0] for group in items.values()]
     offered = [r for r in rows if r.offered]
     listed, categories = len(offered), len({r.category_id for r in offered})
-    by_search = sum(1 for r in offered if r.kind == output_feed.KIND_DYNAMIC)
+    by_search = sum(1 for r in offered if r.kind in output_feed.DYNAMIC_KINDS)
     counts = {'all': len(statuses), 'listed': listed, 'categories': categories, 'by_search': by_search,
               'hidden': sum(1 for st in statuses if st in (STATUS_OFF, STATUS_CATHID)),
               'problem': sum(1 for st in statuses if st == STATUS_PROBLEM)}
@@ -372,26 +373,31 @@ def _member_status(member, row, view) -> tuple:
     return STATUS_UNLISTED, f'Not sent: {row.left_out}.' if row.left_out else DYNAMIC_STATUS_WORDS[STATUS_UNLISTED][2]
 
 
-def _measured(member, ch, ctx: dict) -> dict:
+def _measured(member, ch, ctx: dict, checks_off: bool = False) -> dict:
     """What the checks say about one channel of a dynamic category: its score as the bar
     reads it, the picture its latest passing check measured, when it was last checked and
     how, and which parts of the bar it misses, each with its words (17.7, 17.14)."""
     from .channel_groups import effective_score
-    from .dynamic_categories import judge, picture_height
+    from .dynamic_categories import judge_group, picture_height
     from .database import TEST_STATUS_COMPLETED
+    if ch is None:
+        # A channel group with no channel it could play from: nothing was measured for it.
+        return {'score': None, 'format': '', 'format_sort': None, 'checked': '', 'checked_sort': None,
+                'checked_ok': False, 'checks_off': False, 'miss': {}}
     last, passed = ctx['dyn_last'].get(ch.id), ctx['dyn_passed'].get(ch.id)
     height = picture_height(passed.resolution) if passed is not None else None
     fps = round(passed.fps) if passed is not None and passed.fps else None
     misses = {}
     if member.state != DYNAMIC_NO_MATCH:
-        misses = judge(ctx['dyn_bar'], bool(ch.test_enabled), effective_score(ch), last, passed).misses
+        # judge_group() is judge() for a channel that is there, so one call reads both kinds.
+        misses = judge_group(ctx['dyn_bar'], ch, last, passed, checks_on=not checks_off).misses
     return {
         'score': effective_score(ch) if ch.health_score is not None else None,
         'format': f'{height}p{fps or ""}' if height else '', 'format_sort': height,
         'checked': ctx['dyn_when'](last.test_ended_at) if last is not None else '',
         'checked_sort': last.test_ended_at.isoformat() if last is not None else None,
         'checked_ok': last is not None and last.status == TEST_STATUS_COMPLETED,
-        'checks_off': not ch.test_enabled,
+        'checks_off': checks_off or not ch.test_enabled,
         'miss': misses,
     }
 
@@ -430,6 +436,55 @@ def _member_item(member, ch, row, ctx: dict) -> dict:
         'tip': '', 'hay': ch.name.lower(),
         'left_out': member.left_out_at is not None, 'matches': member.state != DYNAMIC_NO_MATCH,
         'since': since, 'since_sort': (member.left_out_at or member.state_since).isoformat(),
+        'is_group': False, 'by_hand': False,
+    }
+
+
+def _group_member_item(member, group, serving, row, ctx: dict) -> dict:
+    """One channel group of a dynamic category (17.13), in _member_item()'s shape. `serving` is
+    the channel it would play from now (dynamic_categories.serving_channels()), None when it
+    has none: what its score, picture and last check are read from, since that is what the bar
+    judges it by. `by_hand` says the owner added it, so its menu takes it out again."""
+    view = ctx['facts'][row.feed_id] if row is not None else None
+    status, why = _member_status(member, row, view)
+    feed_id = output_feed.feed_id_for_dynamic(member.id, group=True)
+    plays = {'text': '', 'sub': '', 'channel': None, 'account': None, 'warn': False, 'how': '', 'how_tip': ''}
+    if serving is not None:
+        views = ctx['account_views']
+        if serving.account_id not in views:
+            views[serving.account_id] = _account(ctx['accounts'].get(serving.account_id))
+        plays.update(channel={'name': serving.name, 'url': ctx['channel_url'](serving.id)},
+                     account=views[serving.account_id],
+                     text=f"The best of {counted(len(group.memberships), 'channel')} in the group right now")
+    else:
+        plays.update(text='No channel in the group can be played', warn=True)
+    if view is not None:
+        plays.update(how=view['how'], how_tip=view['how_tip'])
+        if view['problem'] and status in (STATUS_PROBLEM, STATUS_UNLISTED):
+            plays.update(text=view['problem'], warn=True, channel=None, account=None)
+    num = row.num if row is not None and row.offered else 0
+    since = format_local(member.state_since if member.left_out_at is None else member.left_out_at,
+                         'date', none_value='', tz=ctx['tz'], h24=False)
+    kind_text = 'Channel group, added by you' if member.added_at is not None else 'Channel group'
+    return {
+        'id': 0, 'member': member.id, 'feed_id': feed_id,
+        'name': group.name, 'real': group.name, 'everyone': group.name, 'renamed': False, 'renamed_all': False,
+        'renamable': False, 'kind': output_feed.KIND_DYNAMIC_GROUP, 'kind_label': 'Channel group',
+        'kind_text': kind_text, 'url': url_for('channel_groups.group_detail', group_id=group.id),
+        'num': str(num) if num else '', 'num_sort': num or None, 'sent': 1 if num else 0,
+        'status': status, 'why': why, 'plays': plays,
+        **_measured(member, serving, ctx,
+                    checks_off=serving is not None and (group.id, serving.id) in ctx['dyn_group_off']),
+        'switch': {'feed': 0, 'on': False, 'can': False, 'tip': ''},
+        'watching': view['watching'] if view is not None else 0,
+        'previews': [{'name': group.name, 'feed': feed_id, 'channel': None,
+                      'why': '' if serving is not None else 'No channel in the group can be played.'}],
+        'home_id': 0, 'home_name': '', 'refiled': '', 'first': False, 'last': False,
+        'own_name': False, 'own_cat': False, 'everyone_cat': '', 'own_place': False, 'differs': False,
+        'tip': '', 'hay': f"{group.name} {serving.name if serving is not None else ''}".lower(),
+        'left_out': member.left_out_at is not None, 'matches': member.state != DYNAMIC_NO_MATCH,
+        'since': since, 'since_sort': (member.left_out_at or member.state_since).isoformat(),
+        'is_group': True, 'by_hand': member.added_at is not None,
     }
 
 
@@ -447,7 +502,7 @@ def _sent_item(row, ctx: dict) -> dict:
         why = f'Not sent: {row.left_out}.' if row.left_out else STATUS_WORDS[STATUS_UNLISTED][2]
     num = row.num if row.offered else 0
     return {'id': 0, 'feed_id': row.feed_id, 'name': row.name, 'real': row.name, 'renamed': False,
-            'kind': row.kind, 'kind_label': 'Channel', 'kind_text': 'Channel',
+            'kind': row.kind, 'kind_label': _KIND_LABEL[row.kind], 'kind_text': _KIND_LABEL[row.kind],
             'url': view['url'],
             'num': str(num) if num else '', 'num_sort': num or None, 'sent': 1 if num else 0,
             'status': status, 'why': why, 'watching': view['watching'], 'own_cat': False,
@@ -455,16 +510,29 @@ def _sent_item(row, ctx: dict) -> dict:
 
 
 def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
-    """Every channel a dynamic category's search has matched, for its own page: the ones it
-    sends first, in the order a player gets them, then the rest by name. One query for the
-    channels and two per 900 of them for their latest checks."""
-    from .dynamic_categories import bar_of, check_time_words
+    """Every channel and channel group a dynamic category's search has matched or its owner
+    added, for its own page: the ones it sends first, in the order a player gets them, then the
+    rest by name. One query for the channels, two per 900 of them for their latest checks, and a
+    fixed number more when the category holds a group."""
+    from .database import ChannelGroup
+    from .dynamic_categories import bar_of, check_time_words, serving_channels, unchecked_in_groups
     from .test_lookup import latest_finished_tests_by_channel
     by_feed = {r.feed_id: r for r in rows}
     found = (db.session.query(OutputDynamicMember, Channel)
              .join(Channel, Channel.id == OutputDynamicMember.channel_id)
              .filter(OutputDynamicMember.category_id == cat.id).all())
-    ids = [ch.id for _m, ch in found]
+    group_members = OutputDynamicMember.query.filter(OutputDynamicMember.category_id == cat.id,
+                                                     OutputDynamicMember.group_id.isnot(None)).all()
+    groups, serving = {}, {}
+    ctx['dyn_group_off'] = set()
+    if group_members:
+        group_ids = sorted({m.group_id for m in group_members})
+        serving = serving_channels(group_ids)
+        ctx['dyn_group_off'] = unchecked_in_groups(group_ids)
+        from .channel_groups import member_eager_options
+        groups = {g.id: g for g in ChannelGroup.query.filter(ChannelGroup.id.in_(group_ids))
+                  .options(*member_eager_options())}
+    ids = [ch.id for _m, ch in found] + [ch.id for ch in serving.values() if ch is not None]
     ctx.update(dyn_bar=bar_of(dyn), dyn_when=check_time_words(ctx['tz'], ctx['h24']),
                dyn_last=latest_finished_tests_by_channel(ids),
                dyn_passed=latest_finished_tests_by_channel(ids, passed_only=True))
@@ -474,6 +542,13 @@ def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
         feed_id = output_feed.feed_id_for_dynamic(member.id)
         items.append((order.get(feed_id, len(order)), ch.name.lower(), member.id,
                       _member_item(member, ch, by_feed.get(feed_id), ctx)))
+    for member in group_members:
+        group = groups.get(member.group_id)
+        if group is None:
+            continue    # deleted under this page: its teardown takes the row
+        feed_id = output_feed.feed_id_for_dynamic(member.id, group=True)
+        items.append((order.get(feed_id, len(order)), (group.name or '').lower(), member.id,
+                      _group_member_item(member, group, serving.get(group.id), by_feed.get(feed_id), ctx)))
     items.sort(key=lambda t: t[:3])
     return [t[3] for t in items]
 
@@ -491,7 +566,7 @@ def _dynamic_page(cat, dyn, ctx: dict) -> dict:
     out = {'lines': None, 'open_url': f'{base}?{dyn.search_params}',
            'edit_url': f'{base}?{urlencode([("outcat", str(cat.id))])}',
            'found': None, 'hidden': 0, 'copies': 0, 'hidden_url': '', 'copies_url': '', 'missing': '',
-           'folds_groups': False,
+           'shows_members': False,
            'waiting': dyn.refresh_waiting or '', 'error': dyn.refresh_error or '',
            'refreshed': format_local(dyn.refreshed_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
            'trigger': _TRIGGER_WORDS.get(dyn.refresh_trigger, '')}
@@ -503,9 +578,10 @@ def _dynamic_page(cat, dyn, ctx: dict) -> dict:
     described = _searches([dyn], ctx['tz'], ctx['h24'], with_gone=True).get(dyn.id)
     out['lines'] = described['lines'] if described else None
     out['missing'] = auto_rules.missing_names(state, auto_rules.known_names([state]))
-    # With "Show group members as their own rows" off, the search answers a channel that is in
-    # a group with the group's row, and a category holds channels only.
-    out['folds_groups'] = 'showmembers' not in state.standing
+    # With "Show group members as their own rows" on, the category holds each channel by
+    # itself and a group only when it was added by hand; off, a group the search returns
+    # stands in for its channels (17.13).
+    out['shows_members'] = 'showmembers' in state.standing
     # Three counts: what it finds, with the copies put back, and with hidden channels too.
     wide = dynamic_categories.with_standing(state, show_hidden=True, show_duplicates=True)
     try:
@@ -713,7 +789,7 @@ def _build(cfg: dict, login_id=None) -> dict:
     dyn_rows = {}
     unrecorded = 0
     for row in rows:
-        if row.kind == output_feed.KIND_DYNAMIC:
+        if row.kind in output_feed.DYNAMIC_KINDS:
             # A search's channels are one item to the arrangement and one row each on a page.
             dyn_rows.setdefault(row.dynamic_category, []).append(row)
             continue
@@ -888,6 +964,7 @@ def category_context(cfg: dict, category_id: int, login_id=None):
 def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> dict:
     """category_context() for a category a search fills (17.14): every channel its search has
     matched, what fills it, and the order players get its channels in."""
+    from . import dynamic_categories
     ctx = build['ctx']
     dyn = OutputDynamicCategory.query.filter_by(category_id=cat.id).first()
     if dyn is None:
@@ -927,6 +1004,8 @@ def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> di
             'login': common['login'], 'name_max': NAME_MAX,
             'status_words': {k: list(v) for k, v in DYNAMIC_STATUS_WORDS.items()},
             'bar': bar,
+            # The channel groups the owner can add by hand (17.13).
+            'groups': [{'id': gid, 'name': name} for gid, name in dynamic_categories.addable_groups(cat.id)],
             'check': ({k: check[k] for k in ('job_id', 'name', 'state', 'schedule', 'profile_id', 'profiles',
                                              'check_profiles')} if check else None)}
     return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note='', boot=boot, fills=fills,

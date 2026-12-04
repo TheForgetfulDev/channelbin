@@ -369,6 +369,7 @@ def arrange_change_rows(change_id):
     _line, rows, total = found
     return jsonify({'success': True, 'total': total,
                     'rows': [{'name': r.name, 'kind': r.kind, 'reason': r.reason or '',
+                              'group': r.group_id is not None,
                               'label': dynamic_categories.CHANGE_WORDS.get(r.kind, r.kind)} for r in rows]})
 
 
@@ -386,6 +387,36 @@ def arrange_member_left_out(member_id):
         return jsonify({'error': 'Say whether the channel is left out'}), 400
     return _arranged(dynamic_categories.set_left_out, member_id, data['left_out'],
                      what=f'member {member_id} of category ' + '{category_id}: left out is {left_out}')
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/groups', methods=['POST'])
+def arrange_category_add_group(category_id):
+    """Put a channel group in a category a search fills, by hand (DESIGN-output-feed.md 17.13):
+    it plays as one channel with failover, and stays whatever the search finds until it is taken
+    out. Everyone's alone."""
+    from .. import dynamic_categories
+    data = request.get_json(silent=True) or {}
+    bad = _everyone_only(data)
+    if bad:
+        return bad
+    group_id = data.get('group_id')
+    if not isinstance(group_id, int) or isinstance(group_id, bool):
+        return jsonify({'error': 'Say which channel group to add'}), 400
+    return _arranged(dynamic_categories.add_group, category_id, group_id,
+                     what='the channel group "{group}" was added to the category "{name}"')
+
+
+@iptv_output_bp.route('/api/iptv-output/arrange/members/<int:member_id>/taken-out', methods=['POST'])
+def arrange_member_taken_out(member_id):
+    """Take a channel group the owner added by hand out of its category (17.13). It stays when
+    the category's search finds it too, which the answer says (`stays`). Everyone's alone. A
+    play of it is never cut (17.6)."""
+    from .. import dynamic_categories
+    bad = _everyone_only(request.get_json(silent=True) or {})
+    if bad:
+        return bad
+    return _arranged(dynamic_categories.remove_group, member_id,
+                     what='the channel group "{group}" was taken out of category {category_id}')
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/hidden', methods=['POST'])
@@ -449,9 +480,9 @@ def set_row(feed_id):
     if kind == output_feed.KIND_SPORTS:
         return jsonify({'error': 'A sports channel is turned on and off on its league\'s page '
                                  'in Sports Schedules'}), 400
-    if kind == output_feed.KIND_DYNAMIC:
-        return jsonify({'error': 'A search fills its category. Leave the channel out on the '
-                                 'category\'s page instead'}), 400
+    if kind in output_feed.DYNAMIC_KINDS:
+        return jsonify({'error': 'A search fills its category. Leave it out on the category\'s page '
+                                 'instead'}), 400
     if kind == output_feed.KIND_PIP and output_feed.pip_swapped(feed_id):
         return jsonify({'error': 'A swapped copy follows its channel. Turn it off with Swapped copy, under '
                                  'Picture-in-picture channels'}), 400

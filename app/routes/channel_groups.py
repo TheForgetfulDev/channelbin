@@ -9,7 +9,8 @@ from datetime import datetime
 from flask import Blueprint, render_template, request, jsonify, url_for, abort
 from sqlalchemy.orm import selectinload
 
-from .. import db, health_bands, channel_hiding, duplicate_streams, history_filter, output_feed, pip_channels
+from .. import (db, health_bands, channel_hiding, duplicate_streams, dynamic_categories, history_filter, output_feed,
+                pip_channels)
 from ..database import (
     Channel, ChannelGroup, ChannelGroupMember, ChannelEvent, ChannelTest, Tag,
     Recording, RecordingEvent, RecordingProfile, HealthCheckProfile, OnDemandTestJob,
@@ -2888,6 +2889,8 @@ def dissolve_group(group_id, ungrouped='Channel group "{group_name}" dissolved')
         # Group ids are reused: its place on the IPTV output and its id in a login's channel
         # list go with it (dev/changelog/1797).
         forget_items(feed_ids=[output_feed.feed_id_for_group(group_id)])
+        # And its place in every category a search fills (DESIGN-output-feed.md 17.12).
+        dynamic_categories.forget_groups([group_id])
         db.session.delete(g)  # membership rows go via the delete-orphan cascade
         # After the group delete, not before it: the memberships that protect these
         # channels only stop existing when that cascade flushes, and a recompute run one

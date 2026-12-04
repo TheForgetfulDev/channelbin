@@ -401,7 +401,8 @@ def _catchange_labels():
     """{`f.catchange` value: {'name', 'gone'}} for this visit's URL: what the chip of a dynamic
     IPTV output category's history link says, from the database and never the URL
     (dev/changelog/1870). `gone` is how many of the line's channels no longer exist, which the
-    count line says, since the search can only show the ones that do. A line that was pruned
+    count line says, since the search can only show the ones that do, and `groups` how many of
+    what it names are channel groups, which this search does not list. A line that was pruned
     is left out and the chip says so."""
     from ..channel_search import catchange_parts
     from ..database import Channel, OutputCategory, OutputCategoryChange, OutputCategoryChangeRow
@@ -418,6 +419,8 @@ def _catchange_labels():
         cat = db.session.get(OutputCategory, line.category_id)
         named = OutputCategoryChangeRow.query.filter_by(change_id=parts[0], kind=parts[1])
         total = named.count()
+        # A row that was a channel group keeps its group_id as that mark and nothing else.
+        groups = named.filter(OutputCategoryChangeRow.group_id.isnot(None)).count()
         there = (db.session.query(db.func.count(Channel.id))
                  .filter(Channel.id.in_(named.with_entities(OutputCategoryChangeRow.channel_id)
                                         .filter(OutputCategoryChangeRow.channel_id.isnot(None)).scalar_subquery()))
@@ -425,7 +428,7 @@ def _catchange_labels():
         out[value] = {'name': f"{cat.name if cat is not None else 'A category'}: "
                               f"{CHANGE_WORDS.get(parts[1], parts[1]).lower()}, "
                               f"{format_local(line.at, 'datetime')}",
-                      'gone': max(0, total - (there or 0)), 'total': total}
+                      'gone': max(0, total - groups - (there or 0)), 'total': total, 'groups': groups}
     return out
 
 
