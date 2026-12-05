@@ -17,7 +17,7 @@ const [, , DIR, REPO] = process.argv;
 const read = (f) => fs.readFileSync(`${DIR}/${f}`, 'utf8');
 const META = JSON.parse(read('meta.json'));
 
-function boot(page) {
+function boot(page, phone) {
   const html = read(`${page}.html`);
   const rows = JSON.parse(read(`${page}-rows.json`));
   const srcs = [...html.matchAll(/<script src="\/static\/js\/([\w.-]+\.js)"/g)].map((m) => m[1]);
@@ -59,7 +59,7 @@ function boot(page) {
         });
       };
       w.matchMedia = (query) => ({
-        media: query, matches: false, onchange: null,
+        media: query, matches: !!phone && /max-width:\s*960px/.test(query), onchange: null,
         addEventListener() {}, removeEventListener() {},
         addListener() {}, removeListener() {}, dispatchEvent() { return false; },
       });
@@ -69,14 +69,14 @@ function boot(page) {
   w.scrollTo = () => {};
   w.HTMLElement.prototype.scrollIntoView = () => {};
   w.eval(js.join('\n;\n'));
-  return { w, d: w.document, errors, calls, queued };
+  return { w, d: w.document, errors, calls, queued, rows };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const settle = async () => { for (let i = 0; i < 6; i += 1) await tick(); };
 
-async function run(page, scenarios) {
-  const s = boot(page);
+async function run(page, scenarios, phone) {
+  const s = boot(page, phone);
   const { w, d } = s;
   await settle();
   const click = (el) => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -122,7 +122,7 @@ const pageAct = (act) => async (c, obs) => {
 
 const select = (c, ids) => {
   ids.forEach((id) => {
-    const box = c.d.querySelector(`input[data-sel="${id}"]`);
+    const box = c.d.querySelector(`input[data-ssel="${id}"]`);
     box.checked = true;
     box.dispatchEvent(new c.w.Event('change', { bubbles: true }));
   });
@@ -165,7 +165,7 @@ result.sched = await run('sched', {
     await c.settle();
     obs.dialog = c.dialog();
     if (obs.dialog) await c.confirm();
-    obs.still_selected = Array.from(c.d.querySelectorAll('input[data-sel]:checked')).map((b) => Number(b.dataset.sel));
+    obs.still_selected = Array.from(c.d.querySelectorAll('input[data-ssel]:checked')).map((b) => Number(b.dataset.ssel));
   },
   remove_last_recording: async (c, obs) => {
     c.queued.push({
@@ -198,5 +198,210 @@ result.sched = await run('sched', {
   },
 });
 result.stuck = await run('stuck', { force_cancel: pageAct('force-cancel') });
+
+// The fold (dev/changelog/1893): a group holding one stream through two accounts with a third
+// as an auto backup, one stream twice on one account, one row with an auto backup, one alone.
+const F = META.fold.ids;
+const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
+const tableRow = (c, id) => c.d.querySelector(`#gd-tbody tr.gd-row[data-cid="${id}"]`);
+const flip = async (c, box, on) => {
+  box.checked = on;
+  box.dispatchEvent(new c.w.Event('change', { bubbles: true }));
+  await c.settle();
+};
+const lines = (c) => Array.from(c.d.querySelectorAll('.gd-copies .gd-copy:not(.gd-copy-h)')).map((el) => ({
+  account: text(el.querySelector('.acct-pill-name')),
+  name: text(el.querySelector('.gd-copy-name a')),
+  notes: Array.from(el.querySelectorAll('.gd-note, .gd-dup')).map(text),
+  badges: Array.from(el.querySelectorAll('.gd-copy-name .badge')).map(text),
+  row: el.dataset.copy ? Number(el.dataset.copy) : null,
+  other: el.dataset.other ? Number(el.dataset.other) : null,
+  switches: Array.from(el.querySelectorAll('input[type=checkbox]')).map((b) => (
+    b.dataset.part ? `part:${b.dataset.part}:${b.checked}` : `backup:${b.dataset.apart}:${b.checked}`)),
+  menu: !!el.querySelector('[data-rowmenu]'),
+}));
+const openRow = async (c, id) => {
+  if (tableRow(c, id).classList.contains('expanded')) return;
+  c.click(tableRow(c, id).querySelector('.gd-caret'));
+  await c.settle();
+};
+const closeRow = async (c, id) => {
+  if (!tableRow(c, id).classList.contains('expanded')) return;
+  c.click(tableRow(c, id).querySelector('.gd-caret'));
+  await c.settle();
+};
+const menuItems = async (c, trigger) => {
+  c.click(trigger);
+  await c.settle();
+  const items = Array.from(c.d.querySelectorAll('.gd-rowmenu .menu-item')).map(text);
+  c.click(c.d.body);
+  await c.settle();
+  return items;
+};
+
+result.fold = await run('fold', {
+  list: async (c, obs) => {
+    obs.names = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-c-name .gd-name-link')).map(text);
+    obs.count = text(c.d.getElementById('gd-chan-count'));
+    obs.count_tip = c.d.getElementById('gd-chan-count').getAttribute('data-tip');
+    obs.showing = text(c.d.getElementById('gd-row-count'));
+    obs.lead = text(c.d.getElementById('gd-lead-count'));
+    obs.sorted = text(c.d.querySelector('#gd-thead th.sorted'));
+    const fox = tableRow(c, F.fox_b);
+    obs.fox = {
+      href: fox.querySelector('.gd-c-name .gd-name-link').getAttribute('href'),
+      sub: text(fox.querySelector('.gd-name-sub')),
+      pill: text(fox.querySelector('.gd-acct-pill .acct-pill-name')),
+      more: text(fox.querySelector('.gd-acct-more')),
+      more_tip: fox.querySelector('.gd-acct-more').getAttribute('data-tip'),
+      rec: { mixed: !!fox.querySelector('td.gd-c-part.has-count .switch.mixed input[data-spart="rec"]'),
+        count: text(fox.querySelector('.gd-part-count')),
+        checked: fox.querySelector('input[data-spart="rec"]').checked },
+      test: { mixed: fox.querySelector('input[data-spart="test"]').closest('.switch').classList.contains('mixed'),
+        checked: fox.querySelector('input[data-spart="test"]').checked },
+      row_ids: Array.from(c.d.querySelectorAll(`#gd-tbody tr.gd-row[data-cid="${F.fox_a}"]`)).length,
+    };
+    const news = tableRow(c, F.news_1);
+    obs.news = { sub: text(news.querySelector('.gd-name-sub')), dup: text(news.querySelector('.gd-dup')),
+      more: text(news.querySelector('.gd-acct-more')) };
+    const zed = tableRow(c, F.zed);
+    obs.zed = { plain: !!zed.querySelector('input[data-part="rec"]'), spart: !!zed.querySelector('input[data-spart]'),
+      more: text(zed.querySelector('.gd-acct-more')), caret: !!zed.querySelector('.gd-caret') };
+    const solo = tableRow(c, F.solo);
+    obs.solo = { more: text(solo.querySelector('.gd-acct-more')), sub: text(solo.querySelector('.gd-name-sub')) };
+    const banner = c.d.getElementById('gd-dup-banner');
+    obs.banner = banner.style.display === 'none' ? null : text(banner.querySelector('.notice-banner-title'));
+    obs.kebab_dedup_disabled = c.d.getElementById('gd-kebab-dedup').disabled;
+  },
+  opened: async (c, obs) => {
+    await openRow(c, F.fox_b);
+    obs.lede = text(c.d.querySelector('.gd-copies-lede'));
+    obs.lines = lines(c);
+    obs.line_menu = await menuItems(c, c.d.querySelector(`.gd-copies [data-rowmenu="${F.fox_a}"]`));
+    obs.row_menu = await menuItems(c, tableRow(c, F.fox_b).querySelector('.gd-c-acts [data-rowmenu]'));
+    await closeRow(c, F.fox_b);
+    await openRow(c, F.news_1);
+    obs.news_lines = lines(c);
+    obs.news_line_menu = await menuItems(c, c.d.querySelector(`.gd-copies [data-rowmenu="${F.news_2}"]`));
+    await closeRow(c, F.news_1);
+  },
+  row_switch: async (c, obs) => {
+    await flip(c, tableRow(c, F.fox_b).querySelector('input[data-spart="rec"]'), true);
+  },
+  line_switch: async (c, obs) => {
+    await openRow(c, F.fox_b);
+    await flip(c, c.d.querySelector(`.gd-copies input[data-part="rec"][data-cid="${F.fox_a}"]`), true);
+  },
+  backup_off: async (c, obs) => {
+    await openRow(c, F.fox_b);
+    await flip(c, c.d.querySelector(`.gd-copies input[data-apart][data-acid="${F.fox_c}"]`), false);
+    obs.still_open = tableRow(c, F.fox_b).classList.contains('expanded');
+    await closeRow(c, F.fox_b);
+  },
+  remove_channel: async (c, obs) => {
+    c.click(tableRow(c, F.fox_b).querySelector('.gd-c-acts [data-rowmenu]'));
+    await c.settle();
+    c.click(c.d.querySelector('.gd-rowmenu [data-rowact="remove-stream"]'));
+    await c.settle();
+    obs.dialog = c.dialog();
+    if (obs.dialog) await c.confirm();
+  },
+  select_channel: async (c, obs) => {
+    await flip(c, tableRow(c, F.fox_b).querySelector('input[data-ssel]'), true);
+    obs.count = text(c.d.getElementById('gd-sel-count'));
+    obs.test_btn = text(c.d.getElementById('gd-test-selected'));
+    await flip(c, c.d.getElementById('gd-select-all'), true);
+    obs.all = text(c.d.getElementById('gd-sel-count'));
+    c.click(c.d.getElementById('gd-bulk-remove'));
+    await c.settle();
+    obs.dialog = c.dialog();
+    c.d.querySelectorAll('.modal').forEach((m) => (m.closeModal ? m.closeModal() : m.remove()));
+    c.click(c.d.getElementById('gd-clear-selection'));
+    await c.settle();
+  },
+  show_duplicates: async (c, obs) => {
+    c.click(c.d.querySelector('#gd-dup-banner [data-review="dup"]'));
+    await c.settle();
+    obs.names = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-c-name .gd-name-link')).map(text);
+    obs.showing = text(c.d.getElementById('gd-row-count'));
+    obs.chips = Array.from(c.d.querySelectorAll('#gd-filter-chips .chip.active-filter')).map(text);
+    c.click(c.d.querySelector('#gd-dup-banner [data-act="dedup"]'));
+    await c.settle();
+    const m = c.top();
+    obs.dedup = m ? { title: text(m.querySelector('.modal-head h2')), body: text(m.querySelector('.modal-body')) } : null;
+  },
+});
+// What the server would send next, edited in place: the page re-reads it after any switch.
+const reread = async (c) => {
+  await openRow(c, F.zed);
+  const box = c.d.querySelector(`.gd-copies input[data-part="test"][data-cid="${F.zed}"]`);
+  await flip(c, box, !box.checked);
+  await closeRow(c, F.zed);
+};
+result.fold_changes = await run('fold', {
+  // A copy behind the row (not the one its facts are drawn from) is missing and carries an
+  // EPG id of its own.
+  a_copys_warning: async (c, obs) => {
+    const row = (id) => c.rows.rows.find((r) => r.channel_id === id);
+    Object.assign(row(F.fox_a), { lifecycle: 'missing', lifecycle_date: '2026-11-01', epg_channel_id: 'fox.one' });
+    row(F.fox_b).epg_channel_id = 'FOX1.us';
+    await reread(c);
+    const fox = tableRow(c, F.fox_b);
+    obs.row_badges = Array.from(fox.querySelectorAll('.gd-c-name .badge')).map(text);
+    await openRow(c, F.fox_b);
+    obs.lines = lines(c).map((ln) => ({ account: ln.account, notes: ln.notes, badges: ln.badges }));
+    await closeRow(c, F.fox_b);
+  },
+  // A selected channel gains a row (an auto backup turned off): it stays selected, whole.
+  selection_follows_the_channel: async (c, obs) => {
+    await flip(c, tableRow(c, F.fox_b).querySelector('input[data-ssel]'), true);
+    const base = c.rows.rows.find((r) => r.channel_id === F.fox_b);
+    c.rows.rows.push({ ...base, channel_id: F.fox_c, channel_name: 'Fox 1 Cellar', account_id: 9999,
+      account_name: 'Cellar', recording_enabled: false, test_enabled: false, position: 9, is_best: false });
+    delete c.rows.others[String(base.stream)];
+    await reread(c);
+    obs.count = text(c.d.getElementById('gd-sel-count'));
+    obs.box = tableRow(c, F.fox_b).querySelector('input[data-ssel]').checked;
+    const before = c.calls.length;
+    c.click(c.d.getElementById('gd-bulk-remove'));
+    await c.settle();
+    obs.dialog = c.dialog();
+    await c.confirm();
+    obs.removed = c.calls.slice(before).filter((x) => x.url.endsWith('/members/remove')).map((x) => x.body.channel_ids);
+  },
+});
+result.fold_filter = await run('fold', {
+  // The Account filter's counts count channels, and "is not" drops a channel that is on the
+  // account at all.
+  account_is_not: async (c, obs) => {
+    const menu = c.d.getElementById('gd-filter-menu');
+    c.click(menu.querySelector('[data-fdim="account"]'));
+    await c.settle();
+    obs.counts = Array.from(menu.querySelectorAll('.fb-val-row')).map((el) => (
+      [text(el.querySelector('.fb-lbl')), text(el.querySelector('.fb-n'))]));
+    c.click(menu.querySelector(`[data-fdim="account"][data-fval="${META.fold.accounts.attic}"][data-fop="not"]`));
+    await c.settle();
+    obs.names = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-c-name .gd-name-link')).map(text);
+    obs.chips = Array.from(c.d.querySelectorAll('#gd-filter-chips .chip.active-filter')).map(text);
+  },
+});
+result.fold_phone = await run('fold', {
+  cards: async (c, obs) => {
+    obs.names = Array.from(c.d.querySelectorAll('#gd-list .gm-card .gm-name')).map(text);
+    obs.count = text(c.d.getElementById('gd-chan-count'));
+    obs.sort_chip = text(c.d.getElementById('gd-chip-sort'));
+    const fox = c.d.querySelector(`#gd-list .gm-card[data-cid="${F.fox_b}"]`);
+    obs.fox = { parts: Array.from(fox.querySelectorAll('.gm-part')).map(text),
+      mixed: fox.querySelectorAll('.switch.mixed').length, more: text(fox.querySelector('.gd-acct-more')),
+      sub: text(fox.querySelector('.gd-name-sub')), open: text(fox.querySelector('[data-expand]')) };
+    c.click(fox.querySelector('[data-expand]'));
+    await c.settle();
+    const opened = c.d.querySelector(`#gd-list .gm-card[data-cid="${F.fox_b}"]`);
+    obs.copies = Array.from(opened.querySelectorAll('.gm-copy')).map((el) => ({
+      account: text(el.querySelector('.acct-pill-name')), name: text(el.querySelector('.gm-copy-name')),
+      notes: Array.from(el.querySelectorAll('.gd-note')).map(text),
+      switches: el.querySelectorAll('input[type=checkbox]').length }));
+  },
+}, true);
 process.stdout.write(JSON.stringify(result));
 process.exit(0);

@@ -19,6 +19,10 @@
        match:  (row, v) => bool,              // the ONE predicate for this dimension
        available: () => bool }                // optional; false hides it from the menu
 
+   The number beside a value counts rows. A page whose list entry stands for several rows
+   (a channel on several accounts) passes `opts.tally(pred)`: how many of its entries have
+   a row `pred` accepts.
+
    Values are strings - they make a round trip through a `data-` attribute, which has no
    other type. Values inside one dimension OR together and different dimensions AND,
    which is the only sensible reading of "Status is Fail, Warn" beside "Account is A".
@@ -44,6 +48,7 @@ function createFilterBar(opts) {
   const menuEl = opts.menuEl;
   const dims = opts.dims || [];
   const rowsOf = opts.rows || (() => []);
+  const tally = opts.tally || ((pred) => (rowsOf() || []).filter(pred).length);
   const onChange = opts.onChange || (() => {});
 
   // { dimKey: Map(value -> 'is' | 'not') }. Empty is the nothing-active state, and it is also what the
@@ -181,10 +186,9 @@ function createFilterBar(opts) {
     // Counted against every row the caller owns, not against what the other filters have
     // already hidden: the number says how many rows carry this value, which is the
     // question being asked while choosing one.
-    const rows = rowsOf() || [];
     return back + vals.map(o => {
       const op = opOf(d.k, o.v);
-      const n = rows.filter(r => d.match(r, o.v)).length;
+      const n = tally(r => d.match(r, o.v));
       return `<div class="fb-val-row"><button class="menu-item fb-val${op ? ` on${op === 'not' ? ' neg' : ''}` : ''}" ` +
         `type="button" data-fdim="${escHtml(d.k)}" data-fval="${escHtml(o.v)}" aria-pressed="${!!op}">` +
         `<span class="fb-tick" aria-hidden="true">${op === 'is' ? icon('ok') : ''}</span>` +

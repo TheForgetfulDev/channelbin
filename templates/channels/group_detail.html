@@ -76,11 +76,11 @@
        through to. #}
     <p class="gd-sub-lead">
       {% if is_stored and records %}
-      A channel group of {{ payload.total }} feed{{ 's' if payload.total != 1 else '' }} that records with failover,
-      and tests those same feeds on its health check's schedule.
+      A channel group of <span id="gd-lead-count">{{ payload.channel_total }} channel{{ 's' if payload.channel_total != 1 else '' }}</span> that records with failover,
+      and tests them on its health check's schedule.
       {% elif is_stored %}
-      A channel group of {{ payload.total }} feed{{ 's' if payload.total != 1 else '' }} with no member enabled for
-      recording, so nothing records from it yet - it is a health check, testing those feeds on its
+      A channel group of <span id="gd-lead-count">{{ payload.channel_total }} channel{{ 's' if payload.channel_total != 1 else '' }}</span> with no member enabled for
+      recording, so nothing records from it yet - it is a health check, testing them on its
       schedule. Turning Recording on for a member is what promotes it.
       {% else %}
       {{ system_check_sentence }} Its list follows your <a href="{{ url_for('guide.guide') }}">TV Guide</a>
@@ -140,10 +140,10 @@
    went on claiming a member was unmonitored after its Health check switch was turned back
    on, until the page was reloaded. Same contract as every banner above it now. #}
 <div class="notice notice-warn" id="gd-unmonitored-banner" style="display:none;"></div>
-{# Every duplicate set - the same stream URL, or the same channel through a provider - in
-   one banner (DESIGN-account-providers.md §9, dev/changelog/1175). Sole updater is
-   renderDupBanner() in group-detail.js, so the load-time and post-refresh states cannot
-   drift apart. #}
+{# A channel held twice on ONE account, the one kind of copy that is still a duplicate
+   (dev/changelog/1893); a copy on another account is the same channel on one row. Sole
+   updater is renderDupBanner() in group-detail.js, so the load-time and post-refresh states
+   cannot drift apart. #}
 <div id="gd-dup-banner" class="notice-banner" style="display:none;"></div>
 {# Members their account's last sync did not list (DESIGN-channel-successors.md section 9).
    Sole updater is renderStrandedBanner() in group-detail.js, same contract as above. #}
@@ -266,7 +266,7 @@
         <button class="menu-item" data-act="clone">Clone</button>
         {% endif %}
         <button class="menu-item" data-act="dedup" id="gd-kebab-dedup"
-                {{ 'disabled' if is_system or not payload.dup_groups else '' }}>Remove duplicates&hellip;</button>
+                {{ 'disabled' if is_system or not payload.repeat_rows else '' }}>Remove duplicates&hellip;</button>
         <button class="menu-item" data-act="delete-missing" id="gd-kebab-missing"
                 {{ 'disabled' if not payload.missing_channels else '' }}>Delete missing channels&hellip;</button>
         <div class="sep"></div>
@@ -426,6 +426,8 @@ window.GROUP_DETAIL = {
   dupGroups: {{ payload.dup_groups | tojson }},
   missingChannels: {{ payload.missing_channels | tojson }},
   stranded: {{ payload.stranded | tojson }},
+  others: {{ payload.others | tojson }},
+  bringsCopies: {{ 'true' if payload.brings_copies else 'false' }},
   replacementsUrl: {{ url_for('replacements.review_page', group=group.id) | tojson }},
   missingPreviewUrl: {{ url_for('channels.missing_delete_preview') | tojson }},
   missingDeleteUrl: {{ url_for('channels.missing_delete') | tojson }},

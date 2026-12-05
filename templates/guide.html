@@ -252,7 +252,7 @@
             <div class="guide-channel-meta">
               {% if row.is_group %}
               <span class="qbadge guide-group-badge tip-plain" data-channel-id="{{ row.dom_id }}"
-                    data-tip="Channel group - records from the best of {{ row.member_count }} feeds">{{ icon('group') }}{{ row.member_count }}</span>
+                    data-tip="Channel group - records from the best of {{ row.member_count }} channel{{ 's' if row.member_count != 1 else '' }}">{{ icon('group') }}{{ row.member_count }}</span>
               {% endif %}
               <span class="guide-lifecycle-badge" data-channel-id="{{ row.dom_id }}"></span>
               {% if row.notes %}<span class="note-indicator tip-plain" data-tip="{{ row.notes }}">{{ icon('note') }}</span>{% endif %}

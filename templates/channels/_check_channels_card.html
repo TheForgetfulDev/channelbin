@@ -7,7 +7,7 @@
      facet-gated and user-customizable via the Columns popover. #}
   <div class="card" data-section="channels">
     <div class="card-head">
-      <h2>Channels<span class="cnt" id="gd-chan-count">{{ payload.total }}</span></h2>
+      <h2>Channels<span class="cnt" id="gd-chan-count">{{ payload.channel_total if payload.channel_total is defined else payload.total }}</span></h2>
       <div class="card-head-actions">
         {% if is_stored and not is_system and payload.total > 0 %}
         <button class="btn btn-primary btn-sm gd-phone-hide" data-act="suggest"

@@ -489,7 +489,8 @@ function icon(name, cls = '') {
 // `a` is {name, color, url}: a link to the account page when `url` is given, and a plain pill
 // when it is not (a pill inside a radio label, where a link would steal the click).
 function accountPill(a) {
-  const inner = `<span class="acct-dot" style="background: ${escHtml(a.color || 'var(--text-faint)')}"></span>${escHtml(a.name)}`;
+  const inner = `<span class="acct-dot" style="background: ${escHtml(a.color || 'var(--text-faint)')}"></span>` +
+    `<span class="acct-pill-name">${escHtml(a.name)}</span>`;
   return a.url ? `<a class="ch-pill acct-pill" href="${escHtml(a.url)}">${inner}</a>`
     : `<span class="ch-pill acct-pill">${inner}</span>`;
 }

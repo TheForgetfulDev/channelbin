@@ -404,13 +404,6 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .notice-banner-ok .notice-banner-sub { color: var(--text); }
 .notice-banner-ok .btn { background: var(--ok); border-color: var(--ok); color: var(--accent-contrast); }
 .notice-banner-ok .btn:hover { background: var(--ok); filter: brightness(1.1); }
-.notice-banner-muted {
-  padding: 0.4rem 0.7rem;
-  font-size: var(--fs-sm);
-  color: var(--text-muted);
-}
-.notice-banner-muted .notice-banner-title { font-weight: 400; }
-
 /* ── Mobile breakpoint (≤960px) ────────────────────────────────────── */
 @media (max-width: 960px) {
 /* Modals */
@@ -1568,6 +1561,9 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .ch-pill:hover, .rows .row:hover .ch-pill { background: var(--bg3); text-decoration: none; }
 .ch-pill .acct-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .ch-pill.acct-pill { padding: 1px 9px; }
+/* The name is an element of its own so a pill a page clamps (a max-width and nowrap on the
+   pill) ends in an ellipsis; a pill nothing clamps is drawn as before. */
+.acct-pill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* A channel's name as a link inside running text, beside its account pill: the text's own color,
    the accent on hover (the IPTV Output page, a game's listings dialog). */
 .name-link { color: inherit; }
@@ -2584,6 +2580,11 @@ body.actbar-on #app-toast { bottom: 78px; }
 }
 .switch input:checked + .knob { background: var(--accent-soft); border-color: var(--accent); }
 .switch input:checked + .knob::after { transform: translateX(16px); background: var(--accent); }
+/* Half on: a switch that stands for several things which do not agree (a channel on
+   several accounts, DESIGN.md 3.13). The knob sits in the middle. It is still a live
+   control, and what a click does is the page's to say in the switch's tooltip. */
+.switch.mixed .knob { border-color: var(--accent); border-style: dashed; }
+.switch.mixed .knob::after { transform: translateX(8px); background: var(--accent); }
 /* A switch the page cannot move must not look like one it can (the dead-knob class
    DESIGN.md 11.2 names): dimmed, a not-allowed cursor, and an on-but-locked switch
    still reads as on. On the component, never per page - a page-local rule once
@@ -2898,6 +2899,17 @@ body.actbar-on #app-toast { bottom: 78px; }
 th.gd-c-part { text-align: center; }
 .gd-part { display: inline-flex; align-items: center; justify-content: center; }
 .gd-part .switch { transform: scale(.78); }
+/* "3 of 4" hangs under a half-on switch, out of the cell's layout, so the switch is laid
+   out exactly as a plain one and sits level with the switch beside it. The cell keeps the
+   count's height free above and below: the table's own 8px, plus the count's 14px. A
+   count stacked in the flow with the switch left it 3px off its neighbor
+   (dev/changelog/1892). */
+.gd-table td.gd-c-part.has-count { padding-top: 22px; padding-bottom: 22px; }
+.gd-c-part.has-count .gd-part { position: relative; }
+.gd-part-count {
+  position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+  line-height: 14px; font-size: var(--fs-2xs); color: var(--text-faint); white-space: nowrap;
+}
 /* The per-member warning pill. It sits with the other row flags beside the channel name,
    where every other per-member fact already lives; a member can carry more than one. */
 .gd-offpill { cursor: help; }
@@ -2932,6 +2944,35 @@ th.gd-c-part { text-align: center; }
 .gd-acct { display: inline-flex; align-items: center; gap: 6px; max-width: 140px; vertical-align: bottom; }
 .gd-acct .acct-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .gd-acct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A channel's row (dev/changelog/1893): the account a recording starts on as a pill, and
+   under it how many more accounts carry the channel, so the column is never wider than
+   one pill. */
+.gd-accts { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.gd-acct-pill { display: inline-flex; align-items: center; min-width: 0; }
+.gd-acct-pill .acct-pill { max-width: 140px; white-space: nowrap; cursor: default; }
+.gd-acct-more { font-size: var(--fs-xs); color: var(--text-muted); white-space: nowrap; padding-left: 2px; }
+/* The line under a channel's name. DUP: a channel held twice on one account, as warning
+   text, not a pill. Then the other names the stream is listed under on other accounts. */
+.gd-name-sub { line-height: 1.3; font-size: var(--fs-2xs); color: var(--text-faint); }
+.gd-dup { font-size: var(--fs-2xs); font-weight: 700; letter-spacing: .04em; color: var(--warn); }
+.gd-name-sep { margin: 0 5px; }
+/* The accounts a channel is on, opened under its row. One grid per line, so every track is
+   a fixed length or fr and the head and the lines cannot slide apart. */
+.gd-copies { padding: 12px 16px 12px 52px; border-bottom: 1px solid var(--border-soft); }
+.gd-copies-lede { font-size: var(--fs-sm); color: var(--text-muted); margin-bottom: 8px; }
+.gd-copy {
+  display: grid; grid-template-columns: 150px minmax(0, 1fr) 74px 74px 96px 64px 96px 132px;
+  align-items: center; gap: 0 12px; padding: 7px 0; border-top: 1px solid var(--border-soft);
+}
+.gd-copy-h {
+  border-top: none; padding: 0 0 5px; font-size: var(--fs-2xs); text-transform: uppercase;
+  letter-spacing: .05em; color: var(--text-faint);
+}
+.gd-copy-acct { min-width: 0; }
+.gd-copy-acct .acct-pill { max-width: 100%; white-space: nowrap; cursor: default; }
+.gd-copy-name { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.gd-copy-part { text-align: center; }
+.gd-copy-acts { text-align: right; }
 .gd-name-link { color: var(--text); }
 .gd-row:hover .gd-name-link { text-decoration: underline; text-underline-offset: 2px; }
 .gd-name-link:hover { color: var(--accent-text); }
@@ -3222,6 +3263,20 @@ th.gd-c-part { text-align: center; }
 }
 .gm-part:last-child { border-bottom: none; }
 .gm-part-lbl { font-size: var(--fs-sm); color: var(--text); }
+/* Beside a card's switch label: "3 of 4" for a channel on several accounts. */
+.gm-part-count { font-size: var(--fs-xs); color: var(--text-faint); margin-left: 6px; }
+/* A card's accounts: the pill and "+N more" under the name, and inside its opened Info one
+   small card an account. A card drawn for room on a desktop keeps the table's lines, which
+   start at the card's own edge. */
+.gm-accts { margin-top: 4px; }
+.gm-accts .gd-acct-pill .acct-pill { max-width: 100%; }
+.gm-drawer .gd-copies { padding: 0 0 10px; border-bottom: none; }
+.gm-copies { margin-bottom: 10px; }
+.gm-copies-h { font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .05em; color: var(--text-faint); margin-bottom: 6px; }
+.gm-copy { border: 1px solid var(--border-soft); border-radius: var(--radius-sm); padding: 9px 10px; margin-bottom: 7px; background: var(--bg0); }
+.gm-copy-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.gm-copy-top .acct-pill { cursor: default; }
+.gm-copy-name { flex: 1; min-width: 0; }
 
 /* .btn's own background is --bg2 and so is .gm-card's, so these buttons were painted
    the same color as the surface they sit on and only their border said they were

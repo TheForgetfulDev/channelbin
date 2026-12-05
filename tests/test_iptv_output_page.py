@@ -604,14 +604,14 @@ class RecentPlaysLinkTests(_PageCase):
         recent = self.add_play(FEED_PLAY_ENDED, channel_id=self.alpha.id, channel_name='Alpha',
                                account_id=self.account.id)
         self.assertRegex(recent, r'Played <a class="name-link" href="/channels/%d">Alpha</a>'
-                                 r'<a class="ch-pill acct-pill" href="/accounts/%d">.*?Acct</a> for 10m'
+                                 r'<a class="ch-pill acct-pill" href="/accounts/%d">.*?Acct</span></a> for 10m'
                          % (self.alpha.id, self.account.id))
 
     def test_a_redirect_links_its_channel_and_its_account(self):
         recent = self.add_play(FEED_PLAY_REDIRECTED, channel_id=self.beta.id, channel_name='Beta',
                                account_id=self.other.id)
         self.assertRegex(recent, r'To <a class="name-link" href="/channels/%d">Beta</a>'
-                                 r'<a class="ch-pill acct-pill" href="/accounts/%d">.*?Other</a>\. ChannelBin'
+                                 r'<a class="ch-pill acct-pill" href="/accounts/%d">.*?Other</span></a>\. ChannelBin'
                          % (self.beta.id, self.other.id))
 
     def test_a_deleted_channel_is_text_and_its_account_still_named(self):

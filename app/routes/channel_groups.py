@@ -33,6 +33,7 @@ from ..accounts import (
 )
 from ..channel_groups import (
     blocked_account_ids_now, effective_score, rank_members, suggest_candidates, group_reference_key,
+    channel_counts, stream_candidates, stream_count,
     derived_reference_key, lock_ranking_ids, resolution_pixels,
     classify_group_formats, group_format_outliers, format_key, format_label,
     member_channels, recording_members, test_member_ids, pick_best_member,
@@ -576,8 +577,12 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
         'health_score': hscore, 'health_cls': health_cls, 'health_label': health_label,
         'health_set': health_set, 'health_n': g.health_score_sample_count,
         'attached_checks': [check] if check is not None else [],
-        'members': members, 'member_count': len(members),
-        'recording_count': view['active_count'], 'disabled_count': view['disabled_count'],
+        # Counted in channels, as the group's own page counts them: a provider stream once,
+        # however many accounts' rows of it are members (dev/changelog/1893).
+        'members': members, 'member_count': stream_count(view['members']),
+        'recording_count': stream_count(ch for ch in view['members']
+                                        if ch.id in view['recording_ids']),
+        'disabled_count': view['disabled_count'],
         # What the Mixed format badge's tooltip names: the pin, and each member off it.
         'format_warning': {
             'lock_label': format_label(g.locked_format_key),
@@ -634,7 +639,7 @@ def _system_group_row(g, latest_by_channel, channels, disabled_ids, job, tests_b
         'health_score': None, 'health_cls': health_cls, 'health_label': health_label,
         'health_set': [f'st-{health_cls}'], 'health_n': 0,
         'attached_checks': [check] if check is not None else [],
-        'members': members, 'member_count': len(members),
+        'members': members, 'member_count': stream_count(ranked),
         'recording_count': 0, 'disabled_count': len(disabled_ids),
         'format_warning': None, 'unmonitored_count': 0,
         'reference_label': None, 'locked': False, 'best_active': None,
@@ -1130,6 +1135,43 @@ def test_source_map(latest, is_own):
     return out
 
 
+def _auto_backups(group, channels, latest_any, cfg, streak_threshold):
+    """{stream key: [copy, ...]} for the page's "auto backup" lines: each member stream's
+    row on an account that holds no row of it in `group`, one an account, which the group
+    falls back to while it records the stream (DESIGN-provider-streams.md 8.1). Asked of
+    channel_groups.stream_candidates(), the one place a group's copies are gathered, with
+    every member row whatever its switches, so the page lists what a recording would be
+    handed and nothing else: no copy while `recording.use_stream_copies` is off, none on
+    an account under a block right now. Keyed by str(stream key), a JSON object's key.
+
+    A fixed handful of queries however many members: the streams' rows, the narrowing,
+    and the copies' accounts."""
+    from ..database import Account
+    # A copy of the map: stream_candidates() fills in each copy's entry, and the caller's
+    # map is the one the rows and the lock facts are read from.
+    streams = stream_candidates(group, channels, dict(latest_any), cfg,
+                                streak_threshold=streak_threshold)
+    copies = [ch for ch in streams.channels if ch.id in streams.brought]
+    if not copies:
+        return {}
+    accounts = {a.id: a for a in
+                Account.query.filter(Account.id.in_({ch.account_id for ch in copies}))}
+    out = {}
+    for ch in copies:
+        account = accounts.get(ch.account_id)
+        out.setdefault(str(duplicate_streams.row_key(ch)), []).append({
+            'channel_id': ch.id,
+            'channel_name': ch.name,
+            'account_id': ch.account_id,
+            'account_name': account.name if account is not None else '',
+            'account_color': account.color if account is not None else None,
+            'health_score': ch.health_score,
+            'manual_health_adjustment': ch.manual_health_adjustment,
+            'health_score_sample_count': ch.health_score_sample_count,
+        })
+    return out
+
+
 def group_detail_rows(group, job):
     """Member rows + tallies + duplicate sets for the unified detail page.
 
@@ -1281,6 +1323,22 @@ def group_detail_rows(group, job):
     from ..stream_tests import coverage
     covered = coverage(channels, latest)
 
+    # The page draws one row per provider stream (dev/changelog/1893), so each member row
+    # says which stream it is and when it joined the group: the row is named after the
+    # copy that joined first, a name no switch moves.
+    from ..recording_copies import enabled as copies_enabled
+    position_by_channel = {m.channel_id: m.position for m in memberships} if stored else {}
+    brings_copies = stored and copies_enabled(cfg)
+    # Member rows past the first of one stream on one account: the same stream through the
+    # same connection, which is the one kind of copy the page still calls a duplicate.
+    held, repeat_rows = set(), 0
+    for ch in channels:
+        key = (duplicate_streams.row_key(ch), ch.account_id)
+        repeat_rows += key in held
+        held.add(key)
+    others = (_auto_backups(group, channels, latest_any, cfg, streak_threshold)
+              if brings_copies else {})
+
     rows = [
         _channel_result_row(
             ch, latest.get(ch.id), test_duration, dup_titles, covered,
@@ -1312,8 +1370,10 @@ def group_detail_rows(group, job):
             # 4K variant, a backup - and the two tags that live in program titles rather than
             # channel names correctly offer nothing here.
             tags=tags_matching(all_tags, ch.name),
-            # 'lead', 'extra' or None - the Duplicates filter's value and the badge's gate.
+            # 'lead', 'extra' or None: which copy of its duplicate set the row is.
             dup_role=dup_role.get(ch.id),
+            stream=duplicate_streams.row_key(ch),
+            position=position_by_channel.get(ch.id),
         )
         for ch in channels
     ]
@@ -1340,6 +1400,12 @@ def group_detail_rows(group, job):
         'stranded': {str(cid): view for cid, view in stranded.items()},
         'counts': counts,
         'total': len(channel_ids),
+        # `total` is member rows; a channel on several accounts is one channel.
+        'channel_total': stream_count(channels),
+        # The auto backup lines by stream, and whether the group brings copies at all.
+        'others': others,
+        'brings_copies': brings_copies,
+        'repeat_rows': repeat_rows,
         'reference_key': ref_key,
         'reference_label': format_label(ref_key) if ref_key else None,
         # The LOCK, which is not always the effective reference: an unlocked group still
@@ -1901,9 +1967,10 @@ def list_groups():
     groups = (ChannelGroup.query
               .filter_by(is_system=False)
               .order_by(db.func.lower(ChannelGroup.name)).all())
+    counts = channel_counts(g.id for g in groups)
     return jsonify({'groups': [
         {'id': g.id, 'name': g.name, 'format_strategy': g.format_strategy,
-         'member_count': len(g.memberships), 'in_guide': g.in_guide,
+         'member_count': counts[g.id].channels, 'in_guide': g.in_guide,
          'delete_at': iso_or_none(g.delete_at)}
         for g in groups
     ]})
@@ -2019,11 +2086,27 @@ def set_group_delete_at(group_id):
 
 @channel_groups_bp.route('/api/channel-groups/<int:group_id>/members', methods=['POST'])
 def add_members(group_id):
+    """Add channels to a group. A new row starts with Recording off and Health check on.
+
+    `recording_enabled` / `test_enabled` (optional booleans) are the person's answer for
+    the rows this request adds, written through set_participation() in the add's own unit
+    so each is logged like any other move of a switch. The group page sends both false
+    when an auto backup account is turned off: the answer "this group stays off that
+    account for this channel" needs a member row to be stored on (dev/changelog/1893).
+    Recording on needs no gate here, as on the participation routes: on only adds to the
+    set a recording chooses from."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
 
     data = request.get_json(silent=True) or {}
+    switches = {}
+    for field in PARTICIPATION_FIELDS:
+        if data.get(field) is None:
+            continue
+        if not isinstance(data[field], bool):
+            return jsonify({'error': f'{field} must be true or false'}), 400
+        switches[field] = data[field]
     channels, err = _load_channels_or_error(data.get('channel_ids'))
     if err:
         return err
@@ -2049,11 +2132,18 @@ def add_members(group_id):
         chans = Channel.query.filter(Channel.id.in_(new_ids)).all()
         next_pos = max((m.position for m in g.memberships), default=-1) + 1
         by_id = {ch.id: ch for ch in chans}
-        for idx, cid in enumerate(new_ids):
-            db.session.add(ChannelGroupMember(group_id=g.id, channel_id=cid,
-                                              position=next_pos + idx))
+        added = [ChannelGroupMember(group_id=g.id, channel_id=cid, position=next_pos + idx)
+                 for idx, cid in enumerate(new_ids)]
+        db.session.add_all(added)
         _grouping_events([by_id[cid] for cid in new_ids], g,
                          CHANNEL_GROUPED, 'Added to channel group "{group_name}"')
+        if switches:
+            # After the flush, so each new row holds its column defaults and a value that
+            # matches one is the no-op set_participation() logs nothing for.
+            db.session.flush()
+            for m in added:
+                for field, enabled in switches.items():
+                    set_participation(m, field, enabled)
         # Re-read inside the unit: a game deleted since the request was checked leaves no line.
         event = db.session.get(SportsEvent, game[0]) if game is not None and new_ids else None
         if event is not None:
@@ -2065,6 +2155,10 @@ def add_members(group_id):
 
     group = db.session.get(ChannelGroup, group_id)
     evaluate_and_reconcile_group(group)
+    if switches.get('recording_enabled') and new_ids:
+        # A row that joins with Recording on gives a guide row something to record from,
+        # as the participation routes' own switch does (dev/changelog/933).
+        resolve_broken_guide_row(group_id)
     return jsonify({'success': True, 'group_id': group.id, 'group_name': group.name,
                     'added': new_ids})
 
@@ -3230,6 +3324,7 @@ def group_record_context(group_id):
     choice = serving_member(group, latest, streak_threshold=streak_threshold,
                             blocked_account_ids=blocked_account_ids_now())
     serving = choice.member
+    counts = channel_counts([group.id])[group.id]
 
     return jsonify({
         'success': True,
@@ -3239,8 +3334,8 @@ def group_record_context(group_id):
             'name': serving.name,
             'account_name': serving.account.name if serving.account else '',
         },
-        'member_count': len(memberships),
-        'recording_member_count': sum(1 for m in memberships if m.recording_enabled),
+        'member_count': counts.channels,
+        'recording_member_count': counts.recording,
         'format_override': choice.selection.override,
         # Named only when the lock actually filtered. A strategy that follows the data has
         # no lock to show, and showing the last key it derived would read as a setting the

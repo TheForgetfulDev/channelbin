@@ -1745,7 +1745,7 @@
         + 'guide, Group, Hide - is a channel action, and a group answers none of them the '
         + "same way.\n\nIts own actions are on this row and on the group's page.")}">&middot;</div>`,
       `<div><span class="a-logo is-grouplogo" data-act="open-group" data-id="${g.id}"
-         data-tip="${tipAttr(`${g.name}\nA channel group of ${g.member_count} members.`)}"
+         data-tip="${tipAttr(`${g.name}\nA channel group of ${counted(g.member_count, 'channel')}.`)}"
          >${esc((g.name || '?')[0])}</span></div>`,
       `<div class="acell a-namecell is-groupcell">
          <a href="${CFG.groupDetailUrlBase}${g.id}" class="a-name"
@@ -1962,7 +1962,7 @@
         if (g) {
           return {
             html: `<a href="${CFG.groupDetailUrlBase}${g.id}" class="a-name"
-                data-tip="${tipAttr(`${g.name}\nA channel group of ${g.member_count} members.`
+                data-tip="${tipAttr(`${g.name}\nA channel group of ${counted(g.member_count, 'channel')}.`
                   + '\n\nOpens the group.')}">${highlight(g.name)}</a>
               ${groupPill(g)}${groupFormatBadge(g)}${groupGuideBadge(g)}
               <span class="gvia" data-tip="${tipAttr(
@@ -2026,7 +2026,7 @@
          data-act="${row.group ? 'open-group' : 'open-channel'}"
          data-id="${row.group ? row.group.id : ch.id}"
          data-tip="${tipAttr(row.group
-           ? `${row.group.name}\nA channel group of ${row.group.member_count} members.`
+           ? `${row.group.name}\nA channel group of ${counted(row.group.member_count, 'channel')}.`
            : `${ch.name}\nThe channel this showing is on.`)}"
          >${esc(((row.group ? row.group.name : ch.name) || '?')[0])}</span></div>`,
       /* A real link, like the channel grain's name: it is where a person clicks, and only
@@ -2087,7 +2087,7 @@
         data-act="${row.group ? 'open-group' : 'open-channel'}"
         data-id="${row.group ? row.group.id : ch.id}"
         data-tip="${tipAttr(row.group
-          ? `${row.group.name}\nA channel group of ${row.group.member_count} members.`
+          ? `${row.group.name}\nA channel group of ${counted(row.group.member_count, 'channel')}.`
           : `${ch.name}\nThe channel this showing is on.`)}"
         >${esc(((row.group ? row.group.name : ch.name) || '?')[0])}</div>
       <div class="cc-body">

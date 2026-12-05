@@ -41,6 +41,14 @@
   let STRANDED = G.stranded || {};
   let COUNTS = G.counts;
   let ROW_TOTAL = G.total;
+  // One row of the list is a provider stream, not a member row (dev/changelog/1893): the
+  // copies of one stream that are members sit behind one row. `OTHERS` is, per stream key,
+  // its copies on the accounts that hold no row of it here, which the group falls back to
+  // while it records the stream; `BRINGS` is whether it does that at all
+  // (recording.use_stream_copies). A game's page lists every copy on purpose.
+  const FOLD = !isGame;
+  let OTHERS = G.others || {};
+  let BRINGS = !!G.bringsCopies;
   // Everything section 16's banners are gated and counted on, decided server-side in
   // routes/channel_groups.py::_banner_facts and re-read on every refresh. Null on the
   // system group, which has no memberships and therefore nothing to warn about.
@@ -61,9 +69,11 @@
   ].concat(G.hasChannel ? [] : [['DISABLED', 'Disabled']]);
 
   let searchTerm = '';
-  // A game's channels start in the order a recording takes them (#), a group's by score.
-  let sortKey = isGame ? 'order' : 'score';
-  let sortDir = isGame ? 1 : -1;  // score descending, name A-Z tie-break
+  // A game's channels start in the order a recording takes them (#).
+  // A group's list opens sorted by channel name: nothing a switch does may move a row, and a
+  // score sort moved one every time Recording changed which copy a recording starts on.
+  let sortKey = isGame ? 'order' : 'name';
+  let sortDir = 1;
   const expanded = new Set();
   const selected = new Set();
   // Phone only. A checkbox on every card costs a tap target's width on every row for
@@ -308,6 +318,85 @@
     });
   }
 
+  // ── One row per provider stream (dev/changelog/1893) ──────────────────────
+  // Every stream on the page, in the ranked order the server sends its rows. `lead` is the
+  // row a recording of the stream starts on: its first row with Recording on, or its
+  // first; it supplies the cells that may change in place (status, score, format, the
+  // star, the Account pill). `named` is the row the channel takes its name from: the copy
+  // that joined the group first. The default sort reads the name, so it must be one no
+  // switch moves, and the lead is not: turning Recording off on one account makes
+  // another the lead, and the copies of one stream are often named differently.
+  const streamKeyOf = (r) => (FOLD && r.stream != null ? `s:${r.stream}` : `row:${r.channel_id}`);
+
+  // Built once per set of rows: every reader asks through here, some of them per row.
+  // ROWS and OTHERS are replaced whole on a refresh and never edited in place.
+  let streamsFor = [];
+  let streamsMemo = [];
+  let streamByCid = new Map();
+  function allStreams() {
+    if (streamsFor[0] === ROWS && streamsFor[1] === OTHERS) return streamsMemo;
+    const by = new Map();
+    ROWS.forEach(r => {
+      const k = streamKeyOf(r);
+      if (!by.has(k)) by.set(k, []);
+      by.get(k).push(r);
+    });
+    streamsMemo = Array.from(by.entries()).map(([key, rows]) => {
+      // Never a row switched off here while another is not (the automatic group's
+      // "Disable here"): the lead's facts are the row's.
+      const lead = rows.find(r => r.recording_enabled) || rows.find(r => !r.disabled) || rows[0];
+      const others = (FOLD && G.hasChannel && lead.stream != null && OTHERS[String(lead.stream)]) || [];
+      const named = rows.reduce((a, b) => ((b.position ?? Infinity) < (a.position ?? Infinity) ? b : a));
+      return { key, rows, lead, others, named };
+    });
+    streamByCid = new Map();
+    streamsMemo.forEach(st => st.rows.forEach(r => streamByCid.set(r.channel_id, st)));
+    streamsFor = [ROWS, OTHERS];
+    return streamsMemo;
+  }
+
+  const streamOfRow = (cid) => { allStreams(); return streamByCid.get(cid); };
+  // The rows of a channel a selection can hold: never one switched off here.
+  const pickable = (st) => st.rows.filter(r => !r.disabled);
+  // Is a check on any copy of the channel right now. A check tests one row of a stream,
+  // picked at its turn, and it is not always the row the channel's facts are drawn from.
+  const streamTesting = (st) => !!testerStatus.is_running &&
+    st.rows.some(r => r.channel_id === testerStatus.current_channel_id);
+  // Every account's copy of the stream: the rows this group holds, then its auto backups.
+  const linesOf = (st) => st.rows.concat(st.others);
+  // An opened row lists them by account name, the group's own rows and its auto backups
+  // together: an order no switch moves, where the order of use would reshuffle on a click.
+  const linesSorted = (st) => linesOf(st).slice().sort((a, b) =>
+    (a.account_name || '').toLowerCase().localeCompare((b.account_name || '').toLowerCase()) ||
+    a.channel_name.toLowerCase().localeCompare(b.channel_name.toLowerCase()) || a.channel_id - b.channel_id);
+  // How many of a channel's lines a switch is in effect on, and out of how many. An auto
+  // backup has a Recording switch only, and it is in effect only while one of the group's
+  // own rows has Recording on: an auto backup alone records nothing.
+  const partTotal = (st, which) => (which === 'rec' ? linesOf(st).length : st.rows.length);
+  const partCount = (st, which) => {
+    const on = st.rows.filter(r => r[PART_COLS[which]]).length;
+    return which === 'rec' && on > 0 ? on + st.others.length : on;
+  };
+  const accountsOf = (st) => {
+    const by = new Map();
+    st.rows.forEach(r => {
+      if (!by.has(r.account_id)) by.set(r.account_id, []);
+      by.get(r.account_id).push(r);
+    });
+    return Array.from(by.values());
+  };
+  // The accounts past the one the row names, and whether this group records through each.
+  const otherAccounts = (st) => accountsOf(st)
+    .filter(rows => rows[0].account_id !== st.lead.account_id)
+    .map(rows => ({ name: rows[0].account_name, off: !rows.some(r => r.recording_enabled) }))
+    .concat(st.others.map(c => ({ name: c.account_name, off: false, backup: true })));
+  // Rows of a stream past the first on one account: the same stream through the same
+  // connection, which is the one kind of copy that is still only a duplicate.
+  const repeatRows = (st) => accountsOf(st).reduce((out, rows) => out.concat(rows.slice(1)), []);
+  const canOpen = (st) => canExpand(st.lead) || linesOf(st).length > 1;
+  // How many channels a set of member rows is.
+  const channelsIn = (rows) => new Set(rows.map(streamKeyOf)).size;
+
   // ── Filters (DESIGN.md 3.11) ──────────────────────────────────────────────
   // One registry, three consumers: the + Filter popover and its chips (drawn by the
   // shared static/js/filter-bar.js), the phone's Filters sheet, and matches() itself.
@@ -538,13 +627,17 @@
       values: tagValues,
       match: (r, v) => (r.tags || []).some(t => t && t.name && t.name.toLowerCase() === v),
       available: () => tagValues().length > 0 },
-    // The dimension the duplicates banner's Show points at: every member of a duplicate
-    // set, as the copy kept or an extra (dev/changelog/1175).
+    // A question about the row's stream: on more than one account, or held twice on one,
+    // which is what the duplicates banner's Show points at.
     { k: 'dup',
-      label: 'Duplicates',
-      values: [{ v: 'extra', label: 'An extra copy' }, { v: 'lead', label: 'The kept copy' }],
-      match: (r, v) => r.dup_role === v,
-      available: () => ROWS.some(r => r.dup_role) },
+      label: 'Copies',
+      values: [{ v: 'accounts', label: 'On several accounts' }, { v: 'repeat', label: 'Twice on one account (DUP)' }],
+      match: (r, v) => {
+        const st = streamOfRow(r.channel_id);
+        if (!st) return false;
+        return v === 'repeat' ? repeatRows(st).length > 0 : accountsOf(st).length + st.others.length > 1;
+      },
+      available: () => allStreams().some(st => linesOf(st).length > 1) },
     { k: 'age',
       label: 'Test age',
       values: [{ v: 'stale24', label: 'Over 24h' }, { v: 'never', label: 'Untested' }],
@@ -563,6 +656,8 @@
     menuEl: byId('gd-filter-menu'),
     dims: FILTER_DIMS,
     rows: () => ROWS,
+    // A value is on a channel when any of the channel's rows carries it.
+    tally: (pred) => allStreams().filter(st => st.rows.some(pred)).length,
     note: 'Choices inside one filter are an "or"; different filters are an "and".',
     onChange: () => afterFilterChange(true),
   });
@@ -616,16 +711,45 @@
     return filterBar.matches(r);
   }
 
-  function visibleRows() {
-    const rows = ROWS.filter(matches);
-    rows.sort((a, b) => {
-      const av = sortValue(a, sortKey), bv = sortValue(b, sortKey);
+  // A stream is on the list when any of its rows matches: "Account is Family" has to find
+  // the channel whose Family copy sits behind another account's row.
+  // "Account is not Family" is the other way round: it drops a channel that is on Family
+  // at all, where a row-by-row reading would keep it for its copy on another account.
+  function visibleStreams() {
+    const negated = filterBar.entries().filter(e => e[2] === 'not')
+      .map(([k, v]) => ({ dim: FILTER_DIMS.find(d => d.k === k), v })).filter(n => n.dim);
+    const list = allStreams().filter(st => st.rows.some(matches) &&
+      !negated.some(n => st.rows.some(r => n.dim.match(r, n.v))));
+    const val = (st) => {
+      if (FOLD && sortKey === 'name') return st.named.channel_name.toLowerCase();
+      if (FOLD && PART_COLS[sortKey]) return partCount(st, sortKey) / partTotal(st, sortKey);
+      return sortValue(st.lead, sortKey);
+    };
+    list.sort((a, b) => {
+      const av = val(a), bv = val(b);
       let r = typeof av === 'string' ? av.localeCompare(bv) : av - bv;
       r *= sortDir;
-      if (r === 0) r = a.channel_name.toLowerCase().localeCompare(b.channel_name.toLowerCase());
+      if (r === 0) r = a.named.channel_name.toLowerCase().localeCompare(b.named.channel_name.toLowerCase());
+      // Two channels can share a name; the tie is broken on something as fixed as the name.
+      if (r === 0) r = a.named.channel_id - b.named.channel_id;
       return r;
     });
-    return rows;
+    return list;
+  }
+
+  // Every member row of the streams on the list: what the bulk verbs and Select all act on.
+  function visibleRows() {
+    return visibleStreams().reduce((out, st) => out.concat(st.rows), []);
+  }
+
+  // The drawer is opened per stream, and a stream is found by any of its rows, so a switch
+  // that changes which row leads does not close it.
+  function settleExpanded(list) {
+    list.forEach(st => {
+      if (!st.rows.some(r => expanded.has(r.channel_id))) return;
+      st.rows.forEach(r => expanded.delete(r.channel_id));
+      expanded.add(st.lead.channel_id);
+    });
   }
 
   // The line under a row's status when its answer is another account's copy of the same
@@ -913,44 +1037,100 @@
     return out;
   }
 
-  function nameCell(r) {
-    const st = rowStatus(r);
-    // The name dims when this member is switched ON for recording and would not be used by
-    // a recording starting now, so the row reads as "present but not being used" before the
-    // pill beside it is read. Only that state dims: a member the user switched off is a
-    // deliberate choice, not a problem, and its own switch already says so.
-    const dim = rowDims(r);
-    if (isGame) return gameNameCell(r);
-    let h = `<div class="gd-namecell">${logoHtml(r)}` +
-      `<a href="/channels/${r.channel_id}" class="gd-name-link${dim ? ' dim' : ''}">${escHtml(r.channel_name)}</a>`;
-    if (G.hasChannel && r.is_best && r.recording_enabled) {
-      h += ` <span class="gd-best tip-plain" data-tip="Best eligible member.&#10;Highest health score among the members switched on for recording, so a recording starts here and fails over downward.">${icon('best')}</span>`;
-    }
-    h += '<span class="gd-flags">';
-    if (r.disabled && st !== 'DISABLED') {
-      h += `<span class="badge b-fail tip-plain" data-tip="Disabled.&#10;${escHtml(r.disabled_tip || '')}">${icon('failed')} disabled</span>`;
-    }
-    // A member can hold more than one - "recording on, mismatched and unmonitored" is a
-    // setup the app deliberately allows, so it renders as two pills rather than one
-    // winning and hiding the other.
-    h += rowFlags(r).join('');
-    h += dupBadge(r);
-    h += strandedBadges(r).join('');
-    h += missingBadge(r);
+  // What a card is flagged for beside its first badge: where its test came from, then the
+  // name cell's own pills and notes, so there is one authority for what a row is flagged for.
+  function cardFlags(r, stream) {
+    const out = [];
+    if (fieldOn('status') && rowStatus(r) !== 'TESTING') out.push(testSourceNote(r, true), coveredNote(r, true));
+    return out.concat(warningFlags(r, stream), quietNotes(r)).filter(Boolean);
+  }
+
+  // `stream` is the row's stream: the name and its link are the copy's that joined the
+  // group first (`named`), everything else is the lead's, `r`.
+  const bestStar = (r) => (G.hasChannel && r.is_best && r.recording_enabled
+    ? ` <span class="gd-best tip-plain" data-tip="Best eligible member.&#10;Highest health score among the members switched on for recording, so a recording starts here and fails over downward.">${icon('best')}</span>` : '');
+  const disabledBadge = (r) => (r.disabled && rowStatus(r) !== 'DISABLED'
+    ? `<span class="badge b-fail tip-plain" data-tip="Disabled.&#10;${escHtml(r.disabled_tip || '')}">${icon('failed')} disabled</span>` : '');
+
+  // What a channel's row is flagged for. A warning on ANY copy shows on the row: the row
+  // draws its lead, and a copy behind it that the format lock skips, that its account's
+  // last sync did not list or that is missing would otherwise be on no surface at all.
+  // The opened row's line says which copy. A member can hold more than one - "recording
+  // on, mismatched and unmonitored" is a setup the app deliberately allows - so they
+  // render as pills side by side rather than one winning.
+  function warningFlags(r, stream) {
+    const rows = stream ? [r].concat(stream.rows.filter(x => x !== r)) : [r];
+    const seen = new Set();
+    const out = [];
+    rows.forEach(x => rowFlags(x).concat(strandedBadges(x), [missingBadge(x)]).forEach(h => {
+      if (!h || seen.has(h)) return;
+      seen.add(h);
+      out.push(h);
+    }));
+    return out;
+  }
+
+  function quietNotes(r) {
+    const out = [];
     // "No schedule reaches this feed" is a different fact from "this group's Health check
     // switch is off", but they read as the same words - so the note is suppressed when a
     // 16.1 pill is already saying it louder and with the reason attached.
     const pillSaysUnmonitored = G.hasChannel && r.recording_enabled && !r.test_enabled;
-    if (G.hasChannel && !r.monitored && !pillSaysUnmonitored) {
-      h += `<span class="gd-note tip-plain" data-tip="Not monitored.&#10;No recurring health check covers this feed, so format drift will not be caught automatically.">not monitored</span>`;
-    }
+    if (G.hasChannel && !r.monitored && !pillSaysUnmonitored) out.push(`<span class="gd-note tip-plain" data-tip="Not monitored.&#10;No recurring health check covers this feed, so format drift will not be caught automatically.">not monitored</span>`);
     // The honest third state (DECIDED 5): joining a group no longer hides a channel, so a
     // member may carry its own guide row alongside the group's and this says which do.
-    if (r.in_guide) {
-      h += `<span class="gd-note tip-plain" data-tip="Its own guide row.&#10;This channel appears in the TV Guide on its own as well as through this group. Joining a group does not hide it.">also its own guide row</span>`;
-    }
-    h += '</div>';
+    if (r.in_guide) out.push(`<span class="gd-note tip-plain" data-tip="Its own guide row.&#10;This channel appears in the TV Guide on its own as well as through this group. Joining a group does not hide it.">also its own guide row</span>`);
+    return out;
+  }
+
+  function nameCell(r, stream) {
+    const dim = rowDims(r);
+    if (isGame) return gameNameCell(r);
+    const named = stream ? stream.named : r;
+    let h = `<div class="gd-namecell">${logoHtml(named)}<div class="gd-namewrap">` +
+      `<a href="/channels/${named.channel_id}" class="gd-name-link${dim ? ' dim' : ''}">${escHtml(named.channel_name)}</a>`;
+    h += bestStar(r);
+    h += ` <span class="gd-flags">${[disabledBadge(r)].concat(warningFlags(r, stream), quietNotes(r)).join('')}</span>` +
+      `${stream ? nameSubLine(stream) : ''}</div></div>`;
     return h;
+  }
+
+  // A channel this group holds twice on ONE account: the mark the channel search uses, as
+  // plain warning text under the name.
+  function dupNote(st) {
+    const twice = accountsOf(st).filter(rows => rows.length > 1);
+    if (!twice.length) return '';
+    const n = Math.max(...twice.map(rows => rows.length));
+    const where = G.hasChannel ? 'this group' : 'this health check';
+    const said = twice.map(rows => `${rows[0].account_name} has ${counted(rows.length, 'row')} of this channel in ${where}: ` +
+      `${rows.map(r => `"${r.channel_name}"`).join(' and ')}.`).join(' ');
+    return `<span class="gd-dup tip-plain" data-tip="Duplicate.&#10;${escHtml(
+      `${said} A second row on the same account is the same stream through the same connection, so it adds no backup. Open the row to remove one.`)}">` +
+      `DUP &times;${n}</span>`;  // icon-ok: a multiplication sign, not an icon
+  }
+
+  // One stream is often listed under different names on different accounts. The row carries
+  // one of them, so the others are said under it: it is how a person recognizes the channel
+  // they added.
+  function otherNamesNote(st) {
+    const seen = new Set([st.named.channel_name.toLowerCase()]);
+    const others = [];
+    st.rows.forEach(r => {
+      const k = r.channel_name.toLowerCase();
+      if (seen.has(k)) return;
+      seen.add(k);
+      others.push(r);
+    });
+    if (!others.length) return '';
+    const tip = others.map(r => `"${r.channel_name}" on ${r.account_name}`).join(', ');
+    return `<span class="tip-plain" data-also data-tip="Other names.&#10;${escHtml(`This is one stream, whatever each account calls it. It is listed as ${tip}.`)}">` +
+      `also listed as ${others.map(r => `&quot;${escHtml(r.channel_name)}&quot;`).join(', ')}</span>`;
+  }
+
+  // The line under a channel's name: DUP, and the other names its stream is listed under.
+  function nameSubLine(st) {
+    const bits = [dupNote(st), otherNamesNote(st)].filter(Boolean);
+    return bits.length ? `<div class="gd-name-sub">${bits.join('<span class="gd-name-sep">&middot;</span>')}</div>` : '';
   }
 
   // A game's page: the star on the channel a recording would start on and the one its sports
@@ -1175,6 +1355,198 @@
     return `<div class="gd-q">${shot}<div class="gd-q-grid">${grid}<div class="gd-q-flags">${flags}</div></div></div>`;
   }
 
+  // The row's switch for a channel on several accounts: on, off, or half way with "2 of 3"
+  // under it. It moves every row of the channel this group holds, through the bulk route
+  // and so the one writer, and the opened row is where one account is set. The count hangs
+  // under the switch without taking part in the cell's layout, and the cell is padded by
+  // its height above and below, so the switch is laid out exactly as the plain one in the
+  // next column and stays level with it.
+  // What a channel's switch stands at and what a click on it does (DESIGN.md 3.13).
+  function streamPartTip(st, which) {
+    const n = partTotal(st, which);
+    const on = partCount(st, which);
+    let said = on > 0 && on < n
+      ? `On for ${on} of the ${n} copies of this channel. This switch turns it on for all ${n}.`
+      : `${on === n ? 'On' : 'Off'} for all ${n} copies of this channel. This switch turns it ${on === n ? 'off' : 'on'} for all of them.`;
+    if (which === 'rec' && on === 0 && st.others.length) {
+      said = 'Off: this group does not record this channel, so its auto backup accounts are not used either. ' +
+        'This switch turns it on for every account.';
+    }
+    return `${COL_LABEL[which]}.&#10;${escHtml(said)} Open the row to set one account.`;
+  }
+
+  function streamPartCell(st, which) {
+    const n = partTotal(st, which);
+    const on = partCount(st, which);
+    const state = on === n ? 'on' : (on === 0 ? 'off' : 'mixed');
+    const label = COL_LABEL[which];
+    return `<td class="gd-c-part${state === 'mixed' ? ' has-count' : ''}"><span class="gd-part">` +
+      `<label class="switch${state === 'mixed' ? ' mixed' : ''} tip-plain" data-tip="${streamPartTip(st, which)}">` +
+      `<input type="checkbox" data-spart="${which}" data-skey="${st.lead.channel_id}"${state === 'on' ? ' checked' : ''}` +
+      ` aria-label="${escHtml(label)} for every copy of ${escHtml(st.named.channel_name)}">` +
+      `<span class="knob"></span></label>` +
+      (state === 'mixed' ? `<span class="gd-part-count">${on} of ${n}</span>` : '') + `</span></td>`;
+  }
+
+  // The Account cell: the account the row's facts are from, which is the one a recording
+  // starts on, and how many more of the person's accounts carry the channel.
+  function accountPills(st) {
+    const a = st.lead;
+    const rest = otherAccounts(st);
+    const starts = G.hasChannel && a.recording_enabled && rest.length > 0;
+    let h = `<span class="gd-acct-pill tip-plain" data-tip="${escHtml(`${a.account_name || 'Account'}.`)}&#10;` +
+      `${escHtml(`Listed there as "${a.channel_name}".${starts ? ' A recording of this channel starts through this account.' : ''}`)}">` +
+      `${accountPill({ name: a.account_name || 'Account', color: a.account_color })}</span>`;
+    if (!rest.length) return h;
+    const recorded = G.hasChannel && partCount(st, 'rec') > 0;
+    const names = rest.map(o => `${o.name}${o.backup ? ' (auto backup)' : ''}${recorded && o.off ? ' (Recording off)' : ''}`);
+    h += `<span class="gd-acct-more tip-plain" data-tip="${escHtml(`Also on ${counted(rest.length, 'more account')}.`)}&#10;` +
+      `${escHtml(`${joinLabels(names)}. Open the row for each account's switches.`)}">+${rest.length} more</span>`;
+    return h;
+  }
+
+  function streamCell(st, k) {
+    const r = st.lead;
+    if (!FOLD) return cell(r, k);
+    if (PART_COLS[k] && st.rows.length > 1) return streamPartCell(st, k);
+    switch (k) {
+      case 'select': {
+        const rows = pickable(st);
+        if (!rows.length) return '<td class="gd-c-select"></td>';
+        const all = rows.every(x => selected.has(x.channel_id));
+        return `<td class="gd-c-select"><input type="checkbox" data-ssel="${r.channel_id}"${all ? ' checked' : ''}` +
+          ` aria-label="Select ${escHtml(st.named.channel_name)}"></td>`;
+      }
+      case 'caret': {
+        if (!canOpen(st)) return '<td class="gd-c-caret"></td>';
+        const tip = linesOf(st).length > 1
+          ? 'Accounts and stream profile.&#10;Each account this channel is on, with its own switches, score and last check, then the codec, bit depth, scan type and screenshot from the last test. Clicking anywhere on the row does the same thing.'
+          : 'Stream profile.&#10;Codec, bit depth, chroma, scan type, frame-rate stability and the screenshot from the last test. Clicking anywhere on the row does the same thing.';
+        return `<td class="gd-c-caret"><span class="gd-caret" data-expand="${r.channel_id}" data-tip="${tip}"></span></td>`;
+      }
+      case 'name':
+        return `<td class="gd-c-name">${nameCell(r, st)}</td>`;
+      case 'account':
+        return `<td><div class="gd-accts">${accountPills(st)}</div></td>`;
+      case 'status':
+        return streamTesting(st) && rowStatus(r) !== 'TESTING'
+          ? `<td class="gd-c-status">${streamStatusBadge(st)}</td>` : cell(r, k);
+      case 'epg': {
+        // Accounts name a channel's listings differently, so the copies of one stream can
+        // carry different ids, and the banner about that sends people to this column.
+        const ids = epgIdsOf(st);
+        if (ids.length < 2) return cell(r, k);
+        const said = st.rows.map(x => `${x.account_name} has ${x.epg_channel_id || 'no EPG id'}`).join(', ');
+        return cell(r, k).replace(/<\/td>$/, `<div class="gd-sub tip-plain" data-tip="EPG ids.&#10;${escHtml(
+          `This channel's copies do not carry one id. ${said}.`)}">+${ids.length - 1} more</div></td>`);
+      }
+      default:
+        return cell(r, k);
+    }
+  }
+
+  const epgIdsOf = (st) => Array.from(new Set(st.rows.map(x => x.epg_channel_id || '')));
+  // The channel's status badge: Testing while a check is on any copy of it.
+  const streamStatusBadge = (st) => (streamTesting(st) && rowStatus(st.lead) !== 'TESTING'
+    ? '<span class="badge b-running"><span class="pulse"></span>Testing</span>' : statusBadgeOwn(st.lead));
+
+  // The lines are in account-name order, so the one a recording starts on has to say so.
+  const usedFirstNote = (r, st) => (G.hasChannel && r === st.lead && linesOf(st).length > 1 && r.recording_enabled
+    ? `<span class="gd-note tip-plain" data-tip="Used first.&#10;The first account with Recording on, in health score order. A recording of this channel starts here.">used first</span>`
+    : '');
+
+  // A participation cell's switch without its <td>, for a line that is not a table row.
+  const partSwitch = (r, which) => partCell(r, which).replace(/^<td[^>]*>|<\/td>$/g, '');
+
+  // What one copy is flagged for on its own line: its warnings, its EPG id when the copies
+  // do not share one, and whether it holds a guide row of its own.
+  function copyFlags(r, st) {
+    const out = warningFlags(r);
+    if (epgIdsOf(st).length > 1) {
+      out.push(`<span class="gd-note tip-plain" data-tip="EPG id.&#10;The id this copy's listings are matched on.">` +
+        `EPG ${escHtml(r.epg_channel_id || 'none')}</span>`);
+    }
+    if (r.in_guide) out.push(`<span class="gd-note tip-plain" data-tip="Its own guide row.&#10;This channel appears in the TV Guide on its own as well as through this group.">also its own guide row</span>`);
+    return out;
+  }
+
+  // One account's line under the channel's row: the account, the name the channel is listed
+  // under there, its own two switches, and what is known about it on that account.
+  function copyLine(r, st) {
+    const twice = accountsOf(st).some(rows => rows.length > 1 && rows.includes(r));
+    const flags = [];
+    if (usedFirstNote(r, st)) flags.push(usedFirstNote(r, st));
+    if (twice) {
+      flags.push(`<span class="gd-dup tip-plain" data-tip="Duplicate.&#10;${escHtml(
+        `${r.account_name} has this channel here more than once. A second row on the same account is the same stream through the same connection, so it adds no backup. This line's menu removes it.`)}">DUP</span>`);
+    }
+    flags.push(...copyFlags(r, st));
+    const t = r.last_test;
+    const tested = r.covered && r.covered.kind === 'covered';
+    const checked = t && t.tested_at
+      ? `<span class="tip-plain" data-tip="Last checked ${escHtml(t.started_et || '')}.${tested
+        ? `&#10;${escHtml(`Tested through ${r.covered.account_name}. What a test learns about the stream is the same on every account that carries it.`)}` : ''}">` +
+        `${escHtml(fmtAgo(new Date(t.tested_at + 'Z')))}</span>` +
+        (tested ? `<div class="gd-sub">on ${escHtml(r.covered.account_name)}</div>` : '')
+      : '<span class="text-muted">Never</span>';
+    return `<div class="gd-copy" data-copy="${r.channel_id}">` +
+      `<span class="gd-copy-acct">${accountPill({ name: r.account_name || 'Account', color: r.account_color })}</span>` +
+      `<span class="gd-copy-name"><a href="/channels/${r.channel_id}" class="gd-name-link">${escHtml(r.channel_name)}</a>` +
+      `<span class="gd-flags">${flags.join('')}</span></span>` +
+      (G.hasChannel ? `<span class="gd-copy-part">${partSwitch(r, 'rec')}</span>` +
+        `<span class="gd-copy-part">${partSwitch(r, 'test')}</span>` : '<span></span><span></span>') +
+      `<span>${statusBadgeOwn(r)}</span>` +
+      `<span>${scoreCell(r)}</span>` +
+      `<span>${checked}</span>` +
+      `<span class="gd-copy-acts"><button class="btn btn-sm btn-icon" data-rowmenu="${r.channel_id}" aria-label="More actions for this account's copy">${icon('more')}</button></span>` +
+      `</div>`;
+  }
+
+  // An account that carries the channel and holds no row of it in this group: an auto
+  // backup. Its one switch is its own answer and nothing else moves it. It is on until the
+  // person turns it off, and it is in effect only while one of the group's own rows has
+  // Recording on.
+  const BACKUP_SAID = 'This account has the channel too, but its copy is not one of the group\'s own rows. While the group ' +
+    'records this channel, it falls back to this account when its own cannot carry a recording.';
+  const backupNote = () => `<span class="gd-note tip-plain" data-tip="Auto backup.&#10;${escHtml(BACKUP_SAID)}">auto backup</span>`;
+  const backupTip = () => `Recording, as an auto backup.&#10;${escHtml(`${BACKUP_SAID} Off keeps this group off this account for this channel.`)}`;
+  const backupLabel = (c) => `Recording as an auto backup for ${escHtml(c.channel_name)} on ${escHtml(c.account_name)}`;
+
+  function otherLine(c) {
+    return `<div class="gd-copy" data-other="${c.channel_id}">` +
+      `<span class="gd-copy-acct">${accountPill({ name: c.account_name || 'Account', color: c.account_color })}</span>` +
+      `<span class="gd-copy-name"><a href="/channels/${c.channel_id}" class="gd-name-link">${escHtml(c.channel_name)}</a>` +
+      `<span class="gd-flags">${backupNote()}</span></span>` +
+      `<span class="gd-copy-part"><span class="gd-part"><label class="switch tip-plain" data-tip="${backupTip()}">` +
+      `<input type="checkbox" data-apart="rec" data-acid="${c.channel_id}" checked aria-label="${backupLabel(c)}">` +
+      `<span class="knob"></span></label></span></span><span></span>` +
+      `<span></span><span>${scoreCell(c)}</span><span></span><span></span>` +
+      `</div>`;
+  }
+
+  // The accounts a channel is on, for the table's drawer. A list of grid lines rather than a
+  // table: its tracks are fixed lengths and fr, so the head and every line share them.
+  function copiesBlock(st) {
+    if (linesOf(st).length < 2) return '';
+    const head = `<div class="gd-copy gd-copy-h"><span>Account</span><span>Listed there as</span>` +
+      (G.hasChannel ? '<span class="gd-copy-part">Recording</span><span class="gd-copy-part">Health check</span>' : '<span></span><span></span>') +
+      `<span>Status</span><span>Score</span><span>Last checked</span><span></span></div>`;
+    const n = new Set(linesOf(st).map(x => x.account_id)).size;
+    let lede = `One channel, on ${counted(n, 'account')}.`;
+    if (G.hasChannel) {
+      lede += partCount(st, 'rec') > 0
+        ? ' A recording starts on the account marked used first. When that account cannot carry it, the group moves to ' +
+          'another with Recording on, its auto backups last.'
+        : ' This group does not record it: Recording is off on every account.';
+    }
+    return `<div class="gd-copies"><div class="gd-copies-lede">${escHtml(lede)}</div>${head}` +
+      linesSorted(st).map(x => (st.rows.includes(x) ? copyLine(x, st) : otherLine(x))).join('') + `</div>`;
+  }
+
+  function streamDrawer(st) {
+    return copiesBlock(st) + (canExpand(st.lead) ? drawer(st.lead) : '');
+  }
+
   function renderTable() {
     const cols = columns();
     byId('gd-thead').innerHTML = '<tr>' + cols.map(c => {
@@ -1191,22 +1563,23 @@
         `${escHtml(c.label)}<span class="arr">${on ? ' ' + icon(sortDir < 0 ? 'sort-desc' : 'sort-asc') : ''}</span></th>`;
     }).join('') + '</tr>';
 
-    const rows = visibleRows();
+    const list = visibleStreams();
+    settleExpanded(list);
     const tbody = byId('gd-tbody');
-    if (!rows.length) {
+    if (!list.length) {
       tbody.innerHTML = `<tr><td colspan="${cols.length}" class="gd-empty">No channels match.</td></tr>`;
     } else {
-      tbody.innerHTML = rows.map(r => {
-        const cls = 'gd-row' + (r.disabled ? ' is-disabled' : '') +
-          (expanded.has(r.channel_id) ? ' expanded' : '') + (canExpand(r) ? '' : ' no-profile');
-        let out = `<tr class="${cls}" data-cid="${r.channel_id}">${cols.map(c => cell(r, c.k)).join('')}</tr>`;
-        if (expanded.has(r.channel_id)) {
-          out += `<tr class="gd-drawer-row"><td colspan="${cols.length}">${drawer(r)}</td></tr>`;
-        }
+      tbody.innerHTML = list.map(st => {
+        const r = st.lead;
+        const open = expanded.has(r.channel_id);
+        const cls = 'gd-row' + (r.disabled ? ' is-disabled' : '') + (open ? ' expanded' : '') +
+          (canOpen(st) ? '' : ' no-profile');
+        let out = `<tr class="${cls}" data-cid="${r.channel_id}">${cols.map(c => streamCell(st, c.k)).join('')}</tr>`;
+        if (open) out += `<tr class="gd-drawer-row"><td colspan="${cols.length}">${streamDrawer(st)}</td></tr>`;
         return out;
       }).join('');
     }
-    byId('gd-row-count').textContent = `Showing ${rows.length} of ${ROW_TOTAL}`;
+    byId('gd-row-count').textContent = `Showing ${list.length} of ${allStreams().length}`;
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -1326,8 +1699,6 @@
   // own wrapping line (DESIGN.md 9.4), the stats collapse onto one line, and the two
   // switches move onto their own labeled rows.
   function memberCard(r) {
-    const t = r.last_test;
-    const st = rowStatus(r);
     let h = `<div class="gm-card${r.disabled ? ' is-disabled' : ''}` +
       `${selecting && selected.has(r.channel_id) ? ' sel' : ''}"` +
       ` data-health="${rowHealthClass(r)}" data-cid="${r.channel_id}">`;
@@ -1342,9 +1713,7 @@
       (isGame ? `<span class="gm-order">${r.order}.</span> ` : '') +
       `<a href="/channels/${r.channel_id}" class="gm-name gd-name-link${dim ? ' dim' : ''}">${escHtml(r.channel_name)}</a>`;
     if (isGame) h += gameStar(r);
-    if (G.hasChannel && r.is_best && r.recording_enabled) {
-      h += ` <span class="gd-best tip-plain" data-tip="Best eligible member.&#10;Highest health score among the members switched on for recording, so a recording starts here and fails over downward.">${icon('best')}</span>`;
-    }
+    h += bestStar(r);
     if (fieldOn('account')) {
       h += `<div class="gm-acct"><span class="acct-dot" style="background:${escHtml(r.account_color || '')}"></span>` +
         `${escHtml(r.account_name || 'Account')}</div>`;
@@ -1353,27 +1722,12 @@
     if (fieldOn('status')) h += `<span class="gm-status">${statusBadgeOwn(r)}</span>`;
     h += '</div>';
 
-    // Same pills, same copy and same order as the desktop name cell - they are built from
-    // rowFlags(), so there is one authority for what a member is flagged for.
-    const flags = [];
-    if (r.disabled && st !== 'DISABLED') {
-      flags.push(`<span class="badge b-fail tip-plain" data-tip="Disabled.&#10;${escHtml(r.disabled_tip || '')}">${icon('failed')} disabled</span>`);
-    }
+    // Same pills, same copy and same order as the desktop name cell: both ask the one
+    // gatherer, so there is one authority for what a member is flagged for.
+    const flags = [disabledBadge(r)];
     if (isGame && gameSubLine(r)) flags.push(`<span class="gd-note">${escHtml(gameSubLine(r))}</span>`);
-    if (fieldOn('status') && st !== 'TESTING' && testSourceNote(r, true)) flags.push(testSourceNote(r, true));
-    if (fieldOn('status') && st !== 'TESTING' && coveredNote(r, true)) flags.push(coveredNote(r, true));
-    flags.push(...rowFlags(r));
-    if (dupBadge(r)) flags.push(dupBadge(r));
-    flags.push(...strandedBadges(r));
-    if (r.lifecycle === 'missing') flags.push(missingBadge(r));
-    const pillSaysUnmonitored = G.hasChannel && r.recording_enabled && !r.test_enabled;
-    if (G.hasChannel && !r.monitored && !pillSaysUnmonitored) {
-      flags.push(`<span class="gd-note tip-plain" data-tip="Not monitored.&#10;No recurring health check covers this feed, so format drift will not be caught automatically.">not monitored</span>`);
-    }
-    if (r.in_guide) {
-      flags.push(`<span class="gd-note tip-plain" data-tip="Its own guide row.&#10;This channel appears in the TV Guide on its own as well as through this group. Joining a group does not hide it.">also its own guide row</span>`);
-    }
-    if (flags.length) h += `<div class="gm-flags">${flags.join('')}</div>`;
+    flags.push(...cardFlags(r));
+    if (flags.some(Boolean)) h += `<div class="gm-flags">${flags.join('')}</div>`;
 
     h += statLine(r);
     if (G.hasChannel) h += `<div class="gm-parts">${partRow(r, 'rec')}${partRow(r, 'test')}</div>`;
@@ -1392,11 +1746,145 @@
     return h + '</div>';
   }
 
+  // The row switch of a channel on several accounts, on a card: the count sits beside the
+  // label, where the table hangs it under the switch.
+  function streamPartRow(st, which) {
+    const n = partTotal(st, which);
+    const on = partCount(st, which);
+    const mixed = on > 0 && on < n;
+    const label = COL_LABEL[which];
+    return `<label class="gm-part tip-plain" data-tip="${streamPartTip(st, which)}">` +
+      `<span class="gm-part-lbl">${escHtml(label)}` +
+      (mixed ? ` <span class="gm-part-count">${on} of ${n}</span>` : '') + `</span>` +
+      `<span class="switch${mixed ? ' mixed' : ''}"><input type="checkbox" data-spart="${which}" data-skey="${st.lead.channel_id}"` +
+      `${on === n ? ' checked' : ''} aria-label="${escHtml(label)} for every copy of ${escHtml(st.named.channel_name)}">` +
+      `<span class="knob"></span></span></label>`;
+  }
+
+  const scoreBit = (r) => {
+    const sc = rowScore(r);
+    return sc === null ? '<span class="text-muted">no score</span>'
+      : `<span class="hb-text ${healthBandCss(sc)}">${icon('health-score')}${sc}</span>`;
+  };
+
+  // One account inside a card's opened Info: the same facts as the table's line, stacked.
+  function copyCard(r, st) {
+    const twice = accountsOf(st).some(rows => rows.length > 1 && rows.includes(r));
+    const t = r.last_test;
+    const tested = r.covered && r.covered.kind === 'covered';
+    const bits = [scoreBit(r), t && t.tested_at
+      ? `checked ${escHtml(fmtAgo(new Date(t.tested_at + 'Z')))}${tested ? ` on ${escHtml(r.covered.account_name)}` : ''}`
+      : '<span class="text-muted">never checked</span>'];
+    return `<div class="gm-copy" data-copy="${r.channel_id}">` +
+      `<div class="gm-copy-top">${accountPill({ name: r.account_name || 'Account', color: r.account_color })}` +
+      `<a href="/channels/${r.channel_id}" class="gd-name-link gm-copy-name">${escHtml(r.channel_name)}</a>` +
+      `<span class="gm-status">${statusBadgeOwn(r)}</span></div>` +
+      (twice ? `<div class="gd-name-sub"><span class="gd-dup">DUP</span></div>` : '') +
+      ([usedFirstNote(r, st)].concat(copyFlags(r, st)).some(Boolean)
+        ? `<div class="gm-flags">${[usedFirstNote(r, st)].concat(copyFlags(r, st)).join('')}</div>` : '') +
+      `<div class="gm-stats num">${bits.join('<span class="gm-sep">&middot;</span>')}</div>` +
+      (G.hasChannel ? `<div class="gm-parts">${partRow(r, 'rec')}${partRow(r, 'test')}</div>` : '') +
+      `<div class="gm-acts"><a href="/channels/${r.channel_id}" class="btn">Details</a>` +
+      `<button class="btn btn-icon" data-rowmenu="${r.channel_id}" aria-label="More actions for this account's copy">${icon('more')}</button></div>` +
+      `</div>`;
+  }
+
+  function otherCard(c) {
+    return `<div class="gm-copy" data-other="${c.channel_id}">` +
+      `<div class="gm-copy-top">${accountPill({ name: c.account_name || 'Account', color: c.account_color })}` +
+      `<a href="/channels/${c.channel_id}" class="gd-name-link gm-copy-name">${escHtml(c.channel_name)}</a>${backupNote()}</div>` +
+      `<div class="gm-stats num">${scoreBit(c)}</div>` +
+      `<div class="gm-parts"><label class="gm-part tip-plain" data-tip="${backupTip()}">` +
+      `<span class="gm-part-lbl">Recording <span class="gm-part-count">as an auto backup</span></span>` +
+      `<span class="switch"><input type="checkbox" data-apart="rec" data-acid="${c.channel_id}" checked aria-label="${backupLabel(c)}">` +
+      `<span class="knob"></span></span></label></div>` +
+      `<div class="gm-acts"><a href="/channels/${c.channel_id}" class="btn">Details</a></div>` +
+      `</div>`;
+  }
+
+  function copiesCards(st) {
+    if (linesOf(st).length < 2) return '';
+    return `<div class="gm-copies"><div class="gm-copies-h">On your accounts</div>` +
+      linesSorted(st).map(x => (st.rows.includes(x) ? copyCard(x, st) : otherCard(x))).join('') + `</div>`;
+  }
+
+  // One channel, one card: memberCard() with the stream's name, its accounts and, for a
+  // channel on several of them, the row switches.
+  function streamCard(st) {
+    const r = st.lead;
+    if (!FOLD) return memberCard(r);
+    const rows = pickable(st);
+    const allSel = rows.length > 0 && rows.every(x => selected.has(x.channel_id));
+    let h = `<div class="gm-card${r.disabled ? ' is-disabled' : ''}${selecting && allSel ? ' sel' : ''}"` +
+      ` data-health="${rowHealthClass(r)}" data-cid="${r.channel_id}">`;
+    h += '<div class="gm-top">';
+    if (selecting && rows.length) {
+      h += `<input type="checkbox" class="gm-check" data-ssel="${r.channel_id}"${allSel ? ' checked' : ''}` +
+        ` aria-label="Select ${escHtml(st.named.channel_name)}">`;
+    }
+    h += `${logoHtml(st.named)}<div class="gm-headline">` +
+      `<a href="/channels/${st.named.channel_id}" class="gm-name gd-name-link${rowDims(r) ? ' dim' : ''}">${escHtml(st.named.channel_name)}</a>`;
+    h += bestStar(r);
+    h += nameSubLine(st);
+    if (fieldOn('account')) h += `<div class="gd-accts gm-accts">${accountPills(st)}</div>`;
+    h += '</div>';
+    if (fieldOn('status')) h += `<span class="gm-status">${streamStatusBadge(st)}</span>`;
+    h += '</div>';
+
+    const flags = [disabledBadge(r)].concat(cardFlags(r, st)).filter(Boolean);
+    if (flags.length) h += `<div class="gm-flags">${flags.join('')}</div>`;
+
+    h += statLine(r);
+    if (G.hasChannel) {
+      h += `<div class="gm-parts">${st.rows.length > 1
+        ? streamPartRow(st, 'rec') + streamPartRow(st, 'test') : partRow(r, 'rec') + partRow(r, 'test')}</div>`;
+    }
+    const open = expanded.has(r.channel_id);
+    const more = linesOf(st).length > 1;
+    h += '<div class="gm-acts">' +
+      (canOpen(st)
+        ? `<button class="btn" data-expand="${r.channel_id}">${open ? (more ? 'Hide accounts' : 'Hide info') : (more ? 'Accounts and info' : 'Info')}</button>`
+        : '') +
+      `<a href="/channels/${st.named.channel_id}" class="btn">Details</a>` +
+      `<button class="btn btn-icon" data-rowmenu="${r.channel_id}" aria-label="More actions">${icon('more')}</button>` +
+      '</div>';
+    // Cards drawn for room on a desktop are as wide as the table's drawer, so the accounts
+    // keep their one-line form there; a phone gets them stacked. Decided from the card's own
+    // width, like cards-for-room itself (nothing is measured under jsdom, which gets the
+    // stacked form).
+    const lines = !isPhone() && channelsCard().clientWidth >= 940;
+    if (open) h += `<div class="gm-drawer">${lines ? copiesBlock(st) : copiesCards(st)}${canExpand(r) ? drawer(r) : ''}</div>`;
+    return h + '</div>';
+  }
+
   function renderCards() {
-    const rows = visibleRows();
-    byId('gd-list').innerHTML = rows.length
-      ? rows.map(memberCard).join('')
+    const list = visibleStreams();
+    settleExpanded(list);
+    byId('gd-list').innerHTML = list.length
+      ? list.map(streamCard).join('')
       : '<div class="empty-state">No channels match.</div>';
+  }
+
+  // The card head's count and the header sentence count channels; the rows behind them are
+  // in the count's tooltip.
+  function renderCounts(phone) {
+    const streams = allStreams();
+    const total = streams.length;
+    const shown = visibleStreams().length;
+    const cnt = byId('gd-chan-count');
+    cnt.textContent = (phone && shown !== total) ? `${shown} of ${total}` : total;
+    const multi = streams.filter(st => st.rows.length > 1).length;
+    if (FOLD && ROWS.length !== total) {
+      cnt.classList.add('tip-plain');
+      // A real line break: setAttribute() takes text, not markup.
+      cnt.setAttribute('data-tip', `${counted(total, 'channel')}.\nEach is counted once, however many of your accounts carry it. ` +
+        `${multi === 1 ? 'One is' : `${multi} are`} here through more than one row, ${counted(ROWS.length, 'row')} in all.`);
+    } else {
+      cnt.classList.remove('tip-plain');
+      cnt.removeAttribute('data-tip');
+    }
+    const lead = byId('gd-lead-count');
+    if (lead) lead.textContent = counted(total, 'channel');
   }
 
   // CARDS FOR ROOM (dev/changelog/1345): the phone arrangement, taken in a desktop window
@@ -1460,8 +1948,7 @@
     // The count reads plain until something is filtering, and only then says what it is
     // out of - a permanent "6 of 6" is noise. On a desktop the bulk bar's own
     // "Showing N of M" already answers it, so the head stays the total there.
-    const shown = visibleRows().length;
-    byId('gd-chan-count').textContent = (phone && shown !== ROW_TOTAL) ? `${shown} of ${ROW_TOTAL}` : ROW_TOTAL;
+    renderCounts(phone);
     renderChipsRow();
     syncSelection();
   }
@@ -1487,7 +1974,7 @@
   }
 
   const SORTS = [
-    ['score', 'Health score'], ['name', 'Name'], ['status', 'Status'],
+    ['name', 'Name'], ['score', 'Health score'], ['status', 'Status'],
     ['rec', 'Recording'], ['test', 'Health check'], ['res', 'Format'], ['bitrate', 'Bitrate'],
   ];
   const sortLabel = () => (SORTS.find(([k]) => k === sortKey) || SORTS[0])[1];
@@ -1649,9 +2136,9 @@
   // The bulk verbs, as a sheet rather than the desktop's two dropdown buttons. Same
   // `data-bulk` values, so they reach the same one route and the same one writer.
   function openBulkSheet() {
-    const n = selected.size;
+    const n = selectedCount();
     const body = document.createElement('div');
-    const forN = (dir) => `Turn ${dir} for ${counted(n, 'member')}`;
+    const forN = (dir) => `Turn ${dir} for ${counted(n, 'channel')}`;
     let h = '';
     if (G.hasChannel) {
       h += `<div class="gm-sheet-sec">${escHtml(COL_LABEL.rec)}</div>` +
@@ -1667,7 +2154,7 @@
     }
     // Counted the way removeSelected() acts - the visible selection - so the row and the
     // confirm behind it name the same number.
-    const removable = selectableVisible().filter(r => selected.has(r.channel_id)).length;
+    const removable = channelsIn(selectableVisible().filter(r => selected.has(r.channel_id)));
     if (G.hasChannel && !G.isSystem && removable) {
       h += '<div class="gm-sheet-sec">Group</div>' +
         sheetRow('data-act="remove-selected"', `Remove ${counted(removable, 'channel')} from group…`, null, true);
@@ -1703,7 +2190,7 @@
     const bar = byId('gd-bottombar');
     if (!bar) return;
     if (selecting) {
-      const n = selected.size;
+      const n = selectedCount();
       bar.innerHTML = `<span class="gm-selcount">${n} selected</span>` +
         '<button class="btn" data-act="select-all-visible">All</button>' +
         `<button class="btn btn-primary" data-act="bulk-sheet"${n ? '' : ' disabled'}>Actions ${icon('move-up')}</button>` +
@@ -1836,10 +2323,9 @@
     const track = byId('gd-sum-track');
     if (!track) return;
     const c = COUNTS;
-    // Counted in provider streams: a channel several accounts carry is tested once and
-    // counted once, so the total can be smaller than the number of rows listed.
+    // Counted in provider streams, as the list is: a channel several accounts carry is
+    // tested once and counted once.
     const TOTAL = c.total === undefined ? ROW_TOTAL : c.total;
-    const folded = TOTAL !== ROW_TOTAL;
     const untested = Math.max(0, TOTAL - c.tested_count);
     // Rows showing another test's result: the bar is this check's own run, the rows are
     // each channel's latest finished test from anything that ran one (dev/changelog/1887).
@@ -1853,7 +2339,6 @@
       `Last run results.&#10;The most recent run of "${G.jobName || 'this check'}": ` +
       `${c.tested_count} of ${TOTAL} tested - ${c.pass_count} passed, ${c.warn_count} warned, ${c.fail_count} failed` +
       (untested ? `, ${untested} not tested` : '') + '.' +
-      (folded ? `&#10;The ${ROW_TOTAL} channels listed are ${TOTAL} provider streams: a channel several of your accounts carry is tested once and counted once.` : '') +
       (other ? `&#10;${counted(other, 'channel')} in the list ${other === 1 ? 'shows' : 'show'} the result of another test - another check, a single test or a recording's pre-check - so ${other === 1 ? 'its row' : 'their rows'} can differ from this bar.` : ''));
     byId('gd-sum-legend').innerHTML =
       `<span class="stackbar-key"><i class="stackbar-dot pass"></i>Passed <strong>${c.pass_count}</strong> (${pct(c.pass_count)}%)</span>` +
@@ -2295,11 +2780,10 @@
     // specific set, so the list has to end up showing that set and not an intersection
     // with something left on from earlier. The chip it leaves behind is what says so.
     filterBar.clear();
-    // The duplicates banner counts every set whatever its switches say, so its Show is the
-    // one target without the recording-enabled floor.
+    // The duplicates banner counts every repeat whatever its switches say, so its Show is
+    // the one target without the recording-enabled floor.
     if (target === 'dup') {
-      filterBar.toggle('dup', 'extra');
-      filterBar.toggle('dup', 'lead');
+      filterBar.toggle('dup', 'repeat');
     } else {
       filterBar.toggle('rec', 'on');
     }
@@ -2354,32 +2838,37 @@
   }
 
   // ── Duplicates ────────────────────────────────────────────────────────────
-  // Sole updater for #gd-dup-banner: every duplicate set - the same stream URL, or the same
-  // channel through a provider - in one line (DESIGN-account-providers.md §9,
-  // dev/changelog/1175). Which member duplicates which, and how, is on each member's badge,
-  // so the banner only counts. A set only costs anything while 2+ of its members are still
-  // taking part, so switching the extras off drops it to the quiet variant.
+  // Sole updater for #gd-dup-banner. A copy of a channel on another account is not a
+  // duplicate to warn about: it is the same channel on one row, and a group falls back to
+  // that account's copy anyway (dev/changelog/1893). What is left to warn about is a second
+  // row on an account that already has the channel: the same stream through the same
+  // connection, which adds no backup.
+
+  // The sets Remove duplicates is handed: only the rows that repeat on one account, each
+  // set starting on that account's first row.
+  function repeatSets() {
+    const out = [];
+    allStreams().forEach(st => accountsOf(st).forEach(rows => {
+      if (rows.length < 2) return;
+      const full = DUP_GROUPS.find(g => (g.channels || []).some(c => c.channel_id === rows[0].channel_id));
+      if (!full) return;
+      const ids = rows.map(r => r.channel_id);
+      // Starts on the row the group records from, so taking the default never changes
+      // which feed it records.
+      const keep = rows.find(r => r.recording_enabled) || rows[0];
+      out.push({ ...full, suggested_keep_id: keep.channel_id, channels: full.channels.filter(c => ids.includes(c.channel_id)) });
+    }));
+    return out;
+  }
 
   function renderDupBanner() {
     const el = byId('gd-dup-banner');
     if (!el) return;   // a game's page lists every copy on purpose, and has no banner for them
+    const repeats = allStreams().reduce((n, st) => n + repeatRows(st).length, 0);
     const kebab = byId('gd-kebab-dedup');
-    if (kebab) kebab.disabled = G.isSystem || !DUP_GROUPS.length;
-    if (!DUP_GROUPS.length) { el.style.display = 'none'; return; }
-
-    const { extras, reason } = dupSetsSummary(DUP_GROUPS);
-    const activeSets = DUP_GROUPS.filter(g => (g.channels || []).filter(c => !c.disabled).length > 1).length;
+    if (kebab) kebab.disabled = G.isSystem || !repeats;
+    if (!repeats) { el.style.display = 'none'; return; }
     const where = G.hasChannel ? 'in this group' : 'in this health check';
-    const show = '<button type="button" class="btn btn-sm" data-act="review-members" data-review="dup">Show</button>';
-
-    if (!activeSets) {
-      el.className = 'notice-banner notice-banner-muted';
-      el.innerHTML = `<div class="notice-banner-body"><span class="notice-banner-title">` +
-        `${counted(extras, 'duplicate channel')} ${where}, the extras switched off.</span></div>${show}`;
-      el.style.display = '';
-      return;
-    }
-
     // An automatic group computes its own membership, so there is nothing to remove
     // here - the fix is in Browse, where the channels themselves live.
     const action = G.isSystem
@@ -2387,16 +2876,10 @@
       : '<button type="button" class="btn btn-sm btn-danger-outline" data-act="dedup">Remove duplicates&hellip;</button>';
     el.className = 'notice-banner notice-banner-warn';
     el.innerHTML = `<div class="notice-banner-body"><div class="notice-banner-title">` +
-      `${icon('warning')} ${counted(extras, 'duplicate channel')} ${where}, ${escHtml(reason)}</div></div>` +
-      show + action;
+      `${icon('warning')} ${counted(repeats, 'row')} ${where} ${repeats === 1 ? 'repeats' : 'repeat'} a channel on an account that already has it</div>` +
+      `<div class="notice-banner-sub">A second row on the same account is the same stream through the same connection, so it adds no backup.</div></div>` +
+      '<button type="button" class="btn btn-sm" data-act="review-members" data-review="dup">Show</button>' + action;
     el.style.display = '';
-  }
-
-  // One badge for both layouts. `duplicate_title` names the copy it duplicates and how,
-  // built server-side from the same sets the banner counts; the lead carries none.
-  function dupBadge(r) {
-    if (r.dup_role !== 'extra' || !r.duplicate_title) return '';
-    return `<span class="badge b-warn tip-plain" data-tip="${escHtml(r.duplicate_title)}">${icon('duplicate')} duplicate</span>`;
   }
 
   // What "remove" means differs per page state, and dup-modal.js makes every caller
@@ -2434,21 +2917,22 @@
   }
 
   function openDedup() {
-    if (!DUP_GROUPS.length) { showToast('No duplicate channels here - nothing to review.', { type: 'error' }); return; }
+    const sets = repeatSets();
+    if (!sets.length) { showToast('No duplicate channels here - nothing to review.', { type: 'error' }); return; }
     // Joining a group no longer takes a channel out of the guide (dev/changelog/751), so
     // leaving one puts nothing back there and the intro does not say it does.
     const intro = G.hasChannel
-      ? 'Each set starts on its lead copy, the one this group records from first. The others ' +
-        'are removed from <strong>this group</strong> and its health check, not deleted - they ' +
-        'stay in your channel list.'
+      ? 'Each of these is a channel this group holds twice on one account. The row you do not ' +
+        'keep is removed from <strong>this group</strong> and its health check, not deleted - it ' +
+        'stays in your channel list.'
       : 'The channels you don\'t keep are removed from <strong>this health check</strong> only, along ' +
         'with their test history here. They are not deleted &mdash; they stay in your channel list and ' +
         'in the TV Guide unless you choose otherwise below.';
     openDupModal({
-      groups: DUP_GROUPS,
+      groups: sets,
       showGuideChoice: !G.hasChannel,
       introHtml: intro,
-      submitLabel: `Keep selected, remove ${dupSetsSummary(DUP_GROUPS).extras}`,
+      submitLabel: `Keep selected, remove ${dupSetsSummary(sets).extras}`,
       onSubmit: (removals, transfer) => submitDedup(removals, transfer, false),
     });
   }
@@ -2953,9 +3437,22 @@
 
   function rowById(cid) { return ROWS.find(r => r.channel_id === cid); }
 
+  // Would taking this row out of the group take its line off the list. Not while the group
+  // records a channel through every account that carries it: the account still carries it,
+  // so the line would stay as an auto backup, and the Recording switch is how the group is
+  // kept off it.
+  function lineCanGo(r, st) {
+    if (!BRINGS) return true;
+    return accountsOf(st).some(rows => rows.length > 1 && rows.includes(r));
+  }
+
+  // The kebab of a channel's row acts on the channel; the kebab of one account's line, inside
+  // the opened row, acts on that copy.
   function openRowMenu(cid, trigger) {
     const r = rowById(cid);
     if (!r) return;
+    const st = streamOfRow(cid);
+    const oneCopy = !!trigger.closest('.gd-copies, .gm-copies');
     const items = [];
     if (isGame) {
       // A game's page (mockup 77): no group to edit, so Preview, a test of this one channel as
@@ -2967,20 +3464,27 @@
       items.push({ act: 'remove-game', label: 'Remove…', danger: true });
     } else {
       items.push({ act: 'details', label: 'Channel details' });
-      items.push({ act: 'retest', label: 'Test this feed now' });
-      if (!r.in_guide) items.push({ act: 'add-guide', label: 'Add to TV Guide' });
-      items.push({ act: 'group', label: 'Group with duplicates…' });
-      items.push({ sep: true });
+      items.push({ act: 'retest', label: oneCopy ? 'Test this copy now' : 'Test this feed now' });
+      if (!oneCopy) {
+        if (!r.in_guide) items.push({ act: 'add-guide', label: 'Add to TV Guide' });
+        items.push({ act: 'group', label: 'Group with duplicates…' });
+      }
+      const last = [];
       // A stored group's member has its two switches in its own row, so the kebab carries
       // no participation item: a third control writing the same columns from a third place
       // is what the one-writer rule exists to prevent. The health check's own channel list
       // keeps its toggle, which writes Channel.test_enabled through the job route.
       if (!G.hasChannel) {
-        items.push({ act: 'toggle', label: r.disabled ? 'Enable here' : 'Disable here' });
+        last.push({ act: 'toggle', label: r.disabled ? 'Enable here' : 'Disable here' });
       }
       if (!G.isSystem) {
-        items.push({ act: 'remove', label: 'Remove from group', danger: true });
+        // A row's menu removes the channel, every row of it. A line's menu removes that
+        // copy, and only when the line would really go.
+        if (!oneCopy && st.rows.length > 1) last.push({ act: 'remove-stream', label: 'Remove from group', danger: true });
+        else if (!oneCopy) last.push({ act: 'remove', label: 'Remove from group', danger: true });
+        else if (lineCanGo(r, st)) last.push({ act: 'remove', label: 'Remove this copy from the group', danger: true });
       }
+      if (last.length) items.push({ sep: true }, ...last);
     }
 
     const menu = document.createElement('div');
@@ -2997,7 +3501,14 @@
     };
     const onDoc = (e) => {
       const b = e.target.closest('[data-rowact]');
-      if (b && menu.contains(b)) { e.preventDefault(); e.stopPropagation(); dismiss(); rowAction(b.dataset.rowact, r); return; }
+      if (b && menu.contains(b)) {
+        e.preventDefault();
+        e.stopPropagation();
+        dismiss();
+        if (b.dataset.rowact === 'remove-stream') askRemove(st.rows);
+        else rowAction(b.dataset.rowact, r);
+        return;
+      }
       dismiss();
     };
     setTimeout(() => document.addEventListener('click', onDoc, true), 0);
@@ -3053,33 +3564,43 @@
   // One row or a selection, one dialog and one request. Only a stored group offers Remove:
   // every health check is a group's (dev/changelog/1077), and the system group's channels
   // leave it through "Disable here" instead.
+  // The name a set of rows goes by when they are one channel: the channel's own when they
+  // are every row of it, the row's when it is one copy.
+  function removedName(rows) {
+    const st = streamOfRow(rows[0].channel_id);
+    return st && st.rows.length === rows.length ? st.named.channel_name : rows[0].channel_name;
+  }
+
   function askRemove(rows) {
     if (!rows.length) return;
-    const one = rows.length === 1;
-    confirmModal({
-      title: 'Remove from group',
-      message: one
-        ? `"${rows[0].channel_name}" is removed from this group. It is not deleted - it stays ` +
-          'in your channel list and returns to the guide as an individual channel if it was ' +
-          'in it before.'
-        : `${counted(rows.length, 'channel')} are removed from this group. They are not ` +
-          'deleted - they stay in your channel list and return to the guide as individual ' +
-          'channels if they were in it before.',
-      confirmLabel: 'Remove',
-    }).then((ok) => { if (ok) removeMembers(rows, false); });
+    const n = channelsIn(rows);
+    // Joining a group never took a channel out of the guide (dev/changelog/751), so leaving
+    // one puts nothing back there and the sentence does not say it does.
+    let message;
+    if (rows.length === 1) {
+      message = `"${rows[0].channel_name}" is removed from this group. It is not deleted - it stays in your channel list.`;
+    } else if (n === 1) {
+      message = `"${removedName(rows)}" is removed from this group, with every account's copy of it. ` +
+        'Nothing is deleted - the channels stay in your channel list.';
+    } else {
+      message = `${counted(n, 'channel')} are removed from this group. They are not deleted - they stay in your channel list.`;
+    }
+    confirmModal({ title: 'Remove from group', message, confirmLabel: 'Remove' })
+      .then((ok) => { if (ok) removeMembers(rows, false); });
   }
 
   // §15 breach path 3: members LEAVING empty the recording-enabled set exactly as unticking
   // them does, so a removal of one or of many takes the same server gate and the same
   // dialogs rather than a second, weaker check of its own.
   function removeMembers(rows, confirmed) {
+    // Named before the request: the rows are gone from the list once it answers.
+    const what = channelsIn(rows) === 1 ? `"${removedName(rows)}"` : counted(channelsIn(rows), 'channel');
     jsonFetch(api('members/remove'), {
       method: 'POST',
       body: JSON.stringify({ channel_ids: rows.map(r => r.channel_id), confirm: !!confirmed }),
     }).then((resp) => {
       const gone = (resp && resp.removed) || [];
       gone.forEach(id => selected.delete(id));
-      const what = rows.length === 1 ? `"${rows[0].channel_name}"` : counted(gone.length, 'channel');
       showToast(`${what} removed.` + (resp && resp.left_guide
         ? ` ${G.groupName} has left the TV Guide - it was the last member switched on for ` +
           'recording' + (resp.cancelled_recordings
@@ -3503,11 +4024,73 @@
     });
   }
 
+  // The row's switch: every row of the channel this group holds, through the bulk route and
+  // so through the one writer and the same guards as any other bulk change. Its auto backups
+  // follow by themselves: the group falls back to them while any row has Recording on.
+  function changeStreamPart(cid, which, on, confirmed) {
+    const st = streamOfRow(cid);
+    if (!st) return;
+    const ids = st.rows.map(r => r.channel_id);
+    const field = PART_COLS[which];
+    const label = COL_LABEL[which];
+    if (which === 'rec' && on && needsPromotion()) {
+      renderList();      // put the knob back until the walkthrough writes it
+      openWalkthrough('bulk', ids);
+      return;
+    }
+    jsonFetch(api('members/participation/bulk'), {
+      method: 'POST',
+      body: JSON.stringify({ channel_ids: ids, field, enabled: on, confirm: !!confirmed }),
+    }).then((resp) => {
+      const name = `"${st.named.channel_name}"`;
+      if (resp && resp.left_guide) {
+        showToast(`${label} turned off for ${name}. ${G.groupName} has left the TV Guide - nothing is ` +
+          'switched on for recording any more' + (resp.cancelled_recordings
+          ? `, and ${counted(resp.cancelled_recordings, 'scheduled recording')} was cancelled.` : '.'),
+        { type: 'warning' });
+      } else if (which === 'rec') {
+        showToast(on
+          ? `${name} is eligible for recording through every account that carries it.`
+          : `${name} will not be picked for a recording, through any account. Nothing else about it changed.`);
+      } else {
+        showToast(`${label} turned ${on ? 'on' : 'off'} for ${name} on every account.`);
+      }
+      refreshRows();
+    }).catch(err => {
+      const revert = () => renderList();
+      if (handleInvariantError(err, () => changeStreamPart(cid, which, on, true), revert)) { revert(); return; }
+      showToast(err.message || 'Could not change that setting.', { type: 'error' });
+      revert();
+    });
+  }
+
+  // An auto backup's switch, turned off. The person's answer needs a row to be stored on,
+  // so the copy joins the group with both switches off: the group then stays off that
+  // account for this channel, health checks included, and the line is a row like the
+  // others, whose switches turn it back on.
+  function stopBackup(cid) {
+    const st = allStreams().find(x => x.others.some(c => c.channel_id === cid));
+    const c = st && st.others.find(x => x.channel_id === cid);
+    if (!c) { renderList(); return; }
+    const body = { channel_ids: [cid], force: true, recording_enabled: false, test_enabled: false };
+    jsonFetch(api('members'), { method: 'POST', body: JSON.stringify(body) })
+      .then(() => {
+        showToast(`This group will not use ${c.account_name} for "${st.named.channel_name}". Its line now has both switches, off: ` +
+          'turn them back on there to use that account again.');
+        refreshRows();
+      })
+      .catch(e => { showToast(e.message || 'Request failed.', { type: 'error' }); renderList(); });
+  }
+
   function bulkPart(which, on, confirmed) {
     const ids = selectableVisible().filter(r => selected.has(r.channel_id)).map(r => r.channel_id);
     if (!ids.length) return;
     const field = PART_COLS[which];
     const label = COL_LABEL[which];
+    // Counted in channels, before the request: how many are picked, and how many of them
+    // have a row this would move.
+    const picked = allStreams().filter(st => st.rows.some(r => ids.includes(r.channel_id)));
+    const moving = picked.filter(st => st.rows.some(r => ids.includes(r.channel_id) && !!r[field] !== on)).length;
     // §14.1's trigger reached from a selection rather than from one switch. The
     // walkthrough finishes the job it interrupted, for the whole selection.
     if (which === 'rec' && on && needsPromotion()) {
@@ -3520,7 +4103,7 @@
     }).then(data => {
       const moved = data.moved || 0;
       if (data.left_guide) {
-        showToast(`${label} turned off for ${counted(moved, 'member')}. ${G.groupName} has ` +
+        showToast(`${label} turned off for ${counted(moving, 'channel')}. ${G.groupName} has ` +
           'left the TV Guide - nothing is switched on for recording any more' +
           (data.cancelled_recordings
             ? `, and ${counted(data.cancelled_recordings, 'scheduled recording')} was cancelled.`
@@ -3528,15 +4111,15 @@
         return;
       }
       if (!moved) {
-        showToast(`All ${counted(ids.length, 'selected member')} already had ` +
+        showToast(`All ${counted(picked.length, 'selected channel')} already had ` +
           `${label.toLowerCase()} ${on ? 'on' : 'off'}. Nothing changed.`);
         return;
       }
       // The dangerous combination is reachable here one action at a time, so the toast
       // names the result rather than reporting a count and stopping.
       const risky = (which === 'test' && !on)
-        ? ids.filter(id => { const r = rowById(id); return r && r.recording_enabled; }).length : 0;
-      showToast(`${label} turned ${on ? 'on' : 'off'} for ${counted(moved, 'member')}.` + (risky
+        ? picked.filter(st => st.rows.some(r => ids.includes(r.channel_id) && r.recording_enabled)).length : 0;
+      showToast(`${label} turned ${on ? 'on' : 'off'} for ${counted(moving, 'channel')}.` + (risky
         ? ` ${risky} of them ${risky === 1 ? 'is' : 'are'} switched on for recording and will no ` +
           `longer be checked - ChannelBin may pick ${risky === 1 ? 'it' : 'one of them'} for a ` +
           'recording without knowing whether it still works.'
@@ -3556,11 +4139,31 @@
   // system group, whose rows carry Channel.test_enabled rather than a membership.
   function selectableVisible() { return visibleRows().filter(r => !r.disabled); }
 
+  // Selection is by channel: a channel is selected when every one of its rows is, and the
+  // bulk verbs still receive the row ids, since a switch is a row's.
+  function selectedCount() {
+    return allStreams().filter(st => pickable(st).length && pickable(st).every(r => selected.has(r.channel_id))).length;
+  }
+
+  // After the rows change: a channel that was selected stays selected whole (a copy that
+  // joined it since is one more row of it), and nothing switched off here stays picked. So
+  // the count on the bar is always the rows the bulk verbs are sent.
+  function settleSelection() {
+    const present = new Set(ROWS.map(r => r.channel_id));
+    Array.from(selected).forEach(id => { if (!present.has(id)) selected.delete(id); });
+    allStreams().forEach(st => {
+      const rows = pickable(st);
+      const any = rows.some(r => selected.has(r.channel_id));
+      st.rows.forEach(r => selected.delete(r.channel_id));
+      if (any) rows.forEach(r => selected.add(r.channel_id));
+    });
+  }
+
   function syncSelection() {
     // Before the guard: the sticky bar carries the group's own actions even when there is
     // nothing selectable, so it is not conditional on there being bulk verbs.
     renderBottomBar();
-    const n = selected.size;
+    const n = selectedCount();
     byId('gd-sel-count').textContent = `${n} selected`;
     byId('gd-clear-selection').style.display = n ? '' : 'none';
     const running = !!testerStatus.is_running || G.jobStatus === 'RUNNING';
@@ -3576,8 +4179,8 @@
       const b = byId(id);
       if (b) b.disabled = n === 0;
     });
-    const vis = selectableVisible();
-    const sel = vis.filter(r => selected.has(r.channel_id)).length;
+    const vis = visibleStreams().filter(st => pickable(st).length);
+    const sel = vis.filter(st => pickable(st).every(r => selected.has(r.channel_id))).length;
     const all = byId('gd-select-all');
     all.checked = vis.length > 0 && sel === vis.length;
     all.indeterminate = sel > 0 && sel < vis.length;
@@ -3590,20 +4193,22 @@
     return jsonFetch(url)
       .then(data => {
         ROWS = data.rows;
+        streamsFor = [];      // the streams are rebuilt from what was just read
         if (isGame) {
           // A game's page: the rows, its pass and the bar, and nothing a group carries.
           G.pass = data.pass;
           COUNTS = data.counts;
           ROW_TOTAL = data.total;
           G.recordingIds = data.recording_ids || G.recordingIds;
-          const present = new Set(ROWS.map(r => r.channel_id));
-          Array.from(selected).forEach(id => { if (!present.has(id)) selected.delete(id); });
+          settleSelection();
           renderList();
           renderSummary();
           filterBar.render();
           return;
         }
         DUP_GROUPS = data.dup_groups;
+        OTHERS = data.others || {};
+        BRINGS = !!data.brings_copies;
         MISSING_CHANNELS = data.missing_channels;
         STRANDED = data.stranded || {};
         COUNTS = data.counts;
@@ -3621,9 +4226,8 @@
         // are in play, so §16's banners are re-decided server-side on every refresh
         // rather than patched here from what the client thinks changed.
         WARN = data.warnings;
-        // Drop selections for channels no longer in the table.
-        const present = new Set(ROWS.map(r => r.channel_id));
-        Array.from(selected).forEach(id => { if (!present.has(id)) selected.delete(id); });
+        // Drop selections for channels no longer in the table, and keep a selected channel whole.
+        settleSelection();
         renderList();
         renderSummary();
         renderBanners();
@@ -3900,6 +4504,19 @@
   document.addEventListener('change', (e) => {
     const part = e.target.closest('[data-part]');
     if (part) { changePart(Number(part.dataset.cid), part.dataset.part, part.checked); return; }
+    const streamPart = e.target.closest('[data-spart]');
+    if (streamPart) { changeStreamPart(Number(streamPart.dataset.skey), streamPart.dataset.spart, streamPart.checked); return; }
+    // An auto backup's switch only turns off: on is what it already is.
+    const backup = e.target.closest('[data-apart]');
+    if (backup) { if (backup.checked) renderList(); else stopBackup(Number(backup.dataset.acid)); return; }
+    const streamSel = e.target.closest('[data-ssel]');
+    if (streamSel) {
+      const st = streamOfRow(Number(streamSel.dataset.ssel));
+      if (!st) return;
+      pickable(st).forEach(r => { if (streamSel.checked) selected.add(r.channel_id); else selected.delete(r.channel_id); });
+      syncSelection();
+      return;
+    }
     if (e.target.id === 'gd-select-all') {
       selectableVisible().forEach(r => {
         if (e.target.checked) selected.add(r.channel_id); else selected.delete(r.channel_id);

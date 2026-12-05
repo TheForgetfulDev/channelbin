@@ -26,7 +26,6 @@ No network, no ffmpeg. Run standalone:
   python3 -m unittest tests.test_group_duplicate_sets
 """
 import os
-import re
 import sys
 import unittest
 from datetime import datetime
@@ -441,29 +440,31 @@ class GroupDetailSourceTests(unittest.TestCase):
     def setUp(self):
         self.js = _read('static/js/group-detail.js')
 
-    def test_one_banner_worded_by_the_shared_summary(self):
+    def test_one_banner_counting_only_a_second_row_on_one_account(self):
+        """dev/changelog/1893: a copy on another account is the same channel on one row, so
+        the banner counts the rows that repeat on one account and nothing else."""
         self.assertNotIn('renderCopiesBanner', self.js)
         self.assertNotIn('gd-copies-banner', self.js)
-        self.assertIn('dupSetsSummary(DUP_GROUPS)', _function(self.js, 'renderDupBanner'))
+        banner = _function(self.js, 'renderDupBanner')
+        self.assertIn('repeatRows(st)', banner)
+        self.assertNotIn('dupSetsSummary(DUP_GROUPS)', banner)
 
-    def test_the_badge_is_on_extras_only_and_both_layouts_share_it(self):
-        badge = _function(self.js, 'dupBadge')
-        self.assertIn("r.dup_role !== 'extra'", badge)
-        self.assertEqual(len(re.findall(r'(?<!function )dupBadge\(r\)', self.js)), 3,
-                         'the desktop name cell once, the phone flags twice (test, push)')
+    def test_a_duplicate_is_marked_under_the_name_not_with_a_badge(self):
+        self.assertNotIn('function dupBadge(', self.js)
+        self.assertIn('rows.length > 1', _function(self.js, 'dupNote'))
         self.assertNotIn('Duplicate feed.', self.js)
 
-    def test_the_duplicates_filter_is_a_registry_entry(self):
+    def test_the_copies_filter_is_a_registry_entry(self):
         dims = self.js[self.js.index('const FILTER_DIMS = ['):
                        self.js.index('const filterBar = createFilterBar(')]
         self.assertIn("k: 'dup'", dims)
-        self.assertIn('match: (r, v) => r.dup_role === v', dims)
+        self.assertIn("label: 'Copies'", dims)
+        self.assertIn("{ v: 'repeat', label: 'Twice on one account (DUP)' }", dims)
 
-    def test_show_selects_every_set_member_without_the_recording_floor(self):
+    def test_show_selects_the_repeated_channels_without_the_recording_floor(self):
         review = _function(self.js, 'reviewMembers')
         branch = review[review.index("if (target === 'dup')"):review.index('let revealed')]
-        self.assertIn("filterBar.toggle('dup', 'extra')", branch)
-        self.assertIn("filterBar.toggle('dup', 'lead')", branch)
+        self.assertIn("filterBar.toggle('dup', 'repeat')", branch)
         self.assertIn("} else {\n      filterBar.toggle('rec', 'on');", branch)
 
     def test_the_dialog_does_not_promise_a_return_to_the_guide(self):
@@ -473,7 +474,8 @@ class GroupDetailSourceTests(unittest.TestCase):
         (dev/changelog/751)."""
         intro = _function(self.js, 'openDedup')
         self.assertNotIn('return to the guide', intro)
-        self.assertIn('lead copy', intro)
+        self.assertIn('twice on one account', intro)
+        self.assertIn('groups: sets', intro, 'the dialog lists the sets the banner counted')
 
 
 if __name__ == '__main__':

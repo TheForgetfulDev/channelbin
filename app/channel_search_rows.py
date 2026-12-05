@@ -244,7 +244,8 @@ def build_group_rows(groups, ctx) -> list:
     named a different member than a recording would open is a row that lies about what
     clicking Record does.
     """
-    from .channel_groups import blocked_account_ids_now, format_label, serving_member
+    from .channel_groups import (blocked_account_ids_now, channel_counts, format_label,
+                                 serving_member)
     from .test_lookup import latest_tests_by_channel
     if not groups:
         return []
@@ -261,11 +262,13 @@ def build_group_rows(groups, ctx) -> list:
 
     airing = _now_airing([s.id for s in serving_by_group.values() if s is not None])
 
+    # Counted in channels, one query for the page: a provider stream once, however many
+    # accounts' rows of it a group holds (dev/changelog/1893).
+    counts = channel_counts(g.id for g in groups)
+
     out = []
     for group in groups:
         serving = serving_by_group.get(group.id)
-        members = list(group.memberships)
-        recording_count = sum(1 for m in members if m.recording_enabled)
         locked = group.locked_format_key
         out.append({
             'kind': GROUP_ROW,
@@ -274,8 +277,8 @@ def build_group_rows(groups, ctx) -> list:
             # A group holds a guide row of its own; that is the whole point of the column,
             # and it is NOT `Channel.in_guide` wearing the same name (dev/changelog/751).
             'in_guide': bool(group.in_guide),
-            'member_count': len(members),
-            'recording_member_count': recording_count,
+            'member_count': counts[group.id].channels,
+            'recording_member_count': counts[group.id].recording,
             'health': None if group.health_score is None else round(group.health_score, 1),
             'health_band': (HEALTH_UNTESTED if group.health_score is None
                             else health_bands.band_for(group.health_score, bands)),
@@ -288,7 +291,7 @@ def build_group_rows(groups, ctx) -> list:
             # than drawing a dead button (DESIGN-channel-groups-model.md DECIDED 2). The one
             # definition of "records": a member has Recording on - never the strategy
             # (channel_groups.participation_is_recording, dev/changelog/1077).
-            'check_only': recording_count == 0,
+            'check_only': counts[group.id].recording == 0,
             'serving': None if serving is None else {'id': serving.id, 'name': serving.name},
             # Read from the serving member, because that is the feed this row would open.
             'airing': None if serving is None else airing.get(serving.id),

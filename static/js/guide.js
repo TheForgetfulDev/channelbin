@@ -1373,7 +1373,7 @@ function openChannelSheet(ch) {
       : ch.lifecycle_unlisted
         ? sheetLine('Status', `Not in the last sync - ${ch.account_name || 'this account'}'s last sync did not list it.${replacementHint(ch, true)}`)
         : '') +
-    (ch.is_group ? sheetLine('Group', `${ch.member_count} feeds, recording from ${ch.active_channel_name || '-'}`) : '') +
+    (ch.is_group ? sheetLine('Group', `${counted(ch.member_count || 0, 'channel')}, recording from ${ch.active_channel_name || '-'}`) : '') +
     (ch.is_group ? sheetLine('Listings', groupListingsText(ch)) : '');
 
   openSheet({
@@ -3137,7 +3137,9 @@ function renderGroupBadge(ch) {
   const memberLines = (ch.members || []).map((m, i) =>
     `${i + 1}. ${m.name} (${m.account_name}) - score ${m.effective_score}${m.scored ? '' : ' (untested)'}`);
   badge.dataset.tip = escTipAttr(
-    `Channel group - records from the best of ${ch.member_count || 0} feeds\n` +
+    `Channel group - records from the best of ${counted(ch.member_count || 0, 'channel')}` +
+    // Each line below is one account's copy, and a channel can be on several.
+    `${memberLines.length > (ch.member_count || 0) ? `, through ${counted(memberLines.length, 'account copy', 'account copies')}` : ''}\n` +
     `Active: ${ch.active_channel_name || '-'}` +
     (groupListingsText(ch) ? `\nListings: ${groupListingsText(ch)}` : '') +
     (memberLines.length ? `\n${memberLines.join('\n')}` : ''));

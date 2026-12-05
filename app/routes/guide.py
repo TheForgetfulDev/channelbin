@@ -20,7 +20,7 @@ from ..accounts import (normalize_url, render_filename_template, split_sports_na
 from ..channel_groups import (effective_score, rank_members, member_channels,
                               guide_row_targets, member_eager_options,
                               guide_listings_member, fill_listings, member_schedules,
-                              serving_member, blocked_account_ids_now,
+                              serving_member, blocked_account_ids_now, channel_counts,
                               DEFAULT_FAILING_STREAK_THRESHOLD)
 from ..epg_sources import (Listing, listing_agreement, keys_read, case_sensitive_matching,
                            placeholder_names,
@@ -478,7 +478,10 @@ def guide():
     streak_threshold = cfg.get('channel_testing', {}).get(
         'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
     rows = []
-    for kind, obj, active in _guide_row_entries(streak_threshold):
+    entries = _guide_row_entries(streak_threshold)
+    # A group's badge counts channels: a provider stream once (dev/changelog/1893).
+    counts = channel_counts(obj.id for kind, obj, _active in entries if kind == 'group')
+    for kind, obj, active in entries:
         if kind == 'channel':
             rows.append({
                 'dom_id': obj.id, 'name': obj.name, 'logo_url': resolve_logo_url(obj),
@@ -490,7 +493,7 @@ def guide():
                 'dom_id': f'g{obj.id}', 'group_id': obj.id, 'name': obj.name,
                 'logo_url': resolve_logo_url(active),
                 'account_color': active.account.color, 'notes': None,
-                'is_group': True, 'member_count': len(obj.memberships),
+                'is_group': True, 'member_count': counts[obj.id].channels,
             })
     if not rows:
         return render_template('guide_empty.html', reason='no_channels')
@@ -845,6 +848,7 @@ def epg_api():
 
     result_channels = []
     schedules_payload = None
+    group_counts = channel_counts(obj.id for kind, obj, _active in row_entries if kind == 'group')
     for kind, obj, active in row_entries:
         group = obj if kind == 'group' else None
         ch = active if group is not None else obj
@@ -971,7 +975,7 @@ def epg_api():
             row.update({
                 'is_group': True,
                 'group_id': group.id,
-                'member_count': len(group.memberships),
+                'member_count': group_counts[group.id].channels,
                 'active_channel_id': ch.id,
                 'active_channel_name': ch.name,
                 'members': [
