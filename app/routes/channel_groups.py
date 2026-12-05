@@ -1002,16 +1002,16 @@ def _format_source_map(latest, latest_any):
     """{channel_id: {...}} describing the test a member's format verdict was decided on,
     for the members where that is NOT the test the table renders.
 
-    The detail table is scoped to the attached health check while every lock-derived fact
-    reads each channel's newest test whatever ran it - two maps, deliberately, because the
-    table's job scope is a feature and the lock must agree with the recorder
-    (dev/changelog/890). What was missing is that the row then states one format in its
-    Format column and judges on another in its mismatch pill, with nothing on screen
-    saying so: group 5's member 4137 rendered "1920x1080 @ 60" beside a Format mismatch
-    pill whose own tooltip read "this member is 1920x1080 @ 60 and the group is pinned by
-    hand to 1920x1080 @ 60" (dev/docs/BUGS.md 2026-09-14). Neither map may move, so the
-    disagreement has to be named instead - principle 1, a number the user cannot explain
-    is worse than no number.
+    The detail table renders each channel's latest FINISHED test while every lock-derived
+    fact reads its newest test of any kind, finished or not - two maps, because the lock
+    must agree with the recorder (dev/changelog/890) and a row must not show a test that is
+    still running or was cancelled (dev/changelog/1887). They differ only when the newest
+    test was cancelled or has not ended and still carries a reading. When they do, the row
+    states one format in its Format column and judges on another in its mismatch pill, and
+    that has to be named on screen: group 5's member 4137 once rendered "1920x1080 @ 60"
+    beside a Format mismatch pill whose own tooltip read "this member is 1920x1080 @ 60 and
+    the group is pinned by hand to 1920x1080 @ 60" (dev/docs/BUGS.md 2026-09-14) -
+    principle 1, a number the user cannot explain is worse than no number.
 
     Empty for every member whose two tests are the same row, which is the normal case, so
     the client renders nothing extra unless there is genuinely something to disclose. One
@@ -1047,16 +1047,60 @@ def _format_source_map(latest, latest_any):
             # "unknown" would hide the black-placeholder reading that raised the question.
             'measured': f'{t.resolution} @ {round(t.fps)}',
             'status': _test_status_label(t),
-            # A test with no job is a recording's pre-check, identified by
-            # pre_check_recording_id instead (routes/channel_tests.py::
-            # _latest_tests_by_channel). Naming it beats "another check": it is the
-            # freshest measurement there is, and it is not something the user scheduled.
-            'pre_check': t.job_id is None,
+            # Named by the same classifier as the row's source line (_test_source_kind): a
+            # test with no job is a recording's pre-check only when it names the recording,
+            # and otherwise a test run on its own (a single test, a game's check, an
+            # account's check). "Another check" would send the user looking for a
+            # scheduled check that does not exist.
+            'kind': _test_source_kind(t),
+            'pre_check': _test_source_kind(t) == TEST_SOURCE_PRE_CHECK,
             'tested_at': _fmt_et(t.test_started_at),
             'job_name': job_names.get(t.job_id),
         }
         for cid, t in differing.items()
     }
+
+
+# Where a row's test came from when it is not the page's own check: another health check
+# (named), a recording's pre-check, or a test run on its own - a single-channel test, a
+# game's check or an account's stream check, which store nothing that tells them apart.
+TEST_SOURCE_CHECK = 'check'
+TEST_SOURCE_PRE_CHECK = 'pre_check'
+TEST_SOURCE_ALONE = 'alone'
+
+
+def _test_source_kind(t):
+    """Which of the three a test is - the one classifier, so a row's source line and its
+    format note can never name one test two ways."""
+    if t.job_id is not None:
+        return TEST_SOURCE_CHECK
+    if t.pre_check_recording_id is not None:
+        return TEST_SOURCE_PRE_CHECK
+    return TEST_SOURCE_ALONE
+
+
+def _test_source_map(latest, job):
+    """{channel_id: {...}} naming the source of each row's test that `job` did not run, for
+    the row to say so (dev/changelog/1887): a row showing another check's result must never
+    read the same as one showing this check's. Empty with no check to compare against.
+    One batched query for the check names; nothing per row."""
+    if job is None:
+        return {}
+    foreign = {cid: t for cid, t in latest.items() if t is not None and t.job_id != job.id}
+    if not foreign:
+        return {}
+    job_ids = {t.job_id for t in foreign.values() if t.job_id is not None}
+    names = dict(db.session.query(OnDemandTestJob.id, OnDemandTestJob.name)
+                 .filter(OnDemandTestJob.id.in_(job_ids)).all()) if job_ids else {}
+    out = {}
+    for cid, t in foreign.items():
+        out[cid] = {
+            'kind': _test_source_kind(t),
+            # None for a check deleted since: the row then says "another health check".
+            'job_name': names.get(t.job_id),
+            'tested_at': _fmt_et(t.test_started_at),
+        }
+    return out
 
 
 def group_detail_rows(group, job):
@@ -1076,16 +1120,37 @@ def group_detail_rows(group, job):
     stored = not group.is_system
     memberships = list(group.memberships)
 
-    # Scoped to this job when there is one, so the table shows THAT check's results
-    # rather than whatever test happened to run most recently on the channel. With no
-    # check attached the scope is ANY_JOB, never None - `for_job_id=None` filters on
-    # `job_id IS NULL`, and no ChannelTest has had a null job_id since the _m004
-    # backfill, so it would silently return zero results for every group.
     if stored:
         unranked = member_channels(memberships)
         channel_ids = [ch.id for ch in unranked]
-        latest = _latest_tests_by_channel(channel_ids, for_job_id=job.id if job else ANY_JOB)
-        channels = rank_members(unranked, latest, streak_threshold=streak_threshold)
+    else:
+        channels, disabled_ids = check_target_channels(group)
+        sitting_out_ids = disabled_ids
+        channel_ids = [ch.id for ch in channels]
+
+    # Three maps, each answering its own question (dev/changelog/1887, which reverses the
+    # per-check row scope of dev/changelog/890):
+    # - `latest` is what the ROWS render: the channel's latest FINISHED test whatever ran
+    #   it - this check, another group's, a game's check, a single test or a recording's
+    #   pre-check. A test result belongs to the channel; a row whose test is not this
+    #   check's names its source (`test_source`). Finished only, so a test running right
+    #   now on another check (a FAILED placeholder until it ends) or one that was cancelled
+    #   never replaces a real result.
+    # - `latest_any` is each channel's newest test of any kind, and every lock-derived fact
+    #   below reads it, because that is what the recorder, evaluate_and_reconcile_group()
+    #   and apply_format_strategy() read (dev/changelog/890, CLAUDE.md "Format lock
+    #   filters, health score ranks"). The row order ranks on it for the same reason.
+    # - `run_tests` is THIS check's own latest test per channel, read only for the "Last
+    #   run results" bar, which is about one run of this check and nothing else.
+    # ANY_JOB, never None, when there is no check: `for_job_id=None` filters on `job_id IS
+    # NULL` and returns only pre-check rows.
+    from ..test_lookup import latest_finished_tests_by_channel
+    latest = latest_finished_tests_by_channel(channel_ids)
+    latest_any = _latest_tests_by_channel(channel_ids, for_job_id=ANY_JOB)
+    run_tests = (_latest_tests_by_channel(channel_ids, for_job_id=job.id)
+                 if job is not None else latest)
+    if stored:
+        channels = rank_members(unranked, latest_any, streak_threshold=streak_threshold)
         # A stored group's ROWS carry their two participation switches directly, so no row
         # is "disabled" any more: an unticked member is a choice the user made and the
         # switch one column over already says so. DECIDED 3 (membership is indicators, not
@@ -1099,24 +1164,7 @@ def group_detail_rows(group, job):
         # select checkbox, so DECIDED 3 does not reach it.
         sitting_out_ids = {ch.id for ch in channels
                            if ch.id not in participating_member_ids(group, memberships)}
-    else:
-        channels, disabled_ids = check_target_channels(group)
-        sitting_out_ids = disabled_ids
-        channel_ids = [ch.id for ch in channels]
-        latest = _latest_tests_by_channel(channel_ids, for_job_id=job.id if job else ANY_JOB)
 
-    # Two maps, deliberately. `latest` is scoped to the attached check and is what the
-    # ROWS render - the table's job scope is a real feature. `latest_any` is each
-    # channel's own newest test whatever produced it, and every lock-derived fact below
-    # reads it, because that is what the recorder, evaluate_and_reconcile_group() and
-    # apply_format_strategy() read. Deriving them from the job-scoped map made this page
-    # answer "which members may serve" differently from the code that actually serves
-    # them - a disagreement the user sees as a page claiming nobody is blocked while
-    # every recording falls through the zero-survivor override (dev/changelog/890,
-    # CLAUDE.md "Format lock filters, health score ranks"). Reuses `latest` outright when
-    # there is no job to scope to, so the second query only exists when the two differ.
-    latest_any = latest if job is None else _latest_tests_by_channel(channel_ids,
-                                                                    for_job_id=ANY_JOB)
     # The recency window the standing strategy ranks bitrate over, loaded only for a group
     # whose strategy ranks on buckets - the banner must describe the lock the engine
     # would write, from the same tests (dev/changelog/1487).
@@ -1156,6 +1204,8 @@ def group_detail_rows(group, job):
     # one this table renders. Both maps are already loaded, so this costs one query for the
     # job names and nothing per row.
     format_source_by_channel = _format_source_map(latest, latest_any) if stored else {}
+    # Which check produced each row's test, for the rows whose test is not this check's.
+    test_source_by_channel = _test_source_map(latest, job)
 
     monitored_ids = monitored_channel_ids() if stored else set()
     # Computed once here and handed to _serialize_dup_groups (never recomputed there) -
@@ -1202,7 +1252,7 @@ def group_detail_rows(group, job):
     # Which copy stood in for each row the check did not itself test, read once
     # (stream_tests.coverage, DESIGN-provider-streams.md 6.1).
     from ..stream_tests import coverage
-    covered = coverage(channels, latest, for_job_id=job.id if job else None)
+    covered = coverage(channels, latest)
 
     rows = [
         _channel_result_row(
@@ -1225,6 +1275,7 @@ def group_detail_rows(group, job):
             epg_channel_id=ch.epg_channel_id or '',
             format_blocked=ch.id in format_blocked_ids,
             format_source=format_source_by_channel.get(ch.id),
+            test_source=test_source_by_channel.get(ch.id),
             lifecycle=(lc := lifecycle_by_channel.get(ch.id, (None, None)))[0],
             lifecycle_date=lc[1].strftime('%Y-%m-%d') if lc[1] else '',
             # Which tags this member's own NAME carries, through the one definition of
@@ -1240,7 +1291,11 @@ def group_detail_rows(group, job):
         for ch in channels
     ]
     from ..duplicate_streams import stream_keys
-    counts = stream_tally(latest, channel_ids, stream_keys(channel_ids))
+    # The bar is "Last run results": this check's own run, counted per provider stream.
+    # `from_other_checks` is how many rows show another check's result instead, so the bar
+    # and the rows can say why they differ rather than seem to argue.
+    counts = stream_tally(run_tests, channel_ids, stream_keys(channel_ids))
+    counts['from_other_checks'] = len(test_source_by_channel)
     missing_channels = [
         {'channel_id': ch.id, 'channel_name': ch.name, 'account_name': ch.account.name,
          'lifecycle_date': lifecycle_by_channel[ch.id][1].strftime('%Y-%m-%d')}
@@ -1305,9 +1360,10 @@ def _banner_facts(group, channels, latest, recording_ids, format_blocked_ids,
     whose recording set is empty by design, and a member with both switches off is
     deliberately sitting out and is not a drift risk (dev/changelog/1077).
 
-    `latest` is the ANY_JOB map, not the job-scoped one the rows render: every banner here
-    describes what the lock and the recorder would do, and those read each member's own
-    newest test whatever job produced it (dev/changelog/890). `rank_ids` narrows the
+    `latest` is the ANY_JOB map of each member's newest test, finished or not, not the
+    finished-only one the rows render: every banner here describes what the lock and the
+    recorder would do, and those read the newest test whatever job produced it
+    (dev/changelog/890, 1887). `rank_ids` narrows the
     strategy ranking the same way apply_format_strategy() narrows it.
 
     Every value is derived from data the caller already loaded; nothing here queries."""
@@ -1741,8 +1797,9 @@ def _default_profile_ctx(group):
 
 @channel_groups_bp.route('/api/channel-groups/<int:group_id>/detail-rows')
 def group_detail_rows_api(group_id):
-    """Live refresh for the unified detail page's Channels table, scoped to the group's
-    one check's results."""
+    """Live refresh for the unified detail page's Channels table: each channel's latest
+    finished test from any check, and the group's own check's last run for the bar
+    (group_detail_rows())."""
     from ..channel_tester import get_status
 
     group = db.session.get(ChannelGroup, group_id)
@@ -1769,7 +1826,7 @@ def group_format_plan(group_id):
     exists to answer "what would applying this strategy do", and apply_format_strategy()
     is the thing that would do it - so it reads what that reads or it is previewing a
     different app. It used to take a `job_id` and narrow to that health check's results,
-    which is right for the member TABLE and wrong here: on group 5 the job-scoped view
+    which was wrong here: on group 5 the job-scoped view
     ranked 1080p60 first at a median 3957 kbps while the engine's any-job view ranked
     720p30 first, and refreshing never reconciled them because they were not stale copies
     of one answer (dev/changelog/890).

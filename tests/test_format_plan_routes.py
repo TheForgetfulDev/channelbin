@@ -313,8 +313,8 @@ class DerivedReferenceTests(unittest.TestCase):
 
 
 class DetailPageReadsWhatTheRecorderReadsTests(unittest.TestCase):
-    """dev/docs/BUGS.md 2026-09-09 07:02. The member table is scoped to the attached
-    health check on purpose, but every lock-derived fact on the page is not.
+    """dev/docs/BUGS.md 2026-09-09 07:02. The member table renders each row's latest finished
+    test (dev/changelog/1887), and every lock-derived fact reads the newest test of any kind.
 
     format_eligible_members() is the one helper every selection site asks, and the
     recorder hands it each member's newest test regardless of job. Handing it the
@@ -362,20 +362,24 @@ class DetailPageReadsWhatTheRecorderReadsTests(unittest.TestCase):
         self.assertEqual(1, payload['warnings']['format_blocked_count'])
         self.assertEqual(1, payload['mismatch_count'])
 
-    def test_the_rows_themselves_still_show_the_attached_checks_results(self):
-        """The other half of the split: scoping the TABLE to a job is deliberate and must
-        survive. Only the lock-derived facts moved."""
+    def test_the_rows_show_the_newest_finished_test_and_the_bar_this_checks_run(self):
+        """The table was scoped to the attached check until dev/changelog/1887, which made
+        a row show the channel's latest finished test whatever ran it. The "Last run
+        results" bar is still this check's own run."""
         from app.routes.channel_groups import group_detail_rows
         ch = make_channel(self.acct, name='Drifted')
         grp, job = self._group_with_own_check([ch])
         make_channel_test(ch, status='COMPLETED', resolution='1920x1080', fps=60,
                           bitrate_kbps=5000, job_id=job.id)
-        make_channel_test(ch, status='COMPLETED', resolution='1280x720', fps=30,
+        make_channel_test(ch, status='FAILED', resolution='1280x720', fps=30,
                           bitrate_kbps=5000)
         db.session.commit()
 
         payload = group_detail_rows(grp, job)
-        self.assertEqual('1920x1080', payload['rows'][0]['last_test']['resolution'])
+        self.assertEqual('1280x720', payload['rows'][0]['last_test']['resolution'])
+        self.assertEqual((1, 0), (payload['counts']['pass_count'],
+                                  payload['counts']['fail_count']))
+        self.assertEqual(1, payload['counts']['from_other_checks'])
 
 
 if __name__ == '__main__':

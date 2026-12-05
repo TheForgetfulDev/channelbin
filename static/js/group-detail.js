@@ -55,6 +55,7 @@
   let testerStatus = {};
   let pollTimer = null;
   let wasRunning = false;
+  let otherTestSig = null;        // the test another run was on at the last poll
   let reloading = false;
   let lastLogSeq = 0;             // highest server log `seq` already rendered
 
@@ -70,10 +71,11 @@
   }
 
   // A row under test right now outranks its stored result: showing the previous
-  // outcome while it is being re-measured is a lie about the current state.
+  // outcome while it is being re-measured is a lie about the current state. Whatever run
+  // is testing it - this check, another one or a game's check - since the row shows the
+  // channel's latest result from any of them (dev/changelog/1887).
   function rowStatus(r) {
-    if (testerStatus.is_running && testerStatus.current_job_id === G.jobId
-        && testerStatus.current_channel_id === r.channel_id) return 'TESTING';
+    if (testerStatus.is_running && testerStatus.current_channel_id === r.channel_id) return 'TESTING';
     return filterStatus(r);
   }
 
@@ -623,8 +625,44 @@
     return '';
   }
 
+  // Where the row's test came from, when it is not this check's: a row showing another
+  // check's result must never read the same as one showing this check's
+  // (dev/changelog/1887). The server names the source (`test_source`); each kind is named.
+  function testSourceWords(s) {
+    if (!s) return null;
+    if (s.kind === 'check') {
+      return s.job_name
+        ? { label: `From ${s.job_name}`, who: `the "${s.job_name}" health check` }
+        : { label: 'From another check', who: 'another health check' };
+    }
+    if (s.kind === 'pre_check') return { label: 'From a pre-check', who: 'a recording\'s pre-check' };
+    if (s.kind === 'alone') {
+      return { label: 'From a test on its own',
+        who: 'a test run on its own (a single-channel test, a game\'s health check or an account check)' };
+    }
+    return null;
+  }
+
+  function testSourceLabel(s) {
+    const w = testSourceWords(s);
+    return w ? w.label : '';
+  }
+
+  function testSourceNote(r, card) {
+    const s = r.test_source;
+    const w = testSourceWords(s);
+    if (!w) return '';
+    const when = s.tested_at ? ` on ${s.tested_at}` : '';
+    const tip = `Not this check's result.&#10;${escHtml(
+      `This channel's latest finished test came from ${w.who}${when}. This check has no finished test of it ` +
+      'newer than that one, so the row shows that result. A test result belongs to the channel, whichever check ran it.')}`;
+    return card
+      ? `<span class="gd-note tip-plain" data-tip="${tip}">${escHtml(w.label)}</span>`
+      : `<div class="gd-sub tip-plain" data-tip="${tip}">${escHtml(w.label)}</div>`;
+  }
+
   function statusBadge(r) {
-    return statusBadgeOwn(r) + (rowStatus(r) === 'TESTING' ? '' : coveredNote(r));
+    return statusBadgeOwn(r) + (rowStatus(r) === 'TESTING' ? '' : testSourceNote(r) + coveredNote(r));
   }
 
   function statusBadgeOwn(r) {
@@ -701,11 +739,12 @@
   function formatSourceNote(r) {
     const src = r.format_source;
     if (!src) return '';
-    const who = src.pre_check ? 'a recording pre-check'
-      : (src.job_name ? `the ${src.job_name} check` : 'another check');
+    // The same words as the row's source line, from the same classifier on the server.
+    const w = testSourceWords(src);
+    const who = w ? w.who : 'another test';
     const when = src.tested_at ? ` on ${src.tested_at}` : '';
-    return ` This member's newest check is ${who}${when}, which measured`
-      + ` ${src.measured} (${src.status}); the table is showing this check's result instead.`;
+    return ` This member's newest test is from ${who}${when}, which measured`
+      + ` ${src.measured} (${src.status}) but did not finish; the table is showing its latest finished test instead.`;
   }
 
   // A member proven to differ from the format a recording would open at if one started
@@ -907,11 +946,11 @@
         // FPS is repeated here as a subtitle so Format reads at a glance without the
         // separate FPS column; sorting still keys off resolution alone.
         const sub = t.fps ? `<div class="gd-sub num">${t.fps.toFixed(1)} fps</div>` : '';
-        // The cell keeps rendering THIS check's measurement - the table's job scope is the
-        // feature, and the Format filter buckets on the same value, so the column and the
-        // filter cannot drift apart. What it may not do is state the value flat while the
-        // row's format verdict was reached on another one: that is the contradiction the
-        // tooltip exists to name (dev/docs/BUGS.md 2026-09-14).
+        // The cell keeps rendering the row's latest FINISHED test, and the Format filter
+        // buckets on the same value, so the column and the filter cannot drift apart. What
+        // it may not do is state the value flat while the row's format verdict was reached
+        // on a newer, unfinished one: that is the contradiction the tooltip exists to name
+        // (dev/docs/BUGS.md 2026-09-14, dev/changelog/1887).
         if (r.format_source) {
           return `<td class="num"><span class="val-warn tip-plain" data-tip="A newer check disagrees.` +
             `&#10;${escHtml(formatSourceNote(r).trim())}">${escHtml(t.resolution)}</span>${sub}</td>`;
@@ -982,9 +1021,10 @@
     const t = r.last_test;
     const shot = t && t.screenshot_filename && !t.screenshot_pruned
       ? `<div class="gd-q-shot"><img class="gd-shot-lg" src="/channel-tests/screenshots/${encodeURIComponent(t.screenshot_filename)}" alt="Last test screenshot" data-shot="/channel-tests/screenshots/${encodeURIComponent(t.screenshot_filename)}">` +
-        `<div class="gd-shot-cap">Last test${t.started_et ? ' - ' + escHtml(t.started_et) : ''}</div></div>`
+        `<div class="gd-shot-cap">Last test${t.started_et ? ' - ' + escHtml(t.started_et) : ''}` +
+        `${r.test_source ? ' - ' + escHtml(testSourceLabel(r.test_source)) : ''}</div></div>`
       : `<div class="gd-q-shot"><div class="gd-shot-lg none">No screenshot</div>` +
-        `<div class="gd-shot-cap">${rowStatus(r) === 'FAIL' ? 'Feed never produced video.' : 'Not captured on this run.'}</div></div>`;
+        `<div class="gd-shot-cap">${rowStatus(r) === 'FAIL' ? 'Feed never produced video.' : 'Not captured on the last test.'}</div></div>`;
 
     const item = (label, value, cls, tip) =>
       `<div class="gd-q-item"><div class="gd-q-lbl">${label}</div>` +
@@ -1236,6 +1276,7 @@
     if (r.disabled && st !== 'DISABLED') {
       flags.push(`<span class="badge b-fail tip-plain" data-tip="Disabled.&#10;${escHtml(r.disabled_tip || '')}">${icon('failed')} disabled</span>`);
     }
+    if (fieldOn('status') && st !== 'TESTING' && testSourceNote(r, true)) flags.push(testSourceNote(r, true));
     if (fieldOn('status') && st !== 'TESTING' && coveredNote(r, true)) flags.push(coveredNote(r, true));
     flags.push(...rowFlags(r));
     if (dupBadge(r)) flags.push(dupBadge(r));
@@ -1657,6 +1698,9 @@
     const TOTAL = c.total === undefined ? ROW_TOTAL : c.total;
     const folded = TOTAL !== ROW_TOTAL;
     const untested = Math.max(0, TOTAL - c.tested_count);
+    // Rows showing another test's result: the bar is this check's own run, the rows are
+    // each channel's latest finished test from anything that ran one (dev/changelog/1887).
+    const other = c.from_other_checks || 0;
     const seg = (kind, n) => (n ? `<div class="stackbar-seg ${kind}" style="flex:${n}"></div>` : '');
     const segs = seg('pass', c.pass_count) + seg('warn', c.warn_count) + seg('fail', c.fail_count) + seg('untested', untested);
     const pct = (n) => (TOTAL ? Math.round(n / TOTAL * 100) : 0);
@@ -1666,12 +1710,14 @@
       `Last run results.&#10;The most recent run of "${G.jobName || 'this check'}": ` +
       `${c.tested_count} of ${TOTAL} tested - ${c.pass_count} passed, ${c.warn_count} warned, ${c.fail_count} failed` +
       (untested ? `, ${untested} not tested` : '') + '.' +
-      (folded ? `&#10;The ${ROW_TOTAL} channels listed are ${TOTAL} provider streams: a channel several of your accounts carry is tested once and counted once.` : ''));
+      (folded ? `&#10;The ${ROW_TOTAL} channels listed are ${TOTAL} provider streams: a channel several of your accounts carry is tested once and counted once.` : '') +
+      (other ? `&#10;${counted(other, 'channel')} in the list ${other === 1 ? 'shows' : 'show'} the result of another test - another check, a single test or a recording's pre-check - so ${other === 1 ? 'its row' : 'their rows'} can differ from this bar.` : ''));
     byId('gd-sum-legend').innerHTML =
       `<span class="stackbar-key"><i class="stackbar-dot pass"></i>Passed <strong>${c.pass_count}</strong> (${pct(c.pass_count)}%)</span>` +
       `<span class="stackbar-key"><i class="stackbar-dot warn"></i>Warned <strong>${c.warn_count}</strong> (${pct(c.warn_count)}%)</span>` +
       `<span class="stackbar-key"><i class="stackbar-dot fail"></i>Failed <strong>${c.fail_count}</strong> (${pct(c.fail_count)}%)</span>` +
-      `<span class="stackbar-key text-muted">Tested <strong>${c.tested_count} / ${TOTAL}</strong></span>`;
+      `<span class="stackbar-key text-muted">Tested <strong>${c.tested_count} / ${TOTAL}</strong></span>` +
+      (other ? `<span class="stackbar-key text-muted">${counted(other, 'channel')} from another test</span>` : '');
   }
 
   function settingItems() {
@@ -2371,9 +2417,10 @@
   // still eligible" - the two behave differently and one number covering both was wrong
   // in the direction that matters (dev/changelog/757).
   //
-  // Taken from the plan, not from ROWS: the rows are scoped to the attached health check
-  // while the lock is decided from each member's own latest test, so counting them here
-  // answered a different question than the sentence it appears in (dev/changelog/890).
+  // Taken from the plan, not from ROWS: the plan counts the lock population over each
+  // member's own latest test exactly as the engine does, and the rows list every member,
+  // so counting them here answered a different question than the sentence it appears in
+  // (dev/changelog/890).
   function measuredMemberCount() {
     return fmtEdit.plan ? fmtEdit.plan.rank_measured : null;
   }
@@ -3461,7 +3508,17 @@
         updateActionBarMsg(isMine);
         if (isMine) updateLog(s.logs || []);
         const justFinished = wasRunning && !isMine;
-        if (isMine || justFinished) refreshRows();
+        // Another run (a game's check, another group's, a single test): any test it finishes
+        // can be a row's latest result here - its own channel's, or another account's copy
+        // of a row's stream - so while one is running the rows are re-read each time its
+        // test moves on, and once when it ends. Keyed on the test, not the channel: a test
+        // that starts and ends between two polls still moves the next one
+        // (dev/changelog/1887).
+        const otherSig = (s.is_running && !isMine)
+          ? `${s.run_started_at}|${s.current_channel_id}|${s.current_test_started_at}` : null;
+        const otherMoved = otherSig !== otherTestSig;
+        otherTestSig = otherSig;
+        if (isMine || justFinished || otherMoved) refreshRows();
         // A run that STARTED while this page was open leaves the bar server-rendered from
         // the status it had then - the badge still says Scheduled and the action group
         // still offers Run rather than Stop. Only the message has an in-place updater, so
@@ -3474,7 +3531,7 @@
         if ((justFinished || justStarted) && !reloading) { reloading = true; location.reload(); return; }
         wasRunning = isMine;
         clearTimeout(pollTimer);
-        pollTimer = setTimeout(pollStatus, isMine ? 2000 : (G.jobStatus === 'RUNNING' ? 3000 : 15000));
+        pollTimer = setTimeout(pollStatus, isMine ? 2000 : ((G.jobStatus === 'RUNNING' || otherSig !== null) ? 3000 : 15000));
       })
       .catch(() => { clearTimeout(pollTimer); pollTimer = setTimeout(pollStatus, 5000); });
   }

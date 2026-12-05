@@ -1751,7 +1751,18 @@ class RunProgressBarTests(unittest.TestCase):
         not wired up for this module, so nothing else here would notice."""
         js = _read('static/js/group-detail.js')
         poll = js[js.index('function pollStatus()'):]
-        self.assertIn('if (isMine || justFinished) refreshRows();', poll)
+        self.assertIn('if (isMine || justFinished || otherMoved) refreshRows();', poll)
+
+    def test_another_runs_tests_refresh_the_rows(self):
+        """dev/changelog/1887: a row shows its channel's latest test from any run, so while
+        another run is going the rows are re-read each time its test moves on - keyed on the
+        test, so a test of another account's copy, or one too short to catch between two
+        polls, still moves the next poll."""
+        js = _read('static/js/group-detail.js')
+        poll = js[js.index('function pollStatus()'):]
+        self.assertIn('${s.run_started_at}|${s.current_channel_id}|${s.current_test_started_at}', poll)
+        self.assertIn('const otherMoved = otherSig !== otherTestSig;', poll)
+        self.assertIn("(G.jobStatus === 'RUNNING' || otherSig !== null) ? 3000 : 15000", poll)
 
 
 if __name__ == '__main__':

@@ -106,7 +106,12 @@ class FailedTestDoesNotFilterAMemberTests(unittest.TestCase):
 
 class FormatSourceDisclosureTests(unittest.TestCase):
     """A member row never states one format while its verdict was reached on another
-    without naming the check that measured it."""
+    without naming the test that measured it.
+
+    Since dev/changelog/1887 a row renders the channel's latest FINISHED test from any
+    check, so a newer finished check is the row's own answer and nothing disagrees; the
+    lock still reads the newest test of any kind, so the disclosure is left for a newer
+    test that was cancelled or has not ended and still carries a reading."""
 
     def setUp(self):
         self.t = make_test_app()
@@ -130,11 +135,13 @@ class FormatSourceDisclosureTests(unittest.TestCase):
     def tearDown(self):
         self.t.cleanup()
 
-    def _seed(self, job, status, resolution, fps, minutes_ago=0, channel=None):
+    def _seed(self, job, status, resolution, fps, minutes_ago=0, channel=None, ended=True,
+              **kw):
+        started = datetime.utcnow() - timedelta(minutes=minutes_ago)
         db.session.add(ChannelTest(
-            channel_id=(channel or self.ch).id, job_id=job.id, status=status,
-            resolution=resolution, fps=fps,
-            test_started_at=datetime.utcnow() - timedelta(minutes=minutes_ago)))
+            channel_id=(channel or self.ch).id, job_id=job.id if job else None, status=status,
+            resolution=resolution, fps=fps, test_started_at=started,
+            test_ended_at=started + timedelta(seconds=30) if ended else None, **kw))
         db.session.commit()
 
     def _row(self):
@@ -151,30 +158,42 @@ class FormatSourceDisclosureTests(unittest.TestCase):
         self._seed(self.other, 'COMPLETED', '1920x1080', 59.94)
         self.assertIsNone(self._row()['format_source'])
 
-    def test_a_newer_check_measuring_another_format_is_named_on_the_row(self):
+    def test_a_newer_finished_check_is_the_rows_own_answer(self):
+        """The row shows the 720p30 it is blocked on and names the check that measured it,
+        so there is nothing left for the row to contradict."""
         self._seed_keeper()
         self._seed(self.job, 'COMPLETED', '1920x1080', 59.94, minutes_ago=10)
         self._seed(self.other, 'COMPLETED', '1280x720', 30.0)
         row = self._row()
-        # The row renders the attached check's 1080p60 and is blocked on the other one's
-        # 720p30, so the row has to carry both or it contradicts itself.
+        self.assertEqual(row['last_test']['resolution'], '1280x720')
+        self.assertTrue(row['format_blocked'])
+        self.assertIsNone(row['format_source'])
+        self.assertEqual(row['test_source']['job_name'], 'TV Guide Channels')
+
+    def test_a_newer_unfinished_check_measuring_another_format_is_named_on_the_row(self):
+        """The row renders the latest finished 1080p60 while the lock judges the newest
+        test, unfinished, at 720p30: the row has to carry both or it contradicts itself."""
+        self._seed_keeper()
+        self._seed(self.job, 'COMPLETED', '1920x1080', 59.94, minutes_ago=10)
+        self._seed(self.other, 'COMPLETED', '1280x720', 30.0, ended=False)
+        row = self._row()
         self.assertEqual(row['last_test']['resolution'], '1920x1080')
         self.assertTrue(row['format_blocked'])
         self.assertEqual(row['format_source']['label'], '1280x720 @ 30')
         self.assertEqual(row['format_source']['job_name'], 'TV Guide Channels')
-        self.assertEqual(row['format_source']['status'], 'PASS')
 
-    def test_a_newer_failed_check_is_named_but_blocks_nobody(self):
-        """4137 exactly: the newer check measured numbers off a placeholder, so it
-        carries no format, filters nothing, and is still disclosed rather than hidden."""
+    def test_a_newer_cancelled_check_with_a_reading_is_named_but_blocks_nobody(self):
+        """4137's shape: a newer test carrying numbers that are not a format (it did not
+        complete) filters nothing and is still disclosed rather than hidden."""
         self._seed_keeper()
         self._seed(self.job, 'COMPLETED', '1920x1080', 59.94, minutes_ago=10)
-        self._seed(self.other, 'FAILED', '1920x1080', 30.0)
+        self._seed(self.other, 'CANCELLED', '1920x1080', 30.0)
         row = self._row()
         self.assertFalse(row['format_blocked'])
+        self.assertEqual(row['last_test']['resolution'], '1920x1080')
         self.assertIsNone(row['format_source']['label'])
         self.assertEqual(row['format_source']['measured'], '1920x1080 @ 30')
-        self.assertEqual(row['format_source']['status'], 'FAIL')
+        self.assertEqual(row['format_source']['status'], 'CANCELLED')
 
     def test_a_newer_check_that_measured_nothing_discloses_nothing(self):
         """A check that failed before ffprobe got an answer has not disagreed with
@@ -186,17 +205,28 @@ class FormatSourceDisclosureTests(unittest.TestCase):
         self.assertIsNone(self._row()['format_source'])
 
     def test_a_pre_check_is_named_as_one_rather_than_as_a_check(self):
-        """A test with no job is a recording's pre-check; "another check" would send the
-        user looking for a scheduled check that does not exist."""
+        """A test naming a recording is that recording's pre-check; "another check" would
+        send the user looking for a scheduled check that does not exist."""
+        from tests.support.seed import make_recording
+        rec = make_recording(channel_id=self.ch.id)
         self._seed_keeper()
         self._seed(self.job, 'COMPLETED', '1920x1080', 59.94, minutes_ago=10)
-        db.session.add(ChannelTest(
-            channel_id=self.ch.id, job_id=None, status='COMPLETED',
-            resolution='1280x720', fps=30.0, test_started_at=datetime.utcnow()))
-        db.session.commit()
+        self._seed(None, 'COMPLETED', '1280x720', 30.0, ended=False,
+                   pre_check_recording_id=rec.id)
         src = self._row()['format_source']
         self.assertTrue(src['pre_check'])
+        self.assertEqual(src['kind'], 'pre_check')
         self.assertIsNone(src['job_name'])
+
+    def test_a_test_with_no_job_and_no_recording_is_not_called_a_pre_check(self):
+        """A single test, a game's check or an account's check also has no job: the note
+        names it the way the row's source line does (dev/changelog/1887)."""
+        self._seed_keeper()
+        self._seed(self.job, 'COMPLETED', '1920x1080', 59.94, minutes_ago=10)
+        self._seed(None, 'COMPLETED', '1280x720', 30.0, ended=False)
+        src = self._row()['format_source']
+        self.assertFalse(src['pre_check'])
+        self.assertEqual(src['kind'], 'alone')
 
 
 if __name__ == '__main__':
