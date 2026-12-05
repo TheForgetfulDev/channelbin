@@ -1252,10 +1252,28 @@ def _enrich_games(rows, events, counts, names, checked_at, cfg, now, tz, h24, le
                              else '')
         row.update(acts.get(event.id) or {})
     sums = game_check.summaries(events, cfg, now)
+    checking = _checking(rows, events)
     for row, event in zip(rows, events):
         s = sums.get(event.id)
         row['summary'] = summary_view(s, league.name if league is not None else '', one, now) if s else None
+        row['checking'] = checking.get(event.id)
     return rows
+
+
+def _checking(rows, events) -> dict:
+    """{event id: {'done', 'total'}} for the game whose channels a check is running on now, a
+    game check of it or its recording's own (game_check.runs_this_game()): the row says so and
+    links to the check page (dev/changelog/1888). One read of the tester's state for every row."""
+    from .channel_tester import get_status
+    s = get_status()
+    if not s['is_running']:
+        return {}
+    for row, event in zip(rows, events):
+        held = [h['id'] for h in (row.get('held'), row.get('replay_held')) if h]
+        if game_check.runs_this_game(s['run_kind'], s.get('game_check_event_id'),
+                                     s.get('pre_check_recording_id'), event.id, held):
+            return {event.id: {'done': s.get('completed_channels') or 0, 'total': s.get('total_channels') or 0}}
+    return {}
 
 
 def _summary_counts(s) -> str:
@@ -1588,6 +1606,15 @@ def search_url(event) -> str:
     from .channel_search import DimensionFilter
     from .routes.channels import airing_search_url
     return airing_search_url(filters=(DimensionFilter('event', (str(event.tsdb_id),)),))
+
+
+def game_record_row(event, league, one, now, tz, h24) -> dict:
+    """One game's Record, recording and Search programs, as its row on the league page has them
+    (_record_rows()), for its health check page (dev/changelog/1888)."""
+    counts = sports_match.game_counts([event.id], now)
+    names = sports_match.name_counts([event.id])
+    guide_end = db.session.query(func.max(EPGEntry.start_time)).scalar()
+    return _record_rows([event], counts, names, league, guide_end, one, now, tz, h24).get(event.id) or {}
 
 
 def _record_rows(events, counts, names, league, guide_end, one, now, tz, h24) -> dict:

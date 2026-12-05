@@ -1036,11 +1036,11 @@ def _format_source_map(latest, latest_any):
                  and _reading(t) != _reading(latest.get(cid))}
     if not differing:
         return {}
-    job_ids = {t.job_id for t in differing.values() if t.job_id is not None}
-    job_names = dict(db.session.query(OnDemandTestJob.id, OnDemandTestJob.name)
-                     .filter(OnDemandTestJob.id.in_(job_ids)).all()) if job_ids else {}
+    # The check's or the game's name, as the row's source line has it (test_source_map()).
+    names = test_source_map(differing, lambda t: False)
     return {
         cid: {
+            'game_name': names[cid]['game_name'],
             'label': format_label(format_key(t)) if format_key(t) else None,
             # What the newer check measured even when it does not count as a format -
             # "it failed, and these were the numbers" is the honest sentence, and a bare
@@ -1055,25 +1055,31 @@ def _format_source_map(latest, latest_any):
             'kind': _test_source_kind(t),
             'pre_check': _test_source_kind(t) == TEST_SOURCE_PRE_CHECK,
             'tested_at': _fmt_et(t.test_started_at),
-            'job_name': job_names.get(t.job_id),
+            'job_name': names[cid]['job_name'],
         }
         for cid, t in differing.items()
     }
 
 
 # Where a row's test came from when it is not the page's own check: another health check
-# (named), a recording's pre-check, or a test run on its own - a single-channel test, a
-# game's check or an account's stream check, which store nothing that tells them apart.
+# (named), a game's health check (named, ChannelTest.game_check_event_id, dev/changelog/1888),
+# a recording's pre-check, or a test run on its own - a single-channel test or an account's
+# stream check, which store nothing that tells them apart. A game's tests from before
+# dev/changelog/1888 stored no game and read as a test on its own.
 TEST_SOURCE_CHECK = 'check'
+TEST_SOURCE_GAME = 'game'
 TEST_SOURCE_PRE_CHECK = 'pre_check'
 TEST_SOURCE_ALONE = 'alone'
 
 
 def _test_source_kind(t):
-    """Which of the three a test is - the one classifier, so a row's source line and its
-    format note can never name one test two ways."""
+    """Which of the four a test is - the one classifier, so a row's source line and its
+    format note can never name one test two ways. A recording's own check of its game is the
+    game's check, ahead of the recording it was stamped for."""
     if t.job_id is not None:
         return TEST_SOURCE_CHECK
+    if t.game_check_event_id is not None:
+        return TEST_SOURCE_GAME
     if t.pre_check_recording_id is not None:
         return TEST_SOURCE_PRE_CHECK
     return TEST_SOURCE_ALONE
@@ -1082,22 +1088,38 @@ def _test_source_kind(t):
 def _test_source_map(latest, job):
     """{channel_id: {...}} naming the source of each row's test that `job` did not run, for
     the row to say so (dev/changelog/1887): a row showing another check's result must never
-    read the same as one showing this check's. Empty with no check to compare against.
-    One batched query for the check names; nothing per row."""
+    read the same as one showing this check's. Empty with no check to compare against."""
     if job is None:
         return {}
-    foreign = {cid: t for cid, t in latest.items() if t is not None and t.job_id != job.id}
+    return test_source_map(latest, lambda t: t.job_id == job.id)
+
+
+def test_source_map(latest, is_own):
+    """{channel_id: {...}} naming the source of each test in `latest` that `is_own(test)` says
+    is not the page's own check's: the group page's rows and a game's check page's
+    (app/game_check_view.py) alike. One batched query each for the check names and the game
+    names; nothing per row."""
+    from ..sports_data import event_game_name
+    foreign = {cid: t for cid, t in latest.items() if t is not None and not is_own(t)}
     if not foreign:
         return {}
     job_ids = {t.job_id for t in foreign.values() if t.job_id is not None}
     names = dict(db.session.query(OnDemandTestJob.id, OnDemandTestJob.name)
                  .filter(OnDemandTestJob.id.in_(job_ids)).all()) if job_ids else {}
+    event_ids = {t.game_check_event_id for t in foreign.values() if t.game_check_event_id is not None}
+    games = ({e.id: event_game_name(e) for e in SportsEvent.query.filter(SportsEvent.id.in_(event_ids))}
+             if event_ids else {})
     out = {}
     for cid, t in foreign.items():
+        kind = _test_source_kind(t)
         out[cid] = {
-            'kind': _test_source_kind(t),
+            'kind': kind,
             # None for a check deleted since: the row then says "another health check".
             'job_name': names.get(t.job_id),
+            # None for a game deleted since: the row then says "a game's health check".
+            'game_name': games.get(t.game_check_event_id) if kind == TEST_SOURCE_GAME else None,
+            'game_url': (url_for('sports.game_check_page', event_id=t.game_check_event_id)
+                         if kind == TEST_SOURCE_GAME and t.game_check_event_id in games else None),
             'tested_at': _fmt_et(t.test_started_at),
         }
     return out

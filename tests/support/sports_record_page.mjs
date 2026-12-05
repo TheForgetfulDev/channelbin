@@ -8,7 +8,7 @@ import { JSDOM, VirtualConsole } from 'jsdom';
 
 const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/league.html`, 'utf8');
-const JS = ['util.js', 'sports.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const JS = ['util.js', 'game-channels.js', 'sports.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 const errors = [];
@@ -36,7 +36,7 @@ w.eval(JS[0]);
 w.eval(`window.SWAPS = 0; swapFromServer = function () { SWAPS += 1; return Promise.resolve(); };
   window.TOASTS = []; showToast = function (m) { TOASTS.push(m); };
   window.OPENED = []; window.openModal = function (prog, ch, opts) { OPENED.push({ prog, ch, opts: opts || {} }); };`);
-w.eval(JS[1]);
+JS.slice(1).forEach((src) => w.eval(src));
 
 const click = async (el) => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await wait(30); };
 const out = { errors };

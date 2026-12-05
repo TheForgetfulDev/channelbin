@@ -1010,77 +1010,9 @@
   });
 
   /* ---- Record, and a game's recording (mockup 54, dev/changelog/1539) ----------------------
-     Record asks the server what to record: it works the pick out from the game alone, the way an
-     auto-record rule for the league would, and the shared record dialog (guide.js::openModal)
-     opens on it with one notice saying which listing and why. A greyed Record keeps its click to
-     say why. Manage recording's entries are the Recordings list's, with its confirm words; every
-     change ends in the page's own swap from the server. */
+     The handlers are game-channels.js's (gameRecord() and the rest), shared with a game's health
+     check page; every change ends in the page's own swap from the server. */
   window.onScheduleSaved = () => { refresh(); };
-
-  async function record(btn) {
-    if (btn.dataset.why) { showToast(btn.dataset.why, { type: 'warning' }); return; }
-    if (btn.dataset.busy) return;
-    btn.dataset.busy = '1';
-    try {
-      const pick = await jsonFetch(`/api/sports/events/${btn.dataset.event}/record`);
-      const notice = { ...pick.notice, searchUrl: pick.search_url || '' };
-      if (pick.kind === 'event') {
-        openModal(pick.program, pick.channel, { notice, sportsEventId: pick.sports_event_id });
-        return;
-      }
-      const group = pick.group_id ? `?group=${pick.group_id}` : '';
-      const ctx = await jsonFetch(`/api/channels/airings/${pick.epg_id}/record-context${group}`);
-      // pick.times: where the league's answer to which time a game goes by puts the listing
-      // (sports_view.listing_times()); the profile's padding goes on top, as for any listing.
-      openModal(ctx.program, ctx.channel, { notice, sportsEventId: pick.sports_event_id, times: pick.times });
-    } catch (err) {
-      // A 409 is the page being out of date: a recording made elsewhere, or nothing left.
-      showToast(err.message, { type: 'error' });
-      if (err.status === 409) refresh();
-    } finally {
-      delete btn.dataset.busy;
-    }
-  }
-
-  function editRecording(btn) {
-    const d = JSON.parse(btn.dataset.edit);
-    const name = btn.dataset.recName;
-    openModal({
-      has_recording: true, recording_id: Number(btn.dataset.rec), recording_status: statusVocab('REC_STATUS').SCHEDULED,
-      recording_start_time: d.start_iso, recording_stop_time: d.stop_iso, recording_profile_id: d.profile_id,
-      recording_move_when_full: d.move_when_full,
-      suggested_name: name, title: name, stream_url: d.url, channel_id: d.channel_id, group_id: d.group_id,
-      id: null, description: null,
-    }, null);
-  }
-
-  async function cancelRecording(btn) {
-    const ok = await confirmModal({
-      title: 'Cancel scheduled recording',
-      message: `"${btn.dataset.recName}" will be removed.`,
-      consequence: btn.dataset.consequence || '',
-      confirmLabel: 'Cancel recording',
-      danger: true,
-    });
-    if (!ok) return;
-    jsonFetch(`/recordings/${btn.dataset.rec}/cancel-json`, { method: 'POST' })
-      .catch((err) => showToast(err.message, { type: 'error' }))
-      .finally(refresh);
-  }
-
-  async function stopRecording(btn) {
-    const ok = await confirmModal({
-      title: 'Stop recording',
-      message: `Capture of "${btn.dataset.recName}" will end now and its segments will be joined into the final file.`,
-      consequence: "It can't be resumed.",
-      confirmLabel: 'Stop recording',
-      danger: true,
-    });
-    if (!ok) return;
-    jsonFetch(`/recordings/${btn.dataset.rec}/stop-json`, { method: 'POST' })
-      .catch((err) => showToast(err.message, { type: 'error' }))
-      .finally(refresh);
-  }
 
   /* ---- Wiring ---------------------------------------------------------------------------- */
   const sectionLayout = PAGE ? initSectionLayout({
@@ -1134,11 +1066,11 @@
     if (name === 'remove-skip') { saveSkipWord({ remove: act.dataset.word }); return; }
     if (name === 'restore-skips') { restoreSkips(); return; }
     if (name === 'add-term' || name === 'add-skip' || name === 'replay' || name === 'feed-channel') return;
-    if (name === 'record') { record(act); return; }
+    if (name === 'record') { gameRecord(act, refresh); return; }
     if (name === 'search-why') { showToast(act.dataset.why, { type: 'warning' }); return; }
-    if (name === 'edit-rec') { editRecording(act); return; }
-    if (name === 'cancel-rec') { cancelRecording(act); return; }
-    if (name === 'stop-rec') { stopRecording(act); return; }
+    if (name === 'edit-rec') { gameEditRecording(act); return; }
+    if (name === 'cancel-rec') { gameCancelRecording(act, refresh); return; }
+    if (name === 'stop-rec') { gameStopRecording(act, refresh); return; }
     const d = dialogOf(act);
     if (!d) return;
     if (name === 'teams') openTeams(d);

@@ -1,0 +1,189 @@
+{% extends "base.html" %}
+{% from '_macros.html' import beta_mark, csrf_field, record_dialog_config %}
+{% from '_game_record.html' import game_record_controls %}
+{% block title %}{{ game }} - Health check - ChannelBin{% endblock %}
+
+{#  A game's health check page (dev/changelog/1888, mockup 77): the way back to a running check of
+    the channels carrying a game, its Stop, and its results per channel. The channel group page's
+    anatomy and its Channels card (channels/_check_channels_card.html), drawn by
+    static/js/group-detail.js in its game mode (GROUP_DETAIL.isGame) from the rows
+    app/game_check_view.py builds. The head is rendered here for each state of the game's last
+    pass (game_check.PASS_*), every one named; the page reloads when a check starts or ends. #}
+
+{# The state badge, in the head (with its tooltip) and on the action bar. #}
+{% macro pass_badge(p, one, tips) -%}
+{%- if p.state == PASS.RUNNING %}<span class="badge b-running{{ ' tip-plain' if tips }}"{% if tips %} data-tip="Checking.&#10;A check of these channels is running now."{% endif %}><span class="pulse"></span>Checking</span>
+{%- elif p.state == PASS.DONE %}<span class="badge b-done{{ ' tip-plain' if tips }}"{% if tips %} data-tip="Checked.&#10;Its last check finished."{% endif %}>Checked</span>
+{%- elif p.state == PASS.STOPPED %}<span class="badge b-abort{{ ' tip-plain' if tips }}"{% if tips %} data-tip="Stopped.&#10;Stop was pressed before its last check finished."{% endif %}>Stopped</span>
+{%- elif p.state == PASS.CUT_OFF %}<span class="badge b-warn{{ ' tip-plain' if tips }}"{% if tips %} data-tip="Did not finish.&#10;ChannelBin stopped while this check was running, so it never ended on its own."{% endif %}>Did not finish</span>
+{%- elif p.state == PASS.ERROR %}<span class="badge b-fail{{ ' tip-plain' if tips }}"{% if tips %} data-tip="Ended on an error.&#10;Its last check stopped on an error before it finished."{% endif %}>Ended on an error</span>
+{%- elif p.state == PASS.NOT_RUN %}<span class="badge b-warn{{ ' tip-plain' if tips }}"{% if tips %} data-tip="Could not run.&#10;Its last check could not start; the notice says why."{% endif %}>Could not run</span>
+{%- elif p.state == PASS.NEVER %}<span class="badge b-abort{{ ' tip-plain' if tips }}"{% if tips %} data-tip="Not checked yet.&#10;No health check of this {{ one }}'s channels has run."{% endif %}>Not checked yet</span>
+{%- else %}<span class="badge b-warn">Unknown state: {{ p.state }}</span>{% endif -%}
+{%- endmacro %}
+
+{% block content %}
+{% set p = head.pass %}
+{% set c = head.counts %}
+<div class="page-head">
+  <h1>Sports Schedules {{ beta_mark('Sports Schedules') }}</h1>
+  <a href="{{ league_url }}" class="btn">{{ icon('back') }} {{ league.name if league else 'All Leagues' }}</a>
+</div>
+
+<div class="gd-head">
+  <div class="gd-head-main">
+    <div class="gd-title">
+      <span class="gd-kind tip-plain" data-tip="A {{ one }}'s health check.&#10;Checks the channels carrying one {{ one }}, from the ones a recording would start on down its order. It is not a channel group: nothing records from it.">{{ icon('health-check') }}</span>
+      <h2>{{ game }}</h2>
+      {{ pass_badge(p, one, true) }}
+    </div>
+    <p class="gd-sub-lead">The health check of the channels carrying this {{ one }}: {{ payload.total }} channel{{ 's' if payload.total != 1 else '' }}, in the order a recording of it starts on them and moves along them. The starred one is where it would record and play from if it started now.</p>
+  </div>
+  <div class="gd-dates">
+    {% if start_label %}Starts {{ start_label }}<br>{% endif %}{{ league.name if league else '' }}
+  </div>
+</div>
+
+<div class="gd-statezone">
+{% if p.state == PASS.RUNNING and p.recording_id and not p.manual %}
+<div class="notice notice-info"><div><strong>This is a recording's own check.</strong> A recording of this {{ one }} checks its channels before it starts and moves off its own channel when that one fails. Stop ends the check, and the recording starts on the channel it has.</div></div>
+{% endif %}
+{% if p.state == PASS.STOPPED %}
+<div class="notice notice-info"><div><strong>Stopped{% if p.ended_at %} {{ p.ended_at | local_time }}{% endif %}, when Stop was pressed.</strong> It reached {{ c.reached }} channel{{ 's' if c.reached != 1 else '' }}{% if c.cut_off %}, and the one it was checking was cut off, so that check says nothing about the channel{% endif %}. Run a health check to check the rest.</div></div>
+{% elif p.state == PASS.CUT_OFF %}
+<div class="notice notice-warn"><div><strong>This check did not finish.</strong> It started{% if p.started_at %} {{ p.started_at | local_time }}{% endif %} and was still checking when ChannelBin stopped (a restart or an update), so it never ended on its own. What it found for the {{ c.reached }} channel{{ 's' if c.reached != 1 else '' }} it reached is kept, and the bar counts them. Run a health check to check the rest.</div></div>
+{% elif p.state == PASS.ERROR %}
+<div class="notice notice-bad"><div><strong>This check ended on an error{% if p.ended_at %} {{ p.ended_at | local_time }}{% endif %}.</strong> {{ p.summary or p.error }} What it found for the {{ c.reached }} channel{{ 's' if c.reached != 1 else '' }} it reached is kept, and the bar counts them. The log has the details.</div></div>
+{% elif p.state == PASS.NOT_RUN %}
+<div class="notice notice-warn"><div><strong>The last check could not run{% if p.ended_at %} ({{ p.ended_at | local_time }}){% endif %}.</strong> {{ p.summary }} The rows show each channel's latest result from any other check.</div></div>
+{% elif p.state == PASS.RUNNING or p.state == PASS.DONE or p.state == PASS.NEVER %}{# no notice: the bar and the action bar say it #}
+{% else %}
+<div class="notice notice-warn"><div>This check is in a state ChannelBin does not recognize ({{ p.state }}).</div></div>
+{% endif %}
+
+<div class="gd-actionbar" id="gd-inline-actionbar">
+  <span id="gd-status-badge">
+    {{ pass_badge(p, one, false) }}
+  </span>
+  <span class="gd-ab-msg">
+    {% if p.state == PASS.RUNNING %}
+    {# group-detail.js::updateActionBarMsg is the sole updater once the page is up. #}
+    Testing channel {{ tester_status.completed_channels + 1 }} of {{ tester_status.total_channels }}.
+    {% elif p.state == PASS.DONE %}
+    Checked {{ p.ended_at | local_time }}: {{ c.worked }} of the {{ c.reached }} channel{{ 's' if c.reached != 1 else '' }} it reached work.
+    {% elif p.state == PASS.STOPPED %}
+    Stopped {{ p.ended_at | local_time }}.
+    {% elif p.state == PASS.CUT_OFF %}
+    Did not finish.
+    {% elif p.state == PASS.ERROR %}
+    Ended on an error {{ p.ended_at | local_time }}.
+    {% elif p.state == PASS.NOT_RUN %}
+    Could not run {{ p.ended_at | local_time }}.
+    {% elif p.state == PASS.NEVER %}
+    No check of these channels has run yet.
+    {% else %}
+    This check is in a state ChannelBin does not recognize ({{ p.state }}).
+    {% endif %}
+  </span>
+  <div class="gd-ab-actions" id="gd-inline-actions">
+    {% if p.state == PASS.RUNNING %}
+    <button class="btn btn-danger btn-sm" data-act="stop">Stop</button>
+    {% else %}
+    <button class="btn btn-primary btn-sm" data-act="run-game-check">{{ icon('test') }} Run a health check&hellip;</button>
+    {% endif %}
+    {{ game_record_controls(dict(record_row, id=event.id), one) }}
+    <span class="menu-wrap">
+      <button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
+      <div class="menu" id="gd-kebab">
+        <button class="menu-item" data-act="make-group">Make a channel group&hellip;</button>
+        <div class="sep"></div>
+        <button class="menu-item" data-act="sections">Customize sections&hellip;</button>
+        <div class="sep"></div>
+        <a class="menu-item" href="{{ league_url }}">{{ league.name if league else 'All Leagues' }} {{ icon('forward') }}</a>
+      </div>
+    </span>
+  </div>
+</div>
+<div id="gd-action-error" class="gd-action-error" style="display:none;"></div>
+</div>{# /.gd-statezone #}
+
+{% include 'channels/_check_live.html' %}
+
+<div class="gd-sections" id="gd-sections">
+  {# The game's last check, counted over what it did with each channel it reached
+     (game_check.pass_counts()). Drawn by group-detail.js::renderSummary from GROUP_DETAIL.pass. #}
+  <div class="card" data-section="summary">
+    <div class="card-head"><h2>Summary</h2></div>
+    <div class="card-body">
+      <div class="gd-sum">
+        <div class="gd-sum-bar-wrap">
+          <div class="gd-sum-lbl" id="gd-sum-lbl-run">Last check</div>
+          <div class="stackbar" id="gd-sum-track"></div>
+          <div class="stackbar-legend" id="gd-sum-legend"></div>
+          <p class="gd-sum-note" id="gd-sum-plan"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {% include 'channels/_check_channels_card.html' %}
+</div>
+
+<div class="gm-botpad"></div>
+<div class="mobile-actbar actbar-reveal" id="gd-bottombar" aria-hidden="true"></div>
+
+{# Record opens the shared record dialog, as the league page's Record does (dev/changelog/1539). #}
+{% include "_record_modal.html" %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+window.GROUP_DETAIL = {
+  isGame: true,
+  eventId: {{ event.id }},
+  groupName: {{ game | tojson }},
+  jobName: {{ game | tojson }},
+  one: {{ one | tojson }},
+  hasChannel: false,
+  isSystem: false,
+  secKey: 'game',
+  colKey: 'game',
+  sections: {{ sections | tojson }},
+  sectionPref: {{ section_pref | tojson }},
+  columns: {{ columns | tojson }},
+  columnsOff: {{ columns_off | tojson }},
+  columnPref: {{ column_pref | tojson }},
+  rows: {{ payload.rows | tojson }},
+  counts: {{ head.counts | tojson }},
+  total: {{ payload.total }},
+  pass: {{ pass_json | tojson }},
+  passStates: {{ PASS | tojson }},
+  running: {{ 'true' if head.running else 'false' }},
+  recordingIds: {{ head.recording_ids | tojson }},
+  rowsUrl: {{ url_for('sports.game_check_rows', event_id=event.id) | tojson }},
+  stopUrl: {{ url_for('sports.stop_game_check', event_id=event.id) | tojson }},
+  checkUrl: {{ url_for('sports.check_event_channels', event_id=event.id) | tojson }},
+  wrongUrl: {{ url_for('sports.mark_wrong_channels', event_id=event.id) | tojson }},
+  wrongUndoUrl: {{ url_for('sports.mark_wrong', event_id=event.id) | tojson }},
+  dupGroups: [],
+  missingChannels: [],
+  stranded: {},
+  warnings: null,
+};
+{# `const`, not window.X: guide.js reads a bare GUIDE_CONFIG (the record dialog's). #}
+const GUIDE_CONFIG = {
+  {{ record_dialog_config(profiles, 'league') }}
+};
+window.onScheduleSaved = () => { location.reload(); };
+</script>
+<script src="{{ url_for('static', filename='js/guide.js') }}"></script>
+<script src="{{ url_for('static', filename='js/live-preview.js') }}"
+        data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
+<script src="{{ url_for('static', filename='js/check-modal.js') }}"></script>
+<script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>
+<script src="{{ url_for('static', filename='js/group-modal.js') }}"></script>
+<script src="{{ url_for('static', filename='js/group-create-flow.js') }}"></script>
+<script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
+<script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
+<script src="{{ url_for('static', filename='js/group-detail.js') }}"></script>
+{% endblock %}

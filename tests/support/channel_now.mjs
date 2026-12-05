@@ -90,7 +90,8 @@ const LISTS = {
 const errors = [];
 function boot(html, url) {
   const vc = new VirtualConsole();
-  vc.on('jsdomError', (e) => errors.push(`jsdomError: ${e.message}`));
+  // Start goes to the game's check page (dev/changelog/1888): jsdom cannot navigate, and says so.
+  vc.on('jsdomError', (e) => { if (!/navigation/i.test(e.message)) errors.push(`jsdomError: ${e.message}`); });
   vc.on('error', (...a) => errors.push(`console.error: ${a.join(' ')}`));
   const dom = new JSDOM(html, { runScripts: 'dangerously', pretendToBeVisual: true, url, virtualConsole: vc });
   const w = dom.window;
@@ -176,9 +177,10 @@ L.calls.length = 0;
 click(L.d.querySelector('.modal .modal-foot .btn-primary'));
 await wait(700);
 out.checking = { calls: L.calls.map((c) => ({ url: c.url, method: c.method, body: c.body })), modal: modalOf(L.d),
-  toast: L.d.getElementById('app-toast')?.textContent || null };
-await wait(2800);
-out.checked = modalOf(L.d);
+  modals: L.d.querySelectorAll('.modal').length,
+  pending: JSON.parse(L.w.sessionStorage.getItem('app-pending-toast') || 'null') };
+L.w.sessionStorage.removeItem('app-pending-toast');
+checking = 0;
 out.two = await run('two');
 out.none = await run('none');
 out.gone = await run('gone');

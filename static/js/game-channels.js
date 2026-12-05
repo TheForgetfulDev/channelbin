@@ -79,14 +79,20 @@ function gcTable(data, marks, expanded) {
   return `<table class="tbl gc-tbl"><thead><tr><th>#</th><th>Channel</th><th>Health</th><th>Latest check</th><th></th></tr></thead><tbody>${body}</tbody></table>${more}`;
 }
 
+// The game's check page (dev/changelog/1888): where a running check is followed and stopped, and
+// where its results are.
+function gcCheckLink(data, label) {
+  return data.check_url ? ` <a href="${escHtml(data.check_url)}">${escHtml(label)} ${icon('forward')}</a>` : '';
+}
+
 function gcStatus(data) {
   if (data.running) {
     const at = data.channels.find((c) => c.id === data.running.channel_id);
     const most = data.running.total || data.max_checks;
-    return `<p class="gc-progress">Checking ${Math.min(data.running.done + 1, most)} of up to ${most}${at ? `: ${escHtml(at.name)}${at.account ? ` (${escHtml(at.account.name)})` : ''}` : ''}</p>`;
+    return `<p class="gc-progress">Checking ${Math.min(data.running.done + 1, most)} of up to ${most}${at ? `: ${escHtml(at.name)}${at.account ? ` (${escHtml(at.account.name)})` : ''}` : ''}.${gcCheckLink(data, 'Open the check')}</p>`;
   }
   if (data.last) {
-    return `<p class="sp-intro">${escHtml(`${data.last.manual ? 'Checked' : 'Checked on its own'} ${fmtAgo(new Date(data.last.at))}.`)} ${escHtml(data.last.summary)}</p>`;
+    return `<p class="sp-intro">${escHtml(`${data.last.manual ? 'Checked' : 'Checked on its own'} ${fmtAgo(new Date(data.last.at))}.`)} ${escHtml(data.last.summary)}${gcCheckLink(data, 'See the results')}</p>`;
   }
   return `<p class="sp-intro">These channels have not been checked for this ${escHtml(data.one)}.</p>`;
 }
@@ -196,7 +202,7 @@ function gcList(eventId, region, opts = {}) {
    work on at least Y accounts, at most N checks. Opened from Run a health check on a league
    page's game rows and Sports Schedules, and from the foot of the game's channel list. The
    numbers are checked again by the server (game_check.plan_from()); nothing here caps them. On
-   start the game's channel list opens and follows the check. Rule names are the server's
+   start the game's check page opens and follows the check (dev/changelog/1888). Rule names are the server's
    game_check.RULE_*. */
 const GK_CHECKS = 'checks';
 const GK_WORKING = 'working';
@@ -391,8 +397,9 @@ async function openGameCheck(eventId) {
       return;
     }
     close();
-    showToast('Checking the channels now. The list shows each one as it goes.');
-    openGameChannels(eventId);
+    // The check is followed, and stopped, on the game's check page (dev/changelog/1888).
+    showToastAfterLoad('Checking the channels now. The page shows each one as it goes.');
+    window.location.href = `/sports/events/${eventId}/check`; // nav-ok: a check just started, its page follows it
   };
   const overlay = buildModal({
     title: `Health check: ${setup.game}`,
@@ -588,3 +595,75 @@ async function openGameChannels(eventId) {
   btn.addEventListener('click', () => list.check());
   list.load();
 })();
+
+/* A game's Record and Manage recording (mockup 54, dev/changelog/1539), shared by the league page's
+   game rows and a game's health check page (dev/changelog/1888). Record asks the server what to
+   record: it works the pick out from the game alone, the way an auto-record rule for the league
+   would, and the shared record dialog (guide.js::openModal) opens on it with one notice saying
+   which listing and why. A greyed Record keeps its click to say why. Manage recording's entries are
+   the Recordings list's, with its confirm words. `done` runs after a change (the page's own swap
+   from the server, or a reload); the record dialog's save calls window.onScheduleSaved. */
+async function gameRecord(btn, done) {
+  if (btn.dataset.why) { showToast(btn.dataset.why, { type: 'warning' }); return; }
+  if (btn.dataset.busy) return;
+  btn.dataset.busy = '1';
+  try {
+    const pick = await jsonFetch(`/api/sports/events/${btn.dataset.event}/record`);
+    const notice = { ...pick.notice, searchUrl: pick.search_url || '' };
+    if (pick.kind === 'event') {
+      openModal(pick.program, pick.channel, { notice, sportsEventId: pick.sports_event_id });
+      return;
+    }
+    const group = pick.group_id ? `?group=${pick.group_id}` : '';
+    const ctx = await jsonFetch(`/api/channels/airings/${pick.epg_id}/record-context${group}`);
+    // pick.times: where the league's answer to which time a game goes by puts the listing
+    // (sports_view.listing_times()); the profile's padding goes on top, as for any listing.
+    openModal(ctx.program, ctx.channel, { notice, sportsEventId: pick.sports_event_id, times: pick.times });
+  } catch (err) {
+    // A 409 is the page being out of date: a recording made elsewhere, or nothing left.
+    showToast(err.message, { type: 'error' });
+    if (err.status === 409 && done) done();
+  } finally {
+    delete btn.dataset.busy;
+  }
+}
+
+function gameEditRecording(btn) {
+  const d = JSON.parse(btn.dataset.edit);
+  const name = btn.dataset.recName;
+  openModal({
+    has_recording: true, recording_id: Number(btn.dataset.rec), recording_status: statusVocab('REC_STATUS').SCHEDULED,
+    recording_start_time: d.start_iso, recording_stop_time: d.stop_iso, recording_profile_id: d.profile_id,
+    recording_move_when_full: d.move_when_full,
+    suggested_name: name, title: name, stream_url: d.url, channel_id: d.channel_id, group_id: d.group_id,
+    id: null, description: null,
+  }, null);
+}
+
+async function gameCancelRecording(btn, done) {
+  const ok = await confirmModal({
+    title: 'Cancel scheduled recording',
+    message: `"${btn.dataset.recName}" will be removed.`,
+    consequence: btn.dataset.consequence || '',
+    confirmLabel: 'Cancel recording',
+    danger: true,
+  });
+  if (!ok) return;
+  jsonFetch(`/recordings/${btn.dataset.rec}/cancel-json`, { method: 'POST' })
+    .catch((err) => showToast(err.message, { type: 'error' }))
+    .finally(() => { if (done) done(); });
+}
+
+async function gameStopRecording(btn, done) {
+  const ok = await confirmModal({
+    title: 'Stop recording',
+    message: `Capture of "${btn.dataset.recName}" will end now and its segments will be joined into the final file.`,
+    consequence: "It can't be resumed.",
+    confirmLabel: 'Stop recording',
+    danger: true,
+  });
+  if (!ok) return;
+  jsonFetch(`/recordings/${btn.dataset.rec}/stop-json`, { method: 'POST' })
+    .catch((err) => showToast(err.message, { type: 'error' }))
+    .finally(() => { if (done) done(); });
+}

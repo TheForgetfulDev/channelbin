@@ -2806,6 +2806,8 @@ body.actbar-on #app-toast { bottom: 78px; }
 .gd-sum-rule { width: 1px; align-self: stretch; background: var(--border-soft); flex: 0 0 auto; }
 .gd-sum-score-wrap { min-width: 200px; flex: 0 0 auto; align-self: stretch; display: flex; flex-direction: column; }
 .gd-sum-lbl { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--text-faint); }
+/* When a game's last check ran, beside the bar's label (sports_game_check.html, dev/changelog/1888). */
+.gd-sum-when { text-transform: none; letter-spacing: 0; margin-left: 6px; }
 .gd-sum-score {
   flex: 1; display: flex; align-items: center; justify-content: center; padding: 10px 0 4px;
   /* Above the type scale's ceiling on purpose - the single biggest number in the app;
@@ -2902,6 +2904,10 @@ th.gd-c-part { text-align: center; }
 }
 .gd-row.expanded .gd-caret { transform: rotate(90deg); }
 .gd-namecell { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* A game's check page: the name with its category on a line under it, and its place in the
+   order a recording takes the channels (dev/changelog/1888). */
+.gd-namewrap { min-width: 0; }
+.gd-table .gd-c-order { color: var(--text-muted); white-space: nowrap; width: 3.5em; }
 .gd-logo-img { width: 22px; height: 22px; flex-shrink: 0; border-radius: var(--radius-sm); object-fit: contain; background: var(--bg3); }
 .gd-logo-fallback {
   display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px;
@@ -3182,6 +3188,7 @@ th.gd-c-part { text-align: center; }
    on the flex child is what actually lets it wrap instead of forcing the row wider
    than the phone. */
 .gm-headline { flex: 1; min-width: 0; }
+.gm-order { color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .gm-name { display: inline; font-weight: 600; word-break: break-word; }
 .gm-acct { display: flex; align-items: center; gap: 5px; font-size: var(--fs-xs); color: var(--text-muted); margin-top: 2px; }
 .gm-acct .acct-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }

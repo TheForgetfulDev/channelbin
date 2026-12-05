@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import List, NamedTuple, Optional
 
@@ -343,6 +343,22 @@ def request_stop():
     with _lock:
         _state.stop_requested = True
     log.info('Channel test stop requested')
+
+
+def request_stop_if(matches) -> bool:
+    """Ask the running run to stop only if `matches(run_kind, game_check_event_id,
+    pre_check_recording_id)` says it is the one meant, deciding and flagging under one lock, so a
+    run that ended in between and the next one that started are never the run stopped. `matches`
+    is called under the lock and must do no I/O (game_check.runs_this_game()). True when the flag
+    was set."""
+    with _lock:
+        s = _state
+        hit = s.is_running and matches(s.run_kind, s.game_check_event_id, s.pre_check_recording_id)
+        if hit:
+            s.stop_requested = True
+    if hit:
+        log.info('Channel test stop requested for a game check')
+    return hit
 
 
 def kill_active_test_for_account(app, account_id: int) -> bool:
@@ -1675,7 +1691,8 @@ def run_game_check(app, recording_id: int):
         p = _game_check_walk(
             app, cands, plan, wait_seconds, recording_id, cfg,
             out_of_time=lambda: (start - datetime.utcnow()).total_seconds() < worst_case + min_margin,
-            settings=walk_settings, yield_to=_yield_for(plan, recording_id, protects_start=True, last=last))
+            settings=walk_settings, yield_to=_yield_for(plan, recording_id, protects_start=True, last=last),
+            event_id=event_id, manual=False, for_recording=recording_id)
     finally:
         _end_run()
 
@@ -1691,6 +1708,8 @@ def run_game_check(app, recording_id: int):
         now_rec = db.session.get(Recording, recording_id, populate_existing=True)
         if now_rec is None:
             log.info('run_game_check: recording %d was deleted during its check', recording_id)
+            # The pass still ended: left as running, the game's page would call it cut off.
+            gc.note_event_pass(event_id, gc.summary(p, game, plan, None), recording_id, manual=False, p=p)
             return
         unchanged = now_rec.status == REC_STATUS_SCHEDULED and now_rec.start_time == start
         next_at = None
@@ -1713,7 +1732,7 @@ def run_game_check(app, recording_id: int):
             add_recording_event(recording_id, event_type, detail=detail, extra=extra)
             db.session.commit()
         _note_pass()
-        gc.note_event_pass(event_id, detail, recording_id, manual=False)
+        gc.note_event_pass(event_id, detail, recording_id, manual=False, p=p)
         log.info('run_game_check: recording %s (%d) - %s', rec_name, recording_id, detail)
 
         if moves and unchanged:
@@ -1741,7 +1760,9 @@ def _yield_for(plan, recording_id: Optional[int], protects_start: bool = False, 
 
 
 def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Optional[int], cfg: dict,
-                     out_of_time=None, settings: Optional[dict] = None, yield_to=None):
+                     out_of_time=None, settings: Optional[dict] = None, yield_to=None,
+                     event_id: Optional[int] = None, manual: bool = False,
+                     for_recording: Optional[int] = None):
     """One pass down `cands` (game_check), the tester already registered by the caller, which
     ends the run. Stops once `plan` (game_check.Plan) has what it looks for, after its ceiling of
     checks, when `out_of_time()` says the connection must be left free, when `yield_to()` says a
@@ -1764,10 +1785,26 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
     only a channel that worked in the format it lands on counts toward the plan, and that format
     is worked out again after each check, in an app context of its own. A choice that compares
     formats (PassJudge.compares) spends the whole ceiling instead of stopping at the plan's count
-    when the plan says so (Plan.compare_formats)."""
+    when the plan says so (Plan.compare_formats).
+
+    `event_id` is the game: each test is stamped with it, and the pass is kept on the game as it
+    goes (game_check.note_pass_start(), note_turn(), dev/changelog/1888), so its check page shows
+    each turn as it ends and a pass cut off by a restart still shows what it reached. `manual` and
+    `for_recording` say whose pass it is."""
     from . import game_check as gc
     p = gc.Pass()
     judge = getattr(cands, 'judge', None)
+
+    def _keep(turn):
+        p.turns.append(turn)
+        if event_id is not None:
+            with app.app_context():
+                gc.note_turn(event_id, turn)
+
+    if event_id is not None:
+        with app.app_context():
+            gc.note_pass_start(event_id, manual, for_recording, plan.how_words(),
+                               min(len(cands), plan.ceiling))
 
     def _judge():
         if judge is not None:
@@ -1777,78 +1814,89 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
     def _found():
         return plan.reached(p) and not (plan.compare_formats and judge is not None and judge.compares)
 
-    _judge()
-    refused = set()
-    rested_at = {}          # account id -> time.monotonic() its last check ended
-    pending = list(enumerate(cands))
-    while pending:
-        if _found():
-            break
-        if _is_stop_requested():
-            p.stop = gc.STOP_STOPPED
-            break
-        rank, cand = pending[0]
-        if cand.recent_pass:
-            pending.pop(0)
-            p.turns.append(gc.Turn(cand, gc.OUTCOME_RECENT, rank=rank))
-            continue
-        if cand.answered_by is not None:
-            # The same stream as a channel this pass just checked, whose answer was about the
-            # stream: it takes that answer, and no connection is opened to learn it again.
-            pending.pop(0)
-            p.turns.append(gc.covered_turn(cand, rank))
-            continue
-        if cand.account_id in refused:
-            pending.pop(0)
-            continue
-        if p.checked() >= plan.ceiling:
-            p.stop = gc.STOP_MAX_CHECKS
-            break
-        # The first channel in order on an account that has rested, else the one whose account
-        # is soonest rested. A recent pass or a refused account further down waits for its turn
-        # at the front, where it is counted or skipped in order.
-        now = time.monotonic()
-        rest_left, pick = min((max(wait_seconds - (now - rested_at[c.account_id]), 0)
-                               if c.account_id in rested_at else 0, i)
-                              for i, (_r, c) in enumerate(pending)
-                              if not c.recent_pass and c.answered_by is None
-                              and c.account_id not in refused)
-        rank, cand = pending.pop(pick)
-        if rest_left > 0:
-            _interruptible_sleep(rest_left)
+    # The walk's end is kept on the game before the caller gives the tester back, on an error
+    # too: a pass left marked running with nothing live behind it reads as cut off.
+    try:
+        _judge()
+        refused = set()
+        rested_at = {}          # account id -> time.monotonic() its last check ended
+        pending = list(enumerate(cands))
+        while pending:
+            if _found():
+                break
             if _is_stop_requested():
                 p.stop = gc.STOP_STOPPED
                 break
-        if out_of_time is not None and out_of_time():
-            p.stop = gc.STOP_TIME
-            break
-        if yield_to is not None and p.checked() and yield_to():
-            p.stop = gc.STOP_YIELD
-            break
-        # The channel under test, as every other run kind sets it: the game's channel list and
-        # the health checks' widget name it from here (dev/docs/BUGS.md 2026-11-28 10:11 PM).
-        with _lock:
-            _state.current_phase = 'testing'
-            _state.current_channel_id = cand.channel_id
-            _state.current_channel_name = cand.name
-        _append_log('INFO', f'Game check: {cand.name} ({cand.account_name})')
-        test_id = run_channel_test(app, cand.channel_id, settings=settings)
-        with _lock:
-            _state.current_channel_id = None
-        if test_id is None:
-            refused.add(cand.account_id)
-            p.turns.append(gc.Turn(cand, gc.OUTCOME_REFUSED, _refusal_words(app, cand), rank=rank))
-            continue
-        rested_at[cand.account_id] = time.monotonic()
-        turn = _game_check_turn(app, cand, test_id, recording_id, cfg)
-        turn.rank = rank
-        p.turns.append(turn)
-        p.note_stream(turn, pending)
-        _judge()
-        with _lock:
-            _state.completed_channels += 1
-    if plan.reached(p):
-        p.stop = plan.done_stop
+            rank, cand = pending[0]
+            if cand.recent_pass:
+                pending.pop(0)
+                _keep(gc.Turn(cand, gc.OUTCOME_RECENT, rank=rank))
+                continue
+            if cand.answered_by is not None:
+                # The same stream as a channel this pass just checked, whose answer was about the
+                # stream: it takes that answer, and no connection is opened to learn it again.
+                pending.pop(0)
+                _keep(gc.covered_turn(cand, rank))
+                continue
+            if cand.account_id in refused:
+                pending.pop(0)
+                continue
+            if p.checked() >= plan.ceiling:
+                p.stop = gc.STOP_MAX_CHECKS
+                break
+            # The first channel in order on an account that has rested, else the one whose account
+            # is soonest rested. A recent pass or a refused account further down waits for its turn
+            # at the front, where it is counted or skipped in order.
+            now = time.monotonic()
+            rest_left, pick = min((max(wait_seconds - (now - rested_at[c.account_id]), 0)
+                                   if c.account_id in rested_at else 0, i)
+                                  for i, (_r, c) in enumerate(pending)
+                                  if not c.recent_pass and c.answered_by is None
+                                  and c.account_id not in refused)
+            rank, cand = pending.pop(pick)
+            if rest_left > 0:
+                _interruptible_sleep(rest_left)
+                if _is_stop_requested():
+                    p.stop = gc.STOP_STOPPED
+                    break
+            if out_of_time is not None and out_of_time():
+                p.stop = gc.STOP_TIME
+                break
+            if yield_to is not None and p.checked() and yield_to():
+                p.stop = gc.STOP_YIELD
+                break
+            # The channel under test, as every other run kind sets it: the game's channel list and
+            # the health checks' widget name it from here (dev/docs/BUGS.md 2026-11-28 10:11 PM).
+            with _lock:
+                _state.current_phase = 'testing'
+                _state.current_channel_id = cand.channel_id
+                _state.current_channel_name = cand.name
+            _append_log('INFO', f'Game check: {cand.name} ({cand.account_name})')
+            test_id = run_channel_test(app, cand.channel_id, settings=settings)
+            with _lock:
+                _state.current_channel_id = None
+            if test_id is None:
+                refused.add(cand.account_id)
+                _keep(gc.Turn(cand, gc.OUTCOME_REFUSED, _refusal_words(app, cand), rank=rank))
+                continue
+            rested_at[cand.account_id] = time.monotonic()
+            turn = _game_check_turn(app, cand, test_id, recording_id, cfg, event_id)
+            turn.rank = rank
+            _keep(turn)
+            p.note_stream(turn, pending)
+            _judge()
+            with _lock:
+                _state.completed_channels += 1
+        if plan.reached(p):
+            p.stop = plan.done_stop
+    except Exception as exc:
+        if event_id is not None:
+            with app.app_context():
+                gc.note_pass_end(event_id, p, error=f'{type(exc).__name__}: {exc}')
+        raise
+    if event_id is not None:
+        with app.app_context():
+            gc.note_pass_end(event_id, p)
     return p
 
 
@@ -1861,7 +1909,7 @@ class GameCheckRefusal(NamedTuple):
 
 def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
                      manual: bool = True, wait: bool = False,
-                     plan=None) -> Optional['GameCheckRefusal']:
+                     plan=None, channel_ids=None, left_out=None) -> Optional['GameCheckRefusal']:
     """Check a game's channels now (dev/changelog/1806): a person's health check of a game
     (`manual`), or the automatic check of a game nobody records that its league checks. With
     `recording_id` the order is that recording's (its own channel first; a running recording's
@@ -1875,6 +1923,14 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
     or the defaults in Settings, the quality judging only under the league's own numbers for a
     game nobody records. A pass on own numbers gives the tester up between checks when a
     recording's check or a health check is due soon (_yield_for()).
+
+    `channel_ids` (a person's, never with `recording_id` or `plan`) is Test selected on the game's
+    check page (dev/changelog/1888): the pass checks just those, in the game's own order (the one a
+    recording takes), each one afresh (a pass within game_check.RECENT_PASS is not counted for
+    them, since a person asked for a new test), on its league's profile. A picked channel the
+    game's list leaves out (switched off for health checks, a blocked or switched-off account, no
+    longer carrying the game) is not checked; its id goes on `left_out`, a list the caller passes,
+    so the page can say so.
 
     Returns a GameCheckRefusal saying why nothing started, or None once the pass is under way - on a thread of its own unless `wait`, since a pass holds the tester for
     minutes. The same walk, stops and seats as a recording's own check (_game_check_walk()); a
@@ -1893,6 +1949,14 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
         if event is None:
             return GameCheckRefusal("That game is no longer stored.")
         game = event_game_name(event)
+        picked = None
+        if channel_ids is not None:
+            if recording_id is not None or plan is not None:
+                raise ValueError("Test selected runs on the game's own list, never with a recording or a plan")
+            picked = set(channel_ids)
+            base = gc.plan_for(event, cfg)
+            plan = gc.Plan(gc.RULE_CHECKS, len(picked), profile_id=base.profile_id,
+                           profile_name=base.profile_name, own=True, profile_gone=base.profile_gone)
         if plan is not None and tester_wanted_soon():
             return GameCheckRefusal(
                 f"A recording's check or a scheduled health check is due to start in the next few minutes "
@@ -1938,6 +2002,17 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
             own_id = rec.channel_id if rec is not None else None
             if rec is None:
                 cands = gc.event_candidates(event, cfg, now, judged=plan.own)
+                if picked is not None:
+                    listed = cands
+                    cands = gc.CandidateList(replace(c, recent_pass=False) for c in listed
+                                             if c.channel_id in picked)
+                    cands.judge = getattr(listed, 'judge', None)
+                    if left_out is not None:
+                        kept = {c.channel_id for c in cands}
+                        left_out.extend(sorted(cid for cid in picked if cid not in kept))
+                    if cands:
+                        # What it looks for is what it can check, so its words count those.
+                        plan = replace(plan, count=len(cands))
             elif rec.status == REC_STATUS_SCHEDULED:
                 # Its own channel first, or the member its group would start on, as its own check
                 # walks them; and the same margin, so the connection is free again for the start.
@@ -1962,6 +2037,10 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
             return GameCheckRefusal(f'Could not work out which channels carry {game}.')
         if not cands:
             _end_run()
+            if picked is not None:
+                return GameCheckRefusal(
+                    'None of the channels you picked can be checked: each is switched off for health '
+                    'checks, on an account that is blocked or switched off, or no longer carries the game.')
             return GameCheckRefusal(gc.skip_words(gc.Pass()))
         with _lock:
             _state.total_channels = min(len(cands), plan.ceiling)
@@ -1978,7 +2057,8 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
         stamp = recording_id if not manual else None
         try:
             p = _game_check_walk(app, cands, plan, wait_seconds, stamp, cfg, out_of_time=out_of_time,
-                                 settings=walk_settings, yield_to=yield_to)
+                                 settings=walk_settings, yield_to=yield_to, event_id=event_id,
+                                 manual=manual, for_recording=recording_id)
         finally:
             _end_run()
         with app.app_context():
@@ -2017,12 +2097,12 @@ def _finish_game_check(app, event_id, recording_id, game, p, plan, when, own_id,
     from .db_utils import retry_on_locked
     if recording_id is None:
         detail = gc.summary(p, game, plan, None, when=when, setup=setup)
-        gc.note_event_pass(event_id, detail, None, manual)
+        gc.note_event_pass(event_id, detail, None, manual, p=p)
         log.info('Game check of %s (event %d): %s', game, event_id, detail)
         return
     rec = db.session.get(Recording, recording_id, populate_existing=True)
     if rec is None:
-        gc.note_event_pass(event_id, gc.summary(p, game, plan, None, when=when, setup=setup), None, manual)
+        gc.note_event_pass(event_id, gc.summary(p, game, plan, None, when=when, setup=setup), None, manual, p=p)
         return
     still = moves and rec.status == REC_STATUS_SCHEDULED and rec.channel_id == own_id
     event_type, detail = gc.pass_event(p, game, plan, None, start_id, still, when=when, setup=setup)
@@ -2035,7 +2115,7 @@ def _finish_game_check(app, event_id, recording_id, game, p, plan, when, own_id,
         add_recording_event(recording_id, event_type, detail=detail, extra=extra)
         db.session.commit()
     _note()
-    gc.note_event_pass(event_id, detail, recording_id, manual)
+    gc.note_event_pass(event_id, detail, recording_id, manual, p=p)
     if still:
         target = gc.move_target(p, own_id)
         if target is not None:
@@ -2057,8 +2137,10 @@ def _refusal_words(app, cand) -> str:
         return why or 'its account had no connection free'
 
 
-def _game_check_turn(app, cand, test_id: int, recording_id: int, cfg: dict):
-    """What one finished check came to, with the test stamped as the recording's."""
+def _game_check_turn(app, cand, test_id: int, recording_id: int, cfg: dict,
+                     event_id: Optional[int] = None):
+    """What one finished check came to, with the test stamped as the recording's and as the
+    game's check (ChannelTest.game_check_event_id, dev/changelog/1888)."""
     from . import game_check as gc
     from .database import (Channel, ChannelTest, SCOPE_STREAM, TEST_STATUS_COMPLETED,
                            TEST_STATUS_FAILED)
@@ -2073,6 +2155,7 @@ def _game_check_turn(app, cand, test_id: int, recording_id: int, cfg: dict):
             if t is None:
                 return None
             t.pre_check_recording_id = recording_id
+            t.game_check_event_id = event_id
             db.session.commit()
             return t.status, t.error_detail, t.scope == SCOPE_STREAM
         found = _stamp()

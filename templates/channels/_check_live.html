@@ -1,0 +1,61 @@
+{#  The live progress card and activity log of a running check, shared by a channel group's page
+    (channels/group_detail.html) and a game's health check page (sports_game_check.html,
+    dev/changelog/1888). Context in: `_live` (this page's check holds the tester), tester_status.
+    static/js/group-detail.js is the sole updater once the page is up. #}
+<div id="gd-hero" class="gd-hero" style="{{ '' if _live else 'display:none' }}">
+  <div class="gd-hero-top">
+    <div class="gd-hero-what">
+      <div class="gd-hero-phase" id="gd-hero-phase">Testing channel</div>
+      <div class="gd-hero-name" id="gd-hero-name">{{ tester_status.current_channel_name if _live else '' }}</div>
+      <div class="gd-hero-url" id="gd-hero-url">{{ tester_status.current_channel_url if _live else '' }}</div>
+    </div>
+    <button class="btn btn-danger btn-sm" data-act="stop">Stop</button>
+  </div>
+  <div class="hero-progress">
+    <div class="hero-progress-bar" id="gd-hero-bar"
+         style="width:{{ ((tester_status.completed_channels / tester_status.total_channels * 100) | int) if tester_status.total_channels else 0 }}%"></div>
+  </div>
+  <div class="hero-stats-row">
+    <div class="hero-stat" id="gd-hs-elapsed-stat">
+      <div class="hero-stat-val" id="gd-hs-elapsed">&mdash;</div>
+      <div class="hero-stat-lbl">Test elapsed</div>
+    </div>
+    <div class="hero-stat">
+      <div class="hero-stat-val" id="gd-hs-drops">{{ tester_status.current_test_drop_count or 0 }}</div>
+      <div class="hero-stat-lbl">Drops</div>
+    </div>
+    <div class="hero-stat">
+      <div class="hero-stat-val" id="gd-hs-data">&mdash;</div>
+      <div class="hero-stat-lbl">Data recv</div>
+    </div>
+    <div class="hero-stat">
+      <div class="hero-stat-val" id="gd-hs-run-elapsed">&mdash;</div>
+      <div class="hero-stat-lbl">Run elapsed</div>
+    </div>
+    <div class="hero-stat">
+      <div class="hero-stat-val" id="gd-hs-eta">&mdash;</div>
+      <div class="hero-stat-lbl">Est. remaining</div>
+    </div>
+    <div class="hero-stat">
+      <div class="hero-stat-val" id="gd-hs-progress">{{ tester_status.completed_channels }}/{{ tester_status.total_channels }}</div>
+      <div class="hero-stat-lbl">Progress</div>
+    </div>
+  </div>
+  <div id="gd-hero-shot-wrap" style="display:none;">
+    <div class="gd-hero-shot-lbl">Channel screenshot</div>
+    <img id="gd-hero-shot" alt="Current channel screenshot">
+  </div>
+</div>
+
+<div id="gd-log-card" class="card gd-log-card" style="{{ '' if _live else 'display:none' }}">
+  <div class="card-head">
+    <h2>Activity log</h2>
+    <div class="card-head-actions">
+      <span class="text-muted small" id="gd-log-count"></span>
+      <button class="btn btn-sm" id="gd-log-copy">Copy</button>
+    </div>
+  </div>
+  <div class="card-body">
+    <div id="gd-test-log" class="ch-test-log"><span class="gd-log-empty text-muted">No activity yet.</span></div>
+  </div>
+</div>

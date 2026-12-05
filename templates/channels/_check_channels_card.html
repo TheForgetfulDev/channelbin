@@ -1,0 +1,133 @@
+{#  The Channels card, shared by a channel group's page (channels/group_detail.html) and a game's
+    health check page (sports_game_check.html, dev/changelog/1888); static/js/group-detail.js
+    draws its table and cards. Context in: payload, is_stored, is_system and, on a game's page,
+    is_game, which has no channels to add and no participation switches, and adds Wrong match. #}
+  {# Channels: one merged table. Each row is a member AND carries its latest test
+     result; the caret opens that feed's stream-quality profile. Columns are
+     facet-gated and user-customizable via the Columns popover. #}
+  <div class="card" data-section="channels">
+    <div class="card-head">
+      <h2>Channels<span class="cnt" id="gd-chan-count">{{ payload.total }}</span></h2>
+      <div class="card-head-actions">
+        {% if is_stored and not is_system and payload.total > 0 %}
+        <button class="btn btn-primary btn-sm gd-phone-hide" data-act="suggest"
+                data-tip="Add matching channels.&#10;Scans your channel library for feeds that look like the same channel already in this group (matched by name or EPG id) and lets you add them as extra failover sources.">+ Add Matching Channels</button>
+        {% endif %}
+        {% if not is_system and not is_game %}
+        <a class="btn btn-primary btn-sm" href="{{ url_for('channels.channel_browser', add_to_group=group.id) }}"
+           data-tip="Add channels.&#10;Opens the full channel browser so you can search and hand-pick any channel to add to this group, including ones unrelated to what's already here.">+ Add Channels</a>
+        {% endif %}
+        <span class="search-wrap" id="gd-search-wrap">
+          <input class="search" id="gd-search" placeholder="Filter by channel name&hellip;">
+          <button class="search-clear" id="gd-search-clear" type="button" aria-label="Clear search"
+                  data-tip="Clear filter.&#10;Empties the box and shows every channel again.">{{ icon('close') }}</button>
+        </span>
+        {# ONE filter control (DESIGN.md 3.11), not four standing ones. + Filter opens the
+           dimension list; every chosen value comes back as its own removable chip, so the
+           bar costs one control when nothing is filtered and names each filter that IS on
+           instead of summarizing it inside a label.
+
+           Which dimensions get offered is a registry in group-detail.js, read by the
+           shared static/js/filter-bar.js. The facet gating that used to be a Jinja
+           conditional around each control is an `available()` on the dimension now, so
+           the chip itself is unconditional here.
+
+           DECIDED 6 chose two participation checkboxes over a multiselect specifically so
+           the Recording and Health check dimensions can exist: a list that cannot answer
+           "which members record but are not being checked" has missed the point of the
+           columns. #}
+        <div class="chips gd-phone-hide" id="gd-filter-chips">
+          <div class="menu-wrap">
+            <button class="chip" id="gd-filter-add" type="button" data-menu
+                    data-tip="Filter.&#10;Narrow the list by {{ 'status, format, FPS, audio, account, EPG id, tag or when each was last checked' if is_game else 'participation, status, format, FPS, audio, account, EPG id, tag or test age' }}. Each filter you add becomes a chip you can click to remove.">&#43; Filter</button>
+            <div class="menu pop-left" id="gd-filter-menu"></div>
+          </div>
+        </div>
+        <span class="menu-wrap gd-phone-hide">
+          <button class="btn btn-sm" data-menu>{{ icon('layout') }} Columns</button>
+          <div class="menu" id="gd-col-menu">
+            <div class="pop-title">Columns - drag {{ icon('drag') }} to reorder</div>
+            <div class="pop-note">Saved to the server - follows you across browsers. Kept separately
+              {{ 'for every game\'s health check page' if is_game else 'for a health-check view and a channel-group-only view' }}.</div>
+          </div>
+        </span>
+      </div>
+    </div>
+    <div class="card-body">
+      {# Selection exists wherever there is a bulk verb to apply. Every group's check gives
+         it Test selected; a stored group adds the two participation switches and Remove
+         selected. #}
+      <div class="gd-bulkbar">
+        <label class="gd-bulk-lbl"><input type="checkbox" id="gd-select-all"> Select all visible</label>
+        <span class="text-muted small" id="gd-sel-count">0 selected</span>
+        <button class="btn btn-sm" id="gd-clear-selection" style="display:none;">Clear</button>
+        <button class="btn btn-primary btn-sm" id="gd-test-selected" disabled>{{ icon('test') }} Test selected</button>
+        {% if is_stored %}
+        {# Setting one switch 30 times is the work the columns exist to make cheap, so the
+           selection gets the same two verbs a row does. Both go through the same route,
+           and therefore the same single writer, as the row switches. #}
+        <span class="menu-wrap">
+          <button class="btn btn-sm" id="gd-bulk-rec" data-menu disabled
+                  data-tip="Recording.&#10;Turn the Recording switch on or off for every selected member at once.">Recording {{ icon('dropdown') }}</button>
+          <div class="menu">
+            <button class="menu-item" data-bulk="rec:on">Turn on</button>
+            <button class="menu-item" data-bulk="rec:off">Turn off</button>
+          </div>
+        </span>
+        <span class="menu-wrap">
+          <button class="btn btn-sm" id="gd-bulk-test" data-menu disabled
+                  data-tip="Health check.&#10;Turn the Health check switch on or off for every selected member at once.">Health check {{ icon('dropdown') }}</button>
+          <div class="menu">
+            <button class="menu-item" data-bulk="test:on">Turn on</button>
+            <button class="menu-item" data-bulk="test:off">Turn off</button>
+          </div>
+        </span>
+        {% if not is_system %}
+        <button class="btn btn-sm" id="gd-bulk-remove" data-act="remove-selected" disabled
+                data-tip="Remove selected.&#10;Takes every selected channel out of this group at once. The channels are not deleted.">Remove selected</button>
+        {% endif %}
+        {% endif %}
+        {% if is_game %}
+        {#- A channel whose screenshot shows it is not carrying the game is marked a wrong match
+            for it from here, as the listings dialog's Wrong match marks it (dev/changelog/1888). #}
+        <button class="btn btn-sm btn-danger" id="gd-wrong-selected" data-act="wrong-selected" disabled
+                data-tip="Wrong match.&#10;The selected channels' listings of this {{ one }} stop counting anywhere: this list, the count on the league page, the live airing, the guide's time, and anything that later uses this match, such as a recording's details or an auto-record rule. Nothing is recorded, cancelled or deleted, and Undo puts them back. Use it when a screenshot shows a channel is not carrying this {{ one }}.">Wrong match</button>
+        {% endif %}
+        <span class="gd-action-error" id="gd-bulk-error" style="display:none;"></span>
+        <span class="text-muted small" id="gd-row-count" style="margin-left:auto;"></span>
+      </div>
+      {# ── The phone's chrome (mockup 34, M2/M3/R6) ────────────────────────────
+         The app's own .toolbar, so the chips take --ctl-h and the row gets the shared
+         gap and margins - a bare .chip is 4px of padding and lands at ~28.5px, and it
+         only reaches the control height by sitting inside a .toolbar.
+
+         Three chips, not four separate filter controls: those fit a 1440 toolbar and
+         nothing like 375, so they collapse into ONE Filters sheet carrying a count. The
+         count is what replaces being able to see four controls at once, and it is the
+         only thing the four separate controls were doing better.
+
+         The search box is NOT repeated here - #gd-search up in .card-head-actions is
+         already full width on its own line at this breakpoint (the .card-head wrap rule
+         in style.css), and two inputs would be two sources of truth for one filter. #}
+      <div class="toolbar gd-phonebar">
+        <div class="chips">
+          <button class="chip" id="gd-chip-sort" type="button"
+                  data-tip="Sort.&#10;Choose the field the list is ordered by. Tapping the field it is already on flips the direction."></button>
+          <button class="chip" id="gd-chip-filter" type="button"
+                  data-tip="Filters.&#10;{{ 'Status, account and when each was last checked' if is_game else 'Participation, status, account and test age' }}, plus which fields each card draws. The number is how many filters are on."></button>
+          <button class="chip" id="gd-chip-select" type="button"
+                  data-tip="Select.&#10;Turn on the checkboxes so an action can be applied to several {{ 'channels' if is_game else 'members' }} at once."></button>
+        </div>
+      </div>
+      {# One member per card below 960. Rendered by the same module and from the same rows
+         as the table beside it - group-detail.js draws into exactly one of the two, so
+         neither is a hidden second copy of the list. #}
+      <div class="gm-list" id="gd-list"></div>
+      <div class="table-scroll">
+        <table class="gd-table">
+          <thead id="gd-thead"></thead>
+          <tbody id="gd-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>

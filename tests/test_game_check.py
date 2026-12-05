@@ -142,6 +142,32 @@ class _Game(unittest.TestCase):
 
 class WalkTests(_Game):
 
+    def test_a_recording_deleted_during_its_check_still_ends_the_pass_on_the_game(self):
+        """The recording goes while its own check runs: the pass is still ended on the game, with its
+        words, never left marked running for the game's check page to call cut off
+        (dev/changelog/1888)."""
+        lone, _wide = self.supercars()
+        rid = self.recording(lone)
+        fake = self._fake_test
+
+        def delete_then_test(app, channel_id, *a, **kw):
+            found = fake(app, channel_id, *a, **kw)
+            with app.app_context():
+                rec = db.session.get(Recording, rid)
+                if rec is not None:
+                    db.session.delete(rec)
+                    db.session.commit()
+            return found
+        with mock.patch.object(self, '_fake_test', side_effect=delete_then_test):
+            self.run_check(rid)
+        self.assertTrue(self.checked, 'the check ran')
+        record = game_check._check_record(db.session.get(SportsEvent, self.event.id))
+        self.assertFalse(record['running'])
+        self.assertTrue(record['summary'])
+        self.assertEqual(record['recording_id'], rid)
+        self.assertEqual(record['summary_of'], record['started_at'])
+
+
     def test_a_dead_own_channel_moves_the_recording_to_the_first_channel_that_worked(self):
         """Recording 88's shape: its own event channel fails the check, the wider listing's
         channels work, and the recording starts on the first of them instead."""
@@ -1288,7 +1314,7 @@ class SweepTests(_Game):
 
     def test_a_raise_is_noted_on_its_game_and_the_flag_given_back(self):
         self.sweep(raises=True)
-        self.assertIn('could not run', game_check.last_pass(db.session.get(SportsEvent, self.event.id))['summary'])
+        self.assertIn('ended on an error', game_check.last_pass(db.session.get(SportsEvent, self.event.id))['summary'])
         self.assertFalse(sched._game_sweep_busy)
 
     def test_a_recordings_check_due_soon_holds_the_sweep_back(self):
