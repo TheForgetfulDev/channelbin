@@ -439,7 +439,8 @@
     </div>
     <div class="card-body">
       {# Selection exists wherever there is a bulk verb to apply. Every group's check gives
-         it Test selected; a stored group adds the two participation switches. #}
+         it Test selected; a stored group adds the two participation switches and Remove
+         selected. #}
       <div class="gd-bulkbar">
         <label class="gd-bulk-lbl"><input type="checkbox" id="gd-select-all"> Select all visible</label>
         <span class="text-muted small" id="gd-sel-count">0 selected</span>
@@ -465,6 +466,10 @@
             <button class="menu-item" data-bulk="test:off">Turn off</button>
           </div>
         </span>
+        {% if not is_system %}
+        <button class="btn btn-sm" id="gd-bulk-remove" data-act="remove-selected" disabled
+                data-tip="Remove selected.&#10;Takes every selected channel out of this group at once. The channels are not deleted.">Remove selected</button>
+        {% endif %}
         {% endif %}
         <span class="gd-action-error" id="gd-bulk-error" style="display:none;"></span>
         <span class="text-muted small" id="gd-row-count" style="margin-left:auto;"></span>

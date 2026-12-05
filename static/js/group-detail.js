@@ -1177,7 +1177,7 @@
   // badge says - readable while scrolling, not a second opinion. An untested member gets the
   // faint band rather than none, because untested is a state and never an assumption that a
   // feed is good.
-  function healthBand(r) {
+  function rowHealthClass(r) {
     switch (rowStatus(r)) {
       case 'PASS': return 'st-ok';
       case 'WARN': return 'st-warn';
@@ -1209,7 +1209,7 @@
     const st = rowStatus(r);
     let h = `<div class="gm-card${r.disabled ? ' is-disabled' : ''}` +
       `${selecting && selected.has(r.channel_id) ? ' sel' : ''}"` +
-      ` data-health="${healthBand(r)}" data-cid="${r.channel_id}">`;
+      ` data-health="${rowHealthClass(r)}" data-cid="${r.channel_id}">`;
 
     h += '<div class="gm-top">';
     if (selecting && !r.disabled) {
@@ -1536,6 +1536,13 @@
     }
     h += '<div class="gm-sheet-sec">Health check run</div>' +
       sheetRow('data-act="test-selected"', `Test the ${n} selected now`);
+    // Counted the way removeSelected() acts - the visible selection - so the row and the
+    // confirm behind it name the same number.
+    const removable = selectableVisible().filter(r => selected.has(r.channel_id)).length;
+    if (G.hasChannel && !G.isSystem && removable) {
+      h += '<div class="gm-sheet-sec">Group</div>' +
+        sheetRow('data-act="remove-selected"', `Remove ${counted(removable, 'channel')} from group…`, null, true);
+    }
     // Deleting a channel is unrelated to group/check membership - it is the same
     // permanent action the kebab's own "Delete missing channels..." runs group-wide,
     // scoped here to just the selection (dev/changelog/653, dev/changelog/772's
@@ -2769,7 +2776,7 @@
       items.push({ act: 'toggle', label: r.disabled ? 'Enable here' : 'Disable here' });
     }
     if (!G.isSystem) {
-      items.push({ act: 'remove', label: G.hasChannel ? 'Remove from group' : 'Remove from check', danger: true });
+      items.push({ act: 'remove', label: 'Remove from group', danger: true });
     }
 
     const menu = document.createElement('div');
@@ -2832,38 +2839,40 @@
         .catch(e => showToast(e.message || 'Request failed.', { type: 'error' }));
       return;
     }
-    if (act === 'remove') {
-      const spec = G.hasChannel
-        ? {
-            title: 'Remove from group',
-            message: `"${r.channel_name}" is removed from this group. It is not deleted - it stays ` +
-              'in your channel list and returns to the guide as an individual channel if it was ' +
-              'in it before.',
-            confirmLabel: 'Remove',
-          }
-        : {
-            title: 'Remove from health check',
-            message: `"${r.channel_name}" is removed from this health check.`,
-            consequence: 'Its results for this check are deleted.',
-            confirmLabel: 'Remove',
-            danger: true,
-          };
-      confirmModal(spec).then((ok) => { if (ok) removeMember(r, false); });
-    }
+    if (act === 'remove') askRemove([r]);
   }
 
-  // §15 breach path 3, the single-member half: a member LEAVING empties the
-  // recording-enabled set exactly as unticking it does, so it takes the same gate and the
-  // same dialog rather than a second, weaker check of its own.
-  function removeMember(r, confirmed) {
-    const req = G.hasChannel
-      ? jsonFetch(api('members/remove'), {
-          method: 'POST',
-          body: JSON.stringify({ channel_id: r.channel_id, confirm: !!confirmed }),
-        })
-      : jsonFetch(jobApi(`channels/${r.channel_id}`), { method: 'DELETE' });
-    req.then((resp) => {
-      showToast(`"${r.channel_name}" removed.` + (resp && resp.left_guide
+  // One row or a selection, one dialog and one request. Only a stored group offers Remove:
+  // every health check is a group's (dev/changelog/1077), and the system group's channels
+  // leave it through "Disable here" instead.
+  function askRemove(rows) {
+    if (!rows.length) return;
+    const one = rows.length === 1;
+    confirmModal({
+      title: 'Remove from group',
+      message: one
+        ? `"${rows[0].channel_name}" is removed from this group. It is not deleted - it stays ` +
+          'in your channel list and returns to the guide as an individual channel if it was ' +
+          'in it before.'
+        : `${counted(rows.length, 'channel')} are removed from this group. They are not ` +
+          'deleted - they stay in your channel list and return to the guide as individual ' +
+          'channels if they were in it before.',
+      confirmLabel: 'Remove',
+    }).then((ok) => { if (ok) removeMembers(rows, false); });
+  }
+
+  // §15 breach path 3: members LEAVING empty the recording-enabled set exactly as unticking
+  // them does, so a removal of one or of many takes the same server gate and the same
+  // dialogs rather than a second, weaker check of its own.
+  function removeMembers(rows, confirmed) {
+    jsonFetch(api('members/remove'), {
+      method: 'POST',
+      body: JSON.stringify({ channel_ids: rows.map(r => r.channel_id), confirm: !!confirmed }),
+    }).then((resp) => {
+      const gone = (resp && resp.removed) || [];
+      gone.forEach(id => selected.delete(id));
+      const what = rows.length === 1 ? `"${rows[0].channel_name}"` : counted(gone.length, 'channel');
+      showToast(`${what} removed.` + (resp && resp.left_guide
         ? ` ${G.groupName} has left the TV Guide - it was the last member switched on for ` +
           'recording' + (resp.cancelled_recordings
           ? `, and ${counted(resp.cancelled_recordings, 'scheduled recording')} was cancelled.`
@@ -2871,9 +2880,13 @@
         : ''), { type: (resp && resp.left_guide) ? 'warning' : 'success' });
       refreshRows();
     }).catch(e => {
-      if (handleInvariantError(e, () => removeMember(r, true), () => {})) return;
+      if (handleInvariantError(e, () => removeMembers(rows, true), () => {})) return;
       showToast(e.message || 'Request failed.', { type: 'error' });
     });
+  }
+
+  function removeSelected() {
+    askRemove(selectableVisible().filter(r => selected.has(r.channel_id)));
   }
 
   function pageAction(act, el) {
@@ -2898,6 +2911,7 @@
       }
       case 'test-selected': closeSheet(); byId('gd-test-selected').click(); return;
       case 'delete-missing-selected': closeSheet(); openDeleteMissingSelected(); return;
+      case 'remove-selected': closeSheet(); removeSelected(); return;
       case 'settings': openSettingsModal(el && el.dataset.focus); return;
       case 'keep-group':
         // Clearing a delete date loses nothing, so it asks nothing (dev/changelog/1839).
@@ -3039,10 +3053,11 @@
   // `confirm_required` or `recording_in_progress` is a server refusal with the facts
   // attached, and these turn those facts into the dialog DESIGN.md §4 describes.
 
-  // A plain confirm on the app's own buildModal. Sentence 1 says what will happen,
-  // sentence 2 says the consequence, and the confirm button is named the action verb
-  // rather than "OK".
-  function confirmModal(o) {
+  // The §15 dialogs, on the app's own buildModal: their lines carry markup (a bolded group
+  // name) and their confirm can navigate, which util.js::confirmModal's plain-text promise
+  // does not do. Named apart from it on purpose - a page-local confirmModal shadowed the
+  // shared one and broke every caller written to its shape (dev/docs/BUGS.md 2026-12-05).
+  function confirmLines(o) {
     const body = document.createElement('div');
     body.innerHTML = o.lines.map(l => `<p class="card-note">${l}</p>`).join('');
     return buildModal({
@@ -3059,7 +3074,7 @@
   // §15.1. A capture running right now is not something a checkbox may end. The dialog
   // has one way forward and it is the deliberate verb: go to the recording and abort it.
   function liveRecordingModal(info, onCancel) {
-    return confirmModal({
+    return confirmLines({
       title: 'This group is recording right now',
       lines: [
         `<strong>${escHtml(G.groupName)}</strong> is recording ${escHtml(info.name || '')} ` +
@@ -3097,7 +3112,7 @@
       lines.push('This group is not in the TV Guide, so nothing else changes - it goes back ' +
         'to being a health check.');
     }
-    return confirmModal({
+    return confirmLines({
       title: 'Turn off the last recording member?',
       lines,
       confirm: facts.in_guide ? 'Turn it off and remove from the guide' : 'Turn it off',
@@ -3123,7 +3138,7 @@
       return true;
     }
     if (d.needs_recording_member) {
-      confirmModal({
+      confirmLines({
         title: 'Turn on recording for at least one member',
         lines: [
           'A TV Guide row exists to be recorded from, and no member of ' +
@@ -3301,8 +3316,8 @@
       btn.title = running ? 'A health check is already running' : '';
       btn.innerHTML = n ? `${icon('test')} Test selected (${n})` : `${icon('test')} Test selected`;
     }
-    // The two bulk participation menus, which exist on any stored group.
-    ['gd-bulk-rec', 'gd-bulk-test'].forEach(id => {
+    // The two bulk participation menus and Remove selected, which exist on any stored group.
+    ['gd-bulk-rec', 'gd-bulk-test', 'gd-bulk-remove'].forEach(id => {
       const b = byId(id);
       if (b) b.disabled = n === 0;
     });

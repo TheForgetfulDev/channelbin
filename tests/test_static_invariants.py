@@ -5807,6 +5807,43 @@ class NativeConfirmDialogTests(unittest.TestCase):
             'with the action verb on its button (DESIGN.md 3.12 and 4, dev/changelog/1162)')
 
 
+class UtilGlobalShadowTests(unittest.TestCase):
+    """No page script declares a name util.js already defines as a top-level function.
+
+    dev/docs/BUGS.md 2026-12-05. group-detail.js declared its own `confirmModal(o)` inside its
+    closure, taking `lines` and callbacks. Four of its callers were later rewritten to the
+    shared util.js::confirmModal({message, ...}) shape, reached the local one instead, and
+    threw on every click - Remove, Force cancel, Remove schedule and Skip next run were dead
+    on every group page with nothing in the suite noticing. A shadowed global is invisible at
+    the call site, so it is refused where it is declared.
+    """
+
+    _UTIL = os.path.join(JS_DIR, 'util.js')
+    _TOP_FN = re.compile(r'^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(', re.M)
+    _DECL = re.compile(
+        r'(?:\bfunction\s+([A-Za-z_$][\w$]*)\s*\(|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=)')
+
+    def test_no_page_script_shadows_a_util_function(self):
+        util_names = set(self._TOP_FN.findall(_read(self._UTIL)))
+        self.assertIn('confirmModal', util_names)    # the scan reads what it thinks it reads
+        offenders = []
+        for path, text in _js_sources():
+            if os.path.abspath(path) == os.path.abspath(self._UTIL):
+                continue
+            code = NativeConfirmDialogTests._COMMENTS.sub(
+                lambda m: re.sub(r'[^\n]', ' ', m.group(0)), text)
+            for i, line in enumerate(code.splitlines()):
+                for m in self._DECL.finditer(line):
+                    name = m.group(1) or m.group(2)
+                    if name in util_names:
+                        offenders.append(f'{_rel(path)}:{i + 1}: {line.strip()}')
+        self.assertEqual(
+            offenders, [],
+            'a page script declares a name util.js defines - inside the page it hides the '
+            'shared one, and any caller written to the shared shape breaks. Give the local '
+            'helper its own name (dev/docs/BUGS.md 2026-12-05)')
+
+
 class ClipboardBypassTests(unittest.TestCase):
     """A copy is util.js::copyText(), never navigator.clipboard directly.
 
