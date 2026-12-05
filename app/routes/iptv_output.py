@@ -17,7 +17,7 @@ from ..auth import lockout_key
 from ..config import config_write_lock, load_config, load_for_edit, save_config, set_nested
 from ..database import Account, OutputFeedLogin
 from ..db_utils import retry_on_locked
-from ..fmt_utils import counted
+from ..fmt_utils import counted, join_labels, lower_first
 
 log = logging.getLogger(__name__)
 
@@ -647,44 +647,86 @@ def stop_play(session_id):
     return jsonify({'success': True})
 
 
+@iptv_output_bp.route('/api/iptv-output/plays/<session_id>/move-options')
+def move_play_options(session_id):
+    """What the stop-using dialog needs to move a play (static/js/avoid-channel.js,
+    dev/changelog/1889): the play's game, if it plays one, the channel it is on as a provider
+    stream with every account's copy, the play's account, and the reasons it offers."""
+    from .. import channel_avoids
+    from ..database import SportsEvent
+    session = output_feed.get_session(session_id)
+    if session is None or not session.live:
+        return jsonify({'error': 'That play has already ended.'}), 404
+    offer = output_feed.move_offer(session)
+    if offer != output_feed.MOVE_OFFERED:
+        return jsonify({'error': session.to_dict().get('move_why') or 'That play cannot be moved.'}), 409
+    event = db.session.get(SportsEvent, session.event_id) if session.event_id is not None else None
+    account = db.session.get(Account, session.account_id) if session.account_id is not None else None
+    streams = channel_avoids.streams_of([session.channel_id]) if session.channel_id is not None else []
+    if not streams:
+        return jsonify({'error': 'The channel it plays is no longer stored.'}), 404
+    return jsonify({'success': True, 'game': channel_avoids.game_context(event) if event is not None else None,
+                    'streams': streams,
+                    'play_account': {'id': session.account_id, 'name': account.name if account else ''},
+                    'reasons': channel_avoids.reason_options(event is not None)})
+
+
 @iptv_output_bp.route('/api/iptv-output/plays/<session_id>/move', methods=['POST'])
 def move_play(session_id):
     """Watching now's "Move to another channel", on the dashboard and this page
-    (output_feed.move_by_hand, dev/changelog/1675). `message` is the sentence both pages show."""
+    (output_feed.move_by_hand, dev/changelog/1675), with the stop-using dialog's answer
+    (dev/changelog/1889): `keep` (channel_avoids.KEEPS), `reach`, `reason` and `note`. A missing or
+    unusable answer is refused before the play moves. `message` is the sentence both pages show."""
+    from .. import channel_avoids
+    data = request.get_json(silent=True) or {}
+    answer = output_feed.MoveAnswer(data.get('keep'), data.get('reach'), data.get('reason'), data.get('note'))
     try:
-        done = output_feed.move_by_hand(session_id)
+        done = output_feed.move_by_hand(session_id, answer)
     except output_feed.FeedRefused as exc:
         return jsonify({'error': exc.message}), exc.status
     left = f'"{done.from_name}"'
+    # A move that did not land keeps nothing of the answer, and says so.
+    unkept = (f' Nothing you asked to keep about {left} was saved.'
+              if answer.choice != channel_avoids.KEEP_PLAY else '')
     if done.outcome == output_feed.MOVE_ENDED:
         session = output_feed.get_session(session_id)
         why = ' '.join(x for x in (session.reason_text(), session.detail) if x) if session else ''
-        return jsonify({'error': f'Nothing else would start, so the play ended. {why}'.strip()}), 409
+        return jsonify({'error': f'Nothing else would start, so the play ended. {why}'.strip() + unkept}), 409
     if done.outcome == output_feed.MOVE_TO_CARD:
-        return jsonify({'error': 'Nothing else would start, so it is showing its card. It tries again by itself.'}), 409
-    if done.outcome == output_feed.MOVE_ADJUSTED:
-        said = (f' {left} now has a score adjustment of {output_feed.HAND_MOVE_ADJUSTMENT}, so it '
-                f'is tried last by a channel group, a game or a recording, until you set it back on its '
-                f'channel page.')
+        return jsonify({'error': 'Nothing else would start, so it is showing its card. It tries again by '
+                                 f'itself.{unkept}'}), 409
+    copies = ''
+    if done.copies_marked:
+        copies = (f' {counted(done.copies_marked, "other copy", "other copies")} of its stream '
+                  f'{"was" if done.copies_marked == 1 else "were"} given the same.')
+    if done.outcome == output_feed.MOVE_JUST_PLAY:
+        said = f' Nothing else changes: {left} is still used everywhere else.'
+    elif done.outcome == output_feed.MOVE_KEPT_OFF:
+        # A game's name keeps its casing; "Every NHL game" drops only its first letter.
+        kept = done.kept_off if answer.choice == channel_avoids.AVOID_GAME else lower_first(done.kept_off)
+        said = f' {left} is kept off {kept}.'
+    elif done.outcome == output_feed.MOVE_ADJUSTED:
+        said = (f' {left} now has a score adjustment of {channel_avoids.LAST_ADJUSTMENT}, so a channel '
+                f'group, a game or a recording tries it last, until you set it back on its channel '
+                f'page.{copies}')
     elif done.outcome == output_feed.MOVE_ALREADY:
-        said = f' {left} already had a score adjustment of {output_feed.HAND_MOVE_ADJUSTMENT}.'
+        said = f' {left} already had a score adjustment of {channel_avoids.LAST_ADJUSTMENT}.'
+    elif done.outcome == output_feed.MOVE_HIDDEN:
+        said = f' {left} is hidden, and listed with your hidden channels.{copies}'
+        if done.deferred:
+            names = join_labels([f'"{n}"' for n in done.deferred])
+            said += (f' {names} {"stays" if len(done.deferred) == 1 else "stay"} visible while in the TV '
+                     f'Guide or a channel group.')
     elif done.outcome == output_feed.MOVE_CHANNEL_GONE:
         said = f' {left} is no longer in your channels.'
     elif done.outcome == output_feed.MOVE_UNSAVED:
-        said = (f' The score adjustment on {left} could not be saved, so it may be picked again: '
-                f'{done.error}')
+        said = f' What you asked to keep about {left} could not be saved, so it may be picked again: {done.error}'
     else:
         raise ValueError(f'Unknown move outcome "{done.outcome}"')
-    if done.copies_marked:
-        # The other rows of the same provider stream on the user's other accounts are one feed
-        # with the channel left, so they were given the adjustment too (dev/changelog/1876).
-        said += (f' {counted(done.copies_marked, "other copy", "other copies")} of its stream '
-                 f'{"was" if done.copies_marked == 1 else "were"} given the same adjustment.')
-    log.info('IPTV output: play %s moved by hand from %s to "%s" (%d other copies of its stream marked)',
-             session_id, left, done.to_name, done.copies_marked)
+    log.info('IPTV output: play %s moved by hand from %s to "%s" (%s, %s, %s; %d other copies marked)',
+             session_id, left, done.to_name, answer.choice, answer.reach, answer.reason, done.copies_marked)
     return jsonify({'success': True, 'moved_to': done.to_name, 'left': done.from_name,
-                    'left_channel_id': done.from_id,
-                    'adjusted': done.outcome == output_feed.MOVE_ADJUSTED,
+                    'left_channel_id': done.from_id, 'outcome': done.outcome,
                     'warning': done.outcome == output_feed.MOVE_UNSAVED,
                     'message': f'Moved to "{done.to_name}".{said}'})
 

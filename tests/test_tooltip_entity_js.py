@@ -200,5 +200,22 @@ class MacroTipEscapingTests(unittest.TestCase):
                       'a macro-argument tip is autoescaped - util.js decodes it on the way out')
 
 
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipUnless(os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class TooltipClosesForADialogTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-05 @ 12:58:37 AM: on a phone a tap opens a tip, and the tap on the
+    button that opened a dialog left that button's tip standing over the dialog. Any dialog opening
+    closes the open tip (util.js::wireModal)."""
+
+    def test_a_dialog_opening_closes_the_tip_a_tap_left_open(self):
+        modal = _observe()['modal']
+        self.assertEqual(modal['beforeModal'], 'block', 'the tap opened the tip')
+        self.assertEqual(modal['afterModal'], 'none')
+
+    def test_a_server_rendered_dialog_closes_it_too(self):
+        self.assertEqual(_observe()['modal']['afterPersistent'], 'none')
+
+
+
 if __name__ == '__main__':
-    unittest.main(verbosity=2)
+    unittest.main()

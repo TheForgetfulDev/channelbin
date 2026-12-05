@@ -802,7 +802,7 @@ def _rule_cell(game, rows, games, where, unrecordable, search_url, scope, rule_i
                          f'{where["text"][1:]}.', ('search', search_url)]}
     if where['state'] == 'all_wrong':
         return {'badge': ('b-abort', 'Waiting'),
-                'subs': ['Every listing of it was marked a wrong match on Sports Schedules.']}
+                'subs': ['Every listing of it was taken off the game, with Remove or a move from Watching now.']}
     if where['state'] == 'names' and scope.event_channels:
         from .auto_rules_sports import event_pick
         pick, why = event_pick(games, game)

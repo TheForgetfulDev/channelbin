@@ -121,8 +121,8 @@ def _seed_group_members(n):
 
 
 def _seed_channel_history(n):
-    """ONE channel carrying n tests, n scored recordings and n channel events - the three
-    row-scaling lists on the revamped channel detail page (dev/changelog/348): Test
+    """ONE channel carrying n tests, n scored recordings, n channel events and 2n answers keeping
+    it off games - the row-scaling lists on the revamped channel detail page (dev/changelog/348): Test
     History, Recording Observations and the Activity Timeline. The timeline builder loads
     every test/recording/event for the channel regardless of the page size, so a lazy
     relationship touched while rendering a row would be an N+1 here even though each list
@@ -141,6 +141,26 @@ def _seed_channel_history(n):
                             health_quality_score=88)
         db.session.add(ChannelEvent(channel_id=ch.id, event_type=CHANNEL_ADDED_TO_GUIDE,
                                     detail=f'seed event {i}'))
+    # And n answers keeping it off games, each naming its own game or league, with a copy on
+    # another account carrying half of them: the Kept off games card (dev/changelog/1889) reads
+    # every game's and league's name in one query each, never per row.
+    from app.database import ChannelAvoid, SportsEvent, SportsLeague
+    other = seed.make_account(name='Scaling copy')
+    copy = seed.make_channel(other, name='Scaling Channel copy')
+    ch.duplicate_cluster_id = copy.duplicate_cluster_id = ch.id
+    for i in range(n):
+        league = SportsLeague(tsdb_id=80000 + i, name=f'League {i}', sport='Pretend Ball')
+        db.session.add(league)
+        db.session.flush()
+        event = SportsEvent(tsdb_id=90000 + i, league_id=league.id, name=f'Game {i}', start_at=base,
+                            local_date=base.date())
+        db.session.add(event)
+        db.session.flush()
+        db.session.add(ChannelAvoid(channel_id=ch.id if i % 2 else copy.id, reach='stream' if i % 3 else 'one',
+                                    scope='game', event_id=event.id, reason='language', note=f'note {i}',
+                                    source='remove', created_at=base))
+        db.session.add(ChannelAvoid(channel_id=ch.id, reach='stream', scope='league', league_id=league.id,
+                                    reason='picture', source='move', created_at=base))
     db.session.commit()
 
 

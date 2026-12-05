@@ -268,9 +268,15 @@ run.
 **What a league's page shows.** **Upcoming games** lists each game with where it is in your
 guide. Click that to see every listing ChannelBin matched to the game and why. A match is
 *strong* when the listing names the league and both teams, and *weak* when it had to go on less,
-such as a city. Each listing is marked live or replay. If a listing is not that game, click
-**Wrong match**. That only tells ChannelBin to stop counting the listing as that game: it never
-records, cancels or deletes anything.
+such as a city. Each listing is marked live or replay. If a channel is not that game, or you
+would rather not watch it there, click **Remove...**. ChannelBin asks why (not this game, not in
+your language, you don't like the broadcast, a poor picture, or something else in a reminder),
+how far it goes (this game, every game of its league or its sport, every game, try it last
+everywhere, or hide it), and whether every account's copy of the stream goes or only one
+account's. It never records, cancels or deletes anything. The answer shows under **Removed** in
+any game it reached and on the channel's page, under **Kept off games**, each with an **Undo**.
+**Move to another channel** on Watching now asks the same questions about the channel a player
+leaves, and starts on **Just this play**, which keeps nothing.
 
 **Event channels.** Some providers have numbered channels that are renamed for each game, such
 as "NHL 02: Bruins @ Rangers", with no guide listings of their own. ChannelBin reads

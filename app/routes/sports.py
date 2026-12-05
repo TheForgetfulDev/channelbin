@@ -5,7 +5,7 @@ import time
 
 from flask import Blueprint, abort, jsonify, render_template, render_template_string, request, url_for
 
-from .. import db, sports_data, sports_match, sports_skips, sports_times, sports_view
+from .. import channel_avoids, db, sports_data, sports_match, sports_skips, sports_times, sports_view
 from ..database import SportsLeague
 from ..fmt_utils import iso_or_none, join_labels
 
@@ -536,8 +536,8 @@ def _ids(raw):
 @sports_bp.route('/api/sports/events/<int:event_id>/listings')
 def event_listings(event_id):
     """The listings dialog (dev/changelog/1845): every channel whose guide listing names this event,
-    each once, in a section per kind of listing (sports_view.listings_view()), the listings marked a
-    wrong match, and the event channels whose names name it. A row is a provider stream, with every
+    each once, in a section per kind of listing (sports_view.listings_view()), the channels taken off
+    it with each answer, and the event channels whose names name it. A row is a provider stream, with every
     account carrying it (dev/changelog/1879)."""
     from datetime import datetime
     from ..config import load_config
@@ -551,12 +551,18 @@ def event_listings(event_id):
     tz, h24 = get_display_tz(), is_24h()
     view = sports_view.listings_view(event, league, load_config(), datetime.utcnow(), tz, h24)
     names = sports_match.name_rows(event_id)
-    groups = [g for sec in view['sections'] for g in sec['groups']] + view['wrong']['groups']
-    for row in [c for g in groups for c in g['channels']] + names:
+    groups = [g for sec in view['sections'] for g in sec['groups']]
+    removed = view['removed']['rows'] + [n for n in names if n['wrong']]
+    for row in [c for g in groups for c in g['channels']] + names + view['removed']['rows']:
         row['url'] = url_for('channels.channel_detail', channel_id=row['channel_id'])
         # A row is a provider stream: each account's pill opens that account's copy of it.
         for copy in row['copies']:
             copy['url'] = url_for('channels.channel_detail', channel_id=copy['channel_id'])
+    # Each removed row's answer, with why and how far (dev/changelog/1889); None for a Wrong match
+    # made before answers were kept.
+    answers = channel_avoids.answers_view([r['answer_id'] for r in removed], tz, h24)
+    for row in removed:
+        row['answer'] = answers.get(row['answer_id'])
     return jsonify({'success': True, **view, 'names': names,
                     'skipped': sports_match.skipped_listings(event_id, tz, h24, one=view['one']),
                     'league': league.name if league is not None else '',
@@ -862,32 +868,104 @@ def stop_game_check(event_id):
     return jsonify({'success': True})
 
 
-@sports_bp.route('/api/sports/events/<int:event_id>/wrong-channels', methods=['POST'])
-def mark_wrong_channels(event_id):
-    """Wrong match on channels picked on the game's check page (dev/changelog/1888): every listing
-    of this game on each of `channel_ids` not already marked, through the listings dialog's own
-    path (sports_match.mark_wrong()). Answers with the ids of the listings it marked, so Undo
-    (POST .../wrong with those match_ids) takes back this mark and never one made earlier."""
-    from ..database import SportsMatch
+def _channel_ids(raw) -> list:
+    if not isinstance(raw, list):
+        raise ValueError('channel_ids must be a list.')
+    return [int(i) for i in raw]
+
+
+@sports_bp.route('/api/sports/events/<int:event_id>/remove-options')
+def remove_options(event_id):
+    """What the stop-using dialog needs to take channels off a game (static/js/avoid-channel.js,
+    dev/changelog/1889): the game (its league, sport and the followed leagues of its sport), the
+    named channels as provider streams with every account's copy, and the reasons it offers.
+    `channel_ids` is a comma-separated list."""
+    from ..database import SportsEvent
+    event = db.session.get(SportsEvent, event_id)
+    if event is None:
+        return jsonify({'error': 'That game is no longer stored.'}), 404
+    try:
+        ids = [int(x) for x in (request.args.get('channel_ids') or '').split(',') if x.strip()]
+    except ValueError:
+        return jsonify({'error': 'channel_ids must be numbers.'}), 400
+    if not ids:
+        return jsonify({'error': 'No channels were named.'}), 400
+    streams = channel_avoids.streams_of(ids)
+    if not streams:
+        return jsonify({'error': 'Those channels are no longer stored.'}), 404
+    return jsonify({'success': True, 'game': channel_avoids.game_context(event), 'streams': streams,
+                    'reasons': channel_avoids.reason_options(True)})
+
+
+@sports_bp.route('/api/sports/events/<int:event_id>/remove', methods=['POST'])
+def remove_channels(event_id):
+    """Remove channels from a game, with why and how far (the listings dialog's Remove... and the
+    game page's, dev/changelog/1889): `channel_ids` are the rows the dialog chose (every copy of
+    a stream through `reach`), `keep` one of channel_avoids.KEEPS but Just this play, `reason` and
+    `note` the dialog's Why. One unit, then the matcher runs again."""
+    from ..database import SportsEvent
+    from ..db_utils import retry_on_locked
+    from ..scheduler import queue_sports_match
     data = request.get_json(silent=True) or {}
     try:
-        ids = _ids(data.get('channel_ids'))
+        ids = _channel_ids(data.get('channel_ids'))
     except (TypeError, ValueError):
         return jsonify({'error': 'channel_ids must be a list of numbers.'}), 400
     if not ids:
         return jsonify({'error': 'No channels were named.'}), 400
-    match_ids = [mid for (mid,) in db.session.query(SportsMatch.id)
-                 .filter(SportsMatch.event_id == event_id, SportsMatch.channel_id.in_(ids),
-                         SportsMatch.rejected_at.is_(None))]
-    changed = sports_match.mark_wrong(event_id, match_ids, True)
-    if changed is None:
+    if db.session.get(SportsEvent, event_id) is None:
         return jsonify({'error': 'That game is no longer stored.'}), 404
-    return jsonify({'success': True, 'changed': changed, 'match_ids': match_ids})
+    choice, reach = data.get('keep'), data.get('reach')
+
+    @retry_on_locked()
+    def _remove_and_commit():
+        event = db.session.get(SportsEvent, event_id)
+        done = channel_avoids.act(choice, ids, reach, data.get('reason'), data.get('note'),
+                                  channel_avoids.SOURCE_REMOVE, event=event,
+                                  where=f'Remove on {sports_data.event_game_name(event)}')
+        db.session.commit()
+        return done
+
+    try:
+        done = _remove_and_commit()
+    except channel_avoids.AvoidRefused as exc:
+        db.session.rollback()
+        return jsonify({'error': exc.message}), exc.status
+    queue_sports_match(reason='channels were removed from a game')
+    log.info('Sports: game %d, %d channel(s) removed (%s, %s, %s): %d answer(s), %d adjusted, %d hidden',
+             event_id, len(ids), choice, reach, data.get('reason'), len(done.answers), done.adjusted, done.hidden)
+    return jsonify({'success': True, 'answer_ids': [a.id for a in done.answers], 'adjusted': done.adjusted,
+                    'hidden': done.hidden, 'deferred': done.deferred})
+
+
+@sports_bp.route('/api/channel-avoids/<int:avoid_id>/undo', methods=['POST'])
+def undo_avoid(avoid_id):
+    """Take back one answer that kept a channel off games (channel_avoids.undo()): the listings it
+    rejected count again, then the matcher runs again."""
+    from ..db_utils import retry_on_locked
+    from ..scheduler import queue_sports_match
+
+    @retry_on_locked()
+    def _undo_and_commit():
+        gone = channel_avoids.undo(avoid_id)
+        if gone is None:
+            db.session.rollback()
+            return None
+        db.session.commit()
+        return gone.channel_id
+
+    channel_id = _undo_and_commit()
+    if channel_id is None:
+        return jsonify({'error': 'That answer is no longer kept.'}), 404
+    queue_sports_match(reason='an answer keeping a channel off games was undone')
+    return jsonify({'success': True, 'channel_id': channel_id})
 
 
 @sports_bp.route('/api/sports/events/<int:event_id>/wrong', methods=['POST'])
 def mark_wrong(event_id):
-    """Mark listings a wrong match for this event (`wrong: true`), or undo it."""
+    """Undo a Wrong match made before answers were kept (`wrong: false`), or mark listings one
+    (`wrong: true`). A listing an answer rejected comes back only through its answer's Undo
+    (POST /api/channel-avoids/<id>/undo, dev/changelog/1889)."""
     data = request.get_json(silent=True) or {}
     try:
         ids = _ids(data.get('match_ids'))

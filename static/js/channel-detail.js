@@ -24,7 +24,7 @@
   // over a flex column, so nothing in the page's DOM is moved or rebuilt.
 
   const SEC_NAMES = {
-    health: 'Channel Health', settings: 'Settings', whatson: "What's On", guide: 'Guide source',
+    health: 'Channel Health', settings: 'Settings', games: 'Kept off games', whatson: "What's On", guide: 'Guide source',
     timeline: 'Activity Timeline', url: 'Stream URL',
     recordings: 'Recording Observations', tests: 'Test History',
   };
@@ -871,6 +871,28 @@
     }).catch(e => showToast(e.message || 'Could not load the test.', { type: 'error' }));
   }
 
+  // Kept off games: Undo takes one answer back (POST /api/channel-avoids/<id>/undo,
+  // dev/changelog/1889). One that reaches past a single game says where first.
+  async function undoAvoid(el) {
+    const d = el.dataset;
+    if (d.wide === '1') {
+      const kept = d.kept.charAt(0).toLowerCase() + d.kept.slice(1);
+      const ok = await confirmModal({
+        title: `Put "${C.channelName}" back in ${kept}?`,
+        message: `It was kept off ${kept} because "${d.reason}". Undo takes that answer back, so its listings count again in every game it reached, not only one.`,
+        confirmLabel: 'Undo',
+      });
+      if (!ok) return;
+    }
+    el.disabled = true;
+    jsonFetch(`/api/channel-avoids/${d.id}/undo`, { method: 'POST' })
+      .then(() => {
+        showToastAfterLoad('Undone. ChannelBin checks your guide again in a minute.');
+        location.reload();
+      })
+      .catch((err) => { el.disabled = false; showToast(err.message, { type: 'error' }); });
+  }
+
   function pageAction(act, el) {
     switch (act) {
       case 'settings': openSettingsModal(el && el.dataset.focus); return;
@@ -891,6 +913,7 @@
       case 'health-reset': rollbackHealth('reset'); return;
       case 'health-step-back': rollbackHealth('step_back'); return;
       case 'delete-test': deleteTest(el); return;
+      case 'undo-avoid': undoAvoid(el); return;
       case 'jump': {
         const target = document.querySelector(`[data-section="${el.dataset.jumpSection}"]`);
         if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });

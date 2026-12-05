@@ -161,6 +161,30 @@ async function boot() {
   w.document.getElementById('cards-head').style.display = '';
   cards.headerShown = at('c-num');
   result.cards = cards;
+
+  // 7. A dialog opening closes the open tip: on a phone a tap opens a tip, and the tap on the
+  //    button that opened the dialog left it standing over the dialog (dev/docs/BUGS.md
+  //    2026-12-05 @ 12:58:37 AM). Opened the way a tap opens it, then a dialog through the
+  //    shipped buildModal, and a server-rendered one through wireModal's persistent mode.
+  hover(w.document.getElementById('elsewhere'), 0, 0);
+  const opener = w.document.getElementById('plain');
+  hover(opener, 0, 0);
+  press(opener, 'touch');
+  const beforeModal = pop().style.display;
+  const modal = w.buildModal({ title: 'A dialog', body: '<p>body</p>', footer: [{ label: 'Close', class: 'btn' }] });
+  await settle();
+  const afterModal = pop().style.display;
+  modal.closeModal();
+  hover(w.document.getElementById('elsewhere'), 0, 0);
+  hover(opener, 0, 0);
+  const overlay = w.document.createElement('div');
+  overlay.className = 'modal';
+  overlay.style.display = 'none';
+  w.document.body.appendChild(overlay);
+  w.wireModal(overlay, { persistent: true });
+  overlay.openModal();
+  await settle();
+  result.modal = { beforeModal, afterModal, afterPersistent: pop().style.display };
   return result;
 }
 

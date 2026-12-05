@@ -2833,6 +2833,13 @@ body.actbar-on #app-toast { bottom: 78px; }
 .gd-chip:hover, a.gd-chip:hover { text-decoration: none; }
 
 .card-note { font-size: var(--fs-md); color: var(--text-muted); margin: 0 0 2px; }
+/* The channel page's Kept off games card (dev/changelog/1889): an answer that reaches this channel
+   only through another account's copy is dimmed the way an inactive row is, darker and dashed. */
+.kept-off .card-note + .card-note, .kept-off .table-scroll + .card-note { margin-top: 10px; }
+.kept-off tr.kept-other td { background: var(--bg0); border-top: 1px dashed var(--border); color: var(--text-muted); }
+/* The stop-using dialog's account pills inside a row's meta line (static/js/avoid-channel.js). */
+.av-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; margin-left: 2px; }
+.av-pills .ch-pill { pointer-events: none; }
 /* The recording page's TheSportsDB line under the Program card's rows: the credit, the link and
    Wrong match on one wrapping line (dev/changelog/1464). */
 .card-note.sports-credit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; }
@@ -4988,9 +4995,11 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   padding: 5px 0; font-size: var(--fs-md); border-top: 1px dashed var(--border-soft);
 }
-.sp-chan.rejected .sp-cname { color: var(--text-faint); text-decoration: line-through; }
+/* A channel taken off the game (Removed, dev/changelog/1889): its name struck through, and the
+   answer's line under it left readable. */
+.sp-chan.rejected .sp-cname { color: var(--text-faint); }
+.sp-chan.rejected .sp-cname > .name-link { text-decoration: line-through; }
 .sp-cat { display: block; color: var(--text-faint); font-size: var(--fs-xs); }
-.sp-rej { color: var(--text-muted); font-size: var(--fs-sm); }
 .sp-foot { margin-top: 12px; color: var(--text-muted); font-size: var(--fs-sm); }
 /* A channel's name in the listings dialog wraps anywhere rather than widening its row: an event
    channel's name runs past 100 characters, and a listing's channel can be one unbroken run like

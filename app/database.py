@@ -452,6 +452,12 @@ CHANNEL_HEALTH_HISTORY_CARRIED = 'CHANNEL_HEALTH_HISTORY_CARRIED'
 # rows are not the same stream; written on both, naming the recording and both formats
 # (app/watchdog.py::_check_format_pin, dev/changelog/1885).
 CHANNEL_COPY_FORMAT_DIFFERS = 'CHANNEL_COPY_FORMAT_DIFFERS'
+# A person kept this channel off games (a ChannelAvoid row set on it), or took that answer back:
+# Remove on a game's listings or Move on Watching now (app/channel_avoids.py, dev/changelog/1889).
+# extra_data['action'] is 'set', 'undone' or 'moved' (an every-copy answer moved here from a copy
+# that was deleted, with from_channel_id), with the answer's id, scope, reach, reason, note, source
+# and target. One type for all three: the same answer at its ends and in between.
+CHANNEL_AVOID_CHANGED = 'CHANNEL_AVOID_CHANGED'
 
 # ── Channel group event type constants ────────────────────────────────────────
 #
@@ -681,6 +687,7 @@ EVENT_LABELS = {
     CHANNEL_REPLACED: 'One channel took another\'s place',
     CHANNEL_HEALTH_HISTORY_CARRIED: 'Health history carried over',
     CHANNEL_COPY_FORMAT_DIFFERS: 'Another account\'s copy recorded in a different format',
+    CHANNEL_AVOID_CHANGED: 'Kept off games, or put back',
     # Group events
     GROUP_MEMBER_PARTICIPATION: 'Participation changed',
     CHANNEL_GROUP_FORMAT_MISMATCH: 'Format mismatch',
@@ -4725,6 +4732,7 @@ class SportsMatch(db.Model):
         db.Index('uq_sports_matches_channel', 'event_id', 'channel_id',
                  unique=True, sqlite_where=db.text("kind = 'channel_name'")),
         db.Index('ix_sports_matches_channel', 'channel_id'),
+        db.Index('ix_sports_matches_avoid', 'avoid_id', sqlite_where=db.text('avoid_id IS NOT NULL')),
     )
     id                 = db.Column(db.Integer, primary_key=True)
     event_id           = db.Column(db.Integer, db.ForeignKey('sports_events.id'), nullable=False)
@@ -4744,6 +4752,44 @@ class SportsMatch(db.Model):
     last_seen          = db.Column(db.DateTime, default=datetime.utcnow)
     gone_since         = db.Column(db.DateTime)
     rejected_at        = db.Column(db.DateTime)
+    # The ChannelAvoid that wrote rejected_at, so its Undo takes back its own rows and no others.
+    # NULL on a rejection made with Wrong match before answers were kept. Written by
+    # app/channel_avoids.py and by the matcher applying a standing answer
+    # (sports_match._apply_answer, dev/changelog/1889).
+    avoid_id           = db.Column(db.Integer)
+
+
+class ChannelAvoid(db.Model):
+    """A person's answer that a channel stays off games: Remove on a game's listings, or Move on
+    Watching now, with why (app/channel_avoids.py, dev/changelog/1889). The one writer is
+    channel_avoids.py.
+
+    `reach` says which rows it covers: REACH_STREAM is every copy of the channel's provider
+    stream, read live from the stored fold whenever it is applied, never a stored list of copies,
+    so a copy that joins the stream later is covered too; REACH_ONE is this row alone. `scope`
+    says which games: one game (`event_id`), a league (`league_id`), a sport (`sport`, the
+    league's SportsLeague.sport) or every game. The matcher applies a standing answer to every
+    listing it covers by writing that listing's SportsMatch.rejected_at and avoid_id, so every
+    reader of a match honors it with no change. Deleted with its channel, with its game when the
+    game is pruned and with its league; a sport or every-game answer outlives every league.
+    AUTOINCREMENT because SportsMatch.avoid_id names a row by id."""
+    __tablename__ = 'channel_avoids'
+    __table_args__ = (
+        db.Index('ix_channel_avoids_channel', 'channel_id'),
+        db.Index('ix_channel_avoids_event', 'event_id'),
+        {'sqlite_autoincrement': True},
+    )
+    id         = db.Column(db.Integer, primary_key=True)
+    channel_id = db.Column(db.Integer, nullable=False)
+    reach      = db.Column(db.String(8), nullable=False)
+    scope      = db.Column(db.String(8), nullable=False)
+    event_id   = db.Column(db.Integer)
+    league_id  = db.Column(db.Integer)
+    sport      = db.Column(db.String(64))
+    reason     = db.Column(db.String(16), nullable=False)
+    note       = db.Column(db.Text)
+    source     = db.Column(db.String(8), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 class RecordingSports(db.Model):

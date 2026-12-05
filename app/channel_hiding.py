@@ -743,7 +743,7 @@ def backfill_rule_account_counts() -> None:
 # The one writer of the human's answer
 # ---------------------------------------------------------------------------
 
-def set_hidden_override(channel, value, surface='channel_page') -> bool:
+def set_hidden_override(channel, value, surface='channel_page', extra=None) -> bool:
     """Move one channel's hide/show override and log the move.
 
     THE only writer of `Channel.hidden_override`, and reached only from a human action: it
@@ -752,7 +752,8 @@ def set_hidden_override(channel, value, surface='channel_page') -> bool:
     channel that a rule matches is filtered where channels are offered, never force-hidden
     here, which is what lets it become visible again on its own when the rule changes.
 
-    `value` is True (always hide), False (always show), or None (follow the rules).
+    `value` is True (always hide), False (always show), or None (follow the rules). `extra` adds
+    to the event's extra_data, as a hide from the stop-using dialog says why (dev/changelog/1889).
 
     Mutates and adds the `ChannelEvent` without committing, and does NOT recompute - the
     caller does both, so one `retry_on_locked` unit covers the input and the cache together.
@@ -778,7 +779,7 @@ def set_hidden_override(channel, value, surface='channel_page') -> bool:
     db.session.add(ChannelEvent(
         channel_id=channel.id, event_type=CHANNEL_HIDE_OVERRIDE_CHANGED, detail=detail,
         extra_data=json.dumps({'old': was, 'new': value, 'source': 'user',
-                               'surface': surface})))
+                               'surface': surface, **(extra or {})})))
     return True
 
 

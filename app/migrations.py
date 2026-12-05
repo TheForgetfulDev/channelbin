@@ -4494,6 +4494,38 @@ def _m171_test_game_check(conn, cur):
     conn.commit()
 
 
+def _m172_channel_avoids(conn, cur):
+    """channel_avoids and sports_matches.avoid_id: a person's answer that a channel stays off a
+    game, a league, a sport or every game, and which answer rejected a listing (app/channel_avoids.py,
+    dev/changelog/1889). No backfill and no obligation to register (dev/changelog/686): a listing
+    marked a wrong match before this step was marked by no answer, which NULL says. Re-runnable
+    from the top."""
+    cur.executescript("""
+        CREATE TABLE IF NOT EXISTS channel_avoids (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            channel_id INTEGER NOT NULL,
+            reach VARCHAR(8) NOT NULL,
+            scope VARCHAR(8) NOT NULL,
+            event_id INTEGER,
+            league_id INTEGER,
+            sport VARCHAR(64),
+            reason VARCHAR(16) NOT NULL,
+            note TEXT,
+            source VARCHAR(8) NOT NULL,
+            created_at DATETIME NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_channel_avoids_channel ON channel_avoids (channel_id);
+        CREATE INDEX IF NOT EXISTS ix_channel_avoids_event ON channel_avoids (event_id);
+    """)
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(sports_matches)').fetchall()}
+    if cols and 'avoid_id' not in cols:
+        cur.execute('ALTER TABLE sports_matches ADD COLUMN avoid_id INTEGER')
+    if cols:
+        cur.execute('CREATE INDEX IF NOT EXISTS ix_sports_matches_avoid '
+                    'ON sports_matches (avoid_id) WHERE avoid_id IS NOT NULL')
+    conn.commit()
+
+
 def _m163_channel_group_delete_at(conn, cur):
     """channel_groups.delete_at: when a person wants the group and its health check deleted
     (app/channel_groups.py::set_delete_at, dev/changelog/1839). No backfill and no obligation to
@@ -5576,6 +5608,8 @@ SCHEMA_MIGRATIONS = [
      _m170_test_confirms),
     (171, 'channel_tests.game_check_event_id: the game whose health check ran a test',
      _m171_test_game_check),
+    (172, 'channel_avoids + sports_matches.avoid_id: a channel kept off games, with why',
+     _m172_channel_avoids),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

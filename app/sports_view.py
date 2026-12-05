@@ -1183,7 +1183,7 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
                 'carrying': carrying}
     if c and c['wrong']:
         return {'state': 'all_wrong', 'text': 'On 0 channels', 'open': True, 'also': also, 'names_only': False,
-                'sub': f'All {counted(c["wrong"], "listing")} marked a wrong match. Open to undo.', 'sub_tip': ''}
+                'sub': f'All {counted(c["wrong"], "listing")} removed from it. Open to undo.', 'sub_tip': ''}
     start = event.start_at or datetime.combine(event.local_date, datetime.min.time())
     past_guide = guide_end is None or start > guide_end
     if kept:
@@ -1196,7 +1196,7 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
                 'also': '', 'open': True, 'names_only': True}
     if wrong_names:
         return {'state': 'names_wrong', 'text': 'On 0 event channels', 'also': '', 'open': True, 'names_only': True,
-                'sub': f'All {counted(wrong_names, "event channel")} marked a wrong match. Open to undo.'}
+                'sub': f'All {counted(wrong_names, "event channel")} removed from it. Open to undo.'}
     if checked_at is None or (event.first_seen is not None and event.first_seen > checked_at):
         return {'state': 'unchecked', 'text': 'Not checked yet', 'open': False,
                 'sub': 'ChannelBin looks for it in your guide after the next guide update.'}
@@ -1418,7 +1418,7 @@ def listings_view(event, league, cfg: dict, now: datetime, tz, h24: bool) -> dic
                  'groups': found['sections'][kind]}
                 for kind in sports_match.LISTING_KINDS]
     return {'every': found['every'], 'sections': sections,
-            'wrong': {'count': found['wrong_every'], 'groups': found['wrong']},
+            'removed': {'count': found['removed_every'], 'rows': found['removed']},
             'summary': summary_view(s, league.name if league is not None else '', one, now) if s else None,
             'one': one}
 
@@ -2148,7 +2148,7 @@ def _record_button(event, c, listings, games, guide_end, one, now, tz) -> dict:
         label = 'Record the replay' if kind == ar.PICK_REPLAY else 'Record'
         return {'label': f'{label} now' if start <= now else label, 'replay': kind == ar.PICK_REPLAY}
     if not c.get('channels') and c.get('wrong'):
-        return {'label': 'Record', 'why': (f'Every listing ChannelBin found for this {one} is marked a wrong match, '
+        return {'label': 'Record', 'why': (f'Every listing ChannelBin found for this {one} was removed from it, '
                                            'so there is nothing to record. Listings on your guide can undo that.')}
     if c.get('channels'):
         why = ar.WHY_UNSURE if listings else ar.WHY_ENDED
@@ -2456,7 +2456,7 @@ def _unlinked_note(rec):
     league = leagues[0]
     matches = recording_matches(rec, rejected=True)
     if any(m.rejected_at is not None for m in matches) and not any(m.rejected_at is None for m in matches):
-        return (f'Its listing was marked a wrong match on the {league.name} page, so it is not linked to a '
+        return (f'Its listing was taken off the game, so it is not linked to a '
                 f'{league.name} event.')
     match, ambiguous = pick_match([m for m in matches if m.rejected_at is None], title_key(rec.program_title))
     if ambiguous:

@@ -128,7 +128,7 @@ class GuideColumnTests(LeaguePageCase):
         event_id = soon_ev.id
         text = self.page(league.id)
         self.assertIn('On 0 channels', text)
-        self.assertIn('All 2 listings marked a wrong match. Open to undo.', text)
+        self.assertIn('All 2 listings removed from it. Open to undo.', text)
         self.assertRegex(text, r'<button class="sp-onguide" data-act="listings" data-event="%d"' % event_id)
         self.assertNotIn('Not found in your guide', text)
 
@@ -301,7 +301,7 @@ class EventChannelTests(LeaguePageCase):
         event_id = soon_ev.id
         text = self.page(league.id)
         self.assertIn('On 0 event channels', text)
-        self.assertIn('All 2 event channels marked a wrong match. Open to undo.', text)
+        self.assertIn('All 2 event channels removed from it. Open to undo.', text)
         self.assertRegex(text, r'<button class="sp-onguide" data-act="listings" data-event="%d"' % event_id)
 
     def test_the_dialog_lists_each_event_channel_with_why_and_no_repeated_clause(self):
@@ -317,10 +317,12 @@ class EventChannelTests(LeaguePageCase):
         self.assertEqual([s['groups'] for s in data['sections']], [[]] * 5)
         self.assertEqual(data['one'], 'game')
         names = data['names']
-        self.assertEqual([n['channel_id'] for n in names], [slots[2].id, slots[3].id, slots[1].id])
+        # The removed one comes last, in the dialog's Removed section (dev/changelog/1889).
+        self.assertEqual([n['channel_id'] for n in names], [slots[2].id, slots[1].id, slots[3].id])
         self.assertEqual(names[0]['why'], 'Matched on the league and both teams in it.')
-        self.assertEqual([n['badge'] for n in names], [['b-abort', 'Replay'], ['b-done', 'Live'], None])
-        self.assertEqual([n['wrong'] for n in names], [False, True, False])
+        self.assertEqual([n['badge'] for n in names], [['b-abort', 'Replay'], None, None])
+        self.assertEqual([n['wrong'] for n in names], [False, False, True])
+        self.assertIsNone(names[2]['answer'])
         r = self.client.post(f'/api/sports/events/{soon_ev.id}/wrong', json={'match_ids': [wrong.id], 'wrong': False})
         self.assertEqual(r.get_json(), {'success': True, 'changed': 1})
 
@@ -417,8 +419,8 @@ class ListingsAndWrongMatchTests(LeaguePageCase):
         self.assertIsNotNone(db.session.get(SportsMatch, mine.id).rejected_at)
         self.assertIsNone(db.session.get(SportsMatch, other.id).rejected_at)
         data = self.client.get(f'/api/sports/events/{soon_ev.id}/listings').get_json()
-        self.assertEqual((data['every'], data['wrong']['count']), (0, 1))
-        self.assertEqual([c['id'] for g in data['wrong']['groups'] for c in g['channels']], [mine.id])
+        self.assertEqual((data['every'], data['removed']['count']), (0, 1))
+        self.assertEqual([r['id'] for r in data['removed']['rows']], [mine.id])
         self.client.post(f'/api/sports/events/{soon_ev.id}/wrong', json={'match_ids': [mine.id], 'wrong': False})
         db.session.expire_all()
         self.assertIsNone(db.session.get(SportsMatch, mine.id).rejected_at)
@@ -635,7 +637,7 @@ class LeaguePageScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['intro'], 'Every channel whose guide listing names this game: 4 channels, each counted '
                                             'once under the first of these it fits. Copies of one stream on several '
                                             'of your accounts are one channel, with a pill for each account.')
-        self.assertIn('Nothing is recorded, cancelled or deleted', self.obs['wrong_tip'])
+        self.assertIn('Nothing is recorded, cancelled or deleted', self.obs['remove_tip'])
 
     def test_the_sections_lead_with_the_carrying_channels_and_their_summary(self):
         """dev/changelog/1845: the first section is the cell's count, with the summary line under the
@@ -645,13 +647,13 @@ class LeaguePageScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['carrying_summary'], 'None of the 4 checked yet')
         self.assertEqual(len(self.obs['channel_lists']), 1)
 
-    def test_a_group_carries_wrong_match_for_all_of_it(self):
-        self.assertEqual(self.obs['group_buttons'], [{'text': 'Wrong match', 'danger': True}] * 2)
+    def test_a_group_carries_remove_for_all_of_it(self):
+        self.assertEqual(self.obs['group_buttons'], [{'text': 'Remove…', 'danger': True}] * 2)
 
     def test_the_caret_opens_a_group_to_every_channel_each_with_a_plain_button(self):
         self.assertEqual(self.obs['opened_channels'], 3)
         self.assertEqual(self.obs['opened_expanded'], 'true')
-        self.assertEqual(self.obs['channel_buttons'], [{'text': 'Wrong match', 'plain': True}] * 3)
+        self.assertEqual(self.obs['channel_buttons'], [{'text': 'Remove…', 'plain': True}] * 3)
         self.assertTrue(self.obs['still_open_after_reload'])
 
     def test_every_listed_channel_has_a_preview_of_itself(self):
@@ -660,21 +662,25 @@ class LeaguePageScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['channel_previews'],
                          [{'channel': str(cid), 'name': name} for cid, name, _acct in listed])
 
-    def test_wrong_match_sends_one_channel_or_the_whole_group(self):
-        posts = self.obs['wrong_posts']
-        self.assertEqual(len(posts), 2)
-        self.assertEqual(len(posts[0]['body']['match_ids']), 1)
-        self.assertEqual(posts[1]['body'], {'match_ids': sorted(self.match_ids[:3]), 'wrong': True})
-        self.assertGreaterEqual(self.obs['swaps_after_close'], 1)
+    def test_remove_hands_the_dialog_one_channel_or_the_whole_group(self):
+        """Remove... opens the stop-using dialog (dev/changelog/1889) with every account's copy the
+        row names, or every channel of the group with the group's wording."""
+        listed, _slot = self.linked
+        removes = self.obs['removes']
+        self.assertEqual(len(removes), 2)
+        self.assertEqual(len(removes[0]['channelIds']), 1)
+        self.assertIn(removes[0]['channelIds'][0], [cid for cid, _n, _a in listed])
+        self.assertEqual(sorted(removes[1]['channelIds']), sorted(cid for cid, _n, _a in listed))
+        self.assertTrue(removes[1]['wording'])
 
-    def test_event_channels_follow_the_groups_with_their_own_wrong_match(self):
+    def test_event_channels_follow_the_groups_with_their_own_remove(self):
         self.assertEqual(self.obs['names_heading'], 'Event channels 1')
         slot_id = self.linked[1][0]
         self.assertEqual(self.obs['names'], [{'text': 'NEXT | PFL: GULLS @ BEARS | US: PPV 2',
                                               'why': 'Matched on the league and both teams in it.',
-                                              'badge': 'Live', 'button': 'Wrong match',
+                                              'badge': 'Live', 'button': 'Remove…',
                                               'preview': str(slot_id)}])
-        self.assertEqual(self.obs['name_posts'], [{'match_ids': [self.name_id], 'wrong': True}])
+        self.assertEqual([r['channelIds'] for r in self.obs['name_removes']], [[slot_id]])
 
     def test_every_channel_links_its_page_and_names_its_account_linked(self):
         """dev/changelog/1638: a listing's channel and an event channel each link to the channel page,
