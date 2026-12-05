@@ -2656,19 +2656,27 @@ def _any_value_predicate(dim_key: str, values, ctx: 'SearchContext', grain: str,
 # Standing options -> SQL
 # ---------------------------------------------------------------------------
 
-def _folds_url_duplicates_only(state) -> bool:
+def _folds_url_duplicates_only(state, ctx: 'SearchContext') -> bool:
     """Does this search keep provider-keyed duplicates on screen while "Show duplicates" is
     off. Two places do, and both because the copies are not interchangeable there
     (DESIGN-account-providers.md §8.4, §8.5):
 
-    * a group's `+ Add channels`, where the person is choosing a backup and a copy the list
-      folded away is a backup nobody adds;
     * the airing grain, where the copies come from different accounts with different guides
-      and the point is to search every guide.
+      and the point is to search every guide;
+    * a group's `+ Add channels`, but only while `recording.use_stream_copies` is off. With
+      it on a member brings its copies on other accounts by itself
+      (DESIGN-provider-streams.md 8.3, dev/changelog/1891), so there is no backup left to
+      add and the picker folds them as every channel search does. With it off the unfolded
+      copy is the only way to have the backup, and a copy the list folded away is a backup
+      nobody adds.
 
     Two rows with the same URL are the same row everywhere, so those still fold."""
-    return state is not None and (
-        state.grain == GRAIN_AIRINGS or state.add_to_group is not None)
+    if state is None:
+        return False
+    if state.grain == GRAIN_AIRINGS:
+        return True
+    from .recording_copies import enabled
+    return state.add_to_group is not None and not enabled(ctx.cfg)
 
 
 def _provider_keyed(ctx: 'SearchContext'):
@@ -2722,7 +2730,7 @@ def _standing_reject(key: str, ctx: 'SearchContext', row_preds=(), state=None):
         # it here instead cost 6.6s a search once accounts were on a provider
         # (dev/changelog/1172).
         loser = Channel.is_duplicate_loser.is_(True)
-        if _folds_url_duplicates_only(state) and ctx.provider_account_ids:
+        if _folds_url_duplicates_only(state, ctx) and ctx.provider_account_ids:
             return and_(loser, not_(_provider_keyed(ctx)))
         return loser
     if key == 'shownotnorm':
@@ -3293,7 +3301,7 @@ def _kept_copies(state: SearchState, ctx: 'SearchContext', scope: list, *columns
     """
     kept = select(*columns).where(
         Channel.duplicate_cluster_id.isnot(None), Channel.is_duplicate_loser.is_(False))
-    if _folds_url_duplicates_only(state) and ctx.provider_account_ids:
+    if _folds_url_duplicates_only(state, ctx) and ctx.provider_account_ids:
         kept = kept.where(not_(_provider_keyed(ctx)))
     if state.grain == GRAIN_AIRINGS:
         return kept.where(select(EPGEntry.id)
@@ -4400,7 +4408,7 @@ def cluster_is_folded(row, state: SearchState, ctx: 'SearchContext') -> bool:
     if (not standing_applied(state.standing, 'showdup')
             or getattr(row, 'duplicate_cluster_id', None) is None):
         return False
-    return not (_folds_url_duplicates_only(state) and row.provider_stream_id is not None
+    return not (_folds_url_duplicates_only(state, ctx) and row.provider_stream_id is not None
                 and row.account_id in ctx.provider_account_ids)
 
 

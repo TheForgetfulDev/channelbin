@@ -46,7 +46,7 @@
          (DESIGN-channel-groups-model.md DECIDED 2). What changes is the claim the
          tooltip makes, which has to match what `records` says. #}
       {% if is_stored and records %}
-      <span class="gd-kind tip-plain" data-tip="Channel group.&#10;Appears in the TV Guide as one row. Records the best enabled channel and fails over to the next-best feed.">{{ icon('group') }}</span>
+      <span class="gd-kind tip-plain" data-tip="Channel group.&#10;Appears in the TV Guide as one row. Records the best enabled channel, through another of your accounts when its own cannot carry it, and fails over to the next-best feed.">{{ icon('group') }}</span>
       {% elif is_stored %}
       <span class="gd-kind tip-plain" data-tip="Channel group.&#10;Duplicate feeds of one channel. No member is enabled for recording, so nothing records from it and it holds no guide row - it is a health check until Recording is turned on for a member.">{{ icon('group') }}</span>
       {% else %}

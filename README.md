@@ -81,7 +81,8 @@ and hands them to whatever you already use to watch them.
   Configurable stall timeout, restart delay, and failure ceiling.
 - Fast-fail handling for a stream that never really starts, so a dead feed does not burn an
   entire recording window pretending to work.
-- Failover to the next-highest-scored member of a group when the active feed dies mid-recording.
+- Failover to the next-highest-scored member of a group when the active feed dies mid-recording,
+  after trying the same stream through another of your accounts when the trouble is the account's.
 - Post-processing to mp4 or mkv, with re-encode triggered only when the capture is measurably
   damaged (or always, or never).
 - Filename templates with a live preview and tag cleanup, plus an optional move to a finished

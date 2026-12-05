@@ -186,9 +186,10 @@ await scenario('fixed_missing',
 //    provider (dev/changelog/1175), counted on the extras, the provider name escaped.
 {
   const { w, errors } = boot();
-  const draw = (sets) => {
+  const draw = (sets, more) => {
     const host = w.document.createElement('div');
-    host.innerHTML = w.groupWarningsHtml({ success: false, duplicate_warning: true, dup_groups: sets },
+    host.innerHTML = w.groupWarningsHtml(
+      Object.assign({ success: false, duplicate_warning: true, dup_groups: sets }, more || {}),
       'warn-force', 'warn-dedup');
     return {
       text: host.textContent.replace(/\s+/g, ' ').trim(),
@@ -202,6 +203,11 @@ await scenario('fixed_missing',
   out.duplicate_sets_warning = {
     provider: draw([{ suggested_keep_id: 1, provider: '<b>Strong</b>', channels: [ch(1), ch(2), ch(3)] }]),
     url: draw([{ suggested_keep_id: 4, provider: null, channels: [ch(4), ch(5)] }]),
+    // A member already brings its copies on other accounts (dev/changelog/1891).
+    brought: draw([{ suggested_keep_id: 1, provider: 'Strong', channels: [ch(1), ch(2)] }],
+      { copies_brought: true }),
+    brought_url: draw([{ suggested_keep_id: 4, provider: null, channels: [ch(4), ch(5)] }],
+      { copies_brought: true }),
     both: draw([{ suggested_keep_id: 1, provider: 'Strong', channels: [ch(1), ch(2)] },
                 { suggested_keep_id: 4, provider: null, channels: [ch(4), ch(5)] }]),
   };

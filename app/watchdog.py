@@ -1667,11 +1667,12 @@ class WatchdogThread(threading.Thread):
         if self._block_stay_noted == key:
             return False
         self._block_stay_noted = key
-        # Both ways a group move comes back empty-handed: no member off a blocked account,
-        # or the member it would move to sits on an account at its connection limit, in
-        # which case the move was refused and the seat kept (dev/changelog/1242).
-        where = ('no other member of its group can take over right now - each is on a '
-                 'blocked account or on an account at its connection limit'
+        # Both ways a group move comes back empty-handed: no member (or copy of one) off a
+        # blocked account, or the one it would move to sits on an account at its connection
+        # limit, in which case the move was refused and the seat kept (dev/changelog/1242).
+        where = ('no other member of its group, and no other account\'s copy of one, can '
+                 'take over right now - each is on a blocked account, on an account at its '
+                 'connection limit, or a stream this recording found down'
                  if rec.group_id is not None else
                  'it records from a single channel, with no copy of its stream on another '
                  'account that it can move to right now')

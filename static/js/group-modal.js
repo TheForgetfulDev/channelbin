@@ -121,8 +121,15 @@ function groupWarningsHtml(data, forceId, dedupId) {
     // One line for every set, by URL or through a provider (dev/changelog/1175); which copy
     // duplicates which is what Choose which to keep shows.
     const { extras, reason } = dupSetsSummary(data.dup_groups);
+    // A group records a member through its other accounts by itself, so a copy on another
+    // account is not a backup it lacks (dev/changelog/1891). Two rows with one URL were
+    // never a backup for each other.
+    const viaProvider = (data.dup_groups || []).some((g) => g.provider);
+    const brought = data.copies_brought && viaProvider
+      ? ' The group already uses a channel\'s copy on your other accounts when its own account cannot carry it, so the extra rows are not needed as backups. As members they get their own Recording and Health check switches.'
+      : '';
     html += `<div style="margin-bottom:0.5rem;"><strong style="color:var(--warn);">${icon('warning')} ${extras} duplicate channel${extras === 1 ? '' : 's'}</strong>
-      <span class="small text-muted">${escHtml(reason)}.</span></div>`;
+      <span class="small text-muted">${escHtml(reason)}.${escHtml(brought)}</span></div>`;
   }
   html += '<div style="display:flex; gap:0.5rem; flex-wrap:wrap;">';
   if (data.duplicate_warning && dedupId) {

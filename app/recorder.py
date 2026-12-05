@@ -137,8 +137,9 @@ class RecordingState:
     # resolution failure rolls the list the failed launch used (DESIGN-account-providers.md
     # §14.6).
     host_login_id: Optional[int] = None
-    # A single-channel recording and the other accounts' copies of its stream
-    # (DESIGN-provider-streams.md 7.2, dev/changelog/1885). Unlike failed_member_ids these
+    # A recording and the other accounts' copies of the stream it is on, for a single
+    # channel and for a group's member alike (DESIGN-provider-streams.md 7.2, 8.1,
+    # dev/changelog/1885, 1891). Unlike failed_member_ids these
     # three outlive this object: a dead-stream retry drops the state and resumes on a new
     # one, and a recording that forgot which stream it found dead would ask another account
     # about it again on every retry. _adopt_copy_memory() hands the same three objects to
@@ -381,8 +382,8 @@ DIAGNOSTIC_KIND_POSTER_FRAME = 'poster_frame'
 #: extra_data['kind'] of the DIAGNOSTICS event written when a group recording of a game starts on
 #: a member whose guide shows something else, since none showed the game (game_members()).
 DIAGNOSTIC_KIND_OTHER_PROGRAM = 'other_program_override'
-#: What a single-channel recording learned about its stream from another account's copy, or
-#: why it did not use one (dev/changelog/1885).
+#: What a recording learned about its stream from another account's copy, or why it did
+#: not use one (dev/changelog/1885).
 DIAGNOSTIC_KIND_STREAM_COPY = 'stream_copy'
 
 #: What is known about the final-frame thumbnail when every poster try was black. Each is
@@ -1009,6 +1010,148 @@ def _viewer_account_note(best, took: bool, skipped, viewer_account=frozenset()) 
     return ''
 
 
+@dataclass
+class GroupStartPick:
+    """_pick_group_start()'s answer: the row a group recording would start on (`best`, None
+    when the group has nobody to record from), the candidates it was chosen from, and what
+    the choice passed over, for the start's event to say."""
+    best: object
+    members: list
+    latest: dict
+    selection: object
+    by_game: 'GameMemberFilter'
+    game_override: bool
+    skipped_blocked: list
+    blocked_ids: set
+    busy: set
+    busy_account: set
+    viewer_account: frozenset
+    streams: object
+    blocked_all: set = field(default_factory=set)
+    streak_threshold: int = DEFAULT_FAILING_STREAK_THRESHOLD
+
+    def copy_note(self) -> str:
+        """The clause a member-selection event adds when the row picked is another
+        account's copy of a member, with what kept the member itself from being used, or
+        when a copy would have been used but the setting is off; '' otherwise."""
+        from .channel_groups import stands_in_for
+        from . import recording_copies
+        best = self.best
+        own = stands_in_for(self.streams, best)
+        if own is not None:
+            account = own.account.name if own.account else f'account {own.account_id}'
+            if own.account_id in self.blocked_all or own.id in self.busy_account:
+                why = _cannot_carry_reason(own.account_id)
+            elif own.id in self.busy:
+                why = f'another recording is using "{own.name}"'
+            elif is_streaking(own, self.streak_threshold):
+                why = f'"{own.name}" is failing its health checks on account "{account}"'
+            elif own.id in self.viewer_account:
+                why = (f'an IPTV player is using account "{account}", and this leaves it '
+                       f'alone')
+            else:
+                why = f'"{own.name}" could not be used on account "{account}"'
+            return (f' - "{best.name}" is not a member: it is the same provider stream as '
+                    f'the member "{own.name}" through account "{best.account.name}", used '
+                    f'because {why}')
+        if (best is not None and self.streams is not None and self.streams.turned_off
+                and (best.id in self.busy_account or best.account_id in self.blocked_ids)):
+            return ' - ' + recording_copies.NOTE_TURNED_OFF
+        return ''
+
+
+def _pick_group_start(rec, recording_id: int, cfg: dict, at=None) -> GroupStartPick:
+    """The row a group recording starts on right now: the one pick record start and the
+    check before it share (channel_tester._group_check_target), so a check never passes on
+    one row for a recording about to start on another. `at` is when the start happens, for
+    a block that begins or ends before then; seats are read as they stand now. Requires an
+    app context. Writes nothing.
+
+    In the order the rules are applied (.claude/rules/channel-groups.md): the members with
+    Recording on; for a recording of one game, only those that may carry it
+    (dev/changelog/1690), and when none can, all of them, said on the recording as the
+    format lock's zero-survivors override is; members on a blocked account dropped, before
+    the format lock, like a member that already failed (dev/changelog/1151); each
+    member's copies on other accounts brought in (channel_groups.stream_candidates(),
+    DESIGN-provider-streams.md 8.1), a blocked member's included; the format lock, over
+    members and copies alike; then the busy cascade, relaxed one step at a time and applied
+    after the format filter so it cannot empty the list ahead of the lock's override
+    (dev/changelog/754). Health score ranks inside every step, by stream: copies of one
+    stream are one member (rank_members())."""
+    from .account_blocks import blocked_account_ids, split_blocked
+    from .channel_groups import stream_candidates
+    from .test_lookup import latest_tests_by_channel
+    streak_threshold = cfg.get('channel_testing', {}).get(
+        'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
+    members = recording_members(rec.group.memberships)
+    by_game = game_members(rec, members)
+    game_override = bool(members) and not by_game.members
+    if not game_override:
+        members = by_game.members
+    blocked_all = blocked_account_ids(None, at=at)
+    blocked_ids = {ch.account_id for ch in members} & blocked_all
+    unblocked, skipped_blocked = split_blocked(members, blocked_ids)
+    # When every member is blocked they all stay, and the slot acquire refuses and defers:
+    # the recording waits for a block to end, unless a copy one of them brings can take it.
+    all_blocked = not unblocked
+    if all_blocked:
+        skipped_blocked = []
+    else:
+        members = unblocked
+    if not game_override:
+        members = by_game.preferred(members)
+    # A blocked member still brings its copies. For a game, only one whose guide shows it
+    # when any member's does: a station with no guide may be showing the other game.
+    lend_pool = [ch for ch in skipped_blocked
+                 if game_override or not by_game.carry or ch.id in by_game.carry]
+    latest_by_channel = latest_tests_by_channel(
+        [ch.id for ch in members] + [ch.id for ch in lend_pool])
+    streams = stream_candidates(rec.group, [] if all_blocked else members, latest_by_channel,
+                                cfg, streak_threshold,
+                                lend=members if all_blocked else lend_pool, blocked=blocked_all)
+    # A member whose measured format differs from the lock is skipped HERE, where the
+    # member is chosen - never by unticking its Recording switch, which is user intent and
+    # is written by a human alone (DESIGN-channel-groups-model.md 4.1, 5). A copy is judged
+    # as its member would be, so one that matches is a survivor though its member is blocked.
+    selection = format_eligible_members(rec.group, streams.channels or members,
+                                        latest_by_channel)
+    members = selection.members
+    busy = _busy_channel_ids(recording_id)
+    busy_account, viewer_account = _busy_account_channel_ids(members, recording_id)
+
+    def _best(exclude):
+        return pick_best_member(members, latest_by_channel, exclude_ids=exclude,
+                                streak_threshold=streak_threshold, streams=streams)
+
+    best = _best(busy | busy_account | viewer_account)
+    if best is not None and viewer_account and is_streaking(best, streak_threshold):
+        # Sparing an IPTV player never sends a recording to a feed the health checks say
+        # is down: the recording always wins (DESIGN-output-feed.md 4.4).
+        best = None
+    if best is None and viewer_account:
+        # Nothing on an empty account. A picture-in-picture channel's small picture gives
+        # way before anything a TV would lose its picture without
+        # (DESIGN-pip-channels.md 8.2), and never for a feed on a failing streak.
+        best = _best(busy | busy_account | _watched(viewer_account))
+        if best is not None and is_streaking(best, streak_threshold):
+            best = None
+    if best is None:
+        # Cut off an IPTV player before waiting: the recording is what the app is for
+        # (DESIGN-output-feed.md 4.4).
+        best = _best(busy | busy_account)
+    if best is None:
+        # Nothing on an account with a free slot. Take a free *channel* on a full account
+        # and wait for the slot rather than handing off a live recording.
+        best = _best(busy)
+    if best is None:
+        # No free active member - knowingly take the busy one (the handoff check in
+        # start_recording gracefully stops the recording occupying it).
+        best = _best(frozenset())
+    return GroupStartPick(best, members, latest_by_channel, selection, by_game, game_override,
+                          skipped_blocked, blocked_ids, busy, busy_account, viewer_account,
+                          streams, blocked_all, streak_threshold)
+
+
 def start_recording(app, recording_id: int):
     """Transition a SCHEDULED recording to IN_PROGRESS and launch ffmpeg."""
     with app.app_context():
@@ -1096,79 +1239,11 @@ def start_recording(app, recording_id: int):
         # else reads them (handoff check, slot acquisition, ffmpeg launch).
         if rec.group_id is not None and rec.group is not None:
             cfg = load_config()
-            streak_threshold = cfg.get('channel_testing', {}).get(
-                'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
-            # Recording-enabled members only - a member the user has not enabled for
-            # recording is not a failover candidate
-            # (app/channel_groups.py::recording_members).
-            members = recording_members(rec.group.memberships)
-            # A recording of one game takes only members that may carry it (dev/changelog/1690).
-            # When none can, the start goes ahead on the whole list and says so, as the format
-            # lock's zero-survivors override does: a member's guide can be wrong, and a
-            # recording that never starts cannot be checked.
-            by_game = game_members(rec, members)
-            game_override = bool(members) and not by_game.members
-            if not game_override:
-                members = by_game.members
-            # Members on an account the user has blocked are dropped first, before the
-            # format lock, like a member that already failed - a blocked one must never be
-            # the lone survivor that suppresses the lock's zero-survivors override. When
-            # every member is blocked they all stay, and the slot acquire below refuses and
-            # defers: the recording waits for a block to end (dev/changelog/1151).
-            from .account_blocks import blocked_account_ids, split_blocked
-            blocked_ids = blocked_account_ids({ch.account_id for ch in members})
-            unblocked, skipped_blocked = split_blocked(members, blocked_ids)
-            if unblocked:
-                members = unblocked
-            else:
-                skipped_blocked = []
-            if not game_override:
-                members = by_game.preferred(members)
-            from .test_lookup import latest_tests_by_channel
-            latest_by_channel = latest_tests_by_channel([ch.id for ch in members])
-            # Format lock filters, health score ranks (DESIGN-channel-groups-model.md 5).
-            # A member whose measured format differs from the lock is skipped HERE, where
-            # the member is chosen - never by unticking its Recording switch, which is
-            # user intent and is written by a human alone (4.1).
-            selection = format_eligible_members(rec.group, members, latest_by_channel)
-            members = selection.members
-            busy = _busy_channel_ids(recording_id)
-            # Two preferences, relaxed one at a time and both applied HERE, after the
-            # format filter - so neither can empty the candidate list ahead of the
-            # format lock's own zero-survivors override (dev/changelog/754).
-            busy_account, viewer_account = _busy_account_channel_ids(members, recording_id)
-            best = pick_best_member(members, latest_by_channel,
-                                    exclude_ids=busy | busy_account | viewer_account,
-                                    streak_threshold=streak_threshold)
-            if best is not None and viewer_account and is_streaking(best, streak_threshold):
-                # Sparing an IPTV player never sends a recording to a feed the health checks
-                # say is down: the recording always wins (DESIGN-output-feed.md 4.4).
-                best = None
-            if best is None and viewer_account:
-                # Nothing on an empty account. A picture-in-picture channel's small picture
-                # gives way before anything a TV would lose its picture without
-                # (DESIGN-pip-channels.md 8.2), and never for a feed on a failing streak.
-                best = pick_best_member(members, latest_by_channel,
-                                        exclude_ids=busy | busy_account | _watched(viewer_account),
-                                        streak_threshold=streak_threshold)
-                if best is not None and is_streaking(best, streak_threshold):
-                    best = None
-            if best is None:
-                # Cut off an IPTV player before waiting: the recording is what the app is
-                # for (DESIGN-output-feed.md 4.4).
-                best = pick_best_member(members, latest_by_channel,
-                                        exclude_ids=busy | busy_account,
-                                        streak_threshold=streak_threshold)
-            if best is None:
-                # Nothing on an account with a free slot. Take a free *channel* on a
-                # full account and wait for the slot rather than handing off a live
-                # recording - the pre-rollover behavior, unchanged.
-                best = pick_best_member(members, latest_by_channel, exclude_ids=busy,
-                                        streak_threshold=streak_threshold)
-            if best is None:
-                # No free active member - knowingly take the busy one (the handoff
-                # check below gracefully stops the recording occupying it).
-                best = pick_best_member(members, latest_by_channel, streak_threshold=streak_threshold)
+            pick = _pick_group_start(rec, recording_id, cfg)
+            best, members, latest_by_channel = pick.best, pick.members, pick.latest
+            selection, by_game, game_override = pick.selection, pick.by_game, pick.game_override
+            skipped_blocked, blocked_ids = pick.skipped_blocked, pick.blocked_ids
+            busy, busy_account, viewer_account = pick.busy, pick.busy_account, pick.viewer_account
             # Derived from what was actually picked, not from which branch ran: one fact,
             # read the same way by the note and by the event's extra_data.
             took_busy = best is not None and best.id in busy
@@ -1207,6 +1282,9 @@ def start_recording(app, recording_id: int):
                 elif best.account_id in blocked_ids:
                     busy_note += (f' - every member is on a blocked account, so the start '
                                   f'waits for the block on "{best.account.name}" to end')
+                busy_note += pick.copy_note()
+                from .channel_groups import stands_in_for
+                copy_of = stands_in_for(pick.streams, best)
 
                 # The group's lock left nothing eligible and we are recording anyway
                 # (DESIGN-channel-groups-model.md 15.2). Principle 2 says complete the
@@ -1259,7 +1337,11 @@ def start_recording(app, recording_id: int):
                                    'skipped_viewer_account_channel_ids': [
                                        ch.id for ch in skipped_viewer_account],
                                    'skipped_blocked_channel_ids': [
-                                       ch.id for ch in skipped_blocked]})
+                                       ch.id for ch in skipped_blocked],
+                                   # The member this row stands in for when it is another
+                                   # account's copy of one and not itself a member.
+                                   'stream_copy_of_channel_id': (
+                                       copy_of.id if copy_of is not None else None)})
                     if override_detail and not repeat_selection:
                         add_recording_event(recording_id, RECORDING_FORMAT_OVERRIDE,
                             detail=override_detail,
@@ -3063,7 +3145,7 @@ def _members_near(channel, members) -> tuple:
 
 
 def _pick_by_tiers(members, latest_by_channel, stay_put, busy, busy_account, demoted,
-                   streak_threshold, near=(), viewer_account=frozenset()):
+                   streak_threshold, near=(), viewer_account=frozenset(), streams=None):
     """The failover's preference tiers, best-first; the first that yields a member wins.
     The inner ones are the long-standing busy cascade - prefer a member whose account has
     a slot nobody is using, then one whose slot a picture-in-picture channel's small picture
@@ -3085,7 +3167,10 @@ def _pick_by_tiers(members, latest_by_channel, stay_put, busy, busy_account, dem
     its login, then anyone. A free connection still comes first, since a member that cannot
     take the seat is no move at all, and health score ranks inside each step. A member on a
     failing streak is never preferred for where it sits: distance from a dead backend does
-    not outrank a feed the health checks say is down (dev/changelog/1603)."""
+    not outrank a feed the health checks say is down (dev/changelog/1603).
+
+    `streams` (channel_groups.stream_candidates()) is passed through to the ranking, which
+    places the copies a group brought in beside their member."""
     best = None
     for preferred in ([demoted, frozenset()] if demoted else [frozenset()]):
         base = set(stay_put) | set(preferred)
@@ -3102,7 +3187,7 @@ def _pick_by_tiers(members, latest_by_channel, stay_put, busy, busy_account, dem
             seen.append(tier)
             for avoid in (*near, frozenset()):
                 best = pick_best_member(members, latest_by_channel, exclude_ids=tier | avoid,
-                                        streak_threshold=streak_threshold)
+                                        streak_threshold=streak_threshold, streams=streams)
                 if (best is not None and (avoid or spares_viewer)
                         and is_streaking(best, streak_threshold)):
                     best = None
@@ -3113,6 +3198,154 @@ def _pick_by_tiers(members, latest_by_channel, stay_put, busy, busy_account, dem
         if best is not None:
             break
     return best
+
+
+def _select_group_move(rec, state, recording_id: int, pool, lend, latest_by_channel, cfg,
+                       streak_threshold, blocked_all, old_channel, demote: bool = False,
+                       block_move: bool = False):
+    """The best of `pool` for a running group recording to move to, with everything the
+    move's event says about the choice. `lend` are members on a blocked account, which
+    still bring their copies on other accounts. One selection for the move and for the
+    block preview, so the dialog cannot name a row the move would not take."""
+    from types import SimpleNamespace
+    from .channel_groups import stream_candidates
+    # Never onto a member showing another game: that would splice it into the file
+    # (dev/changelog/1690). Unlike record start, no override - the recording keeps what it
+    # has and ends as every other one with no member left does.
+    by_game = game_members(rec, pool)
+    if by_game.skipped:
+        log.info('Recording %d: failover leaves out %s', recording_id,
+                 _skipped_game_note(by_game.skipped, by_game.game).lstrip(' -'))
+    pool = by_game.preferred(by_game.members)
+    if lend:
+        # A blocked member's copy stands where the member did, so the member is held to
+        # the same line: when any member's guide shows the game, only one whose guide does
+        # lends its copies. A station with no guide may be showing the other game.
+        lend_game = game_members(rec, lend)
+        carry = by_game.carry | lend_game.carry
+        lend = [ch for ch in lend_game.members if not carry or ch.id in carry]
+    feed_died = not (demote or block_move)
+    skip_accounts = set(state.copy_left_accounts)
+    if feed_died and old_channel is not None:
+        skip_accounts.add(old_channel.account_id)
+    # Each member brings its copies on other accounts, before both format filters, which
+    # then judge them like any candidate.
+    found = stream_candidates(
+        rec.group, pool, latest_by_channel, cfg, streak_threshold, lend=lend,
+        blocked=blocked_all, skip_accounts=skip_accounts, dead_keys=state.dead_stream_keys,
+        exclude_ids=frozenset(state.failed_member_ids))
+    # Same filter as record start, so a failover cannot land on a format the group would
+    # have refused to start on. When the lock leaves nothing, it hands back the unfiltered
+    # list rather than an empty one - a live capture is never abandoned to a format rule
+    # (15.2, principle 2).
+    sel = format_eligible_members(rec.group, found.channels, latest_by_channel)
+    # Then this run's own constraint: a recording does not change format mid-run
+    # (DECIDED 12). Independent of the lock - it holds even when the group manages no
+    # format - and applied after it, so the lock's survivors are what the pin ranks over
+    # rather than the other way round.
+    pin = recording_format_pin(recording_id)
+    pool, pin_override = _pin_eligible_members(sel.members, pin, latest_by_channel)
+    busy = _busy_channel_ids(recording_id)
+    # Prefer a member whose account can actually take the swap. The cross-account branch
+    # of the move refuses rather than exceeding the target's limit (dev/changelog/854), so
+    # without this the ranking sends the failover straight into that refusal while an idle
+    # account sits a row lower (dev/changelog/855). Applied after both format filters, so
+    # it cannot pre-empt their own zero-survivors overrides.
+    busy_account, viewer_account = _busy_account_channel_ids(pool, recording_id)
+    demoted = state.demoted_member_ids if demote else frozenset()
+    # Excluded from every tier on the demote path: moving to the member we are already on
+    # is not a move. Nothing needs this off the demote path, where the current member is in
+    # failed_member_ids and the pool already dropped it.
+    #
+    # Excluded HERE and not before the format filters, which is the deliberate difference
+    # from the burn path: a stalling member is still a survivor of the lock and of the pin,
+    # so leaving it in is what stops it from being the sole survivor that a zero-survivors
+    # override would otherwise fire on. Staying put is the right answer to "only the member
+    # you are on matches the locked format" - the override exists to keep a dying recording
+    # alive, and this one is not dying.
+    stay_put = ({rec.channel_id} if ((demote or block_move) and rec.channel_id is not None)
+                else frozenset())
+    if block_move and old_channel is not None:
+        # A partial block leaves the account some slots, so its other members survive the
+        # blocked-account drop - but moving to one of them keeps the very connection the
+        # block asked back.
+        stay_put = set(stay_put) | {ch.id for ch in pool
+                                    if ch.account_id == old_channel.account_id}
+    # Only a feed that died says anything about its backend. A stall move and a block move
+    # leave a working feed, so they rank as they always have.
+    near, near_login = (((), frozenset()) if not feed_died
+                        else _members_near(old_channel, pool))
+    best = _pick_by_tiers(pool, latest_by_channel, stay_put, busy, busy_account, demoted,
+                          streak_threshold, near=near, viewer_account=viewer_account,
+                          streams=found)
+    # The member health score alone would have picked, when the dead feed's backend moved
+    # the choice off it, and what it shares with that feed.
+    passed_near, passed_shares = None, ''
+    if near and best is not None:
+        plain = _pick_by_tiers(pool, latest_by_channel, stay_put, busy, busy_account, demoted,
+                               streak_threshold, viewer_account=viewer_account, streams=found)
+        if plain is not None and plain.id != best.id:
+            passed_near = plain
+            passed_shares = ('its account' if plain.account_id == old_channel.account_id
+                             else 'its login' if plain.id in near_login else 'its provider')
+    return SimpleNamespace(
+        best=best, selection=sel, pin=pin, pin_override=pin_override, members=pool, busy=busy,
+        busy_account=busy_account, viewer_account=viewer_account, demoted=demoted,
+        stay_put=stay_put, passed_near=passed_near, passed_shares=passed_shares, streams=found)
+
+
+def _choose_group_move(rec, state, recording_id: int, cfg, old_channel, demote: bool = False,
+                       block_move: bool = False, pending=None):
+    """Where a running group recording would move to right now: _select_group_move()'s
+    answer over the members it may still use, plus `skipped_blocked`, `dead_rows`,
+    `took_dead_stream` and the test map `latest`. `pending` ({account_id: slots}) is a block
+    being considered and not yet saved, for the preview. Requires an app context.
+
+    Members whose feed already died this run are dropped BEFORE either format filter, not
+    merely excluded from the ranking afterwards. Both filters treat "zero survivors" as the
+    override that keeps the recording alive (15.2), and a survivor that has already failed
+    is not one - counting it suppresses the override and aborts a recording that had a
+    working member left (dev/docs/BUGS.md 2026-08-19, dev/changelog/754). Members on a
+    blocked account go the same way.
+
+    So do the rows of a stream this recording found down (state.dead_stream_keys, which
+    outlives a retry-ladder pass where failed_member_ids does not): they are no candidate
+    while another member is left. When nothing else is, one of them is tried rather than
+    nothing, as the members cycled before streams were known - but never a row of the
+    stream the recording is on now, which would be walking a dead stream across its
+    accounts. The row the recording is on stays in the list on a stall or a block move, so
+    it remains the lock's survivor and the answer is to stay put."""
+    from .account_blocks import blocked_account_ids, split_blocked
+    from .duplicate_streams import row_key
+    from .test_lookup import latest_tests_by_channel
+    streak_threshold = cfg.get('channel_testing', {}).get(
+        'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
+    blocked_all = blocked_account_ids(None, pending=pending)
+    members = [ch for ch in recording_members(rec.group.memberships)
+               if ch.id not in state.failed_member_ids]
+    dead_rows = [ch for ch in members
+                 if row_key(ch) in state.dead_stream_keys and ch.id != rec.channel_id]
+    if dead_rows:
+        dead_ids = {ch.id for ch in dead_rows}
+        members = [ch for ch in members if ch.id not in dead_ids]
+    members, skipped_blocked = split_blocked(members, blocked_all)
+    latest = latest_tests_by_channel([ch.id for ch in members + skipped_blocked + dead_rows])
+    chosen = _select_group_move(rec, state, recording_id, members, skipped_blocked, latest, cfg,
+                                streak_threshold, blocked_all, old_channel, demote, block_move)
+    took_dead_stream = False
+    if chosen.best is None and dead_rows:
+        on_now = row_key(old_channel) if old_channel is not None else None
+        again = [ch for ch in split_blocked(dead_rows, blocked_all)[0] if row_key(ch) != on_now]
+        if again:
+            here = [ch for ch in members if ch.id == rec.channel_id]
+            retry = _select_group_move(rec, state, recording_id, here + again, [], latest, cfg,
+                                       streak_threshold, blocked_all, old_channel, demote,
+                                       block_move)
+            if retry.best is not None:
+                chosen, took_dead_stream = retry, True
+    chosen.skipped_blocked, chosen.dead_rows = skipped_blocked, dead_rows
+    chosen.took_dead_stream, chosen.latest = took_dead_stream, latest
+    return chosen
 
 
 SwitchChoice = namedtuple('SwitchChoice', 'channel ok why warn')
@@ -3150,12 +3383,21 @@ def switch_choices(recording_id: int) -> list:
     by_game = game_members(rec, members)
     shows_other = dict((ch.id, what) for ch, what in by_game.skipped)
     current = rec.channel
+    from .duplicate_streams import row_key
+    # The rows this recording itself captured from, to tell a feed that died from one
+    # skipped because its stream did (failover_group_member).
+    recorded_from = {cid for (cid,) in db.session.query(RecordingSegment.channel_id).filter(
+        RecordingSegment.recording_id == recording_id).distinct()}
     out = []
     for ch in members:
         key = format_key(latest.get(ch.id))
         warn = False
         if ch.id == rec.channel_id:
             ok, why = False, 'Recording from it now.'
+        elif ch.id in state.failed_member_ids and ch.id not in recorded_from and (
+                row_key(ch) in state.dead_stream_keys):
+            ok, why = False, ('The same stream failed on another account earlier in this '
+                              'recording - not offered again this run.')
         elif ch.id in state.failed_member_ids:
             ok, why = False, ('Its feed died earlier in this recording - not offered again '
                               'this run.')
@@ -3206,34 +3448,18 @@ def block_move_preview(recording_id: int, pending: dict):
     sits on an account at its connection limit, where the seat move is refused and the
     recording stays put. Advisory: a partial block that still leaves the account a slot
     reads as no move here even where the watchdog's own seat count would say otherwise."""
-    from .account_blocks import blocked_account_ids, split_blocked
-    from .test_lookup import latest_tests_by_channel
+    from .account_blocks import blocked_account_ids
     rec = db.session.get(Recording, recording_id)
     state = get_state(recording_id)
     if rec is None or rec.group is None or state is None or rec.channel is None:
         return None
     current = rec.channel
-    members = [ch for ch in recording_members(rec.group.memberships)
-               if ch.id not in state.failed_member_ids]
-    blocked = blocked_account_ids({ch.account_id for ch in members} | {current.account_id},
-                                  pending=pending)
-    if current.account_id not in blocked:
+    if current.account_id not in blocked_account_ids(None, pending=pending):
         return None
-    members, _ = split_blocked(members, blocked)
-    by_game = game_members(rec, members)
-    members = by_game.preferred(by_game.members)
-    latest = latest_tests_by_channel([ch.id for ch in members])
-    selection = format_eligible_members(rec.group, members, latest)
-    members, _ = _pin_eligible_members(selection.members, recording_format_pin(recording_id),
-                                       latest)
-    busy = _busy_channel_ids(recording_id)
-    busy_account, viewer_account = _busy_account_channel_ids(members, recording_id)
-    stay_put = {current.id} | {ch.id for ch in members if ch.account_id == current.account_id}
-    streak = load_config().get('channel_testing', {}).get(
-        'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
-    best = _pick_by_tiers(members, latest, stay_put, busy, busy_account, frozenset(), streak,
-                          viewer_account=viewer_account)
-    return {'to': best, 'held': best is not None and best.id in busy_account}
+    chosen = _choose_group_move(rec, state, recording_id, load_config(), current,
+                                block_move=True, pending=pending)
+    best = chosen.best
+    return {'to': best, 'held': best is not None and best.id in chosen.busy_account}
 
 
 def failover_group_member(app, recording_id: int, reason: str, demote: bool = False,
@@ -3330,30 +3556,47 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
                 state.failed_member_ids.add(rec.channel_id)
 
         cfg = load_config()
-        streak_threshold = cfg.get('channel_testing', {}).get(
-            'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
-        # Members whose feed already died this run are dropped BEFORE either format
-        # filter, not merely excluded from the ranking afterwards. Both filters treat
-        # "zero survivors" as the override that keeps the recording alive (15.2), and a
-        # survivor that has already failed is not one - counting it suppresses the
-        # override and aborts a recording that had a working member left
-        # (dev/docs/BUGS.md 2026-08-19, dev/changelog/754).
-        members = [ch for ch in recording_members(rec.group.memberships)
-                   if ch.id not in state.failed_member_ids]
+        from .duplicate_streams import row_key
+        # Only a feed that died asks whose fact it was. A stall move, a block move and the
+        # user's own pick leave a working feed.
+        feed_died = not (manual or demote or block_move)
+        stream_scope = None
+        if feed_died and old_channel is not None:
+            # The same stream through another account before a different member: copies of
+            # one stream are one member (DESIGN-provider-streams.md 8.1, 8.2). For the
+            # account's own trouble a copy, and again from there; for a failure nobody can
+            # place, one copy; for the stream's, none (_judge_departure).
+            scope, stream_scope = _judge_departure(rec, state, old_channel, reason, cfg)
+            old_key = row_key(old_channel)
+            if old_key not in state.dead_stream_keys and _move_live_to_stream_copy(
+                    app, rec, state, reason, old_channel, cfg, scope=scope,
+                    score_departure=score_departure):
+                return True
+            if old_key in state.dead_stream_keys:
+                # The stream is down, so this group's other rows of it are skipped with it
+                # for the rest of this pass, never tried one account at a time.
+                state.failed_member_ids |= {
+                    m.channel_id for m in rec.group.memberships
+                    if m.channel is not None and row_key(m.channel) == old_key}
         from .account_blocks import blocked_account_ids, split_blocked
-        members, skipped_blocked = split_blocked(
-            members, blocked_account_ids({ch.account_id for ch in members}))
         from .test_lookup import latest_tests_by_channel
-        latest_by_channel = latest_tests_by_channel([ch.id for ch in members])
         pin_mismatch = False
         target_key = None
+        streams = None
+        took_dead_stream = False
+        dead_rows = []
         # The member health score alone would have picked, when the dead feed's backend
         # moved the choice off it, and what it shares with that feed.
         passed_near, passed_shares = None, ''
         if manual:
             # The user's pick. No ranking and no format filter - but the busy sets are
             # still read, so the event can say what the pick cost, and the pin is read so
-            # a format change is named rather than discovered in the file.
+            # a format change is named rather than discovered in the file. A feed that
+            # already died this run and a blocked account are still refused.
+            members = [ch for ch in recording_members(rec.group.memberships)
+                       if ch.id not in state.failed_member_ids]
+            members, skipped_blocked = split_blocked(members, blocked_account_ids(None))
+            latest_by_channel = latest_tests_by_channel([ch.id for ch in members])
             best = next((ch for ch in members if ch.id == target_channel_id), None)
             selection = None
             pin = recording_format_pin(recording_id)
@@ -3364,7 +3607,12 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
             if best is None:
                 target = db.session.get(Channel, target_channel_id)
                 target_name = target.name if target is not None else f'channel {target_channel_id}'
-                why = ('its feed already died during this recording'
+                why = ('the same stream already failed on another account during this '
+                       'recording'
+                       if (target is not None and target_channel_id in state.failed_member_ids
+                           and row_key(target) in state.dead_stream_keys
+                           and target_channel_id != (old_channel.id if old_channel else None))
+                       else 'its feed already died during this recording'
                        if target_channel_id in state.failed_member_ids else
                        'its account is blocked for this recording'
                        if target is not None and any(ch.account_id == target.account_id
@@ -3388,69 +3636,16 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
             target_key = format_key(latest_by_channel.get(best.id))
             pin_mismatch = pin is not None and target_key is not None and target_key != pin
         else:
-            # Same filter as record start, so a failover cannot land on a format the group
-            # would have refused to start on. When the lock leaves nothing, it hands back the
-            # unfiltered list rather than an empty one - a live capture is never abandoned to
-            # a format rule (15.2, principle 2).
-            # Never onto a member showing another game: that would splice it into the file
-            # (dev/changelog/1690). Unlike record start, no override - the recording keeps
-            # what it has and ends as every other one with no member left does.
-            by_game = game_members(rec, members)
-            if by_game.skipped:
-                log.info('Recording %d: failover leaves out %s', recording_id,
-                         _skipped_game_note(by_game.skipped, by_game.game).lstrip(' -'))
-            members = by_game.preferred(by_game.members)
-            selection = format_eligible_members(rec.group, members, latest_by_channel)
-            members = selection.members
-            # Then this run's own constraint: a recording does not change format mid-run
-            # (DECIDED 12). Independent of the lock - it holds even when the group manages no
-            # format - and applied after it, so the lock's survivors are what the pin ranks
-            # over rather than the other way round.
-            pin = recording_format_pin(recording_id)
-            members, pin_override = _pin_eligible_members(members, pin, latest_by_channel)
-            busy = _busy_channel_ids(recording_id)
-            # Prefer a member whose account can actually take the swap. The cross-account
-            # branch below refuses rather than exceeding the target's limit
-            # (dev/changelog/854), so without this the ranking sends the failover straight
-            # into that refusal while an idle account sits a row lower (dev/changelog/855).
-            # Applied after both format filters, so it cannot pre-empt their own
-            # zero-survivors overrides.
-            busy_account, viewer_account = _busy_account_channel_ids(members, recording_id)
-            demoted = state.demoted_member_ids if demote else frozenset()
-            # Excluded from every tier on the demote path: moving to the member we are already
-            # on is not a move. Nothing needs this off the demote path, where the current
-            # member is in failed_member_ids and `members` already dropped it.
-            #
-            # Excluded HERE and not before the format filters, which is the deliberate
-            # difference from the burn path: a stalling member is still a survivor of the lock
-            # and of the pin, so leaving it in is what stops it from being the sole survivor
-            # that a zero-survivors override would otherwise fire on. Staying put is the right
-            # answer to "only the member you are on matches the locked format" - the override
-            # exists to keep a dying recording alive, and this one is not dying.
-            stay_put = ({rec.channel_id} if ((demote or block_move) and rec.channel_id is not None)
-                        else frozenset())
-            if block_move and old_channel is not None:
-                # A partial block leaves the account some slots, so its other members survive
-                # the blocked-account drop above - but moving to one of them keeps the very
-                # connection the block asked back.
-                stay_put = set(stay_put) | {ch.id for ch in members
-                                            if ch.account_id == old_channel.account_id}
-            # Only a feed that died says anything about its backend. A stall move and a
-            # block move leave a working feed, so they rank as they always have.
-            near, near_login = (((), frozenset()) if (demote or block_move)
-                                else _members_near(old_channel, members))
-            best = _pick_by_tiers(members, latest_by_channel, stay_put, busy, busy_account,
-                                  demoted, streak_threshold, near=near,
-                                  viewer_account=viewer_account)
-            if near and best is not None:
-                plain = _pick_by_tiers(members, latest_by_channel, stay_put, busy,
-                                       busy_account, demoted, streak_threshold,
-                                       viewer_account=viewer_account)
-                if plain is not None and plain.id != best.id:
-                    passed_near = plain
-                    passed_shares = ('its account' if plain.account_id == old_channel.account_id
-                                     else 'its login' if plain.id in near_login
-                                     else 'its provider')
+            chosen = _choose_group_move(rec, state, recording_id, cfg, old_channel,
+                                        demote=demote, block_move=block_move)
+            best, selection, pin = chosen.best, chosen.selection, chosen.pin
+            pin_override, members, streams = chosen.pin_override, chosen.members, chosen.streams
+            busy, busy_account = chosen.busy, chosen.busy_account
+            viewer_account, demoted, stay_put = (chosen.viewer_account, chosen.demoted,
+                                                 chosen.stay_put)
+            passed_near, passed_shares = chosen.passed_near, chosen.passed_shares
+            skipped_blocked, dead_rows = chosen.skipped_blocked, chosen.dead_rows
+            took_dead_stream, latest_by_channel = chosen.took_dead_stream, chosen.latest
         took_busy = best is not None and best.id in busy
         took_busy_account = best is not None and best.id in busy_account
         took_viewer_account = best is not None and best.id in viewer_account
@@ -3474,7 +3669,7 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
             # A group recording of a game goes on to the game's channels outside the group
             # (dev/changelog/1793).
             return _fail_over_to_game_channel(app, rec, state, reason, old_channel, cfg,
-                                              score_departure)
+                                              score_departure, scope=stream_scope)
         # `members` already excludes the failed ones (see above), so this is only the
         # busy-and-not-chosen filter.
         skipped_busy = [ch for ch in members if ch.id in busy and ch.id != best.id]
@@ -3577,6 +3772,18 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
             override_note += (' - skipped member(s) on a blocked account: '
                               + ', '.join(f'"{ch.name}" ({ch.account.name})'
                                           for ch in skipped_blocked))
+        from .channel_groups import stands_in_for
+        copy_of = stands_in_for(streams, best)
+        if copy_of is not None:
+            override_note += (f' - "{best.name}" is not a member: it is the same provider '
+                              f'stream as the member "{copy_of.name}", through account '
+                              f'"{best.account.name}"')
+        if took_dead_stream:
+            override_note += (' - this recording found its stream down earlier, and no '
+                              'other member is left to try')
+        elif dead_rows:
+            override_note += (f' - passed over {counted(len(dead_rows), "member")} of a '
+                              f'stream this recording found down')
         if manual:
             if pin_mismatch:
                 override_note += (f' - "{best.name}" records at {format_label(target_key)} and '
@@ -3641,6 +3848,12 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
                        'manual': manual,
                        'format_mismatch': pin_mismatch,
                        'skipped_blocked_channel_ids': [ch.id for ch in skipped_blocked],
+                       # The member this row stands in for when it is another account's
+                       # copy of one, brought in by the group and not itself a member.
+                       'stream_copy_of_channel_id': copy_of.id if copy_of is not None else None,
+                       'took_dead_stream': took_dead_stream,
+                       'skipped_dead_stream_channel_ids': (
+                           [] if took_dead_stream else [ch.id for ch in dead_rows]),
                        # Cumulative counters through the just-abandoned member - lets the
                        # terminal observation score the final member from only its own share
                        # (health_score.py::apply_recording_health_observation). Snapshotted
@@ -3665,10 +3878,16 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
                 apply_stall_demotion_health_observation(
                     app, old_channel.id, recording_id, reason=reason)
             else:
+                from .database import SCOPE_UNCONFIRMED
                 from .health_score import apply_failover_health_observation
-                apply_failover_health_observation(app, old_channel.id, recording_id,
-                                                  reason=reason,
-                                                  stderr_tail=departure_stderr(state))
+                scored = apply_failover_health_observation(
+                    app, old_channel.id, recording_id, reason=reason,
+                    stderr_tail=departure_stderr(state), scope=stream_scope)
+                if scored is not None and scored.scope == SCOPE_UNCONFIRMED:
+                    # A later member may be this stream on another account, and what
+                    # happens there answers this departure too (_judge_departure).
+                    state.unconfirmed_left.setdefault(row_key(old_channel), []).append(
+                        (old_channel.account_id, scored.event_id))
 
         ev.publish(recording_id, GROUP_FAILOVER, {
             'group_id': rec.group_id,
@@ -3770,67 +3989,80 @@ def note_stream_played(app, recording_id: int) -> None:
             cfg=load_config())
 
 
+def _judge_departure(rec, state, old_channel, reason: str, cfg) -> tuple:
+    """Whose fact the death of the feed on `old_channel` was, and what this run now knows
+    about its stream: (scope, stream_scope). `scope` is ffmpeg's own stderr for the read
+    (stream_outcome.departure_scope); `stream_scope` is SCOPE_STREAM when the departure is
+    to be scored as the stream's whatever the read said, else None. The one judge a
+    single-channel recording and a group's share (DESIGN-provider-streams.md 7.2, 8.1).
+    Every scope is named:
+
+      - the stream's: the stream joins state.dead_stream_keys. A dead stream is the same on
+        every account, and asking each one is the hammering principle 2 rules out;
+      - unconfirmed, and the same stream already left this run on another account for a
+        reason nobody could place: the stream is dead. The earlier departure is raised to a
+        fact about the stream and the recording says so;
+      - unconfirmed otherwise, and the account's: nothing is concluded here. The caller
+        may ask a copy on another account.
+
+    A stream this run found dead stays dead, across the retry ladder too, until the
+    watchdog sees it playing again (note_stream_played): a later failure nobody can place
+    is one more of the stream's, and one that is the account's own keeps its own scope."""
+    from .database import SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED
+    from .duplicate_streams import row_key
+    from .stream_outcome import departure_scope
+    key = row_key(old_channel)
+    scope = departure_scope(departure_stderr(state))
+    stream_scope = None
+    if scope == SCOPE_STREAM:
+        state.dead_stream_keys.add(key)
+        stream_scope = SCOPE_STREAM
+    elif key in state.dead_stream_keys:
+        if scope == SCOPE_UNCONFIRMED:
+            stream_scope = SCOPE_STREAM
+        elif scope != SCOPE_ACCOUNT:
+            raise ValueError(f'unknown observation scope {scope!r}')
+    elif scope == SCOPE_UNCONFIRMED:
+        earlier = [d for d in state.unconfirmed_left.get(key, ())
+                   if d[0] != old_channel.account_id]
+        if earlier:
+            state.dead_stream_keys.add(key)
+            state.unconfirmed_left.pop(key, None)
+            stream_scope = SCOPE_STREAM
+            here = old_channel.account.name if old_channel.account else '?'
+            accounts = ', '.join(f'"{_account_label(a)}"'
+                                 for a in dict.fromkeys(a for a, _ in earlier))
+            _note_stream_copy(
+                rec.id,
+                f'"{old_channel.name}" failed on account "{here}" the way the same stream '
+                f'did on account {accounts} ({reason}), so the stream itself is down and '
+                f'not either account. No other account\'s copy of it is tried.',
+                {'channel_id': old_channel.id, 'answer': SCOPE_STREAM,
+                 'account_ids': [a for a, _ in earlier]},
+                raise_ids=[e for _, e in earlier if e is not None], scope=SCOPE_STREAM,
+                cfg=cfg)
+    elif scope == SCOPE_ACCOUNT:
+        pass
+    else:
+        raise ValueError(f'unknown observation scope {scope!r}')
+    return scope, stream_scope
+
+
 def _plain_feed_died(app, rec, state, reason: str, old_channel, cfg,
                      score_departure: bool = True) -> bool:
     """A single-channel recording's feed died. Try another account's copy of the same stream
     when the reason leaves that worth trying, then the game's other channels
     (DESIGN-provider-streams.md 7.2). True when it moved; the caller relaunches.
 
-    Whose fact the failure was comes from ffmpeg's own stderr for the read
-    (stream_outcome.departure_scope), and every scope is named:
-
-      - the account's (a refused login, a stream server that cannot be reached): a copy on
-        another account, and again from there while the reasons stay the account's;
-      - unconfirmed (anything else): one copy, on an account that shares the least with this
-        one. When that copy later fails unconfirmed too, the stream is dead - the earlier
-        departure becomes a fact about the stream and no further copy is tried;
-      - the stream's: no copy. A dead stream is the same on every account, and asking each
-        one is the hammering principle 2 rules out.
-
-    A stream this run found dead stays dead, across the retry ladder too, until the watchdog
-    sees it playing again (note_stream_played)."""
-    from .database import SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED
+    Whose fact the failure was is _judge_departure()'s: for the account's, a copy on
+    another account, and again from there while the reasons stay the account's; for an
+    unconfirmed one, one copy, on an account that shares the least with this one; for the
+    stream's, or a stream this run already found dead, no copy."""
     from .duplicate_streams import row_key
-    from .stream_outcome import departure_scope
     game_scope = None
     if old_channel is not None:
-        key = row_key(old_channel)
-        scope = departure_scope(departure_stderr(state))
-        if scope == SCOPE_STREAM:
-            state.dead_stream_keys.add(key)
-            game_scope = SCOPE_STREAM
-        elif key in state.dead_stream_keys:
-            # Found dead earlier this run and not seen playing since. No copy is asked; a
-            # failure nobody can place is one more of the stream's, and one that is the
-            # account's own (a refused login) keeps its own scope.
-            if scope == SCOPE_UNCONFIRMED:
-                game_scope = SCOPE_STREAM
-            elif scope != SCOPE_ACCOUNT:
-                raise ValueError(f'unknown observation scope {scope!r}')
-        elif scope == SCOPE_UNCONFIRMED:
-            earlier = [d for d in state.unconfirmed_left.get(key, ())
-                       if d[0] != old_channel.account_id]
-            if earlier:
-                state.dead_stream_keys.add(key)
-                state.unconfirmed_left.pop(key, None)
-                game_scope = SCOPE_STREAM
-                here = old_channel.account.name if old_channel.account else '?'
-                accounts = ', '.join(f'"{_account_label(a)}"'
-                                     for a in dict.fromkeys(a for a, _ in earlier))
-                _note_stream_copy(
-                    rec.id,
-                    f'"{old_channel.name}" failed on account "{here}" the way the same stream '
-                    f'did on account {accounts} ({reason}), so the stream itself is down and '
-                    f'not either account. No other account\'s copy of it is tried.',
-                    {'channel_id': old_channel.id, 'answer': SCOPE_STREAM,
-                     'account_ids': [a for a, _ in earlier]},
-                    raise_ids=[e for _, e in earlier if e is not None], scope=SCOPE_STREAM,
-                    cfg=cfg)
-        elif scope == SCOPE_ACCOUNT:
-            pass
-        else:
-            raise ValueError(f'unknown observation scope {scope!r}')
-        if key not in state.dead_stream_keys and _move_live_to_stream_copy(
+        scope, game_scope = _judge_departure(rec, state, old_channel, reason, cfg)
+        if row_key(old_channel) not in state.dead_stream_keys and _move_live_to_stream_copy(
                 app, rec, state, reason, old_channel, cfg, scope=scope,
                 score_departure=score_departure):
             return True
@@ -3842,9 +4074,15 @@ def _plain_feed_died(app, rec, state, reason: str, old_channel, cfg,
 
 def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, scope=None,
                               score_departure: bool = True, block_move: bool = False) -> bool:
-    """Move a capturing single-channel recording to another account's copy of its stream
+    """Move a capturing recording to another account's copy of the stream it is on
     (recording_copies.after_failure). True when it moved; the caller owns stopping the old
     ffmpeg and launching the next segment, as for every failover.
+
+    For a group recording the copy is another row of the same stream the group may record
+    from (recording_copies.group_allows): a member with Recording on, or a row that is not
+    a member at all, never a member whose Recording switch is off
+    (DESIGN-provider-streams.md 8.1, 8.2). With `recording.use_stream_copies` off a group
+    still moves between its own member rows of the stream, which a person put there.
 
     `scope` is whose fact the failure was, SCOPE_ACCOUNT or SCOPE_UNCONFIRMED; `block_move`
     is the watchdog moving it off an account the user just blocked, where nothing failed and
@@ -3864,20 +4102,36 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     old_account_id = old_channel.account_id
     old_account = (old_channel.account.name if old_channel.account
                    else f'account {old_account_id}')
+    group = rec.group if rec.group_id is not None else None
+    allows = recording_copies.group_allows(group, cfg)
     if not recording_copies.enabled(cfg):
         # Said once per recording, and asked of its events: the state that would remember
         # is replaced at every retry.
-        if (any(c.account_id != old_account_id for c in usable_copies(old_channel, cfg))
+        member_ids = ({m.channel_id for m in group.memberships} if group is not None
+                      else frozenset())
+        if (any(c.account_id != old_account_id and c.id not in member_ids
+                for c in usable_copies(old_channel, cfg))
                 and not RecordingEvent.query.filter_by(
                     recording_id=recording_id, event_type=DIAGNOSTICS,
                     detail=recording_copies.NOTE_TURNED_OFF).first()):
             _note_stream_copy(recording_id, recording_copies.NOTE_TURNED_OFF,
                               {'channel_id': old_channel.id, 'answer': None})
-        return False
+        if group is None:
+            return False
     left = set(state.copy_left_accounts) | {old_account_id}
+    streak = cfg.get('channel_testing', {}).get('failing_streak_threshold',
+                                                DEFAULT_FAILING_STREAK_THRESHOLD)
     best = None
     for ch in recording_copies.after_failure(old_channel, recording_id, cfg, left_accounts=left,
                                              tried_ids=frozenset(state.failed_member_ids)):
+        if not allows(ch):
+            continue
+        if group is not None and is_streaking(ch, streak):
+            # A group has other members to go to, and a row failing its health checks
+            # never rides its stream's place ahead of them (rank_members()). It is still
+            # reachable where the group ranks what is left. A single channel has nowhere
+            # else, so it tries the copy whatever its checks say.
+            continue
         target = ch.account_id
 
         def _move_seat(target=target):
@@ -3893,11 +4147,16 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     new_account = best.account.name if best.account else f'account {best.account_id}'
     where = (f'recording the same stream through account "{new_account}" ("{best.name}", '
              f'score {effective_score(best)})')
+    is_member = group is not None and best.id in {m.channel_id for m in group.memberships}
+    if group is not None and not is_member:
+        where += ', which is not a member of the group but is the same provider stream'
+    lead = f'Group "{group.name}": ' if group is not None else ''
     if block_move:
-        detail = f'{reason} - {where}'
+        detail = f'{lead}{reason} - {where}'
     else:
         words = OUTCOME_WORDS[failure_outcome(departure_stderr(state))]
-        head = f'Feed "{old_name}" on account "{old_account}" stopped ({reason}: {words})'
+        head = (f'{lead}{"feed" if lead else "Feed"} "{old_name}" on account "{old_account}" '
+                f'stopped ({reason}: {words})')
         if scope == SCOPE_ACCOUNT:
             detail = f'{head}. That is the account\'s trouble, not the stream\'s - {where}'
         elif scope == SCOPE_UNCONFIRMED:
@@ -3920,10 +4179,13 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
         r.url = normalize_url(best.stream_url, best.account)
         r.consecutive_failures = 0
         add_recording_event(recording_id, GROUP_FAILOVER, detail=detail,
-                            extra={'group_id': None, 'reason': reason,
+                            extra={'group_id': r.group_id, 'reason': reason,
                                    # Another account's copy of the same provider stream, not
                                    # another channel: what is recorded did not change.
                                    'stream_copy': True, 'scope': scope,
+                                   # False = a row the group brought in for one of its
+                                   # members; None for a recording outside a group.
+                                   'to_member': is_member if group is not None else None,
                                    'from_channel_id': old_channel.id,
                                    'from_account_id': old_account_id,
                                    'to_channel_id': best.id,
@@ -3952,7 +4214,7 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
             state.unconfirmed_left.setdefault(row_key(old_channel), []).append(
                 (old_account_id, event_id))
     ev.publish(recording_id, GROUP_FAILOVER, {
-        'group_id': None,
+        'group_id': rec.group_id,
         'from_channel': old_name,
         'to_channel': best.name,
         'reason': reason,
@@ -4601,11 +4863,15 @@ NOTE_NO_COPY_FREE = ('No other account that carries the same stream could take i
 
 def _move_to_stream_copy(app, recording_id: int, account_id: int,
                          statuses=(REC_STATUS_SCHEDULED,)) -> StartMove:
-    """Move a single-channel recording that is not capturing, and whose account cannot carry
+    """Move a recording that is not capturing, and whose account cannot carry
     it (full, blocked, switched off, its logins refused), to another account's copy of the
     same provider stream, holding a seat there (app/recording_copies.py,
-    DESIGN-provider-streams.md 7.1). Returns the account it moved to, or why it did not. A
-    group recording returns an empty StartMove: its member choice is the group's.
+    DESIGN-provider-streams.md 7.1). Returns the account it moved to, or why it did not.
+
+    A group recording that is starting returns an empty StartMove: its start has just
+    chosen among its members and their copies (_pick_group_start), and re-enters to choose
+    again. One that is resuming (a retry, an unpause) may come back on another row of the
+    stream it is on that its group may record from (recording_copies.group_allows).
 
     Asked before the move to another channel with the same program (_move_off_full_account):
     a copy is the same stream, where a same-program channel is another feed the guide says
@@ -4615,7 +4881,10 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
     from . import recording_copies
     from .accounts import normalize_url
     rec = db.session.get(Recording, recording_id)
-    if rec is None or rec.group_id is not None or rec.channel is None:
+    if rec is None or rec.channel is None:
+        return StartMove()
+    group = rec.group if rec.group_id is not None else None
+    if group is not None and REC_STATUS_SCHEDULED in statuses:
         return StartMove()
     cfg = load_config()
     old = rec.channel
@@ -4623,9 +4892,19 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
     elsewhere = any(c.account_id != old.account_id for c in playable_copies(old, cfg))
     if not elsewhere:
         return StartMove()
-    if not recording_copies.enabled(cfg):
+    if not recording_copies.enabled(cfg) and group is None:
         return StartMove(note=recording_copies.NOTE_TURNED_OFF)
-    copies = recording_copies.for_start(old, recording_id, cfg)
+    allows = recording_copies.group_allows(group, cfg)
+    seated = recording_copies.for_start(old, recording_id, cfg)
+    copies = [c for c in seated if allows(c)]
+    member_ids = ({m.channel_id for m in group.memberships} if group is not None
+                  else frozenset())
+    if seated and not copies:
+        # Rows exist and none is this group's to use: the setting when one of them is not
+        # a member, else the person's own Recording switches, which need no saying.
+        turned_off = (not recording_copies.enabled(cfg)
+                      and any(c.id not in member_ids for c in seated))
+        return StartMove(note=recording_copies.NOTE_TURNED_OFF if turned_off else None)
     old_id, old_name = old.id, old.name
     old_account = old.account.name if old.account else f'account {account_id}'
     why = _cannot_carry_reason(account_id)
@@ -4636,12 +4915,17 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
         detail = (f'Recording the same stream through account "{new_account}" ("{ch.name}") '
                   f'instead of "{old_name}" on "{old_account}": {why}. Both are the same '
                   f'provider stream, so what is recorded does not change.')
+        to_member = ch.id in member_ids if group is not None else None
+        if to_member is False:
+            detail += f' "{ch.name}" is not a member of the group "{group.name}".'
         return _write_start_move(
             recording_id, old_id, ch, normalize_url(ch.stream_url, ch.account, cfg),
             RECORDING_MOVED_TO_COPY, detail,
             {'from_channel_id': old_id, 'from_account_id': account_id,
              'to_channel_id': ch.id, 'to_account_id': ch.account_id,
-             'stream_key': old.duplicate_cluster_id, 'why': why},
+             'stream_key': old.duplicate_cluster_id, 'why': why,
+             # False = a row the group brought in; None for a recording outside a group.
+             'to_member': to_member},
             statuses=statuses)
     return StartMove(note=NOTE_NO_COPY_FREE)
 

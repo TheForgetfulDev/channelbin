@@ -152,8 +152,8 @@ def _pending_warnings(existing_members, new_channels, force, ask_format):
     questions are asked when it is promoted (DESIGN-channel-groups-model.md 14.1), not
     while it is being assembled. A group being created or cloned has no recording member
     by construction, so only add_members ever asks. The duplicate-stream warning rides the
-    same gate because it says the same thing - duplicate feeds "add no failover
-    redundancy", which is a sentence about a group that records.
+    same gate because it is a sentence about a group that records: two rows of one stream
+    are one member to it (DESIGN-provider-streams.md 8.2).
 
     Warnings, all soft:
       - format_mismatch / unverified_format: _format_warnings() above
@@ -162,7 +162,9 @@ def _pending_warnings(existing_members, new_channels, force, ask_format):
         (duplicate_streams.duplicate_sets(), DESIGN-account-providers.md §9) - that
         involve at least one NEW channel (sets purely among existing members were already
         accepted when they were added). Each set's pre-selected keeper is an existing
-        member when it has one.
+        member when it has one. `copies_brought` says a member already brings its copies on
+        other accounts (`recording.use_stream_copies`), so the dialog can say the extra
+        rows are not needed as backups.
     """
     if force or not ask_format:
         return {}
@@ -176,8 +178,11 @@ def _pending_warnings(existing_members, new_channels, force, ask_format):
         if any(ch.id in new_ids for ch in s['channels'])
     ]
     if dup_sets:
+        from ..recording_copies import enabled as copies_enabled
+        cfg = load_config()
         warnings['duplicate_warning'] = True
-        warnings['dup_groups'] = _serialize_dup_sets(dup_sets, load_config())
+        warnings['dup_groups'] = _serialize_dup_sets(dup_sets, cfg)
+        warnings['copies_brought'] = copies_enabled(cfg)
 
     mismatch, unverified_new = _format_warnings(existing_members, new_channels)
     if mismatch:

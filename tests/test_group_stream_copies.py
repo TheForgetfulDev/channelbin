@@ -1,0 +1,810 @@
+"""A channel group's member brings its copies, and copies in one group are one member
+(dev/docs/DESIGN-provider-streams.md section 8, dev/changelog/1891).
+
+What this file pins:
+
+  - RankTests: rows that are one provider stream take one place in a group's order, the
+    best-placed row's, and a row on a failing streak never rides it.
+  - CandidateTests: which copies a group brings in for its members, and which it never does.
+  - StartTests: a group recording starts on another account's copy of a member, or on a
+    sibling member row of the same stream, before a different stream; never on a member
+    whose Recording switch is off; says so; and the check before it tests that same row.
+  - FailoverTests: after a dead feed the reason's scope decides, as for a single channel -
+    the account's moves to another row of the stream, an unconfirmed one moves once, and a
+    stream found dead takes every row of it in the group out together.
+  - ResumeTests: a retry may come back on another row of the stream.
+  - PreviewTests: what a block would do names the copy the move would land on.
+  - OutputTests: a group's play on the IPTV output starts on a member's copy.
+
+No network and no ffmpeg; tests/capture/scenario_group_copy_move.py drives the move with a
+real capture against the simulator. Throwaway temp SQLite DB.
+
+    python3 -m unittest tests.test_group_stream_copies
+"""
+import json
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.support.app import make_test_app  # noqa: E402
+from tests.support import seed  # noqa: E402
+from app import account_links as links  # noqa: E402
+from app import channel_groups as cg  # noqa: E402
+from app import channel_tester, db, duplicate_streams, output_feed, recorder  # noqa: E402
+from app import connection_limits as connlim  # noqa: E402
+from app.config import load_config  # noqa: E402
+from app.database import (  # noqa: E402
+    AccountBlock, ChannelEvent, Recording, RecordingEvent,
+    CHANNEL_FAILOVER_HEALTH_OBSERVATION, DIAGNOSTICS, GROUP_FAILOVER,
+    GROUP_MEMBER_SELECTED, RECORDING_FORMAT_OVERRIDE, RECORDING_MOVED_TO_COPY,
+    REC_STATUS_IN_PROGRESS,
+    REC_STATUS_RETRYING, REC_STATUS_SCHEDULED, SCOPE_ACCOUNT, SCOPE_STREAM,
+    SCOPE_UNCONFIRMED)
+
+REFUSED = 'Server returned 401 Unauthorized (authorization failed)'
+TIMED_OUT = 'Connection timed out'
+
+
+class _Case(unittest.TestCase):
+    """Three accounts on one provider, one connection and one stream host each.
+
+    Stream 501 is on all three (`a1` scores 90, `a2` 70, `a3` 60), stream 777 on accounts
+    one and two (`b1` 80, `b2` 75), and `c` (50) is account three's alone."""
+
+    def setUp(self):
+        self.t = make_test_app(csrf=False)
+        self.addCleanup(self.t.cleanup)
+        self.dvr = os.path.join(self.t._tmpdir, 'dvr')
+        os.makedirs(self.dvr, exist_ok=True)
+        self.configure()
+        connlim._holders.clear()
+        connlim._seat_of.clear()
+        self.addCleanup(connlim._seat_of.clear)
+        self.addCleanup(connlim._holders.clear)
+        self.one = seed.make_account(name='harbor-one', max_connections=1)
+        self.two = seed.make_account(name='harbor-two', max_connections=1)
+        self.three = seed.make_account(name='harbor-three', max_connections=1)
+        self.a1 = self._row(self.one, 'Harbor News', 'one.example', '501', 90)
+        self.a2 = self._row(self.two, 'Harbor News HD', 'two.example', '501', 70)
+        self.a3 = self._row(self.three, 'Harbor News (3)', 'three.example', '501', 60)
+        self.b1 = self._row(self.one, 'Harbor Two', 'one.example', '777', 80)
+        self.b2 = self._row(self.two, 'Harbor Two HD', 'two.example', '777', 75)
+        self.c = self._row(self.three, 'Harbor Weather', 'three.example', '900', 50)
+        db.session.commit()
+        links.create_provider('Harbor', [self.one.id, self.two.id, self.three.id])
+        duplicate_streams.recompute_and_commit()
+        db.session.expire_all()
+        self.assertEqual(len({ch.duplicate_cluster_id for ch in (self.a1, self.a2, self.a3)}), 1)
+        self.assertIsNotNone(self.a1.duplicate_cluster_id)
+        self.assertIsNone(self.c.duplicate_cluster_id)
+        self.now = datetime.utcnow().replace(microsecond=0)
+
+    def configure(self, **recording):
+        self.t.sandbox_config({'recording': {
+            'dvr_output_dir': self.dvr,
+            'capture_log_dir': os.path.join(self.t._tmpdir, 'caplogs'),
+            'live_thumbnail': {'enabled': False}, **recording}})
+
+    @staticmethod
+    def _row(account, name, host, stream, score):
+        ch = seed.make_channel(account, name=name)
+        ch.stream_url = ch.raw_stream_url = f'http://{host}/live/u{account.id}/p/{stream}.ts'
+        ch.provider_stream_id = stream
+        ch.health_score = score
+        return ch
+
+    def group(self, *members, off=()):
+        grp = seed.make_group(name='Harbor', members=members,
+                              disabled={ch.id for ch in off})
+        db.session.commit()
+        return grp
+
+    def fill(self, account, holder=999999):
+        self.assertTrue(connlim.try_acquire(account.id, 'recording', holder))
+
+    def block(self, account):
+        db.session.add(AccountBlock(account_id=account.id,
+                                    start_time=self.now - timedelta(hours=1),
+                                    stop_time=self.now + timedelta(hours=4)))
+        db.session.commit()
+
+    def seated_on(self, rid):
+        return {acct for acct, holders in connlim._holders.items()
+                if ('recording', rid) in holders}
+
+    def events(self, rid, event_type):
+        return RecordingEvent.query.filter_by(
+            recording_id=rid, event_type=event_type).order_by(RecordingEvent.id).all()
+
+    def candidates(self, grp, members, **kw):
+        return cg.stream_candidates(grp, members, {}, load_config(), **kw)
+
+
+class RankTests(_Case):
+
+    def test_rows_of_one_stream_take_one_place_the_best_rows(self):
+        # a2 scores under b1, but it is a1's stream, and a1 is the best row here.
+        ranked = cg.rank_members([self.b1, self.a2, self.a1])
+        self.assertEqual([ch.id for ch in ranked], [self.a1.id, self.a2.id, self.b1.id])
+
+    def test_the_next_pick_past_the_best_row_is_the_same_stream_on_another_account(self):
+        best = cg.pick_best_member([self.a1, self.a2, self.b1], exclude_ids={self.a1.id})
+        self.assertEqual(best.id, self.a2.id)
+
+    def test_a_row_on_a_failing_streak_never_rides_its_streams_place(self):
+        self.a2.consecutive_test_failures = 5
+        ranked = cg.rank_members([self.a1, self.a2, self.b1], streak_threshold=3)
+        self.assertEqual([ch.id for ch in ranked], [self.a1.id, self.b1.id, self.a2.id])
+
+    def test_rows_that_share_no_stream_rank_as_they_always_have(self):
+        ranked = cg.rank_members([self.c, self.b1, self.a1])
+        self.assertEqual([ch.id for ch in ranked], [self.a1.id, self.b1.id, self.c.id])
+
+    def test_a_copy_brought_in_follows_its_streams_member_rows(self):
+        grp = self.group(self.a2, self.b1)
+        found = self.candidates(grp, [self.a2, self.b1])
+        ranked = cg.rank_members(found.channels, streams=found)
+        # b1 (80) leads with the copy it brought; then a2 (70), a member, ahead of the
+        # copies it brought, whatever they score themselves.
+        self.assertEqual([ch.id for ch in ranked],
+                         [self.b1.id, self.b2.id, self.a2.id, self.a1.id, self.a3.id])
+
+
+class CandidateTests(_Case):
+
+    def test_a_member_brings_its_copy_on_every_other_account(self):
+        grp = self.group(self.a1, self.c)
+        found = self.candidates(grp, [self.a1, self.c])
+        self.assertEqual([ch.id for ch in found.channels],
+                         [self.a1.id, self.c.id, self.a2.id, self.a3.id])
+        self.assertEqual({cid: member.id for cid, (_o, member) in found.brought.items()},
+                         {self.a2.id: self.a1.id, self.a3.id: self.a1.id})
+        self.assertFalse(found.turned_off)
+        self.assertEqual(cg.stands_in_for(found, self.a2).id, self.a1.id)
+        self.assertIsNone(cg.stands_in_for(found, self.a1))
+
+    def test_a_member_with_recording_off_is_never_brought_in(self):
+        grp = self.group(self.a1, self.a2, off=[self.a2])
+        found = self.candidates(grp, [self.a1])
+        self.assertEqual(set(found.brought), {self.a3.id},
+                         'a row the person switched off for recording came back as a fallback')
+
+    def test_no_copy_from_an_account_that_already_holds_a_row_of_the_stream(self):
+        grp = self.group(self.a1, self.a2)
+        found = self.candidates(grp, [self.a1, self.a2])
+        self.assertEqual(set(found.brought), {self.a3.id})
+
+    def test_a_blocked_accounts_copy_is_not_brought(self):
+        self.block(self.two)
+        grp = self.group(self.a1)
+        self.assertEqual(set(self.candidates(grp, [self.a1]).brought), {self.a3.id})
+
+    def test_a_member_on_a_blocked_account_still_brings_its_copies_and_lends_its_place(self):
+        self.block(self.one)
+        grp = self.group(self.a1, self.b2)
+        found = self.candidates(grp, [self.b2], lend=[self.a1])
+        self.assertEqual([ch.id for ch in found.channels], [self.b2.id, self.a2.id, self.a3.id])
+        ranked = cg.rank_members(found.channels, streams=found)
+        self.assertEqual(ranked[0].id, self.a2.id,
+                         'the copy did not keep the place its blocked member earned')
+
+    def test_turned_off_nothing_is_brought_and_it_says_something_would_have_been(self):
+        self.configure(use_stream_copies=False)
+        grp = self.group(self.a1, self.c)
+        found = self.candidates(grp, [self.a1, self.c])
+        self.assertEqual(found.brought, {})
+        self.assertTrue(found.turned_off)
+        self.assertFalse(self.candidates(grp, [self.c]).turned_off)
+
+    def test_a_stream_found_dead_and_a_row_already_tried_bring_nothing(self):
+        grp = self.group(self.a1)
+        dead = self.candidates(grp, [self.a1], dead_keys={self.a1.duplicate_cluster_id})
+        self.assertEqual(dead.brought, {})
+        tried = self.candidates(grp, [self.a1], exclude_ids={self.a2.id},
+                                skip_accounts={self.three.id})
+        self.assertEqual(tried.brought, {})
+
+    def test_a_group_with_no_shared_stream_costs_no_query_for_copies(self):
+        grp = self.group(self.c)
+        with mock.patch.object(duplicate_streams, 'narrow_copies') as narrow:
+            found = self.candidates(grp, [self.c])
+        self.assertEqual(found.channels, [self.c])
+        self.assertFalse(narrow.called)
+
+
+class _StartCase(_Case):
+
+    def scheduled(self, grp, status=REC_STATUS_SCHEDULED, channel=None, **kw):
+        rec = seed.make_recording(
+            status=status, name='news', group_id=grp.id,
+            channel_id=channel.id if channel is not None else None,
+            start_time=self.now - timedelta(seconds=30), stop_time=self.now + timedelta(hours=1),
+            **kw)
+        db.session.commit()
+        return rec.id
+
+    def start(self, rid):
+        with mock.patch('app.scheduler.reschedule_recording_start') as rearm, \
+                mock.patch.object(recorder, '_launch_segment'):
+            recorder.start_recording(self.t.app, rid)
+        self.addCleanup(recorder._active.pop, rid, None)
+        db.session.expire_all()
+        return db.session.get(Recording, rid), rearm
+
+    def selected(self, rid):
+        [event] = self.events(rid, GROUP_MEMBER_SELECTED)
+        return event, json.loads(event.extra_data)
+
+
+class StartTests(_StartCase):
+
+    def test_a_full_account_starts_the_group_on_another_accounts_copy_of_its_best_member(self):
+        rid = self.scheduled(self.group(self.a1, self.b2))
+        self.fill(self.one)
+        rec, rearm = self.start(rid)
+        self.assertFalse(rearm.called)
+        self.assertEqual(rec.channel_id, self.a2.id,
+                         'the group went to a different stream past a copy of its best one')
+        self.assertIn('two.example', rec.url)
+        self.assertEqual(self.seated_on(rid), {self.two.id})
+        event, extra = self.selected(rid)
+        self.assertEqual(extra['stream_copy_of_channel_id'], self.a1.id)
+        self.assertIn('is not a member', event.detail)
+        self.assertIn('the same provider stream as the member "Harbor News"', event.detail)
+        self.assertIn('harbor-one', event.detail)
+
+    def test_an_account_that_can_carry_it_starts_on_the_member_itself(self):
+        rid = self.scheduled(self.group(self.a1, self.b2))
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.a1.id)
+        _event, extra = self.selected(rid)
+        self.assertIsNone(extra['stream_copy_of_channel_id'])
+
+    def test_member_rows_of_one_stream_are_one_member(self):
+        # a2 (70) scores under b2 (75); it is still a1's stream on another account.
+        rid = self.scheduled(self.group(self.a1, self.a2, self.b2))
+        self.fill(self.one)
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.a2.id)
+        _event, extra = self.selected(rid)
+        self.assertIsNone(extra['stream_copy_of_channel_id'], 'a2 is a member itself')
+
+    def test_a_member_with_recording_off_is_not_used_as_the_fallback(self):
+        rid = self.scheduled(self.group(self.a1, self.a2, self.c, off=[self.a2]))
+        self.fill(self.one)
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.a3.id,
+                         'the stream was not reached through the account still allowed')
+
+    def test_every_member_blocked_starts_on_a_copy_one_of_them_brings(self):
+        rid = self.scheduled(self.group(self.a1))
+        self.block(self.one)
+        rec, rearm = self.start(rid)
+        self.assertFalse(rearm.called)
+        self.assertEqual(rec.channel_id, self.a2.id)
+        event, _extra = self.selected(rid)
+        self.assertIn('blocked', event.detail)
+
+    def test_turned_off_the_group_uses_only_its_member_rows(self):
+        self.configure(use_stream_copies=False)
+        rid = self.scheduled(self.group(self.a1, self.b2))
+        self.fill(self.one)
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.b2.id)
+
+    def test_turned_off_a_start_that_waits_says_a_copy_exists(self):
+        self.configure(use_stream_copies=False)
+        rid = self.scheduled(self.group(self.a1))
+        self.fill(self.one)
+        rec, rearm = self.start(rid)
+        self.assertTrue(rearm.called)
+        self.assertEqual(rec.channel_id, self.a1.id)
+        event, _extra = self.selected(rid)
+        self.assertIn('is turned off', event.detail)
+
+    def test_the_check_before_the_start_tests_the_row_the_start_would_use(self):
+        grp = self.group(self.a1, self.b2)
+        rec = seed.make_recording(status=REC_STATUS_SCHEDULED, name='news', group_id=grp.id,
+                                  start_time=self.now + timedelta(hours=1),
+                                  stop_time=self.now + timedelta(hours=2))
+        db.session.commit()
+        self.fill(self.one)
+        self.t.sandbox_config({'channel_testing': {'pre_check': {'enabled': True}}})
+        with mock.patch.object(channel_tester, '_pre_check_skip'), \
+                mock.patch.object(channel_tester, 'run_channel_test', return_value=None) as run:
+            channel_tester.run_pre_check(self.t.app, rec.id)
+        self.assertEqual(run.call_args[0][1], self.a2.id,
+                         'the check tested a row the recording would not start on')
+
+
+class _LiveCase(_Case):
+
+    def recording(self, grp, channel):
+        rec = seed.make_recording(status=REC_STATUS_IN_PROGRESS, name='news', group_id=grp.id,
+                                  channel_id=channel.id,
+                                  start_time=self.now - timedelta(minutes=5),
+                                  stop_time=self.now + timedelta(hours=2))
+        db.session.commit()
+        self.state = recorder.RecordingState(current_segment_num=1)
+        recorder._active[rec.id] = self.state
+        self.addCleanup(recorder._active.pop, rec.id, None)
+        self.assertTrue(connlim.try_acquire(channel.account_id, 'recording', rec.id))
+        return rec.id
+
+    def feed_dies(self, rid, stderr, reason='dead-stream fast-fail', **kw):
+        self.state.last_stderr_tail = stderr
+        moved = recorder.failover_group_member(self.t.app, rid, reason, **kw)
+        db.session.expire_all()
+        return moved, db.session.get(Recording, rid)
+
+    def moves(self, rid):
+        return [json.loads(e.extra_data) for e in self.events(rid, GROUP_FAILOVER)]
+
+    def scored(self, channel):
+        return [json.loads(e.extra_data) for e in ChannelEvent.query.filter_by(
+            channel_id=channel.id, event_type=CHANNEL_FAILOVER_HEALTH_OBSERVATION)
+            .order_by(ChannelEvent.id)]
+
+
+class FailoverTests(_LiveCase):
+
+    def test_a_refused_login_moves_the_group_to_a_copy_before_its_next_member(self):
+        grp = self.group(self.a1, self.c)
+        rid = self.recording(grp, self.a1)
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.a2.id)
+        self.assertEqual(self.seated_on(rid), {self.two.id}, 'the seat went with it')
+        [move] = self.moves(rid)
+        self.assertEqual((move['group_id'], move['stream_copy'], move['to_member'],
+                          move['scope']), (grp.id, True, False, SCOPE_ACCOUNT))
+        detail = self.events(rid, GROUP_FAILOVER)[0].detail
+        self.assertIn('Group "Harbor"', detail)
+        self.assertIn('not a member of the group but is the same provider stream', detail)
+        [obs] = self.scored(self.a1)
+        self.assertEqual(obs['scope'], SCOPE_ACCOUNT)
+
+    def test_a_sibling_member_row_is_the_same_stream_and_is_said_to_be_a_member(self):
+        grp = self.group(self.a1, self.a2, self.c)
+        rid = self.recording(grp, self.a1)
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.a2.id)
+        [move] = self.moves(rid)
+        self.assertTrue(move['to_member'])
+        self.assertNotIn('not a member', self.events(rid, GROUP_FAILOVER)[0].detail)
+
+    def test_a_member_with_recording_off_is_never_the_copy_moved_to(self):
+        grp = self.group(self.a1, self.a2, self.c, off=[self.a2])
+        rid = self.recording(grp, self.a1)
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.a3.id)
+
+    def test_an_unplaced_failure_tries_one_copy_and_a_second_takes_the_whole_stream_out(self):
+        grp = self.group(self.a1, self.a3, self.c)
+        rid = self.recording(grp, self.a1)
+        moved, rec = self.feed_dies(rid, TIMED_OUT)
+        self.assertTrue(moved)
+        first = rec.channel_id
+        self.assertIn(first, (self.a2.id, self.a3.id))
+        self.assertEqual(self.moves(rid)[0]['scope'], SCOPE_UNCONFIRMED)
+        moved, rec = self.feed_dies(rid, TIMED_OUT)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.c.id,
+                         'a third account was asked about a stream two accounts found dead')
+        self.assertIn(self.a1.duplicate_cluster_id, self.state.dead_stream_keys)
+        self.assertLessEqual({self.a1.id, self.a3.id}, self.state.failed_member_ids,
+                             'the rows of a dead stream were not skipped together')
+        [obs] = self.scored(self.a1)
+        self.assertEqual(obs['scope'], SCOPE_STREAM,
+                         'the first failure stayed unconfirmed after a second account agreed')
+        last = self.moves(rid)[-1]
+        self.assertFalse(last.get('stream_copy'))
+        self.assertEqual(last['to_channel_id'], self.c.id)
+
+    def test_a_stream_found_down_for_its_own_reason_asks_no_copy(self):
+        grp = self.group(self.a1, self.a2, self.c)
+        rid = self.recording(grp, self.a1)
+        recorder.mark_stream_dead(rid, self.a1.id)
+        moved, rec = self.feed_dies(rid, TIMED_OUT)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.c.id)
+        [obs] = self.scored(self.a1)
+        self.assertEqual(obs['scope'], SCOPE_STREAM)
+
+    def test_with_no_other_member_a_dead_stream_leaves_the_group_nowhere_to_go(self):
+        grp = self.group(self.a1, self.a2)
+        rid = self.recording(grp, self.a1)
+        recorder.mark_stream_dead(rid, self.a1.id)
+        moved, rec = self.feed_dies(rid, TIMED_OUT)
+        self.assertFalse(moved)
+        self.assertEqual(rec.channel_id, self.a1.id)
+        self.assertEqual(self.moves(rid), [])
+
+    def test_a_different_stream_left_unplaced_waits_on_what_its_other_row_does(self):
+        # b1 dies with nothing to say whose fault; no copy can take it (account two is
+        # full), so the group moves on, and b1's departure still waits on an answer.
+        grp = self.group(self.b1, self.c)
+        rid = self.recording(grp, self.b1)
+        self.fill(self.two)
+        moved, rec = self.feed_dies(rid, TIMED_OUT)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.c.id)
+        self.assertEqual([a for a, _e in self.state.unconfirmed_left[
+            self.b1.duplicate_cluster_id]], [self.one.id])
+
+    def test_turned_off_a_group_still_moves_between_its_own_rows_of_the_stream(self):
+        self.configure(use_stream_copies=False)
+        grp = self.group(self.a1, self.a3, self.c)
+        rid = self.recording(grp, self.a1)
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.a3.id,
+                         'a row the person added was treated as a copy the setting forbids')
+
+    def test_turned_off_a_group_never_takes_a_row_that_is_not_a_member(self):
+        self.configure(use_stream_copies=False)
+        grp = self.group(self.a1, self.c)
+        rid = self.recording(grp, self.a1)
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.c.id)
+        notes = [e for e in self.events(rid, DIAGNOSTICS) if 'is turned off' in (e.detail or '')]
+        self.assertEqual(len(notes), 1, 'nothing said another account carries the stream')
+
+    def test_a_stall_moves_to_the_same_stream_on_another_account_first(self):
+        grp = self.group(self.a1, self.b2)
+        rid = self.recording(grp, self.a1)
+        moved, rec = self.feed_dies(rid, '', reason='3 stalls in 10 minutes', demote=True)
+        self.assertTrue(moved)
+        self.assertIn(rec.channel_id, (self.a2.id, self.a3.id))
+        [move] = self.moves(rid)
+        self.assertEqual(move['stream_copy_of_channel_id'], self.a1.id)
+        self.assertIn('is not a member', self.events(rid, GROUP_FAILOVER)[0].detail)
+
+    def test_a_stream_dead_from_an_earlier_pass_is_a_last_resort_and_only_one_row_of_it(self):
+        grp = self.group(self.a1, self.a2, self.c)
+        rid = self.recording(grp, self.c)
+        self.state.dead_stream_keys.add(self.a1.duplicate_cluster_id)
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved, 'a group with rows left gave up')
+        self.assertEqual(rec.channel_id, self.a1.id)
+        [move] = self.moves(rid)
+        self.assertTrue(move['took_dead_stream'])
+        self.assertIn('found its stream down earlier', self.events(rid, GROUP_FAILOVER)[0].detail)
+        moved, rec = self.feed_dies(rid, TIMED_OUT)
+        self.assertFalse(moved, 'the dead stream was walked across its accounts')
+        self.assertEqual(rec.channel_id, self.a1.id)
+
+    def test_rows_of_a_dead_stream_are_passed_over_while_another_member_is_left(self):
+        grp = self.group(self.a1, self.b1, self.c)
+        rid = self.recording(grp, self.c)
+        self.state.dead_stream_keys.add(self.a1.duplicate_cluster_id)
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.b1.id)
+        [move] = self.moves(rid)
+        self.assertEqual(move['skipped_dead_stream_channel_ids'], [self.a1.id])
+
+    def test_switch_channel_says_a_row_was_skipped_because_its_stream_failed(self):
+        grp = self.group(self.a1, self.a2, self.c)
+        rid = self.recording(grp, self.a1)
+        recorder.mark_stream_dead(rid, self.a1.id)
+        self.feed_dies(rid, TIMED_OUT)
+        why = {choice.channel.id: choice.why for choice in recorder.switch_choices(rid)}
+        self.assertIn('same stream failed on another account', why[self.a2.id])
+
+
+class ResumeTests(_StartCase):
+
+    def resume(self, rid):
+        with mock.patch('app.scheduler.reschedule_recording_resume') as rearm, \
+                mock.patch.object(recorder, '_launch_segment'):
+            recorder.resume_recording(self.t.app, rid)
+        self.addCleanup(recorder._active.pop, rid, None)
+        db.session.expire_all()
+        return db.session.get(Recording, rid), rearm
+
+    def test_a_retry_comes_back_on_another_row_of_the_stream(self):
+        grp = self.group(self.a1, self.c)
+        self.fill(self.one)
+        rid = self.scheduled(grp, status=REC_STATUS_RETRYING, channel=self.a1)
+        rec, rearm = self.resume(rid)
+        self.assertFalse(rearm.called)
+        self.assertEqual((rec.channel_id, rec.status), (self.a2.id, REC_STATUS_IN_PROGRESS))
+        self.assertEqual(len(self.events(rid, RECORDING_MOVED_TO_COPY)), 1)
+
+    def test_a_retry_never_comes_back_on_a_member_with_recording_off(self):
+        grp = self.group(self.a1, self.a2, self.c, off=[self.a2])
+        self.fill(self.one)
+        rid = self.scheduled(grp, status=REC_STATUS_RETRYING, channel=self.a1)
+        rec, _ = self.resume(rid)
+        self.assertEqual(rec.channel_id, self.a3.id)
+
+
+class PreviewTests(_LiveCase):
+
+    def test_what_a_block_would_do_names_the_copy_the_move_lands_on(self):
+        grp = self.group(self.a1)
+        rid = self.recording(grp, self.a1)
+        preview = recorder.block_move_preview(rid, {self.one.id: None})
+        self.assertIsNotNone(preview)
+        self.assertEqual(preview['to'].id, self.a2.id)
+        self.assertFalse(preview['held'])
+
+
+class OutputTests(_Case):
+
+    def play(self, grp, allowed=None):
+        play = output_feed.Play(1, f'group {grp.id}', group=grp)
+        return output_feed._group_play(play, grp, allowed, frozenset(), None)
+
+    def test_a_group_plays_a_members_copy_when_its_account_has_no_connection(self):
+        grp = self.group(self.a1, self.c)
+        self.fill(self.one)
+        play = self.play(grp)
+        self.assertEqual(play.member.id, self.a2.id)
+        self.assertIn('Started on the copy of "Harbor News"', play.copy_why)
+
+    def test_a_group_plays_its_member_while_its_account_can_take_it(self):
+        play = self.play(self.group(self.a1, self.c))
+        self.assertEqual(play.member.id, self.a1.id)
+        self.assertEqual(play.copy_why, '')
+
+    def test_every_member_blocked_plays_a_copy_and_says_the_block(self):
+        grp = self.group(self.a1)
+        self.block(self.one)
+        play = self.play(grp)
+        self.assertEqual(play.member.id, self.a2.id)
+        self.assertIn('is blocked right now', play.copy_why)
+
+    def test_every_member_blocked_with_no_copy_is_still_refused_for_the_block(self):
+        grp = self.group(self.c)
+        self.block(self.three)
+        play = self.play(grp)
+        self.assertIsNone(play.member)
+        self.assertIn('blocked', play.why_none)
+
+    def test_a_copy_outside_the_accounts_the_output_may_use_is_never_played(self):
+        grp = self.group(self.a1, self.c)
+        self.fill(self.one)
+        play = self.play(grp, allowed={self.one.id, self.three.id})
+        self.assertEqual(play.member.id, self.a3.id)
+
+
+class FormatLockTests(_StartCase):
+    """Copies are brought in before the format lock, which judges them like any candidate."""
+
+    def measured(self, channel, resolution, fps):
+        seed.make_channel_test(channel, all_null=False, status='COMPLETED',
+                               resolution=resolution, fps=fps)
+
+    def locked_group(self):
+        grp = self.group(self.a1, self.c)
+        grp.set_locked_format('1920x1080', 60)
+        self.measured(self.a1, '1920x1080', 60)
+        self.measured(self.c, '1280x720', 30)
+        db.session.commit()
+        return grp
+
+    def test_a_blocked_members_copy_in_the_locked_format_is_used_before_the_lock_is_overridden(self):
+        rid = self.scheduled(self.locked_group())
+        self.block(self.one)
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.a2.id,
+                         'the lock was overridden while a copy in the right format was free')
+        self.assertEqual(self.events(rid, RECORDING_FORMAT_OVERRIDE), [])
+
+    def test_a_copy_of_a_member_the_lock_drops_is_dropped_with_it(self):
+        grp = self.group(self.a1, self.c)
+        grp.set_locked_format('1280x720', 30)
+        self.measured(self.a1, '1920x1080', 60)
+        self.measured(self.c, '1280x720', 30)
+        db.session.commit()
+        rid = self.scheduled(grp)
+        self.fill(self.three)
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.c.id,
+                         'a copy carried a format the lock had dropped its member for')
+
+
+class ReviewedEdgeTests(_LiveCase):
+    """Cases a fresh reading of the change found (dev/changelog/1891)."""
+
+    def scheduled(self, grp):
+        rec = seed.make_recording(
+            status=REC_STATUS_SCHEDULED, name='news', group_id=grp.id,
+            start_time=self.now - timedelta(seconds=30), stop_time=self.now + timedelta(hours=1))
+        db.session.commit()
+        return rec.id
+
+    def start(self, rid):
+        with mock.patch('app.scheduler.reschedule_recording_start'), \
+                mock.patch.object(recorder, '_launch_segment'):
+            recorder.start_recording(self.t.app, rid)
+        self.addCleanup(recorder._active.pop, rid, None)
+        db.session.expire_all()
+        return db.session.get(Recording, rid)
+
+    def test_a_block_move_may_go_back_to_a_stream_found_down_when_nothing_else_is_left(self):
+        """A verdict from earlier in the run must not strand a recording on an account the
+        person has just blocked."""
+        self.configure(use_stream_copies=False)
+        grp = self.group(self.c, self.b1)
+        rid = self.recording(grp, self.b1)
+        self.state.dead_stream_keys.add(self.c.id)
+        self.block(self.one)
+        self.assertEqual(recorder.block_move_preview(rid, {})['to'].id, self.c.id)
+        moved, rec = self.feed_dies(rid, '', reason='account blocked', block_move=True)
+        self.assertTrue(moved, 'the recording stayed on a blocked account')
+        self.assertEqual(rec.channel_id, self.c.id)
+        self.assertTrue(self.moves(rid)[0]['took_dead_stream'])
+
+    def test_the_offline_clip_never_moves_a_group_to_another_row_of_the_same_stream(self):
+        grp = self.group(self.a1, self.a2)
+        rid = self.recording(grp, self.a1)
+        recorder.mark_stream_dead(rid, self.a1.id)
+        moved, rec = self.feed_dies(rid, '', reason='provider placeholder on first connect',
+                                    demote=True, score_departure=False)
+        self.assertFalse(moved, 'a dead stream was walked to its other account')
+        self.assertEqual(rec.channel_id, self.a1.id)
+
+    def test_the_offline_clip_moves_a_group_to_a_different_stream(self):
+        grp = self.group(self.a1, self.a2, self.c)
+        rid = self.recording(grp, self.a1)
+        recorder.mark_stream_dead(rid, self.a1.id)
+        moved, rec = self.feed_dies(rid, '', reason='provider placeholder on first connect',
+                                    demote=True, score_departure=False)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.c.id)
+
+    def test_a_blocked_station_with_no_guide_lends_no_copy_past_one_that_carries_the_game(self):
+        """dev/changelog/1690: a station with no guide may be showing the other game."""
+        grp = self.group(self.b2, self.a1, self.c)
+        rid = self.recording(grp, self.b2)
+        self.block(self.one)
+        carrier = self.c.id
+
+        def by_game(rec, members):
+            members = list(members)
+            return recorder.GameMemberFilter(
+                members, [], frozenset(ch.id for ch in members if ch.id == carrier), 'the game')
+
+        with mock.patch.object(recorder, 'game_members', side_effect=by_game):
+            moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.c.id,
+                         'a copy of a station that may show another game outranked the carrier')
+
+    def test_the_block_preview_names_the_row_the_move_takes(self):
+        grp = self.group(self.a1, self.b2)
+        rid = self.recording(grp, self.a1)
+        self.block(self.one)
+        preview = recorder.block_move_preview(rid, {})
+        moved, rec = self.feed_dies(rid, '', reason='account blocked', block_move=True)
+        self.assertTrue(moved)
+        self.assertEqual(preview['to'].id, rec.channel_id)
+
+    def test_after_a_dead_feed_a_copy_failing_its_checks_is_not_tried_before_a_healthy_member(self):
+        grp = self.group(self.a1, self.c)
+        for copy in (self.a2, self.a3):
+            copy.consecutive_test_failures = 5
+        db.session.commit()
+        rid = self.recording(grp, self.a1)
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.c.id)
+
+    def test_a_healthy_member_goes_before_a_copy_of_one_failing_its_checks(self):
+        """A stream whose member row is on a failing streak has a last-resort place, and
+        its copies stand behind every healthy member with it."""
+        grp = self.group(self.a1, self.c)
+        self.a1.consecutive_test_failures = 5
+        db.session.commit()
+        rec = self.start(self.scheduled(grp))
+        self.assertEqual(rec.channel_id, self.c.id)
+
+    def test_a_copy_used_because_its_member_is_failing_its_checks_says_so(self):
+        grp = self.group(self.a1)
+        self.a1.consecutive_test_failures = 5
+        db.session.commit()
+        rid = self.scheduled(grp)
+        rec = self.start(rid)
+        self.assertEqual(rec.channel_id, self.a2.id)
+        [event] = self.events(rid, GROUP_MEMBER_SELECTED)
+        self.assertIn('failing its health checks', event.detail)
+        self.assertNotIn('in use by another recording', event.detail)
+
+    def test_a_copy_used_for_a_full_account_names_the_full_account(self):
+        grp = self.group(self.a1, self.c)
+        rid = self.scheduled(grp)
+        self.fill(self.one)
+        self.start(rid)
+        [event] = self.events(rid, GROUP_MEMBER_SELECTED)
+        self.assertIn('every connection slot on account "harbor-one"', event.detail)
+
+    def test_nothing_comes_from_an_account_whose_own_row_has_recording_off(self):
+        """An account that lists the stream twice: its second row is the same connection
+        the person switched off."""
+        twin = self._row(self.two, 'Harbor News HD (2)', 'two.example', '501', 65)
+        db.session.commit()
+        duplicate_streams.recompute_and_commit()
+        db.session.expire_all()
+        grp = self.group(self.a1, self.a2, off=[self.a2])
+        found = self.candidates(grp, [self.a1])
+        self.assertEqual(set(found.brought), {self.a3.id})
+        from app import recording_copies
+        allows = recording_copies.group_allows(grp, load_config())
+        self.assertFalse(allows(db.session.get(type(self.a2), twin.id)))
+        self.assertTrue(allows(self.a3))
+
+    def test_a_group_with_no_shared_stream_reads_no_rows_for_copies(self):
+        grp = self.group(self.c)
+        with mock.patch.object(duplicate_streams.db.session, 'execute') as execute:
+            rows = duplicate_streams.playable_rows_by_stream([self.c], load_config())
+        self.assertEqual(rows, {})
+        self.assertFalse(execute.called)
+        self.assertEqual(self.candidates(grp, [self.c]).brought, {})
+
+
+class ResumeNoteTests(_StartCase):
+
+    def resume(self, rid):
+        with mock.patch('app.scheduler.reschedule_recording_resume') as rearm, \
+                mock.patch.object(recorder, '_launch_segment'):
+            recorder.resume_recording(self.t.app, rid)
+        self.addCleanup(recorder._active.pop, rid, None)
+        db.session.expire_all()
+        return db.session.get(Recording, rid), rearm
+
+    def test_a_resume_onto_a_row_that_is_not_a_member_says_so(self):
+        grp = self.group(self.a1, self.c)
+        self.fill(self.one)
+        rid = self.scheduled(grp, status=REC_STATUS_RETRYING, channel=self.a1)
+        self.resume(rid)
+        [event] = self.events(rid, RECORDING_MOVED_TO_COPY)
+        self.assertIs(json.loads(event.extra_data)['to_member'], False)
+        self.assertIn('is not a member of the group "Harbor"', event.detail)
+
+    def test_turned_off_a_resume_that_waits_says_the_setting_and_not_that_copies_were_full(self):
+        self.configure(use_stream_copies=False)
+        grp = self.group(self.a1, self.c)
+        self.fill(self.one)
+        rid = self.scheduled(grp, status=REC_STATUS_RETRYING, channel=self.a1)
+        rec, rearm = self.resume(rid)
+        self.assertTrue(rearm.called)
+        self.assertEqual(rec.channel_id, self.a1.id)
+        details = ' '.join(e.detail or '' for e in RecordingEvent.query.filter_by(recording_id=rid))
+        self.assertIn('is turned off', details)
+        self.assertNotIn(recorder.NOTE_NO_COPY_FREE, details)
+
+
+class OutputEdgeTests(_Case):
+
+    def play(self, grp, exclude=frozenset()):
+        play = output_feed.Play(1, f'group {grp.id}', group=grp)
+        return output_feed._group_play(play, grp, None, exclude, None)
+
+    def test_one_blocked_member_still_brings_its_copy_past_a_different_stream(self):
+        grp = self.group(self.a1, self.b2)
+        self.block(self.one)
+        play = self.play(grp)
+        self.assertEqual(play.member.id, self.a2.id,
+                         'a recording would start on the copy and the play went elsewhere')
+        self.assertIn('harbor-one is blocked right now', play.copy_why)
+
+    def test_a_copy_played_after_its_member_failed_says_that(self):
+        grp = self.group(self.a1, self.c)
+        play = self.play(grp, exclude=frozenset({self.a1.id}))
+        self.assertEqual(play.member.id, self.a2.id)
+        self.assertIn('it already failed this play', play.copy_why)
+        self.assertNotIn('no connection free', play.copy_why)
+
+
+if __name__ == '__main__':
+    unittest.main()

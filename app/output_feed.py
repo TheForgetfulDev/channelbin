@@ -2447,7 +2447,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
         if group is None:
             return None
         return _group_play(Play(feed_id, f'group {group.id} ({group.name})', group=group, preview=preview),
-                           group, allowed, exclude_ids, viewer_id)
+                           group, allowed, exclude_ids, viewer_id, cfg)
     if kind == KIND_PIP:
         from . import pip_channels
         return pip_channels.resolve_feed(feed_id, cfg, exclude_ids=exclude_ids, event_id=event_id,
@@ -2482,7 +2482,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
     if not group.on_output and not preview and not any_switch:
         play.why_none, play.fault = WHY_TAKEN_OFF, False
         return play
-    return _group_play(play, group, allowed, exclude_ids, viewer_id)
+    return _group_play(play, group, allowed, exclude_ids, viewer_id, cfg)
 
 
 def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Play':
@@ -2533,24 +2533,66 @@ def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Pl
     return play
 
 
-def _group_play(play: 'Play', group, allowed, exclude_ids, viewer_id) -> 'Play':
+def _group_play(play: 'Play', group, allowed, exclude_ids, viewer_id, cfg=None) -> 'Play':
     """`play` given the member of `group` it plays now, or why it has none: the one pick a
-    group's guide row and a group in a dynamic category both make (resolve_play())."""
-    from .channel_groups import blocked_account_ids_now, serving_member
+    group's guide row and a group in a dynamic category both make (resolve_play()).
+
+    A member brings its copies on other accounts (channel_groups.stream_candidates(),
+    DESIGN-provider-streams.md 8.1), so a member whose account is blocked or has no
+    connection free plays through another account before the group moves to a different
+    stream, and the play says so. Never a copy outside `allowed`."""
+    from .channel_groups import (blocked_account_ids_now, recording_members, serving_member,
+                                 stands_in_for, stream_candidates)
     from .test_lookup import latest_tests_by_channel
+    if cfg is None:
+        from .config import load_config
+        cfg = load_config()
     blocked = blocked_account_ids_now()
     members, why = _members_for_feed(group, blocked, allowed)
+    all_blocked = not members and why == _DROP_BLOCKED
+    if all_blocked:
+        # Every member is on a blocked account: only a copy one of them brings can play.
+        members = [m for m in recording_members(group.memberships)
+                   if allowed is None or m.account_id in allowed]
     if not members:
         play.why_none, play.own_accounts = _GROUP_WHY[why], why == _DROP_LOGIN
         return play
-    latest = latest_tests_by_channel([m.id for m in members])
+    # A member on a blocked account is not played, and still brings its copies, which the
+    # group's lock then judges like any candidate.
+    lent = ([] if all_blocked else
+            [m for m in recording_members(group.memberships)
+             if m.account_id in blocked and (allowed is None or m.account_id in allowed)])
+    latest = latest_tests_by_channel([m.id for m in members + lent])
+    found = {}
+
+    def _copies(kept, dropped, latest_by_channel):
+        found['streams'] = stream_candidates(group, kept, latest_by_channel, cfg,
+                                             lend=list(dropped) or lent, blocked=blocked,
+                                             allowed=allowed)
+        return found['streams']
+
+    from .channel_groups import is_streaking
     choice = serving_member(group, latest, blocked_account_ids=blocked, members=members,
-                            exclude_ids=exclude_ids,
-                            seat_standing=_viewer_standing({m.account_id for m in members}, viewer_id))
-    if choice.member is None:
+                            exclude_ids=exclude_ids, copies=_copies,
+                            seat_standing=lambda ids: _viewer_standing(ids, viewer_id))
+    member = choice.member
+    if all_blocked and (member is None or member.account_id in blocked):
+        play.why_none = _GROUP_WHY[_DROP_BLOCKED]
+        return play
+    if member is None:
         play.why_none = 'every channel in the group already failed this play'
         return play
-    play.member = choice.member
+    play.member = member
+    own = stands_in_for(found.get('streams'), member)
+    if own is not None:
+        own_account = own.account.name if own.account else f'account {own.account_id}'
+        other = member.account.name if member.account else f'account {member.account_id}'
+        why = (f'{own_account} is blocked right now.' if own.account_id in blocked
+               else 'it already failed this play.' if own.id in exclude_ids
+               else f'it is failing its health checks on {own_account}.'
+               if is_streaking(own)
+               else f'{own_account} had no connection free.')
+        play.copy_why = f'Started on the copy of "{own.name}" on {other}: {why}'
     return play
 
 
