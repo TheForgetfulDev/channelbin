@@ -103,16 +103,14 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertIn('It makes 3 checks: under a minute of watching and pauses', s['readout'])
         self.assertIn('Quick &lt;check&gt;', s['html'])
 
-    def test_start_posts_the_choices_and_the_list_follows_the_check(self):
+    def test_start_posts_the_choices_and_goes_to_the_games_check_page(self):
+        """Start posts the choices, closes the dialog and goes to the game's check page, where the
+        check is followed and stopped (dev/changelog/1888); the page says it started."""
         c = self.obs['checking']
         self.assertEqual(c['calls'][0], {'url': '/api/sports/events/1/check', 'method': 'POST',
                                          'body': '{"rule":"checks","count":3,"profile_id":7}'})
-        self.assertIn('Checking 2 of up to 6: Local 12', c['modal']['text'])
-        self.assertIn('Checking now', c['modal']['text'])
-        self.assertEqual(c['modal']['buttons'][2], {'text': 'Checking...', 'disabled': True})
-        done = self.obs['checked']
-        self.assertNotIn('Checking now', done['text'])
-        self.assertEqual(done['buttons'][2], {'text': 'Run a health check...', 'disabled': False})
+        self.assertEqual(c['modals'], 0, 'the dialog closed')
+        self.assertIn('Checking the channels now', c['pending']['message'])
 
     def test_two_answers_mark_two_rows_and_name_the_group(self):
         m = self.obs['two']['modal']

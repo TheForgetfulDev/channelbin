@@ -50,12 +50,12 @@ from tests.support.seed import (make_account, make_channel, make_group,  # noqa:
 from app import db  # noqa: E402
 from app.database import ChannelGroupMember, ChannelGroupEvent  # noqa: E402
 
+from tests.support.page_source import read_source  # noqa: E402
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _read(rel):
-    with open(os.path.join(REPO, rel), encoding='utf-8') as fh:
-        return fh.read()
+_read = read_source
 
 
 class GroupDetailPayloadTests(unittest.TestCase):
@@ -1742,7 +1742,9 @@ class RunProgressBarTests(unittest.TestCase):
         was opened mid-run, or it reloads forever."""
         js = _read('static/js/group-detail.js')
         poll = js[js.index('function pollStatus()'):]
-        self.assertIn("const justStarted = isMine && G.jobStatus !== 'RUNNING';", poll)
+        # A game's page (dev/changelog/1888) reads its own run from G.running.
+        self.assertIn("const ownRunning = isGame ? !!G.running : G.jobStatus === 'RUNNING';", poll)
+        self.assertIn('const justStarted = isMine && !ownRunning;', poll)
         self.assertIn('if ((justFinished || justStarted) && !reloading)', poll)
 
     def test_the_table_and_its_counts_still_refresh_on_every_tick(self):
@@ -1751,7 +1753,9 @@ class RunProgressBarTests(unittest.TestCase):
         not wired up for this module, so nothing else here would notice."""
         js = _read('static/js/group-detail.js')
         poll = js[js.index('function pollStatus()'):]
-        self.assertIn('if (isMine || justFinished || otherMoved) refreshRows();', poll)
+        # A group's own run refreshes on every tick; a game's only when its run moves on
+        # (its rows ask for a search each time, dev/changelog/1888).
+        self.assertIn('if ((isMine && (!isGame || mineMoved)) || justFinished || otherMoved) refreshRows();', poll)
 
     def test_another_runs_tests_refresh_the_rows(self):
         """dev/changelog/1887: a row shows its channel's latest test from any run, so while
@@ -1762,7 +1766,7 @@ class RunProgressBarTests(unittest.TestCase):
         poll = js[js.index('function pollStatus()'):]
         self.assertIn('${s.run_started_at}|${s.current_channel_id}|${s.current_test_started_at}', poll)
         self.assertIn('const otherMoved = otherSig !== otherTestSig;', poll)
-        self.assertIn("(G.jobStatus === 'RUNNING' || otherSig !== null) ? 3000 : 15000", poll)
+        self.assertIn("(ownRunning || otherSig !== null) ? 3000 : 15000", poll)
 
 
 if __name__ == '__main__':

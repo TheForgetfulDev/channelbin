@@ -116,6 +116,7 @@
             {#- A health check of the next game's channels (dev/changelog/1835, mockup 71); its dialog
                 says when the guide does not list the game yet. -#}
             {% if r.next_id %}<button class="menu-item" data-act="game-check" data-event="{{ r.next_id }}">Run a health check on the next {{ r.one }}&hellip;</button>
+            <a class="menu-item" href="{{ url_for('sports.game_check_page', event_id=r.next_id) }}">Health check results for the next {{ r.one }} {{ icon('forward') }}</a>
             {#- A channel group from the channels carrying it (dev/changelog/1839). -#}
             {%- set mg_why = '' if (r.next_guide and r.next_guide.carrying) else 'Nothing carries the next ' ~ r.one ~ ' live yet, so there are no channels to put in a group.' %}
             <button class="menu-item{{ ' disabled' if mg_why else '' }}" data-act="make-group" data-event="{{ r.next_id }}"{% if mg_why %} aria-disabled="true" data-why="{{ mg_why }}"{% endif %}>Make a channel group from the next {{ r.one }}&hellip;</button>{% endif %}

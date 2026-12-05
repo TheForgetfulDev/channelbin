@@ -632,6 +632,8 @@ def event_channels(event_id):
                  if last else None),
         'running': gc.running_pass(event.id, held + ([rec.id] if rec is not None else [])),
         'wanted': plan.count, 'max_checks': plan.ceiling,
+        # The game's check page, where a check is followed and stopped (dev/changelog/1888).
+        'check_url': url_for('sports.game_check_page', event_id=event.id),
     })
 
 
@@ -768,6 +770,18 @@ def check_event_channels(event_id):
     rid = data.get('recording_id')
     if rid is not None and (not isinstance(rid, int) or isinstance(rid, bool)):
         return jsonify({'error': 'recording_id must be a number.'}), 400
+    picked = None
+    if 'channel_ids' in data:
+        # Test selected on the game's check page (dev/changelog/1888): just those channels.
+        if rid is not None or 'rule' in data:
+            return jsonify({'error': 'Test selected checks the channels picked, with no recording and no '
+                                     'other choices.'}), 400
+        try:
+            picked = _ids(data.get('channel_ids'))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'channel_ids must be a list of numbers.'}), 400
+        if not picked:
+            return jsonify({'error': 'No channels were picked.'}), 400
     plan = None
     if 'rule' in data:
         if rid is not None:
@@ -783,11 +797,92 @@ def check_event_channels(event_id):
         found = recording_live_game(rec) if rec is not None else None
         if found is None or found.id != event_id:
             return jsonify({'error': 'That recording is not of this game.'}), 400
+    left_out = []
     refusal = start_game_check(current_app._get_current_object(), event_id, recording_id=rid, manual=True,
-                               plan=plan)
+                               plan=plan, channel_ids=picked, left_out=left_out)
     if refusal is not None:
         return jsonify({'error': refusal.words}), 409
+    # Test selected: the picked channels the game's list left out, which the page names.
+    return jsonify({'success': True, 'left_out': left_out})
+
+
+@sports_bp.route('/sports/events/<int:event_id>/check')
+def game_check_page(event_id):
+    """A game's health check page (dev/changelog/1888, mockup 77): the way back to a running check
+    of its channels, its Stop, and its results per channel, laid out as a channel group's page."""
+    from datetime import datetime
+    from .. import game_check_view
+    from ..config import load_config
+    from ..database import SportsEvent
+    event = db.session.get(SportsEvent, event_id)
+    if event is None:
+        abort(404)
+    return render_template('sports_game_check.html',
+                           **game_check_view.page_context(event, load_config(), datetime.utcnow()))
+
+
+@sports_bp.route('/api/sports/events/<int:event_id>/check/rows')
+def game_check_rows(event_id):
+    """The check page's live refresh: its rows and its head, the shape the page first drew."""
+    from datetime import datetime
+    from .. import game_check_view
+    from ..channel_tester import get_status
+    from ..config import load_config
+    from ..database import SportsEvent
+    event = db.session.get(SportsEvent, event_id)
+    if event is None:
+        return jsonify({'error': 'That game is no longer stored.'}), 404
+    cfg, now = load_config(), datetime.utcnow()
+    head = game_check_view.head(event, cfg, now)
+    return jsonify({'success': True, **game_check_view.rows(event, cfg, now),
+                    'pass': game_check_view.pass_json(head['pass']),
+                    'counts': head['counts'], 'running': head['running'],
+                    'recording_ids': head['recording_ids'], 'tester_status': get_status()})
+
+
+@sports_bp.route('/api/sports/events/<int:event_id>/check/stop', methods=['POST'])
+def stop_game_check(event_id):
+    """Stop the check of this game's channels that holds the tester: a game check of it, or a
+    recording's own check of it (game_check.runs_this_game(), the answer the page shows running
+    by). Decided and flagged under the tester's lock, so a run that ended in between is never the
+    one stopped. 409 when no check of this game is running. The walk ends at its next turn, the
+    channel under test is cut off, and the pass says it was stopped."""
+    from .. import game_check as gc
+    from ..channel_tester import request_stop_if
+    from ..database import SportsEvent
+    event = db.session.get(SportsEvent, event_id)
+    if event is None:
+        return jsonify({'error': 'That game is no longer stored.'}), 404
+    held = gc.held_recording_ids(event)
+    stopped = request_stop_if(lambda kind, run_event, run_rec: gc.runs_this_game(kind, run_event, run_rec,
+                                                                                 event.id, held))
+    if not stopped:
+        return jsonify({'error': f'No check of the channels carrying {sports_data.event_game_name(event)} '
+                                 'is running.'}), 409
     return jsonify({'success': True})
+
+
+@sports_bp.route('/api/sports/events/<int:event_id>/wrong-channels', methods=['POST'])
+def mark_wrong_channels(event_id):
+    """Wrong match on channels picked on the game's check page (dev/changelog/1888): every listing
+    of this game on each of `channel_ids` not already marked, through the listings dialog's own
+    path (sports_match.mark_wrong()). Answers with the ids of the listings it marked, so Undo
+    (POST .../wrong with those match_ids) takes back this mark and never one made earlier."""
+    from ..database import SportsMatch
+    data = request.get_json(silent=True) or {}
+    try:
+        ids = _ids(data.get('channel_ids'))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'channel_ids must be a list of numbers.'}), 400
+    if not ids:
+        return jsonify({'error': 'No channels were named.'}), 400
+    match_ids = [mid for (mid,) in db.session.query(SportsMatch.id)
+                 .filter(SportsMatch.event_id == event_id, SportsMatch.channel_id.in_(ids),
+                         SportsMatch.rejected_at.is_(None))]
+    changed = sports_match.mark_wrong(event_id, match_ids, True)
+    if changed is None:
+        return jsonify({'error': 'That game is no longer stored.'}), 404
+    return jsonify({'success': True, 'changed': changed, 'match_ids': match_ids})
 
 
 @sports_bp.route('/api/sports/events/<int:event_id>/wrong', methods=['POST'])

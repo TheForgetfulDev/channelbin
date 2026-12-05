@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-from .fmt_utils import counted
+from .fmt_utils import counted, iso_or_none
 from .sports_times import QUALITY_FORMAT
 
 #: A pass this recent says the same thing a new check would, so it is counted, not repeated.
@@ -743,7 +743,7 @@ def _stop_words(p: Pass, plan: Plan) -> str:
     if p.stop == STOP_TIME:
         return 'It stopped to leave the connection free before the recording starts.'
     if p.stop == STOP_STOPPED:
-        return 'It stopped when Stop was pressed on the health checks.'
+        return "It stopped when Stop was pressed on the game's health check page."
     if p.stop == STOP_YIELD:
         return ("It stopped to leave the tester free for a recording's check or a scheduled health "
                 'check due to start soon. Run it again to check the rest.')
@@ -910,38 +910,203 @@ def move_target(p: Pass, own_id: int) -> Optional[Turn]:
 # A game's last check, and its channel list (dev/changelog/1806, mockup 68)
 # ---------------------------------------------------------------------------
 
-def note_event_pass(event_id: int, words: str, recording_id: Optional[int], manual: bool):
-    """Keep the last check of a game's channels on its SportsEvent: when it ended and what it
-    found, for the game's channel list and for the automatic check, which checks a game once.
-    The only writer of SportsEvent.channel_check_at / channel_check."""
+# SportsEvent.channel_check is the game's last pass, kept as it goes (dev/changelog/1888):
+#   summary       the words of the last pass that was summed up; summary_of is that pass's
+#                 started_at, so a pass still running (or one that ended on an error) never
+#                 shows the words of the pass before it
+#   recording_id  the recording a pass checked for, None for a game nobody's recording
+#   manual        a person ran it, not the automatic check or a recording's own
+#   running       a pass started and has not finished: with no live run behind it, it was cut
+#                 off (ChannelBin stopped while it ran). The walk clears it before it gives the
+#                 tester back, on an error too (note_pass_end()), so a finished pass never reads
+#                 as cut off while its words are being written
+#   ran           False for a check that could not run at all (no turns)
+#   error         the error a pass ended on, when it did not end on its own terms
+#   started_at / ended_at, plan (how far it goes, in words), total (the most it would check),
+#   stop (STOP_*), turns ([{channel_id, account_id, outcome, test_id, covered}], in the order
+#   they were taken)
+# The functions below are its only writers, and channel_check_at moves only when a pass is
+# summed up: the automatic check reads it as "checked since its lead began" (due_events()).
+
+def _check_record(event) -> dict:
     import json
+    try:
+        found = json.loads(event.channel_check or '{}') if event is not None else {}
+    except ValueError:
+        found = {}
+    return found if isinstance(found, dict) else {}
+
+
+def _write_record(event_id: int, change, finished: bool = False):
+    """Read the game's record, apply `change` to it and write it back, as one unit. `finished`
+    also moves channel_check_at. A failure to write is logged, never raised: the record says what
+    a check found, and losing a line of it must not stop the check."""
+    import json
+    import logging
+    from sqlalchemy.exc import SQLAlchemyError
     from . import db
     from .database import SportsEvent
     from .db_utils import retry_on_locked
 
     @retry_on_locked()
-    def _note():
+    def _write():
         event = db.session.get(SportsEvent, event_id)
         if event is None:
+            db.session.rollback()
             return
-        event.channel_check_at = datetime.utcnow()
-        event.channel_check = json.dumps({'summary': words, 'recording_id': recording_id,
-                                          'manual': bool(manual)})
+        record = _check_record(event)
+        change(record)
+        if finished:
+            event.channel_check_at = datetime.utcnow()
+        event.channel_check = json.dumps(record)
         db.session.commit()
-    _note()
+    try:
+        _write()
+    except SQLAlchemyError:
+        db.session.rollback()
+        logging.getLogger(__name__).warning("Could not keep a game's check on event %s", event_id, exc_info=True)
+
+
+def turn_record(t: Turn) -> dict:
+    return {'channel_id': t.candidate.channel_id, 'account_id': t.candidate.account_id,
+            'outcome': t.outcome, 'test_id': t.test_id, 'covered': bool(t.covered)}
+
+
+def note_pass_start(event_id: int, manual: bool, recording_id: Optional[int], plan_words: str, total: int):
+    """A pass of the game's channels has started: its turns are kept from here as each one ends."""
+    def change(record):
+        record.update({'running': True, 'started_at': iso_or_none(datetime.utcnow()), 'ended_at': None,
+                       'manual': bool(manual), 'recording_id': recording_id, 'plan': plan_words,
+                       'total': total, 'stop': None, 'turns': [], 'ran': True, 'error': None})
+    _write_record(event_id, change)
+
+
+def note_turn(event_id: int, turn: Turn):
+    """One turn of the running pass has ended."""
+    def change(record):
+        record.setdefault('turns', []).append(turn_record(turn))
+    _write_record(event_id, change)
+
+
+def note_pass_end(event_id: int, p: Pass, error: Optional[str] = None):
+    """The walk is over, by its own stop or on `error`: the pass is no longer running and its
+    turns and stop are final. Written by the walk before the tester is given back; its words
+    follow in note_event_pass()."""
+    def change(record):
+        record.update({'running': False, 'ended_at': iso_or_none(datetime.utcnow()), 'stop': p.stop,
+                       'turns': [turn_record(t) for t in p.turns], 'error': error})
+    _write_record(event_id, change)
+
+
+def note_event_pass(event_id: int, words: str, recording_id: Optional[int], manual: bool, p: Pass = None):
+    """Keep the last check of a game's channels on its SportsEvent: when it ended and what it
+    found, for the game's channel list and its check page, and for the automatic check, which
+    checks a game once. `p` is the pass, whose turns and stop are kept with it.
+
+    With no `p` the check could not run, and `words` say why: it has no turns of its own. The one
+    exception is a pass that ended on an error the walk already kept (note_pass_end()) and that
+    nothing has summed up: `words` are then that pass's, and what it reached stays."""
+    def change(record):
+        errored = bool(p is None and record.get('error') and not record.get('running')
+                       and record.get('summary_of') != record.get('started_at'))
+        record.update({'summary': words, 'recording_id': recording_id, 'manual': bool(manual),
+                       'running': False})
+        if p is not None:
+            record.update({'stop': p.stop, 'turns': [turn_record(t) for t in p.turns], 'ran': True})
+            record['ended_at'] = record.get('ended_at') or iso_or_none(datetime.utcnow())
+            record['started_at'] = record.get('started_at') or record['ended_at']
+        elif not errored:
+            now = iso_or_none(datetime.utcnow())
+            record.update({'stop': None, 'turns': [], 'ran': False, 'error': None,
+                           'started_at': now, 'ended_at': now})
+        record['summary_of'] = record.get('started_at')
+    _write_record(event_id, change, finished=True)
 
 
 def last_pass(event) -> Optional[dict]:
-    """{'at', 'summary', 'recording_id', 'manual'} for the game's last check, or None."""
-    import json
+    """{'at', 'summary', 'recording_id', 'manual'} for the game's last finished check, or None."""
     if event is None or event.channel_check_at is None:
         return None
-    try:
-        found = json.loads(event.channel_check or '{}')
-    except ValueError:
-        found = {}
+    found = _check_record(event)
     return {'at': event.channel_check_at, 'summary': found.get('summary') or '',
             'recording_id': found.get('recording_id'), 'manual': bool(found.get('manual'))}
+
+
+def _parse_iso(value) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+#: What the game's check page says its last pass came to. Every value is named where one is read.
+PASS_NEVER = 'never'        # no pass of the game's channels has run
+PASS_RUNNING = 'running'    # a pass is running now
+PASS_DONE = 'done'          # the last pass finished on its own terms (enough, out of time, ...)
+PASS_STOPPED = 'stopped'    # the last pass ended when Stop was pressed
+PASS_CUT_OFF = 'cut_off'    # a pass started and never finished: ChannelBin stopped while it ran
+PASS_NOT_RUN = 'not_run'    # the last check could not run at all; its words say why
+PASS_ERROR = 'error'        # the last pass ended on an error
+
+#: The states by name, for the page's template and script, which compare against these.
+PASS_STATES = {'NEVER': PASS_NEVER, 'RUNNING': PASS_RUNNING, 'DONE': PASS_DONE,
+               'STOPPED': PASS_STOPPED, 'CUT_OFF': PASS_CUT_OFF, 'NOT_RUN': PASS_NOT_RUN,
+               'ERROR': PASS_ERROR}
+
+
+def pass_view(event, live: bool) -> dict:
+    """The game's last pass as its check page shows it. `live`: a check of this game holds the
+    tester now (running_pass()). A pass recorded as running with nothing live behind it was cut
+    off. A record from before passes kept their turns has none. `summary` is the words of this
+    pass only, empty until they are written."""
+    record = _check_record(event)
+    started = _parse_iso(record.get('started_at'))
+    ended = _parse_iso(record.get('ended_at')) or (event.channel_check_at if event is not None else None)
+    if live:
+        state = PASS_RUNNING
+    elif record.get('running'):
+        state = PASS_CUT_OFF
+    elif event is None or (event.channel_check_at is None and not record):
+        state = PASS_NEVER
+    elif record.get('error'):
+        state = PASS_ERROR
+    elif record.get('ran') is False:
+        state = PASS_NOT_RUN
+    elif record.get('stop') == STOP_STOPPED:
+        state = PASS_STOPPED
+    else:
+        state = PASS_DONE
+    # A record written before summary_of existed holds one pass and its words.
+    fresh = 'summary_of' not in record or record.get('summary_of') == record.get('started_at')
+    return {'state': state, 'turns': record.get('turns') or [], 'stop': record.get('stop'),
+            'started_at': started, 'ended_at': None if state in (PASS_RUNNING, PASS_CUT_OFF) else ended,
+            'manual': bool(record.get('manual')), 'recording_id': record.get('recording_id'),
+            'plan': record.get('plan') or '', 'total': record.get('total') or 0,
+            'summary': (record.get('summary') or '') if fresh and state != PASS_RUNNING else '',
+            'error': record.get('error') or ''}
+
+
+def pass_counts(turns) -> dict:
+    """The check page's bar over a pass's turns: what worked (a check that played, a pass within
+    RECENT_PASS, another copy's answer that it worked), what failed, what was skipped for want of
+    a connection, what was cut off; how many it reached and how many connections it opened. Every
+    outcome named."""
+    out = {'worked': 0, 'failed': 0, 'skipped': 0, 'cut_off': 0, 'reached': len(turns), 'checks': 0}
+    for t in turns:
+        outcome = t.get('outcome')
+        if outcome in (OUTCOME_PASSED, OUTCOME_RECENT):
+            out['worked'] += 1
+        elif outcome == OUTCOME_FAILED:
+            out['failed'] += 1
+        elif outcome == OUTCOME_REFUSED:
+            out['skipped'] += 1
+        elif outcome == OUTCOME_CANCELLED:
+            out['cut_off'] += 1
+        else:
+            raise ValueError(f'a turn outcome pass_counts() does not name: {outcome!r}')
+        if not t.get('covered') and outcome in (OUTCOME_PASSED, OUTCOME_FAILED, OUTCOME_CANCELLED):
+            out['checks'] += 1
+    return out
 
 
 def _short_error(text: str) -> str:
@@ -1267,17 +1432,22 @@ def running_pass(event_id: int, recording_ids) -> Optional[dict]:
     a game check of it, or a recording's own check of one of `recording_ids` - else None."""
     from .channel_tester import get_status
     s = get_status()
-    if not s['is_running']:
-        return None
-    if s['run_kind'] == 'game_check':
-        mine = s.get('game_check_event_id') == event_id
-    elif s['run_kind'] == 'pre_check':
-        mine = s.get('pre_check_recording_id') in set(recording_ids)
-    elif s['run_kind'] in ('job', 'one_off', 'stream_check'):
-        mine = False
-    else:
-        raise ValueError(f'a tester run kind running_pass() does not name: {s["run_kind"]!r}')
-    if not mine:
+    if not s['is_running'] or not runs_this_game(s['run_kind'], s.get('game_check_event_id'),
+                                                 s.get('pre_check_recording_id'), event_id, recording_ids):
         return None
     return {'channel_id': s.get('current_channel_id'), 'done': s.get('completed_channels') or 0,
             'total': s.get('total_channels') or 0}
+
+
+def runs_this_game(run_kind: str, run_event_id, run_recording_id, event_id: int, recording_ids) -> bool:
+    """Whether a tester run is a check of this game's channels: a game check of it, or a
+    recording's own check of one of `recording_ids` (its scheduled or running recordings). The one
+    answer running_pass() and the check page's Stop read, so Stop stops what the page shows
+    running. Pure, so it can be asked under the tester's lock (channel_tester.request_stop_if())."""
+    if run_kind == 'game_check':
+        return run_event_id == event_id
+    if run_kind == 'pre_check':
+        return run_recording_id in set(recording_ids)
+    if run_kind in ('job', 'one_off', 'stream_check'):
+        return False
+    raise ValueError(f'a tester run kind runs_this_game() does not name: {run_kind!r}')

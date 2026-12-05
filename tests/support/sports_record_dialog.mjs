@@ -9,7 +9,7 @@ import { JSDOM, VirtualConsole } from 'jsdom';
 
 const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/league.html`, 'utf8');
-const JS = ['util.js', 'guide.js', 'live-now.js', 'sports.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const JS = ['util.js', 'guide.js', 'live-now.js', 'game-channels.js', 'sports.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const LIVE = JSON.parse(fs.readFileSync(`${DIR}/live.json`, 'utf8'));
 const CTX = JSON.parse(fs.readFileSync(`${DIR}/context.json`, 'utf8'));
 const EVENT = JSON.parse(fs.readFileSync(`${DIR}/event.json`, 'utf8'));

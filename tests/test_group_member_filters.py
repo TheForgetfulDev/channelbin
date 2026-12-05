@@ -48,12 +48,12 @@ from tests.support.seed import make_account, make_channel, make_group  # noqa: E
 from app import db  # noqa: E402
 from app.database import Account, Tag, TagPattern  # noqa: E402
 
+from tests.support.page_source import read_source  # noqa: E402
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _read(rel):
-    with open(os.path.join(REPO, rel), encoding='utf-8') as fh:
-        return fh.read()
+_read = read_source
 
 
 def _dims():
@@ -450,7 +450,7 @@ class EpgColumnTests(unittest.TestCase):
         from the other is the disagreement that split them."""
         js = _read('static/js/group-detail.js')
         self.assertIn("case 'epg': {", js)
-        self.assertIn("'drops', 'epg']", js)
+        self.assertIn("'drops', 'epg'", js)
         self.assertIn("k === 'epg' && r.epg_channel_id", js)
 
     def test_sorting_normalizes_case_once(self):

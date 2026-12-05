@@ -1,0 +1,18 @@
+{#  A game's Record, or Manage recording once it has one (mockup 54, dev/changelog/1539): the
+    recording's own options, worded as the Recordings list words them. Shared by the league
+    page's game rows and a game's health check page (dev/changelog/1888); `g` is the game's
+    row (sports_view._record_rows(), plus its `id`). static/js/game-channels.js handles the
+    clicks (gameRecord() and the rest). #}
+{% macro game_record_controls(g, one) -%}
+{#- Record, or Manage recording once the game has one (mockup 54): the recording's
+    own options, worded as the Recordings list words them. -#}
+{%- if g.held %}{% set h = g.held %}<span class="menu-wrap"><button class="btn btn-sm" data-menu>Manage recording {{ icon('dropdown') }}</button>
+<div class="menu pop-left">
+  {% if h.can_edit %}<button class="menu-item" data-act="edit-rec" data-rec="{{ h.id }}" data-rec-name="{{ h.name }}" data-edit="{{ h.edit | tojson | forceescape }}">Edit recording</button>{% endif %}
+  <a class="menu-item" href="{{ h.url }}">Open recording {{ icon('forward') }}</a>
+  {% if h.rule_url %}<a class="menu-item" href="{{ h.rule_url }}">Rule: {{ h.rule }} {{ icon('forward') }}</a>{% endif %}
+  {% if h.can_cancel %}<div class="sep"></div><button class="menu-item danger" data-act="cancel-rec" data-rec="{{ h.id }}" data-rec-name="{{ h.name }}" data-consequence="{{ ('The ' ~ h.rule ~ ' rule made it, and will not schedule this ' ~ one ~ ' again.') if h.rule else '' }}">Cancel recording</button>{% endif %}
+  {% if h.can_stop %}<div class="sep"></div><button class="menu-item danger" data-act="stop-rec" data-rec="{{ h.id }}" data-rec-name="{{ h.name }}">Stop recording</button>{% endif %}
+</div></span>
+{%- elif g.record %}<button class="btn btn-sm{{ ' disabled' if g.record.why else '' }}" data-act="record" data-event="{{ g.id }}"{% if g.record.why %} aria-disabled="true" data-why="{{ g.record.why }}"{% endif %}>{{ icon('record') }}{{ g.record.label }}</button>{% endif -%}
+{%- endmacro %}

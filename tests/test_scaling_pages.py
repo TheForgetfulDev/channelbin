@@ -836,6 +836,55 @@ def _seed_sports_league_page(n):
     db.session.commit()
 
 
+def _seed_game_check_page(n):
+    """One game carried on n channels on n accounts, each with a finished health check - a third
+    taken by the game's own check, a third by a group's check and a third by a recording's
+    pre-check - and the game's last pass kept on it with n turns: a game's health check page
+    (dev/changelog/1888), whose rows name each test's source and whose bar reads the turns."""
+    import json as _json
+    from app.database import OnDemandTestJob, SportsEvent, SportsFollow, SportsLeague
+    now = datetime.utcnow()
+    league = SportsLeague(tsdb_id=9300, name='Scaling game check', sport='Pretend Ball', current_season='2099')
+    db.session.add(league)
+    db.session.flush()
+    db.session.add(SportsFollow(league_id=league.id, team_tsdb_id=0, rule_id=0))
+    start = now + timedelta(hours=2)
+    event = SportsEvent(tsdb_id=930000, league_id=league.id, name='Scaling game', season='2099', round=1,
+                        start_at=start, guide_start=start, local_date=start.date())
+    db.session.add(event)
+    job = OnDemandTestJob(name='Scaling group check', status='COMPLETED')
+    db.session.add(job)
+    db.session.flush()
+    rec = seed.make_recording(status='SCHEDULED', name='Scaling game rec', start_time=start,
+                              stop_time=start + timedelta(hours=3))
+    db.session.flush()
+    turns = []
+    for i in range(n):
+        acc = seed.make_account(name=f'Scaling game account {i}')
+        ch = seed.make_channel(acc, name=f'Game channel {i}', stream_id=93000 + i)
+        ch.health_score = 40 + i % 60
+        seed.make_guide_match(event, ch, start, hours=3, title='Scaling game')
+        t = seed.make_channel_test(ch, all_null=False, status='COMPLETED' if i % 2 else 'FAILED',
+                                   resolution='1920x1080', fps=60,
+                                   job_id=job.id if i % 3 == 1 else None,
+                                   pre_check_recording_id=rec.id if i % 3 == 2 else None,
+                                   game_check_event_id=event.id if i % 3 == 0 else None,
+                                   test_started_at=now - timedelta(minutes=i + 1), test_ended_at=now - timedelta(minutes=i))
+        db.session.flush()
+        turns.append({'channel_id': ch.id, 'account_id': acc.id, 'outcome': 'passed' if i % 2 else 'failed',
+                      'test_id': t.id, 'covered': False})
+    event.channel_check_at = now
+    event.channel_check = _json.dumps({'summary': 'Checked.', 'manual': True, 'recording_id': None,
+                                       'running': False, 'started_at': now.isoformat(), 'ended_at': now.isoformat(),
+                                       'plan': 'until 2 work', 'total': n, 'stop': 'enough', 'turns': turns})
+    db.session.commit()
+
+
+def _scaling_game_check_event_id():
+    from app.database import SportsEvent
+    return SportsEvent.query.filter_by(tsdb_id=930000).one().id
+
+
 def _scaling_sports_league_id():
     from app.database import SportsLeague
     return SportsLeague.query.filter_by(name='Scaling league').one().id
@@ -1447,6 +1496,15 @@ class PageScalingTests(unittest.TestCase):
     def test_sports_league_page(self):
         self._assert_row_independent(_seed_sports_league_page, lambda: f'/sports/{_scaling_sports_league_id()}')
 
+    def test_game_check_page(self):
+        self._assert_row_independent(_seed_game_check_page,
+                                     lambda: f'/sports/events/{_scaling_game_check_event_id()}/check')
+
+    def test_game_check_rows_api(self):
+        """The page's live refresh: the same rows in another shape (dev/changelog/1888)."""
+        self._assert_row_independent(_seed_game_check_page,
+                                     lambda: f'/api/sports/events/{_scaling_game_check_event_id()}/check/rows')
+
     def test_profiles_page(self):
         self._assert_row_independent(_seed_recording_profiles, '/profiles')
 
@@ -1747,6 +1805,7 @@ COVERED = {
     'auto_rules.rule_page': 'test_rule_page',
     'sports.sports_page': 'test_sports_page',
     'sports.league_page': 'test_sports_league_page',
+    'sports.game_check_page': 'test_game_check_page',
     'accounts.accounts_list': 'test_accounts_list_page',
     'accounts.account_detail': 'test_account_detail_page',
     'accounts.epg_source_review': 'test_epg_source_review_page',

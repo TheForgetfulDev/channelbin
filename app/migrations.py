@@ -4480,6 +4480,20 @@ def _m170_test_confirms(conn, cur):
     conn.commit()
 
 
+def _m171_test_game_check(conn, cur):
+    """channel_tests.game_check_event_id: the game whose health check ran a test
+    (app/game_check.py, dev/changelog/1888). No backfill and no obligation to register
+    (dev/changelog/686): NULL is "not a game's check", and a game's tests from before this step
+    stored nothing that could say which game they were for. Re-runnable from the top."""
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(channel_tests)').fetchall()}
+    if cols and 'game_check_event_id' not in cols:
+        cur.execute('ALTER TABLE channel_tests ADD COLUMN game_check_event_id INTEGER')
+    if cols:
+        cur.execute('CREATE INDEX IF NOT EXISTS ix_channel_tests_game_check_event_id '
+                    'ON channel_tests (game_check_event_id)')
+    conn.commit()
+
+
 def _m163_channel_group_delete_at(conn, cur):
     """channel_groups.delete_at: when a person wants the group and its health check deleted
     (app/channel_groups.py::set_delete_at, dev/changelog/1839). No backfill and no obligation to
@@ -5560,6 +5574,8 @@ SCHEMA_MIGRATIONS = [
           'health observation is, the stream\'s or one account\'s', _m169_observation_scope),
     (170, 'channel_tests.confirms_test_id: the test a second account\'s test was run to settle',
      _m170_test_confirms),
+    (171, 'channel_tests.game_check_event_id: the game whose health check ran a test',
+     _m171_test_game_check),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

@@ -8,12 +8,30 @@
 // This file is the SOLE renderer of the Channels table: the server ships the first
 // batch of rows in `G.rows` and the live-refresh endpoint returns the same shape, so
 // there is no second (Jinja) copy of a row to drift out of step with this one.
+//
+// A game's health check page (templates/sports_game_check.html, dev/changelog/1888) is a
+// third state, `G.isGame`: the channels carrying one game in the order a recording takes
+// them, its check run by game_check rather than a job, no participation switches, no group
+// to edit. What branches on it is named at each place; everything else is shared.
 (() => {
   'use strict';
 
   const G = window.GROUP_DETAIL;
+  const isGame = !!G.isGame;
+  const ONE = G.one || 'game';     // a game's page: the sport's word for one (sports_view.event_noun)
   const api = (path) => `/api/channel-groups/${G.groupId}/${path}`;
   const jobApi = (path) => `/api/channel-tests/on-demand/${G.jobId}${path ? '/' + path : ''}`;
+  // Whether a tester run is this page's own check: the group's job, or on a game's page a
+  // check of the game.
+  // duplicated from app/game_check.py::runs_this_game() - the page asks it of every poll of the
+  // tester's status without a round trip; the server's Stop asks the Python one.
+  const isMineRun = (s) => {
+    if (!s.is_running) return false;
+    if (!isGame) return s.current_job_id === G.jobId;
+    if (s.run_kind === 'game_check') return s.game_check_event_id === G.eventId;
+    if (s.run_kind === 'pre_check') return (G.recordingIds || []).includes(s.pre_check_recording_id);
+    return false;
+  };
 
   let ROWS = G.rows.slice();
   let DUP_GROUPS = G.dupGroups.slice();
@@ -43,8 +61,9 @@
   ].concat(G.hasChannel ? [] : [['DISABLED', 'Disabled']]);
 
   let searchTerm = '';
-  let sortKey = 'score';
-  let sortDir = -1;               // score descending, name A-Z tie-break
+  // A game's channels start in the order a recording takes them (#), a group's by score.
+  let sortKey = isGame ? 'order' : 'score';
+  let sortDir = isGame ? 1 : -1;  // score descending, name A-Z tie-break
   const expanded = new Set();
   const selected = new Set();
   // Phone only. A checkbox on every card costs a tap target's width on every row for
@@ -56,6 +75,7 @@
   let pollTimer = null;
   let wasRunning = false;
   let otherTestSig = null;        // the test another run was on at the last poll
+  let mineTestSig = null;         // a game's page: where its own run was at the last poll
   let reloading = false;
   let lastLogSeq = 0;             // highest server log `seq` already rendered
 
@@ -164,7 +184,7 @@
 
   const SEC_NAMES = { summary: 'Summary', settings: 'Settings', channels: 'Channels',
                       whatson: "What's On", activity: 'Activity timeline' };
-  const secStateName = { both: 'channel group', check: 'automatic health check' }[G.secKey];
+  const secStateName = { both: 'channel group', check: 'automatic health check', game: "game's health check" }[G.secKey];
   const sectionLayout = initSectionLayout({
     config: G,
     saveUrl: `/api/user-prefs/group_detail_sections_${G.secKey}`,
@@ -175,8 +195,10 @@
 
   // ── Column layout, persisted server-side (DESIGN.md 3.11) ─────────────────
 
-  const COL_LABEL = { rec: 'Recording', test: 'Health check', status: 'Status', score: 'Score', res: 'Format', fps: 'FPS', audio: 'Audio', framePct: 'Frames', bitrate: 'Bitrate', drops: 'Drops', shot: 'Screenshot', epg: 'EPG id', account: 'Account' };
-  const COL_SORTABLE = { rec: true, test: true, status: true, score: true, res: true, fps: true, audio: true, framePct: true, bitrate: true, drops: true, shot: false, epg: true, account: true };
+  // `tested` (when the row's latest finished test was taken) is a game's page's column
+  // (dev/changelog/1888); G.columns says which a page offers.
+  const COL_LABEL = { rec: 'Recording', test: 'Health check', status: 'Status', score: 'Score', res: 'Format', fps: 'FPS', audio: 'Audio', framePct: 'Frames', bitrate: 'Bitrate', drops: 'Drops', shot: 'Screenshot', epg: 'EPG id', account: 'Account', tested: 'Last checked' };
+  const COL_SORTABLE = { rec: true, test: true, status: true, score: true, res: true, fps: true, audio: true, framePct: true, bitrate: true, drops: true, shot: false, epg: true, account: true, tested: true };
   // Account is a column like any other here (dev/changelog/1064). It used to be the one
   // entry that drew inside the Channel cell as a bare dot, which made it the one entry with
   // no column position to drag - a grip that would not move. The phone card still draws it
@@ -193,6 +215,7 @@
       'paint that row from unrelated schedules.',
     account: 'Account.&#10;The provider account this feed comes from. Members on different ' +
       'accounts fail over independently; members on one account share its connection limit.',
+    tested: 'Last checked.&#10;When the channel\'s latest finished test was taken, by this check or any other.',
   };
   const PART_COLS = { rec: 'recording_enabled', test: 'test_enabled' };
 
@@ -235,6 +258,12 @@
     // a stored group adds the two participation switches.
     cols.push({ k: 'select', label: '', sort: false });
     cols.push({ k: 'caret', label: '', sort: false });
+    // A game's place in the order a recording takes its channels is structural, like the name.
+    if (isGame) {
+      cols.push({ k: 'order', label: '#', sort: true,
+        tip: `Order.&#10;The order a recording of this ${ONE} starts on its channels and moves along them: ` +
+          'by health score, an untested channel in the middle. A check walks them in this order.' });
+    }
     cols.push({ k: 'name', label: 'Channel', sort: true });
     colState.order.filter(k => fieldOn(k))
       .forEach(k => cols.push({ k, label: COL_LABEL[k], sort: COL_SORTABLE[k], tip: COL_TIP[k] }));
@@ -543,6 +572,8 @@
   function sortValue(r, k) {
     switch (k) {
       case 'name': return r.channel_name.toLowerCase();
+      case 'order': return r.order || 0;
+      case 'tested': return r.last_test && r.last_test.tested_at ? new Date(r.last_test.tested_at + 'Z').getTime() : -1;
       case 'rec': return r.recording_enabled ? 1 : 0;
       case 'test': return r.test_enabled ? 1 : 0;
       case 'status': return ({ FAIL: 6, WARN: 5, PASS: 4, TESTING: 3, WAITING: 2, CANCELLED: 1, DISABLED: 0 })[rowStatus(r)] || 0;
@@ -635,10 +666,16 @@
         ? { label: `From ${s.job_name}`, who: `the "${s.job_name}" health check` }
         : { label: 'From another check', who: 'another health check' };
     }
+    // A game's health check names the game (ChannelTest.game_check_event_id, dev/changelog/1888).
+    if (s.kind === 'game') {
+      return s.game_name
+        ? { label: `From the check of ${s.game_name}`, who: `the health check of ${s.game_name}` }
+        : { label: 'From a game\'s check', who: 'a game\'s health check' };
+    }
     if (s.kind === 'pre_check') return { label: 'From a pre-check', who: 'a recording\'s pre-check' };
     if (s.kind === 'alone') {
       return { label: 'From a test on its own',
-        who: 'a test run on its own (a single-channel test, a game\'s health check or an account check)' };
+        who: 'a test run on its own (a single-channel test, an account check, or a game\'s health check from before checks named their game)' };
     }
     return null;
   }
@@ -656,9 +693,11 @@
     const tip = `Not this check's result.&#10;${escHtml(
       `This channel's latest finished test came from ${w.who}${when}. This check has no finished test of it ` +
       'newer than that one, so the row shows that result. A test result belongs to the channel, whichever check ran it.')}`;
+    // A game's check links to its page, where the rest of that check is.
+    const label = s.game_url ? `<a href="${escHtml(s.game_url)}">${escHtml(w.label)}</a>` : escHtml(w.label);
     return card
-      ? `<span class="gd-note tip-plain" data-tip="${tip}">${escHtml(w.label)}</span>`
-      : `<div class="gd-sub tip-plain" data-tip="${tip}">${escHtml(w.label)}</div>`;
+      ? `<span class="gd-note tip-plain" data-tip="${tip}">${label}</span>`
+      : `<div class="gd-sub tip-plain" data-tip="${tip}">${label}</div>`;
   }
 
   function statusBadge(r) {
@@ -881,6 +920,7 @@
     // pill beside it is read. Only that state dims: a member the user switched off is a
     // deliberate choice, not a problem, and its own switch already says so.
     const dim = rowDims(r);
+    if (isGame) return gameNameCell(r);
     let h = `<div class="gd-namecell">${logoHtml(r)}` +
       `<a href="/channels/${r.channel_id}" class="gd-name-link${dim ? ' dim' : ''}">${escHtml(r.channel_name)}</a>`;
     if (G.hasChannel && r.is_best && r.recording_enabled) {
@@ -913,6 +953,42 @@
     return h;
   }
 
+  // A game's page: the star on the channel a recording would start on and the one its sports
+  // channel would play if it started now (`best`, sports_view.channel_now()), and the category
+  // (and a group it is in) on a line of its own under the name (mockup 77).
+  function gameStar(r) {
+    if (!r.best) return '';
+    const what = { record: `a recording of it would start on this channel`,
+      play: 'its sports channel on your IPTV output would play this channel',
+      both: 'a recording of it would start on this channel, and its sports channel on your IPTV output would play it from here' }[r.best];
+    if (!what) return '';
+    return ` <span class="gd-best tip-plain" data-tip="${escHtml(`Would ${r.best === 'play' ? 'play' : 'record'} from here.`)}&#10;` +
+      `${escHtml(`If this ${ONE} started now, ${what}. If this channel fails, it moves down the list from here.`)}">${icon('best')}</span>`;
+  }
+
+  function gameSubLine(r) {
+    return [r.category_name, r.group ? `of the group ${r.group.name}` : ''].filter(Boolean).join(' · ');
+  }
+
+  function gameNameCell(r) {
+    const sub = gameSubLine(r);
+    return `<div class="gd-namecell">${logoHtml(r)}<div class="gd-namewrap">` +
+      `<a href="/channels/${r.channel_id}" class="gd-name-link">${escHtml(r.channel_name)}</a>${gameStar(r)}` +
+      `${sub ? `<div class="gd-sub">${escHtml(sub)}</div>` : ''}` +
+      `<span class="gd-flags">${missingBadge(r)}</span></div></div>`;
+  }
+
+  // When the row's latest finished test was taken, whichever check took it.
+  function testedCell(t) {
+    if (!t || !t.tested_at) {
+      return '<span class="text-muted tip-plain" data-tip="Never checked.&#10;No health check has finished a test of this channel.">Never</span>';
+    }
+    const d = new Date(t.tested_at + 'Z');
+    return `<span class="tip-plain" data-tip="Last checked ${escHtml(t.started_et || '')}.">` +
+      `${escHtml(tzDayLabel(d, { month: 'short', day: 'numeric' }))}, ${escHtml(fmtTimeTz(d))}</span>` +
+      `<div class="gd-sub">${escHtml(fmtAgo(d))}</div>`;
+  }
+
   // One participation switch. It is NEVER disabled: the format lock filters where members
   // are chosen and writes nothing, so a member the lock is currently skipping keeps a live
   // control and the pill beside its name explains why it is not being used.
@@ -939,6 +1015,8 @@
           ? `<span class="gd-caret" data-expand="${r.channel_id}" data-tip="Stream profile.&#10;Codec, bit depth, chroma, scan type, frame-rate stability and the screenshot from the last test. Clicking anywhere on the row does the same thing."></span>`
           : ''}</td>`;
       case 'name': return `<td class="gd-c-name">${nameCell(r)}</td>`;
+      case 'order': return `<td class="num gd-c-order">${r.order || ''}</td>`;
+      case 'tested': return `<td>${testedCell(t)}</td>`;
       case 'status': return `<td>${statusBadge(r)}</td>`;
       case 'score': return `<td>${scoreCell(r)}</td>`;
       case 'res': {
@@ -1108,7 +1186,7 @@
       const tip = c.tip
         ? `${c.tip} Click to sort by it; click again to reverse.`
         : `Sort by ${escHtml(c.label)}.&#10;Click to sort; click again to reverse. Untested channels sort to the bottom either way.`;
-      return `<th class="sortable${on ? ' sorted' : ''}${PART_COLS[c.k] ? ` gd-c-${c.k} gd-c-part` : ''}" data-sort="${c.k}"` +
+      return `<th class="sortable${on ? ' sorted' : ''}${PART_COLS[c.k] ? ` gd-c-${c.k} gd-c-part` : ''}${c.k === 'order' ? ' gd-c-order' : ''}" data-sort="${c.k}"` +
         ` data-tip="${tip}">` +
         `${escHtml(c.label)}<span class="arr">${on ? ' ' + icon(sortDir < 0 ? 'sort-desc' : 'sort-asc') : ''}</span></th>`;
     }).join('') + '</tr>';
@@ -1151,7 +1229,7 @@
   // Which of the shared fields a card can draw, in `colState.order`'s order so the phone
   // and the desktop agree about what is on. `fps` is deliberately absent: the Format field
   // already carries it as a suffix, and on one wrapping line a bare number is unreadable.
-  const CARD_FIELDS = ['status', 'score', 'res', 'audio', 'bitrate', 'framePct', 'drops', 'epg'];
+  const CARD_FIELDS = ['status', 'score', 'res', 'audio', 'bitrate', 'framePct', 'drops', 'epg', 'tested'];
 
   // The two participation switches are never in the field picker - they are what the page
   // exists to set - and neither is the name or anything explaining why a member is flagged.
@@ -1203,6 +1281,9 @@
         // resolution and a bitrate reads as neither, and the phone has no column header
         // above it to say what it is.
         bits.push(`EPG ${escHtml(r.epg_channel_id)}`);
+      } else if (k === 'tested') {
+        bits.push(t && t.tested_at ? `checked ${escHtml(fmtAgo(new Date(t.tested_at + 'Z')))}`
+          : '<span class="text-muted">never checked</span>');
       }
     });
     if (!bits.length) return '';
@@ -1258,7 +1339,9 @@
     }
     const dim = rowDims(r);
     h += `${logoHtml(r)}<div class="gm-headline">` +
+      (isGame ? `<span class="gm-order">${r.order}.</span> ` : '') +
       `<a href="/channels/${r.channel_id}" class="gm-name gd-name-link${dim ? ' dim' : ''}">${escHtml(r.channel_name)}</a>`;
+    if (isGame) h += gameStar(r);
     if (G.hasChannel && r.is_best && r.recording_enabled) {
       h += ` <span class="gd-best tip-plain" data-tip="Best eligible member.&#10;Highest health score among the members switched on for recording, so a recording starts here and fails over downward.">${icon('best')}</span>`;
     }
@@ -1276,6 +1359,7 @@
     if (r.disabled && st !== 'DISABLED') {
       flags.push(`<span class="badge b-fail tip-plain" data-tip="Disabled.&#10;${escHtml(r.disabled_tip || '')}">${icon('failed')} disabled</span>`);
     }
+    if (isGame && gameSubLine(r)) flags.push(`<span class="gd-note">${escHtml(gameSubLine(r))}</span>`);
     if (fieldOn('status') && st !== 'TESTING' && testSourceNote(r, true)) flags.push(testSourceNote(r, true));
     if (fieldOn('status') && st !== 'TESTING' && coveredNote(r, true)) flags.push(coveredNote(r, true));
     flags.push(...rowFlags(r));
@@ -1577,6 +1661,10 @@
     }
     h += '<div class="gm-sheet-sec">Health check run</div>' +
       sheetRow('data-act="test-selected"', `Test the ${n} selected now`);
+    if (isGame) {
+      h += `<div class="gm-sheet-sec">This ${escHtml(ONE)}</div>` +
+        sheetRow('data-act="wrong-selected"', `Mark ${counted(n, 'channel')} a wrong match…`, null, true);
+    }
     // Counted the way removeSelected() acts - the visible selection - so the row and the
     // confirm behind it name the same number.
     const removable = selectableVisible().filter(r => selected.has(r.channel_id)).length;
@@ -1689,7 +1777,62 @@
 
   // ── Summary + settings bar ────────────────────────────────────────────────
 
+  // A game's page: the game's last check, counted over what it did with each channel it
+  // reached (game_check.pass_counts()), with when it ran and how far it was set to go.
+  function renderGameSummary() {
+    const track = byId('gd-sum-track');
+    if (!track) return;
+    const p = G.pass || {};
+    const PS = G.passStates;      // game_check.PASS_STATES
+    const c = COUNTS || {};
+    const label = byId('gd-sum-lbl-run');
+    const plan = byId('gd-sum-plan');
+    if (p.state === PS.NEVER) {
+      track.className = 'stackbar';
+      track.removeAttribute('data-tip');
+      track.innerHTML = '<div class="stackbar-seg untested" style="flex:1"></div>';
+      byId('gd-sum-legend').innerHTML = `<span class="stackbar-key text-muted">No check of this ${escHtml(ONE)}'s ` +
+        'channels has run. The rows show each channel\'s latest result from any other check.</span>';
+      if (label) label.textContent = 'Last check';
+      if (plan) plan.textContent = '';
+      return;
+    }
+    const at = (iso) => (iso ? fmtAgo(new Date(iso + 'Z')) : '');
+    let when;
+    if (p.state === PS.RUNNING) when = `started ${at(p.started_at)}`;
+    else if (p.state === PS.CUT_OFF) when = `started ${at(p.started_at)}, did not finish`;
+    else if (p.state === PS.STOPPED) when = `stopped ${at(p.ended_at)}`;
+    else if (p.state === PS.DONE) when = `finished ${at(p.ended_at)}`;
+    else if (p.state === PS.ERROR) when = `ended on an error ${at(p.ended_at)}`;
+    else if (p.state === PS.NOT_RUN) when = `could not run ${at(p.ended_at)}`;
+    else when = `in a state this page does not name (${p.state})`;
+    const whose = p.manual ? 'when asked' : (p.recording_id ? 'for a recording' : 'on its own');
+    if (label) label.innerHTML = `Last check <span class="gd-sum-when">${escHtml(when)}, ${escHtml(whose)}</span>`;
+    const seg = (kind, n) => (n ? `<div class="stackbar-seg ${kind}" style="flex:${n}"></div>` : '');
+    const other = (c.skipped || 0) + (c.cut_off || 0);
+    track.innerHTML = (seg('pass', c.worked) + seg('fail', c.failed) + seg('warn', other)) ||
+      '<div class="stackbar-seg untested" style="flex:1"></div>';
+    track.className = 'stackbar tip-plain';
+    track.setAttribute('data-tip', `Last check.&#10;${escHtml(
+      `${p.state === PS.RUNNING ? 'So far it has' : 'It'} reached ${c.reached} of ${ROW_TOTAL} channels and opened ` +
+      `${counted(c.checks, 'connection')}: ${c.worked} worked, ${c.failed} failed` +
+      `${c.skipped ? `, ${c.skipped} skipped for want of a connection` : ''}${c.cut_off ? `, ${c.cut_off} cut off` : ''}. ` +
+      'A channel that passed a check in the last 2 hours, or is the same stream as one that just worked, ' +
+      'counts as working without a connection of its own.')}`);
+    byId('gd-sum-legend').innerHTML =
+      `<span class="stackbar-key"><i class="stackbar-dot pass"></i>Worked <strong>${c.worked}</strong></span>` +
+      `<span class="stackbar-key"><i class="stackbar-dot fail"></i>Failed <strong>${c.failed}</strong></span>` +
+      (other ? `<span class="stackbar-key"><i class="stackbar-dot warn"></i>` +
+        [c.skipped ? `Skipped <strong>${c.skipped}</strong>` : '', c.cut_off ? `Cut off <strong>${c.cut_off}</strong>` : '']
+          .filter(Boolean).join(', ') + '</span>' : '') +
+      `<span class="stackbar-key text-muted">Reached <strong>${c.reached} / ${ROW_TOTAL}</strong>, ${counted(c.checks, 'check')}</span>`;
+    // The pass's own words (game_check.summary(): what it found and why it stopped), then how
+    // far it was set to go. A could-not-run check has only its words.
+    if (plan) plan.textContent = [p.summary, p.plan ? `How far it goes: ${p.plan}.` : ''].filter(Boolean).join(' ');
+  }
+
   function renderSummary() {
+    if (isGame) { renderGameSummary(); return; }
     const track = byId('gd-sum-track');
     if (!track) return;
     const c = COUNTS;
@@ -1910,6 +2053,8 @@
   // The chips and their phone form are util.js renderSettingChips(), shared with an
   // auto-record rule's page; settingItems() above is what this page puts in them.
   function renderSettingsBar() {
+    // A game's page has no Settings card: its check has no schedule or profile of its own.
+    if (!byId('gd-setbar')) return;
     renderSettingChips(byId('gd-setbar'), settingItems(), { phone: isPhone() });
   }
 
@@ -2217,6 +2362,7 @@
 
   function renderDupBanner() {
     const el = byId('gd-dup-banner');
+    if (!el) return;   // a game's page lists every copy on purpose, and has no banner for them
     const kebab = byId('gd-kebab-dedup');
     if (kebab) kebab.disabled = G.isSystem || !DUP_GROUPS.length;
     if (!DUP_GROUPS.length) { el.style.display = 'none'; return; }
@@ -2341,6 +2487,7 @@
 
   function renderMissingBanner() {
     const el = byId('gd-missing-banner');
+    if (!el) return;   // a game's page: its rows carry the Missing badge, with no banner
     const kebab = byId('gd-kebab-missing');
     if (kebab) kebab.disabled = !MISSING_CHANNELS.length;
     if (!MISSING_CHANNELS.length) { el.style.display = 'none'; return; }
@@ -2810,20 +2957,30 @@
     const r = rowById(cid);
     if (!r) return;
     const items = [];
-    items.push({ act: 'details', label: 'Channel details' });
-    items.push({ act: 'retest', label: 'Test this feed now' });
-    if (!r.in_guide) items.push({ act: 'add-guide', label: 'Add to TV Guide' });
-    items.push({ act: 'group', label: 'Group with duplicates…' });
-    items.push({ sep: true });
-    // A stored group's member has its two switches in its own row, so the kebab carries
-    // no participation item: a third control writing the same columns from a third place
-    // is what the one-writer rule exists to prevent. The health check's own channel list
-    // keeps its toggle, which writes Channel.test_enabled through the job route.
-    if (!G.hasChannel) {
-      items.push({ act: 'toggle', label: r.disabled ? 'Enable here' : 'Disable here' });
-    }
-    if (!G.isSystem) {
-      items.push({ act: 'remove', label: 'Remove from group', danger: true });
+    if (isGame) {
+      // A game's page (mockup 77): no group to edit, so Preview, a test of this one channel as
+      // the game's check, and Wrong match for the game.
+      items.push({ act: 'details', label: 'Channel details' });
+      items.push({ act: 'preview', label: 'Preview' });
+      items.push({ act: 'game-test', label: 'Test this channel now' });
+      items.push({ sep: true });
+      items.push({ act: 'wrong', label: 'Wrong match…', danger: true });
+    } else {
+      items.push({ act: 'details', label: 'Channel details' });
+      items.push({ act: 'retest', label: 'Test this feed now' });
+      if (!r.in_guide) items.push({ act: 'add-guide', label: 'Add to TV Guide' });
+      items.push({ act: 'group', label: 'Group with duplicates…' });
+      items.push({ sep: true });
+      // A stored group's member has its two switches in its own row, so the kebab carries
+      // no participation item: a third control writing the same columns from a third place
+      // is what the one-writer rule exists to prevent. The health check's own channel list
+      // keeps its toggle, which writes Channel.test_enabled through the job route.
+      if (!G.hasChannel) {
+        items.push({ act: 'toggle', label: r.disabled ? 'Enable here' : 'Disable here' });
+      }
+      if (!G.isSystem) {
+        items.push({ act: 'remove', label: 'Remove from group', danger: true });
+      }
     }
 
     const menu = document.createElement('div');
@@ -2848,6 +3005,10 @@
 
   function rowAction(act, r) {
     if (act === 'details') { location.href = `/channels/${r.channel_id}`; return; }  // nav-ok: kebab menu item
+    // A game's page (dev/changelog/1888).
+    if (act === 'preview') { openLivePreview({ channelId: r.channel_id, channelName: r.channel_name }); return; }
+    if (act === 'game-test') { startGameTest([r.channel_id]); return; }
+    if (act === 'wrong') { askWrongMatch([r]); return; }
     if (act === 'group') {
       openGroupModal({
         channels: [{
@@ -3078,13 +3239,91 @@
       case 'stop': {
         const btn = el;
         if (btn) { btn.disabled = true; btn.textContent = 'Stopping…'; }
-        jsonFetch(jobApi('stop'), { method: 'POST' })
+        // A game's check stops through its own route, which stops only a check of this game.
+        jsonFetch(isGame ? G.stopUrl : jobApi('stop'), { method: 'POST' })
+          .then(() => { if (isGame) showToast('Stopping. The channel being checked is cut off, and the check ends there.'); })
           .catch(e => showActionError(e.message || 'Could not stop the run.'))
           .finally(() => setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = 'Stop'; } }, 3000));
         return;
       }
+      // A game's page (dev/changelog/1888): its own health check dialog, Wrong match, the
+      // league page's Record and Manage recording, and Make a channel group, each the
+      // function those surfaces already use (game-channels.js).
+      case 'run-game-check': openGameCheck(G.eventId); return;
+      case 'wrong-selected': closeSheet(); askWrongMatch(selectableVisible().filter(r => selected.has(r.channel_id))); return;
+      case 'undo-wrong': undoWrongMatch(); return;
+      case 'record': gameRecord(el, () => location.reload()); return;
+      case 'edit-rec': gameEditRecording(el); return;
+      case 'cancel-rec': gameCancelRecording(el, () => location.reload()); return;
+      case 'stop-rec': gameStopRecording(el, () => location.reload()); return;
+      case 'make-group': openMakeGroup(G.eventId); return;
       default: showToast(`No handler for "${act}" - that is a bug.`, { type: 'error' });
     }
+  }
+
+  // ── A game's page: Test selected and Wrong match (dev/changelog/1888) ──────
+  // Test selected is the game's own check over the picked channels, in the order a recording
+  // takes them (the "#" column; POST .../check with channel_ids); the page reloads onto the
+  // running check, as a group's Test selected reloads onto its run. A picked channel the check
+  // cannot take (switched off for health checks, its account blocked or off, no longer carrying
+  // the game) is left out, and the page says how many.
+  function startGameTest(ids) {
+    if (!ids.length) return Promise.resolve();
+    return jsonFetch(G.checkUrl, { method: 'POST', body: JSON.stringify({ channel_ids: ids }) })
+      .then((res) => {
+        const out = (res && res.left_out) || [];
+        if (out.length) {
+          showToastAfterLoad(`Checking ${counted(ids.length - out.length, 'channel')}. ` +
+            `${counted(out.length, 'picked channel')} could not be checked: switched off for health ` +
+            `checks, on an account that is blocked or switched off, or no longer carrying this ${ONE}.`,
+          { type: 'warning' });
+        }
+        reloading = true;
+        location.reload();
+      });
+  }
+
+  // Wrong match: every listing of this game on each channel, as the listings dialog's Wrong
+  // match marks a channel's (sports_match.mark_wrong()); the rows leave the list, and the
+  // message's Undo takes back the listings this mark changed (the server's match_ids), never
+  // one marked wrong before.
+  let lastWrong = null;
+  function askWrongMatch(rows) {
+    if (!rows.length) return;
+    const names = rows.map(r => `${r.channel_name} (${r.account_name})`);
+    confirmModal({
+      title: `Mark ${counted(rows.length, 'channel')} a wrong match?`,
+      message: `Their listings stop counting as ${G.groupName}: they leave this list, and a recording or a ` +
+        `sports channel never takes them for this ${ONE}.`,
+      list: names.slice(0, 8).concat(names.length > 8 ? [`and ${names.length - 8} more`] : []),
+      consequence: 'Nothing is recorded, cancelled or deleted. Undo puts them back, and so does Listings ' +
+        'on your guide, under Marked wrong.',
+      confirmLabel: 'Wrong match',
+      danger: true,
+    }).then((ok) => {
+      if (!ok) return;
+      const ids = rows.map(r => r.channel_id);
+      jsonFetch(G.wrongUrl, { method: 'POST', body: JSON.stringify({ channel_ids: ids }) })
+        .then((res) => {
+          lastWrong = { channels: ids.length, matchIds: (res && res.match_ids) || [] };
+          ids.forEach(id => selected.delete(id));
+          showToast(`Marked ${counted(ids.length, 'channel')} a wrong match for this ${ONE}. ` +
+            '<a href="#" data-act="undo-wrong">Undo</a>', { html: true, durationMs: 9000 });
+          refreshRows();
+        })
+        .catch(e => showToast(e.message || 'Could not mark them.', { type: 'error' }));
+    });
+  }
+
+  function undoWrongMatch() {
+    const last = lastWrong;
+    if (!last) return;
+    lastWrong = null;
+    hideToast();
+    if (!last.matchIds.length) { refreshRows(); return; }
+    jsonFetch(G.wrongUndoUrl, { method: 'POST', body: JSON.stringify({ match_ids: last.matchIds, wrong: false }) })
+      .then(() => { showToast(`${counted(last.channels, 'channel')} back in the list.`); refreshRows(); })
+      .catch(e => showToast(e.message || 'Could not undo it.', { type: 'error' }));
   }
 
   // ── Participation: the two switches, single and bulk ──────────────────────
@@ -3363,8 +3602,9 @@
       btn.title = running ? 'A health check is already running' : '';
       btn.innerHTML = n ? `${icon('test')} Test selected (${n})` : `${icon('test')} Test selected`;
     }
-    // The two bulk participation menus and Remove selected, which exist on any stored group.
-    ['gd-bulk-rec', 'gd-bulk-test', 'gd-bulk-remove'].forEach(id => {
+    // The two bulk participation menus and Remove selected, which exist on any stored group,
+    // and a game's page's Wrong match.
+    ['gd-bulk-rec', 'gd-bulk-test', 'gd-bulk-remove', 'gd-wrong-selected'].forEach(id => {
       const b = byId(id);
       if (b) b.disabled = n === 0;
     });
@@ -3378,10 +3618,23 @@
   // ── Live status polling ───────────────────────────────────────────────────
 
   function refreshRows() {
-    const url = api('detail-rows') + (G.jobId ? `?job_id=${G.jobId}` : '');
+    const url = isGame ? G.rowsUrl : api('detail-rows') + (G.jobId ? `?job_id=${G.jobId}` : '');
     return jsonFetch(url)
       .then(data => {
         ROWS = data.rows;
+        if (isGame) {
+          // A game's page: the rows, its pass and the bar, and nothing a group carries.
+          G.pass = data.pass;
+          COUNTS = data.counts;
+          ROW_TOTAL = data.total;
+          G.recordingIds = data.recording_ids || G.recordingIds;
+          const present = new Set(ROWS.map(r => r.channel_id));
+          Array.from(selected).forEach(id => { if (!present.has(id)) selected.delete(id); });
+          renderList();
+          renderSummary();
+          filterBar.render();
+          return;
+        }
         DUP_GROUPS = data.dup_groups;
         MISSING_CHANNELS = data.missing_channels;
         STRANDED = data.stranded || {};
@@ -3503,7 +3756,7 @@
       .then(r => r.json())
       .then(s => {
         testerStatus = s;
-        const isMine = s.is_running && s.current_job_id === G.jobId;
+        const isMine = isMineRun(s);
         updateHero(isMine);
         updateActionBarMsg(isMine);
         if (isMine) updateLog(s.logs || []);
@@ -3518,26 +3771,32 @@
           ? `${s.run_started_at}|${s.current_channel_id}|${s.current_test_started_at}` : null;
         const otherMoved = otherSig !== otherTestSig;
         otherTestSig = otherSig;
-        if (isMine || justFinished || otherMoved) refreshRows();
+        // A game's rows ask for a search each time (the star), so its own run re-reads them only
+        // when the run moves on to another channel or finishes one, not on every poll.
+        const mineSig = isMine ? `${s.run_started_at}|${s.current_channel_id}|${s.completed_channels}` : null;
+        const mineMoved = mineSig !== mineTestSig;
+        mineTestSig = mineSig;
+        if ((isMine && (!isGame || mineMoved)) || justFinished || otherMoved) refreshRows();
         // A run that STARTED while this page was open leaves the bar server-rendered from
         // the status it had then - the badge still says Scheduled and the action group
         // still offers Run rather than Stop. Only the message has an in-place updater, so
         // the rest needs the same reload the finish already takes. Guarded on jobStatus so
         // a page opened DURING a run (jobStatus already RUNNING) does not reload forever.
-        const justStarted = isMine && G.jobStatus !== 'RUNNING';
+        const ownRunning = isGame ? !!G.running : G.jobStatus === 'RUNNING';
+        const justStarted = isMine && !ownRunning;
         // The status badge and its action set are server-rendered per job status and have
         // no in-place JS updater, so a status that has moved on needs a full reload
         // rather than a table that quietly disagrees with the bar above it.
         if ((justFinished || justStarted) && !reloading) { reloading = true; location.reload(); return; }
         wasRunning = isMine;
         clearTimeout(pollTimer);
-        pollTimer = setTimeout(pollStatus, isMine ? 2000 : ((G.jobStatus === 'RUNNING' || otherSig !== null) ? 3000 : 15000));
+        pollTimer = setTimeout(pollStatus, isMine ? 2000 : ((ownRunning || otherSig !== null) ? 3000 : 15000));
       })
       .catch(() => { clearTimeout(pollTimer); pollTimer = setTimeout(pollStatus, 5000); });
   }
 
   setInterval(() => {
-    if (!testerStatus.is_running || testerStatus.current_job_id !== G.jobId) return;
+    if (!isMineRun(testerStatus)) return;
     const now = Date.now();
     if (testerStatus.current_phase === 'testing' && testerStatus.current_test_started_at) {
       byId('gd-hs-elapsed').textContent = fmtDur((now - new Date(testerStatus.current_test_started_at + 'Z').getTime()) / 1000);
@@ -3716,8 +3975,10 @@
       err.style.display = 'none';
       testSelected.disabled = true;
       testSelected.textContent = 'Starting…';
-      jsonFetch(jobApi('test-selected'), { method: 'POST', body: JSON.stringify({ channel_ids: ids }) })
-        .then(() => { reloading = true; location.reload(); })
+      // A game's page runs the game's check over every picked channel, filtered out of view or not.
+      (isGame ? startGameTest(ids)
+        : jsonFetch(jobApi('test-selected'), { method: 'POST', body: JSON.stringify({ channel_ids: ids }) })
+          .then(() => { reloading = true; location.reload(); }))
         .catch(e => {
           err.textContent = e.message || 'Request failed.';
           err.style.display = '';

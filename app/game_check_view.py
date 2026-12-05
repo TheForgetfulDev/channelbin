@@ -1,0 +1,134 @@
+"""A game's health check page (dev/changelog/1888, mockup 77): the channels carrying a game in the
+order a recording of it starts on them and moves along them, each with its latest result from any
+check (dev/changelog/1887's answer, as a channel group's page shows it), the game's last check of
+them and its progress while one runs. The page is the channel group page's Channels card in a mode
+of its own (templates/sports_game_check.html, static/js/group-detail.js's `isGame`); this module
+builds its rows and its head.
+
+A row's test is "this check's" when the game's check took it (ChannelTest.game_check_event_id);
+any other names its source. The bar is the game's last pass, read from what game_check keeps on
+the event as each turn ends. Must be called inside an app context."""
+from datetime import datetime
+
+from . import db
+from . import game_check as gc
+
+
+def _star(event_id: int, cfg: dict) -> dict:
+    """{channel id: 'record' | 'play' | 'both'}: the channel a recording of the game would start on
+    if it started now and the one its sports channel would play, from sports_view.channel_now(),
+    the answer Channel it would use gives (one search, whatever the count)."""
+    from .sports_view import channel_now
+    payload, status = channel_now(event_id, cfg)
+    if status != 200:
+        return {}
+    out = {}
+    for side, key in (('record', 'record'), ('play', 'play')):
+        ch = (payload.get(side) or {}).get('channel')
+        if ch:
+            out[ch['id']] = 'both' if ch['id'] in out else key
+    return out
+
+
+def rows(event, cfg: dict, now: datetime) -> dict:
+    """{'rows', 'total', 'counts'} for the game's check page and its live refresh: one row per
+    channel in the order a recording takes them (recorder.event_failover_channels()), the group
+    page's row shape (channel_tests._channel_result_row()) plus `order`, `best` (_star()) and
+    `group` (the channel group whose showing brought it in, else the first it is in). A fixed
+    handful of queries and one search, whatever the count."""
+    from .channel_tester import resolve_health_check_settings
+    from .database import Account, ChannelGroup, ChannelGroupMember
+    from .recorder import event_failover_channels
+    from .routes.channel_groups import test_source_map
+    from .routes.channel_tests import _channel_result_row
+    from .stream_tests import coverage
+    from .test_lookup import latest_finished_tests_by_channel
+    found = event_failover_channels(event, now=now, cfg=cfg)
+    channels = list(found.channels)
+    ids = [c.id for c in channels]
+    # Loaded up front and set on each channel, so a row's account is never a query of its own.
+    if ids:
+        from sqlalchemy.orm.attributes import set_committed_value
+        accounts = {a.id: a for a in Account.query.filter(
+            Account.id.in_({c.account_id for c in channels if c.account_id is not None}))}
+        for ch in channels:
+            set_committed_value(ch, 'account', accounts.get(ch.account_id))
+    groups = {}
+    if ids:
+        for cid, gid, name in (db.session.query(ChannelGroupMember.channel_id, ChannelGroup.id, ChannelGroup.name)
+                               .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
+                               .filter(ChannelGroupMember.channel_id.in_(ids))
+                               .order_by(ChannelGroupMember.group_id)):
+            groups.setdefault(cid, {'id': gid, 'name': name, 'url': f'/channel-groups/{gid}'})
+    latest = latest_finished_tests_by_channel(ids)
+    sources = test_source_map(latest, lambda t: t.game_check_event_id == event.id)
+    covered = coverage(channels, latest)
+    duration = resolve_health_check_settings(cfg.get('channel_testing', {}), None)['test_duration_seconds']
+    star = _star(event.id, cfg) if ids else {}
+    out = [_channel_result_row(ch, latest.get(ch.id), duration, {}, covered,
+                               order=n, best=star.get(ch.id), group=groups.get(ch.id),
+                               test_source=sources.get(ch.id), recording_enabled=False, test_enabled=False,
+                               disabled=False, in_guide=False, monitored=True, dup_role=None, tags=[],
+                               epg_channel_id=ch.epg_channel_id or '', lifecycle=None, lifecycle_date='',
+                               format_source=None, format_blocked=False, mismatch=False, is_best=False)
+           for n, ch in enumerate(channels, start=1)]
+    return {'rows': out, 'total': len(out)}
+
+
+#: The columns a game's check page offers, in their default order (mockup 77): the group page's,
+#: without its two participation switches, with Last checked last.
+COLUMNS = ['status', 'score', 'res', 'bitrate', 'shot', 'account', 'fps', 'audio', 'framePct', 'drops', 'tested']
+COLUMNS_OFF = ['fps', 'audio', 'framePct', 'drops']
+SECTIONS = ['summary', 'channels']
+
+
+def page_context(event, cfg: dict, now: datetime) -> dict:
+    """Everything templates/sports_game_check.html renders: the game, its league and its word for a
+    game, its rows and head, and the league page's Record / Manage recording for it."""
+    from flask import url_for
+    from .database import RecordingProfile, SportsLeague, UserPref
+    from .routes.recordings import read_section_pref
+    from .sports_data import event_game_name
+    from .sports_view import event_noun, game_record_row
+    from .tz_utils import format_local, get_display_tz, is_24h
+    import json
+    from .channel_tester import get_status
+    league = db.session.get(SportsLeague, event.league_id)
+    one = event_noun(league, event)
+    start = gc.game_start(event)
+    top = head(event, cfg, now)
+    # group-detail.js saves both under group_detail_*_<key>; this page's key is 'game'.
+    col_pref = db.session.get(UserPref, 'group_detail_columns_game')
+    return {
+        'event': event, 'league': league, 'one': one, 'game': event_game_name(event),
+        'start_label': format_local(start, 'day_datetime') if start else '',
+        'payload': rows(event, cfg, now), 'head': top,
+        # What the shared Channels card and live card read (channels/_check_*.html).
+        'is_game': True, 'is_stored': False, 'is_system': False,
+        '_live': top['running'] is not None, 'tester_status': get_status(),
+        'pass_json': pass_json(top['pass']), 'PASS': gc.PASS_STATES,
+        'record_row': game_record_row(event, league, one, now, get_display_tz(), is_24h()) if league else {},
+        'profiles': RecordingProfile.query.order_by(RecordingProfile.name).all(),
+        'columns': COLUMNS, 'columns_off': COLUMNS_OFF,
+        'column_pref': json.loads(col_pref.value) if col_pref and col_pref.value else None,
+        'sections': SECTIONS, 'section_pref': read_section_pref('group_detail_sections_game'),
+        'league_url': url_for('sports.league_page', league_id=league.id) if league else url_for('sports.sports_page'),
+    }
+
+
+def pass_json(view: dict) -> dict:
+    """game_check.pass_view()'s answer for the page's script: its times as UTC ISO strings, its
+    turns left out (the rows carry what the page draws from them, the bar its counts)."""
+    from .fmt_utils import iso_or_none
+    return {**{k: v for k, v in view.items() if k != 'turns'},
+            'started_at': iso_or_none(view['started_at']), 'ended_at': iso_or_none(view['ended_at'])}
+
+
+def head(event, cfg: dict, now: datetime) -> dict:
+    """The page's head: the game's last pass (game_check.pass_view()), its bar
+    (game_check.pass_counts()), the run holding the tester when it is this game's, and the
+    recordings of the game whose own check counts as this game's."""
+    held = gc.held_recording_ids(event)
+    live = gc.running_pass(event.id, held)
+    view = gc.pass_view(event, live is not None)
+    return {'pass': view, 'counts': gc.pass_counts(view['turns']), 'running': live, 'recording_ids': held}

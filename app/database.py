@@ -3122,6 +3122,11 @@ class ChannelTest(db.Model):
     # not a reuse of job_id (that means "belongs to an OnDemandTestJob").
     pre_check_recording_id = db.Column(db.Integer, db.ForeignKey('recordings.id'),
                                 nullable=True, index=True)
+    # The game whose health check ran this test (app/game_check.py, dev/changelog/1888): a
+    # person's check of it, the automatic one, or a recording's own check of its game. No
+    # foreign key: a game can be deleted before its tests, which stay the channel's history and
+    # are then named "a game's health check". NULL for every other test, and for any before it.
+    game_check_event_id = db.Column(db.Integer, nullable=True, index=True)
     test_started_at = db.Column(db.DateTime, nullable=False)   # naive UTC
     test_ended_at   = db.Column(db.DateTime)                   # naive UTC; null while in progress
     # COMPLETED | FAILED | CANCELLED - see TEST_STATUS_* above

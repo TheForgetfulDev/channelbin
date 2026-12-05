@@ -3010,7 +3010,7 @@ def _game_check_sweep_work():
             except Exception as exc:
                 log.exception('Game check sweep: event %d raised', event_id)
                 with _app.app_context():
-                    gc.note_event_pass(event_id, f'The check could not run: {exc}', None, manual=False)
+                    gc.note_event_pass(event_id, f'The check ended on an error: {exc}', None, manual=False)
                 continue
             if refusal is None:
                 continue
