@@ -326,6 +326,56 @@ class RemovalTakesTheSameGateTests(_Base):
         resp = self._remove(grp, chans[0])
         self.assertEqual(200, resp.status_code, _json(resp))
 
+    def _remove_many(self, group, channels, **extra):
+        body = {'channel_ids': [c.id for c in channels]}
+        body.update(extra)
+        return self.client.post(
+            f'/api/channel-groups/{group.id}/members/remove', json=body)
+
+    def test_removing_a_selection_that_holds_every_enabled_member_asks_first(self):
+        """Remove selected (dev/changelog/1886) is the easiest way there is to empty the
+        set: neither channel is the last alone, the two together are."""
+        from app import db
+        chans = [make_channel(self.acct, name=f'Feed {i}') for i in range(3)]
+        grp = make_group(name='G', members=chans, in_guide=True, recording=True,
+                         disabled=[chans[2].id])
+        db.session.commit()
+        resp = self._remove_many(grp, chans[:2])
+        self.assertEqual(409, resp.status_code, _json(resp))
+        self.assertEqual(2, len(_json(resp)['confirm_required']['losing']))
+        db.session.expire_all()
+        self.assertEqual(3, len(list(grp.memberships)), 'a refused removal removes nothing')
+
+        resp = self._remove_many(grp, chans[:2], confirm=True)
+        self.assertEqual(200, resp.status_code, _json(resp))
+        self.assertEqual(sorted(c.id for c in chans[:2]), sorted(_json(resp)['removed']))
+        self.assertTrue(_json(resp)['left_guide'])
+        db.session.expire_all()
+        self.assertEqual([chans[2].id], [m.channel_id for m in grp.memberships])
+        self.assertFalse(grp.in_guide)
+
+    def test_a_selection_leaving_an_enabled_member_behind_is_not_gated(self):
+        from app import db
+        chans = [make_channel(self.acct, name=f'Feed {i}') for i in range(3)]
+        grp = make_group(name='G', members=chans, in_guide=True, recording=True)
+        db.session.commit()
+        resp = self._remove_many(grp, chans[:2])
+        self.assertEqual(200, resp.status_code, _json(resp))
+        self.assertFalse(_json(resp)['left_guide'])
+
+    def test_a_running_recording_refuses_a_selection_even_confirmed(self):
+        from app import db
+        chans = [make_channel(self.acct, name=f'Feed {i}') for i in range(2)]
+        grp = make_group(name='G', members=chans, in_guide=True, recording=True)
+        make_recording(status='IN_PROGRESS', group_id=grp.id, channel_id=chans[0].id,
+                       name='The Game')
+        db.session.commit()
+        resp = self._remove_many(grp, chans, confirm=True)
+        self.assertEqual(409, resp.status_code, _json(resp))
+        self.assertIn('recording_in_progress', _json(resp))
+        db.session.expire_all()
+        self.assertEqual(2, len(list(grp.memberships)))
+
 
 class LiveRecordingRefusesOutrightTests(_Base):
     """§15.1. Scheduled and in-progress recordings are not the same thing."""

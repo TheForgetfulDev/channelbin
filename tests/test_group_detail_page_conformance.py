@@ -1051,7 +1051,7 @@ class GuideInvariantPageTests(unittest.TestCase):
         self.assertEqual(1, js.count('function confirmLastMember('))
         for fn, end in (('function changePart(', 'function bulkPart('),
                         ('function bulkPart(', '── Bulk selection'),
-                        ('function removeMember(', 'function pageAction('),
+                        ('function removeMembers(', 'function removeSelected('),
                         ('function submitDedup(', 'function openDedup()')):
             body = js[js.index(fn):js.index(end)]
             self.assertIn('handleInvariantError(', body,
@@ -1062,7 +1062,7 @@ class GuideInvariantPageTests(unittest.TestCase):
         to the user as a control that does nothing."""
         js = _read('static/js/group-detail.js')
         for call in ('changePart(cid, which, on, true)', 'bulkPart(which, on, true)',
-                     'removeMember(r, true)', 'submitDedup(removals, transfer, true)'):
+                     'removeMembers(rows, true)', 'submitDedup(removals, transfer, true)'):
             self.assertIn(call, js, f'{call} is how that path re-submits after the confirm')
 
     def test_the_guide_button_opens_the_walkthrough_rather_than_refusing(self):
@@ -1394,7 +1394,7 @@ class PhoneLayoutTests(unittest.TestCase):
         badge_fn = js[js.index('function statusBadge('):js.index('function scoreCell(')]
         self.assertIn("if (st === 'TESTING') return '<span class=\"badge b-running\">", badge_fn)
         self.assertNotIn('b-concat', badge_fn)
-        band_fn = js[js.index('function healthBand('):js.index('function partRow(')]
+        band_fn = js[js.index('function rowHealthClass('):js.index('function partRow(')]
         self.assertIn("case 'TESTING': return 'st-run';", band_fn)
 
     def test_no_participation_control_on_a_card_is_ever_disabled(self):
