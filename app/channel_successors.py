@@ -513,6 +513,11 @@ def replace(old, new, options, surface, *, cfg, link=None, health=None):
     # id a player has there keeps playing (DESIGN-output-feed.md 17.4).
     from .dynamic_categories import carry_member
     carry_member(old.id, new.id)
+    # Its answers keeping it off games go too, as a person's word about the channel that now
+    # stands in its place; the next match run marks the new channel's listings
+    # (channel_avoids.repoint, dev/changelog/1889).
+    from .channel_avoids import repoint
+    result['answers_moved'] = repoint(old.id, new.id)
 
     if CARRY_GUIDE in options:
         record(CARRY_GUIDE, _carry_guide(old, new, result))

@@ -1,6 +1,6 @@
 /* Drives the REAL Sports Schedules league page (static/js/sports.js over the markup the app rendered)
    in jsdom and prints what it observed as JSON: the listings dialog's closed groups, event channels, their
-   channel and account links, and Wrong match,
+   channel and account links, and Remove (which opens avoid-channel.js's dialog, stubbed here),
    and the Matching card's names, categories and skip words (mockups 51, 59). Called by
    tests/test_sports_league_matches.py, which owns every assertion - this file only reports. Faked:
    fetch (answers per request) and swapFromServer. The page also carries the shared record dialog
@@ -45,6 +45,8 @@ w.eval('window.SWAPS = 0; swapFromServer = function () { SWAPS += 1; return Prom
 w.eval(JS[1]);   // live-preview.js: the dialogs' Preview buttons (dev/changelog/1645)
 // game-channels.js's opener, which the league page loads: the carrying section's Channel list.
 w.eval('window.CHANNEL_LISTS = []; window.openGameChannels = function (id) { CHANNEL_LISTS.push(id); };');
+// avoid-channel.js's opener, which the league page loads: what Remove... hands the stop-using dialog.
+w.eval('window.REMOVES = []; window.removeFromGame = function (o) { REMOVES.push({ eventId: o.eventId, channelIds: o.channelIds, wording: o.wording }); };');
 w.eval(JS[2]);
 
 const click = async (el) => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await wait(); };
@@ -59,11 +61,11 @@ out.groups = groups().length;
 out.closed = groups().every((g) => !g.classList.contains('open')) && d.querySelectorAll('.modal:not([id]) .sp-group .sp-chan').length === 0;
 out.group_counts = groups().map((g) => g.querySelector('.sp-why strong').textContent);
 out.group_buttons = groups().map((g) => {
-  const b = g.querySelector('[data-wrong="1"]');
+  const b = g.querySelector('.sp-gact [data-remove]');
   return b ? { text: b.textContent.trim(), danger: b.classList.contains('btn-danger') } : null;
 });
 out.intro = d.querySelector('.modal:not([id]) .sp-dialog-body > .sp-intro').textContent.replace(/\s+/g, ' ');
-out.wrong_tip = groups()[0].querySelector('.sp-gact [data-wrong="1"]').dataset.tip;
+out.remove_tip = groups()[0].querySelector('.sp-gact [data-remove]').dataset.tip;
 // The sections (dev/changelog/1845): each heading with its count, and the carrying one's summary
 // line and Channel list.
 out.sections = Array.from(d.querySelectorAll('.modal:not([id]) section.sp-kind > .sp-h3')).map((h) => h.textContent.replace(/\s+/g, ' ').trim());
@@ -93,28 +95,28 @@ const linked = (row) => {
     account: pill && pill.textContent, account_href: pill && pill.getAttribute('href') };
 };
 out.channel_links = Array.from(groups()[0].querySelectorAll('.sp-chan')).map(linked);
-out.channel_buttons = Array.from(groups()[0].querySelectorAll('.sp-chan button[data-wrong]')).map((b) => ({
+out.channel_buttons = Array.from(groups()[0].querySelectorAll('.sp-chan button[data-remove]')).map((b) => ({
   text: b.textContent.trim(), plain: b.className === 'btn btn-sm' }));
-// Each channel's Preview (dev/changelog/1645): the channel id it would play, beside Wrong match.
+// Each channel's Preview (dev/changelog/1645): the channel id it would play, beside Remove.
 out.channel_previews = Array.from(groups()[0].querySelectorAll('.sp-chan [data-act="preview"]'))
   .map((b) => ({ channel: b.dataset.channel, name: b.dataset.name }));
-await click(groups()[0].querySelector('.sp-chan [data-wrong="1"]'));
+await click(groups()[0].querySelector('.sp-chan [data-remove]'));
 await wait(30);
-await click(groups()[0].querySelector('.sp-gact [data-wrong="1"]'));
+await click(groups()[0].querySelector('.sp-gact [data-remove]'));
 await wait(30);
-out.wrong_posts = sent((r) => r.method === 'POST' && /\/wrong$/.test(r.path));
+out.removes = w.REMOVES.slice();
 out.still_open_after_reload = groups()[0].classList.contains('open');
 const enames = () => Array.from(d.querySelectorAll('.modal:not([id]) .sp-ename'));
 out.names = enames().map((r) => ({ text: r.querySelector('.sp-cname').firstChild.textContent.trim(),
   why: r.querySelector('.sp-why').textContent, badge: (r.querySelector('.badge') || {}).textContent || null,
-  button: r.querySelector('button[data-wrong]').textContent.trim(),
+  button: r.querySelector('button[data-remove]').textContent.trim(),
   preview: (r.querySelector('[data-act="preview"]') || { dataset: {} }).dataset.channel || null }));
 out.name_links = enames().map(linked);
 out.names_heading = enames().length ? enames()[0].closest('section').querySelector('.sp-h3').textContent : null;
-const beforeName = requests.length;
-await click(enames()[0].querySelector('[data-wrong="1"]'));
+const beforeName = w.REMOVES.length;
+await click(enames()[0].querySelector('[data-remove]'));
 await wait(30);
-out.name_posts = requests.slice(beforeName).filter((r) => r.method === 'POST').map((r) => r.body);
+out.name_removes = w.REMOVES.slice(beforeName);
 await click(d.querySelector('.modal:not([id]) .modal-close'));
 await wait(30);
 out.swaps_after_close = w.SWAPS;

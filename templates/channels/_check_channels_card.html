@@ -1,7 +1,7 @@
 {#  The Channels card, shared by a channel group's page (channels/group_detail.html) and a game's
     health check page (sports_game_check.html, dev/changelog/1888); static/js/group-detail.js
     draws its table and cards. Context in: payload, is_stored, is_system and, on a game's page,
-    is_game, which has no channels to add and no participation switches, and adds Wrong match. #}
+    is_game, which has no channels to add and no participation switches, and adds Remove. #}
   {# Channels: one merged table. Each row is a member AND carries its latest test
      result; the caret opens that feed's stream-quality profile. Columns are
      facet-gated and user-customizable via the Columns popover. #}
@@ -88,10 +88,10 @@
         {% endif %}
         {% endif %}
         {% if is_game %}
-        {#- A channel whose screenshot shows it is not carrying the game is marked a wrong match
-            for it from here, as the listings dialog's Wrong match marks it (dev/changelog/1888). #}
-        <button class="btn btn-sm btn-danger" id="gd-wrong-selected" data-act="wrong-selected" disabled
-                data-tip="Wrong match.&#10;The selected channels' listings of this {{ one }} stop counting anywhere: this list, the count on the league page, the live airing, the guide's time, and anything that later uses this match, such as a recording's details or an auto-record rule. Nothing is recorded, cancelled or deleted, and Undo puts them back. Use it when a screenshot shows a channel is not carrying this {{ one }}.">Wrong match</button>
+        {#- A channel whose screenshot shows it is not carrying the game is taken off it from here,
+            through the same dialog as the listings' Remove (dev/changelog/1888, 1889). #}
+        <button class="btn btn-sm btn-danger" id="gd-remove-game-selected" data-act="remove-game-selected" disabled
+                data-tip="Remove from this {{ one }}.&#10;Asks why, and how far it goes: this {{ one }}, its league, its sport or every game. The selected channels' listings then count nowhere for those games: this list, the count on the league page, the live airing, the guide's time, Record and auto-record rules, the sports channel. Nothing is recorded, cancelled or deleted, and Undo on the channel's page puts them back. Use it when a screenshot shows a channel is not carrying this {{ one }}.">Remove&hellip;</button>
         {% endif %}
         <span class="gd-action-error" id="gd-bulk-error" style="display:none;"></span>
         <span class="text-muted small" id="gd-row-count" style="margin-left:auto;"></span>

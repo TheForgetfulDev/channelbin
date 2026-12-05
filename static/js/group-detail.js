@@ -1663,7 +1663,7 @@
       sheetRow('data-act="test-selected"', `Test the ${n} selected now`);
     if (isGame) {
       h += `<div class="gm-sheet-sec">This ${escHtml(ONE)}</div>` +
-        sheetRow('data-act="wrong-selected"', `Mark ${counted(n, 'channel')} a wrong match…`, null, true);
+        sheetRow('data-act="remove-game-selected"', `Remove ${counted(n, 'channel')} from this ${escHtml(ONE)}…`, null, true);
     }
     // Counted the way removeSelected() acts - the visible selection - so the row and the
     // confirm behind it name the same number.
@@ -2959,12 +2959,12 @@
     const items = [];
     if (isGame) {
       // A game's page (mockup 77): no group to edit, so Preview, a test of this one channel as
-      // the game's check, and Wrong match for the game.
+      // the game's check, and Remove from the game (the stop-using dialog, dev/changelog/1889).
       items.push({ act: 'details', label: 'Channel details' });
       items.push({ act: 'preview', label: 'Preview' });
       items.push({ act: 'game-test', label: 'Test this channel now' });
       items.push({ sep: true });
-      items.push({ act: 'wrong', label: 'Wrong match…', danger: true });
+      items.push({ act: 'remove-game', label: 'Remove…', danger: true });
     } else {
       items.push({ act: 'details', label: 'Channel details' });
       items.push({ act: 'retest', label: 'Test this feed now' });
@@ -3008,7 +3008,7 @@
     // A game's page (dev/changelog/1888).
     if (act === 'preview') { openLivePreview({ channelId: r.channel_id, channelName: r.channel_name }); return; }
     if (act === 'game-test') { startGameTest([r.channel_id]); return; }
-    if (act === 'wrong') { askWrongMatch([r]); return; }
+    if (act === 'remove-game') { removeFromThisGame([r]); return; }
     if (act === 'group') {
       openGroupModal({
         channels: [{
@@ -3246,12 +3246,11 @@
           .finally(() => setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = 'Stop'; } }, 3000));
         return;
       }
-      // A game's page (dev/changelog/1888): its own health check dialog, Wrong match, the
+      // A game's page (dev/changelog/1888): its own health check dialog, Remove, the
       // league page's Record and Manage recording, and Make a channel group, each the
       // function those surfaces already use (game-channels.js).
       case 'run-game-check': openGameCheck(G.eventId); return;
-      case 'wrong-selected': closeSheet(); askWrongMatch(selectableVisible().filter(r => selected.has(r.channel_id))); return;
-      case 'undo-wrong': undoWrongMatch(); return;
+      case 'remove-game-selected': closeSheet(); removeFromThisGame(selectableVisible().filter(r => selected.has(r.channel_id))); return;
       case 'record': gameRecord(el, () => location.reload()); return;
       case 'edit-rec': gameEditRecording(el); return;
       case 'cancel-rec': gameCancelRecording(el, () => location.reload()); return;
@@ -3261,7 +3260,7 @@
     }
   }
 
-  // ── A game's page: Test selected and Wrong match (dev/changelog/1888) ──────
+  // ── A game's page: Test selected and Remove (dev/changelog/1888, 1889) ──────
   // Test selected is the game's own check over the picked channels, in the order a recording
   // takes them (the "#" column; POST .../check with channel_ids); the page reloads onto the
   // running check, as a group's Test selected reloads onto its run. A picked channel the check
@@ -3283,47 +3282,16 @@
       });
   }
 
-  // Wrong match: every listing of this game on each channel, as the listings dialog's Wrong
-  // match marks a channel's (sports_match.mark_wrong()); the rows leave the list, and the
-  // message's Undo takes back the listings this mark changed (the server's match_ids), never
-  // one marked wrong before.
-  let lastWrong = null;
-  function askWrongMatch(rows) {
+  // Remove: the stop-using dialog asks why, and how far and over which copies to keep these
+  // channels off (avoid-channel.js, dev/changelog/1889); the rows that leave the game leave the
+  // list. Its Undo is on the channel's page and in the game's listings, under Removed.
+  function removeFromThisGame(rows) {
     if (!rows.length) return;
-    const names = rows.map(r => `${r.channel_name} (${r.account_name})`);
-    confirmModal({
-      title: `Mark ${counted(rows.length, 'channel')} a wrong match?`,
-      message: `Their listings stop counting as ${G.groupName}: they leave this list, and a recording or a ` +
-        `sports channel never takes them for this ${ONE}.`,
-      list: names.slice(0, 8).concat(names.length > 8 ? [`and ${names.length - 8} more`] : []),
-      consequence: 'Nothing is recorded, cancelled or deleted. Undo puts them back, and so does Listings ' +
-        'on your guide, under Marked wrong.',
-      confirmLabel: 'Wrong match',
-      danger: true,
-    }).then((ok) => {
-      if (!ok) return;
-      const ids = rows.map(r => r.channel_id);
-      jsonFetch(G.wrongUrl, { method: 'POST', body: JSON.stringify({ channel_ids: ids }) })
-        .then((res) => {
-          lastWrong = { channels: ids.length, matchIds: (res && res.match_ids) || [] };
-          ids.forEach(id => selected.delete(id));
-          showToast(`Marked ${counted(ids.length, 'channel')} a wrong match for this ${ONE}. ` +
-            '<a href="#" data-act="undo-wrong">Undo</a>', { html: true, durationMs: 9000 });
-          refreshRows();
-        })
-        .catch(e => showToast(e.message || 'Could not mark them.', { type: 'error' }));
+    removeFromGame({
+      eventId: G.eventId,
+      channelIds: rows.map(r => r.channel_id),
+      onDone: () => { rows.forEach(r => selected.delete(r.channel_id)); refreshRows(); },
     });
-  }
-
-  function undoWrongMatch() {
-    const last = lastWrong;
-    if (!last) return;
-    lastWrong = null;
-    hideToast();
-    if (!last.matchIds.length) { refreshRows(); return; }
-    jsonFetch(G.wrongUndoUrl, { method: 'POST', body: JSON.stringify({ match_ids: last.matchIds, wrong: false }) })
-      .then(() => { showToast(`${counted(last.channels, 'channel')} back in the list.`); refreshRows(); })
-      .catch(e => showToast(e.message || 'Could not undo it.', { type: 'error' }));
   }
 
   // ── Participation: the two switches, single and bulk ──────────────────────
@@ -3603,8 +3571,8 @@
       btn.innerHTML = n ? `${icon('test')} Test selected (${n})` : `${icon('test')} Test selected`;
     }
     // The two bulk participation menus and Remove selected, which exist on any stored group,
-    // and a game's page's Wrong match.
-    ['gd-bulk-rec', 'gd-bulk-test', 'gd-bulk-remove', 'gd-wrong-selected'].forEach(id => {
+    // and a game's page's Remove.
+    ['gd-bulk-rec', 'gd-bulk-test', 'gd-bulk-remove', 'gd-remove-game-selected'].forEach(id => {
       const b = byId(id);
       if (b) b.disabled = n === 0;
     });

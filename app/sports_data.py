@@ -1145,6 +1145,10 @@ def _prune(settings: dict, now: datetime):
         or_(SportsEvent.start_at < cutoff,
             and_(SportsEvent.start_at.is_(None), SportsEvent.local_date < cutoff.date()),
             SportsEvent.missing_since < now - timedelta(days=MISSING_KEEP_DAYS)))
+    # A game's answers go with it, since its id can be handed to the next game stored
+    # (dev/changelog/1889), and before its matches, so one reaching back is put back first.
+    from .channel_avoids import forget_events
+    forget_events([i for (i,) in old.with_entities(SportsEvent.id).all()])
     # A match goes with its event, rejected ones included (design 9).
     SportsMatch.query.filter(SportsMatch.event_id.in_(old.with_entities(SportsEvent.id).scalar_subquery())
                              ).delete(synchronize_session=False)
@@ -1456,6 +1460,9 @@ def delete_league(league_id: int) -> bool:
     SportsLeagueCategory.query.filter_by(league_id=league_id).delete(synchronize_session=False)
     from .sports_feed import delete_for_league
     delete_for_league(league_id)
+    # Its answers and its games' (dev/changelog/1889); a sport's or every game's outlive it.
+    from .channel_avoids import forget_league
+    forget_league(league_id)
     SportsMatch.query.filter(SportsMatch.event_id.in_(
         db.session.query(SportsEvent.id).filter(SportsEvent.league_id == league_id).scalar_subquery())
     ).delete(synchronize_session=False)
@@ -1694,8 +1701,8 @@ def _drop_link(recording_id: int, tsdb_event_id: int) -> str:
         db.session.rollback()
         return LINK_NONE
     add_recording_event(recording_id, RECORDING_SPORTS_REMOVED,
-                        detail=f'Its listing was marked a wrong match on the {row.league_name} page, so it is no '
-                               f'longer matched to TheSportsDB\'s event "{event_title(row)}".')
+                        detail=f'Its listing was taken off the game, so it is no longer matched to '
+                               f'TheSportsDB\'s event "{event_title(row)}".')
     db.session.delete(row)
     db.session.commit()
     return LINK_DROPPED

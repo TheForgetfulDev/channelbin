@@ -25,7 +25,7 @@ from ..accounts import (
 )
 from ..channel_groups import (clear_guide_listings_pins_on, group_channel_ids,
                               report_orphaned_guide_groups)
-from .. import channel_hiding, duplicate_streams, history_filter, pip_channels
+from .. import channel_avoids, channel_hiding, duplicate_streams, history_filter, pip_channels
 from ..config import load_config
 from ..db_utils import chunked, retry_on_locked
 from ..logo_cache import get_logo_cache_dir, resolve_logo_url
@@ -774,7 +774,7 @@ def _health_checks_for_channel(channel):
 # (dev/changelog/341 - mockup 16's order). The header, status bar and the Recovery
 # card are deliberately NOT in this set: they are alert-style chrome that must always
 # render, the same rule the group page applies to its warning banners.
-CHANNEL_DETAIL_SECTIONS = ('health', 'settings', 'whatson', 'guide', 'timeline', 'url',
+CHANNEL_DETAIL_SECTIONS = ('health', 'settings', 'games', 'whatson', 'guide', 'timeline', 'url',
                            'recordings', 'tests')
 
 # The "What's On" card is the TV Guide grid embedded as a single row, so it shares the
@@ -1050,6 +1050,11 @@ def channel_detail(channel_id):
     # browsers - the generic user-prefs row the group page already uses (DESIGN.md 3.11).
     sec_pref = db.session.get(UserPref, 'channel_detail_sections')
 
+    # The answers keeping it off games, and a -100 or a hide set from the stop-using dialog
+    # (dev/changelog/1889). None when nothing stands, and then the card is not drawn.
+    from ..tz_utils import get_display_tz, is_24h
+    kept_off = channel_avoids.channel_card(channel, get_display_tz(), is_24h())
+
     lifecycle_by_channel = _lifecycle_states_for_channels([channel], cfg)
     # Which check will test it next and when, for a channel no test has reached yet - so
     # "never tested" on a channel that is enrolled says what happens next rather than
@@ -1148,6 +1153,7 @@ def channel_detail(channel_id):
         duplicate_channels=duplicate_channels,
         duplicate_key=duplicate_key,
         stream_view=_stream_url_view(channel, cfg),
+        kept_off=kept_off,
         total_epg_count=total_epg_count,
         guide_source=guide_source,
         chan_epg_search_url=chan_epg_search_url,
@@ -1614,8 +1620,10 @@ def missing_delete():
                 EpgSourceAgreement.channel_id.in_(chunk)).delete(synchronize_session=False)
             db.session.query(EpgChannelStretch).filter(
                 EpgChannelStretch.channel_id.in_(chunk)).delete(synchronize_session=False)
-            # Channel ids are re-issued, so a match left behind would be inherited by the next
-            # channel to get this id (DESIGN-sports-data.md 9).
+            # Channel ids are re-issued, so a match or an answer left behind would be inherited
+            # by the next channel to get this id (DESIGN-sports-data.md 9, dev/changelog/1889).
+            # The answers first: one reaching other copies of the stream put back what it kept.
+            channel_avoids.forget_channels(chunk)
             db.session.query(SportsMatch).filter(
                 SportsMatch.channel_id.in_(chunk)).delete(synchronize_session=False)
             db.session.query(Channel).filter(

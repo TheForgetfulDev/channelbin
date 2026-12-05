@@ -4995,7 +4995,7 @@ def _roll_if_unresolved(session: RelaySession, tail: Optional[str]) -> None:
 #: The reasons a play leaves a channel that are a verdict on its feed, and so score the channel
 #: it leaves (health_score.apply_play_health_observation), as a recording's departure for the
 #: same verdict does. Every other end - the player leaving or idling, a recording taking the
-#: seat, a move by hand (HAND_MOVE_ADJUSTMENT), a shutdown - says nothing about the feed.
+#: seat, a move by hand (the person's answer, channel_avoids.act()), a shutdown - says nothing about the feed.
 FEED_VERDICTS = (REASON_NO_DATA, REASON_TOO_SLOW, REASON_REPLAYING, REASON_TOO_FAST,
                  REASON_VIDEO_STOPPED, REASON_PLACEHOLDER, REASON_FFMPEG_EXITED,
                  REASON_CONNECT_TIMEOUT)
@@ -5009,7 +5009,7 @@ CREDITED_ENDS = (REASON_CLIENT_GONE, REASON_CLIENT_TOO_SLOW, REASON_IDLE, REASON
                  REASON_DISABLED, REASON_TAKEN_OFF, REASON_STOPPED, REASON_ACCOUNT_OFF,
                  REASON_REPLACED, REASON_LOGIN_OFF, REASON_LINEUP, REASON_ACCOUNTS, REASON_CATEGORY_HIDDEN)
 #: The ends that credit nothing and are no verdict either: a move by hand (a person judged the
-#: channel, and HAND_MOVE_ADJUSTMENT says so), a shutdown (no database write in the signal
+#: channel, and the stop-using dialog keeps what they said), a shutdown (no database write in the signal
 #: handler), a play that never got going, the move or end that follows a verdict already scored,
 #: the ends of ChannelBin's own pictures, which are no channel's stream, and a burst bigger than
 #: the buffer, which cut the stream and is a cousin of the too-fast verdict.
@@ -5397,13 +5397,25 @@ def move_text(from_name: str, to_name: str, reason: str) -> str:
     return f'Moved from "{from_name}" to "{to_name}": "{from_name}" {_died_phrase(reason)}.'
 
 
-# What a move by hand did with the channel it left (MoveResult.outcome).
+# What a move by hand did with the channel it left (MoveResult.outcome), one per answer to the
+# stop-using dialog's "Keep it off" (app/channel_avoids.py, dev/changelog/1889).
 MOVE_ENDED = 'ended'              # nothing else would start, so the play ended; nothing written
 MOVE_TO_CARD = 'to_card'          # nothing else would start, so a picture-in-picture play shows its card
-MOVE_ADJUSTED = 'adjusted'        # moved, and the channel left now has HAND_MOVE_ADJUSTMENT
-MOVE_ALREADY = 'already'          # moved; the channel left already had it, so nothing was written
+MOVE_JUST_PLAY = 'just_play'      # moved; Just this play, so nothing was written
+MOVE_KEPT_OFF = 'kept_off'        # moved, and an answer keeps the channel left off games
+MOVE_ADJUSTED = 'adjusted'        # moved, and the chosen copies now have channel_avoids.LAST_ADJUSTMENT
+MOVE_ALREADY = 'already'          # moved; every chosen copy already had it, so nothing was written
+MOVE_HIDDEN = 'hidden'            # moved, and the chosen copies are hidden by hand
 MOVE_CHANNEL_GONE = 'channel_gone'    # moved; the channel left is no longer in the database
-MOVE_UNSAVED = 'unsaved'          # moved, but the adjustment could not be written (`error`)
+MOVE_UNSAVED = 'unsaved'          # moved, but the answer could not be written (`error`)
+
+
+class MoveAnswer:
+    """The stop-using dialog's answer for a move: one of channel_avoids.KEEPS, which copies
+    (channel_avoids.REACHES), why and the reminder."""
+
+    def __init__(self, choice: str, reach: str, reason: str, note: str = ''):
+        self.choice, self.reach, self.reason, self.note = choice, reach, reason, note
 
 
 class MoveResult:
@@ -5411,35 +5423,26 @@ class MoveResult:
     MOVE_ENDED), and one of the MOVE_* outcomes above."""
 
     def __init__(self, from_id: int, from_name: str, to_name: str, outcome: str, error: str = '',
-                 copies_marked: int = 0):
+                 copies_marked: int = 0, kept_off: str = '', deferred=()):
         self.from_id, self.from_name, self.to_name = from_id, from_name, to_name
         self.outcome, self.error = outcome, error
-        #: How many other rows of the left channel's provider stream were given the adjustment
-        #: by this move (_avoid_left_channel).
+        #: How many other rows of the left channel's provider stream were given the adjustment or
+        #: hidden by this move (_avoid_left_channel).
         self.copies_marked = copies_marked
+        #: For MOVE_KEPT_OFF, what it is kept off ("Every NHL game"), as the dialog said it.
+        self.kept_off = kept_off
+        #: For MOVE_HIDDEN, the names of the hidden rows that stay visible while they are in the
+        #: TV Guide or a channel group.
+        self.deferred = list(deferred)
 
 
-#: The score adjustment a move by hand writes on the channel it leaves: the lowest there is, so
-#: every ranking that reads the score tries it last until a person sets it back on its page. A
-#: ranking, not a filter: with nothing else left it is still used.
-HAND_MOVE_ADJUSTMENT = -100
-HAND_MOVE_NOTE = ('An IPTV player was moved off this channel by hand, from Watching now. Set the '
-                  'score adjustment back to 0 in Settings on this page to rank it normally again.')
-
-
-def hand_move_copy_note(from_name: str) -> str:
-    """The adjustment note on a copy of the stream a move by hand left."""
-    return (f'An IPTV player was moved by hand off "{from_name}", another copy of this provider '
-            f'stream, from Watching now. Set the score adjustment back to 0 in Settings on this '
-            f'page to rank it normally again.')
-
-
-def move_by_hand(session_id: str) -> MoveResult:
+def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None) -> MoveResult:
     """Take a live play off the channel it is playing and onto the next best one that plays what
     it asked for, as a failover does, at a person's word from Watching now (dev/changelog/1675).
-    The channel it leaves is never returned to for the rest of the play (failed_ids), and gets
-    HAND_MOVE_ADJUSTMENT, so a new play, a recording and a group's ranking all try it last
-    until the adjustment is set back. Needs an app context.
+    The channel it leaves is never returned to for the rest of the play (failed_ids), and
+    `answer`, the stop-using dialog's, says what else is kept (_avoid_left_channel,
+    dev/changelog/1889); None keeps nothing more, as Just this play. An answer that cannot be
+    kept is refused before anything moves. Needs an app context.
 
     Raises FeedRefused, with the play left exactly as it was, when there is nowhere to go: a
     single channel, ChannelBin's own picture, a play already changing what it plays, or no
@@ -5458,6 +5461,13 @@ def move_by_hand(session_id: str) -> MoveResult:
                           f'itself when it drops.', 409)
     if offer != MOVE_OFFERED:
         raise ValueError(f'Unknown move offer "{offer}"')
+    if answer is not None:
+        from .channel_avoids import AvoidRefused, SOURCE_MOVE, check
+        try:
+            answer.note = check(answer.choice, answer.reach, answer.reason, answer.note, SOURCE_MOVE,
+                                session.event_id is not None)
+        except AvoidRefused as exc:
+            raise FeedRefused(exc.message, exc.status) from exc
     busy = FeedRefused('That play is changing channel right now. Try again in a moment.', 409)
     if session.app is None or not session._swap_lock.acquire(blocking=False):
         raise busy
@@ -5473,12 +5483,21 @@ def move_by_hand(session_id: str) -> MoveResult:
         if not free:
             raise busy
         from_id, from_name = session.channel_id, session.channel_name
+        # An answer kept for every copy of the stream says the stream itself is not wanted, so the
+        # play does not move to another account's copy of it either (dev/changelog/1889): the
+        # copies join the channels it never returns to, and leave again if the move is refused.
+        avoided = _copies_avoided(from_id, answer)
+        with _lock:
+            added = avoided - session.failed_ids
+            session.failed_ids |= added
         try:
             _next_channel_or_refuse(session)
             # The channel _failover() returns belongs to a session it has closed: the play's
             # own fields carry the name.
             moved = _failover(session, REASON_MOVED_BY_HAND, '') is not None
         except FeedRefused:
+            with _lock:
+                session.failed_ids -= added
             raise
         except Exception as exc:                        # noqa: BLE001 - one play, never left half-moved
             if session.proc is not None:
@@ -5497,7 +5516,18 @@ def move_by_hand(session_id: str) -> MoveResult:
         session._swap_lock.release()
     if not moved:
         return MoveResult(from_id, from_name, '', MOVE_TO_CARD if session.live and session.on_card else MOVE_ENDED)
-    return _avoid_left_channel(from_id, from_name, session.channel_name, session.channel_id)
+    return _avoid_left_channel(from_id, from_name, session.channel_name, session.channel_id,
+                               answer, session.event_id)
+
+
+def _copies_avoided(from_id: int, answer: Optional[MoveAnswer]) -> set:
+    """The other rows of the stream a move leaves that its answer covers: every copy for an answer
+    kept for every copy (anything but Just this play), none otherwise."""
+    from .channel_avoids import KEEP_PLAY, REACH_STREAM
+    if answer is None or answer.choice == KEEP_PLAY or answer.reach != REACH_STREAM:
+        return set()
+    from .duplicate_streams import same_stream_ids
+    return set(same_stream_ids(from_id))
 
 
 def _next_channel_or_refuse(session: RelaySession) -> None:
@@ -5525,55 +5555,67 @@ def _next_channel_or_refuse(session: RelaySession) -> None:
                           f'which has no connection free right now. {stays}', 409)
 
 
-def _avoid_left_channel(from_id: int, from_name: str, to_name: str,
-                        to_id: Optional[int] = None) -> MoveResult:
-    """Write HAND_MOVE_ADJUSTMENT on the channel a move by hand left, and on every other row of
-    its provider stream (duplicate_streams.same_stream_ids): they are one feed, so a group, a
-    recording and a plain channel's own copies all try them last too. The one the play is on
-    now (`to_id`) is left alone - nobody has said that one is bad, and a move off it marks it
-    then (dev/changelog/1876). The play has already moved, so a write that fails is said in the
-    result and the log, never raised."""
+def _avoid_left_channel(from_id: int, from_name: str, to_name: str, to_id: Optional[int] = None,
+                        answer: Optional[MoveAnswer] = None, event_id: Optional[int] = None) -> MoveResult:
+    """Write the dialog's answer for the channel a move by hand left (channel_avoids.act()): Just
+    this play writes nothing; a game, league, sport or every-game scope keeps an answer on the play's
+    game; Try it last everywhere gives the chosen copies the -100 adjustment; Hide it everywhere
+    hides them. Every copy of the stream, or the row left alone, by the answer's reach. An answer
+    for every copy kept the play off every copy (_copies_avoided), so the row it is on now
+    (`to_id`) is never one it covers; `skip` keeps the -100 and the hide off that row besides.
+    The play has already moved, so a write that fails is said in the result and the log, never
+    raised. A kept answer queues a match run, as Remove does."""
     from sqlalchemy.exc import SQLAlchemyError
     from . import db
-    from .database import Channel
+    from . import channel_avoids
+    from .database import Channel, SportsEvent
     from .db_utils import retry_on_locked
-    from .duplicate_streams import same_stream_ids
-    from .health_score import set_manual_adjustment
+
+    if answer is None or answer.choice == channel_avoids.KEEP_PLAY:
+        return MoveResult(from_id, from_name, to_name, MOVE_JUST_PLAY)
 
     @retry_on_locked()
-    def _adjust_and_commit():
-        channel = db.session.get(Channel, from_id)
-        if channel is None:
-            return MOVE_CHANNEL_GONE, 0
-        copy_ids = sorted(same_stream_ids(from_id) - {to_id})
-        copies = Channel.query.filter(Channel.id.in_(copy_ids)).all() if copy_ids else []
-        marked = 0
-        for copy in copies:
-            if (copy.manual_health_adjustment or 0) == HAND_MOVE_ADJUSTMENT:
-                continue
-            marked += set_manual_adjustment(
-                copy, HAND_MOVE_ADJUSTMENT, hand_move_copy_note(from_name),
-                why=f'an IPTV player was moved by hand off "{from_name}", another copy of its '
-                    f'provider stream, from Watching now',
-                extra={'cause': 'hand_move', 'copy_of': from_id})
-        outcome = MOVE_ALREADY
-        if (channel.manual_health_adjustment or 0) != HAND_MOVE_ADJUSTMENT:
-            set_manual_adjustment(channel, HAND_MOVE_ADJUSTMENT, HAND_MOVE_NOTE,
-                                  why='an IPTV player was moved off it by hand, from Watching now',
-                                  extra={'cause': 'hand_move'})
-            outcome = MOVE_ADJUSTED
-        if outcome == MOVE_ADJUSTED or marked:
-            db.session.commit()
-        return outcome, marked
+    def _keep_and_commit():
+        if db.session.get(Channel, from_id) is None:
+            return None, None
+        event = db.session.get(SportsEvent, event_id) if event_id is not None else None
+        if event is None and answer.choice in channel_avoids.AVOID_SCOPES:
+            # The play's game was pruned while it played: there is no game left to keep it off.
+            raise channel_avoids.AvoidRefused('Its game is no longer stored.', 409)
+        done = channel_avoids.act(answer.choice, [from_id], answer.reach, answer.reason, answer.note,
+                                  channel_avoids.SOURCE_MOVE, event=event, skip=() if to_id is None else (to_id,),
+                                  where='Watching now')
+        label = ''
+        if answer.choice in channel_avoids.AVOID_SCOPES:
+            ctx = channel_avoids.game_context(event)
+            label = channel_avoids.scope_label(answer.choice, game_name=ctx['name'], league_name=ctx['league'],
+                                               league_sport=ctx['sport'] or None, sport=ctx['sport'], one=ctx['one'])
+        db.session.commit()
+        return done, label
 
     try:
-        outcome, marked = _adjust_and_commit()
-    except SQLAlchemyError as exc:
+        done, label = _keep_and_commit()
+    except (SQLAlchemyError, channel_avoids.AvoidRefused) as exc:
         db.session.rollback()
-        log.exception('Channel %d: the play moved off it, but its score adjustment could not be '
-                      'written', from_id)
-        return MoveResult(from_id, from_name, to_name, MOVE_UNSAVED, error=str(exc))
-    return MoveResult(from_id, from_name, to_name, outcome, copies_marked=marked)
+        log.exception('Channel %d: the play moved off it, but its answer could not be written', from_id)
+        return MoveResult(from_id, from_name, to_name, MOVE_UNSAVED,
+                          error=getattr(exc, 'message', None) or str(exc))
+    if done is None:
+        return MoveResult(from_id, from_name, to_name, MOVE_CHANNEL_GONE)
+    if done.answers:
+        # A kept answer rejects listings, which can move a game's start, first airing and trust.
+        from .scheduler import queue_sports_match
+        queue_sports_match(reason='a move kept a channel off games')
+    if answer.choice in channel_avoids.AVOID_SCOPES:
+        return MoveResult(from_id, from_name, to_name, MOVE_KEPT_OFF, kept_off=label)
+    if answer.choice == channel_avoids.KEEP_LAST:
+        outcome = MOVE_ADJUSTED if done.touched else MOVE_ALREADY
+        return MoveResult(from_id, from_name, to_name, outcome,
+                          copies_marked=sum(1 for i in done.touched if i != from_id))
+    if answer.choice == channel_avoids.KEEP_HIDE:
+        return MoveResult(from_id, from_name, to_name, MOVE_HIDDEN,
+                          copies_marked=sum(1 for i in done.touched if i != from_id), deferred=done.deferred)
+    raise ValueError(f'Unknown keep choice "{answer.choice}"')
 
 
 def _moves_note(session: 'RelaySession') -> str:

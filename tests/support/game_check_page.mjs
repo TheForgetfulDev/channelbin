@@ -19,6 +19,17 @@ const META = JSON.parse(read('meta.json'));
 const SKIP = new Set(['guide.js', 'live-preview.js', 'check-modal.js', 'schedule-fields.js', 'group-modal.js',
   'group-create-flow.js']);
 
+// What the stop-using dialog is told about the picked channel (avoid-channel.js, dev/changelog/1889).
+const REMOVE_OPTIONS = {
+  success: true,
+  game: { id: 1, name: 'Harborview Gulls at Ironvale Bears', league: 'Pretend Football League', league_id: 1,
+    sport: 'Pretend Ball', one: 'game', league_one: 'game', leagues: ['Pretend Football League'] },
+  streams: [{ channel_id: META.done.channel_ids[1], name: 'Bravo West',
+    copies: [{ account: { id: 1, name: 'Account One', color: null }, channel_ids: [META.done.channel_ids[1]], held: false }] }],
+  reasons: [{ code: 'wrong_game', label: 'Not this game', sub: 'The listing names this game.', reach: 'stream' },
+    { code: 'other', label: 'Something else', sub: 'Say what in the reminder.', reach: 'one' }],
+};
+
 function boot(page) {
   const html = read(`${page}.html`);
   const rows = JSON.parse(read(`${page}-rows.json`));
@@ -43,7 +54,8 @@ function boot(page) {
         let body = { success: true };
         if (url.includes('/check/rows')) body = rows;
         else if (url.includes('/channel-tests/status')) body = META[page].status;
-        else if (url.includes('/wrong-channels')) body = { success: true, changed: 1, match_ids: [4242] };
+        else if (url.includes('/remove-options')) body = REMOVE_OPTIONS;
+        else if (url.endsWith('/remove')) body = { success: true, answer_ids: [77], deferred: [] };
         return Promise.resolve({
           ok: true, status: 200, statusText: '',
           headers: { get: () => 'application/json' },
@@ -122,11 +134,11 @@ result.done = await run('done', {
     c.click(btn);
     await c.settle();
   },
-  wrong_match: async (c, obs) => {
+  remove: async (c, obs) => {
     c.d.querySelectorAll('input[data-sel]:checked').forEach((b) => { b.checked = false; b.dispatchEvent(new c.w.Event('change', { bubbles: true })); });
     c.click(c.d.getElementById('gd-clear-selection'));
     await c.settle();
-    const btn = c.d.getElementById('gd-wrong-selected');
+    const btn = c.d.getElementById('gd-remove-game-selected');
     obs.disabled_before = btn.disabled;
     c.select([B]);
     obs.disabled_after = btn.disabled;
@@ -134,11 +146,18 @@ result.done = await run('done', {
     await c.settle();
     const m = c.top();
     obs.dialog = m ? { title: text(m.querySelector('.modal-head h2')), body: text(m.querySelector('.modal-body')),
-      buttons: Array.from(m.querySelectorAll('.modal-foot .btn')).map(text) } : null;
-    if (m) { c.click(Array.from(m.querySelectorAll('.modal-foot .btn')).pop()); await c.settle(); }
+      buttons: Array.from(m.querySelectorAll('.modal-foot .btn')).map(text),
+      note: text(m.querySelector('.modal-foot-note')) } : null;
+    if (m) {
+      const reason = m.querySelector('select[data-av="reason"]');
+      reason.value = 'wrong_game';
+      reason.dispatchEvent(new c.w.Event('change', { bubbles: true }));
+      obs.what = text(m.querySelector('[data-av-what]'));
+      c.click(Array.from(m.querySelectorAll('.modal-foot .btn')).pop());
+      await c.settle();
+    }
     obs.toast = text(c.d.getElementById('app-toast'));
-    const undo = c.d.querySelector('#app-toast [data-act="undo-wrong"]');
-    if (undo) { c.click(undo); await c.settle(); }
+    obs.open_after = !!c.top();
   },
   row_menu: async (c, obs) => {
     c.click(c.d.querySelector(`[data-rowmenu="${A}"]`));

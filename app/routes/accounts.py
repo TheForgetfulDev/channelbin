@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from flask import (Blueprint, render_template, request, redirect, url_for, flash, current_app,
                    abort, jsonify)
 
-from .. import channel_hiding, db, duplicate_streams, pip_channels
+from .. import channel_avoids, channel_hiding, db, duplicate_streams, pip_channels
 from ..accounts import (NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_MPEGTS_LIVE,
                         coerce_normalization_mode, global_normalization_mode,
                         norm_mode_example, norm_mode_label, normalize_url_with_mode,
@@ -1099,6 +1099,9 @@ def _delete_account_and_jobs(account_id):
         # Not cascaded either, and channel ids are re-issued (DESIGN-sports-data.md 9): a
         # match goes, and a finished recording, its segments and a group's events lose the id.
         for chunk in chunked(channel_ids, _DELETE_CHUNK_SIZE):
+            # An answer keeping a channel off games goes with it, first, so one reaching other
+            # copies of the stream puts back what it kept there (dev/changelog/1889).
+            channel_avoids.forget_channels(chunk)
             SportsMatch.query.filter(SportsMatch.channel_id.in_(chunk)).delete(synchronize_session=False)
             detach_channel_references(chunk, pip_rows=pip_rows)
         # hidden-recompute-ok: the cascade takes memberships only of channels it deletes

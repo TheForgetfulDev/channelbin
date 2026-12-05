@@ -332,7 +332,7 @@ class PageTests(_Case):
         ch = seed.make_channel(self.account)
         self.match(self.event(), ch, rejected_at=KICKOFF)
         rec = self.recording(ch)
-        self.assertIn('marked a wrong match on the Pretend Football League page', self.page(rec))
+        self.assertIn('Its listing was taken off the game, so it is not linked to a Pretend Football League event.', self.page(rec))
 
 
 class NfoTests(_Case):

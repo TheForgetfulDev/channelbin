@@ -322,7 +322,8 @@ class MoveByHandTests(_PipPlay):
         s = self.only_session()
         self.assertTrue(wait_for(lambda: s.state == feed.STATE_STREAMING))
         with mock.patch.object(feed, '_launch', side_effect=feed.FeedRefused('will not start', 500)):
-            resp = self.client.post(f'/api/iptv-output/plays/{s.id}/move')
+            resp = self.client.post(f'/api/iptv-output/plays/{s.id}/move',
+                                    json={'keep': 'play', 'reach': 'one', 'reason': 'picture'})
         self.assertEqual(resp.status_code, 409)
         self.assertIn('showing its card', resp.get_json()['error'])
         self.assertNotIn('ended', resp.get_json()['error'])

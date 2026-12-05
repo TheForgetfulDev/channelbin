@@ -166,7 +166,8 @@ and hands them to whatever you already use to watch them.
   in your own timezone. Schedule data comes from [TheSportsDB](https://www.thesportsdb.com/); ChannelBin
   fetches it for you, slowly and only for what you follow, and ships none of it.
 - Each game is matched to the listings in your own guide that carry it, with the reason for every
-  match and a Wrong match button, so a league's page says where a game is on and lets you record it
+  match and a Remove button that asks why and how far (this game, its league, its sport or every
+  game), so a league's page says where a game is on and lets you record it
   from there. A recording of a matched game says what it is, and can take the event's poster and its
   league, teams, venue and date in its file name.
 - An auto-record rule can name a league or a team: it then shows the games it expects, records each

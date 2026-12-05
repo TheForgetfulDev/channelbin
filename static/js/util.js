@@ -1020,6 +1020,10 @@ function bindHistoryChips(selector, { after = null } = {}) {
   // is known only by where it entered; the rebuilt anchor may not cover that point.
   document.addEventListener('mousemove', (e) => { pointer = { x: e.clientX, y: e.clientY }; }, { passive: true });
   document.addEventListener('scroll', hide, true);
+  // A dialog opening closes the open tip (wireModal): on a phone a tap is what opens a tip, so
+  // the tap on the button that opened the dialog left its tip standing over the dialog
+  // (dev/docs/BUGS.md 2026-12-05 @ 12:58:37 AM, dev/changelog/1889).
+  window.hideTip = hide;
   // A mouse press on the anchor closes its tip, the way a native title does: the Readiness
   // card's "Run 4 more checks" kept its long tip open over the rows the run was rewriting
   // (dev/changelog/1292). Mouse only - a tap is how a phone opens a tip in the first place.
@@ -1257,6 +1261,7 @@ function wireModal(overlay, { dismissable = true, onClose = null, persistent = f
   };
   const open = () => {
     if (!persistent && !overlay.isConnected) return;
+    if (window.hideTip) window.hideTip();
     if (persistent) overlay.style.display = 'flex';
     if (dismissable) document.addEventListener('keydown', onKey);
     syncScrollLock();

@@ -803,6 +803,41 @@ tr.cd-inherited td { background: var(--bg2); }
     </div>
   </div>
 
+  {# Kept off games: the answers given with Remove on a game or Move on Watching now, and a -100
+     or a hide set from that dialog (app/channel_avoids.py::channel_card, dev/changelog/1889).
+     Drawn only when something stands. An answer that reaches this channel only through another
+     account's copy is dimmed, as an inactive row is. #}
+  {% if kept_off %}
+  <div class="card kept-off" data-section="games" id="cd-games">
+    <div class="card-head"><h2>Kept off games</h2></div>
+    <div class="card-body">
+      <p class="card-note">Answers you gave with Remove on a game or Move on Watching now. While one stands, ChannelBin takes none of those games from this channel, and its listings of them count nowhere.</p>
+      {% if kept_off.rows %}
+      <div class="table-scroll"><table class="tbl tbl-cards">
+        <thead><tr><th>Why</th><th>Kept off</th><th class="tip-plain" data-tip="Copies.&#10;The same provider stream on your other accounts. An answer set on every copy shows on each copy's page.">Copies</th><th>Set</th><th></th></tr></thead>
+        <tbody>
+        {% for a in kept_off.rows %}
+          <tr{% if not a.here %} class="kept-other"{% endif %}>
+            <td data-label="Why"><strong>{{ a.reason_label }}</strong>{% if a.note %}<div class="text-muted small">"{{ a.note }}"</div>{% endif %}</td>
+            <td data-label="Kept off">{{ a.kept_off }}</td>
+            <td data-label="Copies">{{ a.which }}</td>
+            <td data-label="Set" class="text-muted small">{{ a.set }}</td>
+            <td class="c-actions"><button class="btn btn-sm" data-act="undo-avoid" data-id="{{ a.id }}" data-wide="{{ '1' if a.wide else '0' }}" data-reason="{{ a.reason_label }}" data-kept="{{ a.kept_off }}">Undo</button></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% endif %}
+      {% if kept_off.last %}
+      <p class="card-note">Its score adjustment is -100, set with Try it last everywhere ("{{ kept_off.last.reason_label }}"{% if kept_off.last.note %}, "{{ kept_off.last.note }}"{% endif %}). Channel groups, games and recordings try it last. <a href="#" data-act="settings" data-focus="health">Edit settings</a> to set it back.</p>
+      {% endif %}
+      {% if kept_off.hidden %}
+      <p class="card-note">Hidden with Hide it everywhere ("{{ kept_off.hidden.reason_label }}"{% if kept_off.hidden.note %}, "{{ kept_off.hidden.note }}"{% endif %}): out of search, the pickers and every game, and listed with your hidden channels. Un-hide channel in the page's menu brings it back to search and the pickers; Undo on its Every game of every sport row puts it back in games.</p>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+
   {# What's On: one guide row for this channel. #}
   <div class="card" data-section="whatson">
     <div class="card-head">

@@ -1795,7 +1795,7 @@ class OneChannelCountTests(MatchCase):
         counts = sports_match.game_counts([event.id], NOW)[event.id]
         found = sports_match.listing_sections(event.id, None, False, NOW)
         self.assertEqual((counts['carrying'], counts['wrong'], found['counts']['carrying']), (1, 1, 1))
-        self.assertEqual([c['channel_id'] for g in found['wrong'] for c in g['channels']], [on_time[1].id])
+        self.assertEqual([r['channel_id'] for r in found['removed']], [on_time[1].id])
         self.assertEqual(sum(found['counts'].values()), counts['channels'])
 
     def test_names_strong_on_fewer_channels_beat_names_weak_on_more(self):
@@ -2080,8 +2080,8 @@ class ProviderStreamCountTests(MatchCase):
                 m.rejected_at = NOW
         db.session.commit()
         found = sports_match.listing_sections(self.event.id, None, False, NOW)
-        wrong_rows = [c for g in found['wrong'] for c in g['channels']]
-        self.assertEqual((len(wrong_rows), found['wrong_every']), (1, 1))
+        wrong_rows = found['removed']
+        self.assertEqual((len(wrong_rows), found['removed_every']), (1, 1))
         self.assertEqual(len(wrong_rows[0]['copies']), 3)
 
     def test_the_cell_counts_streams(self):

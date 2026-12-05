@@ -163,8 +163,6 @@ window.GROUP_DETAIL = {
   rowsUrl: {{ url_for('sports.game_check_rows', event_id=event.id) | tojson }},
   stopUrl: {{ url_for('sports.stop_game_check', event_id=event.id) | tojson }},
   checkUrl: {{ url_for('sports.check_event_channels', event_id=event.id) | tojson }},
-  wrongUrl: {{ url_for('sports.mark_wrong_channels', event_id=event.id) | tojson }},
-  wrongUndoUrl: {{ url_for('sports.mark_wrong', event_id=event.id) | tojson }},
   dupGroups: [],
   missingChannels: [],
   stranded: {},
@@ -185,5 +183,6 @@ window.onScheduleSaved = () => { location.reload(); };
 <script src="{{ url_for('static', filename='js/group-create-flow.js') }}"></script>
 <script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
+<script src="{{ url_for('static', filename='js/avoid-channel.js') }}"></script>
 <script src="{{ url_for('static', filename='js/group-detail.js') }}"></script>
 {% endblock %}

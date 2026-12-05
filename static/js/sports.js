@@ -1,7 +1,7 @@
 /* The Sports Schedules pages (templates/sports.html, sports_league.html, mockup 50,
    dev/docs/DESIGN-sports-data.md 5 and 11).
 
-   Add league or team, Change teams, Stop following and Delete league, the listings dialog's Wrong match,
+   Add league or team, Change teams, Stop following and Delete league, the listings dialog's Remove,
    and a league's names and categories (mockup 51), then a fresh server render
    (swapFromServer), so the templates stay the one renderer. A row and the league's action bar carry
    what the dialogs need as data attributes, which come back with that render. Clicks are delegated,
@@ -552,7 +552,7 @@
     }).catch((err) => showToast(err.message, { type: 'error' }));
   }
 
-  /* ---- Listings on your guide, Wrong match (app/sports_match.py, mockup 51) ---------------- */
+  /* ---- Listings on your guide, Remove (app/sports_match.py, mockups 51 and 78) ------------- */
   const leagueId = () => Number((document.getElementById('sp-actionbar') || {}).dataset.league);
 
   /* A matched channel, which is one provider stream (dev/changelog/1879): its name linking to its
@@ -565,21 +565,21 @@
   };
   const channelHtml = (c) => `<a class="name-link" href="${escHtml(c.url)}">${escHtml(c.name)}</a> <span class="sp-copies">${c.copies.map(copyPill).join('')}</span>`;
 
-  /* The Wrong match tooltip: what marking a group or a channel does, said once on the button. */
-  const WRONG_TIP = 'These listings no longer count anywhere: the count on the league page, the live airing, the guide\'s time, and anything that later uses this match, such as a recording\'s details or an auto-record rule. Nothing is recorded, cancelled or deleted, and Undo puts them back. ChannelBin reads what the listing says. It cannot see what the channel shows.';
+  /* The Remove... tooltip: what taking a group or a channel off the game does, said once on the
+     button (the stop-using dialog, avoid-channel.js, dev/changelog/1889). */
+  const REMOVE_TIP = 'Remove from this game.\nAsks why, and how far it goes: this game, its league, its sport or every game. Its listings then count nowhere for those games: the league page\'s count, the live airing, the guide\'s time, Record and auto-record rules, the sports channel. Nothing is recorded, cancelled or deleted, and Undo puts it back. ChannelBin reads what the listing says. It cannot see what the channel shows.';
+
+  /* Every channel id a row names, each account's copy: Remove asks about all of them. */
+  const rowChannelIds = (c) => c.copies.map((cp) => cp.channel_id);
 
   /* One way a listing is worded, aired and started, with its channels behind a toggle. `key` finds
-     it for its Wrong match (its section and its place there), `id` names it across a reload for the
-     toggle, since a Wrong match moves listings between sections; under Marked wrong (`marked`)
-     every button is an Undo. */
-  function groupHtml(grp, key, id, open, marked) {
+     it for its Remove (its section and its place there), `id` names it across a reload for the
+     toggle, since a Remove moves listings between sections. */
+  function groupHtml(grp, key, id, open) {
     const label = grp.sub ? `${grp.title}: ${grp.sub}` : grp.title;
-    const act = marked
-      ? `<button class="btn btn-sm" data-wrong="0" data-group="${key}">Undo</button>`
-      : `<button class="btn btn-sm btn-danger tip-plain" data-wrong="1" data-group="${key}" data-tip="${escHtml(WRONG_TIP)}">Wrong match</button>`;
+    const act = `<button class="btn btn-sm btn-danger tip-plain" data-remove="group" data-group="${key}" data-tip="${escHtml(REMOVE_TIP)}">Remove&hellip;</button>`;
     const chans = open ? `<div class="sp-chans">${grp.channels.map((c, ci) => {
-      const btn = marked ? `<button class="btn btn-sm" data-wrong="0" data-row="${key}:${ci}">Undo</button>`
-        : `<button class="btn btn-sm" data-wrong="1" data-row="${key}:${ci}">Wrong match</button>`;
+      const btn = `<button class="btn btn-sm" data-remove="row" data-row="${key}:${ci}">Remove&hellip;</button>`;
       const also = c.also ? `<span class="sp-also">${escHtml(c.also)}</span>` : '';
       return `<div class="sp-chan"><span class="sp-cname">${channelHtml(c)}<span class="sp-cat">${escHtml(c.category)}</span>${also}</span><span class="sp-cact">${previewButton({ channelId: c.channel_id, name: c.name })}${btn}</span></div>`;
     }).join('')}</div>` : '';
@@ -590,6 +590,30 @@
       </div>
       <div class="sp-gline"><p class="sp-why"><strong>${counted(grp.channels.length, 'channel')}</strong>. ${escHtml(grp.reason)}</p><span class="sp-gact">${act}</span></div>
       ${chans}</div>`;
+  }
+
+  /* A removed row's answer as a line: why, how far, which copies, when and from where. A Wrong
+     match made before answers were kept has none. */
+  function answerLine(row, one) {
+    const a = row.answer;
+    if (!a) return `Marked a wrong match on ${row.marked_at}, before ChannelBin asked why. No reason kept.`;
+    const far = a.scope === 'game' ? `This ${one}` : a.scope_label;
+    const reach = a.reach === 'stream' ? 'every account\'s copy' : `only the copy on ${a.account}`;
+    const from = a.source === 'move' ? 'a move from Watching now' : 'a game\'s listings';
+    return `${a.reason_label}. ${far}, ${reach}. Set ${a.at} from ${from}.${a.note ? ` "${a.note}"` : ''}`;
+  }
+
+  /* The Removed section: the channels taken off this game, one row per stream and per answer,
+     newest first, each with why and an Undo. */
+  function removedHtml(rows, one) {
+    if (!rows.length) return '';
+    const html = rows.map((r, ri) => {
+      const pill = r.answer ? `<span class="badge b-abort">${escHtml(r.answer.reason_label)}</span> ` : '<span class="badge b-sched">Wrong match</span> ';
+      return `<div class="sp-chan sp-ename rejected"><span class="sp-cname">${channelHtml(r)}<span class="sp-cat">${escHtml(r.category)}</span><span class="sp-why">${pill}${escHtml(answerLine(r, one))}</span></span><span class="sp-cact">${previewButton({ channelId: r.channel_id, name: r.name })}<button class="btn btn-sm" data-undo="${ri}">Undo</button></span></div>`;
+    }).join('');
+    return `<section class="sp-kind"><h3 class="sp-h3">Removed <span class="cnt">${nf(rows.length)}</span></h3>
+      <p class="sp-intro sp-faint">Channels you took off this ${escHtml(one)}, each with why and how far it goes. They count nowhere for this ${escHtml(one)}. Undo puts a channel back everywhere its answer reached, and says where first when that is more than this ${escHtml(one)}.</p>
+      <div class="sp-enames">${html}</div></section>`;
   }
 
   /* The summary of a game's carrying channels.
@@ -607,11 +631,9 @@
   function namesHtml(names, one) {
     if (!names.length) return '';
     const rows = names.map((n, ni) => {
-      const act = n.wrong
-        ? `<span class="sp-rej">Wrong match</span><button class="btn btn-sm" data-wrong="0" data-name-row="${ni}">Undo</button>`
-        : `<button class="btn btn-sm" data-wrong="1" data-name-row="${ni}">Wrong match</button>`;
+      const act = `<button class="btn btn-sm" data-remove="name" data-name-row="${ni}">Remove&hellip;</button>`;
       const badge = n.badge ? ` <span class="badge ${n.badge[0]}">${escHtml(n.badge[1])}</span>` : '';
-      return `<div class="sp-chan sp-ename${n.wrong ? ' rejected' : ''}"><span class="sp-cname">${channelHtml(n)}${badge}<span class="sp-cat">${escHtml(n.category)}</span><span class="sp-why">${escHtml(n.why)}</span></span><span class="sp-cact">${previewButton({ channelId: n.channel_id, name: n.name })}${act}</span></div>`;
+      return `<div class="sp-chan sp-ename"><span class="sp-cname">${channelHtml(n)}${badge}<span class="sp-cat">${escHtml(n.category)}</span><span class="sp-why">${escHtml(n.why)}</span></span><span class="sp-cact">${previewButton({ channelId: n.channel_id, name: n.name })}${act}</span></div>`;
     }).join('');
     return `<section class="sp-kind"><h3 class="sp-h3">Event channels <span class="cnt">${nf(names.length)}</span></h3>
       <p class="sp-intro sp-faint">Matched by channel name only: no listing at the ${escHtml(one)}'s time names it, but each channel's name does. They are almost always live, but ChannelBin cannot see exactly when it starts on them. Providers rename these channels as the day goes on, so the names are read again after every sync, and a channel whose name moves on to another ${escHtml(one)} drops off this list.</p>
@@ -651,14 +673,16 @@
       onClose: () => { if (changed) refresh(); },
     });
     const body = modal.querySelector('.sp-dialog-body');
-    // A group's key: its section's kind (or "wrong") and its place there, the same in the toggle,
-    // the Wrong match and the lookup below.
-    const groupsOf = (where) => (where === 'wrong' ? data.wrong.groups : data.sections.find((x) => x.kind === where).groups);
+    // A group's key: its section's kind and its place there, the same in the toggle, the Remove
+    // and the lookup below.
+    const groupsOf = (where) => data.sections.find((x) => x.kind === where).groups;
     const idOf = (where, g) => [where, g.start, g.title, g.sub, g.airing].join('|');
     const groupsHtml = (where, list) => list.map((g, gi) => {
       const id = idOf(where, g);
-      return groupHtml(g, `${where}:${gi}`, id, opened.has(id), where === 'wrong');
+      return groupHtml(g, `${where}:${gi}`, id, opened.has(id));
     }).join('');
+    // The guide listings taken off it, and the event channels: one Removed section.
+    const removedRows = () => data.removed.rows.concat(data.names.filter((n) => n.wrong));
     const draw = () => {
       const foot = `<p class="sp-foot">Is it wrong on TheSportsDB itself, like its time or teams? <a href="${escHtml(data.tsdb_url)}" target="_blank" rel="noopener">Edit it on TheSportsDB ${icon('forward')}</a></p>`;
       const parts = [];
@@ -672,15 +696,11 @@
             <p class="sp-intro sp-faint">${escHtml(sec.intro)}</p>${lead}
             ${groupsHtml(sec.kind, sec.groups)}</section>`);
         });
-      } else if (!data.names.length && !data.wrong.count) {
+      } else if (!data.names.length && !removedRows().length) {
         parts.push('<p class="sp-intro">Nothing in your guide matches it now.</p>');
       }
-      parts.push(namesHtml(data.names, data.one));
-      if (data.wrong.count) {
-        parts.push(`<section class="sp-kind"><h3 class="sp-h3">Marked wrong <span class="cnt">${nf(data.wrong.count)}</span></h3>
-          <p class="sp-intro sp-faint">Listings you marked a wrong match. They count nowhere. Undo puts them back.</p>
-          ${groupsHtml('wrong', data.wrong.groups)}</section>`);
-      }
+      parts.push(namesHtml(data.names.filter((n) => !n.wrong), data.one));
+      parts.push(removedHtml(removedRows(), data.one));
       parts.push(skippedListingsHtml(data, skippedOpen), foot);
       body.innerHTML = parts.join('');
     };
@@ -696,27 +716,48 @@
         draw();
         return;
       }
-      const btn = e.target.closest('[data-wrong]');
+      const undo = e.target.closest('[data-undo]');
+      if (undo) { undoRemoved(removedRows()[Number(undo.dataset.undo)], undo); return; }
+      const btn = e.target.closest('[data-remove]');
       if (!btn) return;
       let ids;
-      // A group's ids are every listing of its wording, and a row's every listing of every copy
-      // it names (sports_match.listing_sections(), name_rows()), so no listing is out of a Wrong
-      // match's reach.
-      if (btn.dataset.group !== undefined) {
+      let wording = '';
+      if (btn.dataset.remove === 'group') {
         const [where, gi] = btn.dataset.group.split(':');
-        ids = groupsOf(where)[Number(gi)].match_ids;
-      } else if (btn.dataset.row !== undefined) {
+        const g = groupsOf(where)[Number(gi)];
+        ids = g.channels.flatMap(rowChannelIds);
+        wording = g.sub ? `${g.title}: ${g.sub}` : g.title;
+      } else if (btn.dataset.remove === 'row') {
         const [where, gi, ci] = btn.dataset.row.split(':');
-        ids = groupsOf(where)[Number(gi)].channels[Number(ci)].match_ids;
+        ids = rowChannelIds(groupsOf(where)[Number(gi)].channels[Number(ci)]);
       } else {
-        ids = data.names[Number(btn.dataset.nameRow)].match_ids;
+        ids = rowChannelIds(data.names.filter((n) => !n.wrong)[Number(btn.dataset.nameRow)]);
       }
-      const wrong = btn.dataset.wrong === '1';
-      btn.disabled = true;
-      jsonFetch(`/api/sports/events/${eventId}/wrong`, { method: 'POST', body: JSON.stringify({ match_ids: ids, wrong }) })
-        .then(() => { changed = true; return load(); })
-        .catch((err) => { btn.disabled = false; showToast(err.message, { type: 'error' }); });
+      removeFromGame({ eventId, channelIds: ids, wording, onDone: () => { changed = true; load(); } });
     });
+    // An answer that reaches past this game says where before it is taken back. A Wrong match from
+    // before answers were kept is undone listing by listing, as it was marked.
+    async function undoRemoved(row, btn) {
+      const a = row.answer;
+      if (a && a.scope !== 'game') {
+        const far = a.scope_label.charAt(0).toLowerCase() + a.scope_label.slice(1);
+        const ok = await confirmModal({
+          title: `Put "${row.name}" back in ${far}?`,
+          message: `It was kept off ${far} because "${a.reason_label}". Undo takes that answer back, so its listings count again in every game it reached, not only this one.`,
+          confirmLabel: 'Undo',
+        });
+        if (!ok) return;
+      }
+      btn.disabled = true;
+      const req = a
+        ? jsonFetch(`/api/channel-avoids/${a.id}/undo`, { method: 'POST' })
+        : jsonFetch(`/api/sports/events/${eventId}/wrong`, { method: 'POST', body: JSON.stringify({ match_ids: row.match_ids, wrong: false }) });
+      req.then(() => {
+        changed = true;
+        showToast(`"${row.name}" counts again. ChannelBin checks your guide again in a minute.`, { type: 'success' });
+        return load();
+      }).catch((err) => { btn.disabled = false; showToast(err.message, { type: 'error' }); });
+    }
     load();
   }
 

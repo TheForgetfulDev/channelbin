@@ -3,9 +3,9 @@
 The channel group page's script in its game mode: the table has # and Last checked (last by
 default) and no participation switches; the category sits under the name; a row whose test
 another game's check took names and links that game; the bar counts the game's last pass; Test
-selected runs the game's check over every picked channel; Wrong match asks,
-names the channels, posts them and offers Undo; the row menu has Preview, Test this channel now
-and Wrong match; Stop posts to the game's own stop route.
+selected runs the game's check over every picked channel; Remove opens the stop-using dialog,
+waits for a reason and posts the answer; the row menu has Preview, Test this channel now
+and Remove; Stop posts to the game's own stop route.
 
 The page and its rows are what the Flask app renders for a seeded game; the scripts are the
 shipped files; the network is faked by tests/support/game_check_page.mjs.
@@ -164,25 +164,26 @@ class GameCheckPageTests(unittest.TestCase):
         self.assertEqual(post['url'], f'/api/sports/events/{self.eid}/check')
         self.assertEqual(sorted(post['body']['channel_ids']), sorted([self.A, self.C]))
 
-    def test_wrong_match_asks_names_the_channel_posts_and_undoes(self):
-        obs = self.obs['done']['wrong_match']
+    def test_remove_asks_why_and_posts_the_answer(self):
+        """Remove opens the stop-using dialog (dev/changelog/1889): nothing is sent until a reason is
+        picked, then the answer goes to the game's remove route and the dialog closes."""
+        obs = self.obs['done']['remove']
         self._ran_clean(obs)
         self.assertTrue(obs['disabled_before'])
         self.assertFalse(obs['disabled_after'])
-        self.assertEqual(obs['dialog']['title'], 'Mark 1 channel a wrong match?')
-        self.assertIn('Bravo West', obs['dialog']['body'])
-        self.assertEqual(obs['dialog']['buttons'], ['Cancel', 'Wrong match'])
-        self.assertIn('Undo', obs['toast'])
-        # Undo takes back only the listings the mark changed (the route's match_ids, faked as
-        # 4242), through the listings dialog's own route, never every listing of the channel.
+        self.assertEqual(obs['dialog']['title'], 'Remove "Bravo West" from this game')
+        self.assertEqual(obs['dialog']['buttons'], ['Cancel', 'Remove'])
+        self.assertEqual(obs['dialog']['note'], 'Pick a reason first.')
+        self.assertIn('stops counting for this game, kept as "Not this game"', obs['what'])
         self.assertEqual(obs['posts'], [
-            {'url': f'/api/sports/events/{self.eid}/wrong-channels', 'body': {'channel_ids': [self.B]}},
-            {'url': f'/api/sports/events/{self.eid}/wrong', 'body': {'match_ids': [4242], 'wrong': False}}])
+            {'url': f'/api/sports/events/{self.eid}/remove',
+             'body': {'keep': 'game', 'reach': 'stream', 'reason': 'wrong_game', 'note': '', 'channel_ids': [self.B]}}])
+        self.assertFalse(obs['open_after'])
 
     def test_the_row_menu_is_the_games(self):
         obs = self.obs['done']['row_menu']
         self._ran_clean(obs)
-        self.assertEqual(obs['items'], ['Channel details', 'Preview', 'Test this channel now', 'Wrong match…'])
+        self.assertEqual(obs['items'], ['Channel details', 'Preview', 'Test this channel now', 'Remove…'])
 
     def test_stop_posts_to_the_games_own_route(self):
         obs = self.obs['running']['stop']

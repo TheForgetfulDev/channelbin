@@ -27,7 +27,7 @@
   and which is a replay.</p>
   <p>Add a whole league, or a specific team you follow, and that league's page lists its events with
   every channel carrying each one, whether it is the live airing or a replay, and why each listing
-  matched. If one is wrong, mark it a Wrong match and it stops counting. An event channel with no
+  matched. If one is wrong, Remove it, say why and how far, and it stops counting. An event channel with no
   listings is read by its name.</p>
   <p>Once you've added a league or team, an <a href="{{ url_for('auto_rules.rules_page') }}">auto-record
   rule</a> can use it to record that league's or team's events automatically. You can also include
@@ -155,5 +155,6 @@
 <script src="{{ url_for('static', filename='js/group-modal.js') }}"></script>
 <script src="{{ url_for('static', filename='js/group-create-flow.js') }}"></script>
 <script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
+<script src="{{ url_for('static', filename='js/avoid-channel.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sports.js') }}"></script>
 {% endblock %}

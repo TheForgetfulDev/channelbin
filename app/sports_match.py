@@ -28,7 +28,7 @@ from datetime import datetime, time, timedelta
 
 from sqlalchemy import and_, or_
 
-from . import admission, db, event_names, sports_skips, sports_words
+from . import admission, channel_avoids, db, event_names, sports_skips, sports_words
 from .duplicate_streams import stream_key
 from .database import (
     Account, Channel, EPGEntry, SPORTS_AIRING_FIRST, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN,
@@ -1558,10 +1558,11 @@ def _utc(when) -> str:
 
 @retry_on_locked()
 def _store_event(event_id: int, found: list, guide_start, guide_channels: int, now: datetime,
-                 behind=None) -> tuple:
+                 behind=None, covered: dict = None) -> tuple:
     """One event's matches in one commit: found rows updated or added, rows no longer found marked
     gone (never deleted, so a provider blip does not lose a recording's reason), and rejected rows
-    kept rejected. Returns (added, gone). The anchor is UNIQUE by the partial index on the table, so
+    kept rejected. A row a standing answer covers (`covered`, channel_avoids.covered()) is rejected
+    by that answer. Returns (added, gone). The anchor is UNIQUE by the partial index on the table, so
     keying the existing rows on it is safe."""
     event = db.session.get(SportsEvent, event_id)
     if event is None:
@@ -1596,6 +1597,7 @@ def _store_event(event_id: int, found: list, guide_start, guide_channels: int, n
         match.strength, match.airing, match.reason = f.strength, f.airing, f.reason
         match.last_seen = now
         match.gone_since = None
+        _apply_answer(match, covered or {}, now)
     gone = 0
     for key, match in existing.items():
         # Only a row the guide should still hold is gone; a past one simply aged out of the guide.
@@ -1614,10 +1616,10 @@ def _store_event(event_id: int, found: list, guide_start, guide_channels: int, n
 
 
 @retry_on_locked()
-def _store_names(event_ids: list, found: dict, now: datetime) -> tuple:
+def _store_names(event_ids: list, found: dict, now: datetime, covered: dict = None) -> tuple:
     """A league's channel-name matches in one commit, for the events a name could still name: found
     rows updated or added by (event, channel), so a rename moves the same row and a rejection
-    survives it; a row no longer found is marked gone while its game is still to come, and simply
+    survives it, and a row a standing answer covers is rejected by it; a row no longer found is marked gone while its game is still to come, and simply
     left once the game is over and the name has moved on. Returns (added, gone). The anchor is
     UNIQUE by the partial index on the table, so keying the existing rows on it is safe."""
     if not event_ids:
@@ -1656,6 +1658,7 @@ def _store_names(event_ids: list, found: dict, now: datetime) -> tuple:
             match.strength, match.airing, match.reason = f.strength, f.airing, f.reason
             match.last_seen = now
             match.gone_since = None
+            _apply_answer(match, covered or {}, now)
     gone = 0
     for key, match in existing.items():
         event = events.get(key[0])
@@ -1719,11 +1722,38 @@ def _events_in_range(league_id: int, lo: datetime, hi: datetime) -> list:
             (SportsEvent.start_at.is_(None) & SportsEvent.local_date.between(lo.date(), hi.date())))).all()
 
 
-def _rejected_anchors(events: list) -> set:
-    """The anchors (_anchor_key) of the guide rows a person marked a wrong match for these events."""
-    return {(m.event_id, m.channel_id, m.program_start_time, m.title_key) for m in SportsMatch.query.filter(
-        SportsMatch.event_id.in_([e.id for e in events]), SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
+class _Rejected:
+    """The guide rows a person said are not a game, for the judges' `in` test on an anchor
+    (_anchor_key): the rows already rejected, and every row of a channel a standing answer keeps
+    off that game (app/channel_avoids.py), so a listing found for the first time this run takes
+    no part in the vote either. Only `in` is asked of it."""
+
+    def __init__(self, anchors: set, covered: dict):
+        self.anchors, self.covered = anchors, covered
+
+    def __contains__(self, key) -> bool:
+        return key in self.anchors or key[1] in self.covered.get(key[0], ())
+
+
+def _rejected_anchors(events: list, covered: dict = None) -> _Rejected:
+    """What a person rejected for these events: the anchors of the guide rows marked a wrong match,
+    and the channels a standing answer keeps off each (`covered`, channel_avoids.covered(), read
+    here when not handed in)."""
+    ids = [e.id for e in events]
+    anchors = {(m.event_id, m.channel_id, m.program_start_time, m.title_key) for m in SportsMatch.query.filter(
+        SportsMatch.event_id.in_(ids), SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
         SportsMatch.rejected_at.isnot(None)).all()}
+    return _Rejected(anchors, channel_avoids.covered(ids) if covered is None else covered)
+
+
+def _apply_answer(match, covered: dict, now: datetime) -> None:
+    """Reject `match` when a standing answer keeps its channel off its game and nothing has
+    rejected it yet, naming the answer, so the answer's Undo takes it back (dev/changelog/1889).
+    A person's own Wrong match and another answer's rejection are left as they are."""
+    avoid_id = covered.get(match.event_id, {}).get(match.channel_id)
+    if avoid_id is not None and match.rejected_at is None:
+        match.rejected_at = now
+        match.avoid_id = avoid_id
 
 
 def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, clock=None,
@@ -1765,8 +1795,11 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
     spans = [(_anchor(e) - WINDOW, _anchor(e) + WINDOW) for e in matchups] + [_band(e) for e in fields] + capped
     if spans:
         rows = _candidate_rows(lt, min(s[0] for s in spans), max(s[1] for s in spans))
+    # The standing answers, read once for the run: one given during its pauses rejected what it
+    # covered then itself (channel_avoids.keep()), and the next run reads it here.
+    covered = channel_avoids.covered([e.id for e in events] + [e.id for e in name_events])
     if events:
-        rejected = _rejected_anchors(events)
+        rejected = _rejected_anchors(events, covered)
         hits = _identify_matchups(lt, matchups, rows)
         for event in matchups:
             results[event.id] = _judge_matchup(event, lt, hits.get(event.id, []), trusted, now, clock, rejected)
@@ -1796,13 +1829,13 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
     matched = rows_matched = 0
     behind = 0
     for event_id, (found, guide_start, channels_n, behind_start) in results.items():
-        _store_event(event_id, found, guide_start, channels_n, now, behind_start)
+        _store_event(event_id, found, guide_start, channels_n, now, behind_start, covered)
         behind += behind_start is not None
         matched += bool(found)
         rows_matched += len(found)
         if pause:
             time_mod.sleep(pause)
-    _store_names([e.id for e in name_events], named, now)
+    _store_names([e.id for e in name_events], named, now, covered)
     _store_trust(league_id, now)
     from .sports_data import queue_guide_lookups
     lookups = queue_guide_lookups(league_id, unstored, now) if unstored else 0
@@ -2441,26 +2474,54 @@ def _stream_row(copies: list, lead_match=None) -> dict:
 
 def name_rows(event_id: int) -> list:
     """The event channels naming one event, as the listings dialog lists them: still named, on a channel
-    not hidden, strong before weak, then by name, wrong matches included and flagged. One row per
-    provider stream (dev/changelog/1879) and per whether it is marked wrong, with every account
-    carrying it, so a Wrong match or an Undo reaches every copy the row names. One query, whatever
-    the size."""
+    not hidden, strong before weak, then by name, then the removed ones flagged `wrong`, newest
+    first. One row per provider stream (dev/changelog/1879), with every account carrying it, and a
+    removed one per answer that took it off (_removed_rows, dev/changelog/1889). One query,
+    whatever the size."""
     rows = (db.session.query(SportsMatch, Channel.name, Channel.category_name, *_ACCOUNT_COLS, *_STREAM_COLS)
             .join(Channel, Channel.id == SportsMatch.channel_id)
             .join(Account, Account.id == Channel.account_id)
             .filter(SportsMatch.event_id == event_id, SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME,
                     SportsMatch.gone_since.is_(None), _offered())
             .order_by(db.case((SportsMatch.strength == SPORTS_MATCH_WEAK, 1), else_=0), Channel.name).all())
-    by_stream = {}
+    by_stream, marked = {}, []
     for m, *rest in rows:
         c = _copy(m, *rest)
-        by_stream.setdefault((c.stream, m.rejected_at is not None), []).append(c)
+        if m.rejected_at is not None:
+            marked.append(c)
+        else:
+            by_stream.setdefault(c.stream, []).append(c)
     out = []
-    for (_stream, wrong), copies in by_stream.items():
+    for copies in by_stream.values():
         row = _stream_row(copies)
         lead = next(c.match for c in copies if c.match.id == row['id'])
-        row.update({'why': _name_why(lead.reason), 'badge': NAME_AIRING_BADGES[lead.airing], 'wrong': wrong})
+        row.update({'why': _name_why(lead.reason), 'badge': NAME_AIRING_BADGES[lead.airing], 'wrong': False})
         out.append(row)
+    for row in _removed_rows(marked, get_display_tz(), is_24h()):
+        row.update({'why': '', 'badge': None, 'wrong': True})
+        out.append(row)
+    return out
+
+
+def _removed_rows(copies: list, tz, h24: bool) -> list:
+    """The listings a person took off a game, as its Removed section lists them: one row per
+    provider stream and per answer that took it off (`answer_id`, None for a Wrong match made
+    before answers were kept), newest first, each with every listing of every copy it names in
+    `match_ids` and when it was first marked (`marked_at`). The route fills in the answer itself
+    (channel_avoids.answers_view())."""
+    by = defaultdict(list)
+    for c in copies:
+        by[(c.stream, c.match.avoid_id)].append(c)
+    out = []
+    for (_stream, avoid_id), own in by.items():
+        row = _stream_row(own, lead_match=own[0].match)
+        first = min(c.match.rejected_at for c in own)
+        row.update({'answer_id': avoid_id, 'marked': first,
+                    'marked_at': format_local(first, 'day_datetime', tz=tz, h24=h24)})
+        out.append(row)
+    out.sort(key=lambda r: (r['marked'], r['id']), reverse=True)
+    for r in out:
+        del r['marked']
     return out
 
 
@@ -2478,17 +2539,16 @@ def _also_words(kind: str, airing: str, when: str, title: str = '') -> str:
 
 def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict:
     """An event's guide matches as the listings dialog shows them (dev/changelog/1845):
-    {sections: {kind: [group]}, counts: {kind: channels}, every, wrong: [group], wrong_every}. A row is a
+    {sections: {kind: [group]}, counts: {kind: channels}, every, removed: [row], removed_every}. A row is a
     provider stream, with every account carrying it (dev/changelog/1879), so the numbers are
     game_counts()' own. Each stream not marked wrong is placed once, under the first of
     LISTING_KINDS any of its copies' listings has (the earliest such listing), with its other
     listings named on its row (`also`), so `counts` is game_counts()'s `kinds` and the sections
     add up to `every`. A group is one way a listing is worded, aired and started, holding the
-    streams placed by a listing of its kind; `wrong` groups the listings a person marked a wrong
-    match the same way, a stream per row. Wrong match has to reach every listing whatever row it
-    is named on: a group's `match_ids` are every listing of its wording not marked wrong, a
-    stream's placed elsewhere included, and a row's `match_ids` are every listing of every copy
-    it names. Rows gone from the guide and rows on a hidden channel are left out. One query,
+    streams placed by a listing of its kind; `removed` lists the listings a person took off the
+    game, a row per stream and per answer (_removed_rows, dev/changelog/1889). A group's
+    `match_ids` are every listing of its wording not rejected, a stream's placed elsewhere
+    included, and a row's `match_ids` are every listing of every copy it names. Rows gone from the guide and rows on a hidden channel are left out. One query,
     whatever the size."""
     from .fmt_utils import join_labels
     now = now or datetime.utcnow()
@@ -2552,17 +2612,7 @@ def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict
         row = _stream_row([o for _k, o in own], lead_match=m)
         row['also'] = f'Also listed {join_labels(words)}' if words else ''
         group_of(groups, m, lead_kind)['channels'].append(row)
-    wrong = {}
-    marked_by = defaultdict(list)
-    for kind, c in marked:
-        marked_by[((kind,) + wording(c.match), c.stream)].append((kind, c))
-    for (_w, _stream), own in marked_by.items():
-        kind, first = own[0]
-        row = _stream_row([o for _k, o in own], lead_match=first.match)
-        row['also'] = ''
-        group_of(wrong, first.match, kind)['channels'].append(row)
-    for g in wrong.values():
-        g['match_ids'] = [i for ch in g['channels'] for i in ch['match_ids']]
+    removed = _removed_rows([c for _k, c in marked], tz, h24)
 
     def ordered(gs):
         out = sorted(gs, key=lambda g: (-len(g['channels']), g['start']))
@@ -2571,8 +2621,8 @@ def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict
         return out
     sections = {k: ordered([g for g in groups.values() if g['kind'] == k]) for k in LISTING_KINDS}
     counts = {k: sum(len(g['channels']) for g in sections[k]) for k in LISTING_KINDS}
-    return {'sections': sections, 'counts': counts, 'every': len(best), 'wrong': ordered(list(wrong.values())),
-            'wrong_every': len({c.stream for _k, c in marked})}
+    return {'sections': sections, 'counts': counts, 'every': len(best), 'removed': removed,
+            'removed_every': len({c.stream for _k, c in marked})}
 
 
 def skipped_listings(event_id: int, tz, h24: bool, skip_rules=None, one: str = None) -> list:
@@ -2646,8 +2696,11 @@ def mark_wrong(event_id: int, match_ids: list, wrong: bool):
 
 @retry_on_locked()
 def _write_wrong(event_id: int, match_ids: list, wrong: bool):
-    """Only rows of this event move. The matcher never writes this, and keeps it through every
-    later run (design 9)."""
+    """Only rows of this event move. A person's answer is the only thing that writes rejected_at:
+    this one directly, or a standing answer (app/channel_avoids.py) the matcher applies to the
+    listings it covers, and the matcher keeps it through every later run (design 9). Undoing here
+    clears only a row no answer marked (avoid_id NULL, a Wrong match from before answers were
+    kept): an answer's rows come back through the answer's own Undo, channel_avoids.undo()."""
     if db.session.get(SportsEvent, event_id) is None:
         db.session.rollback()
         return None
@@ -2657,7 +2710,7 @@ def _write_wrong(event_id: int, match_ids: list, wrong: bool):
         if wrong and m.rejected_at is None:
             m.rejected_at = now
             changed += 1
-        elif not wrong and m.rejected_at is not None:
+        elif not wrong and m.rejected_at is not None and m.avoid_id is None:
             m.rejected_at = None
             changed += 1
     db.session.commit()

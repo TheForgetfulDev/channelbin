@@ -1,5 +1,5 @@
 """A game's health check page (dev/changelog/1888): the stored link from a test to the game check
-that ran it, the pass kept on the game as it goes, Stop, Test selected, Wrong match on channels,
+that ran it, the pass kept on the game as it goes, Stop, Test selected, Remove on channels,
 the page and its rows, and the group page naming a game's check as a row's source."""
 import json
 import os
@@ -309,28 +309,30 @@ class TestSelectedTests(_Game):
         self.assertEqual(r.status_code, 400)
 
 
-class WrongMatchTests(_Game):
+class RemoveTests(_Game):
+    """Remove on the game page goes through the stop-using dialog's route (dev/changelog/1889)."""
 
-    def test_wrong_match_on_channels_marks_their_listings_of_this_game_and_undo_puts_them_back(self):
+    def remove(self, client, ids, **kw):
+        body = {'channel_ids': ids, 'keep': 'game', 'reach': 'one', 'reason': 'wrong_game', 'note': '', **kw}
+        return client.post(f'/api/sports/events/{self.event.id}/remove', json=body)
+
+    def test_remove_on_channels_takes_their_listings_of_this_game_and_undo_puts_them_back(self):
         client = self.t.app.test_client()
         cid = self.channels[1].id
         with mock.patch('app.scheduler.queue_sports_match'):
-            r = client.post(f'/api/sports/events/{self.event.id}/wrong-channels', json={'channel_ids': [cid]})
+            r = self.remove(client, [cid])
             self.assertEqual(r.status_code, 200, r.get_json())
-            self.assertEqual(r.get_json()['changed'], 1)
-            match_ids = r.get_json()['match_ids']
+            (answer_id,) = r.get_json()['answer_ids']
             db.session.expire_all()
             marked = {m.channel_id for m in SportsMatch.query.filter(SportsMatch.rejected_at.isnot(None))}
             self.assertEqual(marked, {cid})
-            r = client.post(f'/api/sports/events/{self.event.id}/wrong',
-                            json={'match_ids': match_ids, 'wrong': False})
-            self.assertEqual(r.get_json()['changed'], 1)
+            self.assertEqual(client.post(f'/api/channel-avoids/{answer_id}/undo').status_code, 200)
         db.session.expire_all()
         self.assertEqual(SportsMatch.query.filter(SportsMatch.rejected_at.isnot(None)).count(), 0)
 
     def test_undo_never_takes_back_a_listing_marked_wrong_before(self):
-        """A listing of the channel already marked wrong (in the listings dialog) is not one this mark
-        changed: the route leaves it out of match_ids, so Undo leaves it marked."""
+        """A listing of the channel already marked wrong (in the listings dialog, before answers were
+        kept) is not one this answer marked, so its Undo leaves it marked."""
         client = self.t.app.test_client()
         ch = self.channels[1]
         earlier = make_guide_match(self.event, ch, self.event.start_at + timedelta(hours=6), title='PFL Replay')
@@ -338,18 +340,16 @@ class WrongMatchTests(_Game):
         db.session.commit()
         earlier_id = earlier.id
         with mock.patch('app.scheduler.queue_sports_match'):
-            r = client.post(f'/api/sports/events/{self.event.id}/wrong-channels', json={'channel_ids': [ch.id]})
+            r = self.remove(client, [ch.id])
             self.assertEqual(r.status_code, 200, r.get_json())
-            self.assertNotIn(earlier_id, r.get_json()['match_ids'])
-            client.post(f'/api/sports/events/{self.event.id}/wrong',
-                        json={'match_ids': r.get_json()['match_ids'], 'wrong': False})
+            client.post(f'/api/channel-avoids/{r.get_json()["answer_ids"][0]}/undo')
         db.session.expire_all()
         self.assertIsNotNone(db.session.get(SportsMatch, earlier_id).rejected_at)
 
-    def test_wrong_match_refuses_a_bad_body(self):
+    def test_remove_refuses_a_bad_body(self):
         client = self.t.app.test_client()
-        self.assertEqual(client.post(f'/api/sports/events/{self.event.id}/wrong-channels',
-                                     json={'channel_ids': 'x'}).status_code, 400)
+        self.assertEqual(self.remove(client, 'x').status_code, 400)
+        self.assertEqual(self.remove(client, [self.channels[1].id], reason='').status_code, 400)
 
 
 class PageTests(_Game):
