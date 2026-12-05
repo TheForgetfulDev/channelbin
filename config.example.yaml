@@ -118,7 +118,8 @@ recording:
   # When a recording's own account cannot carry it - no connection free, blocked, switched
   # off, or its login or stream server failing - record the same provider stream through
   # another of your accounts that carries it. It is the same stream, so what is recorded does
-  # not change. A stream that is itself down is tried on one other account at most.
+  # not change. A stream that is itself down is tried on one other account at most. A
+  # channel group does the same for each of its channels before it moves to a different one.
   use_stream_copies: true
   live_thumbnail:
     enabled: true

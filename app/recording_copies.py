@@ -4,7 +4,9 @@ A recording on a plain channel names one account's row of a provider stream. The
 accounts' rows of the same stream (duplicate_streams.usable_copies()) are the same feed
 reached through another connection, so a recording may start on one, or move to one, when the
 trouble is its account's and not the stream's (dev/docs/DESIGN-provider-streams.md section 7,
-dev/changelog/1885).
+dev/changelog/1885). A channel group's recording does the same for the member it is on, among
+the rows its group may use (group_allows(), section 8, dev/changelog/1891); which copies a
+group brings in where it chooses a member is channel_groups.stream_candidates().
 
 This module only answers "which copies, in what order". It ranks nothing by itself: the order
 is usable_copies()' own (the score the badges show), with a seat nobody has to give up
@@ -25,6 +27,26 @@ def enabled(cfg: dict) -> bool:
 #: Said on a recording that would have used a copy while the setting is off.
 NOTE_TURNED_OFF = ('Another account carries the same stream, but using another account\'s copy '
                    'is turned off (Settings, Recording).')
+
+
+def group_allows(group, cfg: dict):
+    """Which rows of a stream a recording of `group` may be made from, as a predicate over
+    a channel (DESIGN-provider-streams.md 8.1, 8.2): a member with Recording on always; a
+    row that is not a member while recordings may use another account's copy, unless its
+    account holds a member row of the same stream with Recording off; a member with
+    Recording off never. That switch is the person's answer that this group does not record
+    from that row, as a fallback included, and another row of the same stream on the same
+    account is the same connection by another name. Every row for no group."""
+    if group is None:
+        return lambda ch: True
+    from .duplicate_streams import row_key
+    on = {m.channel_id for m in group.memberships if m.recording_enabled}
+    off = {m.channel_id for m in group.memberships if not m.recording_enabled}
+    off_accounts = {(row_key(m.channel), m.channel.account_id) for m in group.memberships
+                    if not m.recording_enabled and m.channel is not None}
+    bring = enabled(cfg)
+    return lambda ch: ch.id in on or (
+        bring and ch.id not in off and (row_key(ch), ch.account_id) not in off_accounts)
 
 
 def _seat_order(copies, recording_id) -> list:

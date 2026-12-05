@@ -180,6 +180,16 @@ the same channel on a second subscription. A **channel group** holds those copie
 This is the most useful thing to set up for the channels you care about most, and the reason the
 health score exists.
 
+If you have more than one account on the same IPTV provider, you do not need to add every
+account's copy of a channel. When a channel's own account cannot carry the recording (no
+connection free, the account blocked, its login refused), the group records the **same stream
+through another of your accounts** before it moves to a different channel in the group, and the
+recording says which account it used and why. A stream that is itself down is tried on one other
+account at most, then the group moves on. Copies you did add are treated the same way: two
+channels in a group that are one stream on two accounts count as one channel with two ways to
+reach it. A copy you added and turned **Recording** off for is never used. The advanced setting
+**Use another account's copy of the same stream** (Settings → Recording) turns all of this off.
+
 ### Making a group
 
 - From **Channel Search**: tick the copies and click **+ Group selected**.

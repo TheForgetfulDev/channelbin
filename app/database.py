@@ -163,9 +163,10 @@ RECORDING_REPOINTED                 = 'RECORDING_REPOINTED'
 # (app/seat_moves.py, dev/changelog/1611). extra_data names both channels and accounts and the
 # health tier the new one was taken from.
 RECORDING_MOVED_FOR_CONNECTION      = 'RECORDING_MOVED_FOR_CONNECTION'
-# A single-channel recording that had not started (or was resuming) moved to another account's
-# copy of the same provider stream, because its own account could not carry it
-# (app/recording_copies.py, dev/changelog/1885). extra_data names both rows and both accounts.
+# A single-channel recording that had not started, or any recording that was resuming, moved
+# to another account's copy of the same provider stream, because its own account could not
+# carry it (app/recording_copies.py, dev/changelog/1885, 1891). extra_data names both rows and
+# both accounts, and for a group recording whether the row is a member.
 # A move while it is capturing is a GROUP_FAILOVER carrying extra_data['stream_copy'].
 RECORDING_MOVED_TO_COPY             = 'RECORDING_MOVED_TO_COPY'
 # A SCHEDULED single-channel recording of a game moved before it started: its own channel failed

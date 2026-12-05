@@ -379,6 +379,23 @@ def playable_copies(channel, cfg=None) -> list:
         .order_by(effective_health().desc(), Channel.id.asc())).scalars())
 
 
+def playable_rows_by_stream(channels, cfg=None) -> dict:
+    """{cluster id: [rows]} for the clusters `channels` are in: every row of each that the
+    provider still lists, `channels`' own among them, best first as playable_copies() orders
+    one. The batched form for a caller holding many rows at once (a group's members): one
+    query per 500 clusters, none when no row is in a cluster."""
+    clusters = sorted({ch.duplicate_cluster_id for ch in channels
+                       if ch is not None and ch.duplicate_cluster_id is not None})
+    out: dict = {}
+    for chunk in chunked(clusters, 500):
+        for row in db.session.execute(
+                select(Channel)
+                .where(Channel.duplicate_cluster_id.in_(chunk), ~missing_expr(cfg))
+                .order_by(effective_health().desc(), Channel.id.asc())).scalars():
+            out.setdefault(row.duplicate_cluster_id, []).append(row)
+    return out
+
+
 def narrow_copies(copies, blocked, allowed=None) -> list:
     """`copies` less the ones whose account cannot be used right now: an account under a block
     (`blocked`, the caller's one read of account_blocks.blocked_account_ids()), one outside

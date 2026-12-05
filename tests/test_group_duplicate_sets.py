@@ -258,6 +258,8 @@ class AddTimeWarningTests(_Case):
         self.assertFalse(data['success'])
         self.assertTrue(data['duplicate_warning'])
         self.assertNotIn('provider_copies', data)
+        self.assertIs(data['copies_brought'], True,
+                      'the note cannot say a member already brings its copies (dev/changelog/1891)')
         (dset,) = data['dup_groups']
         self.assertEqual(dset['provider'], 'skyline')
         self.assertEqual({c['channel_id'] for c in dset['channels']}, {self.a.id, self.b.id})

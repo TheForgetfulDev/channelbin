@@ -273,8 +273,9 @@ class TesterWiringTests(unittest.TestCase):
         db.session.commit()
 
         cfg = {'channel_testing': {'pre_check': {'enabled': True}}}
+        # The pick is record start's own (recorder._pick_group_start, dev/changelog/1891).
         with mock.patch('app.config.load_config', return_value=cfg), \
-             mock.patch('app.channel_groups.recording_members',
+             mock.patch('app.recorder._pick_group_start',
                         side_effect=RuntimeError('member lookup blew up')):
             channel_tester.run_pre_check(self.t.app, rec.id)
 
