@@ -136,7 +136,8 @@ result.sched = await run('sched', {
     const status = (id) => {
       const tr = c.d.querySelector(`#gd-tbody tr[data-cid="${id}"]`);
       return tr ? Array.from(tr.querySelectorAll('.gd-sub')).map((e) => ({
-        text: e.textContent.trim(), tip: e.getAttribute('data-tip') || '' })) : null;
+        text: e.textContent.trim(), tip: e.getAttribute('data-tip') || '',
+        cell: (e.closest('td') || {}).className || '' })) : null;
     };
     obs.alpha = status(A);
     obs.bravo = status(B);
