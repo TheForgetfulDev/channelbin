@@ -6,6 +6,8 @@ to util.js::confirmModal({message, ...}), reached the local one instead and thre
 `Cannot read properties of undefined (reading 'map')` on every click, on every group page.
 Each of the four is clicked here and must open its dialog and reach its route.
 
+A row showing another check's result names that check (dev/changelog/1887).
+
 Remove selected (dev/changelog/1886) takes the visible selection out of the group in one
 request to the route a single Remove uses, behind one confirm naming the count. The server's
 two refusals reach it as they reach a single Remove: the last channel with Recording on asks
@@ -31,7 +33,8 @@ JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 
 from app.database import db  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
-from tests.support.seed import make_account, make_channel, make_group, set_check  # noqa: E402
+from tests.support.seed import (make_account, make_channel, make_channel_test,  # noqa: E402
+                                make_group, set_check)
 
 _OBS = None
 
@@ -49,6 +52,12 @@ def _observe():
         set_check(sched, status='SCHEDULED', recurring=True)
         stuck = make_group(name='Stuck check', members=chs[:1], in_guide=False)
         set_check(stuck, status='RUNNING')
+        # Alpha East's latest finished test is another check's, Bravo West's this one's.
+        hockey = make_group(name='Hockey', members=chs[:1], in_guide=False, recording=False,
+                            job_name='Hockey check')
+        db.session.flush()
+        make_channel_test(chs[0], job_id=hockey.check.id, status='COMPLETED')
+        make_channel_test(chs[1], job_id=sched.check.id, status='COMPLETED')
         db.session.commit()
         meta = {}
         for key, grp in (('sched', sched), ('stuck', stuck)):
@@ -95,6 +104,18 @@ class GroupPageDialogTests(unittest.TestCase):
     def test_both_pages_boot_clean(self):
         self.assertEqual(self.obs['sched']['errors'], [])
         self.assertEqual(self.obs['stuck']['errors'], [])
+
+    def test_a_row_showing_another_checks_result_names_it(self):
+        """dev/changelog/1887: a row's test from another check never reads the same as this
+        check's own; the row names the check, and the bar says how many rows differ."""
+        o = self.obs['sched']['sources']
+        self._ran_clean(o)
+        self.assertEqual([s['text'] for s in o['alpha']], ['From Hockey check'])
+        self.assertIn('the "Hockey check" health check', o['alpha'][0]['tip'])
+        self.assertEqual(o['bravo'], [])
+        self.assertIn('1 channel from another test', o['legend'])
+        self.assertIn('1 channel in the list shows the result of another test', o['bar_tip'])
+        self.assertIn('This check has no finished test of it newer than that one', o['alpha'][0]['tip'])
 
     def test_skip_next_run_asks_then_posts(self):
         o = self.obs['sched']['skip_next']

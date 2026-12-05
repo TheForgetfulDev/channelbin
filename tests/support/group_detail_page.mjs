@@ -131,6 +131,18 @@ const select = (c, ids) => {
 const [A, B, C] = META.sched.channel_ids;
 const result = {};
 result.sched = await run('sched', {
+  // Alpha East's latest finished test is another check's, Bravo West's is this check's own.
+  sources: async (c, obs) => {
+    const status = (id) => {
+      const tr = c.d.querySelector(`#gd-tbody tr[data-cid="${id}"]`);
+      return tr ? Array.from(tr.querySelectorAll('.gd-sub')).map((e) => ({
+        text: e.textContent.trim(), tip: e.getAttribute('data-tip') || '' })) : null;
+    };
+    obs.alpha = status(A);
+    obs.bravo = status(B);
+    obs.legend = c.d.getElementById('gd-sum-legend').textContent.replace(/\s+/g, ' ').trim();
+    obs.bar_tip = c.d.getElementById('gd-sum-track').getAttribute('data-tip') || '';
+  },
   skip_next: pageAct('skip-next'),
   unschedule: pageAct('unschedule'),
   remove_one: async (c, obs) => {
