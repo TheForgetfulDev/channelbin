@@ -117,6 +117,18 @@ class GroupPageDialogTests(unittest.TestCase):
         self.assertIn('1 channel in the list shows the result of another test', o['bar_tip'])
         self.assertIn('This check has no finished test of it newer than that one', o['alpha'][0]['tip'])
 
+    def test_a_status_note_wraps_instead_of_widening_the_table(self):
+        """dev/docs/BUGS.md 2026-12-05 @ 08:06:11 AM: every .gd-table cell is held to one line, so a
+        "From <check name>" note under a status widened the Status column until the table no
+        longer fit a laptop window and the page drew its phone cards. The note sits in the
+        status cell, and that cell's notes are the ones style.css lets wrap."""
+        o = self.obs['sched']['sources']
+        self._ran_clean(o)
+        self.assertEqual([s['cell'] for s in o['alpha']], ['gd-c-status'])
+        with open(os.path.join(REPO, 'static', 'css', 'style.css'), encoding='utf-8') as fh:
+            css = fh.read()
+        self.assertRegex(css, r'\.gd-table td\.gd-c-status \.gd-sub\s*\{[^}]*white-space:\s*normal')
+
     def test_skip_next_run_asks_then_posts(self):
         o = self.obs['sched']['skip_next']
         self._ran_clean(o)

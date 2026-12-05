@@ -1017,7 +1017,7 @@
       case 'name': return `<td class="gd-c-name">${nameCell(r)}</td>`;
       case 'order': return `<td class="num gd-c-order">${r.order || ''}</td>`;
       case 'tested': return `<td>${testedCell(t)}</td>`;
-      case 'status': return `<td>${statusBadge(r)}</td>`;
+      case 'status': return `<td class="gd-c-status">${statusBadge(r)}</td>`;
       case 'score': return `<td>${scoreCell(r)}</td>`;
       case 'res': {
         if (!t || !t.resolution) return '<td class="num"><span class="text-muted">&mdash;</span></td>';

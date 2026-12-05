@@ -2865,10 +2865,14 @@ body.actbar-on #app-toast { bottom: 78px; }
   color: var(--text-faint); padding: 9px 8px 7px; border-bottom: 1px solid var(--border-soft); white-space: normal;
 }
 .gd-table td { padding: 8px 8px; border-bottom: 1px solid var(--border-soft); vertical-align: middle; white-space: nowrap; }
-/* The one cell whose text is allowed to wrap: a channel name is the widest thing on the
-   row and the only one whose width is the provider's choice, so it gives first
-   (dev/changelog/1345). */
+/* The cells whose text is allowed to wrap. A channel name is the widest thing on the row
+   and the only one whose width is the provider's choice, so it gives first
+   (dev/changelog/1345). The notes under a status ("From <a check's name>", "Tested on
+   <account>") are names of the user's own choosing too, and held to one line they made the
+   Status column wide enough to push the table into its cards on a laptop
+   (dev/docs/BUGS.md 2026-12-05 @ 08:06:11 AM). The badge stays on one line. */
 .gd-table td.gd-c-name { white-space: normal; min-width: 150px; }
+.gd-table td.gd-c-status .gd-sub { white-space: normal; }
 .gd-table tr.gd-row { cursor: pointer; }
 .gd-table tr.gd-row.no-profile { cursor: default; }
 .gd-table tr.gd-row:hover td { background: var(--bg2); }
