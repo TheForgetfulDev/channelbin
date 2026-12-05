@@ -12,8 +12,10 @@ What this file pins, and why each matters:
   - StoredAnswerStaysCurrentTests: the loser column is a cache, so every input the keep
     rule reads has to re-rank it. A missed hook shows the wrong copy as kept with no error
     anywhere, which is why each input gets its own test.
-  - WhereTheFoldIsOffTests: the group picker and the airing grain keep provider duplicates
-    on screen and still fold URL duplicates.
+  - WhereTheFoldIsOffTests: the airing grain keeps provider duplicates on screen and still
+    folds URL duplicates; the group picker does the same only while a member does not bring
+    its copies by itself (`recording.use_stream_copies` off), and folds both kinds otherwise
+    (dev/changelog/1891).
   - FoldFollowsTheResultsTests, FoldFollowsTheResultsOnAiringsTests,
     AddBackRespectsGroupCollapseTests, FacetsAgreeWithTheirFilterTests: a duplicate is hidden only while its kept copy is in the
     results, and the count line and the facets say the same (dev/docs/BUGS.md 2026-11-04).
@@ -411,7 +413,11 @@ class StoredAnswerStaysCurrentTests(_Case):
 
 class WhereTheFoldIsOffTests(_Case):
     """§8.4 and §8.5. Both searches keep "Show duplicates" off, which is the point: the
-    option still folds URL duplicates there."""
+    option still folds URL duplicates there. The picker's half holds only while recordings
+    may not use another account's copy (DESIGN-provider-streams.md 8.3)."""
+
+    def copies_off(self):
+        self.t.sandbox_config({'recording': {'use_stream_copies': False}})
 
     def setUp(self):
         super().setUp()
@@ -429,13 +435,26 @@ class WhereTheFoldIsOffTests(_Case):
     def test_the_channel_search_folds_both_kinds(self):
         self.assertEqual(self.names(), ['provider kept', 'url kept'])
 
-    def test_the_group_picker_shows_provider_copies_and_folds_url_copies(self):
+    def test_the_group_picker_folds_provider_copies_now_a_member_brings_its_own(self):
+        """A copy on another account is a backup the group already has, so the picker
+        lists a stream once, as the channel search does."""
+        self.assertEqual(self.names(add_to_group=self.group.id), ['provider kept', 'url kept'])
+        state = SearchState(standing=only_hiding('showdup'), facets=(),
+                            add_to_group=self.group.id)
+        result = search(state, SearchContext.build())
+        kept = sorted(r.name for r in result.rows if r.id in result.kept_ids)
+        self.assertEqual(kept, ['provider kept', 'url kept'])
+
+    def test_with_copies_turned_off_the_picker_shows_provider_copies_and_folds_url_copies(self):
+        """Then the unfolded copy is the only way to have the backup."""
+        self.copies_off()
         self.assertEqual(self.names(add_to_group=self.group.id),
                          ['provider copy', 'provider kept', 'url kept'])
 
     def test_the_picker_calls_no_provider_copy_the_kept_one(self):
         """Nothing was folded away from that cluster there, so KEPT would be a claim about
         a choice the list did not make."""
+        self.copies_off()
         state = SearchState(standing=only_hiding('showdup'), facets=(),
                             add_to_group=self.group.id)
         result = search(state, SearchContext.build())
@@ -454,13 +473,17 @@ class WhereTheFoldIsOffTests(_Case):
         self.assertEqual(titles, ['Show on provider copy', 'Show on provider kept',
                                   'Show on url kept'])
 
-    def test_the_picker_endpoint_carries_the_same_answer(self):
+    def picker_names(self):
         hiding = '&'.join(f'standing={k}' for k in sorted(only_hiding('showdup')))
         resp = self.client.get(
             f'/api/channels/search?add_to_group={self.group.id}&{hiding}')
         self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
-        names = sorted(r['name'] for r in resp.get_json()['rows'] if r['kind'] == 'channel')
-        self.assertEqual(names, ['provider copy', 'provider kept', 'url kept'])
+        return sorted(r['name'] for r in resp.get_json()['rows'] if r['kind'] == 'channel')
+
+    def test_the_picker_endpoint_carries_the_same_answer(self):
+        self.assertEqual(self.picker_names(), ['provider kept', 'url kept'])
+        self.copies_off()
+        self.assertEqual(self.picker_names(), ['provider copy', 'provider kept', 'url kept'])
 
 
 def _cat(*values):

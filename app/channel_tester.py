@@ -1315,40 +1315,18 @@ def _game_check_covers(rec, cfg: dict) -> bool:
 
 
 def _group_check_target(rec, recording_id: int, ct_cfg: dict) -> Optional[int]:
-    """The member a group recording's start would pick right now, for a check before it starts
-    (run_pre_check, run_game_check), honoring the busy-member skip rule
-    (app/recorder.py::start_recording mirrors this exact shape). None when no member qualifies."""
-    from .channel_groups import (recording_members, pick_best_member,
-                                 format_eligible_members,
-                                 DEFAULT_FAILING_STREAK_THRESHOLD)
-    from .recorder import _busy_channel_ids
-    from .test_lookup import latest_tests_by_channel
-    members = recording_members(rec.group.memberships)
-    # Blocks are asked about at the recording's START, not now: a block
-    # set on this recording begins when it does, and this runs minutes
-    # ahead of it (dev/changelog/1151).
-    from .account_blocks import blocked_account_ids, split_blocked
-    unblocked, _ = split_blocked(members, blocked_account_ids(
-        {ch.account_id for ch in members}, at=rec.start_time))
-    members = unblocked or members
-    # A recording of one game, as record start narrows it
-    # (recorder.game_members(), dev/changelog/1690).
-    from .recorder import game_members
-    by_game = game_members(rec, members)
-    members = by_game.preferred(by_game.members) or members
-    latest_by_channel = latest_tests_by_channel([ch.id for ch in members])
-    # The format lock filters here too, or this pre-checks a member
-    # record start would have skipped - the shape this block promises
-    # to mirror (DESIGN-channel-groups-model.md 5).
-    members = format_eligible_members(rec.group, members,
-                                      latest_by_channel).members
-    busy_ids = _busy_channel_ids(recording_id)
-    streak_threshold = ct_cfg.get(
-        'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
-    best = (pick_best_member(members, latest_by_channel, exclude_ids=busy_ids,
-                             streak_threshold=streak_threshold)
-            or pick_best_member(members, latest_by_channel,
-                                streak_threshold=streak_threshold))
+    """The row a group recording's start would pick right now, for a check before it starts
+    (run_pre_check, run_game_check): record start's own pick (recorder._pick_group_start),
+    so the check tests the row the start would use, another account's copy of a member
+    included (DESIGN-provider-streams.md 7.1, 8.1). Blocks are asked about at the
+    recording's START, not now: a block set on this recording begins when it does, and this
+    runs minutes ahead of it (dev/changelog/1151). None when no member qualifies."""
+    from .config import load_config
+    from .recorder import _pick_group_start
+    cfg = load_config()
+    if ct_cfg:
+        cfg = dict(cfg, channel_testing=ct_cfg)
+    best = _pick_group_start(rec, recording_id, cfg, at=rec.start_time).best
     return best.id if best is not None else None
 
 
@@ -1442,8 +1420,8 @@ def run_pre_check(app, recording_id: int):
                                'Tester busy with another run (retries disabled)')
             else:
                 # Step 6: resolve the channel to test - direct, or (group-backed) the
-                # member record-start would pick right now, honoring the busy-member
-                # skip rule (app/recorder.py::start_recording mirrors this exact shape).
+                # row record-start would pick right now, which is record start's own
+                # pick (recorder._pick_group_start).
                 #
                 # Guarded because the run is already registered at this point: a raise here
                 # would carry is_running=True and the admission ticket out of the function

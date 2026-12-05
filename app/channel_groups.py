@@ -76,8 +76,30 @@ def resolution_pixels(resolution) -> int:
         return 0
 
 
+def _own_rank_key(ch, latest_by_channel, streak_threshold) -> tuple:
+    """One row's own place in rank_members()' order, lower first: on a failing streak last,
+    then effective score, then the three quality signals, then id."""
+    test = latest_by_channel.get(ch.id)
+    if test is None:
+        bitrate, pixels, fps = -1, 0, -1
+    else:
+        bitrate = getattr(test, 'bitrate_kbps', None)
+        fps = getattr(test, 'fps', None)
+        bitrate = -1 if bitrate is None else bitrate
+        pixels = resolution_pixels(getattr(test, 'resolution', None))
+        fps = -1 if fps is None else fps
+    return (is_streaking(ch, streak_threshold), -effective_score(ch),
+            -bitrate, -pixels, -fps, ch.id)
+
+
+def member_stream_key(ch):
+    """Which provider stream a member row is: duplicate_streams.row_key() for a row that may
+    be a test's stand-in with no such column."""
+    return getattr(ch, 'duplicate_cluster_id', None) or ch.id
+
+
 def rank_members(members, latest_by_channel=None, exclude_ids=frozenset(),
-                  streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD):
+                  streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD, streams=None):
     """Members sorted best-first: non-streaking members by effective score, then by the
     quality signals in _format_sort_key's own order - measured bitrate, then picture
     size, then frame rate - and only then id ascending; then streaking members the same
@@ -96,36 +118,141 @@ def rank_members(members, latest_by_channel=None, exclude_ids=frozenset(),
     Unmeasured sorts last in each of the three, matching _format_sort_key's -1
     convention: an untested member must never sort as if it had the highest bitrate.
 
+    **Rows that are one provider stream are one member** (member_stream_key(),
+    DESIGN-provider-streams.md 8.2): a stream takes the place of its best-placed row and
+    its other rows follow it directly, in their own order, taking no place of their own.
+    So when the best row cannot be used (its account is busy, blocked or excluded here),
+    the next pick is the same stream through another account, before a different stream.
+    A row on a failing streak never rides its stream's place: it stays with the streaking
+    rows. `streams` (stream_candidates()) adds the copies a group brings in from other
+    accounts, which follow their stream's member rows, and the place of a stream whose
+    best row is not in `members` at all.
+
     `latest_by_channel` is an optional channel_id -> ChannelTest map (e.g. from
     latest_tests_by_channel) supplying those tie-breaks; omit it (or pass None) to fall
     straight through to the id tie-break, as before this param existed."""
     latest_by_channel = latest_by_channel or {}
-
-    def _quality(ch):
-        test = latest_by_channel.get(ch.id)
-        if test is None:
-            return (-1, 0, -1)
-        bitrate = getattr(test, 'bitrate_kbps', None)
-        fps = getattr(test, 'fps', None)
-        return (-1 if bitrate is None else bitrate,
-                resolution_pixels(getattr(test, 'resolution', None)),
-                -1 if fps is None else fps)
-
-    candidates = [ch for ch in members if ch.id not in exclude_ids]
+    brought = streams.brought if streams is not None else {}
+    lead = dict(streams.lead_keys) if streams is not None else {}
+    own = {}
+    for ch in members:
+        own[ch.id] = key = _own_rank_key(ch, latest_by_channel, streak_threshold)
+        if ch.id in brought:
+            continue
+        stream = member_stream_key(ch)
+        if stream not in lead or key < lead[stream]:
+            lead[stream] = key
 
     def _key(ch):
-        bitrate, pixels, fps = _quality(ch)
-        return (is_streaking(ch, streak_threshold), -effective_score(ch),
-                -bitrate, -pixels, -fps, ch.id)
+        mine = own[ch.id]
+        place = lead.get(member_stream_key(ch), mine)
+        if ch.id in brought:
+            return (mine[0], place, 1, (brought[ch.id][0],))
+        return (mine[0], place, 0, mine)
 
-    return sorted(candidates, key=_key)
+    return sorted((ch for ch in members if ch.id not in exclude_ids), key=_key)
 
 
 def pick_best_member(members, latest_by_channel=None, exclude_ids=frozenset(),
-                      streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD):
+                      streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD, streams=None):
     """Highest-ranked member not excluded, or None - see rank_members for ordering."""
-    ranked = rank_members(members, latest_by_channel, exclude_ids, streak_threshold)
+    ranked = rank_members(members, latest_by_channel, exclude_ids, streak_threshold, streams)
     return ranked[0] if ranked else None
+
+
+# A group's candidates with the copies its members bring in (stream_candidates()).
+# `channels` is the members handed in followed by the copies; `brought` maps each copy's id
+# to (its order among the copies, the member row it stands in for); `lead_keys` is the
+# place of each stream by its best-placed row, rows that only lend their place included;
+# `turned_off` says another account carries a member's stream but
+# `recording.use_stream_copies` is off, so none was brought.
+StreamCandidates = collections.namedtuple('StreamCandidates',
+                                          'channels brought lead_keys turned_off')
+
+
+def stream_candidates(group, members, latest_by_channel, cfg,
+                      streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD, lend=(), blocked=None,
+                      allowed=None, skip_accounts=frozenset(), dead_keys=frozenset(),
+                      exclude_ids=frozenset()) -> StreamCandidates:
+    """`members` (the ones `group` may record from right now, before its format lock) with
+    the copies they bring: for each member's provider stream, its row on every other account
+    that could be used now (DESIGN-provider-streams.md 8.1). The ONE place a group's copies
+    are gathered, for record start, failover, the block preview, the pre-record check and
+    the IPTV output's live pick, so none of them brings a copy the others would not.
+
+    Called BEFORE the format lock and the recording's format pin, whose filters then judge
+    the copies like any candidate: a copy is its member's stream, so it carries its member's
+    measured format (`latest_by_channel` gains each copy's entry, its member's), and a copy
+    that matches the lock is a real survivor where its blocked member is not.
+
+    A copy is never brought when it is itself a member of `group`, whatever its switches:
+    one with Recording on is already in `members` or was left out of them for a reason, and
+    one with Recording off is the person's answer that this group does not record from
+    that row, as a fallback included (8.2). Nor from an account that holds ANY member row
+    of the stream, Recording on or off: another row of that account is the same request
+    twice, or the account the person switched off. Nor from one in `skip_accounts`, nor a
+    row in `exclude_ids` (one that already failed this run), nor for a stream in
+    `dead_keys`. The rest are narrowed as every use of a copy is
+    (duplicate_streams.narrow_copies: blocked, outside `allowed`, switched off), one copy
+    an account.
+
+    `lend` are member rows that are not candidates now but whose trouble is their
+    account's (a block): they still bring their copies, and their stream keeps the place
+    they earned it. With `recording.use_stream_copies` off nothing is brought and
+    `turned_off` says whether something would have been.
+
+    One query for the streams' rows and narrow_copies()' fixed handful; none for members
+    in no cluster."""
+    from .duplicate_streams import narrow_copies, playable_rows_by_stream
+    from .recording_copies import enabled
+    members = list(members)
+    holders = members + [ch for ch in lend if ch is not None]
+    lead_keys, lead_row = {}, {}
+    for ch in holders:
+        key = _own_rank_key(ch, latest_by_channel, streak_threshold)
+        stream = member_stream_key(ch)
+        if stream not in lead_keys or key < lead_keys[stream]:
+            lead_keys[stream], lead_row[stream] = key, ch
+    member_ids = {ch.id for ch in holders}
+    # Every account that holds a member row of each stream, whatever its switches.
+    held = {}
+    for ch in holders + ([m.channel for m in group.memberships if m.channel is not None]
+                         if group is not None else []):
+        member_ids.add(ch.id)
+        held.setdefault(member_stream_key(ch), set()).add(ch.account_id)
+    copies = []
+    for stream, rows in playable_rows_by_stream(holders, cfg).items():
+        if stream in dead_keys:
+            continue
+        taken = held.get(stream, set()) | set(skip_accounts)
+        for row in rows:
+            if row.id in member_ids or row.id in exclude_ids or row.account_id in taken:
+                continue
+            taken.add(row.account_id)
+            copies.append(row)
+    if copies:
+        if blocked is None:
+            blocked = blocked_account_ids_now()
+        copies = narrow_copies(copies, blocked, allowed)
+    turned_off = bool(copies) and not enabled(cfg)
+    if turned_off:
+        copies = []
+    brought = {}
+    for order, row in enumerate(copies):
+        member = lead_row[member_stream_key(row)]
+        brought[row.id] = (order, member)
+        if latest_by_channel.get(member.id) is not None:
+            latest_by_channel.setdefault(row.id, latest_by_channel[member.id])
+    return StreamCandidates(members + copies, brought, lead_keys, turned_off)
+
+
+def stands_in_for(streams, channel):
+    """The member row `channel` was brought in for (stream_candidates()), or None when it
+    is a member itself."""
+    if streams is None or channel is None:
+        return None
+    entry = streams.brought.get(channel.id)
+    return entry[1] if entry is not None else None
 
 
 # Decoration tokens providers append to duplicate feeds of the same channel
@@ -1822,7 +1949,7 @@ ServingChoice = collections.namedtuple('ServingChoice', 'member selection')
 def serving_member(group, latest_by_channel=None,
                    streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD,
                    blocked_account_ids=frozenset(), members=None,
-                   exclude_ids=frozenset(), seat_standing=None) -> ServingChoice:
+                   exclude_ids=frozenset(), seat_standing=None, copies=None) -> ServingChoice:
     """The member `group` would record from right now - format lock filters, health score
     ranks (DESIGN-channel-groups-model.md 5, dev/changelog/753).
 
@@ -1859,27 +1986,56 @@ def serving_member(group, latest_by_channel=None,
     `members` narrows the choice to a subset of the recording-enabled members (the output
     feed's accounts allowlist, DESIGN-output-feed.md 5.3), and `exclude_ids` drops members
     that already failed this play (its failover, 4.5) - both are handed in so the feed asks
-    this one function rather than re-deriving the filter."""
+    this one function rather than re-deriving the filter.
+
+    `copies` is a callable a live pick hands in to bring the members' copies on other
+    accounts (stream_candidates(), DESIGN-provider-streams.md 8.1): given the members
+    before the lock, the ones dropped for a block and the test map, it returns the
+    StreamCandidates, which the lock then filters like any candidates. A display surface passes none, for the reason it
+    passes no `seat_standing`: its row names a member. With copies in play `seat_standing`
+    may be a callable instead of a map, asked once with the candidates' account ids, since
+    only this function knows which accounts the copies are on."""
     if members is None:
         members = recording_members(group.memberships) if group is not None else []
     else:
         members = list(members)
+    latest_by_channel = latest_by_channel if latest_by_channel is not None else {}
+    dropped = []
     if blocked_account_ids:
         unblocked = [ch for ch in members if ch.account_id not in blocked_account_ids]
-        members = unblocked or members
-    selection = format_eligible_members(group, members, latest_by_channel or {})
+        if unblocked:
+            dropped = [ch for ch in members if ch.account_id in blocked_account_ids]
+            members = unblocked
+        elif copies is not None:
+            # Every member is on a blocked account: a copy one of them brings is played
+            # before the row names a member a recording would wait on.
+            streams = copies([], members, latest_by_channel)
+            selection = format_eligible_members(group, streams.channels, latest_by_channel)
+            best = pick_by_seat_standing(selection.members, latest_by_channel,
+                                         exclude_ids=exclude_ids,
+                                         streak_threshold=streak_threshold,
+                                         seat_standing=seat_standing, streams=streams)
+            if best is not None:
+                return ServingChoice(best, selection)
+    streams = copies(members, dropped, latest_by_channel) if copies is not None else None
+    selection = format_eligible_members(
+        group, streams.channels if streams is not None else members, latest_by_channel)
     return ServingChoice(
         pick_by_seat_standing(selection.members, latest_by_channel, exclude_ids=exclude_ids,
-                              streak_threshold=streak_threshold, seat_standing=seat_standing),
+                              streak_threshold=streak_threshold, seat_standing=seat_standing,
+                              streams=streams),
         selection)
 
 
 def pick_by_seat_standing(members, latest_by_channel=None, exclude_ids=frozenset(),
-                          streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD, seat_standing=None):
+                          streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD, seat_standing=None,
+                          streams=None):
     """pick_best_member() preferring, in connection_limits.SEAT_STANDINGS order, a member whose
     account answers better in `seat_standing` - the best member on an account with a connection
     free, else the best one only an IPTV player is using, else the best of all. An account the
     map does not name is not held against its members."""
+    if callable(seat_standing):
+        seat_standing = seat_standing({ch.account_id for ch in members})
     if seat_standing:
         from .connection_limits import SEAT_STANDINGS
         for i in range(1, len(SEAT_STANDINGS)):
@@ -1888,11 +2044,11 @@ def pick_by_seat_standing(members, latest_by_channel=None, exclude_ids=frozenset
             if not off:
                 break
             best = pick_best_member(members, latest_by_channel, exclude_ids=set(exclude_ids) | off,
-                                    streak_threshold=streak_threshold)
+                                    streak_threshold=streak_threshold, streams=streams)
             if best is not None:
                 return best
     return pick_best_member(members, latest_by_channel, exclude_ids=exclude_ids,
-                            streak_threshold=streak_threshold)
+                            streak_threshold=streak_threshold, streams=streams)
 
 
 def blocked_account_ids_now() -> set:
