@@ -20,6 +20,7 @@ shipped files; the network is faked by tests/support/group_detail_page.mjs.
 """
 import json
 import os
+from datetime import datetime
 import shutil
 import subprocess
 import sys
@@ -31,12 +32,43 @@ sys.path.insert(0, REPO)
 HARNESS = os.path.join(REPO, 'tests', 'support', 'group_detail_page.mjs')
 JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 
+from app import account_links, duplicate_streams  # noqa: E402
 from app.database import db  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_channel_test,  # noqa: E402
                                 make_group, set_check)
 
 _OBS = None
+
+
+def _seed_fold():
+    """A group whose rows are four provider streams (dev/changelog/1893): one held through
+    two accounts (the copy that joined first has Recording off) with a third account as an
+    auto backup, one held twice on one account, one row with an auto backup, one alone."""
+    now = datetime.utcnow()
+    attic, basement, cellar = (make_account(name=n, last_sync_at=now)
+                               for n in ('Attic', 'Basement', 'Cellar'))
+    db.session.commit()
+    account_links.create_provider('Fold provider', [attic.id, basement.id, cellar.id])
+
+    def copy(acc, name, sid):
+        ch = make_channel(acc, name=name, last_seen_at=now)
+        ch.stream_url = ch.raw_stream_url = f'http://{acc.name.lower()}.example/live/u/p/{sid}.ts'
+        ch.provider_stream_id = str(sid)
+        ch.epg_channel_id = f'stream{sid}.test'
+        return ch
+
+    ch = {'fox_a': copy(attic, 'FOX 1 HD', 1), 'fox_b': copy(basement, 'Fox One', 1),
+          'fox_c': copy(cellar, 'Fox 1 Cellar', 1),
+          'news_1': copy(attic, 'News', 2), 'news_2': copy(attic, 'News backup', 2),
+          'zed': copy(attic, 'Zed TV', 3), 'zed_b': copy(basement, 'Zed', 3),
+          'solo': copy(basement, 'Apex Solo', 4)}
+    db.session.flush()
+    fold = make_group(name='Fold feeds', in_guide=False, disabled=[ch['fox_a'].id],
+                      members=[ch[k] for k in ('fox_a', 'fox_b', 'news_1', 'news_2', 'zed', 'solo')])
+    duplicate_streams.recompute()
+    db.session.commit()
+    return fold, {k: c.id for k, c in ch.items()}, {'attic': attic.id, 'basement': basement.id}
 
 
 def _observe():
@@ -59,8 +91,9 @@ def _observe():
         make_channel_test(chs[0], job_id=hockey.check.id, status='COMPLETED')
         make_channel_test(chs[1], job_id=sched.check.id, status='COMPLETED')
         db.session.commit()
+        fold, fold_ids, fold_accounts = _seed_fold()
         meta = {}
-        for key, grp in (('sched', sched), ('stuck', stuck)):
+        for key, grp in (('sched', sched), ('stuck', stuck), ('fold', fold)):
             path = f'/channel-groups/{grp.id}'
             page = t.client.get(path)
             assert page.status_code == 200, page.status_code
@@ -72,6 +105,8 @@ def _observe():
                 json.dump(rows.get_json(), fh)
             meta[key] = {'path': path, 'group_id': grp.id, 'job_id': grp.check.id,
                          'group_name': grp.name, 'channel_ids': [c.id for c in chs]}
+        meta['fold']['ids'] = fold_ids
+        meta['fold']['accounts'] = fold_accounts
         with open(os.path.join(tmp, 'meta.json'), 'w', encoding='utf-8') as fh:
             json.dump(meta, fh)
         proc = subprocess.run([shutil.which('node'), HARNESS, tmp, REPO],
@@ -197,6 +232,188 @@ class GroupPageDialogTests(unittest.TestCase):
         self.assertEqual(o['dialog']['buttons'], ['Cancel', 'Open the recording'])
         bodies = [p['body'] for p in o['posts'] if p['url'] == self.remove_url]
         self.assertEqual(bodies, [{'channel_ids': [self.B], 'confirm': False}])
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class OneRowPerChannelTests(unittest.TestCase):
+    """dev/changelog/1893: the Channels table has one row per provider stream. The seeded
+    group (_seed_fold) holds six member rows that are four streams."""
+
+    @classmethod
+    def setUpClass(cls):
+        got = _observe()
+        cls.obs, cls.phone = got['obs']['fold'], got['obs']['fold_phone']
+        cls.changes, cls.filtered = got['obs']['fold_changes'], got['obs']['fold_filter']
+        m = got['meta']['fold']
+        cls.ids = m['ids']
+        cls.api = f"/api/channel-groups/{m['group_id']}"
+
+    def test_the_page_draws_clean_at_both_widths(self):
+        self.assertEqual(self.obs['errors'], [])
+        self.assertEqual(self.phone['errors'], [])
+        for name, o in (list(self.obs.items()) + list(self.phone.items())
+                        + list(self.changes.items()) + list(self.filtered.items())):
+            if isinstance(o, dict):
+                self.assertNotIn('threw', o, name)
+                self.assertEqual(o['errors'], [], name)
+
+    def test_one_row_per_channel_sorted_by_name_and_counted_in_channels(self):
+        o = self.obs['list']
+        self.assertEqual(o['names'], ['Apex Solo', 'FOX 1 HD', 'News', 'Zed TV'])
+        self.assertEqual(o['sorted'], 'Channel')
+        self.assertEqual(o['count'], '4')
+        self.assertEqual(o['showing'], 'Showing 4 of 4')
+        self.assertEqual(o['lead'], '4 channels')
+        self.assertIn('2 are here through more than one row, 6 rows in all', o['count_tip'])
+        self.assertNotIn('&#10;', o['count_tip'])
+
+    def test_a_row_is_named_after_the_copy_that_joined_first_not_the_one_recording_starts_on(self):
+        """The name is what the default sort reads, so it may not depend on a switch: the
+        first member (Recording off) names the row, the one with Recording on fills the
+        Account cell."""
+        fox = self.obs['list']['fox']
+        self.assertEqual(fox['href'], f"/channels/{self.ids['fox_a']}")
+        self.assertEqual(fox['pill'], 'Basement')
+        self.assertEqual(fox['sub'], 'also listed as "Fox One"')
+        self.assertEqual(fox['row_ids'], 0, 'the copy behind the row drew a row of its own')
+
+    def test_the_account_cell_names_one_account_and_counts_the_rest(self):
+        o = self.obs['list']
+        self.assertEqual(o['fox']['more'], '+2 more')
+        self.assertIn('Attic (Recording off) and Cellar (auto backup)', o['fox']['more_tip'])
+        self.assertEqual(o['zed']['more'], '+1 more')
+        self.assertIsNone(o['solo']['more'])
+        self.assertIsNone(o['news']['more'], 'a second row on one account is not another account')
+
+    def test_a_switch_the_accounts_disagree_on_is_half_on_with_its_count(self):
+        """Recording is on for one row of two, and the auto backup is in effect while a row
+        is on: 2 of 3. Health check is on for both rows and counts rows only."""
+        fox = self.obs['list']['fox']
+        self.assertEqual(fox['rec'], {'mixed': True, 'count': '2 of 3', 'checked': False})
+        self.assertEqual(fox['test'], {'mixed': False, 'checked': True})
+        zed = self.obs['list']['zed']
+        self.assertTrue(zed['plain'] and not zed['spart'], 'a channel with one row keeps its plain switches')
+        self.assertTrue(zed['caret'], 'a row with an auto backup opens')
+
+    def test_only_a_second_row_on_one_account_is_a_duplicate(self):
+        o = self.obs['list']
+        self.assertEqual(o['news']['dup'], 'DUP \u00d72')
+        self.assertEqual(o['banner'], '1 row in this group repeats a channel on an account that already has it')
+        self.assertIs(o['kebab_dedup_disabled'], False)
+
+    def test_an_opened_channel_lists_its_accounts_by_account_name(self):
+        o = self.obs['opened']
+        self.assertIn('One channel, on 3 accounts.', o['lede'])
+        self.assertEqual([(ln['account'], ln['name'], ln['notes']) for ln in o['lines']],
+                         [('Attic', 'FOX 1 HD', []), ('Basement', 'Fox One', ['used first']),
+                          ('Cellar', 'Fox 1 Cellar', ['auto backup'])])
+        self.assertEqual(o['lines'][0]['switches'], ['part:rec:false', 'part:test:true'])
+        self.assertEqual(o['lines'][2]['switches'], ['backup:rec:true'],
+                         'an auto backup has one switch, Recording, drawn on')
+        self.assertIs(o['lines'][2]['menu'], False)
+        self.assertEqual([ln['notes'] for ln in o['news_lines']], [['used first', 'DUP'], ['DUP']])
+
+    def test_a_lines_menu_removes_a_copy_only_when_the_line_would_go(self):
+        o = self.obs['opened']
+        self.assertNotIn('Remove this copy from the group', o['line_menu'],
+                         'removing a copy on another account would bring it back as an auto backup')
+        self.assertIn('Remove this copy from the group', o['news_line_menu'])
+        self.assertIn('Remove from group', o['row_menu'])
+
+    def test_the_rows_switch_moves_every_row_of_the_channel_through_the_bulk_route(self):
+        self.assertEqual(self.obs['row_switch']['posts'], [{
+            'url': f'{self.api}/members/participation/bulk', 'method': 'POST',
+            'body': {'channel_ids': [self.ids['fox_a'], self.ids['fox_b']],
+                     'field': 'recording_enabled', 'enabled': True, 'confirm': False}}])
+
+    def test_a_lines_switch_moves_that_row_alone(self):
+        self.assertEqual(self.obs['line_switch']['posts'], [{
+            'url': f'{self.api}/members/participation', 'method': 'POST',
+            'body': {'channel_id': self.ids['fox_a'], 'field': 'recording_enabled',
+                     'enabled': True, 'confirm': False}}])
+
+    def test_turning_an_auto_backup_off_adds_its_copy_with_both_switches_off(self):
+        o = self.obs['backup_off']
+        self.assertEqual(o['posts'], [{
+            'url': f'{self.api}/members', 'method': 'POST',
+            'body': {'channel_ids': [self.ids['fox_c']], 'force': True,
+                     'recording_enabled': False, 'test_enabled': False}}])
+        self.assertIs(o['still_open'], True)
+
+    def test_removing_a_channel_removes_every_row_of_it_and_says_so(self):
+        o = self.obs['remove_channel']
+        self.assertIn('"FOX 1 HD" is removed from this group, with every account\'s copy of it.',
+                      o['dialog']['body'])
+        self.assertEqual([p['body'] for p in o['posts']],
+                         [{'channel_ids': [self.ids['fox_a'], self.ids['fox_b']], 'confirm': False}])
+
+    def test_selection_is_counted_in_channels(self):
+        o = self.obs['select_channel']
+        self.assertEqual(o['count'], '1 selected')
+        self.assertEqual(o['test_btn'], 'Test selected (1)')
+        self.assertEqual(o['all'], '4 selected')
+        self.assertIn('4 channels are removed from this group.', o['dialog']['body'])
+
+    def test_the_banners_show_and_dialog_reach_only_the_repeated_rows(self):
+        o = self.obs['show_duplicates']
+        self.assertEqual(o['names'], ['News'])
+        self.assertEqual(o['showing'], 'Showing 1 of 4')
+        self.assertEqual(o['chips'], ['Copies is Twice on one account (DUP)'])
+        self.assertIn('holds twice on one account', o['dedup']['body'])
+        self.assertIn('Duplicate set 1 of 1', o['dedup']['body'])
+        self.assertNotIn('Fox', o['dedup']['body'], 'a copy on another account was offered for removal')
+
+    def test_a_warning_on_a_copy_behind_the_row_is_on_the_row_and_on_its_line(self):
+        """The row draws the copy a recording starts on. A copy behind it that is missing
+        must not be on no surface at all: its badge is on the row, and its line says which
+        copy. Copies with different EPG ids each say their own."""
+        o = self.changes['a_copys_warning']
+        self.assertEqual(len([b for b in o['row_badges'] if 'missing' in b.lower()]), 1, o['row_badges'])
+        by = {ln['account']: ln for ln in o['lines']}
+        self.assertEqual(len([b for b in by['Attic']['badges'] if 'missing' in b.lower()]), 1)
+        self.assertEqual(by['Basement']['badges'], [])
+        self.assertIn('EPG fox.one', by['Attic']['notes'])
+        self.assertIn('EPG FOX1.us', by['Basement']['notes'])
+
+    def test_a_selected_channel_that_gains_a_row_stays_selected_whole(self):
+        """The count on the bar is always the rows the bulk verbs are sent: a channel
+        selected before one more copy of it joined the group is still one selected channel,
+        and Remove sends all three rows."""
+        o = self.changes['selection_follows_the_channel']
+        self.assertEqual(o['count'], '1 selected')
+        self.assertIs(o['box'], True)
+        self.assertEqual([sorted(ids) for ids in o['removed']],
+                         [sorted([self.ids['fox_a'], self.ids['fox_b'], self.ids['fox_c']])])
+
+    def test_a_filters_counts_count_channels_and_is_not_drops_a_channel_on_that_account(self):
+        o = self.filtered['account_is_not']
+        self.assertEqual(dict(map(tuple, o['counts'])), {'Attic': '3', 'Basement': '2'},
+                         'Attic holds four rows that are three channels')
+        self.assertEqual(o['names'], ['Apex Solo'],
+                         'a channel on Attic and Basement is on Attic, whatever its other copy')
+        self.assertEqual(o['chips'], ['Account is not Attic'])
+
+    def test_a_remove_confirm_does_not_promise_a_return_to_the_guide(self):
+        """dev/docs/BUGS.md 2026-12-05 @ 04:01:56 PM: joining a group stopped taking a channel
+        out of the guide in dev/changelog/751, so leaving one puts nothing back there."""
+        got = _observe()['obs']
+        bodies = [self.obs['remove_channel']['dialog']['body'], self.obs['select_channel']['dialog']['body'],
+                  got['sched']['remove_one']['dialog']['body']]
+        for body in bodies:
+            self.assertNotIn('guide', body.lower())
+            self.assertIn('in your channel list', body)
+
+    def test_the_phones_cards_fold_the_same_way(self):
+        o = self.phone['cards']
+        self.assertEqual(o['names'], ['Apex Solo', 'FOX 1 HD', 'News', 'Zed TV'])
+        self.assertEqual(o['count'], '4')
+        self.assertEqual(o['sort_chip'], 'Sort: Name')
+        self.assertEqual(o['fox']['parts'], ['Recording 2 of 3', 'Health check'])
+        self.assertEqual(o['fox']['mixed'], 1)
+        self.assertEqual(o['fox']['open'], 'Accounts and info')
+        self.assertEqual([(c['account'], c['notes'], c['switches']) for c in o['copies']],
+                         [('Attic', [], 2), ('Basement', ['used first'], 2), ('Cellar', ['auto backup'], 1)])
 
 
 if __name__ == '__main__':

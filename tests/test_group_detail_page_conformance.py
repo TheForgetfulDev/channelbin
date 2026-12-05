@@ -731,7 +731,7 @@ class FloatingFormatRenderingTests(unittest.TestCase):
 
     def test_the_quiet_pill_renders_as_a_note_not_a_badge(self):
         js = _read('static/js/group-detail.js')
-        flags = js[js.index('function rowFlags(r)'):js.index('function nameCell(r)')]
+        flags = js[js.index('function rowFlags(r)'):js.index('function nameCell(r')]
         self.assertIn('gd-note tip-plain', flags)
         self.assertIn('badge ${w.cls} gd-offpill', flags)
 
@@ -745,8 +745,17 @@ class FloatingFormatRenderingTests(unittest.TestCase):
     def test_both_renderers_build_their_flags_from_one_authority(self):
         js = _read('static/js/group-detail.js')
         self.assertEqual(js.count('function rowFlags(r)'), 1)
-        self.assertIn('h += rowFlags(r).join', js)
-        self.assertIn('flags.push(...rowFlags(r))', js)
+        # One gatherer over it for every drawing (dev/changelog/1893): the name cell asks it
+        # directly, both cards through cardFlags().
+        self.assertEqual(js.count('function warningFlags('), 1)
+        gather = js[js.index('function warningFlags('):js.index('function quietNotes(')]
+        self.assertIn('rowFlags(x)', gather)
+        name_cell = js[js.index('function nameCell(r'):js.index('function dupNote(')]
+        self.assertIn('warningFlags(r, stream)', name_cell)
+        cards = js[js.index('function cardFlags('):js.index('function nameCell(r')]
+        self.assertIn('warningFlags(r, stream)', cards)
+        self.assertEqual(len(re.findall(r'(?<!function )rowFlags\(', js)), 1,
+                         'a drawing that reads rowFlags() itself is a second authority')
 
     def test_the_predicate_carries_all_three_honesty_gates(self):
         """Each is a case where the page would otherwise state something it cannot know:
@@ -1417,7 +1426,8 @@ class PhoneLayoutTests(unittest.TestCase):
         floating case since dev/changelog/765, and the phone card is where a drift between
         the two renderers would live unseen."""
         fn = self.js[self.js.index('function memberCard('):self.js.index('function renderCards()')]
-        self.assertIn('rowFlags(r)', fn)
+        self.assertIn('cardFlags(r)', fn, "a game's card")
+        self.assertIn('cardFlags(r, st)', fn, "a channel's card")
         self.assertIn('const dim = rowDims(r);', fn,
                       'the unusable name still dims, and only the switched-on ones')
         dims = self.js[self.js.index('const rowDims = (r) ='):self.js.index('function rowFlags(r)')]
@@ -1428,7 +1438,11 @@ class PhoneLayoutTests(unittest.TestCase):
         """Eleven of the twelve mockup revisions were this defect. The card holds the app's
         own switch, badge, button and empty state."""
         fn = self.js[self.js.index('function memberCard('):self.js.index('// The single entry point')]
-        self.assertIn('class="badge ', fn)
+        # Its badges are the name cell's own builders, never a second spelling.
+        for builder in ('disabledBadge(r)', 'statusBadgeOwn(r)', 'streamStatusBadge(st)'):
+            self.assertIn(builder, fn)
+        badge = self.js[self.js.index('const disabledBadge = '):self.js.index('function warningFlags(')]
+        self.assertIn('class="badge ', badge)
         self.assertIn('class="btn', fn)
         self.assertIn("'<div class=\"empty-state\">No channels match.</div>'", fn)
 

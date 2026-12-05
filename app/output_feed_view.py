@@ -374,8 +374,11 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
                                   "category's page to keep it from IPTV players.")
         if row.plays is not None:
             view['plays'] = plays_from(row.plays)
-            view['note'] = (f'The best of {counted(len(row.members), "channel")} it can play right '
-                            f'now, of {len(row.row.memberships)} in the group')
+            # Counted in channels, as the group's own page counts them: a provider stream
+            # once. The rows and their channels are loaded with the group.
+            from .channel_groups import stream_count
+            view['note'] = (f'The best of {counted(stream_count(row.members), "channel")} it can play right '
+                            f'now, of {stream_count(m.channel for m in row.row.memberships)} in the group')
         else:
             view['problem'] = f'Nothing to play: {row.why_none or "no channel in the group can play right now"}.'
     elif row.kind == output_feed.KIND_SPORTS:

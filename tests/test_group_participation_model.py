@@ -732,7 +732,7 @@ class DetailPageSelfDescriptionTests(unittest.TestCase):
         grp = self._fresh()
         lead = self._lead(grp)
         self.assertNotIn('records with failover', lead)
-        self.assertIn('testing those feeds on its schedule', lead)
+        self.assertIn('testing them on its schedule', lead)
 
     def test_a_promoted_group_with_nobody_enabled_still_does_not_claim_to_record(self):
         """The state that decided the gate: `format_strategy` is a real recording

@@ -195,11 +195,27 @@ reach it. A copy you added and turned **Recording** off for is never used. The a
 - From **Channel Search**: tick the copies and click **+ Group selected**.
 - From **Channel Groups**: click **+ New Group**, then **+ Add Channels** on the group's page.
 
-On the group's page each channel has two switches:
+The group's page lists one row per channel, sorted by name, however many of your accounts
+carry it. The **Account** column shows the account a recording would start on, with "+2 more"
+under it when other accounts carry the channel too. Each channel has two switches:
 
-- **Recording**: whether you would record from this copy. Only copies with Recording on are
-  used for recordings and failover.
-- **Health check**: whether the group's health check tests this copy.
+- **Recording**: whether you would record from this channel. Only channels with Recording on
+  are used for recordings and failover.
+- **Health check**: whether the group's health check tests it.
+
+Click a row to open it and see every account the channel is on, each with its own two
+switches, score and last check. The one a recording starts on is marked **used first**. When
+the accounts do not agree, the row's switch sits half way and says how many are on, such as
+"2 of 3"; clicking it turns all of them on.
+
+An account marked **auto backup** carries the channel without its copy being one of the
+group's own rows. The group falls back to it when its own accounts cannot carry a recording.
+It has one switch, Recording, and turning it off keeps the group off that account for that
+channel.
+
+**DUP** under a channel's name means the group holds it twice on the same account. The second
+row is the same stream through the same connection, so it adds nothing; **Remove
+duplicates...** takes it out.
 
 ![A channel group's page for Red Bull TV: three copies of the channel from two accounts, each with its Recording and Health check switches on, its last test result, score, format, bitrate and a screenshot. The best-scoring copy is starred. Above them, the group's health check is scheduled for the nightly maintenance window and its last run passed all three.](screenshots/channel-group.png)
 

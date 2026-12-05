@@ -457,7 +457,8 @@ def _group_member_item(member, group, serving, row, ctx: dict) -> dict:
             views[serving.account_id] = _account(ctx['accounts'].get(serving.account_id))
         plays.update(channel={'name': serving.name, 'url': ctx['channel_url'](serving.id)},
                      account=views[serving.account_id],
-                     text=f"The best of {counted(len(group.memberships), 'channel')} in the group right now")
+                     text=f"The best of {counted(ctx['dyn_group_counts'][group.id].channels, 'channel')}"
+                          " in the group right now")
     else:
         plays.update(text='No channel in the group can be played', warn=True)
     if view is not None:
@@ -531,9 +532,10 @@ def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
         group_ids = sorted({m.group_id for m in group_members})
         serving = serving_channels(group_ids)
         ctx['dyn_group_off'] = unchecked_in_groups(group_ids)
-        from .channel_groups import member_eager_options
+        from .channel_groups import channel_counts, member_eager_options
         groups = {g.id: g for g in ChannelGroup.query.filter(ChannelGroup.id.in_(group_ids))
                   .options(*member_eager_options())}
+        ctx['dyn_group_counts'] = channel_counts(group_ids)
     ids = [ch.id for _m, ch in found] + [ch.id for ch in serving.values() if ch is not None]
     ctx.update(dyn_bar=bar_of(dyn), dyn_when=check_time_words(ctx['tz'], ctx['h24']),
                dyn_last=latest_finished_tests_by_channel(ids),

@@ -839,9 +839,8 @@ def describe(rows, now: Optional[datetime] = None, guide=None, after: Optional[t
     channels = ({c.id: c for c in Channel.query.filter(Channel.id.in_(channel_ids))} if channel_ids else {})
     groups = ({g.id: g for g in ChannelGroup.query.filter(ChannelGroup.id.in_(refs(PIP_SOURCE_GROUP)))}
               if refs(PIP_SOURCE_GROUP) else {})
-    sizes = (dict(db.session.query(ChannelGroupMember.group_id, db.func.count(ChannelGroupMember.id))
-                  .filter(ChannelGroupMember.group_id.in_(list(groups)))
-                  .group_by(ChannelGroupMember.group_id).all()) if groups else {})
+    from .channel_groups import channel_counts
+    sizes = channel_counts(groups)
     out = {}
     for key, source in sources.items():
         if source.kind == PIP_SOURCE_GAME:
@@ -882,7 +881,7 @@ def describe(rows, now: Optional[datetime] = None, guide=None, after: Optional[t
                 continue
             row = by_feed.get(output_feed.feed_id_for_group(group.id)) if by_feed is not None else None
             out[key] = Described(source.kind, group.name, group.name,
-                                 f'Channel group, {counted(sizes.get(group.id, 0), "channel")}',
+                                 f'Channel group, {counted(sizes[group.id].channels, "channel")}',
                                  member=row.plays if row is not None else None)
         elif source.kind == PIP_SOURCE_SEARCH:
             title, short = f'Channels named "{source.query}"', f'"{source.query}"'
@@ -1087,9 +1086,12 @@ def picker_data(cfg: dict, now: Optional[datetime] = None) -> dict:
         games = [{k: v for k, v in g.items() if k != 'start'} for g in games[:PICKER_GAMES]]
     accounts = dict(db.session.query(Account.id, Account.name).all())
     rows = []
-    for row in output_feed.guide_rows(fcfg):
+    listed = list(output_feed.guide_rows(fcfg))
+    from .channel_groups import channel_counts
+    sizes = channel_counts(r.row.id for r in listed if r.kind == output_feed.KIND_GROUP)
+    for row in listed:
         if row.kind == output_feed.KIND_GROUP:
-            sub = f'Channel group, {counted(len(row.row.memberships), "channel")}'
+            sub = f'Channel group, {counted(sizes[row.row.id].channels, "channel")}'
         elif row.kind == output_feed.KIND_CHANNEL:
             sub = f'Channel on {accounts.get(row.row.account_id, "an account that was removed")}'
         else:

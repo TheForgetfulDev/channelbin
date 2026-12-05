@@ -38,7 +38,8 @@ from app import channel_tester, db, duplicate_streams, output_feed, recorder  # 
 from app import connection_limits as connlim  # noqa: E402
 from app.config import load_config  # noqa: E402
 from app.database import (  # noqa: E402
-    AccountBlock, ChannelEvent, Recording, RecordingEvent,
+    AccountBlock, ChannelEvent, ChannelGroupEvent, ChannelGroupMember, Recording, RecordingEvent,
+    GROUP_MEMBER_PARTICIPATION,
     CHANNEL_FAILOVER_HEALTH_OBSERVATION, DIAGNOSTICS, GROUP_FAILOVER,
     GROUP_MEMBER_SELECTED, RECORDING_FORMAT_OVERRIDE, RECORDING_MOVED_TO_COPY,
     REC_STATUS_IN_PROGRESS,
@@ -804,6 +805,165 @@ class OutputEdgeTests(_Case):
         self.assertEqual(play.member.id, self.a2.id)
         self.assertIn('it already failed this play', play.copy_why)
         self.assertNotIn('no connection free', play.copy_why)
+
+
+class GroupPageRowsTests(_Case):
+    """dev/changelog/1893: what the group page is sent to draw one row per provider stream:
+    which stream each member row is, when it joined, and the accounts that carry a stream
+    without a row of it here (the "auto backup" lines)."""
+
+    def payload(self, grp):
+        resp = self.t.client.get(f'/api/channel-groups/{grp.id}/detail-rows')
+        self.assertEqual(resp.status_code, 200)
+        return resp.get_json()
+
+    def backups(self, grp, ch):
+        return [c['channel_id'] for c in
+                self.payload(grp)['others'].get(str(duplicate_streams.row_key(ch)), [])]
+
+    def test_every_row_names_its_stream_and_when_it_joined(self):
+        data = self.payload(self.group(self.a2, self.a1, self.c))
+        rows = {r['channel_id']: r for r in data['rows']}
+        self.assertEqual(rows[self.a1.id]['stream'], rows[self.a2.id]['stream'])
+        self.assertNotEqual(rows[self.a1.id]['stream'], rows[self.c.id]['stream'])
+        self.assertEqual([rows[ch.id]['position'] for ch in (self.a2, self.a1, self.c)], [0, 1, 2])
+        self.assertEqual((data['total'], data['channel_total']), (3, 2))
+        self.assertIs(data['brings_copies'], True)
+
+    def test_an_account_with_no_row_of_the_stream_is_an_auto_backup(self):
+        grp = self.group(self.a1, self.b1)
+        self.assertEqual(sorted(self.backups(grp, self.a1)), sorted([self.a2.id, self.a3.id]))
+        self.assertEqual(self.backups(grp, self.b1), [self.b2.id])
+        line = self.payload(grp)['others'][str(duplicate_streams.row_key(self.b1))][0]
+        self.assertEqual((line['channel_name'], line['account_name'], line['account_id'], line['health_score']),
+                         ('Harbor Two HD', 'harbor-two', self.two.id, 75))
+
+    def test_it_is_listed_while_no_row_of_the_stream_has_recording_on(self):
+        """The line and its switch are the person's to see and turn off whatever the rows
+        say; whether it is in effect is the page's to count."""
+        grp = self.group(self.a1, off=[self.a1])
+        self.assertEqual(sorted(self.backups(grp, self.a1)), sorted([self.a2.id, self.a3.id]))
+
+    def test_an_account_holding_any_row_of_the_stream_is_never_an_auto_backup(self):
+        grp = self.group(self.a1, self.a2, off=[self.a2])
+        self.assertEqual(self.backups(grp, self.a1), [self.a3.id])
+
+    def test_a_blocked_accounts_copy_is_not_listed(self):
+        grp = self.group(self.a1)
+        self.block(self.two)
+        self.assertEqual(self.backups(grp, self.a1), [self.a3.id])
+
+    def test_nothing_is_listed_with_the_setting_off(self):
+        self.configure(use_stream_copies=False)
+        data = self.payload(self.group(self.a1, self.b1))
+        self.assertEqual(data['others'], {})
+        self.assertIs(data['brings_copies'], False)
+
+    def test_the_page_is_served_already_counting_channels(self):
+        """Server-rendered state equals what the script would draw: the header sentence and
+        the card's count are channels before any script runs."""
+        grp = self.group(self.a1, self.a2, self.c)
+        page = self.t.client.get(f'/channel-groups/{grp.id}').get_data(as_text=True)
+        self.assertIn('<span id="gd-lead-count">2 channels</span>', page)
+        self.assertIn('id="gd-chan-count">2</span>', page)
+
+    def test_only_a_second_row_on_one_account_counts_as_a_repeat(self):
+        """Copies on two accounts are one channel and no duplicate, so the page's Remove
+        duplicates is served switched off; a second row of the stream on one account is."""
+        grp = self.group(self.a1, self.a2)
+        self.assertEqual(self.payload(grp)['repeat_rows'], 0)
+        page = self.t.client.get(f'/channel-groups/{grp.id}').get_data(as_text=True)
+        self.assertRegex(page, r'id="gd-kebab-dedup"\s+disabled')
+        twin = self._row(self.one, 'Harbor News again', 'one.example', '501', 10)
+        db.session.commit()
+        duplicate_streams.recompute_and_commit()
+        self.t.client.post(f'/api/channel-groups/{grp.id}/members',
+                           json={'channel_ids': [twin.id], 'force': True})
+        self.assertEqual(self.payload(grp)['repeat_rows'], 1)
+        page = self.t.client.get(f'/channel-groups/{grp.id}').get_data(as_text=True)
+        self.assertNotRegex(page, r'id="gd-kebab-dedup"\s+disabled')
+
+
+class AddWithSwitchesTests(_Case):
+    """dev/changelog/1893: the add route takes the two switch values for the rows it adds,
+    which is how an auto backup turned off is stored: its copy joins with both off."""
+
+    def add(self, grp, *channels, **body):
+        return self.t.client.post(f'/api/channel-groups/{grp.id}/members',
+                                  json={'channel_ids': [ch.id for ch in channels], 'force': True, **body})
+
+    def member(self, grp, ch):
+        db.session.expire_all()
+        return ChannelGroupMember.query.filter_by(group_id=grp.id, channel_id=ch.id).first()
+
+    def moves(self, grp, ch):
+        return [json.loads(e.extra_data) for e in ChannelGroupEvent.query.filter_by(
+            group_id=grp.id, channel_id=ch.id, event_type=GROUP_MEMBER_PARTICIPATION)]
+
+    def test_a_row_can_join_with_both_switches_off_and_stops_being_an_auto_backup(self):
+        grp = self.group(self.a1)
+        resp = self.add(grp, self.a2, recording_enabled=False, test_enabled=False)
+        self.assertEqual(resp.get_json()['added'], [self.a2.id])
+        m = self.member(grp, self.a2)
+        self.assertEqual((m.recording_enabled, m.test_enabled), (False, False))
+        # Recording was already off for a new row, so only the Health check move is logged.
+        self.assertEqual([(e['field'], e['enabled']) for e in self.moves(grp, self.a2)],
+                         [('test_enabled', False)])
+        data = self.t.client.get(f'/api/channel-groups/{grp.id}/detail-rows').get_json()
+        left = [c['channel_id'] for c in data['others'][str(duplicate_streams.row_key(self.a1))]]
+        self.assertEqual(left, [self.a3.id])
+        self.assertIn(self.a2.id, [r['channel_id'] for r in data['rows']])
+
+    def test_without_them_a_new_row_starts_as_it_always_has(self):
+        grp = self.group(self.a1)
+        self.add(grp, self.a2)
+        m = self.member(grp, self.a2)
+        self.assertEqual((m.recording_enabled, m.test_enabled), (False, True))
+        self.assertEqual(self.moves(grp, self.a2), [])
+
+    def test_recording_on_is_written_through_the_one_writer(self):
+        grp = self.group(self.a1)
+        self.add(grp, self.a2, recording_enabled=True)
+        m = self.member(grp, self.a2)
+        self.assertEqual((m.recording_enabled, m.test_enabled), (True, True))
+        self.assertEqual([(e['field'], e['enabled'], e['source']) for e in self.moves(grp, self.a2)],
+                         [('recording_enabled', True, 'user')])
+
+    def test_a_value_that_is_not_true_or_false_is_refused(self):
+        grp = self.group(self.a1)
+        resp = self.add(grp, self.a2, recording_enabled='no')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('recording_enabled must be true or false', resp.get_json()['error'])
+        self.assertIsNone(self.member(grp, self.a2))
+
+
+class ChannelCountTests(_Case):
+    """dev/changelog/1893: a group's size is counted in channels wherever it is printed, a
+    provider stream once however many accounts' rows of it are members."""
+
+    def test_a_stream_is_counted_once_and_recorded_from_when_any_row_is_on(self):
+        grp = self.group(self.a1, self.a2, self.c, off=[self.a2, self.c])
+        self.assertEqual(cg.channel_counts([grp.id, 999999]),
+                         {grp.id: cg.ChannelCount(2, 1), 999999: cg.ChannelCount(0, 0)})
+        self.assertEqual(cg.stream_count([self.a1, self.a2, self.a3, self.c, None]), 2)
+
+    def test_every_page_prints_the_channel_count(self):
+        grp = self.group(self.a1, self.a2, self.a3, self.c)
+        get = self.t.client.get
+        listed = {g['id']: g for g in get('/api/channel-groups').get_json()['groups']}
+        self.assertEqual(listed[grp.id]['member_count'], 2)
+        ctx = get(f'/api/channel-groups/{grp.id}/record-context').get_json()
+        self.assertEqual((ctx['member_count'], ctx['recording_member_count']), (2, 2))
+        self.assertIn('data-members-count="2"', get('/channel-groups').get_data(as_text=True))
+        self.assertIn('records from the best of 2 channels"', get('/guide').get_data(as_text=True))
+        groups = [r for r in get('/api/channels/search').get_json()['rows'] if r['kind'] == 'group']
+        self.assertEqual([(r['member_count'], r['recording_member_count']) for r in groups], [(2, 2)])
+        fmt = '%Y-%m-%dT%H:%M:%S'
+        window = f'start={self.now.strftime(fmt)}&end={(self.now + timedelta(hours=3)).strftime(fmt)}'
+        guide = [ch for ch in get(f'/api/guide/epg?{window}').get_json()['channels']
+                 if ch.get('group_id') == grp.id]
+        self.assertEqual([ch['member_count'] for ch in guide], [2])
+        self.assertEqual(len(guide[0]['members']), 4, 'the tooltip still lists every account\'s copy')
 
 
 if __name__ == '__main__':

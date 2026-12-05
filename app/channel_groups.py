@@ -98,6 +98,41 @@ def member_stream_key(ch):
     return getattr(ch, 'duplicate_cluster_id', None) or ch.id
 
 
+def stream_count(channels) -> int:
+    """How many channels these loaded member rows are: a provider stream is one channel
+    however many accounts' rows of it a group holds (DESIGN-provider-streams.md 8.2)."""
+    return len({member_stream_key(ch) for ch in channels if ch is not None})
+
+
+# How many channels a group holds, and how many of them it records from: a provider
+# stream counted once in each, and recorded from when any row of it has Recording on.
+ChannelCount = collections.namedtuple('ChannelCount', 'channels recording')
+
+
+def channel_counts(group_ids) -> dict:
+    """{group id: ChannelCount} for stored groups, every id asked about answered: the one
+    count of a group's channels every page prints (the groups list, the guide's badge, a
+    search's group row, the pickers), so none of them counts member rows where the group
+    page counts channels (dev/changelog/1893). One query per 500 groups, read from the
+    membership rows and each row's stored cluster, never a relationship load per group."""
+    from . import db
+    from .database import Channel, ChannelGroupMember
+    from .db_utils import chunked
+    from .duplicate_streams import stream_key
+    ids = sorted({g for g in group_ids if g is not None})
+    streams = {gid: (set(), set()) for gid in ids}
+    for chunk in chunked(ids, 500):
+        rows = db.session.query(
+            ChannelGroupMember.group_id, stream_key(), ChannelGroupMember.recording_enabled,
+        ).join(Channel, Channel.id == ChannelGroupMember.channel_id).filter(
+            ChannelGroupMember.group_id.in_(chunk))
+        for gid, stream, recording in rows:
+            streams[gid][0].add(stream)
+            if recording:
+                streams[gid][1].add(stream)
+    return {gid: ChannelCount(len(held), len(recorded)) for gid, (held, recorded) in streams.items()}
+
+
 def rank_members(members, latest_by_channel=None, exclude_ids=frozenset(),
                   streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD, streams=None):
     """Members sorted best-first: non-streaking members by effective score, then by the

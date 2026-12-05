@@ -191,6 +191,30 @@ def _seed_group_provider_copies(n):
     db.session.commit()
 
 
+def _seed_group_auto_backups(n):
+    """ONE group of n members on one account, each with a copy of its stream on a second
+    account that holds no row in the group: n "auto backup" lines for the group page to
+    list (dev/changelog/1893). Their rows, the narrowing and their accounts must be read
+    once for the page, never per member."""
+    from app import duplicate_streams
+    now = datetime.utcnow()
+    a = seed.make_account(name='backups-a', last_sync_at=now)
+    b = seed.make_account(name='backups-b', last_sync_at=now)
+    db.session.commit()
+    account_links.create_provider('backups', [a.id, b.id])
+    members = []
+    for i in range(n):
+        for acc in (a, b):
+            ch = seed.make_channel(acc, name=f'Backup {i} {acc.name}', last_seen_at=now)
+            ch.stream_url = ch.raw_stream_url = f'http://{acc.name}.example/live/u/p/{i}.ts'
+            ch.provider_stream_id = str(i)
+            if acc is a:
+                members.append(ch)
+    seed.make_group(name='Scaling Group', members=members)
+    duplicate_streams.recompute()
+    db.session.commit()
+
+
 def _scaling_group_id():
     return ChannelGroup.query.filter_by(name='Scaling Group').one().id
 
@@ -1800,6 +1824,20 @@ class PageScalingTests(unittest.TestCase):
             with self.subTest(path=path):
                 self._assert_row_independent(
                     _seed_group_provider_copies, lambda: path.format(_scaling_group_id()))
+
+    def test_group_detail_with_auto_backups(self):
+        for path in ('/channel-groups/{}', '/api/channel-groups/{}/detail-rows'):
+            with self.subTest(path=path):
+                self._assert_row_independent(
+                    _seed_group_auto_backups, lambda: path.format(_scaling_group_id()))
+
+    def test_the_auto_backup_seed_lists_one_line_a_member(self):
+        """The case above proves nothing if the seed stops producing auto backups."""
+        t = make_test_app()
+        self.addCleanup(t.cleanup)
+        _seed_group_auto_backups(4)
+        data = t.client.get(f'/api/channel-groups/{_scaling_group_id()}/detail-rows').get_json()
+        self.assertEqual(sorted(len(v) for v in data['others'].values()), [1, 1, 1, 1])
 
 
 #: Page endpoints that have a case above, mapped to the test method that measures them.

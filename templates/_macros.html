@@ -123,7 +123,7 @@
 
 {# Account pill (3.4/3.9): color dot + name, navigates to the account page. #}
 {% macro account_pill(name, url, color, tip=none) -%}
-<a class="ch-pill acct-pill{% if tip %} tip-plain" data-tip="{{ tip }}{% endif %}" href="{{ url }}"><span class="acct-dot" style="background: {{ color or 'var(--text-faint)' }}"></span>{{ name }}</a>
+<a class="ch-pill acct-pill{% if tip %} tip-plain" data-tip="{{ tip }}{% endif %}" href="{{ url }}"><span class="acct-dot" style="background: {{ color or 'var(--text-faint)' }}"></span><span class="acct-pill-name">{{ name }}</span></a>
 {%- endmacro %}
 
 {# ── Account badges (DESIGN.md 17) ───────────────────────────────────────
