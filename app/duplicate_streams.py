@@ -555,9 +555,38 @@ COPY_SAME_LOGIN = 'same_login'
 COPY_SAME_ACCOUNT = 'same_account'
 
 
-def _url_key(url):
+def url_key(url):
     """The fold's URL rule: a URL with no scheme is malformed, not a duplicate signal."""
     return url if url and '://' in url else None
+
+
+def stream_sets(channels) -> list:
+    """The channels in `channels` that are one stream more than once: one list per stream,
+    in order of each list's first channel, each in `channels`' order. Two channels are one
+    stream when they share an exact stream URL or a stored `duplicate_cluster_id`, and a set
+    is the connected whole, so a channel matching one copy by URL and another through a
+    provider lands in ONE set. Pure: reads only loaded columns, no query."""
+    parent = {ch.id: ch.id for ch in channels}
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    first_by_key: dict = {}
+    for ch in channels:
+        for key in (('url', url_key(ch.stream_url)), ('cluster', ch.duplicate_cluster_id)):
+            if key[1] is None:
+                continue
+            first = first_by_key.setdefault(key, ch.id)
+            if first != ch.id:
+                parent[root(ch.id)] = root(first)
+
+    grouped: dict = {}
+    for ch in channels:
+        grouped.setdefault(root(ch.id), []).append(ch)
+    return [m for m in grouped.values() if len(m) > 1]
 
 
 def duplicate_sets(channels, lead_of=None) -> list:
@@ -579,32 +608,12 @@ def duplicate_sets(channels, lead_of=None) -> list:
     `provider` naming the provider when the set holds a copy reached through one.
 
     No query unless a set holds two different URLs; three batched queries when one does."""
-    parent = {ch.id: ch.id for ch in channels}
-
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    first_by_key: dict = {}
-    for ch in channels:
-        for key in (('url', _url_key(ch.stream_url)), ('cluster', ch.duplicate_cluster_id)):
-            if key[1] is None:
-                continue
-            first = first_by_key.setdefault(key, ch.id)
-            if first != ch.id:
-                parent[root(ch.id)] = root(first)
-
-    grouped: dict = {}
-    for ch in channels:
-        grouped.setdefault(root(ch.id), []).append(ch)
-    members_list = [m for m in grouped.values() if len(m) > 1]
+    members_list = stream_sets(channels)
     if not members_list:
         return []
 
     def same_url(a, b):
-        return _url_key(a.stream_url) is not None and a.stream_url == b.stream_url
+        return url_key(a.stream_url) is not None and a.stream_url == b.stream_url
 
     def related(a, b):
         return same_url(a, b) or (a.duplicate_cluster_id is not None

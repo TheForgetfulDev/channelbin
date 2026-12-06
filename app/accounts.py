@@ -2929,16 +2929,16 @@ def _stamp_last_seen(channel_ids: list[int], sync_time: datetime) -> None:
 
 
 def duplicate_groups_within(channels) -> list[list]:
-    """Group an already-fetched list of Channel objects by stream_url. Returns only
-    groups with 2+ members, each sorted by id ascending (oldest first)."""
-    by_url: dict[str, list] = {}
-    for ch in channels:
-        by_url.setdefault(ch.stream_url, []).append(ch)
-    return [sorted(group, key=lambda c: c.id) for group in by_url.values() if len(group) > 1]
+    """Group an already-fetched list of Channel objects by the stream they are: one URL, or
+    one provider stream on several accounts (duplicate_streams.stream_sets(), the rule the
+    group page's duplicate sets use; dev/docs/DESIGN-provider-streams.md section 10). Returns
+    only groups with 2+ members, each sorted by id ascending (oldest first). No query."""
+    return [sorted(group, key=lambda c: c.id)
+            for group in duplicate_streams.stream_sets(channels)]
 
 
 def duplicates_within(channels) -> dict[int, str]:
-    """For any channel in this list whose stream_url is shared by another channel in the
+    """For any channel in this list that is the same stream as another channel in the
     same list, map its id to a tooltip string naming the other(s). Channels with no
     in-list duplicate are omitted."""
     titles: dict[int, str] = {}
