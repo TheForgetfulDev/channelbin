@@ -93,16 +93,31 @@ channels_bp = Blueprint('channels', __name__)
 
 
 def _guide_conflicts(channel):
-    """Other channels sharing this channel's stream_url that are already in the guide."""
+    """Other channels already in the guide that are the same stream as this one: the same
+    URL, or the same provider stream on another account (duplicate_streams.stream_sets()'
+    rule; dev/docs/DESIGN-provider-streams.md section 10). One query."""
+    same = []
+    if duplicate_streams.url_key(channel.stream_url) is not None:
+        same.append(Channel.stream_url == channel.stream_url)
+    if channel.duplicate_cluster_id is not None:
+        same.append(Channel.duplicate_cluster_id == channel.duplicate_cluster_id)
+    if not same:
+        return []
     return (
         Channel.query
         .filter(
-            Channel.stream_url == channel.stream_url,
+            db.or_(*same),
             Channel.id != channel.id,
             Channel.in_guide == True,  # guide-flag-read-ok: two OWN ROWS for one stream is the conflict
         )
+        .order_by(Channel.id.asc())
         .all()
     )
+
+
+def _conflict_names(conflicts) -> str:
+    """The guide rows a channel clashes with, each with its account, for a sentence."""
+    return fmt_utils.join_labels([f'{c.name} ({c.account.name})' for c in conflicts])
 
 
 #: Batched per-channel lifecycle states (DESIGN-sync-resilience.md §5). Moved to
@@ -482,7 +497,7 @@ def _channel_search_page_context():
     missing_hidden_count = missing_query.filter(Channel.hidden.is_(True)).count()
 
     # Review Duplicates is guide-scoped by design - it resolves channels already in the
-    # guide that share a stream URL, which is a different question from the account-global
+    # guide that are one stream, which is a different question from the account-global
     # DUP badge a row carries. in_guide is true on a handful of rows, so this is cheap.
     guide_channels = Channel.query.filter_by(in_guide=True).all()  # guide-flag-read-ok: own-row duplicates, per the comment above
     dup_groups = _serialize_dup_groups(duplicate_groups_within(guide_channels), cfg)
@@ -913,6 +928,11 @@ def channel_detail(channel_id):
         if duplicate_channels:
             duplicate_key = duplicate_streams.describe_key(channel)
 
+    # What Add to Guide asks about before it posts (channel-detail.js): the rows of this
+    # stream already in the guide. One query, and none for a channel that is a row already.
+    guide_conflicts = [] if channel.in_guide else [
+        {'name': c.name, 'account': c.account.name} for c in _guide_conflicts(channel)]
+
     total_epg_count = EPGEntry.query.filter_by(channel_id=channel_id).count()
 
     per_page = request.args.get('per_page', '10')
@@ -1151,6 +1171,7 @@ def channel_detail(channel_id):
         inherited_names=inherited_names,
         replace_payload=_replace_payload(channel, succession),
         duplicate_channels=duplicate_channels,
+        guide_conflicts=guide_conflicts,
         duplicate_key=duplicate_key,
         stream_view=_stream_url_view(channel, cfg),
         kept_off=kept_off,
@@ -1227,13 +1248,15 @@ def toggle_channel(channel_id):
 
     confirmed = request.form.get('confirm') == '1'
     if not confirmed:
+        # The page asks first (channel-detail.js, with `confirm`), so this is the answer for a
+        # copy that reached the guide after the page loaded. It used to redirect with query
+        # parameters nothing read, so the click did nothing and said nothing.
         conflicts = _guide_conflicts(channel)
         if conflicts:
-            from urllib.parse import urlencode
-            names = ', '.join(c.name for c in conflicts)
-            sep = '&' if '?' in next_url else '?'
-            query = urlencode({'dup_block': channel.id, 'dup_names': names})
-            return redirect(f'{next_url}{sep}{query}')
+            flash(f'"{channel.name}" was not added to the guide: it is the same stream as '
+                  f'{_conflict_names(conflicts)}, already in your guide. Click Add to Guide '
+                  'again to add it anyway.', 'warning')
+            return redirect(next_url)
 
     from .guide import give_own_guide_row
     give_own_guide_row(channel)

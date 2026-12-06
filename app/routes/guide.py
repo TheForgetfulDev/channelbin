@@ -618,7 +618,8 @@ def add_channel_to_guide(channel_id):
                     'duplicate_warning': True,
                     'channel_id': channel.id,
                     'channel_name': channel.name,
-                    'conflicting_channels': [{'id': c.id, 'name': c.name} for c in conflicts],
+                    'conflicting_channels': [{'id': c.id, 'name': c.name,
+                                              'account': c.account.name} for c in conflicts],
                 })
         give_own_guide_row(channel)
         db.session.commit()

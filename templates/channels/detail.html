@@ -371,9 +371,10 @@ tr.cd-inherited td { background: var(--bg2); }
   {% endif %}
 
   <div class="gd-ab-actions">
-    {# Guide toggle stays a form post: the route flashes the duplicate-conflict prompt and
-       the outcome, which a fire-and-forget fetch would swallow. #}
-    <form method="POST" action="{{ url_for('channels.toggle_channel', channel_id=channel.id) }}" style="display:inline">
+    {# Guide toggle stays a form post: the route flashes the outcome, which a
+       fire-and-forget fetch would swallow. An add asks first when the stream is already a
+       guide row (data-guide-add, channel-detail.js) and posts `confirm` on Add anyway. #}
+    <form method="POST" action="{{ url_for('channels.toggle_channel', channel_id=channel.id) }}" style="display:inline"{% if not channel.in_guide %} data-guide-add{% endif %}>
       {{ csrf_field() }}
       <input type="hidden" name="next" value="{{ url_for('channels.channel_detail', channel_id=channel.id) }}">
       <button type="submit" class="btn btn-sm tip-plain"
@@ -529,7 +530,7 @@ tr.cd-inherited td { background: var(--bg2); }
   <button type="button" class="btn" data-act="test-now"{% if testing_now %} disabled{% endif %}>{{ icon('test') }} Test</button>
   {% else %}
   <button type="button" class="btn btn-primary cd-sb-grow" data-act="test-now"{% if testing_now %} disabled{% endif %}>{{ icon('test') }} Test now</button>
-  <form method="POST" action="{{ url_for('channels.toggle_channel', channel_id=channel.id) }}" class="cd-sb-form">
+  <form method="POST" action="{{ url_for('channels.toggle_channel', channel_id=channel.id) }}" class="cd-sb-form"{% if not channel.in_guide %} data-guide-add{% endif %}>
     {{ csrf_field() }}
     <input type="hidden" name="next" value="{{ url_for('channels.channel_detail', channel_id=channel.id) }}">
     <button type="submit" class="btn">{{ 'Remove' if channel.in_guide else '+ Guide' }}</button>
@@ -1486,6 +1487,9 @@ window.CHANNEL_DETAIL = {
   {# The Replace confirm and the Count its history switch (DESIGN-channel-successors.md
      section 9). The server re-checks every pairing on the accept. #}
   replace: {{ replace_payload | tojson }},
+  {# The rows of this stream already in the guide, which Add to Guide names before it
+     posts. The route re-checks on the post. #}
+  guideConflicts: {{ guide_conflicts | tojson }},
   urls: {
     notes: '{{ url_for("channels.update_channel_notes", channel_id=channel.id) }}',
     defaultProfile: '{{ url_for("channels.update_channel_default_profile", channel_id=channel.id) }}',

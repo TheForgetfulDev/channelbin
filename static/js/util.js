@@ -1523,6 +1523,26 @@ function confirmModal({ title, message, consequence = '', list = null, confirmLa
   });
 }
 
+/* The one "this stream is already a guide row" question, asked before Add to Guide gives a
+   channel its own row when another row of its stream - the same URL, or the same provider
+   stream on another account - is already in the guide. Two rows of one stream stay allowed:
+   the answer is the person's (dev/docs/DESIGN-provider-streams.md section 10). `names` are
+   the guide rows it clashes with (guideRowNames()); resolves true on Add anyway. */
+function confirmDuplicateStream(channelName, names) {
+  return confirmModal({
+    title: 'Add a duplicate stream',
+    message: `"${channelName}" is the same stream as a channel already in your guide:`,
+    list: names,
+    confirmLabel: 'Add anyway',
+  });
+}
+
+/* A clashing guide row as the question names it: the copies of one stream usually share a
+   name, so the account is what tells them apart. Takes [{name, account}]. */
+function guideRowNames(rows) {
+  return (rows || []).map((r) => (r.account ? `${r.name} (${r.account})` : r.name));
+}
+
 // ── Settings chips (a detail page's Settings card) ───────────────────────────────────
 // A bar of chips, each opening the page's settings dialog focused on its own field: the
 // chip carries the value, the tooltip the explanation. Shared by the group page and an

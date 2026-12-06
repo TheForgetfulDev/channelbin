@@ -3108,12 +3108,8 @@
         }
         // The warning names what it clashes with, because "add anyway?" without
         // the other channel's name is a question nobody can answer.
-        return confirmModal({
-          title: 'Add a duplicate stream',
-          message: `"${data.channel_name}" shares a stream URL with a channel already in your guide:`,
-          list: (data.conflicting_channels || []).map((c) => c.name),
-          confirmLabel: 'Add anyway',
-        }).then((ok) => {
+        return confirmDuplicateStream(data.channel_name,
+          guideRowNames(data.conflicting_channels)).then((ok) => {
           if (!ok) return null;
           return jsonFetch(`${CFG.addGuideUrlBase}${id}/add?force=1`, { method: 'POST' })
             .then((forced) => {
@@ -5916,12 +5912,12 @@
       let note = (results.find((d) => d.note) || {}).note;
       const warned = results.filter((d) => d.duplicate_warning);
       if (warned.length) {
-        const lines = warned.map((w) => `${w.channel_name} shares a stream URL with: `
-          + (w.conflicting_channels || []).map((c) => c.name).join(', '));
+        const lines = warned.map((w) => `${w.channel_name} is the same stream as `
+          + joinLabels(guideRowNames(w.conflicting_channels)));
         const proceed = await confirmModal({
           title: 'Add duplicate streams',
-          message: `${warned.length === 1 ? '1 channel shares' : `${warned.length} channels share`} a stream URL `
-            + 'with a channel already in your guide:',
+          message: `${warned.length === 1 ? '1 channel is' : `${warned.length} channels are`} the same stream `
+            + 'as a channel already in your guide:',
           list: lines,
           confirmLabel: 'Add anyway',
         });
@@ -6392,7 +6388,7 @@
   /* ── The two whole-database cleanups above the list ──────────────────
      Both are ported unchanged from today's Browse tab, including the scope
      distinction that catches people out: Review Duplicates is GUIDE-scoped
-     (it resolves channels already in your guide that share a URL), while the
+     (it resolves channels already in your guide that are one stream), while the
      DUP badge on a row is account-global. */
   function openReviewDupsModal() {
     openDupModal({

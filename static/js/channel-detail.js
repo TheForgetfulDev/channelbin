@@ -250,6 +250,25 @@
 
   // ── Actions ───────────────────────────────────────────────────────────────
 
+  // Add to Guide asks first when another row of this stream is already in the guide, then
+  // posts the same form with `confirm`. Delegated: the phone's action bar is one of the
+  // swapped live regions. The route re-checks a post without `confirm`.
+  document.addEventListener('submit', (e) => {
+    const form = e.target.closest('form[data-guide-add]');
+    if (!form || form.dataset.guideConfirmed || !(C.guideConflicts || []).length) return;
+    e.preventDefault();
+    confirmDuplicateStream(C.channelName, guideRowNames(C.guideConflicts)).then((ok) => {
+      if (!ok) return;
+      const flag = document.createElement('input');
+      flag.type = 'hidden';
+      flag.name = 'confirm';
+      flag.value = '1';
+      form.appendChild(flag);
+      form.dataset.guideConfirmed = '1';
+      form.submit();
+    });
+  });
+
   function copyStreamUrl(btn) {
     const url = byId('stream-url-text').dataset.fullUrl;
     copyText(url)
