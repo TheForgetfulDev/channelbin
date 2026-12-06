@@ -11,6 +11,7 @@ are in the [README](../README.md).
 
 - [Reading a recording's page](#reading-a-recordings-page)
 - [Health checks: can I trust this channel?](#health-checks-can-i-trust-this-channel)
+- [Accounts, logins, hosts and providers](#accounts-logins-hosts-and-providers)
 - [Channel groups and failover](#channel-groups-and-failover)
 - [Finding a show: Search Programs](#finding-a-show-search-programs)
 - [Recording a show every time it is on](#recording-a-show-every-time-it-is-on)
@@ -166,6 +167,62 @@ recordings: a check due while something is recording, or about to start recordin
 A health check profile bundles the test length, the wait between channels, screenshots, and the
 connection retry settings, so you can pick them by name. Having none is normal. Every health
 check uses the defaults in **Settings → Channel Health Checks** until you give it a profile.
+
+## Accounts, logins, hosts and providers
+
+Most people add one account and never think about the rest of this section. It matters once you
+have more than one way into an IPTV provider: a second username from your reseller, the extra
+server names they sent you, or a second reseller selling the same service.
+
+- **An account** is one channel list, fetched by one sync. Everything ChannelBin knows about
+  what you can watch comes from an account's sync, along with its guide, its expiry date and its
+  connection limit.
+- **Hosts** are the other server names your reseller gave you for the same account. Add them on
+  the account's **Hosts** card. Streams use the active host. When it stops resolving, ChannelBin
+  moves every stream on the account to the next host that is turned on, and an alert says so.
+- **Logins** are extra usernames and passwords the same account accepts, each with its own
+  seats. Add them on the account's **Logins** card. Two logins mean two streams at once, and a
+  login the server refuses is skipped for a while and the next one takes over.
+- **A provider** is something you create on the **Accounts** page (it shows once you have two
+  accounts). Putting accounts on a provider tells ChannelBin they reach the same service, so a
+  channel that both of them list is one stream, reached two ways. Two accounts on a provider can
+  also share a login, and its seats are then counted once.
+
+### One account with several logins, or several accounts?
+
+A login has no channel list of its own. ChannelBin assumes every login on an account can play
+every channel on that account. That decides the choice:
+
+| Use | When |
+|---|---|
+| **One account, several logins and hosts** | The logins are the same package from the same reseller: the same channels, just more connections. |
+| **Separate accounts, put on one provider** | The packages can differ, which they often do between two resellers of the same service. |
+
+Do not put a second reseller's login under your first account to save a sync. Say your main
+account lists 20,000 channels and the second reseller's package carries 2,000 of them. Its login
+would be handed channels it does not have. The recording or check would fail, and the failure can
+look like a refused login and put that login in its cooldown. As separate accounts, each one's own
+sync says what that reseller really carries. Each also keeps its own expiry date, sync history,
+channel names, guide and numbers, so a problem with one reseller shows up as that reseller's.
+The cost is one more sync and one more guide.
+
+### What putting accounts on a provider gets you
+
+Two resellers never hand out the same stream address, so without a provider ChannelBin cannot
+tell that a channel on one account is the same stream as a channel on the other. Once they are
+on a provider:
+
+- **Search** shows the stream once, with **Show duplicates** to see every account's copy.
+- **Health checks** test each stream once, not once per account. A result about the stream
+  (it plays, it is down, its picture) counts for every account's copy. A result about one
+  account (its login was refused, it has expired, its host is down) stays on that account. When
+  ChannelBin cannot tell which it was, it tries one other account before blaming the stream.
+- **Recordings** move to another account's copy of the same stream when their own account cannot
+  carry them, and say which account they used and why. A stream that is itself down is tried on
+  one other account at most. Channel groups do the same (see the next section).
+- **The IPTV output** plays a channel from another account's copy when its own account has no
+  connection free.
+- **Sports schedules** count a game's channels once, however many of your accounts carry each.
 
 ## Channel groups and failover
 
@@ -419,11 +476,14 @@ recently**, so an alert that came and went while you were not looking still leav
 If you watch live TV on the same subscription and your plan allows one or two streams, a
 recording or health check can take the connection your TV needs. **Block account use...** in an
 account's **⋯** menu keeps ChannelBin off it for a while, or until a time you pick. No
-recording, failover, health check or preview uses the account until then. A recording from a
-channel group moves to a copy on another account; one with nowhere else to go waits for the block
-to end. The record dialog has the same option for the length of one recording.
+recording, failover, health check or preview uses the account until then. A recording moves to
+a copy of its channel on another account; one with nowhere else to go waits for the block to
+end. The record dialog has the same option for the length of one recording.
 
-If two accounts in ChannelBin reach the same subscription, block both.
+If two accounts in ChannelBin reach the same IPTV subscription through one login, put them on a
+provider and share the login (see [Accounts, logins, hosts and
+providers](#accounts-logins-hosts-and-providers)): a block on one then covers the other too.
+Otherwise, block both.
 
 ## Hiding channels and tagging programs
 

@@ -66,6 +66,11 @@ Go to **Accounts** and click **+ Add Account**.
   health checks and live previews all count against it.
 - Leave **URL Normalization** and the rest alone unless you know you need them.
 
+Got a second username, extra server names, or a second reseller of the same IPTV provider? Add
+one account now. Before adding the rest, read [Accounts, logins, hosts and
+providers](USER-GUIDE.md#accounts-logins-hosts-and-providers): whether each goes on this account
+or a new one matters.
+
 Click **Add Account**. The message that comes up says when the first sync starts, which is
 usually in about a minute. To start it right away, open the account's **⋯** menu and choose
 **Sync now**.
