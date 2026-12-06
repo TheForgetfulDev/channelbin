@@ -70,7 +70,7 @@ def _observe():
         make_channel_test(c, all_null=False, status='FAILED', job_id=job.id)
         event.channel_check_at = now
         event.channel_check = json.dumps({
-            'summary': 'Checked.', 'manual': True, 'recording_id': None, 'running': False,
+            'summary': 'Checked the channels carrying the game when asked: "Alpha East" worked.', 'manual': True, 'recording_id': None, 'running': False,
             'started_at': now.isoformat(), 'ended_at': now.isoformat(), 'plan': 'check 3 channels', 'total': 3,
             'stop': 'count', 'turns': [
                 {'channel_id': a.id, 'account_id': a.account_id, 'outcome': 'passed', 'test_id': None, 'covered': False},
@@ -152,6 +152,15 @@ class GameCheckPageTests(unittest.TestCase):
         self.assertIn('Skipped 1', obs['legend'])
         self.assertIn('Reached 3 / 3', obs['legend'])
         self.assertIn('when asked', obs['label'])
+
+    def test_the_summary_card_says_how_far_and_no_more(self):
+        """dev/docs/BUGS.md 2026-12-06 @ 04:00:36 PM: the card printed game_check.summary()
+        whole, a sentence per channel the table below already shows (3,500 characters for a
+        14-channel game)."""
+        obs = self.obs['done']['table']
+        self._ran_clean(obs)
+        self.assertEqual(obs['plan'], 'How far it goes: check 3 channels.')
+        self.assertNotIn('Alpha East', obs['plan'])
 
     def test_test_selected_runs_the_games_check_over_the_picked(self):
         obs = self.obs['done']['test_selected']

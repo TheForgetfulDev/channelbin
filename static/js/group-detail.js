@@ -2333,9 +2333,10 @@
         [c.skipped ? `Skipped <strong>${c.skipped}</strong>` : '', c.cut_off ? `Cut off <strong>${c.cut_off}</strong>` : '']
           .filter(Boolean).join(', ') + '</span>' : '') +
       `<span class="stackbar-key text-muted">Reached <strong>${c.reached} / ${ROW_TOTAL}</strong>, ${counted(c.checks, 'check')}</span>`;
-    // The pass's own words (game_check.summary(): what it found and why it stopped), then how
-    // far it was set to go. A could-not-run check has only its words.
-    if (plan) plan.textContent = [p.summary, p.plan ? `How far it goes: ${p.plan}.` : ''].filter(Boolean).join(' ');
+    // How far it was set to go, and nothing more: the rows below say what it did with each
+    // channel, and game_check.summary()'s full words stay on the event and in the error and
+    // could-not-run notices (dev/changelog/1910).
+    if (plan) plan.textContent = p.plan ? `How far it goes: ${p.plan}.` : '';
   }
 
   function renderSummary() {

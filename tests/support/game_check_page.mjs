@@ -125,6 +125,7 @@ result.done = await run('done', {
     obs.tested_c = text(row(C).querySelector('td:nth-last-child(2)'));
     obs.legend = text(c.d.getElementById('gd-sum-legend'));
     obs.label = text(c.d.getElementById('gd-sum-lbl-run'));
+    obs.plan = text(c.d.getElementById('gd-sum-plan'));
   },
   test_selected: async (c, obs) => {
     const btn = c.d.getElementById('gd-test-selected');

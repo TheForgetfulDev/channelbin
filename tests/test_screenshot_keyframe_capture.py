@@ -5,7 +5,10 @@ byte offset rather than a keyframe, so decoding began mid-GOP. ffmpeg's h264 dec
 that by suppressing output until a recovery point; its hevc decoder emits a gray canvas with
 inter-prediction residuals painted on, which the tester's uniformity check then reported as
 "Screenshot appears solid color". Every HEVC channel carried that unearned warning and a
-health score depressed by it (dev/changelog/894).
+health score depressed by it (dev/changelog/894). The frames are judged by how much of them is
+one flat color (screenshot.frame_main_color()), not by the uniformity warning: these 320x180
+fixtures paint residuals over about 17% of the canvas, too much for the warning's 99% rule
+(dev/changelog/1910), while a real frame of them is about 14% one color and the canvas 83%.
 
 The invariant, in one sentence: a frame grabbed from a mid-GOP-joined clip has real content
 in it, whatever the codec.
@@ -26,12 +29,15 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.channel_tester import _check_screenshot_uniform  # noqa: E402
 from app.screenshot import (  # noqa: E402
     _capture_attempts,
     capture_screenshot,
+    frame_main_color,
     widened_seek_args,
 )
+
+# Over this share of one color a fixture frame is the decoder's flat canvas, not the picture.
+_CANVAS_PERCENT = 50
 
 # Gated on a SYSTEM ffmpeg, which is what every other ffmpeg-dependent test file here does.
 # app.config.resolve_ffmpeg_path is deliberately not used: a resolver whose job is to
@@ -203,11 +209,14 @@ class MidGopClipCaptureTests(unittest.TestCase):
                                 seek_args=seek_args or ['-ss', '2.5'])
         return ok, out
 
+    def assertPicture(self, out):
+        self.assertLess(frame_main_color(out)[0], _CANVAS_PERCENT, 'the frame is mostly one flat color')
+
     def test_hevc_clip_joined_mid_gop_yields_a_frame_with_real_content(self):
         clip = self._slice('hevc', 'hevc_midgop', 0.30, 0.95)
         ok, out = self._grab(clip)
         self.assertTrue(ok, 'no screenshot produced at all')
-        self.assertIsNone(_check_screenshot_uniform(out, _FFMPEG))
+        self.assertPicture(out)
 
     def test_the_pre_fix_command_is_what_produced_the_blank_frame(self):
         """Characterizes the defect itself, so a future reader can see it is real.
@@ -223,26 +232,26 @@ class MidGopClipCaptureTests(unittest.TestCase):
              '-vframes', '1', '-q:v', '3', '-y', out],
             capture_output=True)
         self.assertTrue(os.path.getsize(out) > 0)
-        self.assertIsNotNone(_check_screenshot_uniform(out, _FFMPEG))
+        self.assertGreater(frame_main_color(out)[0], _CANVAS_PERCENT)
 
     def test_h264_clip_joined_mid_gop_is_unaffected(self):
         clip = self._slice('h264', 'h264_midgop', 0.30, 0.95)
         ok, out = self._grab(clip)
         self.assertTrue(ok)
-        self.assertIsNone(_check_screenshot_uniform(out, _FFMPEG))
+        self.assertPicture(out)
 
     def test_keyframe_only_before_the_seek_point_falls_back_to_the_wider_seek(self):
         """The clip holds its one keyframe near the top, so scanning forward finds none."""
         clip = self._slice('hevc', 'hevc_kf_at_top', 0.0, 0.60)
         ok, out = self._grab(clip, seek_args=['-ss', '2.5'])
         self.assertTrue(ok, 'widened seek did not recover a frame')
-        self.assertIsNone(_check_screenshot_uniform(out, _FFMPEG))
+        self.assertPicture(out)
 
     def test_end_relative_grab_used_by_live_thumbnails_is_fixed_too(self):
         """recorder.py and the live-thumbnail route both seek with -sseof."""
         ok, out = self._grab(self._sources['hevc'], seek_args=['-sseof', '-3'])
         self.assertTrue(ok)
-        self.assertIsNone(_check_screenshot_uniform(out, _FFMPEG))
+        self.assertPicture(out)
 
 
 if __name__ == '__main__':

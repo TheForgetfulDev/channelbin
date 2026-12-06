@@ -3363,45 +3363,29 @@ def _check_screenshot_uniform(filepath: str, ffmpeg_path: str) -> Optional[str]:
     (dim scenes, 6-10% of their pixels lit, spread too evenly to raise the contrast), while a
     station logo alone on black raised it enough to read as a picture (dev/changelog/1433).
 
-    **White and solid color stay a contrast test.** Scales to 64x64 gray (4096 pixels) and
-    computes the standard deviation; under 15 is a solid or near-solid frame whatever its
-    brightness. An 8x8 grid was used before that, but at that resolution each output pixel
-    averages such a large source block (~160x90px on a 1280x720 frame) that a frame dominated
-    by one color but with real content - a sports field with players, lines and a scoreboard -
-    smoothed into a false "solid color" reading. 64x64 keeps enough local detail to tell the
-    two apart while still flagging genuinely uniform frames (true blank/solid frames stay
-    under std_dev 11 at this resolution, real field-dominant sports frames clear 16.9).
-
-    A dark frame the contrast test would once have called black, but whose full-size count
-    says is lit, is a dark picture and gets no warning. Only when the count could not be
-    measured does the contrast verdict stand in for it.
+    **White and solid color are a full-size count too** - `screenshot.frame_main_color()`: at
+    least SOLID_FRAME_MIN_PERCENT of the pixels within a few levels of one color, judged in
+    color. The 64x64 gray contrast test it replaced called dim scenes, text cards and a
+    football pitch solid (dev/changelog/1910). A dark picture never reaches the share, so
+    the black count alone decides a dark frame; only when that count could not be measured is
+    a near-black solid frame named black.
     """
-    from .screenshot import frame_bright_percent, is_black_frame
+    from .screenshot import (BLACK_FRAME_LUMA, frame_bright_percent, frame_main_color,
+                             is_black_frame, is_solid_frame)
     bright = frame_bright_percent(filepath, ffmpeg_path)
     if is_black_frame(bright):
         return 'Screenshot nearly all black - stream may not be showing content'
-    try:
-        cmd = [ffmpeg_path, '-i', filepath,
-               '-vf', 'scale=64:64,format=gray',
-               '-frames:v', '1', '-f', 'rawvideo', 'pipe:1']
-        result = subprocess.run(cmd, capture_output=True, timeout=10)
-        if result.returncode == 0 and len(result.stdout) >= 4096:
-            pixels = list(result.stdout[:4096])
-            avg = sum(pixels) / len(pixels)
-            std = (sum((p - avg) ** 2 for p in pixels) / len(pixels)) ** 0.5
-            if std < 15:
-                if avg < 20:
-                    if bright is not None:
-                        return None
-                    desc = 'nearly all black'
-                elif avg > 235:
-                    desc = 'nearly all white'
-                else:
-                    desc = f'appears solid color (avg luma {avg:.0f}/255)'
-                return f'Screenshot {desc} - stream may not be showing content'
-    except Exception as exc:
-        log.warning('Screenshot uniformity check failed for %s: %s', filepath, exc)
-    return None
+    main = frame_main_color(filepath)
+    if not is_solid_frame(main):
+        return None
+    percent, _, luma = main
+    if luma <= BLACK_FRAME_LUMA and bright is None:
+        desc = 'nearly all black'
+    elif luma > 235:
+        desc = 'nearly all white'
+    else:
+        desc = f'appears solid color ({int(percent)}% of it one color)'
+    return f'Screenshot {desc} - stream may not be showing content'
 
 
 def _job_filter(job_id: Optional[int]):

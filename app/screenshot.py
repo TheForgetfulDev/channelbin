@@ -22,11 +22,12 @@ DEFAULT_SEEK_SECONDS = 5.0
 # An input seek into an MPEG-TS lands at a byte offset, not a keyframe - the container
 # carries no index - so decoding starts mid-GOP. ffmpeg's h264 decoder suppresses output
 # until it reaches a recovery point and hides this; its hevc decoder does not, and emits
-# a flat gray canvas with inter-prediction residuals painted on it. That frame then reads
-# as "solid color" to the tester's uniformity check, so every HEVC channel carried an
-# unearned blank-screenshot warning and a depressed health score. Measured on this box:
-# 64x64 gray std_dev 1.24 (720p) and 4.99 (3840x2160 10-bit) without this flag, 63.5 with
-# it, and the grab is faster because far fewer frames are decoded (dev/changelog/894).
+# a flat gray canvas with inter-prediction residuals painted on it. That frame read as
+# "solid color" to the tester's uniformity check of the time, so every HEVC channel carried
+# an unearned blank-screenshot warning and a depressed health score. Measured on this box
+# with that check's 64x64 gray std_dev: 1.24 (720p) and 4.99 (3840x2160 10-bit) without
+# this flag, 63.5 with it, and the grab is faster because far fewer frames are decoded
+# (dev/changelog/894).
 KEYFRAME_ONLY_ARGS = ['-skip_frame', 'nokey']
 
 # How much further back the widened retry reaches when seeking from the end of a file.
@@ -45,6 +46,18 @@ WIDEN_SSEOF_SECONDS = 9.0
 BLACK_FRAME_LUMA = 32
 BLACK_FRAME_MAX_BRIGHT_PERCENT = 1.0
 _BRIGHT_PIXEL_TABLE = bytes(0 if luma <= BLACK_FRAME_LUMA else 1 for luma in range(256))
+
+# A frame is one solid color when at least SOLID_FRAME_MIN_PERCENT of its pixels sit within
+# SOLID_FRAME_TOLERANCE of its main color on each of R, G and B - the black rule's "under 1%
+# differs" turned on any color. Counted at full size and in color: a contrast figure on a 64x64
+# gray copy (the test before dev/changelog/1910) called 10 of 15 real pictures solid, because
+# gray drops the difference between a pink shirt and green grass and the downscale averages grout
+# lines, text and leaf edges into the mean. Over 1,843 prod screenshots this rule flags 5 frames,
+# every one really uniform (a flat blue, a white fade, a green slate with one small logo at
+# 99.2%); the highest real picture scores 98.5% and the dim scenes the old test flagged 46-64%.
+SOLID_FRAME_TOLERANCE = 10
+SOLID_FRAME_MIN_PERCENT = 99.0
+_COARSE_LEVEL_TABLE = [value >> 3 for value in range(256)]
 
 # What ffprobe prints for a colorspace field a stream never stated. It emits the key either
 # way, so these read as absent rather than as a value.
@@ -114,6 +127,35 @@ def is_black_frame(bright_percent: Optional[float]) -> bool:
     return bright_percent is not None and bright_percent < BLACK_FRAME_MAX_BRIGHT_PERCENT
 
 
+def frame_main_color(filepath: str) -> Optional[tuple]:
+    """(percent, (r, g, b), luma) for an image on disk: its main color, the share of its pixels
+    within SOLID_FRAME_TOLERANCE of that color on every channel, and the color's luma; None when
+    it could not be read. The main color is the most common of 32 levels per channel, taken at
+    the level's middle, so a gradient's noise does not split one color into many."""
+    from PIL import Image, ImageChops
+    try:
+        with Image.open(filepath) as image:
+            rgb = image.convert('RGB')
+    except (OSError, ValueError) as exc:
+        log.warning('Could not measure the colors of %s: %s', filepath, exc)
+        return None
+    bands = rgb.split()
+    coarse = Image.merge('RGB', [band.point(_COARSE_LEVEL_TABLE) for band in bands])
+    _, main = max(coarse.getcolors(32 ** 3))
+    color = tuple(level * 8 + 4 for level in main)
+    near = [band.point([255 if abs(value - center) <= SOLID_FRAME_TOLERANCE else 0 for value in range(256)])
+            for band, center in zip(bands, color)]
+    everywhere = ImageChops.darker(ImageChops.darker(near[0], near[1]), near[2])
+    percent = everywhere.histogram()[255] / (rgb.width * rgb.height) * 100
+    luma = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
+    return percent, color, luma
+
+
+def is_solid_frame(main_color: Optional[tuple]) -> bool:
+    """Whether frame_main_color()'s answer means one solid color. An unread frame is not."""
+    return main_color is not None and main_color[0] >= SOLID_FRAME_MIN_PERCENT
+
+
 def seek_args_for_clip(duration: Optional[float]) -> list:
     """Input-seek args for a frame grab from a finished clip of known length.
 
@@ -162,8 +204,9 @@ def _capture_attempts(seek_args: list) -> list:
 
     The last pair is deliberately the pre-2026-09-09 command: a file with no decodable
     keyframe anywhere still produces whatever it produced before, so this can only ever
-    add screenshots, never remove one. A frame that reaches the caller that way is a
-    genuinely damaged one and the tester's uniformity check still warns about it.
+    add screenshots, never remove one. A frame that reaches the caller that way may be a
+    damaged one: the tester's uniformity check warns about it only when the decoder's gray
+    canvas covers 99% of it (dev/changelog/1910).
     """
     attempts = [(seek_args, True)]
     wider = widened_seek_args(seek_args)
