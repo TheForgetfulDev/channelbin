@@ -32,7 +32,7 @@ import sys
 import unittest
 
 _TOOL = 'channelbin-testmap'
-# Never part of a selection: gitignored, and a change to either reruns the whole suite anyway.
+# Never part of a selection: gitignored, so no diff a selection is made from names them.
 _SKIP_PREFIXES = ('node_modules/', '.git/', 'dev/samples/', 'dev/test-logs/', 'dev/.closeout/')
 _LIST_EVENTS = frozenset({'os.listdir', 'os.scandir'})
 
