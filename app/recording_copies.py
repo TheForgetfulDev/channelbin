@@ -6,7 +6,9 @@ reached through another connection, so a recording may start on one, or move to 
 trouble is its account's and not the stream's (dev/docs/DESIGN-provider-streams.md section 7,
 dev/changelog/1885). A channel group's recording does the same for the member it is on, among
 the rows its group may use (group_allows(), section 8, dev/changelog/1891); which copies a
-group brings in where it chooses a member is channel_groups.stream_candidates().
+group brings in where it chooses a member is channel_groups.stream_candidates(). An IPTV
+output play leaving a dead feed draws its copy from the same list (copies_after_failure(),
+section 9), with the same group_allows().
 
 This module only answers "which copies, in what order". It ranks nothing by itself: the order
 is usable_copies()' own (the score the badges show), with a seat nobody has to give up
@@ -85,14 +87,28 @@ def after_failure(channel, recording_id: int, cfg: dict, left_accounts=frozenset
     `channel`, whose answer would prove nothing (duplicate_streams.copies_by_independence()).
     A copy that shares neither goes first, then a seat nobody gives up, then the better
     score."""
-    from .duplicate_streams import copies_by_independence, usable_copies
-    apart = {c.id: (shared, c) for shared, c in copies_by_independence(
-        channel, usable_copies(channel, cfg))}
-    copies = [c for _shared, c in apart.values()
-              if c.account_id not in left_accounts and c.id not in tried_ids]
+    pairs = copies_after_failure(channel, cfg, left_accounts=left_accounts, tried_ids=tried_ids)
+    apart = {c.id: shared for shared, c in pairs}
+    copies = [c for _shared, c in pairs]
     ranked = sorted(enumerate(_seat_order(copies, recording_id)),
-                    key=lambda r: (apart[r[1][1].id][0], r[1][0], r[0]))
+                    key=lambda r: (apart[r[1][1].id], r[1][0], r[0]))
     return [c for _order, (_cost, c) in ranked]
+
+
+def copies_after_failure(channel, cfg: dict, left_accounts=frozenset(), tried_ids=frozenset(),
+                         blocked=None, allowed=None) -> list:
+    """[(shared, copy)] for the copies of `channel`'s stream that a run whose feed on
+    `channel` failed may try next, in usable_copies()' order: on an account that could be
+    used now (not blocked, inside `allowed`, not switched off), not one the run already left
+    (`left_accounts`) or a row it already tried (`tried_ids`), and never one sharing both its
+    login and its stream host with `channel` (duplicate_streams.copies_by_independence(),
+    whose `shared` this keeps). The one list a recording's move (after_failure()) and an
+    IPTV output play's move (output_feed._copy_after_failure()) are both drawn from, each
+    asking about seats as its own kind of holder (DESIGN-provider-streams.md 4.3, 9)."""
+    from .duplicate_streams import copies_by_independence, usable_copies
+    return [(shared, c) for shared, c in copies_by_independence(
+        channel, usable_copies(channel, cfg, blocked=blocked, allowed=allowed))
+        if c.account_id not in left_accounts and c.id not in tried_ids]
 
 
 class StartTarget(NamedTuple):

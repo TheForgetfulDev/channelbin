@@ -15,7 +15,7 @@ to judge an account. Pure: nothing here reads the database or the config.
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from .account_links import is_credential_refusal, is_resolution_failure
 from .database import SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED, TEST_STATUS_CANCELLED
@@ -156,3 +156,66 @@ def departure_scope(stderr: Optional[str]) -> str:
     are (the offline clip, a feed racing ahead) are known from what arrived and are written
     by their own observations."""
     return scope_of(failure_outcome(stderr))
+
+
+class Judgment(NamedTuple):
+    """judge_departure()'s answer. `stream_scope` is SCOPE_STREAM when the departure is to be
+    scored as the stream's whatever its own read said, else None. `confirmed` are the earlier
+    departures, on other accounts, that this one proves were the stream's too: their entries
+    of `unconfirmed_left`, for the caller to raise (health_recompute.raise_scope)."""
+    stream_scope: Optional[str]
+    confirmed: list
+
+
+def judge_departure(dead_keys: set, unconfirmed_left: dict, key, account_id, scope) -> Judgment:
+    """What a run that just left the feed of stream `key` on account `account_id`, for a
+    reason of `scope`, now knows about the stream. The one judge a recording and an IPTV
+    output play share (DESIGN-provider-streams.md 4.3, 7.2, 9); each keeps its own memory
+    and writes its own words. `dead_keys` is the set of streams the run found dead and
+    `unconfirmed_left` {stream key: [entry]} the departures it could not place, each entry a
+    tuple whose first item is the account it happened on. Both are updated here. Every scope
+    is named:
+
+      - the stream's: the stream joins `dead_keys`. A dead stream is the same on every
+        account, and asking each one is the hammering principle 2 rules out;
+      - unconfirmed, on a stream already found dead: one more of the stream's;
+      - unconfirmed, and the same stream already left this run on another account for a
+        reason nobody could place: the stream is dead, and the earlier departures were the
+        stream's too (`confirmed`);
+      - unconfirmed otherwise, or the account's: nothing is concluded. The caller may ask a
+        copy on another account, and records an unconfirmed departure it moves away from
+        in `unconfirmed_left` itself, since only a move makes one worth remembering.
+
+    A stream found dead stays dead until the run sees it playing (stream_played()). Pure."""
+    if scope == SCOPE_STREAM:
+        dead_keys.add(key)
+        return Judgment(SCOPE_STREAM, [])
+    if key in dead_keys:
+        if scope == SCOPE_UNCONFIRMED:
+            return Judgment(SCOPE_STREAM, [])
+        if scope == SCOPE_ACCOUNT:
+            return Judgment(None, [])
+        raise ValueError(f'unknown observation scope {scope!r}')
+    if scope == SCOPE_UNCONFIRMED:
+        earlier = [d for d in unconfirmed_left.get(key, ()) if d[0] != account_id]
+        if not earlier:
+            return Judgment(None, [])
+        dead_keys.add(key)
+        unconfirmed_left.pop(key, None)
+        return Judgment(SCOPE_STREAM, earlier)
+    if scope == SCOPE_ACCOUNT:
+        return Judgment(None, [])
+    raise ValueError(f'unknown observation scope {scope!r}')
+
+
+def stream_played(dead_keys: set, unconfirmed_left: dict, key, account_id) -> list:
+    """The run's feed of stream `key` on account `account_id` has been delivering past the
+    dead-stream window, so the stream is not dead whatever the run concluded earlier: it
+    leaves `dead_keys`. Returns the departures it left on other accounts for a reason nobody
+    could place, which were therefore those accounts' (each an `unconfirmed_left` entry, for
+    the caller to raise to SCOPE_ACCOUNT); they leave `unconfirmed_left`. Pure."""
+    dead_keys.discard(key)
+    earlier = [d for d in unconfirmed_left.get(key, ()) if d[0] != account_id]
+    if earlier:
+        unconfirmed_left.pop(key, None)
+    return earlier
