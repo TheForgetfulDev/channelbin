@@ -5,6 +5,71 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.57.0 - 2026-12-05
+
+ChannelBin now treats one IPTV provider's stream as one channel, whichever of your accounts
+carries it. A health check tests it once, a recording or a channel group falls back to another
+account's copy before it gives up on the channel, and a game's health check has a page of its own.
+
+**Added**
+
+- A recording records the same provider stream through another of your accounts when its own
+  account cannot carry it at the start (no connection free, blocked or switched off), and moves to
+  another account's copy when its feed dies, by whose fault the failure was: an account's trouble
+  moves it and keeps it moving, and a stream that is itself down is tried on one other account at
+  most. The recording says which account it used and why. "Use another account's copy of the same
+  stream" in Settings turns it off. (#97)
+- A channel group records a member through another of your accounts on the same IPTV provider
+  before it moves to a different channel, at the start and after a dead feed. Channels in one group
+  that are the same provider stream count as one member, and a stream that is itself down takes all
+  of its copies out of the group together.
+- A game's health check has a page, laid out like a channel group's: the game's channels in the
+  order a recording takes them, each with its latest result, the check's progress and Stop while
+  it runs, and a summary of its last pass. Test selected and Wrong match work on ticked channels,
+  and Record sits beside Run a health check.
+- Wrong match on a game and Move to another channel on Watching now ask why, and how far or how
+  long to avoid the channel: this game, its league, its sport, every game, try it last everywhere,
+  hide it, or just this play, and on which accounts' copies. The answer applies to every listing it
+  covers, now and later, and shows with an Undo on the game and on the channel's page. (#72)
+- Remove selected on a channel group's page: tick channels, confirm once, and they leave the group
+  together.
+- A user guide section on accounts, hosts, logins and providers: when to add one account with
+  several logins, when to add separate accounts on one provider, and what putting accounts on a
+  provider gets you.
+
+**Changed**
+
+- A health check tests each provider stream once, on whichever account's copy can take the test,
+  instead of once per account. The other copies show that result and name the account it ran on.
+  A failure that could be the stream's or one account's gets one more test on a different account
+  to tell which.
+- What a stream did (it played, its picture quality, the provider's offline clip) moves the health
+  score of every account's copy of it. A refused login or a stream server that cannot be reached
+  moves only the account it happened on.
+- A channel group's page shows one row per channel: a channel several accounts carry is one row,
+  with the account a recording starts on and "+N more", and the accounts the group falls back to
+  are listed as auto backup. Group sizes on other pages count channels the same way.
+- A channel group's page, and the TV Guide check's, show each channel's latest health test from
+  any check, and name the check when it is not the page's own.
+- When an IPTV output play's channel dies, the play judges the failure the way a recording does:
+  an account's trouble goes straight to another account's copy, the stream's own trouble tries no
+  copy, and a stream found down on two accounts is not tried on a third.
+- Every count of how many channels carry a game counts provider streams: one stream on four
+  accounts is one channel. The listings dialog shows one row per stream, with a pill for each
+  account carrying it.
+- Adding a channel to the TV Guide, a guide row's "Duplicate of" tooltip and Review Duplicates on
+  Search Channels recognize another account's copy of the same provider stream, not only an
+  identical URL.
+
+**Fixed**
+
+- Remove, Force cancel, Remove schedule and Skip next run on a channel group's page open their
+  confirm dialogs again.
+- Add to Guide on a channel's page asks about a duplicate stream instead of doing nothing.
+- A channel group's table is narrower on a laptop: a status's notes wrap instead of widening the
+  column.
+- On a phone, a tooltip opened by a tap no longer stays over the dialog the tap opened.
+
 ## 0.56.0 - 2026-12-04
 
 The IPTV output can now have dynamic categories based on saved searches, each with a bar a channel
