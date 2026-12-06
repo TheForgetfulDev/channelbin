@@ -1104,7 +1104,8 @@ class SelectedRunTests(unittest.TestCase):
         self.runs.append(mods)
         bad = sorted(self.red & set(mods))
         return {'test_count': len(mods), 'skipped': 0, 'failures': len(bad), 'errors': 0,
-                'per_module': {}, 'fixtures': {}, 'total_wall': 1.0, 'map': None,
+                'per_module': {f'{m.rsplit(".", 1)[-1]}.T': 0.1 for m in mods},
+                'fixtures': {}, 'total_wall': 1.0, 'map': None,
                 'failed_ids': [f'{m}.T.test_x' for m in bad], 'successful': not bad}
 
     def _fake_full(self, args, jobs, log_dir):
@@ -1289,6 +1290,106 @@ class SelectedRunTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             timing.main(['tests.test_a'])
         self.assertIn('takes no module arguments', str(cm.exception))
+
+    # --- a follow-up: `proven` modules are not run again (dev/changelog/1908) ---
+
+    def report(self, spec):
+        path = os.path.join(self.tmp, 'modules.json')
+        code = self.run_select(dict(spec, report=path))
+        with open(path) as fh:
+            return code, json.load(fh)
+
+    def test_a_proven_module_is_not_run_again_and_the_line_counts_it(self):
+        code = self.run_select({'first': ['tests.test_a'],
+                                'modules': ['tests.test_a', 'tests.test_b', 'tests.test_c'],
+                                'proven': ['tests.test_a', 'tests.test_c']})
+        self.assertEqual(code, 0)
+        self.assertEqual(self.runs, [['tests.test_b']])
+        self.assertIn('a follow-up: 2 more module(s) an earlier run proved green on unchanged '
+                      'inputs were not run again', self.err.getvalue())
+        rec = timing._load_history(self.selected)[-1]
+        self.assertEqual((rec['tier'], rec['modules'], rec['proven']), ('selected', 1, 2))
+        self.assertFalse(os.path.exists(self.full), 'a follow-up wrote the suite history')
+
+    def test_the_budget_is_cut_before_the_proven_modules_come_out(self):
+        """A proven module's room is not handed to one the budget left out: a follow-up covers
+        what a fresh run would, no more."""
+        self.measured()
+        self.weights = {m: 400.0 for m in self.MODULES}
+        self.run_select({'modules': ['tests.test_d', 'tests.test_b', 'tests.test_e',
+                                     'tests.test_a'], 'budget_s': 250,
+                         'proven': ['tests.test_d']})
+        self.assertEqual(self.runs, [['tests.test_b']])
+        out = self.err.getvalue()
+        self.assertIn('2 more module(s) read what changed and were left to', out)
+        self.assertIn('so the 2 most direct are the selection', out)
+        self.assertEqual(timing._load_history(self.selected)[-1]['left_out'], 2)
+
+    def test_a_module_the_last_red_run_named_runs_even_when_called_proven(self):
+        timing._append_history({'ts_utc': '2026-11-27T01:00:00+00:00', 'git_commit': 'abc1234',
+                                'failures': 1, 'errors': 0,
+                                'failed_ids': ['tests.test_c.T.test_y']}, self.selected)
+        self.run_select({'modules': ['tests.test_b', 'tests.test_c'],
+                         'proven': ['tests.test_b', 'tests.test_c']})
+        self.assertEqual(self.runs, [['tests.test_c']])
+
+    def test_nothing_left_to_run_is_a_green_line_and_no_record(self):
+        code, report = self.report({'modules': ['tests.test_a', 'tests.test_b'],
+                                    'proven': ['tests.test_a', 'tests.test_b']})
+        self.assertEqual((code, self.runs), (0, []))
+        self.assertIn('[SUITE-TIMING] INFO selected run: 0 tests from 0 of 5 modules; a '
+                      'follow-up: all 2 module(s)', self.err.getvalue())
+        self.assertEqual(report['green'], [])
+        self.assertFalse(os.path.exists(self.selected))
+
+    def test_a_spec_that_names_nothing_at_all_is_still_refused(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.run_select({'modules': []})
+        self.assertIn('named no modules', str(cm.exception))
+
+    def test_the_whole_suite_ignores_proven(self):
+        self.run_select({'all': True, 'modules': [], 'proven': ['tests.test_a']})
+        self.assertEqual(self.full_runs, 1)
+
+    def test_the_report_names_what_was_green_red_and_left_out(self):
+        self.measured()
+        self.weights = {m: 400.0 for m in self.MODULES}
+        self.red = {'tests.test_b'}
+        code, report = self.report({'modules': ['tests.test_d', 'tests.test_b', 'tests.test_e'],
+                                    'budget_s': 250})
+        self.assertEqual(code, 1)
+        self.assertEqual(report, {'ran': ['tests.test_b', 'tests.test_d'],
+                                  'green': ['tests.test_d'], 'red': ['tests.test_b'],
+                                  'left': ['tests.test_e']})
+
+    def test_a_red_first_part_reports_only_what_ran(self):
+        self.red = {'tests.test_a'}
+        code, report = self.report({'first': ['tests.test_a', 'tests.test_c'],
+                                    'modules': ['tests.test_a', 'tests.test_c', 'tests.test_b']})
+        self.assertEqual(code, 1)
+        self.assertEqual((report['green'], report['red']), (['tests.test_c'], ['tests.test_a']))
+        self.assertNotIn('tests.test_b', report['ran'])
+
+    def test_a_failure_that_cannot_be_laid_at_a_module_that_ran_proves_nothing_green(self):
+        """An import that failed is reported under unittest's own loader, not the module;
+        a test class another module defines is reported under that module."""
+        ran = ['tests.test_a', 'tests.test_b']
+        timed = {'test_a.T': 0.1, 'test_b.T': 0.1}
+
+        def verdicts(failed, successful=False):
+            return timing._module_verdicts(ran, {'failed_ids': failed, 'per_module': timed,
+                                                 'successful': successful})
+        self.assertEqual(verdicts(['unittest.loader._FailedTest.test_b']), ([], []))
+        self.assertEqual(verdicts([]), ([], []))
+        self.assertEqual(verdicts(['tests.test_z.T.test_y']), ([], ['tests.test_z']))
+        self.assertEqual(verdicts(['setUpClass (tests.test_b.T)']),
+                         (['tests.test_a'], ['tests.test_b']))
+        self.assertEqual(verdicts([], successful=True), (ran, []))
+
+    def test_a_module_the_run_timed_no_test_of_is_not_green(self):
+        merged = {'failed_ids': [], 'successful': True, 'per_module': {'test_a.T': 0.1}}
+        self.assertEqual(timing._module_verdicts(['tests.test_a', 'tests.test_b'], merged),
+                         (['tests.test_a'], []))
 
 
 class SelectedAndMappedRecordsStayApartTests(unittest.TestCase):
