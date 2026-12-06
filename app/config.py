@@ -348,8 +348,8 @@ _DEFAULTS = {
             # live, which is the whole point of that one.
             'finished_image': 'poster',
         },
-        # Local caching of Channel.logo_url images instead of hotlinking the provider/CDN
-        # on every page view (dev/changelog/601).
+        # Local caching of Channel.logo_url images instead of fetching each from the provider
+        # when a page asks ChannelBin's logo route for it (dev/changelog/601, 1901).
         # Off by default: an install with no need for it shouldn't get a background job and
         # a growing cache directory it never asked for. The scheduled job (app/logo_cache.py,
         # app/scheduler.py::_logo_cache_job) only fetches logos for channels that are in the

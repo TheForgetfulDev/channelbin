@@ -30,7 +30,9 @@ import app.logo_cache as logo_cache_mod  # noqa: E402
 
 class ResolveLogoUrlTests(unittest.TestCase):
     """resolve_logo_url() is a pure function of already-loaded columns - no I/O - since
-    every row-builder that renders logos calls it inside a per-row loop."""
+    every row-builder that renders logos calls it inside a per-row loop. It never hands a page
+    the provider's address: an http one is mixed content on an https page, and some logo hosts
+    send headers the browser complains about (dev/docs/BUGS.md 2026-12-06 08:44)."""
 
     def setUp(self):
         self.t = make_test_app()
@@ -38,11 +40,13 @@ class ResolveLogoUrlTests(unittest.TestCase):
     def tearDown(self):
         self.t.cleanup()
 
-    def test_uncached_channel_falls_back_to_provider_url(self):
+    def test_uncached_channel_points_at_local_route_not_the_provider(self):
         acct = seed.make_account()
         ch = seed.make_channel(acct, logo_url='http://provider.test/logo.png')
         db.session.commit()
-        self.assertEqual(resolve_logo_url(ch), 'http://provider.test/logo.png')
+        got = resolve_logo_url(ch)
+        self.assertTrue(got.startswith(f'/api/channels/{ch.id}/logo?v='), got)
+        self.assertNotIn('provider.test', got)
 
     def test_no_logo_url_at_all_returns_empty_string(self):
         acct = seed.make_account()
@@ -55,7 +59,17 @@ class ResolveLogoUrlTests(unittest.TestCase):
         ch = seed.make_channel(acct, logo_url='http://provider.test/logo.png')
         ch.logo_cache_path = f'{ch.id}.png'
         db.session.commit()
-        self.assertEqual(resolve_logo_url(ch), f'/api/channels/{ch.id}/logo')
+        self.assertTrue(resolve_logo_url(ch).startswith(f'/api/channels/{ch.id}/logo?v='))
+
+    def test_a_changed_logo_gets_a_new_address(self):
+        """The route's answer is kept by the browser for a day, so the address must change
+        with the logo or a replaced logo stays stale that long."""
+        acct = seed.make_account()
+        ch = seed.make_channel(acct, logo_url='http://provider.test/a.png')
+        db.session.commit()
+        first = resolve_logo_url(ch)
+        ch.logo_url = 'http://provider.test/b.png'
+        self.assertNotEqual(resolve_logo_url(ch), first)
 
 
 class EligibilityTests(unittest.TestCase):
@@ -220,6 +234,9 @@ class DisabledConfigTests(unittest.TestCase):
 
 
 class ServingRouteTests(unittest.TestCase):
+    """/api/channels/<id>/logo answers every logo a page shows: the cached file, or the
+    provider's fetched for the request (dev/docs/BUGS.md 2026-12-06 08:44)."""
+
     def setUp(self):
         self.t = make_test_app()
         self.cache_dir = os.path.join(self.t._tmpdir, 'images', 'logos')
@@ -230,6 +247,14 @@ class ServingRouteTests(unittest.TestCase):
     def tearDown(self):
         self.t.cleanup()
 
+    def _get(self, channel_id, response=None):
+        with mock.patch('app.routes.channels.load_config', return_value=self.cfg), \
+             mock.patch.object(logo_cache_mod, 'load_config', return_value=self.cfg), \
+             mock.patch.object(logo_cache_mod.requests, 'get',
+                               return_value=response or fake_http_response()) as get_mock:
+            resp = self.t.client.get(f'/api/channels/{channel_id}/logo')
+        return resp, get_mock
+
     def test_cached_logo_is_served(self):
         acct = seed.make_account()
         ch = seed.make_channel(acct, logo_url='http://provider.test/a.png', in_guide=True)
@@ -237,23 +262,130 @@ class ServingRouteTests(unittest.TestCase):
         with open(os.path.join(self.cache_dir, f'{ch.id}.png'), 'wb') as f:
             f.write(b'fake-png-bytes')
         ch.logo_cache_path = f'{ch.id}.png'
+        ch.logo_cache_source_url = ch.logo_url  # as the cache job records it
         db.session.commit()
-        with mock.patch.object(logo_cache_mod, 'load_config', return_value=self.cfg):
-            resp = self.t.client.get(f'/api/channels/{ch.id}/logo')
+        resp, get_mock = self._get(ch.id)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data, b'fake-png-bytes')
         self.assertEqual(resp.headers.get('X-Content-Type-Options'), 'nosniff')
+        get_mock.assert_not_called()
 
-    def test_uncached_channel_returns_404(self):
+    def test_a_cached_copy_of_a_replaced_logo_is_not_served(self):
+        """A sync changed logo_url and the cache job has not run since: the old file would be
+        kept by the browser for a day under the new address, so the new logo is fetched."""
+        acct = seed.make_account()
+        ch = seed.make_channel(acct, logo_url='http://provider.test/new.png', in_guide=True)
+        db.session.commit()
+        with open(os.path.join(self.cache_dir, f'{ch.id}.png'), 'wb') as f:
+            f.write(b'old-logo-bytes')
+        ch.logo_cache_path = f'{ch.id}.png'
+        ch.logo_cache_source_url = 'http://provider.test/old.png'
+        db.session.commit()
+        resp, get_mock = self._get(ch.id, fake_http_response(body=b'new-logo-bytes'))
+        self.assertEqual(resp.data, b'new-logo-bytes')
+        self.assertEqual(get_mock.call_args.args[0], 'http://provider.test/new.png')
+
+    def test_the_database_connection_is_released_before_the_fetch(self):
+        """A page asks for every logo at once; a request holding its pooled connection through
+        a slow logo host starves the page's own requests (dev/changelog/1901)."""
+        acct = seed.make_account()
+        ch = seed.make_channel(acct, logo_url='http://provider.test/slow.png')
+        db.session.commit()
+        seen = []
+
+        def fetch(*_a, **_kw):
+            seen.append(db.session().in_transaction())
+            return fake_http_response()
+
+        with mock.patch('app.routes.channels.load_config', return_value=self.cfg), \
+             mock.patch.object(logo_cache_mod, 'load_config', return_value=self.cfg), \
+             mock.patch.object(logo_cache_mod.requests, 'get', side_effect=fetch):
+            resp = self.t.client.get(f'/api/channels/{ch.id}/logo')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(seen, [False])
+
+    def test_uncached_logo_is_fetched_for_the_request(self):
+        """Any catalog channel, not only the guide and group ones the cache job keeps."""
+        acct = seed.make_account()
+        ch = seed.make_channel(acct, logo_url='http://provider.test/a.png')
+        db.session.commit()
+        resp, get_mock = self._get(ch.id, fake_http_response(body=b'png-from-provider'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data, b'png-from-provider')
+        self.assertEqual(resp.mimetype, 'image/png')
+        self.assertEqual(resp.headers.get('X-Content-Type-Options'), 'nosniff')
+        self.assertEqual(resp.headers.get('Cache-Control'), 'max-age=86400')
+        self.assertEqual(get_mock.call_args.args[0], 'http://provider.test/a.png')
+        db.session.refresh(ch)
+        self.assertIsNone(ch.logo_cache_path)  # kept by the browser, not stored here
+
+    def test_a_missing_cached_file_falls_back_to_a_fetch(self):
         acct = seed.make_account()
         ch = seed.make_channel(acct, logo_url='http://provider.test/a.png', in_guide=True)
+        ch.logo_cache_path = 'gone.png'
         db.session.commit()
-        resp = self.t.client.get(f'/api/channels/{ch.id}/logo')
+        resp, get_mock = self._get(ch.id)
+        self.assertEqual(resp.status_code, 200)
+        get_mock.assert_called_once()
+
+    def test_a_failed_fetch_is_a_404_the_browser_keeps_for_an_hour(self):
+        acct = seed.make_account()
+        ch = seed.make_channel(acct, logo_url='http://provider.test/dead.png')
+        db.session.commit()
+        resp, _ = self._get(ch.id, fake_http_response(status=500))
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp.headers.get('Cache-Control'), 'max-age=3600')
+        self.assertIn('error', resp.get_json())
+
+    def test_an_svg_is_never_served(self):
+        acct = seed.make_account()
+        ch = seed.make_channel(acct, logo_url='http://provider.test/evil.svg')
+        db.session.commit()
+        resp, _ = self._get(ch.id, fake_http_response(content_type='image/svg+xml',
+                                                      body=b'<svg onload="alert(1)"></svg>'))
         self.assertEqual(resp.status_code, 404)
 
-    def test_unknown_channel_returns_404(self):
-        resp = self.t.client.get('/api/channels/999999/logo')
+    def test_channel_with_no_logo_returns_404_without_a_fetch(self):
+        acct = seed.make_account()
+        ch = seed.make_channel(acct)
+        db.session.commit()
+        resp, get_mock = self._get(ch.id)
         self.assertEqual(resp.status_code, 404)
+        get_mock.assert_not_called()
+
+    def test_unknown_channel_returns_404(self):
+        resp, get_mock = self._get(999999)
+        self.assertEqual(resp.status_code, 404)
+        get_mock.assert_not_called()
+
+
+class PagesNeverLoadAProviderLogoTests(unittest.TestCase):
+    """A page puts ChannelBin's logo route in its <img src>, never the provider's address
+    (dev/docs/BUGS.md 2026-12-06 08:44)."""
+
+    def setUp(self):
+        self.t = make_test_app()
+        acct = seed.make_account()
+        self.ch = seed.make_channel(acct, name='Logo Channel', in_guide=True,
+                                    logo_url='http://provider.test/logo-abc.png')
+        seed.make_group(name='Logo Group', members=[self.ch])
+        db.session.commit()
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def _assert_route_not_provider(self, path):
+        resp = self.t.client.get(path)
+        self.assertEqual(resp.status_code, 200, path)
+        body = resp.get_data(as_text=True)
+        self.assertNotIn('provider.test/logo-abc.png', body, path)
+        self.assertIn(f'/api/channels/{self.ch.id}/logo?v=', body, path)
+
+    def test_channel_page(self):
+        self._assert_route_not_provider(f'/channels/{self.ch.id}')
+
+    def test_channel_groups_page(self):
+        self._assert_route_not_provider('/channel-groups')
 
 
 class TeardownTests(unittest.TestCase):

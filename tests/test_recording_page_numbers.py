@@ -163,6 +163,7 @@ class _LivePage:
             f.truncate(self.OPEN)
         db.session.commit()
         self.rid = self.rec.id
+        self.channel_id = ch.id
         state = recorder.RecordingState()
         state.current_segment_num = 2
         with recorder._lock:
@@ -209,7 +210,7 @@ class LiveListSizeTests(_LivePage, unittest.TestCase):
     def test_a_live_thumbnail_that_fails_falls_back_to_the_logo(self):
         html = self._get('/recordings').get_data(as_text=True)
         row = html.split(f'data-id="{self.rid}"', 1)[1].split('class="txt"', 1)[0]
-        self.assertIn('data-logo="http://example.test/logo.png"', row)
+        self.assertIn(f'data-logo="/api/channels/{self.channel_id}/logo?v=', row)
         self.assertIn('t.dataset.logo', row)
 
 

@@ -137,7 +137,8 @@ recording:
     # other, so older recordings still show their thumbnail.
     finished_image: poster
   logo_cache:
-    # Cache channel logos locally instead of hotlinking the provider on every page view.
+    # Keep channel logos on disk instead of fetching each from the provider when a page
+    # first shows it (pages always load logos through ChannelBin, never from the provider).
     # Off by default so an install that does not need it gets no background job and no
     # growing cache directory. Only logos for channels in the TV Guide or in a group are
     # ever fetched, never the whole catalog. Cached logos go to images_dir's logos subfolder.

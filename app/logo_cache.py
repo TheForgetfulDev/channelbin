@@ -1,5 +1,7 @@
-"""Local caching of Channel.logo_url images instead of hotlinking the provider/CDN on
-every page view (dev/changelog/601).
+"""Channel logos. A page always loads a logo through ChannelBin's own route, which answers from
+this cache or fetches the provider's for the request (resolve_logo_url(), serve_logo(),
+dev/changelog/1901); the cache keeps them on disk so the provider is not asked again
+(dev/changelog/601).
 
 Design decisions:
 - Off by default (`recording.logo_cache.enabled`) - an install that doesn't turn this on
@@ -16,6 +18,7 @@ Design decisions:
 """
 import logging
 import os
+import zlib
 
 import requests
 
@@ -55,13 +58,60 @@ def get_logo_cache_dir(cfg: dict | None = None) -> str:
 
 
 def resolve_logo_url(channel: Channel) -> str:
-    """The URL a page should put in an <img src> for this channel: the local cache
-    route if a logo has been cached, else the provider's own URL unchanged (today's
-    behavior). Pure function of already-loaded columns - no I/O - so it is safe to call
-    from a per-row loop building a search/guide/group row."""
-    if channel.logo_cache_path:
-        return f'/api/channels/{channel.id}/logo'
-    return channel.logo_url or ''
+    """The URL a page should put in an <img src> for this channel: always ChannelBin's own
+    logo route, which serves the cached copy or fetches the provider's for the request
+    (serve_logo()), never the provider's address. Most providers' logos are plain http, which an
+    https page reports as mixed content, and some logo hosts send headers of their own the
+    browser complains about (dev/changelog/1901). The `v` parameter changes with the logo's
+    address, so a browser keeping the route's answer for a day never shows a replaced logo.
+    Pure function of already-loaded columns - no I/O - so it is safe to call from a per-row loop
+    building a search/guide/group row."""
+    source = channel.logo_url or channel.logo_cache_path
+    if not source:
+        return ''
+    return f'/api/channels/{channel.id}/logo?v={zlib.crc32(source.encode()):08x}'
+
+
+#: How long a browser or an IPTV player may keep a logo before asking again. A channel's logo
+#: seldom changes, and every ask of an uncached one is a fetch from the provider's logo host.
+LOGO_MAX_AGE = 24 * 3600
+NO_LOGO = 'The channel has no logo'
+NOT_FETCHED = 'The channel\'s logo could not be fetched'
+
+
+def serve_logo(channel: Channel, cfg: dict, who: str):
+    """One channel's logo as a response: the cached file while it is still the copy of the
+    channel's current logo_url, else the provider's logo fetched for this request through
+    download_logo(), keeping nothing. The one place both logo routes (the web UI's and the IPTV
+    output's) answer from. Returns a Response, or NO_LOGO / NOT_FETCHED for the caller to answer
+    as a 404.
+
+    Ends the request's database transaction before a fetch, so the connection is back in the
+    pool while the provider's logo host answers (up to _FETCH_TIMEOUT_SECONDS): a page asks for
+    every logo it shows at once, and each held connection is one the page's own requests wait
+    for (dev/changelog/1901). The caller must not have pending writes."""
+    from flask import Response, send_from_directory
+
+    channel_id, logo_url = channel.id, channel.logo_url
+    cache_path, cached_from = channel.logo_cache_path, channel.logo_cache_source_url
+    # A sync that changed logo_url leaves the old file until the cache job runs; serving it
+    # under the new address would show the old logo for LOGO_MAX_AGE.
+    if cache_path and (not logo_url or cached_from == logo_url):
+        cache_dir = get_logo_cache_dir(cfg)
+        if os.path.isfile(os.path.join(cache_dir, cache_path)):
+            resp = send_from_directory(cache_dir, cache_path, max_age=LOGO_MAX_AGE)
+            resp.headers['X-Content-Type-Options'] = 'nosniff'
+            return resp
+    if not logo_url:
+        return NO_LOGO
+    db.session.rollback()
+    got = download_logo(logo_url, cfg, f'{who} (logo for channel {channel_id})')
+    if got is None:
+        return NOT_FETCHED
+    body, content_type = got
+    return Response(body, mimetype=content_type,
+                    headers={'Cache-Control': f'max-age={LOGO_MAX_AGE}',
+                             'X-Content-Type-Options': 'nosniff'})
 
 
 def _eligible_channel_ids_query():

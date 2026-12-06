@@ -64,7 +64,7 @@ class GroupMemberChipTests(unittest.TestCase):
         self.assertNotIn('acct-dot', group_chip, 'a group has no account')
         self.assertIn(f'/channels/{self.member.id}', member_chip)
         self.assertIn('Serving Member', member_chip)
-        self.assertIn('http://example.test/logos/serving-member.png', member_chip)
+        self.assertIn(f'/api/channels/{self.member.id}/logo?v=', member_chip)
         self.assertIn('acct-dot', member_chip)
         self.assertIn('capturing from right now', member_chip)
 
