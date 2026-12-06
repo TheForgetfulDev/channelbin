@@ -1180,6 +1180,7 @@ def _run_full(args, jobs, log_dir):
         finally:
             if log_fh is not None:
                 log_fh.close()
+        modules = _discover_modules()
         merged = {
             'total_wall': time.perf_counter() - t0,
             'test_count': result.testsRun,
@@ -1226,6 +1227,7 @@ def _run_full(args, jobs, log_dir):
         line += _write_map(args.map, merged, record)
 
     _report(line, merged.get('failed_ids', []), log_dir)
+    _write_report(getattr(args, 'report', ''), modules, merged)
     # Timing is non-fatal: exit code mirrors the unittest result, never the timing check.
     return 0 if merged['successful'] else 1
 
@@ -1329,7 +1331,9 @@ def _read_select(path):
             'modules': list(spec.get('modules') or []), 'why': str(spec.get('why') or ''),
             'budget_s': float(budget) if isinstance(budget, (int, float)) and budget > 0 else None,
             'weights_from': str(spec.get('weights_from') or ''),
-            'covered_by': str(spec.get('covered_by') or 'the next run of the whole suite')}
+            'covered_by': str(spec.get('covered_by') or 'the next run of the whole suite'),
+            'proven': list(spec.get('proven') or []),
+            'report': str(spec.get('report') or '')}
 
 
 def _newest_green_full(history):
@@ -1378,7 +1382,7 @@ def _within_budget(first, rest, weights, jobs, budget):
     return kept, [], whole
 
 
-def _note_left_out(left, kept, whole_s, budget, log_dir, covered_by):
+def _note_left_out(left, kept, whole_s, budget, log_dir, covered_by, follow_up=False):
     """The sentence a budgeted run carries about what it did not run, printed as its own
     line too. The names go beside the run's logs: a count on the line, never a silent cut."""
     where = ''
@@ -1391,9 +1395,45 @@ def _note_left_out(left, kept, whole_s, budget, log_dir, covered_by):
             where = f' (their names could not be written: {e})'
     note = (f'{len(left)} more module(s) read what changed and were left to {covered_by}: '
             f'the selection is about {whole_s / 60:.0f} min against a budget of '
-            f'{budget / 60:.0f}, so the {kept} most direct ran{where}')
+            f'{budget / 60:.0f}, so the {kept} most direct '
+            f'{"are the selection" if follow_up else "ran"}{where}')
     print(f'{SELECT_PREFIX} INFO {note}', file=sys.stderr, flush=True)
     return note
+
+
+def _module_verdicts(ran, merged):
+    """(green, red) module names for a finished run of `ran`. A module is green only when
+    the run timed at least one of its tests and named no failure in it. A red run proves
+    nothing green at all when a failure cannot be laid at a module that ran: one no module
+    name can be read from (an import that failed, a worker's own error), one named for a
+    module outside `ran` (a test class another module defines), or none named."""
+    red, unread = set(), False
+    for tid in merged.get('failed_ids', []):
+        m = FAILED_MODULE_RE.search(tid)
+        if m:
+            red.add(m.group(1))
+        else:
+            unread = True
+    if unread or red - set(ran) or (not merged['successful'] and not red):
+        return [], sorted(red)
+    timed = {key.split('.', 1)[0] for key in merged.get('per_module', {})}
+    return sorted(m for m in ran if m not in red and m.rsplit('.', 1)[-1] in timed), sorted(red)
+
+
+def _write_report(path, ran, merged, left=()):
+    """Which modules this run proved green, for the caller that asked (`report` in the
+    spec): the close-out records them with the tree they ran against, so the next run does
+    not repeat them (dev/changelog/1908). `merged` None is a run with nothing left to run.
+    Written last, so a run that died leaves no report and proves nothing."""
+    if not path:
+        return
+    green, red = _module_verdicts(ran, merged) if merged else ([], [])
+    try:
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump({'ran': sorted(ran), 'green': green, 'red': red, 'left': list(left)}, fh)
+    except OSError as e:
+        print(f'{STATUS_PREFIX} the module report could not be written to {path} ({e}); '
+              'the next run will not skip what this one proved', file=sys.stderr, flush=True)
 
 
 def _merge_phases(a, b):
@@ -1409,12 +1449,15 @@ def _merge_phases(a, b):
     return out
 
 
-def _selected_line(record, n_modules, n_all, why, first, stopped, left_note=''):
+def _selected_line(record, n_modules, n_all, why, first, stopped, left_note='', proven=0):
     total = record['total_wall']
     text = (f"{STATUS_PREFIX} INFO selected run: {record['test_count']} tests from {n_modules} "
             f"of {n_all} modules in {total:.1f}s{_facts_text(record)}")
     if first:
         text += f"; {first} run first{' and were red, so the rest did not run' if stopped else ''}"
+    if proven:
+        text += (f'; a follow-up: {proven} more module(s) an earlier run proved green on '
+                 'unchanged inputs were not run again')
     if left_note:
         text += f'; {left_note}'
     return text + f" - {why}; a selected run is not judged against the whole suite's baseline"
@@ -1427,7 +1470,12 @@ def _run_selected(args, jobs, log_dir):
     runs the head of its list and says how many modules it left out, however much of the
     suite it is. Only `all` runs the whole suite (after the first part): the caller had no
     selection to make. With no green whole-suite record there is nothing to estimate from,
-    so the budget is not applied and the run says so."""
+    so the budget is not applied and the run says so.
+
+    A spec's `proven` modules are not run (a follow-up, dev/changelog/1908). They are taken
+    out after the budget's cut, never before it: the cut is made over the whole list, so a
+    follow-up covers what a fresh run would and a module the budget left out is not pulled
+    in to fill the room. A module the last red run on this commit named always runs."""
     spec = _read_select(args.select)
     modules = _discover_modules()
     known = set(modules)
@@ -1451,7 +1499,12 @@ def _run_selected(args, jobs, log_dir):
         print(f'{SELECT_PREFIX} INFO {unmeasured_note}', file=sys.stderr, flush=True)
     rest, left, whole_s = _within_budget(first, ordered, weights,
                                          _jobs_of(measured) if measured else jobs, budget)
-    chosen = in_first | set(rest)
+    kept_n = len(in_first | set(rest))
+    proven = set() if spec['all'] else (set(spec['proven']) & (in_first | set(rest))) - red
+    first = [m for m in first if m not in proven]
+    rest = [m for m in rest if m not in proven]
+    chosen = set(first) | set(rest)
+    args.report = spec['report']
     why = spec['why'] or 'selected'
 
     started_utc = datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -1461,8 +1514,8 @@ def _run_selected(args, jobs, log_dir):
         what = []
         if red:
             what.append(f'{len(red)} the last red run named')
-        if set(spec['first']) - red:
-            what.append(f'{len(set(spec["first"]) - red)} changed')
+        if set(first) - red:
+            what.append(f'{len(set(first) - red)} changed')
         print(f'{STATUS_PREFIX} first: {len(first)} module(s) ({", ".join(what)})',
               file=sys.stderr, flush=True)
         shards, _load = _pack_shards(first, min(jobs, len(first)), weights)
@@ -1470,12 +1523,16 @@ def _run_selected(args, jobs, log_dir):
         if not merged['successful']:
             record = _measure(started_utc, cpu_before, merged)
             record.update(tier=SELECTED_TIER, jobs=len(shards), modules=len(first))
-            line = _selected_line(record, len(first), len(modules), why, len(first), True)
+            if proven:
+                record['proven'] = len(proven)
+            line = _selected_line(record, len(first), len(modules), why, len(first), True,
+                                  proven=len(proven))
             try:
                 _append_history(record, SELECTED_HISTORY_PATH)
             except OSError as e:
                 line += f'  (history write failed: {e})'
             _report(line, merged['failed_ids'], log_dir)
+            _write_report(args.report, first, merged, left)
             return 1
 
     if spec['all']:
@@ -1483,26 +1540,39 @@ def _run_selected(args, jobs, log_dir):
               file=sys.stderr, flush=True)
         return _run_full(args, jobs, log_dir)
 
-    left_note = (_note_left_out(left, len(chosen), whole_s, budget, log_dir,
-                                spec['covered_by']) if left else unmeasured_note)
+    left_note = (_note_left_out(left, kept_n, whole_s, budget, log_dir,
+                                spec['covered_by'], bool(proven)) if left else unmeasured_note)
     if rest:
         shards, load = _pack_shards(rest, min(jobs, len(rest)), weights)
         print(f'{STATUS_PREFIX} {len(rest)} selected modules over {len(shards)} shards, '
               f'planned {[round(x) for x in load]}s', file=sys.stderr, flush=True)
         second = _run_sharded(shards, log_dir)
         merged = second if merged is None else _merge_phases(merged, second)
-    if merged is None:
+    if merged is None and not proven:
         raise SystemExit(f'{STATUS_PREFIX} FATAL --select named no modules to run')
+    if merged is None:
+        # Nothing was measured, so no history record: the line and the report say why.
+        line = (f'{STATUS_PREFIX} INFO selected run: 0 tests from 0 of {len(modules)} modules; '
+                f'a follow-up: all {len(proven)} module(s) inside the budget were proven green '
+                'by an earlier run on unchanged inputs and were not run again'
+                + (f'; {left_note}' if left_note else '') + f' - {why}')
+        _report(line, [], log_dir)
+        _write_report(args.report, [], None, left)
+        return 0
     record = _measure(started_utc, cpu_before, merged)
     record.update(tier=SELECTED_TIER, jobs=min(jobs, len(chosen)), modules=len(chosen))
     if left:
         record.update(left_out=len(left), budget_s=budget)
-    line = _selected_line(record, len(chosen), len(modules), why, len(first), False, left_note)
+    if proven:
+        record['proven'] = len(proven)
+    line = _selected_line(record, len(chosen), len(modules), why, len(first), False, left_note,
+                          proven=len(proven))
     try:
         _append_history(record, SELECTED_HISTORY_PATH)
     except OSError as e:
         line += f'  (history write failed: {e})'
     _report(line, merged['failed_ids'], log_dir)
+    _write_report(args.report, sorted(chosen), merged, left)
     return 0 if merged['successful'] else 1
 
 
