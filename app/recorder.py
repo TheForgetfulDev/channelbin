@@ -3964,18 +3964,16 @@ def note_stream_played(app, recording_id: int) -> None:
         return
     from .database import SCOPE_ACCOUNT
     from .duplicate_streams import row_key
+    from .stream_outcome import stream_played
     with app.app_context():
         rec = db.session.get(Recording, recording_id, populate_existing=True)
         channel = rec.channel if rec is not None and rec.channel_id else None
         if channel is None:
             return
-        key = row_key(channel)
-        state.dead_stream_keys.discard(key)
-        earlier = [d for d in state.unconfirmed_left.get(key, ())
-                   if d[0] != channel.account_id]
+        earlier = stream_played(state.dead_stream_keys, state.unconfirmed_left,
+                                row_key(channel), channel.account_id)
         if not earlier:
             return
-        state.unconfirmed_left.pop(key, None)
         accounts = ', '.join(f'"{_account_label(a)}"'
                              for a in dict.fromkeys(a for a, _ in earlier))
         here = channel.account.name if channel.account else f'account {channel.account_id}'
@@ -3994,8 +3992,9 @@ def _judge_departure(rec, state, old_channel, reason: str, cfg) -> tuple:
     about its stream: (scope, stream_scope). `scope` is ffmpeg's own stderr for the read
     (stream_outcome.departure_scope); `stream_scope` is SCOPE_STREAM when the departure is
     to be scored as the stream's whatever the read said, else None. The one judge a
-    single-channel recording and a group's share (DESIGN-provider-streams.md 7.2, 8.1).
-    Every scope is named:
+    single-channel recording and a group's share (DESIGN-provider-streams.md 7.2, 8.1); the
+    decision itself is stream_outcome.judge_departure(), which an IPTV output play's
+    failover asks too. Every scope is named:
 
       - the stream's: the stream joins state.dead_stream_keys. A dead stream is the same on
         every account, and asking each one is the hammering principle 2 rules out;
@@ -4008,44 +4007,27 @@ def _judge_departure(rec, state, old_channel, reason: str, cfg) -> tuple:
     A stream this run found dead stays dead, across the retry ladder too, until the
     watchdog sees it playing again (note_stream_played): a later failure nobody can place
     is one more of the stream's, and one that is the account's own keeps its own scope."""
-    from .database import SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED
+    from .database import SCOPE_STREAM
     from .duplicate_streams import row_key
-    from .stream_outcome import departure_scope
-    key = row_key(old_channel)
+    from .stream_outcome import departure_scope, judge_departure
     scope = departure_scope(departure_stderr(state))
-    stream_scope = None
-    if scope == SCOPE_STREAM:
-        state.dead_stream_keys.add(key)
-        stream_scope = SCOPE_STREAM
-    elif key in state.dead_stream_keys:
-        if scope == SCOPE_UNCONFIRMED:
-            stream_scope = SCOPE_STREAM
-        elif scope != SCOPE_ACCOUNT:
-            raise ValueError(f'unknown observation scope {scope!r}')
-    elif scope == SCOPE_UNCONFIRMED:
-        earlier = [d for d in state.unconfirmed_left.get(key, ())
-                   if d[0] != old_channel.account_id]
-        if earlier:
-            state.dead_stream_keys.add(key)
-            state.unconfirmed_left.pop(key, None)
-            stream_scope = SCOPE_STREAM
-            here = old_channel.account.name if old_channel.account else '?'
-            accounts = ', '.join(f'"{_account_label(a)}"'
-                                 for a in dict.fromkeys(a for a, _ in earlier))
-            _note_stream_copy(
-                rec.id,
-                f'"{old_channel.name}" failed on account "{here}" the way the same stream '
-                f'did on account {accounts} ({reason}), so the stream itself is down and '
-                f'not either account. No other account\'s copy of it is tried.',
-                {'channel_id': old_channel.id, 'answer': SCOPE_STREAM,
-                 'account_ids': [a for a, _ in earlier]},
-                raise_ids=[e for _, e in earlier if e is not None], scope=SCOPE_STREAM,
-                cfg=cfg)
-    elif scope == SCOPE_ACCOUNT:
-        pass
-    else:
-        raise ValueError(f'unknown observation scope {scope!r}')
-    return scope, stream_scope
+    judged = judge_departure(state.dead_stream_keys, state.unconfirmed_left,
+                             row_key(old_channel), old_channel.account_id, scope)
+    earlier = judged.confirmed
+    if earlier:
+        here = old_channel.account.name if old_channel.account else '?'
+        accounts = ', '.join(f'"{_account_label(a)}"'
+                             for a in dict.fromkeys(a for a, _ in earlier))
+        _note_stream_copy(
+            rec.id,
+            f'"{old_channel.name}" failed on account "{here}" the way the same stream '
+            f'did on account {accounts} ({reason}), so the stream itself is down and '
+            f'not either account. No other account\'s copy of it is tried.',
+            {'channel_id': old_channel.id, 'answer': SCOPE_STREAM,
+             'account_ids': [a for a, _ in earlier]},
+            raise_ids=[e for _, e in earlier if e is not None], scope=SCOPE_STREAM,
+            cfg=cfg)
+    return scope, judged.stream_scope
 
 
 def _plain_feed_died(app, rec, state, reason: str, old_channel, cfg,

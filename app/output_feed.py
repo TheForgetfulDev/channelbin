@@ -110,7 +110,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import NamedTuple, Optional
 from xml.sax.saxutils import escape as xml_escape
 
 from . import connection_limits as connlim
@@ -211,7 +211,8 @@ SPORTS_REASON_TEXT = {
 #: A plain channel's play that moves between copies of its stream (RelaySession.copies).
 COPY_REASON_TEXT = {
     REASON_FAILED_OVER: 'Moved to another copy of the same provider stream.',
-    REASON_NO_MEMBER: 'Nothing left to play - the channel and every other copy of its stream failed or is unavailable.',
+    REASON_NO_MEMBER: ('Nothing left to play - its stream is down, or no other account\'s copy of it '
+                       'could be used.'),
 }
 
 REASON_TEXT = {
@@ -2115,6 +2116,10 @@ class Play:
     #: Why a plain channel's play starts on a copy and not the channel itself, as a sentence
     #: for the play's notes; '' when it starts on the channel.
     copy_why: str = ''
+    #: The group `member` was chosen from, whose switches say which other rows of its stream a
+    #: failover may move to (RelaySession.copy_group_id): a group's own, or the group showing a
+    #: sports channel's walk took it from; None for a channel that is no group's pick.
+    copy_group_id: Optional[int] = None
 
 
 def _resolve_sports_play(feed_id: int, row_id: int, allowed, exclude_ids, event_id, now,
@@ -2188,11 +2193,12 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
         # those listings (dev/changelog/1745).
         later = game_sources(found.event.id, now, cfg, listings=found.ended)
         if later is not None and later.sources:
-            member, later_why, _source = _sports_member(later.sources, blocked, allowed, exclude_ids,
-                                                        live=True, viewer_id=viewer_id, quality=quality,
-                                                        cfg=cfg)
+            member, later_why, later_source = _sports_member(later.sources, blocked, allowed, exclude_ids,
+                                                             live=True, viewer_id=viewer_id, quality=quality,
+                                                             cfg=cfg)
             if member is not None:
                 play.member = member
+                play.copy_group_id = later_source.group_id if later_source is not None else None
                 play.picked = (f'No channel whose guide lists {game} now could be used, so this is one '
                                f'whose listing of it has ended: the game may be running long.')
                 return play
@@ -2203,6 +2209,8 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
                              f'none of those listings, or of the ones that ended a little earlier, is one '
                              f'Record would pick for it')
             return play
+    if play.member is not None:
+        play.copy_group_id = source.group_id if source is not None else None
     if play.member is None:
         play.why_none = sports_drop_words(why, game, named=found.named is not None)
         play.own_accounts = why == _DROP_LOGIN
@@ -2301,10 +2309,24 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     passed over, a channel group choosing by its own format setting. When nothing usable is left
     the walk goes again without it, so the game is still on. `report`, a dict when handed one, is
     filled with 'verdict' (game_quality.Verdict or None), 'skipped' (the channels passed over
-    before the answer) and 'override' (the answer came from that second walk)."""
+    before the answer) and 'override' (the answer came from that second walk).
+
+    A channel brings the other accounts' copies of its stream, as a recording of the game would
+    use them (DESIGN-provider-streams.md 9, dev/changelog/1894): a single channel whose own
+    account is blocked or outside `allowed` plays from a copy, and a play's own pick takes a
+    copy on an account with a connection free over the channel on a full one, as a plain
+    channel's play does (_channel_play); a group brings its members' copies through
+    channel_groups.stream_candidates(), as its own row's play does (_group_play). Never a copy
+    of a channel that already failed this play, which is its failover's to try under the
+    one-copy cap (_copy_after_failure)."""
     from .channel_groups import member_eager_options
     from .database import Channel, ChannelGroup
+    from .duplicate_streams import narrow_copies, playable_rows_by_stream
+    from .recording_copies import enabled
     from .test_lookup import latest_tests_by_channel
+    if cfg is None:
+        from .config import load_config
+        cfg = load_config()
     group_ids = sorted({s.group_id for s in sources if s.group_id is not None})
     groups = ({g.id: g for g in ChannelGroup.query.options(*member_eager_options())
                .filter(ChannelGroup.id.in_(group_ids))} if group_ids else {})
@@ -2312,9 +2334,20 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     singles = {c.id: c for c in Channel.query.filter(Channel.id.in_(single_ids))} if single_ids else {}
     latest = latest_tests_by_channel(sorted(set(singles) | {m.channel_id for g in groups.values()
                                                              for m in g.memberships}))
-    standing = (_viewer_standing({m.channel.account_id for g in groups.values() for m in g.memberships
-                                  if m.channel is not None}, viewer_id)
-                if live and groups else None)
+    # Only while a recording of the game may use them (recording.use_stream_copies), as a
+    # group's copies do through stream_candidates().
+    by_stream = playable_rows_by_stream(list(singles.values()), cfg) if enabled(cfg) else {}
+    usable = {c.id for c in narrow_copies(
+        list({r.id: r for rows in by_stream.values() for r in rows if r.id not in singles}.values()),
+        blocked, allowed)}
+    copies_of = {ch.id: [r for r in by_stream.get(ch.duplicate_cluster_id, ()) if r.id in usable]
+                 for ch in singles.values() if ch.duplicate_cluster_id is not None}
+    single_standing = (_viewer_standing({c.account_id for c in singles.values()}
+                                        | {c.account_id for rows in copies_of.values() for c in rows},
+                                        viewer_id)
+                       if live and copies_of else None)
+    # Asked once by each group's pick with the accounts its members and their copies are on.
+    standing = (lambda ids: _viewer_standing(ids, viewer_id)) if live and groups else None
     verdict = None
     if quality is not None and quality.filters:
         from .game_quality import judge, load_window
@@ -2322,22 +2355,40 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
         everyone = list(singles.values()) + members_of
         verdict = judge(quality, everyone, latest, frozenset(c.id for c in members_of),
                         load_window([c.id for c in everyone], quality, cfg))
-    found = _sports_walk(sources, groups, singles, latest, blocked, allowed, exclude_ids, standing,
-                         verdict.passed_ids if verdict is not None else frozenset())
+    walk = _SportsWalk(groups, singles, latest, blocked, allowed, exclude_ids, standing,
+                       copies_of, single_standing, cfg)
+    found = _sports_walk(sources, walk, verdict.passed_ids if verdict is not None else frozenset())
     if report is not None:
         report.update(verdict=verdict, skipped=found[3], override=False)
     if found[0] is None and found[3]:
-        found = _sports_walk(sources, groups, singles, latest, blocked, allowed, exclude_ids, standing,
-                             frozenset())
+        found = _sports_walk(sources, walk, frozenset())
         if report is not None:
             report['override'] = found[0] is not None
     return found[:3]
 
 
-def _sports_walk(sources, groups, singles, latest, blocked, allowed, exclude_ids, standing, passed) -> tuple:
+class _SportsWalk(NamedTuple):
+    """What _sports_member() read once for its walks: the groups and single channels by id, the
+    latest tests, the blocked accounts, the account list, the channels already failed, the
+    groups' seat callable (None off a play's own pick), each single channel's usable copies
+    {channel id: [rows]}, the singles' seat standing, and the settings."""
+    groups: dict
+    singles: dict
+    latest: dict
+    blocked: object
+    allowed: object
+    exclude_ids: frozenset
+    standing: object
+    copies_of: dict
+    single_standing: Optional[dict]
+    cfg: dict
+
+
+def _sports_walk(sources, walk: _SportsWalk, passed) -> tuple:
     """_sports_member()'s walk down `sources` once: (member or None, the _DROP_* why, its showing,
     the single channels in `passed` it went past)."""
-    from .channel_groups import serving_member
+    from .channel_groups import recording_members, serving_member, stream_candidates
+    blocked, allowed, exclude_ids = walk.blocked, walk.allowed, walk.exclude_ids
     drops, seen, skipped = set(), set(), []
     for s in sources:
         key = ('group', s.group_id) if s.group_id is not None else ('channel', s.channel_id)
@@ -2345,13 +2396,34 @@ def _sports_walk(sources, groups, singles, latest, blocked, allowed, exclude_ids
             continue
         seen.add(key)
         if s.group_id is not None:
-            group = groups.get(s.group_id)
+            group = walk.groups.get(s.group_id)
             if group is None:
                 drops.add(_DROP_GONE)
                 continue
             game, carry = getattr(s, 'members', None), getattr(s, 'carriers', None)
             members, why = _members_for_feed(group, blocked, allowed, game=game)
+            # A member on a blocked account is not played, and still brings its copies.
+            lent = [m for m in recording_members(group.memberships)
+                    if m.account_id in blocked and (allowed is None or m.account_id in allowed)
+                    and (game is None or m.id in game)]
+
+            def _copies(kept, dropped, latest_by_channel, group=group, lent=lent):
+                return stream_candidates(group, kept, latest_by_channel, walk.cfg,
+                                         lend=list(dropped) or lent, blocked=blocked,
+                                         allowed=allowed, exclude_ids=exclude_ids)
+
             if not members:
+                member = None
+                if why == _DROP_BLOCKED and lent:
+                    # Every member of the game is on a blocked account: only a copy one of them
+                    # brings can play.
+                    member = serving_member(group, walk.latest, blocked_account_ids=blocked,
+                                            members=lent, exclude_ids=exclude_ids,
+                                            seat_standing=walk.standing, copies=_copies).member
+                    if member is not None and member.account_id in blocked:
+                        member = None
+                if member is not None:
+                    return member, '', s, skipped
                 drops.add(why)
                 continue
             # The members whose guide shows the game go first, then those that cannot be told
@@ -2359,30 +2431,39 @@ def _sports_walk(sources, groups, singles, latest, blocked, allowed, exclude_ids
             carriers = [m for m in members if carry is not None and m.id in carry]
             member = None
             for tier in ([carriers, members] if carriers and len(carriers) < len(members) else [members]):
-                member = serving_member(group, latest, blocked_account_ids=blocked, members=tier,
-                                        exclude_ids=exclude_ids, seat_standing=standing).member
+                member = serving_member(group, walk.latest, blocked_account_ids=blocked, members=tier,
+                                        exclude_ids=exclude_ids, seat_standing=walk.standing,
+                                        copies=_copies).member
                 if member is not None:
                     break
             if member is not None:
                 return member, '', s, skipped
             drops.add(_DROP_FAILED)
             continue
-        ch = singles.get(s.channel_id)
+        ch = walk.singles.get(s.channel_id)
         if ch is None:
             drops.add(_DROP_GONE)
             continue
-        if ch.account_id in blocked:
-            drops.add(_DROP_BLOCKED)
-        elif allowed is not None and ch.account_id not in allowed:
-            drops.add(_drop_allowed(allowed))
-        elif ch.id in exclude_ids:
-            drops.add(_DROP_FAILED)
+        own_why = (_DROP_BLOCKED if ch.account_id in blocked
+                   else _drop_allowed(allowed) if allowed is not None and ch.account_id not in allowed
+                   else _DROP_FAILED if ch.id in exclude_ids
+                   else '')
+        if own_why == _DROP_FAILED:
+            drops.add(own_why)
+            continue
+        copies = [c for c in walk.copies_of.get(ch.id, ()) if c.id not in exclude_ids]
+        candidates = ([] if own_why else [ch]) + copies
+        if not candidates:
+            drops.add(own_why)
         elif ch.id in passed:
             # Usable, but in another format than the league's IPTV output quality: the walk
             # comes back to it only when nothing in that format can be used.
-            skipped.append(ch)
+            skipped.append(candidates[0])
         else:
-            return ch, '', s, skipped
+            free = ([c for c in candidates
+                     if walk.single_standing.get(c.account_id) == connlim.SEAT_FREE]
+                    if walk.single_standing is not None else [])
+            return (free[0] if free else candidates[0]), '', s, skipped
     if skipped:
         return None, '', None, skipped
     for why in (_DROP_FAILED, _DROP_LOGIN, _DROP_ALLOWED, _DROP_BLOCKED, _DROP_OTHER_GAME, _DROP_RECORDING,
@@ -2583,6 +2664,7 @@ def _group_play(play: 'Play', group, allowed, exclude_ids, viewer_id, cfg=None) 
         play.why_none = 'every channel in the group already failed this play'
         return play
     play.member = member
+    play.copy_group_id = group.id
     own = stands_in_for(found.get('streams'), member)
     if own is not None:
         own_account = own.account.name if own.account else f'account {own.account_id}'
@@ -2764,9 +2846,38 @@ class RelaySession:
     _phase: Optional[tuple] = field(default=None, repr=False)
     # Members that died this play, so a failover never returns to one (section 4.5).
     failed_ids: set = field(default_factory=set)
-    # The other rows of the provider streams that died this play (duplicate_streams.same_stream_ids):
-    # a failover tries every other channel first, and one of these only when nothing else plays.
+    # The other rows of the provider streams a feed died on this play (duplicate_streams.
+    # same_stream_ids): out of every walk a failover makes, so a copy of a stream it left is
+    # reached only through _copy_after_failure(), under the one-copy cap (dev/changelog/1894).
     same_stream_ids: set = field(default_factory=set)
+    # What the play has learned about the streams it left, as a recording keeps it
+    # (RecordingState's three, stream_outcome.judge_departure()): the departures it could not
+    # place, {stream key: [(account id, the score's holder, account name)]}; the streams it
+    # found dead; the accounts a move to a copy already left. And every row of each stream it
+    # left, {stream key: ids}, so a dead stream's rows stay out of a move by hand too.
+    unconfirmed_left: dict = field(default_factory=dict)
+    dead_stream_keys: set = field(default_factory=set)
+    copy_left_accounts: set = field(default_factory=set)
+    stream_rows: dict = field(default_factory=dict)
+    # The streams it left for a failure nobody could place whose one copy on another account
+    # is still to be asked, once nothing else plays: {stream key: _Owed}, newest last.
+    copy_owed: dict = field(default_factory=dict)
+    # The streams found down that a last resort has already taken one row of (_last_resort).
+    last_resort_keys: set = field(default_factory=set)
+    # The stream (duplicate_streams.row_key()) and the account name of the channel playing now,
+    # set with channel_id at each launch, so the reaper can judge a departure with no query.
+    stream_key: Optional[int] = None
+    account_name: str = ''
+    # The group whose switches say which rows of a stream this play may move to
+    # (recording_copies.group_allows()): a group's play's own group, or the group a sports
+    # channel's walk took its channel from; None for a plain channel.
+    copy_group_id: Optional[int] = None
+    # The game the memory above was gathered on (_forget_streams_locked).
+    streams_event_id: Optional[int] = None
+    # watchdog.early_fail_window_seconds: a channel streaming this long after its launch has
+    # proved its stream plays (_stream_played), as a recording's segment does.
+    early_fail_window: float = 60.0
+    _played_checked: bool = field(default=False, repr=False)
     # (account id, when its connection closed) for the channel a failover just left: an open on the
     # same account waits out SETTLE_SECONDS from then when the account was at its limit.
     _left: Optional[tuple] = field(default=None, repr=False)
@@ -3483,7 +3594,7 @@ def _start_session(feed_id: int, client: str, cfg, preview: bool, player: str,
                   float(fcfg.get('reserve_seconds') or 0)),
         **_session_limits(cfg, fcfg),
         started_mono=time.monotonic(),
-        event_id=play.event_id,
+        event_id=play.event_id, streams_event_id=play.event_id, copy_group_id=play.copy_group_id,
         fails_over=play.group is not None or play.sports or play.pip is not None or play.copies,
         copies=play.copies and play.group is None and not play.sports and play.pip is None,
         app=current_app._get_current_object(), preview=preview,
@@ -3685,6 +3796,7 @@ def _session_limits(cfg: dict, fcfg: dict) -> dict:
             'fast_ratio': fast_delivery_settings(cfg)[0],
             'fast_window': fast_delivery_settings(cfg)[1],
             'placeholder_ratio': float((cfg.get('watchdog') or {}).get('placeholder_content_ratio') or 0),
+            'early_fail_window': float((cfg.get('watchdog') or {}).get('early_fail_window_seconds') or 60),
             'reserve_seconds': float(fcfg.get('reserve_seconds') or 0)}
 
 
@@ -3785,10 +3897,16 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
     # account was named here would otherwise go unnoticed and the play would relay on a
     # connection it does not hold (dev/docs/BUGS.md 2026-11-15 01:36 PM). A first play is
     # registered under its account before its seat is asked for and needs no second look.
+    from .duplicate_streams import row_key
+    account_name = member.account.name if member.account else f'account {member.account_id}'
+    stream_key = row_key(member)
     with _lock:
         session.channel_id = member.id
         session.channel_name = member.name
         session.account_id = member.account_id
+        session.stream_key = stream_key
+        session.account_name = account_name
+        session._played_checked = False
         seated = (first and not walked) or session.id in connlim.seated_holder_ids('viewer')
         ending = walked and (not session.live or session._finishing)
         # Asked in the hold set_login_accounts() hands a play its new list in: a failover, a
@@ -4433,6 +4551,15 @@ def set_on_output(kind: str, row_id: int, on: bool, why: str = None):
 _SCORE_KEY = 'health_observation'
 #: And this one the clean-play credit for health_score.apply_clean_play_health_observation().
 _CREDIT_KEY = 'clean_play_observation'
+#: And this one an answer about earlier departures from another account's copy of their stream:
+#: {'holders': [lists], 'scope': SCOPE_STREAM or SCOPE_ACCOUNT}. Each holder is the list a
+#: departure's score entry carried under _HOLDER_KEY, which the writer filled with that
+#: observation's ChannelEvent id; the entries are written in queue order, so the observation is
+#: written before the answer that raises it (health_recompute.raise_scope).
+_SETTLE_KEY = 'scope_answer'
+#: How many times an answer whose observation is not written yet is queued again.
+_SETTLE_TRIES = 3
+_HOLDER_KEY = '_holder'
 
 def _queue_play(app, entry: dict) -> None:
     """Hand one line of Recent plays to the writer thread. `app` is the Flask app when the
@@ -4506,11 +4633,14 @@ def _write_plays(batch: list) -> None:
     from .db_utils import retry_on_locked
     from .health_score import apply_clean_play_health_observation, apply_play_health_observation
 
-    # In the order they were queued: a score is a blend of what came before it.
+    # In the order they were queued: a score is a blend of what came before it, and an answer
+    # raises an observation written ahead of it.
+    observed = (_SCORE_KEY, _CREDIT_KEY, _SETTLE_KEY)
     scores = [(apply_play_health_observation, entry[_SCORE_KEY]) if _SCORE_KEY in entry
-              else (apply_clean_play_health_observation, entry[_CREDIT_KEY])
-              for entry in batch if _SCORE_KEY in entry or _CREDIT_KEY in entry]
-    batch = [entry for entry in batch if _SCORE_KEY not in entry and _CREDIT_KEY not in entry]
+              else (apply_clean_play_health_observation, entry[_CREDIT_KEY]) if _CREDIT_KEY in entry
+              else (_settle_scopes, entry[_SETTLE_KEY])
+              for entry in batch if any(k in entry for k in observed)]
+    batch = [entry for entry in batch if not any(k in entry for k in observed)]
 
     @retry_on_locked()
     def _write():
@@ -4545,16 +4675,59 @@ def _write_plays(batch: list) -> None:
         # Each its own retried commit: a channel's score is a blend of what came before, so one
         # channel's write never rides another's retry, and one that fails costs neither the
         # others nor the lines of Recent plays.
+        score = dict(score)
+        holder = score.pop(_HOLDER_KEY, None)
         try:
-            write(cfg=cfg, **score)
+            written = write(cfg=cfg, **score)
         except Exception:                               # noqa: BLE001 - one observation, never the log
             db.session.rollback()
-            log.exception('Output feed: the health observation for channel %s (%s) could not be '
-                          'written and is lost', score.get('channel_id'),
-                          score.get('reason') or 'watched with nothing against its stream')
+            if write is _settle_scopes:
+                log.exception('Output feed: another account\'s answer about %d earlier play '
+                              'observation(s) could not be written, so they stay unconfirmed',
+                              len(score['holders']))
+            else:
+                log.exception('Output feed: the health observation for channel %s (%s) could not be '
+                              'written and is lost', score.get('channel_id'),
+                              score.get('reason') or 'watched with nothing against its stream')
+            continue
+        if holder is not None and written is not None:
+            holder.append(written)
     if batch:
         _write()
         _prune_plays()
+
+
+def _settle_scopes(holders: list, scope: str, cfg: Optional[dict] = None, tries: int = 0) -> None:
+    """Raise the play observations in `holders` (each filled by the play log with one
+    ChannelEvent id, or left empty when that write was lost) from unconfirmed to `scope`, in
+    one retried commit: what another account's copy of their stream answered
+    (_confirm_stream_down, _stream_played). One already settled is left as it is."""
+    from . import db
+    from .db_utils import retry_on_locked
+    from .health_recompute import SOURCE_PLAY, raise_scope
+    waiting = [h for h in holders if not h]
+    if waiting:
+        if tries < _SETTLE_TRIES:
+            # Its observation may sit in a batch written beside this one (flush_play_log()).
+            _queue_play(None, {_SETTLE_KEY: {'holders': waiting, 'scope': scope, 'tries': tries + 1}})
+        else:
+            log.warning('Output feed: %d play observation(s) were never written, so another '
+                        'account\'s answer (%s) about them is lost and they stay unconfirmed',
+                        len(waiting), scope)
+    ids = [h[0] for h in holders if h]
+    if not ids:
+        return
+
+    @retry_on_locked()
+    def _raise_and_commit():
+        for event_id in ids:
+            try:
+                raise_scope(SOURCE_PLAY, event_id, scope, cfg)
+            except ValueError as exc:
+                log.info('Output feed: play observation %s not raised - %s', event_id, exc)
+        db.session.commit()
+
+    _raise_and_commit()
 
 
 def _add_watched(entry: dict, at: datetime) -> None:
@@ -4759,6 +4932,7 @@ def _move_play(session: RelaySession, recording_id: int) -> tuple:
                 # recording that starts on the new account from here on finds the play and ends
                 # it (preempt_for_account matches on the account).
                 session.account_id = member.account_id
+                session.copy_group_id = play.copy_group_id
                 session.preempted, session.preempted_by = False, None
                 session._moving = False
         if ending:
@@ -4953,6 +5127,13 @@ def _check(session: RelaySession) -> None:
     if (session.failed_rounds and state == STATE_STREAMING
             and now - session.launched_mono > LADDER_RESET_SECONDS):
         session.failed_rounds = 0
+    if (not session._played_checked and state == STATE_STREAMING
+            and now - session.launched_mono > session.early_fail_window):
+        # Still delivering past the dead-stream window: the stream plays (the stall check above
+        # has ruled out a feed gone quiet). Asked once per channel opened.
+        session._played_checked = True
+        if session.unconfirmed_left or session.dead_stream_keys:
+            _stream_played(session)
     found = _live_verdict(session, now)
     if found is not None:
         _member_died(session, *found)
@@ -5091,13 +5272,90 @@ def _member_died(session: RelaySession, reason: str, detail: str) -> None:
         session._failing_over = True
         _claim_stretch_end(session, reason)
     try:
-        score = _departure_score(session, reason, detail)
+        departure = _judge_departure(session, reason, detail)
+        score = _departure_score(session, reason, detail, departure)
         if score:
             _queue_play(session.app, score)
-        _failover(session, reason, detail)
+        if departure is not None and departure.confirmed:
+            _confirm_stream_down(session, departure)
+        _failover(session, reason, detail, departure)
     finally:
         with _lock:
             session._failing_over = False
+
+
+class _Departure(NamedTuple):
+    """What a play leaving a channel for a feed verdict knows about its stream
+    (_judge_departure). `scope` is whose fact the departure's own read says it is, `stored`
+    the scope its health observation is written with (the stream's once the stream is known
+    dead), `holder` the list the play log puts that observation's ChannelEvent id in, for a
+    later answer to raise; `confirmed` the earlier departures it proves were the stream's."""
+    key: Optional[int]
+    scope: str
+    stored: str
+    holder: list
+    confirmed: list
+    dead: bool
+
+
+def _judge_departure(session: RelaySession, reason: str, detail: str) -> Optional[_Departure]:
+    """Whose fact the death of the feed `session` is leaving was, and what the play now knows
+    about its stream, through the judge a recording asks (stream_outcome.judge_departure(),
+    DESIGN-provider-streams.md 4.3, 9); None for a reason that is no verdict on a feed. A
+    refusal the account gave while it still held the connection a failover had just closed is
+    the account's (_opened_too_soon). Updates the play's own memory; reads nothing."""
+    from .database import SCOPE_ACCOUNT
+    from .stream_outcome import judge_departure
+    if reason not in FEED_VERDICTS or session.channel_id is None:
+        return None
+    scope = SCOPE_ACCOUNT if _opened_too_soon(session, reason) else _departure_scope(reason, detail)
+    key = session.stream_key if session.stream_key is not None else session.channel_id
+    judged = judge_departure(session.dead_stream_keys, session.unconfirmed_left, key,
+                             session.account_id, scope)
+    return _Departure(key, scope, judged.stream_scope or scope, [], judged.confirmed,
+                      key in session.dead_stream_keys)
+
+
+def _confirm_stream_down(session: RelaySession, departure: _Departure) -> None:
+    """The feed just left failed the way the same stream did on another account this play,
+    so the stream itself is down: the earlier departures become facts about the stream
+    (health_recompute.raise_scope, through the play log, after their own observations), and
+    the play says so once."""
+    from .database import SCOPE_STREAM
+    holders = [d[1] for d in departure.confirmed if d[1] is not None]
+    if holders and session.app is not None and not session.preview:
+        _queue_play(session.app, {_SETTLE_KEY: {'holders': holders, 'scope': SCOPE_STREAM}})
+    accounts = ', '.join(dict.fromkeys(d[2] for d in departure.confirmed))
+    _note_once(session, f'"{session.channel_name}" failed on {session.account_name} the way the same '
+                        f'stream did on {accounts}, so the stream itself is down and not either '
+                        f'account. No other account\'s copy of it was tried.')
+    log.warning('Viewer %s: "%s" failed on %s the way the same stream did on %s - the stream is '
+                'down, and no other account\'s copy is tried', session.id, session.channel_name,
+                session.account_name, accounts)
+
+
+def _stream_played(session: RelaySession) -> None:
+    """The channel `session` is on has been streaming past watchdog.early_fail_window_seconds
+    since it was opened, the proof a recording's segment gives (note_stream_played): its
+    stream is not dead, and a failure the play left on another account's copy of it for a
+    reason nobody could place was that account's. Raised to the account's through the play
+    log, and said once. Reads nothing: the reaper calls it."""
+    from .database import SCOPE_ACCOUNT
+    from .stream_outcome import stream_played
+    if session.stream_key is None:
+        return
+    earlier = stream_played(session.dead_stream_keys, session.unconfirmed_left,
+                            session.stream_key, session.account_id)
+    if not earlier:
+        return
+    holders = [d[1] for d in earlier if d[1] is not None]
+    if holders and session.app is not None and not session.preview:
+        _queue_play(session.app, {_SETTLE_KEY: {'holders': holders, 'scope': SCOPE_ACCOUNT}})
+    accounts = ', '.join(dict.fromkeys(d[2] for d in earlier))
+    _note_once(session, f'The same stream is playing through {session.account_name}, so the failure '
+                        f'on {accounts} was that account\'s trouble and not the stream\'s.')
+    log.info('Viewer %s: the same stream plays through %s, so the failure on %s was that '
+             'account\'s', session.id, session.account_name, accounts)
 
 
 def _opened_too_soon(session: RelaySession, reason: str) -> bool:
@@ -5112,11 +5370,14 @@ def _opened_too_soon(session: RelaySession, reason: str) -> bool:
             and session.launched_mono - left[1] < SETTLE_SECONDS)
 
 
-def _departure_score(session: RelaySession, reason: str, detail: str) -> Optional[dict]:
+def _departure_score(session: RelaySession, reason: str, detail: str,
+                     departure: Optional[_Departure] = None) -> Optional[dict]:
     """The play-log entry carrying the health observation for the channel `session` is leaving
     when `reason` is a verdict on its feed, else None. Read before the move or the end clears the
     channel. Never for a browser preview, which feeds no score (app/preview.py), nor for a
-    refusal an account gave while still letting go of its last connection."""
+    refusal an account gave while still letting go of its last connection. `departure` is what
+    _judge_departure() concluded for a play that fails over: the observation is written with its
+    scope, and its id lands in `departure.holder` for a later answer to raise."""
     if (reason not in FEED_VERDICTS or session.channel_id is None or session.app is None
             or session.preview):
         return None
@@ -5126,10 +5387,13 @@ def _departure_score(session: RelaySession, reason: str, detail: str) -> Optiona
                     'the account was still letting go of it, so the channel is not scored',
                     session.id, session.channel_name, seconds, session.account_id)
         return None
-    return {_SCORE_KEY: {
+    score = {
         'channel_id': session.channel_id, 'reason': reason, 'words': _died_phrase(reason),
         'detail': detail, 'seconds_on_channel': seconds, 'flat': reason in FLAT_VERDICTS,
-        'scope': _departure_scope(reason, detail)}}
+        'scope': departure.stored if departure is not None else _departure_scope(reason, detail)}
+    if departure is not None:
+        score[_HOLDER_KEY] = departure.holder
+    return {_SCORE_KEY: score}
 
 
 def _departure_scope(reason: str, detail: str) -> str:
@@ -5178,24 +5442,53 @@ def _settle(session: RelaySession, member) -> None:
     time.sleep(wait)
 
 
-def _failover(session: RelaySession, reason: str, detail: str):
+def _failover(session: RelaySession, reason: str, detail: str,
+              departure: Optional[_Departure] = None):
     """Take `session` off the channel it is on and onto the best one left, in place. The channel
     it lands on, or None when nothing would start: the play then ended REASON_NO_MEMBER; for a
     picture-in-picture channel went to its card, and for a sports channel to its waiting screen,
     both still live (`session.on_card`, `session.waiting`) and trying again by themselves. A
     plain channel whose copies could only not be seated ends on `reason` itself, with no alert.
 
-    Another row of the stream that died (duplicate_streams.same_stream_ids) is tried only when
-    nothing else plays, and the move then says it is the same stream. A channel on the account
-    the failover just closed a connection on opens only once that account has had SETTLE_SECONDS
-    to let go of it (_settle)."""
+    The other rows of the stream it left (duplicate_streams.same_stream_ids) are out of every
+    walk. For a feed verdict, `departure` (_judge_departure) says whether one of them is tried,
+    and when: the account's trouble moves to the same stream on another account before anything
+    else, and again from there while the reasons stay the account's; a failure nobody can place
+    tries other channels first (a copy of a stream that just died is most likely dead too,
+    dev/docs/BUGS.md 2026-11-30 @ 04:21:29 PM) and then ONE copy, on an account that shares the
+    least with this one; the stream's own trouble, or a stream this play found dead, tries none
+    (DESIGN-provider-streams.md 4.3, 9, dev/changelog/1894). A move by hand (`departure` None)
+    tries the stream's other rows last, every one, as the person asked only to leave a channel;
+    never a row of a stream found dead. A channel on the account the failover just closed a
+    connection on opens only once that account has had SETTLE_SECONDS to let go of it
+    (_settle)."""
     from .config import load_config
+    from .database import SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED
     from .duplicate_streams import same_stream_ids
 
     from .alerts import create_alert, has_open_alert
 
     failed_id, failed_name = session.channel_id, session.channel_name
-    failed_account = session.account_id
+    failed_account, failed_account_name = session.account_id, session.account_name
+    # Whether a copy of the stream left may still be tried, and when (every scope named).
+    # Decided before the channel is stopped, so a scope nobody declared raises with the play
+    # still on it.
+    copy_first = False
+    if departure is None:
+        pass
+    elif departure.dead:
+        session.copy_owed.pop(departure.key, None)
+    elif departure.scope == SCOPE_ACCOUNT:
+        copy_first = True
+    elif departure.scope == SCOPE_UNCONFIRMED:
+        # Owed one copy, asked once nothing else plays: at this failover or a later one.
+        session.copy_owed[departure.key] = _Owed(failed_id, failed_name, failed_account,
+                                                 failed_account_name, departure.holder,
+                                                 session.event_id)
+    elif departure.scope == SCOPE_STREAM:
+        raise ValueError('a departure the stream owns is a dead stream')
+    else:
+        raise ValueError(f'unknown observation scope {departure.scope!r}')
     session.failed_ids.add(failed_id)
     with _lock:
         old_proc, old_reader = session.proc, session.reader
@@ -5205,19 +5498,55 @@ def _failover(session: RelaySession, reason: str, detail: str):
         cfg = load_config()
         _stop_detached(session, old_proc, old_reader, reason)
         session._left = (_login_pool(failed_account), time.monotonic())
-        session.same_stream_ids |= same_stream_ids(failed_id)
+        siblings = same_stream_ids(failed_id)
+        session.same_stream_ids |= siblings
+        if departure is not None:
+            session.stream_rows[departure.key] = frozenset(siblings | {failed_id})
+        dead_ids = frozenset().union(*(session.stream_rows.get(k, frozenset())
+                                       for k in session.dead_stream_keys))
         # Channels this failover could not take a seat for: out of the walk, but not dead.
         refused = set()
-        while True:
+        member, copy_note, moved_from = None, '', None
+        if copy_first:
+            member = _copy_after_failure(session, cfg, failed_id, refused)
+            if member is not None:
+                moved_from = _Owed(failed_id, failed_name, failed_account, failed_account_name, None,
+                                   session.event_id)
+                copy_note = (f'"{failed_name}" {_died_phrase(reason)} on {failed_account_name}, '
+                             f'which is that account\'s trouble and not the stream\'s, so it moved '
+                             f'to the same stream on {_account_words(member)}.')
+        play = None
+        asked_owed = asked_last = False
+        while member is None:
             tried = frozenset(session.failed_ids)
             play = _resolve_again(session, cfg, tried | session.same_stream_ids, session.event_id)
-            same_stream = False
-            if (play is None or play.member is None) and session.same_stream_ids - tried:
-                # Nothing else plays it: another copy of a stream that died is still better than
-                # nothing, and a fresh connection is what brought one back on prod.
-                again = _resolve_again(session, cfg, tried, session.event_id)
+            nothing = play is None or play.member is None
+            if nothing and departure is not None and session.copy_owed and not asked_owed:
+                asked_owed = True
+                member, moved_from = _owed_copy(session, cfg, refused)
+                if member is not None:
+                    copy_note = (f'Nothing but another copy of the provider stream "{moved_from.name}" '
+                                 f'was on could play {session.label}, so it moved to that copy, on '
+                                 f'{_account_words(member)}. That tries the stream once on '
+                                 f'another account: if it fails there the same way, the stream '
+                                 f'itself is down and no other account is tried.')
+                    break
+                continue
+            if nothing and departure is not None and not asked_last:
+                asked_last = True
+                again, last_note = _last_resort(session, cfg, tried, departure.key)
+                if again is not None:
+                    play, copy_note = again, last_note
+            elif nothing and departure is None and session.same_stream_ids - tried - dead_ids:
+                # A move by hand that nothing else can take: another row of the stream it left
+                # plays the same thing on a fresh connection.
+                again = _resolve_again(session, cfg, tried | dead_ids, session.event_id)
                 if again is not None and again.member is not None:
-                    play, same_stream = again, again.member.id in session.same_stream_ids
+                    play = again
+                    if again.member.id in session.same_stream_ids:
+                        copy_note = (f'Nothing but another copy of the provider stream "{failed_name}" '
+                                     f'was on could play {session.label}, so it moved to that copy, '
+                                     f'on {_account_words(again.member)}.')
             if play is not None and play.pip is not None and play.member is None:
                 # Zero channels left is a card, never the end of the play
                 # (dev/docs/DESIGN-pip-channels.md 8.3): it tries again by itself.
@@ -5252,6 +5581,8 @@ def _failover(session: RelaySession, reason: str, detail: str):
             if play is None or play.member is None:
                 gone = 'the group' if session.group_id is not None else 'the channel'
                 why = play.why_none if play is not None else f'{gone} is no longer served'
+                if play is not None and session.copies and departure is not None:
+                    why = _copies_why(session, departure, why)
                 detail = f'"{failed_name}" {_died_phrase(reason)}; {why}'
                 if _finish(session, REASON_NO_MEMBER, detail=detail) and (play is None or play.fault):
                     source = f'feed:{session.feed_id}:no-member'
@@ -5274,12 +5605,16 @@ def _failover(session: RelaySession, reason: str, detail: str):
                     return None
                 session.failed_ids.add(member.id)
                 refused.add(member.id)
+                member, copy_note = None, ''
                 continue
-            break
-        # Read before the move is published: a page that sees the move sees its note too.
-        on = member.account.name if member.account else f'account {member.account_id}'
-        copy_note = (f'Nothing but another copy of the provider stream "{failed_name}" was on could '
-                     f'play {session.label}, so it moved to that copy, on {on}.')
+            session.copy_group_id = play.copy_group_id
+        same_stream = bool(copy_note)
+        if moved_from is not None:
+            session.copy_left_accounts.add(moved_from.account_id)
+            if moved_from.holder is not None:
+                # A move for a failure nobody could place: the copy's answer settles it.
+                session.unconfirmed_left.setdefault(_stream_of(member), []).append(
+                    (moved_from.account_id, moved_from.holder, moved_from.account_name))
         with _lock:
             if not session.live:
                 return None
@@ -5299,6 +5634,150 @@ def _failover(session: RelaySession, reason: str, detail: str):
                              f'An IPTV player watching through the IPTV output was moved from '
                              f'"{failed_name}" to "{member.name}": "{failed_name}" {why}.')
         return member
+
+
+class _Owed(NamedTuple):
+    """A copy move owed to, or made for, a stream a play left: the row whose feed died there,
+    its name, its account and that account's name, the holder of the departure's score (None
+    for the account's own trouble, which waits on no answer), and the game the play was on,
+    since a copy owed to one game's channel is no answer for the next game."""
+    channel_id: int
+    name: str
+    account_id: int
+    account_name: str
+    holder: Optional[list]
+    event_id: Optional[int]
+
+
+def _stream_of(channel):
+    """duplicate_streams.row_key() for a loaded row."""
+    from .duplicate_streams import row_key
+    return row_key(channel)
+
+
+def _forget_streams_locked(session: RelaySession) -> None:
+    """A sports play going on to another game starts what it knows about streams over: which
+    rows it keeps out of its walks, what it found down, which accounts it left, which copies it
+    owes. A channel's trouble in one game says nothing about which channel carries the next.
+    What still waits on an answer is kept, as a recording keeps it. Caller holds _lock."""
+    session.same_stream_ids.clear()
+    session.dead_stream_keys.clear()
+    session.copy_left_accounts.clear()
+    session.copy_owed.clear()
+    session.last_resort_keys.clear()
+
+
+def _owed_copy(session: RelaySession, cfg: dict, refused: set) -> tuple:
+    """(the copy opened, the _Owed it settles) for the newest stream this play left for a
+    failure nobody could place and has not yet asked another account about, or (None, None)
+    when no such copy would start. Each stream's debt is paid once, whether a copy started or
+    none could: DESIGN-provider-streams.md 4.3's one more attempt, never a walk."""
+    while session.copy_owed:
+        key, owed = session.copy_owed.popitem()
+        if key in session.dead_stream_keys or owed.event_id != session.event_id:
+            continue
+        member = _copy_after_failure(session, cfg, owed.channel_id, refused)
+        if member is not None:
+            return member, owed
+    return None, None
+
+
+def _last_resort(session: RelaySession, cfg: dict, tried: frozenset, left_key) -> tuple:
+    """(the play that takes one row of a stream this play found down earlier, the sentence
+    saying so) when nothing else plays, or (None, ''). A verdict from earlier is a last resort,
+    never a refusal, as for a group recording (.claude/rules/channel-groups.md): one row of each
+    such stream, never each account in turn (RelaySession.last_resort_keys), and never of the
+    stream the play is leaving now (`left_key`). A row that already failed this play stays out."""
+    allow_keys = {k for k in session.dead_stream_keys
+                  if k != left_key and k not in session.last_resort_keys}
+    allow_ids = frozenset().union(*(session.stream_rows.get(k, frozenset()) for k in allow_keys))
+    if not allow_ids - tried:
+        return None, ''
+    again = _resolve_again(session, cfg, tried | (session.same_stream_ids - allow_ids),
+                           session.event_id)
+    if again is None or again.member is None or again.member.id not in allow_ids:
+        return None, ''
+    session.last_resort_keys.add(_stream_of(again.member))
+    return again, (f'Nothing else could play {session.label}, so it tried "{again.member.name}" on '
+                   f'{_account_words(again.member)} again, though its stream was found down earlier '
+                   f'in this play: that is a last resort, never a refusal.')
+
+
+def _account_words(channel) -> str:
+    """How a play's notes name the account `channel` is on."""
+    return channel.account.name if channel.account else f'account {channel.account_id}'
+
+
+def _copies_why(session: RelaySession, departure: _Departure, why: str) -> str:
+    """Why a plain channel's play has nothing left after its feed died, in the words of what
+    the one-copy cap decided (DESIGN-provider-streams.md 4.3), in place of `why`, the walk's
+    own answer, which cannot tell a copy left untried from one that failed."""
+    from .database import SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED
+    if departure.confirmed:
+        return ('the same stream failed the same way on another account, so the stream itself is '
+                'down and no other account\'s copy of it is tried')
+    if departure.dead and departure.scope == SCOPE_STREAM:
+        return ('that is the stream\'s own trouble, the same on every account, so no other '
+                'account\'s copy of it is tried')
+    if departure.dead:
+        return ('the same stream was already found down on another account during this play, so '
+                'no other account\'s copy of it is tried')
+    if departure.scope in (SCOPE_ACCOUNT, SCOPE_UNCONFIRMED):
+        return ('no other copy of its stream was left on an account it had not already tried, and '
+                'none that is not reached through the same login and server')
+    # The play is already off its channel here, so a scope nobody declared is logged, never
+    # raised: the walk's own answer stands in.
+    log.error('Viewer %s: no words for a departure of scope %r', session.id, departure.scope)
+    return why
+
+
+def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refused: set):
+    """Open another account's copy of the stream whose feed just died on `failed_id`, and
+    return it, or None when none would start. The copies are recording_copies'
+    copies_after_failure(), the list a recording's move draws from: usable now and inside the
+    play's account list, never on an account this play already left by a copy move or a row it
+    already tried, never one sharing both the login and the stream server, and for a group's
+    pick only the rows its group may use (recording_copies.group_allows(), never a row failing
+    its health checks, which a group has better members than). The one sharing least goes
+    first, then one on an account with a connection free, then the better score. One that
+    will not start joins `refused` and the next is asked; the first that starts is the play's
+    one move. Needs an app context."""
+    from . import db
+    from .channel_groups import blocked_account_ids_now, is_streaking
+    from .database import Channel, ChannelGroup
+    from .recording_copies import copies_after_failure, group_allows
+    failed = db.session.get(Channel, failed_id)
+    if failed is None:
+        return None
+    group = (db.session.get(ChannelGroup, session.copy_group_id)
+             if session.copy_group_id is not None else None)
+    allows = group_allows(group, cfg)
+    pairs = [(shared, c) for shared, c in copies_after_failure(
+        failed, cfg, left_accounts=session.copy_left_accounts | {failed.account_id},
+        tried_ids=frozenset(session.failed_ids), blocked=blocked_account_ids_now(),
+        allowed=play_accounts(feed_config(cfg), session.login_accounts))
+        if allows(c) and not (group is not None and is_streaking(c))]
+    if not pairs:
+        return None
+    standing = _viewer_standing({c.account_id for _shared, c in pairs}, session.id)
+    ranked = sorted(enumerate(pairs), key=lambda r: (
+        r[1][0], standing.get(r[1][1].account_id) != connlim.SEAT_FREE, r[0]))
+    for _order, (_shared, copy) in ranked:
+        _settle(session, copy)
+        if not session.live:
+            return None
+        try:
+            _launch(session, copy, cfg, first=False)
+        except FeedRefused as exc:
+            log.warning('Viewer %s: cannot move to the copy "%s" on account %d: %s', session.id,
+                        copy.name, copy.account_id, exc.message)
+            if not session.live:
+                return None
+            session.failed_ids.add(copy.id)
+            refused.add(copy.id)
+            continue
+        return copy
+    return None
 
 
 def _held_for(session: RelaySession, cfg: dict, refused: set) -> Optional[str]:
@@ -6120,8 +6599,16 @@ def _recheck_locked(session: RelaySession) -> None:
     fcfg = feed_config(cfg)
     if session.screen_held == ss.HELD_CHANNELS_FAILED:
         # Its turn on the ladder: every channel of the game is tried again, the failures being
-        # at least a rung old, and the next ask is the ordinary one unless they fail again.
+        # at least a rung old, and the next ask is the ordinary one unless they fail again. So
+        # is every stream it found down and every account a copy move left, as a recording's
+        # retry tries its stream again; the departures still waiting on an answer are kept, as
+        # a recording keeps them (stream_outcome.judge_departure()).
         session.failed_ids.clear()
+        session.same_stream_ids.clear()
+        session.dead_stream_keys.clear()
+        session.copy_left_accounts.clear()
+        session.copy_owed.clear()
+        session.last_resort_keys.clear()
         session.recheck_seconds = SCREEN_RECHECK_SECONDS
     play = resolve_play(session.feed_id, cfg, preview=session.preview, accounts=session.login_accounts)
     if play is None or not play.sports:
@@ -6271,8 +6758,12 @@ def _put_on_game(session: RelaySession, play: Play, member, cfg: dict) -> None:
             session.slot_claimed = False
             session.left_screen_at = datetime.utcnow()
             session.account_id = member.account_id   # the seat is held: _launch keeps it
+            if play.event_id != session.streams_event_id:
+                _forget_streams_locked(session)
+                session.streams_event_id = play.event_id
             session.event_id = play.event_id
             session.group_id = play.group.id if play.group is not None else None
+            session.copy_group_id = play.copy_group_id
             session.label = play.label
             session.screen_path = ''
     if not alive:

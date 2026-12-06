@@ -682,7 +682,8 @@ class Picture:
             group_id=play.group.id if play.group is not None else None,
             channel_id=member.id, channel_name=member.name, account_id=member.account_id,
             ring=self.buffer, **limits, started_mono=time.monotonic(), event_id=play.event_id,
-            fails_over=True, app=current_app._get_current_object(), preview=self.pair.preview)
+            copy_group_id=play.copy_group_id, fails_over=True,
+            app=current_app._get_current_object(), preview=self.pair.preview)
         session.failed_ids = set(self.failed_ids)
         with feed._lock:
             if self.pair.closed:

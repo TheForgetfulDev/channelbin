@@ -291,9 +291,9 @@ def stream_keys(channel_ids) -> dict:
 
 def same_stream_ids(channel_id) -> frozenset:
     """The other channels that are the same stream as `channel_id` (its cluster, less itself),
-    read from the stored fold: what a play leaving a dead feed tries last, since a copy of a
-    stream that just died is most likely dead too. Empty for a channel in no cluster. One
-    query."""
+    read from the stored fold: what a play leaving a dead feed keeps out of its walk, since a
+    copy of a stream that just died is most likely dead too (output_feed._failover()). Empty
+    for a channel in no cluster. One query."""
     if channel_id is None:
         return frozenset()
     cluster = select(Channel.duplicate_cluster_id).where(Channel.id == channel_id).scalar_subquery()

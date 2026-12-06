@@ -592,7 +592,7 @@ def apply_fast_delivery_health_observation(app, channel_id: int, recording_id: i
 @retry_on_locked()
 def apply_play_health_observation(channel_id: int, reason: str, words: str, detail: str,
                                   seconds_on_channel: float, flat: bool, cfg: Optional[dict] = None,
-                                  scope: Optional[str] = None) -> None:
+                                  scope: Optional[str] = None) -> Optional[int]:
     """Blend the recording fail floor into a channel an IPTV output play left because its
     stream went bad, and write the CHANNEL_PLAY_HEALTH_OBSERVATION that says so - what a
     recording's departure for the same verdict writes, so a play and a recording of one feed
@@ -605,7 +605,9 @@ def apply_play_health_observation(channel_id: int, reason: str, words: str, deta
     play's REASON_* code, `words` what it means in a sentence. Requires an app context; written
     by the play log's thread (output_feed._log_loop), never by the thread that moved the play.
     `cfg` is the caller's, read once for a batch. `scope` is whose fact the departure is
-    (output_feed._departure_scope): the stream's reaches every copy's score.
+    (output_feed._departure_scope): the stream's reaches every copy's score. Returns the
+    ChannelEvent's id, which a later answer from another account's copy raises
+    (health_recompute.raise_scope), or None when the channel is gone.
     """
     from datetime import datetime
     from . import db
@@ -614,7 +616,7 @@ def apply_play_health_observation(channel_id: int, reason: str, words: str, deta
 
     channel = db.session.get(Channel, channel_id)
     if channel is None:
-        return
+        return None
     cfg = cfg if cfg is not None else load_config()
     quality = cfg.get('channel_testing', {}).get('recording_score', {}).get(
         'fail_floor', RECORDING_FAIL_FLOOR_DEFAULT)
@@ -626,15 +628,17 @@ def apply_play_health_observation(channel_id: int, reason: str, words: str, deta
         score_note = f'score set to {new_score:.0f}'
     else:
         score_note = f'health score {blend_breakdown["old_score"]:.0f} -> {new_score:.0f}'
-    db.session.add(ChannelEvent(
+    event = ChannelEvent(
         channel_id=channel_id, timestamp=observed_at, event_type=CHANNEL_PLAY_HEALTH_OBSERVATION,
         detail=(f'An IPTV player watching through the IPTV output left this channel after '
                 f'{seconds_on_channel:.0f}s: it {words}' + (f' ({detail[:300]})' if detail else '')
                 + f' - {score_note}' + shared_note(blend_breakdown)),
         extra_data=json.dumps({'reason': reason, 'seconds_on_channel': round(seconds_on_channel, 1),
                                'scope': scope,
-                               'quality': quality, 'blend_breakdown': blend_breakdown})))
+                               'quality': quality, 'blend_breakdown': blend_breakdown}))
+    db.session.add(event)
     db.session.commit()
+    return event.id
 
 
 @retry_on_locked()

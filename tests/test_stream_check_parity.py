@@ -90,6 +90,23 @@ class StreamCheckParityTests(unittest.TestCase):
         for name in listed:
             self.assertIn(getattr(feed, name), feed.REASON_TEXT, name)
 
+    def test_both_readers_judge_a_departure_with_the_one_judge(self):
+        """Whose fact a dead feed was, and when a copy on another account is worth asking, is
+        decided once for a recording and a play (stream_outcome.judge_departure() and
+        stream_played(), dev/changelog/1894): a second spelling in either reader is the
+        defect."""
+        for rel in ('app/recorder.py', 'app/output_feed.py'):
+            text = _read(rel)
+            for name in ('judge_departure', 'stream_played', 'departure_scope'):
+                # The bare call, never a reader's own helper that merely ends in the same name.
+                self.assertRegex(text, rf'(?<![\w.]){name}\(',
+                                 f'{rel} must judge a departure through stream_outcome.{name}()')
+                self.assertRegex(text, rf'from \.stream_outcome import [^\n]*\b{name}\b')
+            # Reading which accounts already failed a stream is the judge's alone.
+            for own in ('unconfirmed_left.get(', 'unconfirmed_left['):
+                self.assertNotIn(own, text,
+                                 f'{rel} reads its memory of unplaced failures itself; ask the judge')
+
     def test_a_row_without_a_play_reason_says_why(self):
         for what, _rec, play, why in LIVE_CHECKS:
             self.assertTrue(play or why, f'"{what}" needs its IPTV output reason or why it has none')

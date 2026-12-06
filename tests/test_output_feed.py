@@ -1695,19 +1695,30 @@ class PlainChannelCopyRelayTests(_Relay):
         self._read(resp, 2)
         self.assertGreater(session.bytes_sent, before)
 
-    def test_when_every_copy_has_died_the_play_ends_by_name(self):
+    def test_when_its_copy_dies_the_same_way_the_play_ends_with_the_stream_down(self):
+        """dev/changelog/1894: a second death nobody can place, on another account, says the
+        stream itself is down, and the play ends there - never walking a third account."""
         second, ch, copy = self._pair()
+        third = make_account('Third', max_connections=1)
+        copy3 = self._clip_channel('HBO', clip='b.ts', account=third)
+        copy3.duplicate_cluster_id = ch.id
+        db.session.commit()
         resp = self._play(feed.feed_id_for_channel(ch.id))
         self._read(resp, 1)
         session = self._session()
         session.proc.kill()
         self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
         self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
+        moved_to = session.channel_id
         session.proc.kill()
         self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
+        self.assertEqual(len(session.failovers), 1, 'one copy, never a third account')
+        self.assertIn(moved_to, {copy.id, copy3.id})
         self.assertEqual(session.reason, feed.REASON_NO_MEMBER)
-        self.assertIn('every other copy of its stream already failed this play', session.detail)
+        self.assertIn('the stream itself is down', session.detail)
+        self.assertIn('so the stream itself is down and not either account', feed.play_notes(session))
         self.assertEqual(connlim._holders.get(second.id, []), [])
+        self.assertEqual(connlim._holders.get(third.id, []), [])
 
     def test_a_death_with_the_copy_out_of_seats_ends_as_the_channel_alone_would(self):
         second, ch, copy = self._pair()
@@ -1734,7 +1745,7 @@ class PlainChannelCopyRelayTests(_Relay):
         self.assertTrue(session.copies)
         session.reason = feed.REASON_NO_MEMBER
         self.assertNotIn('group', session.reason_text())
-        self.assertIn('every other copy of its stream', session.reason_text())
+        self.assertIn("no other account's copy of it could be used", session.reason_text())
         session.reason = ''
 
     def test_a_channel_with_no_copy_still_ends_on_its_own_reason(self):
@@ -2259,6 +2270,269 @@ class FailoverChoiceTests(_Relay):
         self.assertEqual(ChannelEvent.query.filter_by(
             channel_id=a_id, event_type=CHANNEL_PLAY_HEALTH_OBSERVATION).count(), 1,
             'the hit, and only the hit')
+
+
+class RelayCopyCapTests(_Relay):
+    """An IPTV output play leaving a dead feed reads why it died the way a recording does
+    (stream_outcome.judge_departure(), DESIGN-provider-streams.md 4.3, 9, dev/changelog/1894):
+    the account's trouble goes to the same stream on another account first and keeps going
+    while the reasons stay the account's, a failure nobody can place tries other channels
+    first and then one copy, the stream's own trouble tries none, and a copy that plays says
+    the failure it left was its account's."""
+
+    REFUSED = 'HTTP error 403 Forbidden'
+
+    def _dupes(self, *members):
+        for m in members:
+            m.duplicate_cluster_id = members[0].id
+        db.session.commit()
+
+    def _accounts(self, *names):
+        return [make_account(n, max_connections=1) for n in names]
+
+    def _refused_tail(self):
+        """ffmpeg's stderr reads as a refused login from here on."""
+        patcher = mock.patch('app.output_feed.read_stderr_tail', return_value=self.REFUSED)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _play_events(self, channel_id):
+        from app.database import CHANNEL_PLAY_HEALTH_OBSERVATION, ChannelEvent
+        feed.flush_play_log()
+        db.session.remove()
+        return ChannelEvent.query.filter_by(channel_id=channel_id,
+                                            event_type=CHANNEL_PLAY_HEALTH_OBSERVATION).all()
+
+    def test_the_accounts_trouble_moves_to_the_copy_before_another_channel(self):
+        second, third = self._accounts('Second', 'Third')
+        a = self._clip_channel('Feed a', clip='a.ts')
+        a_copy = self._clip_channel('Feed a copy', clip='a.ts', account=second)
+        b = self._clip_channel('Feed b', clip='b.ts', account=third)
+        a.health_score, a_copy.health_score, b.health_score = 90.0, 40.0, 80.0
+        group = make_group('Game feeds', members=[a, a_copy, b])
+        db.session.commit()
+        self._dupes(a, a_copy)
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        self.assertEqual(session.channel_id, a.id)
+        self._refused_tail()
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
+        self.assertEqual(session.channel_id, a_copy.id, 'the same stream on another account first')
+        self.assertIn("which is that account's trouble and not the stream's", feed.play_notes(session))
+        events = self._play_events(a.id)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(json.loads(events[0].extra_data)['scope'], 'account')
+
+    def test_the_accounts_trouble_keeps_moving_while_copies_remain(self):
+        second, third = self._accounts('Second', 'Third')
+        ch = self._clip_channel('HBO', clip='a.ts')
+        copy = self._clip_channel('HBO', clip='b.ts', account=second)
+        copy3 = self._clip_channel('HBO', clip='a.ts', account=third)
+        ch.in_guide = True
+        copy.health_score, copy3.health_score = 80.0, 60.0
+        db.session.commit()
+        self._dupes(ch, copy, copy3)
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        self._refused_tail()
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: len(session.failovers) == 1, 15), session.to_dict())
+        self.assertIn("which is that account's trouble", feed.play_notes(session))
+        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
+        first = session.channel_id
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: len(session.failovers) == 2, 15), session.to_dict())
+        self.assertTrue(session.live)
+        self.assertEqual({first, session.channel_id}, {copy.id, copy3.id})
+
+    def test_a_failure_nobody_can_place_tries_one_copy_only_after_everything_else(self):
+        second, third, fourth = self._accounts('Second', 'Third', 'Fourth')
+        a = self._clip_channel('Feed a', clip='a.ts')
+        a_copy = self._clip_channel('Feed a copy', clip='a.ts', account=second)
+        a_copy3 = self._clip_channel('Feed a copy 3', clip='a.ts', account=third)
+        b = self._clip_channel('Feed b', clip='b.ts', account=fourth)
+        a.health_score, a_copy.health_score, a_copy3.health_score, b.health_score = 90.0, 80.0, 70.0, 40.0
+        group = make_group('Game feeds', members=[a, a_copy, a_copy3, b])
+        db.session.commit()
+        self._dupes(a, a_copy, a_copy3)
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: len(session.failovers) == 1, 15), session.to_dict())
+        self.assertEqual(session.channel_id, b.id, 'another channel before a copy of the dead stream')
+        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: len(session.failovers) == 2, 15), session.to_dict())
+        self.assertIn(session.channel_id, {a_copy.id, a_copy3.id})
+        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
+        self.assertEqual(len(session.failovers), 2, 'never the third copy of a stream found down')
+        self.assertEqual(session.reason, feed.REASON_NO_MEMBER)
+        # Both departures of the stream are now facts about the stream, the first one raised.
+        scopes = [json.loads(e.extra_data)['scope'] for e in self._play_events(a.id)]
+        self.assertEqual(scopes, ['stream'])
+
+    def test_the_streams_own_trouble_tries_no_copy(self):
+        second, = self._accounts('Second')
+        ch = self._clip_channel('HBO', clip='a.ts')
+        copy = self._clip_channel('HBO', clip='b.ts', account=second)
+        ch.in_guide = True
+        db.session.commit()
+        self._dupes(ch, copy)
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        with mock.patch('app.output_feed._placeholder_verdict', return_value='the offline clip'):
+            session.proc.kill()
+            self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
+        self.assertEqual(session.failovers, [])
+        self.assertEqual(session.reason, feed.REASON_NO_MEMBER)
+        self.assertIn("that is the stream's own trouble", session.detail)
+        self.assertEqual(connlim._holders.get(second.id, []), [])
+
+    def test_a_copy_that_plays_says_the_failure_it_left_was_the_accounts(self):
+        second, = self._accounts('Second')
+        ch = self._clip_channel('HBO', clip='a.ts')
+        copy = self._clip_channel('HBO', clip='b.ts', account=second)
+        ch.in_guide = True
+        db.session.commit()
+        self._dupes(ch, copy)
+        ch_id = ch.id
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        session.early_fail_window = 0.5
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
+        self.assertEqual(session.channel_id, copy.id)
+        self.assertTrue(_wait(lambda: 'was that account\'s trouble' in feed.play_notes(session), 15),
+                        feed.play_notes(session))
+
+        def scope():
+            events = self._play_events(ch_id)
+            return json.loads(events[0].extra_data)['scope'] if events else None
+        self.assertTrue(_wait(lambda: scope() == 'account', 10), scope())
+
+    def test_a_move_by_hand_still_tries_the_copy_last(self):
+        second, = self._accounts('Second')
+        ch = self._clip_channel('HBO', clip='a.ts')
+        copy = self._clip_channel('HBO', clip='b.ts', account=second)
+        ch.in_guide = True
+        db.session.commit()
+        self._dupes(ch, copy)
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        self.assertTrue(_wait(lambda: session.state == feed.STATE_STREAMING, 15))
+        result = feed.move_by_hand(session.id)
+        self.assertEqual(result.outcome, feed.MOVE_JUST_PLAY)
+        self.assertEqual(session.channel_id, copy.id)
+
+    def test_a_stream_found_down_earlier_is_a_last_resort_never_a_refusal(self):
+        """One row of a stream found down earlier in the play, when nothing else is left - never
+        each of its accounts in turn (.claude/rules/channel-groups.md)."""
+        second, third, fourth = self._accounts('Second', 'Third', 'Fourth')
+        a = self._clip_channel('Feed a', clip='a.ts')
+        a2 = self._clip_channel('Feed a', clip='a.ts', account=second)
+        a3 = self._clip_channel('Feed a', clip='a.ts', account=third)
+        c = self._clip_channel('Feed c', clip='b.ts', account=fourth)
+        a.health_score, a2.health_score, a3.health_score, c.health_score = 90.0, 85.0, 80.0, 40.0
+        group = make_group('Game feeds', members=[a, a2, a3, c])
+        db.session.commit()
+        self._dupes(a, a2, a3)
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        self.assertEqual(session.channel_id, a.id)
+        with mock.patch('app.output_feed._placeholder_verdict', return_value='the offline clip'):
+            session.proc.kill()
+            self.assertTrue(_wait(lambda: len(session.failovers) == 1, 15), session.to_dict())
+        self.assertEqual(session.channel_id, c.id, "the offline clip is the stream's: no copy")
+        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: len(session.failovers) == 2, 15), session.to_dict())
+        self.assertIn(session.channel_id, {a2.id, a3.id})
+        self.assertIn('that is a last resort, never a refusal', feed.play_notes(session))
+        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
+        session.proc.kill()
+        self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
+        self.assertEqual(len(session.failovers), 2, 'one row of the stream found down, never each account')
+
+    def test_a_move_by_hand_is_not_held_up_by_a_copy_owed_elsewhere(self):
+        second, = self._accounts('Second')
+        ch = self._clip_channel('HBO', clip='a.ts')
+        copy = self._clip_channel('HBO', clip='b.ts', account=second)
+        ch.in_guide = True
+        db.session.commit()
+        self._dupes(ch, copy)
+        resp = self._play(feed.feed_id_for_channel(ch.id))
+        self._read(resp, 1)
+        session = self._session()
+        self.assertTrue(_wait(lambda: session.state == feed.STATE_STREAMING, 15))
+        # A copy owed to a stream left earlier, which will not start.
+        session.copy_owed[987654] = feed._Owed(987654, 'Gone', self.account.id, 'Acct', [], None)
+        result = feed.move_by_hand(session.id)
+        self.assertEqual(result.outcome, feed.MOVE_JUST_PLAY)
+        self.assertEqual(session.channel_id, copy.id)
+
+    def test_a_copy_owed_in_one_game_is_no_answer_for_the_next(self):
+        session = feed.RelaySession(id='v-owed', feed_id=1, label='sports channel', client='',
+                                    group_id=None, channel_id=1, channel_name='C', account_id=1,
+                                    ring=feed.Ring(1024, 0.0), event_id=2)
+        session.copy_owed[5] = feed._Owed(5, 'A', 1, 'Acct', [], 1)
+        self.assertEqual(feed._owed_copy(session, load_config(), set()), (None, None))
+        self.assertEqual(session.copy_owed, {})
+        session.same_stream_ids.add(9)
+        session.dead_stream_keys.add(5)
+        session.copy_left_accounts.add(1)
+        with feed._lock:
+            feed._forget_streams_locked(session)
+        self.assertEqual((session.same_stream_ids, session.dead_stream_keys, session.copy_left_accounts),
+                         (set(), set(), set()))
+
+    def test_a_sports_walk_brings_no_copy_while_recordings_may_not_use_them(self):
+        from types import SimpleNamespace
+        second, = self._accounts('Second')
+        ch = self._clip_channel('HBO', clip='a.ts')
+        copy = self._clip_channel('HBO', clip='b.ts', account=second)
+        self._dupes(ch, copy)
+        cfg = dict(load_config())
+        cfg['recording'] = dict(cfg.get('recording') or {}, use_stream_copies=False)
+        source = SimpleNamespace(channel_id=ch.id, group_id=None)
+        self.assertEqual(feed._sports_member([source], {self.account.id}, None, frozenset(), cfg=cfg),
+                         (None, feed._DROP_BLOCKED, None))
+
+    def test_a_sports_walk_brings_a_blocked_channels_copy(self):
+        from types import SimpleNamespace
+        second, = self._accounts('Second')
+        ch = self._clip_channel('HBO', clip='a.ts')
+        copy = self._clip_channel('HBO', clip='b.ts', account=second)
+        self._dupes(ch, copy)
+        source = SimpleNamespace(channel_id=ch.id, group_id=None)
+        member, why, _showing = feed._sports_member([source], {self.account.id}, None, frozenset())
+        self.assertEqual((member.id, why), (copy.id, ''))
+        # Never a copy of a channel that already failed this play: that is its failover's.
+        member, why, _showing = feed._sports_member([source], set(), None, frozenset({ch.id}))
+        self.assertEqual((member, why), (None, feed._DROP_FAILED))
+
+    def test_a_sports_walk_takes_the_copy_with_a_connection_free(self):
+        from types import SimpleNamespace
+        second, = self._accounts('Second')
+        ch = self._clip_channel('HBO', clip='a.ts')
+        copy = self._clip_channel('HBO', clip='b.ts', account=second)
+        self._dupes(ch, copy)
+        self.assertTrue(connlim.try_acquire(self.account.id, 'recording', 4242))
+        self.addCleanup(connlim.release, self.account.id, 'recording', 4242)
+        source = SimpleNamespace(channel_id=ch.id, group_id=None)
+        self.assertEqual(feed._sports_member([source], set(), None, frozenset(), live=True)[0].id,
+                         copy.id)
+        self.assertEqual(feed.sports_member_now([source], set(), None)[0].id, ch.id,
+                         'a page names the channel a recording names')
 
 
 class SettleAndScoreRuleTests(_FeedCase):
