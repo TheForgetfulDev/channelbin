@@ -488,13 +488,19 @@ def _channel_search_page_context():
     cfg = load_config()
     # Global, not account-scoped: this page has no account selected until the user picks
     # one as an ordinary filter, and the button names a whole-database cleanup.
-    missing_query = missing_channels_query(None, cfg)
-    missing_count = missing_query.count()
+    #
     # Hidden channels stay eligible for this sweep (hidden means out of the way, not
     # protected), so the header names how many of the batch the user cannot currently see
     # in the search - otherwise the button would offer to delete rows nobody is looking at
     # with no way to tell.
-    missing_hidden_count = missing_query.filter(Channel.hidden.is_(True)).count()
+    #
+    # Both numbers in one statement: a separate `hidden = 1` count made SQLite walk the
+    # hidden index instead of the last_seen_at one, 57 ms on 262k channels against 0.2 ms
+    # (dev/docs/BUGS.md 2026-12-06 @ 10:49:05 AM, dev/changelog/1903).
+    missing_count, missing_hidden_count = missing_channels_query(None, cfg).with_entities(
+        db.func.count(Channel.id),
+        db.func.coalesce(db.func.sum(db.case((Channel.hidden.is_(True), 1), else_=0)), 0),
+    ).one()
 
     # Review Duplicates is guide-scoped by design - it resolves channels already in the
     # guide that are one stream, which is a different question from the account-global

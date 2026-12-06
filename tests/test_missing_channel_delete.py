@@ -382,6 +382,59 @@ class MissingDeletePreviewRouteTests(unittest.TestCase):
         self.assertNotIn(outside_ch.id, [c['id'] for c in data['blocked_inuse']])
 
 
+class SearchPageMissingCountTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-06 @ 10:49:05 AM: the Search Channels page shell counted the
+    missing channels and then, in a second statement, the hidden ones among them; the extra
+    `hidden = 1` made SQLite walk the hidden index over every channel (57 ms on 262k) where
+    the missing count alone reads a handful of rows through last_seen_at."""
+
+    def setUp(self):
+        self.t = make_test_app()
+        self.account = seed.make_account(name='Acct A')
+        db.session.commit()
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def _page(self):
+        from sqlalchemy import event
+        statements = []
+
+        def capture(conn, cursor, statement, params, context, executemany):
+            statements.append(statement)
+
+        event.listen(db.engine, 'before_cursor_execute', capture)
+        try:
+            with mock.patch('app.routes.channels.load_config', return_value=CFG):
+                resp = self.t.client.get('/channels?grain=channels')
+        finally:
+            event.remove(db.engine, 'before_cursor_execute', capture)
+        self.assertEqual(resp.status_code, 200)
+        return resp.get_data(as_text=True), statements
+
+    def test_the_button_names_the_missing_and_the_hidden_among_them(self):
+        _missing_channel(self.account, 1, name='HiddenOne', days_gone=10, hidden=True)
+        _missing_channel(self.account, 2, name='HiddenTwo', days_gone=10, hidden=True)
+        _missing_channel(self.account, 3, name='Visible', days_gone=10)
+        seed.make_channel(self.account, stream_id=4, name='StillListed', hidden=True)
+        db.session.commit()
+        html, _ = self._page()
+        self.assertIn('Delete Missing Channels (3, 2 hidden)', html)
+
+    def test_no_hidden_missing_channel_leaves_the_hidden_part_out(self):
+        _missing_channel(self.account, 1, name='Visible', days_gone=10)
+        db.session.commit()
+        html, _ = self._page()
+        self.assertIn('Delete Missing Channels (1)', html)
+
+    def test_both_counts_come_from_one_statement(self):
+        _missing_channel(self.account, 1, name='HiddenOne', days_gone=10, hidden=True)
+        db.session.commit()
+        _, statements = self._page()
+        missing = [s for s in statements if 'last_seen_at <' in s]
+        self.assertEqual(len(missing), 1, missing)
+
+
 class MissingDeleteRouteTests(unittest.TestCase):
     def setUp(self):
         self.t = make_test_app(csrf=False)
