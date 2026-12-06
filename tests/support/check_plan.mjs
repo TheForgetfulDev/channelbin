@@ -38,7 +38,8 @@ const SETUP = { success: true, game: 'Gulls at Bears', one: 'game',
 
 const errors = [];
 const vc = new VirtualConsole();
-vc.on('jsdomError', (e) => errors.push(`jsdomError: ${e.message}`));
+// Start check moves to the game's check page, which jsdom does not do; that is not an error here.
+vc.on('jsdomError', (e) => { if (!/^Not implemented: navigation/.test(e.message)) errors.push(`jsdomError: ${e.message}`); });
 vc.on('error', (...a) => errors.push(`console.error: ${a.join(' ')}`));
 const dom = new JSDOM(`<!doctype html><html><head><meta name="csrf-token" content="t"></head><body></body></html>`,
   { runScripts: 'dangerously', pretendToBeVisual: true, url: 'http://localhost:5000/sports/2', virtualConsole: vc });
@@ -89,6 +90,11 @@ const dialog = () => {
     ownShown: q('#gk-own') ? q('#gk-own').style.display !== 'none' : null,
     ruleWide: q('#gk-rule')?.closest('.gd-field-ctl').classList.contains('wide') || false,
     all: !!q('[data-gk="all"]'),
+    rules: Array.from(ov.querySelectorAll('#gk-rule option')).map((o) => [o.value, o.textContent]),
+    shown: Object.fromEntries(Array.from(ov.querySelectorAll('[data-frow]'))
+      .map((r) => [r.dataset.frow, r.style.display !== 'none'])),
+    meta: q('#gk-rule-meta')?.textContent || '',
+    readout: q('#gk-readout')?.textContent.replace(/\s+/g, ' ').trim() || '',
     values: Object.fromEntries(['rule', 'count', 'accounts', 'max', 'checks', 'profile']
       .filter((k) => q(`#gk-${k}`)).map((k) => [k, q(`#gk-${k}`).value])),
     link: link ? { href: link.getAttribute('href'), target: link.target } : null,
@@ -135,6 +141,23 @@ close();
 await w.openGameCheck(9);
 await wait(20);
 out.game = dialog();
+// All eligible channels: a shortcut for a number of channels set to all of them (dev/changelog/1898).
+set('#gk-rule', 'all');
+out.gameAll = dialog();
+calls.length = 0;
+click(d.querySelector('.modal .modal-foot .btn-primary'));
+await wait(30);
+out.gameAllStart = calls.filter((c) => c.method === 'POST').map((c) => ({ url: c.url, body: c.body }));
+close();
+// The existing route, a number of channels and All N, sends the same.
+await w.openGameCheck(9);
+await wait(20);
+set('#gk-rule', 'checks');
+click(d.querySelector('.modal [data-gk="all"]'));
+calls.length = 0;
+click(d.querySelector('.modal .modal-foot .btn-primary'));
+await wait(30);
+out.gameAllButtonStart = calls.filter((c) => c.method === 'POST').map((c) => ({ url: c.url, body: c.body }));
 close();
 
 process.stdout.write(JSON.stringify(out), () => process.exit(0));

@@ -2163,7 +2163,7 @@ def name_reason(named: list) -> PickReason:
     return PickReason(channel_text=text, channel=CHANNEL_NAME, game_channels=n, score=best.score)
 
 
-def game_sources(event_id, now=None, cfg=None, listings=None):
+def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
     """The one answer to "which channel does ChannelBin take this game from", for Record, for a
     rule's order and for a sports channel on the IPTV output (dev/changelog/1637), or None when
     the event is not stored. The same order a rule for its league would use, over the same
@@ -2178,6 +2178,10 @@ def game_sources(event_id, now=None, cfg=None, listings=None):
     takes the same order over its replays, which a rule never records and a play never plays;
     with no listing at all, auto_rules_sports.name_pick(): Record takes its channel, and a sports
     channel's play walks every channel naming the game in the same order (dev/changelog/1643).
+
+    `ended` asks as of a `now` in the past: the search then includes airings that have ended
+    since, so "not yet over" is read at that moment. A health check of a game that is over
+    reads its channels as of the game's start this way (game_check.event_walk()).
 
     Reads only: no seat, no admission ticket, no row, so a page can ask it for "now". The
     route that records re-asks this, never the page."""
@@ -2195,7 +2199,7 @@ def game_sources(event_id, now=None, cfg=None, listings=None):
         return GameSources(GamePick(PICK_NONE, why=WHY_UNKNOWN))
     state = SearchState(grain=GRAIN_AIRINGS,
                         filters=(DimensionFilter('event', (str(event.tsdb_id),)),))
-    if listings is not None:
+    if listings is not None or ended:
         state = replace(state, standing=default_standing_for(GRAIN_AIRINGS) | {'showpast'})
     # Uncapped: the event filter already narrows the search to one game's matched listings, so
     # its size is how many channels carry the game, never a search too broad to mean anything.
