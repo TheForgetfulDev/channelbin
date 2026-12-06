@@ -331,5 +331,91 @@ class GuideCellWordsTests(SummaryCase):
         self.assertTrue(cell['also_tip'].startswith('2 other channels: 1 replay and 1 looser match. '))
 
 
+class AfterTheGameTests(SummaryCase):
+    """dev/docs/BUGS.md 2026-12-05 @ 10:32:54 PM: a game whose listings had all ended drew no
+    summary, though its health check (game_check.event_walk()) had checked the channels that
+    carried it at its start, so the league page showed no bar for a game it had just checked."""
+
+    def setUp(self):
+        super().setUp()
+        # Started four hours ago in three-hour listings: every listing of it is over.
+        self.event = self.game(self.now - timedelta(hours=4) - self.kickoff)
+        db.session.commit()
+
+    def test_a_game_that_is_over_is_summed_over_the_channels_that_carried_it_at_its_start(self):
+        works = self.carrier(health=81)
+        failed = self.carrier()
+        self.carrier()
+        self.check(works, 'COMPLETED', '1920x1080', 60)
+        self.check(failed, 'FAILED')
+        self.check(self.carrier(airing='replay'), 'COMPLETED', '1920x1080', 60)
+        self.check(self.carrier(strength='weak'), 'COMPLETED', '1920x1080', 60)
+        self.assertEqual(sports_match.game_counts([self.event.id], self.now)[self.event.id]['carrying'], 0)
+        s = self.summary()
+        self.assertIsNotNone(s)
+        self.assertTrue(s.at_start)
+        self.assertEqual((s.carrying, s.works, s.failed, s.unchecked, s.health), (3, 1, 1, 1, 81))
+
+    def test_a_game_carried_now_is_not_read_at_its_start(self):
+        live = self.game()
+        self.check(self.carrier(live), 'COMPLETED', '1920x1080', 60)
+        s = self.summary(event=live)
+        self.assertFalse(s.at_start)
+        self.assertEqual(s.carrying, 1)
+
+    def test_a_game_that_has_not_started_is_never_read_at_its_start(self):
+        ahead = self.game()
+        self.carrier(ahead, airing='replay')
+        self.assertIsNone(self.summary(event=ahead))
+
+    def test_the_tooltip_says_the_channels_carried_it_at_its_start(self):
+        self.check(self.carrier(), 'COMPLETED', '1920x1080', 60)
+        v = self.view()
+        self.assertEqual(v['text'], 'Checked: 1 works')
+        self.assertTrue(v['tip'].startswith('No channel carries this game live now. These are the 1 channel that '
+                                            'carried it at its start'), v['tip'])
+
+    def test_over_games_are_read_together(self):
+        """One more query for every game that is over, however many (CLAUDE.md "No hidden I/O in
+        per-row loops")."""
+        games = [self.event] + [self.game(self.event.start_at - self.kickoff - timedelta(minutes=10 * i))
+                                for i in range(1, 4)]
+        for g in games:
+            for _ in range(2):
+                self.check(self.carrier(g), 'COMPLETED', '1920x1080', 60)
+        db.session.commit()
+
+        def count(events):
+            events = SportsEvent.query.filter(SportsEvent.id.in_([e.id for e in events])).all()
+            with IOCounter(all_engines()) as c:
+                out = game_check.summaries(events, {}, self.now)
+            return c.queries, out
+        one, _ = count(games[:1])
+        many, out = count(games)
+        self.assertEqual(one, many)
+        self.assertEqual(len(out), 4)
+        self.assertTrue(all(s.at_start and s.works == 2 for s in out.values()))
+
+    def test_the_league_page_draws_the_bar_for_a_game_that_is_over(self):
+        db.session.add(SportsState(id=1, last_match_at=self.now))
+        self.check(self.carrier(), 'COMPLETED', '1920x1080', 60)
+        self.check(self.carrier(), 'FAILED')
+        db.session.commit()
+        league_id = self.league.id
+        db.session.remove()
+        r = self.t.client.get(f'/sports/{league_id}')
+        self.assertEqual(r.status_code, 200)
+        text = r.get_data(as_text=True)
+        self.assertIn('None carrying it live: 2 already aired', text)
+        self.assertIn('<span class="gsum-text">All 2 checked: 1 works, 1 failed</span>', text)
+
+    def test_the_listings_dialog_puts_it_on_the_aired_section(self):
+        self.check(self.carrier(), 'COMPLETED', '1920x1080', 60)
+        db.session.commit()
+        view = sports_view.listings_view(self.event, self.league, {}, self.now, None, False)
+        self.assertEqual(view['summary_kind'], sports_match.LISTING_AIRED)
+        self.assertEqual(view['summary']['text'], 'Checked: 1 works')
+
+
 if __name__ == '__main__':
     unittest.main()

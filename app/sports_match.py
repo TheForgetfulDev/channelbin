@@ -2067,13 +2067,14 @@ def _live_matches():
                                     SportsMatch.rejected_at.is_(None))
 
 
-def _carrying(now: datetime):
+def _carrying(now):
     """Whether a guide match, joined to its SportsEvent, is one a game is carried on at `now`: a
     strong match that is not a replay and not over, starting no later than GAME_LISTING_LOOK_AHEAD
     past the game's guide start, or past `now` once that is later - the horizon
     recorder.event_failover_channels() walks. A game with no guide start has no horizon to measure
     from, so every such listing counts. The one definition behind the league page's count and a
-    game's channel list and health check saying how they differ from it (game_check.walk_note())."""
+    game's channel list and health check saying how they differ from it (game_check.walk_note()).
+    `now` is a datetime, or a SQL time expression read per row (carried_at_start())."""
     from .recorder import GAME_LISTING_LOOK_AHEAD
     start = SportsEvent.guide_start
     # julianday() rather than a string compare: a stored time carries microseconds and datetime()'s
@@ -2130,6 +2131,24 @@ def carrying_channels(event_ids: list, now: datetime = None) -> dict:
                           .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
                           .filter(SportsMatch.event_id.in_(event_ids), _offered(),
                                   _carrying(now or datetime.utcnow())).distinct()):
+        out.setdefault(event_id, set()).add(cid)
+    return out
+
+
+def carried_at_start(event_ids: list) -> dict:
+    """{event id: the channel ids that carried it at its start}: carrying_channels() read as of each
+    game's own start (its guide start, else TheSportsDB's), ended listings included, for a game
+    that started and that nothing carries now - the channels game_check.event_walk() checks for it
+    then, as the league page counts them (dev/changelog/1899). A caller asks only for games that
+    have started; a game nothing carried at its start has no key. One query."""
+    if not event_ids:
+        return {}
+    began = db.func.coalesce(SportsEvent.guide_start, SportsEvent.start_at)
+    out = {}
+    for event_id, cid in (_live_matches().with_entities(SportsMatch.event_id, SportsMatch.channel_id)
+                          .join(Channel, Channel.id == SportsMatch.channel_id)
+                          .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
+                          .filter(SportsMatch.event_id.in_(event_ids), _offered(), _carrying(began)).distinct()):
         out.setdefault(event_id, set()).add(cid)
     return out
 

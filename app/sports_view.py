@@ -1322,7 +1322,11 @@ def summary_view(s, league_name: str, one: str, now: datetime) -> dict:
     the quality badge, the best health and a tooltip saying what each one counts. Pure: everything
     it reads is in `s` (game_check.Summary)."""
     n = s.carrying
-    lines = [f'{counted(n, "channel")} {plural(n, "carries", "carry")} this {one} live. {COUNTED_ONCE}']
+    if s.at_start:
+        lines = [f'No channel carries this {one} live now. These are the {counted(n, "channel")} that carried it at '
+                 f'its start, the ones a health check of it reaches. {COUNTED_ONCE}']
+    else:
+        lines = [f'{counted(n, "channel")} {plural(n, "carries", "carry")} this {one} live. {COUNTED_ONCE}']
     if s.checked:
         rest = (f', and {s.unchecked} {plural(s.unchecked, "has", "have")} no result: never checked, or a check '
                 f'running now or stopped' if s.unchecked else '')
@@ -1401,8 +1405,10 @@ def listings_view(event, league, cfg: dict, now: datetime, tz, h24: bool) -> dic
     """The listings dialog's sections for one game: every channel whose guide listing names it, each
     once, under the first kind it fits (sports_match.listing_sections()), so the first section's number
     is the league page's count and the sections add up to the cell's other channels. The carrying
-    section carries the game's channel summary (game_check.summaries(), the line under the count).
-    Read per click, never per row of the page."""
+    section carries the game's channel summary (game_check.summaries(), the line under the count),
+    or the aired section for a game nothing carries now, whose summary is of the channels that
+    carried it at its start (dev/changelog/1899); `summary_kind` names the section. Read per click,
+    never per row of the page."""
     one = event_noun(league, event)
     found = sports_match.listing_sections(event.id, tz, h24, now)
     c = sports_match.game_counts([event.id], now).get(event.id)
@@ -1412,7 +1418,11 @@ def listings_view(event, league, cfg: dict, now: datetime, tz, h24: bool) -> dic
     until = (format_local(max(event.guide_start, now) + GAME_LISTING_LOOK_AHEAD, 'clock', tz=tz, h24=h24)
              if event.guide_start else '')
     unsure = (c['carrying'] - c['carrying_first']) if c else 0
-    s = game_check.summaries([event], cfg, now).get(event.id) if found['counts'][sports_match.LISTING_CARRYING] else None
+    counts = found['counts']
+    s = (game_check.summaries([event], cfg, now).get(event.id)
+         if counts[sports_match.LISTING_CARRYING] or counts[sports_match.LISTING_AIRED] else None)
+    summary_kind = (None if s is None else
+                    sports_match.LISTING_AIRED if s.at_start else sports_match.LISTING_CARRYING)
     sections = [{'kind': kind, 'title': LISTING_TITLES[kind], 'count': found['counts'][kind],
                  'intro': _section_intro(kind, found['counts'][kind], unsure, at, until, started, one),
                  'groups': found['sections'][kind]}
@@ -1420,7 +1430,7 @@ def listings_view(event, league, cfg: dict, now: datetime, tz, h24: bool) -> dic
     return {'every': found['every'], 'sections': sections,
             'removed': {'count': found['removed_every'], 'rows': found['removed']},
             'summary': summary_view(s, league.name if league is not None else '', one, now) if s else None,
-            'one': one}
+            'summary_kind': summary_kind, 'one': one}
 
 
 # ---------------------------------------------------------------------------
