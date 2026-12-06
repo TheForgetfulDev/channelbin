@@ -1,4 +1,9 @@
 name: tests
+# A run started by hand names its tier, because GitHub's run list does not report a dispatch
+# run's inputs and the capture tier's state is read from that list. Every other event keeps
+# GitHub's own name for it (a commit message, a pull request's title, the workflow's name for
+# a scheduled run), which is what an empty run-name falls back to.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('tests - {0} tier, started by hand', inputs.tier) || '' }}
 
 # Two tiers run from this one file, so the ffmpeg pins below stay in one place. A pull request
 # runs the default suite. The capture tier - real recordings against the simulator, about 10

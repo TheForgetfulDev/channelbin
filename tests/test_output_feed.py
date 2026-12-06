@@ -1372,6 +1372,12 @@ class _Relay(_FeedCase):
         super().setUp()
         self.open = []
         self.addCleanup(self._close_all)
+        # Every live check reads the monotonic clock, never the tick count, so a faster reaper
+        # only notices sooner: a test waiting on a verdict stops waiting out half a second per
+        # step (dev/changelog/1906).
+        patcher = mock.patch.object(feed, '_REAP_INTERVAL', 0.1)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _close_all(self):
         for resp in self.open:
@@ -2949,7 +2955,10 @@ class HandMoveTests(_Relay):
         resp = self._play(feed.feed_id_for_group(group.id))
         self._read(resp, 1)
         session = self._session()
-        self._move(session)
+        # The move waits out the settle on the full account; how long it waits is
+        # SettleAndScoreRuleTests' subject.
+        with mock.patch.object(feed, 'SETTLE_SECONDS', 0.3):
+            self._move(session)
         self.assertEqual((session.channel_id, session.account_id), (b.id, self.account.id))
         self.assertEqual(connlim._holders.get(self.account.id), [('viewer', session.id)])
 
