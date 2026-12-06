@@ -131,9 +131,14 @@ BASELINE_WINDOW = 10
 #     fixtures went from 8% to 15% of charged time, make_test_app() from 40ms to 52ms, and
 #     four CPU-bound shards on four cores stretch every test once nothing is left idle.
 #     Replayed over all 162 green -j 4 records, 85 fires on 0 (70 on 1, 65 on 25).
+#     Re-derived 2026-12-06 (dev/changelog/1906): 87.9ms/test, the median of the last 30
+#     green -j 4 records, x 1.30 = 115. 85 fired on 23 of those 30 at 5-14% foreign CPU, after
+#     the waste found in the biggest movers came out first; the tests added since 2026-11-16
+#     are heavier than the average (real-ffmpeg relay and picture-in-picture plays, the MCP
+#     server) and make_test_app() is back to 52ms with 424 routes.
 # Full reasoning, the replay table, and the history of the wall-clock era:
 # `dev/docs/PERF-test-suite.md` §6 - that file is the record, not this comment.
-CEILINGS_MS_PER_TEST = {('0-2', 1): 210.0, ('0-2', 3): 110.0, ('0-2', 4): 85.0}
+CEILINGS_MS_PER_TEST = {('0-2', 1): 210.0, ('0-2', 3): 110.0, ('0-2', 4): 115.0}
 
 # ── Per-test drift (added 2026-08-21, dev/changelog/777) ─────────────────────
 # Neither check above can see a permanent step that lands under TOL: the slower run joins the

@@ -521,6 +521,7 @@ def _seed_sports_feed(n):
     db.session.add(SportsFollow(league_id=league.id, team_tsdb_id=0, rule_id=0))
     acc = seed.make_account(name='Sports feed')
     channels = [seed.make_channel(acc, name=f'Local {i}') for i in range(n)]
+    matches = []
     for i in range(n):
         db.session.add(SportsTeam(tsdb_id=3000 + i, full_name=f'Team {i}'))
         db.session.add(SportsFeedChannel(league_id=league.id, team_tsdb_id=3000 + i, enabled=True))
@@ -533,11 +534,13 @@ def _seed_sports_feed(n):
                             start_at=start, local_date=start.date(), feed_number=i + 1, **opened)
         db.session.add(event)
         db.session.flush()
-        for ch in channels:
-            db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind='guide', strength='strong',
-                                       airing='first', program_start_time=start,
-                                       program_stop_time=start + timedelta(hours=3), title_key='game',
-                                       reason='seeded'))
+        matches += [dict(event_id=event.id, channel_id=ch.id, kind='guide', strength='strong',
+                         airing='first', program_start_time=start,
+                         program_stop_time=start + timedelta(hours=3), title_key='game',
+                         reason='seeded') for ch in channels]
+    # n x n rows (6,400 at LARGE) in one executemany: through the ORM one object at a time they
+    # were a quarter of this seed's CPU at LARGE, 2.44 s to 1.85 (dev/changelog/1906).
+    db.session.execute(db.insert(SportsMatch), matches)
     db.session.commit()
 
 

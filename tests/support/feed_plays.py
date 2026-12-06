@@ -73,6 +73,12 @@ class ClipPlayCase(unittest.TestCase):
         self.open = []
         self.addCleanup(self._close_all)
         self.now = datetime.utcnow()
+        # Every live check reads the monotonic clock, never the tick count, so a faster reaper
+        # only notices sooner: a test waiting on a verdict stops waiting out half a second per
+        # step (dev/changelog/1906).
+        patcher = mock.patch.object(feed, '_REAP_INTERVAL', 0.1)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _fake_render(self, cfg, screen, path, *, still=False, background=False):
         self.renders.append((path, still, screen))

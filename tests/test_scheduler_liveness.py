@@ -259,9 +259,20 @@ class DeadThreadIsReportedTests(_LiveSchedulerCase):
         # the dead answer differ on this seed. On its real daily cadence: the chip dims
         # only for a job that recurs less often than hourly (dev/changelog/1353), and a
         # one-shot wearing a housekeeping job's id is not a shape the scheduler produces.
+        now = datetime.now(timezone.utc)
         sched._add_job(func=_probe_job, trigger='interval', hours=24,
-                       next_run_time=datetime.now(timezone.utc) + timedelta(minutes=5),
+                       next_run_time=now + timedelta(minutes=5),
                        id='config_backup_daily', replace_existing=True)
+        # The app's own daily jobs sit at fixed wall-clock times (db_maintenance_daily at
+        # 04:30), so one of them falls inside the probe's 5 minutes at some hour of the day,
+        # and the nightly's unit tier ran this test at 04:2x two nights in a row (BUGS.md
+        # 2026-12-06 @ 12:47:50 PM). Put one there on purpose, then leave the probe alone in
+        # the scheduler, so the answer never depends on when the test runs.
+        self.scheduler.modify_job('db_maintenance_daily',
+                                  next_run_time=now + timedelta(minutes=2))
+        for job in self.scheduler.get_jobs():
+            if job.id != 'config_backup_daily':
+                self.scheduler.remove_job(job.id)
 
         def background():
             resp = self.t.client.get('/api/activity/status')
