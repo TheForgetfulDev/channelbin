@@ -1155,6 +1155,79 @@ class EarlierGuideStartTests(_Game):
         self.assertEqual([c.channel_id for c in cands], [w.id for w in self.wide])
 
 
+class OverGameTests(_Game):
+    """A person's check of a game that is over still reaches the channels that carried it
+    (dev/docs/BUGS.md 2026-12-05 @ 09:33:59 PM). The league page said "On 18 channels" with all 18
+    already aired, and the check dialog offered 0: every listing had ended, and the walk keeps only
+    listings not yet over."""
+
+    lead = timedelta(hours=-3)    # the race started three hours ago, its listings ended
+
+    def setUp(self):
+        super().setUp()
+        self.lone, self.wide = self.supercars()
+        # Both listings carried it at its start: the wide one first, as Record took them.
+        self.order = [w.id for w in self.wide] + [self.lone.id]
+
+    def test_the_dialog_reaches_the_channels_that_carried_it_and_says_why(self):
+        reach = game_check.check_reach(self.event, {}, datetime.utcnow())
+        self.assertEqual(reach['why'], '')
+        self.assertEqual(reach['channels'], 4)
+        self.assertIn('No listing of this game is on now', reach['note'])
+        self.assertTrue(reach['at_start'])
+
+    def test_the_check_and_the_channel_list_walk_them_in_the_order_a_recording_took(self):
+        cands = game_check.event_candidates(self.event, {}, datetime.utcnow())
+        self.assertEqual([c.channel_id for c in cands], self.order)
+        listed = game_check.channel_list(self.event, {}, datetime.utcnow())
+        self.assertEqual([c['id'] for c in listed['channels']], self.order)
+        self.assertIn('No listing of this game is on now', listed['note'])
+
+    def test_its_check_page_shows_the_channels_it_checked(self):
+        from app import game_check_view
+        rows = game_check_view.rows(self.event, {}, datetime.utcnow())
+        self.assertEqual(rows['total'], 4)
+        self.assertTrue(rows['at_start'])
+        page = self.t.client.get(f'/sports/events/{self.event.id}/check')
+        self.assertEqual(page.status_code, 200)
+        text = page.get_data(as_text=True)
+        self.assertIn('No listing of this race is on now', text)
+        self.assertNotIn('The starred one is where it would record', text)
+
+    def test_a_person_can_start_a_check_of_every_one(self):
+        plan = game_check.Plan(game_check.RULE_CHECKS, 4, own=True)
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test):
+            refusal = channel_tester.start_game_check(self.t.app, self.event.id, plan=plan, wait=True)
+        self.assertIsNone(refusal)
+        self.assertEqual(sorted(self.checked), sorted(self.order))
+
+
+class OverGameNoListingTests(_Game):
+    """A game that is over with no listing left says so, not that the guide does not list it yet."""
+
+    lead = timedelta(hours=-3)
+
+    def test_nothing_to_check_names_the_start_not_the_guide_reaching_ahead(self):
+        reach = game_check.check_reach(self.event, {}, datetime.utcnow())
+        self.assertEqual(reach['channels'], 0)
+        self.assertIn('carried it at its start', reach['why'])
+        self.assertNotIn('yet', reach['why'])
+
+
+class LiveWalkKeptTests(_Game):
+    """A game not yet over walks its live listings as before, and never reads its start: a game
+    in progress with a listing still on is checked from what carries it now."""
+
+    lead = timedelta(minutes=-20)
+
+    def test_a_game_in_progress_walks_what_carries_it_now(self):
+        lone, wide = self.supercars()
+        walk = game_check.event_walk(self.event, {}, datetime.utcnow())
+        self.assertFalse(walk.at_start)
+        self.assertEqual({c.id for c in walk.found.channels}, {lone.id, *(w.id for w in wide)})
+        self.assertEqual(game_check.check_reach(self.event, {}, datetime.utcnow())['note'], '')
+
+
 class ChannelListTests(_Game):
     """What the game's channel list shows (dev/changelog/1806)."""
 

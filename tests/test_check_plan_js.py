@@ -101,5 +101,26 @@ class CheckPlanScriptTests(unittest.TestCase):
         self.assertTrue(g['ruleWide'])
 
 
+    def test_a_games_dialog_offers_all_eligible_channels_and_a_league_does_not(self):
+        rules = [v for v, _label in self.obs['game']['rules']]
+        self.assertEqual(rules, ['checks', 'all', 'working', 'accounts'])
+        self.assertIn(['all', 'It has checked all eligible channels'], self.obs['game']['rules'])
+        self.assertNotIn('all', [v for v, _label in self.obs['own']['rules']],
+                         'a league has no fixed number of channels to check them all')
+
+    def test_all_eligible_channels_hides_every_number_and_counts_them_all(self):
+        g = self.obs['gameAll']
+        self.assertEqual(g['shown'], {'checks': False, 'count': False, 'accounts': False, 'max': False})
+        self.assertEqual(g['meta'], 'Checks all 8 channels that can be checked, whatever they find.')
+        self.assertIn('It makes 8 checks', g['readout'])
+        self.assertFalse(g['save']['disabled'])
+
+    def test_all_eligible_channels_sends_what_a_number_of_channels_and_all_sends(self):
+        sent = self.obs['gameAllStart']
+        self.assertEqual(sent, [{'url': '/api/sports/events/9/check',
+                                 'body': {'rule': 'checks', 'count': 8, 'profile_id': 7}}])
+        self.assertEqual(sent, self.obs['gameAllButtonStart'])
+
+
 if __name__ == '__main__':
     unittest.main()

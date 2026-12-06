@@ -37,7 +37,11 @@
       <h2>{{ game }}</h2>
       {{ pass_badge(p, one, true) }}
     </div>
+    {% if payload.at_start %}
+    <p class="gd-sub-lead">No listing of this {{ one }} is on now, so its health check takes the channels that carried it at its start: {{ payload.total }} channel{{ 's' if payload.total != 1 else '' }}, in the order a recording made then took them.</p>
+    {% else %}
     <p class="gd-sub-lead">The health check of the channels carrying this {{ one }}: {{ payload.total }} channel{{ 's' if payload.total != 1 else '' }}, in the order a recording of it starts on them and moves along them. The starred one is where it would record and play from if it started now.</p>
+    {% endif %}
   </div>
   <div class="gd-dates">
     {% if start_label %}Starts {{ start_label }}<br>{% endif %}{{ league.name if league else '' }}

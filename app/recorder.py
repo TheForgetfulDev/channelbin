@@ -3042,13 +3042,14 @@ def game_failover_channels(rec, exclude_ids=frozenset(), now=None, cfg=None) -> 
 
 
 def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(), now=None,
-                            cfg=None) -> GameChannels:
+                            cfg=None, ended=False) -> GameChannels:
     """game_failover_channels()' answer for a game, with or without a recording of it: `start` is
     when the recording's program starts (None: the game's channels as of now), `stop` when the
     recording stops (None: no end). The game's channel list and the check of a game nobody records
     read this, so a list, a check and a recording's failover walk one order (dev/changelog/1806).
     With no `start`, the game's own start stands in for it (the guide's, else TheSportsDB's), or
     the start of the listing game_sources() picks when that is later, so the pick is never cut.
+    `ended` reads the listings as of a `now` in the past (game_sources()' `ended`).
 
     A group's channels come in its own order: the ones its format setting keeps first, by whether
     their guide shows the game and then health, as the group picks them, then the ones it passes over
@@ -3062,7 +3063,7 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     from .sports_data import event_game_name
     game = event_game_name(event)
     now = now or datetime.utcnow()
-    found = game_sources(event.id, now, cfg)
+    found = game_sources(event.id, now, cfg, ended=ended)
     if found is None or found.pick.kind not in (PICK_LIVE, PICK_EVENT):
         return GameChannels(event, game)
     if start is None:

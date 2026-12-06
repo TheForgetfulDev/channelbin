@@ -207,6 +207,10 @@ function gcList(eventId, region, opts = {}) {
 const GK_CHECKS = 'checks';
 const GK_WORKING = 'working';
 const GK_ACCOUNTS = 'accounts';
+// The dialog's own shortcut for "check a number of channels" set to every one it can check: sent
+// to the server as GK_CHECKS with that number, so it is never a rule of its own
+// (dev/changelog/1898). Offered only where the dialog knows that number (`opts.all`).
+const GK_ALL = 'all';
 
 // Seconds a run of `n` checks takes at least, walked as the server walks it
 // (channel_tester._game_check_walk): an account rests `waitSec` after its check before it is asked
@@ -236,29 +240,34 @@ function gkRunSeconds(order, n, durSec, waitSec) {
    check (openGameCheck) and a league's own plan for its automatic check (openCheckPlan,
    dev/changelog/1840). `d` is the plan they open on ({rule, count, accounts, max_checks});
    `opts.quality` says what "working at the league's quality" counts, and `opts.all`, when given,
-   adds an "All N" button beside Channels to check. read() takes the rows' values, problem() says
-   why they cannot be used ('' when they can; the server asks the same, game_check.plan_from()),
-   show() fits the rows to the rule, and payload() is what the server takes. */
+   adds an "All N" button beside Channels to check and the GK_ALL choice. read() takes the rows'
+   values, problem() says why they cannot be used ('' when they can; the server asks the same,
+   game_check.plan_from()), show() fits the rows to the rule, payload() is what the server takes,
+   and byCount() says a rule counts checks rather than working channels. */
 function gkPlanFields(d, opts = {}) {
   const num = (id, value, label) => `<input type="number" id="${id}" min="1" step="1" inputmode="numeric" value="${value}" aria-label="${escHtml(label)}">`;
   const RULE_LABEL = {
     [GK_CHECKS]: 'It has checked a number of channels',
+    [GK_ALL]: 'It has checked all eligible channels',
     [GK_WORKING]: "Enough work at the league's quality",
     [GK_ACCOUNTS]: 'Enough work, across accounts',
   };
   // What the chosen rule does, in a sentence under it. Every rule is named.
   const ruleMeta = (rule) => {
     if (rule === GK_CHECKS) return 'Checks that many channels, whatever they find.';
+    if (rule === GK_ALL) return escHtml(`Checks all ${counted(opts.all, 'channel')} that can be checked, whatever they find.`);
     if (rule === GK_WORKING) return escHtml(opts.quality || '');
     if (rule === GK_ACCOUNTS) return 'Counts the working channels once they are on enough different accounts, so one account going down does not take them all.';
     throw new Error(`a rule the dialog does not name: ${rule}`);
   };
+  const rules = opts.all === undefined ? [GK_CHECKS, GK_WORKING, GK_ACCOUNTS] : [GK_CHECKS, GK_ALL, GK_WORKING, GK_ACCOUNTS];
+  const byCount = (rule) => rule === GK_CHECKS || rule === GK_ALL;
   const allBtn = opts.all === undefined ? ''
     : `<button type="button" class="btn btn-sm" data-gk="all"${opts.all ? '' : ' disabled'}>All ${opts.all}</button>`;
   const html =
     // `wide`: the rules' names do not fit the default 220px control.
     fieldRow({ label: 'Stop when', meta: `<span id="gk-rule-meta">${ruleMeta(d.rule)}</span>`, wide: true,
-      control: `<select id="gk-rule">${[GK_CHECKS, GK_WORKING, GK_ACCOUNTS].map((r) =>
+      control: `<select id="gk-rule">${rules.map((r) =>
         `<option value="${r}"${r === d.rule ? ' selected' : ''}>${escHtml(RULE_LABEL[r])}</option>`).join('')}</select>` }) +
     fieldRow({ id: 'checks', sub: true, label: 'Channels to check',
       control: `<div class="gk-pair">${num('gk-checks', d.rule === GK_CHECKS ? d.count : Math.max(d.max_checks, d.count), 'Channels to check')}${allBtn}</div>` }) +
@@ -269,12 +278,12 @@ function gkPlanFields(d, opts = {}) {
   const whole = (v) => (/^\d+$/.test(String(v).trim()) && Number(v) >= 1 ? Number(v) : null);
   const read = ($) => {
     const rule = $('#gk-rule').value;
-    return { rule, count: whole($(rule === GK_CHECKS ? '#gk-checks' : '#gk-count').value),
-      accounts: whole($('#gk-accounts').value), max: whole($('#gk-max').value) };
+    const count = rule === GK_ALL ? (opts.all || null) : whole($(rule === GK_CHECKS ? '#gk-checks' : '#gk-count').value);
+    return { rule, count, accounts: whole($('#gk-accounts').value), max: whole($('#gk-max').value) };
   };
   const problem = (st) => {
     if (st.count === null) return 'The number of channels must be a whole number of 1 or more.';
-    if (st.rule === GK_CHECKS) return '';
+    if (byCount(st.rule)) return '';
     if (st.max === null) return 'The most checks it makes must be a whole number of 1 or more.';
     if (st.max < st.count) return `Finding ${counted(st.count, 'working channel')} takes at least ${counted(st.count, 'check')}.`;
     if (st.rule === GK_ACCOUNTS) {
@@ -286,18 +295,18 @@ function gkPlanFields(d, opts = {}) {
   const show = ($, st) => {
     const row = (id, on) => { $(`[data-frow="${id}"]`).style.display = on ? '' : 'none'; };
     row('checks', st.rule === GK_CHECKS);
-    row('count', st.rule !== GK_CHECKS);
+    row('count', !byCount(st.rule));
     row('accounts', st.rule === GK_ACCOUNTS);
-    row('max', st.rule !== GK_CHECKS);
+    row('max', !byCount(st.rule));
     $('#gk-rule-meta').innerHTML = ruleMeta(st.rule);
   };
   const payload = (st) => {
-    const out = { rule: st.rule, count: st.count };
-    if (st.rule !== GK_CHECKS) out.max_checks = st.max;
+    const out = { rule: byCount(st.rule) ? GK_CHECKS : st.rule, count: st.count };
+    if (!byCount(st.rule)) out.max_checks = st.max;
     if (st.rule === GK_ACCOUNTS) out.accounts = st.accounts;
     return out;
   };
-  return { html, read, problem, show, payload };
+  return { html, read, problem, show, payload, byCount };
 }
 
 async function openGameCheck(eventId) {
@@ -326,7 +335,7 @@ async function openGameCheck(eventId) {
     `<div class="notice notice-info">Checks the channels carrying this ${escHtml(one)} one at a time, from the ones a recording would start on down its order, moving on to another account while one rests between checks. Every check counts toward the channel's health score, whether it works or not.</div>` +
     (reach.why
       ? `<div class="notice notice-warn">${escHtml(reach.why)}</div>`
-      : `<p class="sp-intro">${escHtml(`${counted(reach.channels, 'channel')} carrying it can be checked, on ${counted(reach.accounts, 'account')}.${left}`)}</p>${reach.note ? `<p class="sp-why">${escHtml(reach.note)}</p>` : ''}`) +
+      : `<p class="sp-intro">${escHtml(`${counted(reach.channels, 'channel')} ${reach.at_start ? 'that carried' : 'carrying'} it can be checked, on ${counted(reach.accounts, 'account')}.${left}`)}</p>${reach.note ? `<p class="sp-why">${escHtml(reach.note)}</p>` : ''}`) +
     (setup.opens_on ? `<p class="sp-why">${escHtml(setup.opens_on)}</p>` : '') +
     '<fieldset class="gd-fset"><div class="gd-fset-head">How far it goes</div>' + plan.html + '</fieldset>' +
     '<fieldset class="gd-fset"><div class="gd-fset-head">Health check</div>' +
@@ -347,11 +356,11 @@ async function openGameCheck(eventId) {
   const profileOf = () => setup.profiles.find((p) => String(p.id === null ? '' : p.id) === st.profile) || setup.profiles[0];
   const closing = () => {
     const p = profileOf();
-    const most = st.rule === GK_CHECKS ? st.count : st.max;
+    const most = plan.byCount(st.rule) ? st.count : st.max;
     if (!most || !reach.channels) return '';
     const n = Math.min(most, reach.channels);
     const secs = gkRunSeconds(reach.order, n, p.settings.test_duration_seconds, p.settings.wait_between_channels_seconds);
-    const upTo = st.rule === GK_CHECKS ? '' : 'up to ';
+    const upTo = plan.byCount(st.rule) ? '' : 'up to ';
     const spread = reach.accounts > 1
       ? ` It moves between your ${reach.accounts} accounts, so a check rarely waits out an account's pause.`
       : ` All of them are on one account, so each check waits ${p.settings.wait_between_channels_seconds}s after the last.`;

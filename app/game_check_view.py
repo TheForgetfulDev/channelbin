@@ -31,19 +31,21 @@ def _star(event_id: int, cfg: dict) -> dict:
 
 
 def rows(event, cfg: dict, now: datetime) -> dict:
-    """{'rows', 'total', 'counts'} for the game's check page and its live refresh: one row per
-    channel in the order a recording takes them (recorder.event_failover_channels()), the group
-    page's row shape (channel_tests._channel_result_row()) plus `order`, `best` (_star()) and
-    `group` (the channel group whose showing brought it in, else the first it is in). A fixed
-    handful of queries and one search, whatever the count."""
+    """{'rows', 'total', 'at_start'} for the game's check page and its live refresh: one row per
+    channel in the order a recording takes them (game_check.event_walk(): as of the game's start
+    once no listing of it is on now, `at_start`, so a check of such a game shows what it checked),
+    the group page's row shape (channel_tests._channel_result_row()) plus `order`, `best`
+    (_star()) and `group` (the channel group whose showing brought it in, else the first it is
+    in). A fixed handful of queries and two searches at most, whatever the count."""
     from .channel_tester import resolve_health_check_settings
     from .database import Account, ChannelGroup, ChannelGroupMember
-    from .recorder import event_failover_channels
+    from .game_check import event_walk
     from .routes.channel_groups import test_source_map
     from .routes.channel_tests import _channel_result_row
     from .stream_tests import coverage
     from .test_lookup import latest_finished_tests_by_channel
-    found = event_failover_channels(event, now=now, cfg=cfg)
+    walk = event_walk(event, cfg, now)
+    found = walk.found
     channels = list(found.channels)
     ids = [c.id for c in channels]
     # Loaded up front and set on each channel, so a row's account is never a query of its own.
@@ -72,7 +74,7 @@ def rows(event, cfg: dict, now: datetime) -> dict:
                                epg_channel_id=ch.epg_channel_id or '', lifecycle=None, lifecycle_date='',
                                format_source=None, format_blocked=False, mismatch=False, is_best=False)
            for n, ch in enumerate(channels, start=1)]
-    return {'rows': out, 'total': len(out)}
+    return {'rows': out, 'total': len(out), 'at_start': walk.at_start}
 
 
 #: The columns a game's check page offers, in their default order (mockup 77): the group page's,

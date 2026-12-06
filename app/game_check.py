@@ -425,6 +425,38 @@ def candidates(rec, first_id: Optional[int], cfg: dict, now: datetime) -> List[C
     return out
 
 
+@dataclass
+class EventWalk:
+    """event_walk()'s answer: `found`, the game's channels (recorder.GameChannels), and `at`, the
+    moment its listings were read: now, or the game's start once no listing of it is on now
+    (`at_start`). That is not "the game is over": a race running past its slot has no listing on
+    either, so nothing built on it may say the game ended."""
+    found: object
+    at: datetime
+    at_start: bool = False
+
+
+def event_walk(event, cfg: dict, now: datetime, exclude_ids=frozenset()) -> EventWalk:
+    """The channels a check of `event` nobody records walks (recorder.event_failover_channels()),
+    as of now; for a game that has started and has no listing left on now, as of its start, ended
+    listings included, so a person can still check the channels that carried it then. Every
+    surface of a person's check of a game reads this one answer: what the dialog can check, the
+    check itself, the game's channel list and its check page (dev/changelog/1898)."""
+    from .recorder import event_failover_channels
+    found = event_failover_channels(event, exclude_ids=exclude_ids, now=now, cfg=cfg)
+    began = event.guide_start or event.start_at
+    if found.channels or began is None or began >= now:
+        return EventWalk(found, now)
+    return EventWalk(event_failover_channels(event, exclude_ids=exclude_ids, now=began, cfg=cfg, ended=True),
+                     began, at_start=True)
+
+
+def start_note(one: str = 'game') -> str:
+    """What a list read as of the game's start (EventWalk.at_start) says about itself."""
+    return (f'No listing of this {one} is on now, so the check takes the channels that carried it at its '
+            'start, in the order a recording made then took them.')
+
+
 def event_candidates(event, cfg: dict, now: datetime, exclude_ids=frozenset(),
                      judged: bool = False) -> List[Candidate]:
     """The channels to check for a game nobody's recording is being checked for: the game's
@@ -435,9 +467,9 @@ def event_candidates(event, cfg: dict, now: datetime, exclude_ids=frozenset(),
     `judged` gives the list the league's recording quality (PassJudge), for a person's health
     check that looks for channels working at it (dev/changelog/1835). Without it there is no
     recording, so no recording quality: the automatic check of a game nobody records stops as it
-    always has (dev/changelog/1807)."""
-    from .recorder import event_failover_channels
-    found = event_failover_channels(event, exclude_ids=exclude_ids, now=now, cfg=cfg)
+    always has (dev/changelog/1807). A game that started and has no listing on now walks the
+    channels that carried it at its start (event_walk())."""
+    found = event_walk(event, cfg, now, exclude_ids).found
     out = CandidateList(r.candidate for r in _screen(found.channels, now, now) if not r.out)
     if judged:
         out.judge = PassJudge.of(found, cfg)
@@ -449,23 +481,36 @@ def check_reach(event, cfg: dict, now: datetime, one: str = 'game') -> dict:
     the ones it would try, on `accounts` accounts, and `order`, each one's account id in the order
     it would try them (the dialog's time estimate staggers them as the walk does); `left_out`, the
     ones carrying it a check leaves out; and `why`, '' when there is something to check, else why
-    there is not. One search and a fixed handful of queries."""
-    from .recorder import event_failover_channels
-    found = event_failover_channels(event, now=now, cfg=cfg)
+    there is not; `at_start` says the list was read as of the game's start (event_walk()), which
+    a game that started and has no listing on now reaches, and `note` says so. Two searches at
+    most and a fixed handful of queries."""
+    walk = event_walk(event, cfg, now)
+    found = walk.found
     rows = _screen(found.channels, now, now)
     cands = [r.candidate for r in rows if not r.out]
-    if not rows:
+    began = event.guide_start or event.start_at
+    if not rows and began is not None and began < now:
+        why = (f'No channel in your guide carries this {one} now or carried it at its start, so there is '
+               f'nothing to check. Your guide drops listings a day or so after they end.')
+    elif not rows:
         days = max(1, int(cfg.get('sync', {}).get('epg_days_ahead', 3) or 3))
         why = (f'No channel in your guide carries this {one} yet, so there is nothing to check. A {one} '
                f'can be checked once your guide lists it; your guide reaches {counted(days, "day")} ahead.')
     elif not cands:
-        why = (f'None of the {counted(len(rows), "channel")} carrying this {one} can be checked: each is '
+        verb = 'that carried' if walk.at_start else 'carrying'
+        why = (f'None of the {counted(len(rows), "channel")} {verb} this {one} can be checked: each is '
                f'switched off for health checks, or on an account that is blocked or switched off.')
     else:
         why = ''
+    if not rows:
+        note = ''
+    elif walk.at_start:
+        note = start_note(one)
+    else:
+        note = walk_note(found, event, now, one)
     return {'channels': len(cands), 'accounts': len({c.account_id for c in cands}),
             'order': [c.account_id for c in cands], 'left_out': len(rows) - len(cands), 'why': why,
-            'note': walk_note(found, event, now, one) if rows else ''}
+            'note': note, 'at_start': walk.at_start}
 
 
 def walk_note(found, event, now: datetime, one: str = 'game') -> str:
@@ -1128,9 +1173,9 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
     """What a game's channel list shows (the dialog behind Channel it would use, and the
     recording page's card): the game's channels in the order a recording starts on them and moves
     along them - for `rec`, its own order (game_failover_channels(), its channel first), else the
-    game's (event_failover_channels()) - each with its account, its group, its health score, its
-    latest health check and why a check would leave it out. One search and a fixed handful of
-    queries, whatever the count.
+    game's (event_walk(), as of its start once no listing is on now) - each with its account, its
+    group, its health score, its latest health check and why a check would leave it out. Two
+    searches at most and a fixed handful of queries, whatever the count.
 
     Each channel carries `passed`, {side: why} for a side that passes it over: the league's
     recording or IPTV output quality, or its channel group's own format setting
@@ -1138,14 +1183,16 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
     from . import db
     from .channel_groups import effective_score
     from .database import Account, ChannelGroup, ChannelGroupMember
-    from .recorder import event_failover_channels, game_failover_channels
+    from .recorder import game_failover_channels
     from .test_lookup import latest_tests_by_channel
+    walk = None
     if rec is not None:
         found = game_failover_channels(rec, now=now, cfg=cfg)
         channels = _first(found.channels, rec.channel_id if rec.group_id is None else None)
         rows = _screen(channels, rec.start_time, now)
     else:
-        found = event_failover_channels(event, now=now, cfg=cfg)
+        walk = event_walk(event, cfg, now)
+        found = walk.found
         rows = _screen(found.channels, now, now)
     ids = [r.channel.id for r in rows]
     accounts = {a.id: a for a in Account.query.filter(
@@ -1178,7 +1225,8 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
             'passed': _passed_words(c.id, verdicts, found.group_passed),
         })
     return {'game': found.game, 'channels': out,
-            'note': walk_note(found, event, now, one) if rec is None and out else '',
+            'note': ((start_note(one) if walk.at_start else walk_note(found, event, now, one))
+                     if rec is None and out else ''),
             'quality': {side: {'choice': v.choice.quality, 'label': v.choice.label, 'words': v.words(),
                                'format': v.format_words()}
                         for side, v in verdicts.items()}}
