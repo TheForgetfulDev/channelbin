@@ -4793,6 +4793,34 @@ class ChannelAvoid(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
+# CheckLineEntry.kind vocabulary: what a waiting run starts.
+CHECK_LINE_JOB  = 'job'    # an OnDemandTestJob's run: a group's, a category's or the TV Guide check
+CHECK_LINE_GAME = 'game'   # a game's health check (channel_tester.start_game_check())
+CHECK_LINE_KINDS = (CHECK_LINE_JOB, CHECK_LINE_GAME)
+
+
+class CheckLineEntry(db.Model):
+    """A health check waiting for the tester, which runs one thing at a time (app/check_line.py,
+    dev/changelog/1900). The one writer is check_line.py. Started first in, first out when the
+    tester is free; one entry per check (`job_id`) and one per game (`event_id`), so asking again
+    merges into the waiting one. Not OD_JOB_STATUS_QUEUED, which means "no schedule" and is
+    never a place in this line.
+
+    `request` is what was asked, as JSON: for a job `channel_ids` (null for its whole list) and
+    `keep_schedule`; for a game the body its check route takes, re-read when it starts so a
+    choice that stopped being usable is refused then, with its reason. Deleted with its check
+    (channel_groups.teardown_test_job()) and with its game. AUTOINCREMENT because a page's Cancel
+    names a row by id, and a reused id could cancel someone else's."""
+    __tablename__ = 'check_line'
+    __table_args__ = ({'sqlite_autoincrement': True},)
+    id        = db.Column(db.Integer, primary_key=True)
+    kind      = db.Column(db.String(8), nullable=False)
+    job_id    = db.Column(db.Integer, unique=True)
+    event_id  = db.Column(db.Integer, unique=True)
+    request   = db.Column(db.Text, nullable=False, default='{}')
+    queued_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
 class RecordingSports(db.Model):
     """The TheSportsDB event a recording is, as a snapshot (DESIGN-sports-data.md 9). Written only
     by app/sports_data.py::link_recording(). A snapshot rather than a reference because events are

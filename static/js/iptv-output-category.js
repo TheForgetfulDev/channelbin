@@ -704,12 +704,18 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
   const jobApi = (tail) => `/api/channel-tests/on-demand/${B.check.job_id}/${tail}`;
   // A request to the check's own routes, then the page again from the server.
   async function checkDo(tail, body, said) {
-    try {
-      await post(jobApi(tail), body || {});
-      if (said) showToast(said);
+    const after = async (msg) => {
+      if (msg) showToast(msg);
       await refresh();
       watchCheck();
+    };
+    try {
+      await post(jobApi(tail), body || {});
+      await after(said);
     } catch (err) {
+      // Another check holds the tester: offer to wait in line (dev/changelog/1900).
+      if (offerCheckWait(err, () => post(jobApi(tail), { ...(body || {}), wait: true }),
+        (res) => after(res.waiting ? res.message : said))) return;
       fail(err);
     }
   }
@@ -797,7 +803,8 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
   }
   function watchCheck() {
     const card = byId('ct-check');
-    const running = !!(card && card.dataset.running);
+    // A run waiting in line starts by itself, so the card is watched for that too.
+    const running = !!(card && (card.dataset.running || card.querySelector('#check-waiting')));
     if (running && !checkTimer) {
       checkTimer = setInterval(pollCheck, 15000);
     } else if (!running && checkTimer) {
@@ -925,6 +932,11 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
       confirmLabel: 'Force cancel',
     }).then((ok) => (ok ? checkDo('force-cancel') : null)),
     'check-schedule': (t) => editSchedule(t),
+    'cancel-wait': (t) => cancelCheckWait(t.dataset.url, async () => {
+      showToast('The waiting run was cancelled.');
+      await refresh();
+      watchCheck();
+    }),
     'hist-open': (t) => toggleHistory(t),
     'ct-order-dir': (t) => setItemSort(byId('ct-order').value, -Number(t.dataset.dir)),
   };

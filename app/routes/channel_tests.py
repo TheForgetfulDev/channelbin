@@ -558,25 +558,22 @@ def _editable_job_group_or_error(job):
 # ── On-demand job routes ──────────────────────────────────────────────────────
 
 def _run_preflight(data):
-    """(force, None) when a run may go ahead, else (None, (json, status)).
+    """(force, None) when a run may go ahead as far as recordings go, else (None, (json, status)).
 
-    The "may this run start at all" half every run route shares, in one place: the tester
-    is already busy, and the run would land on top of an imminent recording. Each route
-    still owns its own status precondition, because those genuinely differ - resume needs
-    CANCELLED, test-selected needs a subset, start takes anything idle.
+    The recording half of "may this run start": the run would land on top of an imminent
+    recording. Each route still owns its own status precondition, because those genuinely
+    differ - resume needs CANCELLED, test-selected needs a subset, start takes anything idle.
+    Whether the tester is free is not asked here: _start_or_wait() claims it, deciding and
+    taking it under one lock (dev/changelog/1900).
 
-    `force` is the caller's explicit override of the recording conflict only; a busy tester
-    is never overridable, since there is one tester and it is occupied. Same warn-then-let-
-    the-user-decide shape as manual sync (DESIGN-concurrency.md 5.4/5.5) - the user is
-    present, so they decide, but never silently.
+    `force` is the caller's explicit override of the recording conflict. Same warn-then-let-
+    the-user-decide shape as manual sync (DESIGN-concurrency.md 5.4/5.5) - the user is present,
+    so they decide, but never silently.
 
     Written once because the four hand-written copies this replaces had already begun to
     drift in the order of their checks, which is how the next divergence slips in unseen
     (dev/changelog/1076)."""
-    from ..channel_tester import get_status, imminent_recording_conflict
-
-    if get_status()['is_running']:
-        return None, (jsonify({'error': 'A health check is already in progress - please wait'}), 409)
+    from ..channel_tester import imminent_recording_conflict
 
     force = bool(data.get('force'))
     if not force:
@@ -585,6 +582,30 @@ def _run_preflight(data):
             return None, (jsonify({'error': f'Health check not started: {conflict}',
                                    'conflicts': [conflict]}), 409)
     return force, None
+
+
+def busy_refusal(running_words, why: str = None):
+    """The 409 a run route answers when the tester is busy and the person did not ask to wait:
+    `can_wait` tells the page to offer "Wait and run it after" (util.js offerCheckWait()), which
+    sends the request again with `wait: true`; `error` is the sentence it opens with. `why`
+    replaces it when the tester is not held yet but wanted soon (a game check's own refusal).
+    One spelling for every run route, a game's included."""
+    return jsonify({
+        'error': why or f'{running_words} is using the tester, which runs one check at a time.',
+        'can_wait': True,
+        'running': running_words,
+    }), 409
+
+
+def waiting_answer(running_words, entry_id: int):
+    """The answer to a run that went into the line (app/check_line.py)."""
+    from ..fmt_utils import lower_first
+    if running_words:
+        when = f'when {lower_first(running_words)} finishes'
+    else:
+        when = 'in a moment'
+    return jsonify({'success': True, 'waiting': True, 'entry_id': entry_id,
+                    'message': f'Waiting to run. It starts by itself {when}.'})
 
 
 def _parse_schedule(data):
@@ -691,32 +712,74 @@ def apply_job_schedule(job, sched, prior_status):
     return aps_job_id, next_run
 
 
-def _start_job_run(job_id, subset=None, force=False):
-    """Mark an on-demand job RUNNING and spawn its background test thread.
-
-    Shared tail of create/start/resume/test-selected: each of those routes checks its own
-    status precondition and then _run_preflight() first, then calls this. subset is the
-    channel_id_subset passed through to run_on_demand_test_job (resume and test-selected
-    only)."""
-    from ..channel_tester import run_on_demand_test_job
+def _start_job_run(job_id, subset=None, force=False, keep_schedule=True):
+    """Start a run of an on-demand job whose tester the caller already claimed
+    (channel_tester.claim_for_job()): drop a one-off schedule unless kept, mark it RUNNING and
+    spawn its background test thread with the claim handed over. Anything that raises before
+    the thread owns the claim gives the tester back, so a failed start never leaves it held.
+    subset is the channel_id_subset passed through to run_on_demand_test_job (resume and
+    test-selected only)."""
+    from ..channel_tester import _end_run, run_on_demand_test_job
+    from ..scheduler import cancel_on_demand_job_schedule
 
     @retry_on_locked()
     def _mark_running_and_commit():
         j = db.session.get(OnDemandTestJob, job_id)
+        # Recurring jobs keep their CronTrigger - running now is an extra ad hoc run, the
+        # regular cadence is untouched. A one-off job's schedule goes too unless the caller
+        # kept it ("Run and keep it"): job.scheduler_job_id is then left pointing at the
+        # still-registered DateTrigger, and run_on_demand_test_job()'s finally block reverts
+        # back to SCHEDULED once this run finishes instead of going terminal. A COMPLETED or
+        # CANCELLED job has no live trigger, so this only clears a stale deferred retry.
+        if not j.recurring and not keep_schedule:
+            cancel_on_demand_job_schedule(j)
         j.status = OD_JOB_STATUS_RUNNING
         j.completed_at = None
         db.session.commit()
 
-    _mark_running_and_commit()
+    try:
+        _mark_running_and_commit()
+        app = current_app._get_current_object()
+        threading.Thread(
+            target=run_on_demand_test_job,
+            args=(app, job_id),
+            kwargs={'channel_id_subset': subset, 'force': force, 'claimed': True},
+            daemon=True,
+            name=f'od-test-job-{job_id}',
+        ).start()
+    except BaseException:
+        _end_run()
+        raise
 
-    app = current_app._get_current_object()
-    threading.Thread(
-        target=run_on_demand_test_job,
-        args=(app, job_id),
-        kwargs={'channel_id_subset': subset, 'force': force},
-        daemon=True,
-        name=f'od-test-job-{job_id}',
-    ).start()
+
+def _start_or_wait(job_id, data, subset=None, force=False, keep_schedule=True, extra=None):
+    """The shared tail of every run route once its own preconditions passed: take the tester and
+    start the run, or - when something else holds it - answer busy_refusal(), or with
+    `wait: true` in the body put the run in line (app/check_line.py) to start by itself when the
+    tester is free. A wait request that finds the tester free simply starts."""
+    from .. import check_line
+    from ..channel_tester import claim_for_job, describe_running
+
+    running = claim_for_job(job_id)
+    if running is not None:
+        words = describe_running(running)
+        if not data.get('wait'):
+            return busy_refusal(words)
+        entry_id = check_line.add_job(job_id, subset, keep_schedule=keep_schedule)
+        return waiting_answer(words, entry_id)
+    _start_job_run(job_id, subset=subset, force=force, keep_schedule=keep_schedule)
+    return jsonify({'success': True, 'job_id': job_id, **(extra or {})})
+
+
+@channel_tests_bp.route('/api/check-line/<int:entry_id>/cancel', methods=['POST'])
+def cancel_check_line_entry(entry_id):
+    """Take a waiting health check out of the line (app/check_line.py). 404 when it is not
+    waiting any more: it started, or was cancelled already."""
+    from .. import check_line
+    if not check_line.cancel(entry_id):
+        return jsonify({'error': 'That run is not waiting any more: it has started, or was cancelled '
+                                 'already.'}), 404
+    return jsonify({'success': True})
 
 
 @channel_tests_bp.route('/api/channel-tests/on-demand', methods=['POST'])
@@ -732,7 +795,7 @@ def create_on_demand_job():
     check on its own or attaches a second one to an existing group - every group already
     has its one, and a request that asks for another (`attach_group_id`) is told where to
     find it rather than silently given a duplicate."""
-    from ..channel_tester import get_status
+    from ..channel_tester import running_words
 
     data = request.get_json(force=True, silent=True) or {}
     name = (data.get('name') or '').strip()
@@ -785,12 +848,14 @@ def create_on_demand_job():
         return jsonify({'error': f'A group named "{group_name or name}" already exists'}), 409
 
     # Deliberately not _run_preflight(): this request is creating the check as well as
-    # running it, so a recording conflict must not leave a half-made object behind. The
-    # busy-tester half is all that applies before anything is written.
-    if action == 'start':
-        status = get_status()
-        if status['is_running']:
-            return jsonify({'error': 'A health check is already in progress - please wait'}), 409
+    # running it, so a recording conflict must not leave a half-made object behind. A busy
+    # tester is refused before anything is written unless the person asked to wait; the claim
+    # after the write is the authority, and one lost there waits rather than failing a create
+    # that already happened (dev/changelog/1900).
+    if action == 'start' and not data.get('wait'):
+        busy = running_words()
+        if busy:
+            return busy_refusal(busy)
 
     sched = None
     if action == 'schedule':
@@ -837,8 +902,10 @@ def create_on_demand_job():
     # rather than a second commit inside the closure above.
     evaluate_and_reconcile_group(group)
 
+    waiting = None
     if action == 'start':
-        _start_job_run(job.id)
+        answer = _start_or_wait(job.id, {'wait': True})
+        waiting = answer.get_json() if answer.get_json().get('waiting') else None
     elif action == 'schedule':
         apply_job_schedule(job, sched, OD_JOB_STATUS_QUEUED)
     # action == 'queue' -> job stays QUEUED, nothing else to do
@@ -862,6 +929,10 @@ def create_on_demand_job():
         'scheduled_start_time_et': scheduled_et,
         'recurring': job.recurring,
         'recur_description': _recur_label(job),
+        # Run now with the tester busy: the check is in line (app/check_line.py), and the
+        # create flow's closing toast says so rather than "is running now".
+        'waiting': bool(waiting),
+        'waiting_message': waiting['message'] if waiting else None,
     })
 
 
@@ -952,10 +1023,9 @@ def start_on_demand_job(job_id):
 
     Prior ChannelTest rows are kept - a re-test adds a row rather than replacing one, and the
     detail views resolve "current" through _latest_tests_by_channel(), so per-channel history
-    on Channel Detail survives every run.
+    on Channel Detail survives every run. With the tester busy it answers busy_refusal(), or with
+    `wait: true` puts the run in line (app/check_line.py).
     """
-    from ..scheduler import cancel_on_demand_job_schedule
-
     job = db.session.get(OnDemandTestJob, job_id)
     if job is None:
         return jsonify({'error': 'Job not found'}), 404
@@ -966,19 +1036,10 @@ def start_on_demand_job(job_id):
     force, err = _run_preflight(data)
     if err:
         return err
-
-    keep_schedule = bool(data.get('keep_schedule', False))
-    # Recurring jobs keep their CronTrigger - running now is just an extra ad hoc run, the
-    # regular cadence is untouched. A one-off job's schedule is cancelled here too, unless
-    # the caller explicitly asked to keep it ("Run and keep it" with keep_schedule=True) - in
-    # that case job.scheduler_job_id is left pointing at the still-registered DateTrigger, and
-    # run_on_demand_test_job()'s finally block reverts back to SCHEDULED once this ad hoc
-    # run finishes instead of going terminal. A COMPLETED or CANCELLED job has no live
-    # trigger to cancel, so this is a no-op for them beyond clearing a stale deferred retry.
-    if not job.recurring and not keep_schedule:
-        cancel_on_demand_job_schedule(job)
-    _start_job_run(job_id, force=force)
-    return jsonify({'success': True, 'job_id': job_id})
+    # The schedule is dropped or kept by _start_job_run(), once the tester is this run's, or
+    # when the run leaves the line: a run that waits keeps it until it starts.
+    return _start_or_wait(job_id, data, force=force,
+                          keep_schedule=bool(data.get('keep_schedule', False)))
 
 
 @channel_tests_bp.route('/api/channel-tests/on-demand/<int:job_id>/reschedule', methods=['POST'])
@@ -1248,8 +1309,8 @@ def resume_on_demand_job(job_id):
     if not subset:
         return jsonify({'error': 'All channels are already completed'}), 400
 
-    _start_job_run(job_id, subset=subset, force=force)
-    return jsonify({'success': True, 'job_id': job_id, 'channels_to_test': len(subset)})
+    return _start_or_wait(job_id, data, subset=subset, force=force,
+                          extra={'channels_to_test': len(subset)})
 
 
 @channel_tests_bp.route('/api/channel-tests/on-demand/<int:job_id>/test-selected', methods=['POST'])
@@ -1263,9 +1324,9 @@ def test_selected_on_demand_job(job_id):
     job = db.session.get(OnDemandTestJob, job_id)
     if job is None:
         return jsonify({'error': 'Job not found'}), 404
-    if job.status == OD_JOB_STATUS_RUNNING:
-        return jsonify({'error': 'This job is already running'}), 409
 
+    # A check that is running is refused by the claim in _start_or_wait(), which can offer to
+    # wait: testing a few of its channels once it finishes is a fair thing to ask for.
     data = request.get_json(silent=True) or {}
     force, err = _run_preflight(data)
     if err:
@@ -1285,8 +1346,8 @@ def test_selected_on_demand_job(job_id):
     if not subset:
         return jsonify({'error': 'None of the selected channels can be tested in this health check'}), 400
 
-    _start_job_run(job_id, subset=subset, force=force)
-    return jsonify({'success': True, 'job_id': job_id, 'channels_to_test': len(subset)})
+    return _start_or_wait(job_id, data, subset=subset, force=force,
+                          extra={'channels_to_test': len(subset)})
 
 
 @channel_tests_bp.route('/api/channel-tests/on-demand/<int:job_id>/remove-duplicates', methods=['POST'])

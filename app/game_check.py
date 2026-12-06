@@ -327,6 +327,53 @@ def plan_from(data: dict) -> tuple:
     return Plan(**numbers, profile_id=pid, profile_name=name, own=True), None
 
 
+#: The keys of a game check request (POST /api/sports/events/<id>/check) that say what to run.
+#: A waiting check (app/check_line.py) keeps these and nothing else, and reads them again when
+#: it starts.
+REQUEST_KEYS = ('recording_id', 'channel_ids', 'rule', 'count', 'accounts', 'max_checks', 'profile_id')
+
+
+def check_request(event_id: int, data: dict) -> tuple:
+    """({recording_id, plan, channel_ids}, None) for a person's game check request, the keyword
+    arguments channel_tester.start_game_check() takes, or (None, why) when it cannot be used. One
+    reader for the route and for a check that waited in line, so a choice that stopped being
+    usable while it waited is refused for the same reason the route would give."""
+    from . import db
+    rid = data.get('recording_id')
+    if rid is not None and (not isinstance(rid, int) or isinstance(rid, bool)):
+        return None, 'recording_id must be a number.'
+    picked = None
+    if 'channel_ids' in data:
+        # Test selected on the game's check page (dev/changelog/1888): just those channels.
+        if rid is not None or 'rule' in data:
+            return None, 'Test selected checks the channels picked, with no recording and no other choices.'
+        raw = data.get('channel_ids')
+        try:
+            if not isinstance(raw, list):
+                raise ValueError
+            picked = [int(i) for i in raw]
+        except (TypeError, ValueError):
+            return None, 'channel_ids must be a list of numbers.'
+        if not picked:
+            return None, 'No channels were picked.'
+    plan = None
+    if 'rule' in data:
+        if rid is not None:
+            return None, ("A recording's own check runs on its league's settings for the check before a "
+                          'game, so it takes no choices of its own.')
+        plan, why = plan_from(data)
+        if plan is None:
+            return None, why
+    if rid is not None:
+        from .database import Recording
+        from .sports_match import recording_live_game
+        rec = db.session.get(Recording, rid)
+        found = recording_live_game(rec) if rec is not None else None
+        if found is None or found.id != event_id:
+            return None, 'That recording is not of this game.'
+    return {'recording_id': rid, 'plan': plan, 'channel_ids': picked}, None
+
+
 def _profile(pid) -> tuple:
     """(profile id, name, gone) for a stored profile choice: (None, '', False) for the global
     settings, and (None, '', True) for an id no profile has any more. One query."""

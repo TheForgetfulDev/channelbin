@@ -176,9 +176,10 @@
         {% elif st == 'stuck' %}
         <button class="btn btn-sm" data-act="check-force-cancel">Force cancel</button>
         {% elif st in ('scheduled_once', 'scheduled_recurring', 'queued', 'completed', 'cancelled') %}
-        <button class="btn btn-sm{{ ' disabled' if login or check.busy_with_other or not check.estimate.count else '' }}" data-act="check-start"
+        {#- Not dimmed while another check runs: Check now then offers to wait in line
+            (app/check_line.py, dev/changelog/1900). #}
+        <button class="btn btn-sm{{ ' disabled' if login or not check.estimate.count else '' }}" data-act="check-start"
           {%- if login %} aria-disabled="true" data-why="{{ everyone_check }}"
-          {%- elif check.busy_with_other %} aria-disabled="true" data-why="Another health check is running. ChannelBin runs one at a time, so this one can start when that finishes."
           {%- elif not check.estimate.count %} aria-disabled="true" data-why="There is no channel for it to check: the search finds none with health checks switched on."{% endif %}>{{ icon('health-check') }} Check now</button>
         {% else %}
         <span class="badge b-abort">Unknown state</span>
@@ -189,6 +190,7 @@
     </div>
     <div class="card-body">
       {% if check %}
+      {{ m.check_waiting(check.waiting) }}
       {% set s = check.schedule %}
       {% set e = check.estimate %}
       <div class="statlist rl-search-lines">

@@ -250,17 +250,19 @@ class PostBodyTests(_Base):
         self.assertFalse(job.recurring)
 
     def test_run_now_starts_the_run(self):
-        with patch('app.routes.channel_tests._start_job_run') as start:
+        from tests.support.fakes import patched_run_start
+        with patched_run_start() as start:
             resp = self._post(action='start')
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(start.called)
 
     def test_run_now_is_refused_while_another_check_runs(self):
-        """The modal disables this option when the tester is busy, but the 409 is the
-        real gate - another tab can always beat it."""
-        with patch('app.channel_tester.get_status', return_value={'is_running': True}):
+        """With the tester busy and no `wait`, nothing is created: the 409 carries `can_wait`,
+        and the modal offers to wait in line (dev/changelog/1900)."""
+        with patch('app.channel_tester.running_words', return_value='Health check "Other"'):
             resp = self._post(action='start')
         self.assertEqual(resp.status_code, 409)
+        self.assertTrue(resp.get_json()['can_wait'])
         self.assertIsNone(ChannelGroup.query.filter_by(name='Target').first())
 
     def test_schedule_recurring_stores_the_recurrence(self):

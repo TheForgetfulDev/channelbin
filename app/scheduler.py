@@ -1301,6 +1301,10 @@ def resume_in_progress_recordings(app):
                 log.warning('Removed orphaned APScheduler job %s - no matching OnDemandTestJob row',
                             aps_job.id)
 
+        # Health checks that were waiting for the tester when ChannelBin stopped wait on: the
+        # line is stored, and the tester is free at startup unless a missed run above took it.
+        kick_check_line()
+
 
 # A start or stop job that raises is tried again on this interval. The raise is ChannelBin's
 # own (a database that could not be reached, a bug), never a refused stream - that is the
@@ -1805,6 +1809,42 @@ def cancel_on_demand_job_schedule(job):
 def _on_demand_job_trigger(job_id):
     from .channel_tester import run_on_demand_test_job
     run_on_demand_test_job(_app, job_id)
+
+
+#: The one-shot that asks the health check line again (app/check_line.py). Not a row of its own
+#: on /jobs: the waiting runs are, and say what they wait for.
+CHECK_LINE_RETRY_JOB_ID = 'check_line_retry'
+
+
+def kick_check_line() -> bool:
+    """Start the first health check waiting for the tester, on a thread of its own
+    (check_line.dispatch()). False with no live scheduler - a test app, or before startup -
+    where nothing is waiting on a kick: startup kicks once itself."""
+    if _app is None or not scheduler_is_live():
+        return False
+    threading.Thread(target=_check_line_job, daemon=True, name='check-line-dispatch').start()
+    return True
+
+
+def schedule_check_line_retry(seconds: int) -> bool:
+    """Ask the health check line again in `seconds`: its first entry could not start yet for a
+    reason that no run's end will announce. False with no scheduler."""
+    if _scheduler is None:
+        return False
+    _add_job(func=_check_line_job, trigger='date',
+             run_date=datetime.utcnow() + timedelta(seconds=seconds),
+             id=CHECK_LINE_RETRY_JOB_ID, replace_existing=True)
+    return True
+
+
+def _check_line_job():
+    """The line's dispatch, on a kick's thread or the retry one-shot: a raise is logged here, since
+    neither has anything above it that would."""
+    from .check_line import dispatch
+    try:
+        dispatch(_app)
+    except Exception:
+        log.exception('The health check line could not start its next check')
 
 
 def stream_check_job_id(check_id: int) -> str:

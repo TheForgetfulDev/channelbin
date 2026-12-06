@@ -2327,9 +2327,12 @@ def teardown_test_job(job):
     app.recorder.delete_files() only after that closure's commit has durably
     succeeded (tests/test_static_invariants.py::RetryOnLockedSideEffectTests)."""
     from .channel_tester import delete_tests_collecting_screenshots
+    from .check_line import forget_job
     from .database import ChannelTest, JobRun
     from .scheduler import cancel_on_demand_job_schedule
     cancel_on_demand_job_schedule(job)
+    # A run waiting for the tester (dev/changelog/1900) would otherwise start a deleted check.
+    forget_job(job.id)
     JobRun.query.filter_by(job_id=f'od_job_{job.id}').delete(synchronize_session=False)
     return delete_tests_collecting_screenshots(ChannelTest.query.filter_by(job_id=job.id))
 

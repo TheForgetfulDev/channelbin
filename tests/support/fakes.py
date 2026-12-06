@@ -17,6 +17,17 @@ import signal
 from unittest import mock
 
 
+def patched_run_start():
+    """Patch routes/channel_tests.py::_start_job_run for a route test that must not start a
+    real run. The route claims the tester before it calls it (channel_tester.claim_for_job(),
+    dev/changelog/1900), so the stand-in gives the claim back the way a run's own end would;
+    a bare mock would leave the tester held and every later test of the module waiting on it.
+    A context manager yielding the mock, whose calls say what would have started."""
+    import app.channel_tester as channel_tester
+    return mock.patch('app.routes.channel_tests._start_job_run',
+                      side_effect=lambda *a, **k: channel_tester._end_run())
+
+
 def fake_http_response(content_type='image/png', body=b'\x89PNG-fake-bytes', status=200):
     """What `requests.get(..., stream=True)` hands back, for a test that patches it: a context
     manager (MagicMock, so `with requests.get(...) as resp:` works and its close is countable

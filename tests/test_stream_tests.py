@@ -494,7 +494,8 @@ class RunTests(_Case):
         db.session.get(OnDemandTestJob, self.job_id).status = OD_JOB_STATUS_CANCELLED
         db.session.commit()
         client = self.t.app.test_client()
-        with mock.patch('app.routes.channel_tests._start_job_run') as start:
+        from tests.support.fakes import patched_run_start
+        with patched_run_start() as start:
             resp = client.post(f'/api/channel-tests/on-demand/{self.job_id}/resume', json={'force': True})
         return resp, start
 

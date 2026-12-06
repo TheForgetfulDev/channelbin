@@ -40,15 +40,15 @@ class RunNowModalTests(unittest.TestCase):
         cancel_entry = re.search(r"\{\s*label:\s*'Cancel'[^}]*\}", footer)
         self.assertIsNotNone(cancel_entry)
         self.assertNotIn('jobApi', cancel_entry.group(0))
-        self.assertNotIn('postAndReload', cancel_entry.group(0))
+        self.assertNotIn('runAndReload', cancel_entry.group(0))
 
     def test_both_run_outcomes_are_named_verbs(self):
         for label in ('Run and drop the schedule', 'Run and keep it', 'Cancel'):
             self.assertIn(label, self.case_body)
 
     def test_both_run_outcomes_hit_the_start_endpoint_with_the_right_flag(self):
-        self.assertIn("postAndReload(jobApi('start'), 'POST', { keep_schedule: false })", self.case_body)
-        self.assertIn("postAndReload(jobApi('start'), 'POST', { keep_schedule: true })", self.case_body)
+        self.assertIn("runAndReload(jobApi('start'), { keep_schedule: false })", self.case_body)
+        self.assertIn("runAndReload(jobApi('start'), { keep_schedule: true })", self.case_body)
 
 
 if __name__ == '__main__':

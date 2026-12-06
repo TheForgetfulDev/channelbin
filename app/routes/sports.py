@@ -767,47 +767,33 @@ def check_event_channels(event_id):
     `max_checks`, `profile_id` (game_check.plan_from()) - say how far it goes and which profile
     its checks run on; without them it runs on its league's (game_check.plan_for()). `recording_id`
     checks for that recording, as its own check before it starts would, on those only.
-    400 for a choice that cannot be used, 409 with the reason when nothing could start (the tester
-    is busy, no channel can be checked)."""
+    400 for a choice that cannot be used, 409 with the reason when nothing could start (no channel
+    can be checked; the tester busy or wanted soon, with `can_wait`). With `wait: true` a check the
+    tester cannot take now waits in line and starts by itself (app/check_line.py)."""
     from flask import current_app
+    from .. import check_line
     from .. import game_check as gc
-    from ..channel_tester import start_game_check
+    from ..channel_tester import running_words, start_game_check
+    from .channel_tests import busy_refusal, waiting_answer
     data = request.get_json(silent=True) or {}
-    rid = data.get('recording_id')
-    if rid is not None and (not isinstance(rid, int) or isinstance(rid, bool)):
-        return jsonify({'error': 'recording_id must be a number.'}), 400
-    picked = None
-    if 'channel_ids' in data:
-        # Test selected on the game's check page (dev/changelog/1888): just those channels.
-        if rid is not None or 'rule' in data:
-            return jsonify({'error': 'Test selected checks the channels picked, with no recording and no '
-                                     'other choices.'}), 400
-        try:
-            picked = _ids(data.get('channel_ids'))
-        except (TypeError, ValueError):
-            return jsonify({'error': 'channel_ids must be a list of numbers.'}), 400
-        if not picked:
-            return jsonify({'error': 'No channels were picked.'}), 400
-    plan = None
-    if 'rule' in data:
-        if rid is not None:
-            return jsonify({'error': "A recording's own check runs on its league's settings for the "
-                                     'check before a game, so it takes no choices of its own.'}), 400
-        plan, why = gc.plan_from(data)
-        if plan is None:
-            return jsonify({'error': why}), 400
-    if rid is not None:
-        from ..database import Recording
-        from ..sports_match import recording_live_game
-        rec = db.session.get(Recording, rid)
-        found = recording_live_game(rec) if rec is not None else None
-        if found is None or found.id != event_id:
-            return jsonify({'error': 'That recording is not of this game.'}), 400
+    kwargs, why = gc.check_request(event_id, data)
+    if kwargs is None:
+        return jsonify({'error': why}), 400
     left_out = []
-    refusal = start_game_check(current_app._get_current_object(), event_id, recording_id=rid, manual=True,
-                               plan=plan, channel_ids=picked, left_out=left_out)
+    refusal = start_game_check(current_app._get_current_object(), event_id, manual=True,
+                               left_out=left_out, **kwargs)
     if refusal is not None:
-        return jsonify({'error': refusal.words}), 409
+        # Busy (the tester is held, or wanted soon) can wait in line (app/check_line.py,
+        # dev/changelog/1900); anything else is a reason the check cannot run at all.
+        if not refusal.busy:
+            return jsonify({'error': refusal.words}), 409
+        if not data.get('wait'):
+            busy = running_words()
+            if busy:
+                return busy_refusal(busy)
+            return busy_refusal(None, why=("A recording's check or a scheduled health check is due to "
+                                           'start in the next few minutes and gets the tester first.'))
+        return waiting_answer(running_words(), check_line.add_game(event_id, data))
     # Test selected: the picked channels the game's list left out, which the page names.
     return jsonify({'success': True, 'left_out': left_out})
 

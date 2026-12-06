@@ -162,6 +162,11 @@ page says how many more it needs.
 Health checks honor your account's connection limit, and they stay out of the way of
 recordings: a check due while something is recording, or about to start recording, is put off.
 
+ChannelBin runs one health check at a time. Start one while another is running and it asks
+whether yours should wait: **Wait and run it after** puts it in line, and it starts by itself as
+soon as the one before it finishes. A scheduled check that comes due while another runs waits in
+line the same way. A waiting check shows on its own page and on **Jobs**, each with **Cancel run**.
+
 ### Health Check Profiles
 
 A health check profile bundles the test length, the wait between channels, screenshots, and the
@@ -524,7 +529,8 @@ from here.
 - **Service control**: restart ChannelBin.
 
 **Jobs** lists everything ChannelBin runs on a schedule (syncs, health checks, recordings, clean-up
-tasks) with when each runs next, and lets you run one now or skip its next run.
+tasks) with when each runs next, and lets you run one now or skip its next run. Health checks
+waiting for another one to finish are at the top, first in line first.
 
 **Logs** shows the app's log as it is written. **Clear view** empties what is on screen; it does
 not touch the log file.

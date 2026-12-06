@@ -96,18 +96,25 @@
   }
 
   function run(url, body, skipUrl, name) {
+    const started = (res) => {
+      const { msg, notStarted } = startedMessage(res, name);
+      if (notStarted) { showToast(msg, { type: 'warning' }); stale = true; refresh(); return null; }
+      if (!skipUrl) { refreshAfter(msg); return null; }
+      return jsonFetch(skipUrl, { method: 'POST' })
+        .then(() => refreshAfter(`${msg} Its next scheduled run was skipped.`))
+        .catch((e) => showToast(
+          `${name} started, but its next scheduled run could not be skipped: ${e.message}`,
+          { type: 'warning' }));
+    };
     jsonFetch(url, { method: 'POST', body })
-      .then((res) => {
-        const { msg, notStarted } = startedMessage(res, name);
-        if (notStarted) { showToast(msg, { type: 'warning' }); stale = true; refresh(); return null; }
-        if (!skipUrl) { refreshAfter(msg); return null; }
-        return jsonFetch(skipUrl, { method: 'POST' })
-          .then(() => refreshAfter(`${msg} Its next scheduled run was skipped.`))
-          .catch((e) => showToast(
-            `${name} started, but its next scheduled run could not be skipped: ${e.message}`,
-            { type: 'warning' }));
-      })
+      .then(started)
       .catch((e) => {
+        // A health check with the tester busy can wait in line (dev/changelog/1900). A run that
+        // waits skips nothing: its next scheduled run stays, since this one may be cancelled. One
+        // that found the tester free on the second ask started, and skips as asked.
+        if (offerCheckWait(e, () => jsonFetch(url, {
+          method: 'POST', body: JSON.stringify({ ...(body ? JSON.parse(body) : {}), wait: true }),
+        }), (res) => (res.waiting ? refreshAfter(res.message) : started(res)))) return;
         // A 409 carrying `conflicts` is the manual-sync warn-and-override path
         // (DESIGN-concurrency.md 5.4): show what the conflict is, then resubmit
         // with force only if the user says so. Any other error is terminal.
@@ -214,6 +221,11 @@
   }
 
   function cancel(btn) {
+    // A health check waiting for the tester (dev/changelog/1900): the shared Cancel for the line.
+    if (btn.dataset.waiting) {
+      cancelCheckWait(btn.dataset.url, () => refreshAfter('The waiting run was cancelled.'));
+      return;
+    }
     buildModal({
       title: 'Cancel this scheduled run',
       body: `<p>The scheduled run of <strong>${escHtml(btn.dataset.name)}</strong> is removed. ` +

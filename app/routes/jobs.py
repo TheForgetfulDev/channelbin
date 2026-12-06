@@ -461,6 +461,61 @@ def _check_guard(ct_cfg: dict, od) -> dict:
                             active_applies=bool(od is not None and od.is_system))
 
 
+def _waiting_rows() -> list:
+    """One row per health check waiting for the tester (app/check_line.py, dev/changelog/1900),
+    first in line first: what waits, what it waits for, and its Cancel. A fixed number of
+    queries whatever the line holds. No next run time, so the Dashboard's timeline leaves them
+    out: they have no time of their own until the tester is free."""
+    from flask import url_for
+    from .. import check_line
+    from ..channel_tester import running_words
+    from ..database import CHECK_LINE_GAME, CHECK_LINE_JOB, OnDemandTestJob, SportsEvent
+    from ..sports_data import event_game_name
+    line = check_line.entries()
+    if not line:
+        return []
+    job_ids = [e.job_id for e in line if e.job_id is not None]
+    event_ids = [e.event_id for e in line if e.event_id is not None]
+    od_jobs = ({o.id: o for o in OnDemandTestJob.query.filter(OnDemandTestJob.id.in_(job_ids))}
+               if job_ids else {})
+    events = ({e.id: e for e in SportsEvent.query.filter(SportsEvent.id.in_(event_ids))}
+              if event_ids else {})
+    running = running_words()
+    rows = []
+    for ahead, entry in enumerate(line):
+        if entry.kind == CHECK_LINE_JOB:
+            od = od_jobs.get(entry.job_id)
+            name = f'Health check: {od.name}' if od is not None else f'Health check #{entry.job_id}'
+            edit_url = _check_group_url(od)
+        elif entry.kind == CHECK_LINE_GAME:
+            event = events.get(entry.event_id)
+            name = (f'Game check: {event_game_name(event)}' if event is not None
+                    else f'Game check #{entry.event_id}')
+            edit_url = url_for('sports.game_check_page', event_id=entry.event_id)
+        else:
+            log.warning('check line entry %d has an unknown kind %r', entry.id, entry.kind)
+            name, edit_url = f'Waiting run #{entry.id} (unknown kind {entry.kind})', None
+        part = check_line.what_words(entry)
+        rows.append({
+            'id': f'check_line_{entry.id}',
+            'display_name': name,
+            'what': (f'{part[0].upper()}{part[1:]}. ' if part else '') + check_line.when_words(ahead, running),
+            'type': 'waiting',
+            'next_run_utc': None,
+            'next_run_et': 'When the tester is free',
+            'next_run_relative': 'next in line' if ahead == 0 else f'{ahead} ahead of it',
+            'stop_run_et': None,
+            'schedule_description': f'In line since {_fmt_et(entry.queued_at)}',
+            'edit_url': edit_url,
+            'edit_label': 'Open',
+            'cancel_url': check_line.cancel_url(entry.id),
+            'cancel_waiting': True,
+            'overlap': 'green',
+            'overlap_waiting': True,
+        })
+    return rows
+
+
 def _build_job_list():
     """Return a list of job dicts for the jobs page/API."""
     from ..scheduler import get_scheduler
@@ -473,9 +528,11 @@ def _build_job_list():
 
     scheduler = get_scheduler()
     if scheduler is None:
-        return []
+        # The line is stored, not scheduled, and still waits with no scheduler running.
+        return _waiting_rows()
 
     from ..config import load_config
+    from ..scheduler import CHECK_LINE_RETRY_JOB_ID
 
     raw_jobs = scheduler.get_jobs()
     now = datetime.utcnow()
@@ -506,6 +563,9 @@ def _build_job_list():
         m = re.match(r'^stop_(\d+)$', job.id)
         if m:
             stop_ids[int(m.group(1))] = job
+            continue
+        if job.id == CHECK_LINE_RETRY_JOB_ID:
+            # The line asking itself again: the waiting rows below say what waits, and for what.
             continue
         other_jobs.append(job)
 
@@ -1004,6 +1064,10 @@ def _build_job_list():
         del item['_start_utc']
         del item['_end_utc']
         del item['_next_run_utc']
+
+    # Health checks waiting for the tester, first in line first, at the top: they run before
+    # anything with a time of its own. Outside the overlap pass, having no time to compare.
+    items[:0] = _waiting_rows()
 
     # Event-triggered jobs (not APScheduler-scheduled; run after each recording's pipeline)
     _ps = cfg['recording'].get('post_script', {})

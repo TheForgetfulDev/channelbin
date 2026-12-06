@@ -380,7 +380,7 @@ async function openGameCheck(eventId) {
     $('#gk-readout').innerHTML = ccProfileReadout(profileOf(), closing());
     const why = problem();
     if (startBtn) startBtn.disabled = !!why;
-    if (note) note.textContent = why || (setup.busy ? 'The tester is busy with something else right now; Start says what.' : '');
+    if (note) note.textContent = why || (setup.busy ? 'The tester is busy with something else right now; Start check offers to wait in line.' : '');
   };
   body.addEventListener('input', paint);
   body.addEventListener('change', paint);
@@ -398,17 +398,24 @@ async function openGameCheck(eventId) {
     const payload = { ...plan.payload(st), profile_id: st.profile === '' ? null : Number(st.profile) };
     // Held while the request is out, so a second press cannot start a second run.
     startBtn.disabled = true;
+    const url = `/api/sports/events/${eventId}/check`;
+    // The check is followed, and stopped, on the game's check page (dev/changelog/1888); a check
+    // waiting in line shows there too, with its Cancel (dev/changelog/1900).
+    const follow = (msg) => {
+      close();
+      showToastAfterLoad(msg);
+      window.location.href = `/sports/events/${eventId}/check`; // nav-ok: a check just started or waits, its page follows it
+    };
     try {
-      await jsonFetch(`/api/sports/events/${eventId}/check`, { method: 'POST', body: JSON.stringify(payload) });
+      await jsonFetch(url, { method: 'POST', body: JSON.stringify(payload) });
     } catch (err) {
-      showToast(err.message, { type: 'warning' });
       paint();
+      if (offerCheckWait(err, () => jsonFetch(url, { method: 'POST', body: JSON.stringify({ ...payload, wait: true }) }),
+        (res) => follow(res.waiting ? res.message : 'Checking the channels now. The page shows each one as it goes.'))) return;
+      showToast(err.message, { type: 'warning' });
       return;
     }
-    close();
-    // The check is followed, and stopped, on the game's check page (dev/changelog/1888).
-    showToastAfterLoad('Checking the channels now. The page shows each one as it goes.');
-    window.location.href = `/sports/events/${eventId}/check`; // nav-ok: a check just started, its page follows it
+    follow('Checking the channels now. The page shows each one as it goes.');
   };
   const overlay = buildModal({
     title: `Health check: ${setup.game}`,

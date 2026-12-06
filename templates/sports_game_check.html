@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from '_macros.html' import beta_mark, csrf_field, record_dialog_config %}
+{% from '_macros.html' import beta_mark, check_waiting as check_waiting_notice, csrf_field, record_dialog_config %}
 {% from '_game_record.html' import game_record_controls %}
 {% block title %}{{ game }} - Health check - ChannelBin{% endblock %}
 
@@ -64,6 +64,8 @@
 {% else %}
 <div class="notice notice-warn"><div>This check is in a state ChannelBin does not recognize ({{ p.state }}).</div></div>
 {% endif %}
+
+{{ check_waiting_notice(check_waiting) }}
 
 <div class="gd-actionbar" id="gd-inline-actionbar">
   <span id="gd-status-badge">

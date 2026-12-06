@@ -22,10 +22,11 @@
       so the one path that keeps a group trustworthy over time was the one the UI did
       not offer. The modal therefore opens with the schedule block already showing -
       it is the initial render, never something JS corrects after open.
-   2. The empty-group and busy-tester disabled states are PRESENTATION of limits the API
-      enforces itself (400 'This group has no channels to test', 409 while another check
-      runs). They do not replace those checks, and the submit path still handles either
-      error arriving anyway from another tab or a race.
+   2. The empty-group disabled state is PRESENTATION of a limit the API enforces itself
+      (400 'This group has no channels to test'). A busy tester is not a limit any more:
+      Run now becomes "Run when the tester is free" and sends `wait: true`, and a run that
+      finds it busy anyway (another tab, a race) is offered the same wait
+      (util.js offerCheckWait(), dev/changelog/1900).
    3. Anything a profile does not set falls back to the global defaults, and the readout
       says which is which. `from_default` comes from the server (channel_tester.py::
       health_check_profile_payload) and tests `is None`, so a profile that explicitly
@@ -50,7 +51,7 @@
      profiles      - [{id, name, settings, from_default}] from health_check_profile_payload;
                      entry 0 is the id:null "Global defaults (no profile)" pseudo-profile
      profilesUrl   - Health Check Profiles page, opened in a new tab from the meta copy
-     testerBusy    - a health check is running right now, so Run now would 409
+     testerBusy    - a health check is running right now, so Run now waits in line
      scheduleTemplateId / schedulePrefix - the <template> holding the rendered
                      recur_schedule_fields macro, and the id prefix it was rendered with
      nameless      - drop the Name field entirely. A health check is a schedule its group
@@ -301,8 +302,9 @@ function openCreateCheckModal(opts) {
       'at any time from the group\'s page.',
   };
   const optionMetaInner = () => `<div class="opt-line">${WHEN_META[state.action]}</div>` + (busy
-    ? '<div class="opt-line"><strong>Run now is unavailable</strong>Another health check is ' +
-      'running right now. Wait for it to finish, or pick one of the other options.</div>'
+    ? '<div class="opt-line"><strong>Another health check is running</strong>ChannelBin runs one ' +
+      'at a time, so a check you run now waits in line and starts by itself when that one ' +
+      'finishes. Its group\'s page shows it waiting, with a Cancel.</div>'
     : '');
   const optionMeta = () => `<div id="cc-when-meta">${optionMetaInner()}</div>`;
 
@@ -330,7 +332,7 @@ function openCreateCheckModal(opts) {
     fieldRow({ label: 'When to run', wide: true, meta: optionMeta(),
       control: '<select id="cc-when">' +
         '<option value="schedule" selected>Set up a schedule (recommended)</option>' +
-        `<option value="start"${busy ? ' disabled' : ''}>Run now${busy ? ' (unavailable)' : ''}</option>` +
+        `<option value="start">${busy ? 'Run when the tester is free' : 'Run now'}</option>` +
         '<option value="queue">Do not schedule</option></select>' }) +
     fieldRow({ id: 'repeat', sub: true, label: 'Repeat?',
       meta: 'A recurring check runs repeatedly at the selected day(s) and time. A one time check runs ' +
@@ -414,20 +416,26 @@ function openCreateCheckModal(opts) {
       if (schedule && schedule.error) { showToast(schedule.error, { type: 'error' }); return; }
     }
     const profileId = state.profileId === '' ? null : Number(state.profileId);
-    jsonFetch('/api/channel-tests/on-demand', {
-      method: 'POST',
-      body: JSON.stringify(Object.assign(ccPayload({
-        name, action: state.action, channelIds: opts.channelIds,
-        groupName: opts.createGroupName, profileId, schedule,
-      }), opts.extraPayload || {})),
-    }).then((data) => {
+    const payload = Object.assign(ccPayload({
+      name, action: state.action, channelIds: opts.channelIds,
+      groupName: opts.createGroupName, profileId, schedule,
+    }), opts.extraPayload || {});
+    // Run now with the tester busy, as the option said: the check waits in line.
+    if (state.action === 'start' && busy) payload.wait = true;
+    const send = (p) => jsonFetch('/api/channel-tests/on-demand', { method: 'POST', body: JSON.stringify(p) });
+    const created = (data) => {
       // The response is threaded in because a caller whose flow created more than the
       // check itself has to be able to link at the id this same request minted.
       if (opts.doneToast) showToast(opts.doneToast(state.action, data), { html: true, durationMs: 12000 });
-      else showToast(`Health check "${name || data.name}" created.`);
+      else showToast(`Health check "${name || data.name}" created.${data.waiting ? ` ${data.waiting_message}` : ''}`);
       close();
       onDone();
-    }).catch(err => showToast(err.message, { type: 'error' }));
+    };
+    send(payload).then(created).catch((err) => {
+      // The tester became busy after this dialog opened: nothing was created yet.
+      if (offerCheckWait(err, () => send({ ...payload, wait: true }), created)) return;
+      showToast(err.message, { type: 'error' });
+    });
   }
 
   const modal = buildModal({

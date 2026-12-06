@@ -248,20 +248,15 @@ class OneRunRouteTests(unittest.TestCase):
     def test_start_accepts_every_idle_status(self):
         """COMPLETED and CANCELLED used to belong to /restart alone, and a recurring
         SCHEDULED check belonged to neither route's accepted set in the UI's eyes."""
-        import app.routes.channel_tests as ct
-        started = []
-        real = ct._start_job_run
-        ct._start_job_run = lambda job_id, **kw: started.append(job_id)
-        try:
+        from tests.support.fakes import patched_run_start
+        with patched_run_start() as start:
             for status in OD_JOB_IDLE_STATUSES:
                 with self.subTest(status=status):
                     job_id = self._job(status)
                     r = self.client.post(
                         f'/api/channel-tests/on-demand/{job_id}/start')
                     self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
-                    self.assertIn(job_id, started)
-        finally:
-            ct._start_job_run = real
+                    self.assertIn(job_id, [c.args[0] for c in start.call_args_list])
 
     def test_start_still_refuses_a_running_job(self):
         job_id = self._job(OD_JOB_STATUS_RUNNING)

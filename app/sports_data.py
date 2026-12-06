@@ -1148,7 +1148,11 @@ def _prune(settings: dict, now: datetime):
     # A game's answers go with it, since its id can be handed to the next game stored
     # (dev/changelog/1889), and before its matches, so one reaching back is put back first.
     from .channel_avoids import forget_events
-    forget_events([i for (i,) in old.with_entities(SportsEvent.id).all()])
+    from .check_line import forget_events as forget_waiting_checks
+    old_ids = [i for (i,) in old.with_entities(SportsEvent.id).all()]
+    forget_events(old_ids)
+    # And a check of it waiting for the tester (dev/changelog/1900), for the same reason.
+    forget_waiting_checks(old_ids)
     # A match goes with its event, rejected ones included (design 9).
     SportsMatch.query.filter(SportsMatch.event_id.in_(old.with_entities(SportsEvent.id).scalar_subquery())
                              ).delete(synchronize_session=False)
@@ -1463,6 +1467,9 @@ def delete_league(league_id: int) -> bool:
     # Its answers and its games' (dev/changelog/1889); a sport's or every game's outlive it.
     from .channel_avoids import forget_league
     forget_league(league_id)
+    from .check_line import forget_events as forget_waiting_checks
+    forget_waiting_checks([i for (i,) in db.session.query(SportsEvent.id).filter(
+        SportsEvent.league_id == league_id).all()])
     SportsMatch.query.filter(SportsMatch.event_id.in_(
         db.session.query(SportsEvent.id).filter(SportsEvent.league_id == league_id).scalar_subquery())
     ).delete(synchronize_session=False)

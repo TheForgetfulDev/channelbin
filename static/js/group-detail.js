@@ -143,6 +143,26 @@
       .catch(e => showActionError(e.message || 'Request failed.'));
   }
 
+  // A run request (Test now, Resume, Test selected, a game's Test selected): `onStarted(res)`
+  // once it started (a reload when not given), or, with the tester busy, the offer to wait in
+  // line (util.js offerCheckWait, dev/changelog/1900), after which the page reloads to show the
+  // waiting run. Rejects with any other error for the caller to show.
+  function runOrWait(url, body = null, onStarted = null) {
+    const send = (b) => jsonFetch(url, b ? { method: 'POST', body: JSON.stringify(b) } : { method: 'POST' });
+    const reload = (msg) => { if (msg) showToastAfterLoad(msg); reloading = true; location.reload(); };
+    const started = (res) => (onStarted ? onStarted(res) : reload());
+    return send(body).then(started).catch((e) => {
+      if (offerCheckWait(e, () => send({ ...(body || {}), wait: true }),
+        (res) => (res.waiting ? reload(res.message) : started(res)))) return;
+      throw e;
+    });
+  }
+
+  function runAndReload(url, body = null) {
+    showActionError('');
+    return runOrWait(url, body).catch(e => showActionError(e.message || 'Request failed.'));
+  }
+
   // Inline modal (not window.prompt()) so a rejected rename - duplicate name, empty,
   // too long - shows its error next to the still-typed name instead of losing the
   // input the instant the user clicks OK. Matches the "New group" create modal's
@@ -3545,8 +3565,7 @@
       return;
     }
     if (act === 'retest') {
-      jsonFetch(jobApi('test-selected'), { method: 'POST', body: JSON.stringify({ channel_ids: [r.channel_id] }) })
-        .then(() => { reloading = true; location.reload(); })
+      runOrWait(jobApi('test-selected'), { channel_ids: [r.channel_id] })
         .catch(e => showToast(e.message || 'Could not start the test.', { type: 'error' }));
       return;
     }
@@ -3706,7 +3725,7 @@
           onError: (msg) => showActionError(msg),
         });
         return;
-      case 'start': postAndReload(jobApi('start')); return;
+      case 'start': runAndReload(jobApi('start')); return;
       case 'run-now': {
         // Matches jobs.js's runPrompt() keep-prompt branch: three explicit
         // buttons instead of a confirm() that overloaded Cancel to mean "run
@@ -3721,18 +3740,25 @@
             {
               label: 'Run and drop the schedule',
               class: 'btn',
-              onClick: (c) => { c(); postAndReload(jobApi('start'), 'POST', { keep_schedule: false }); },
+              onClick: (c) => { c(); runAndReload(jobApi('start'), { keep_schedule: false }); },
             },
             {
               label: 'Run and keep it',
               class: 'btn btn-primary',
-              onClick: (c) => { c(); postAndReload(jobApi('start'), 'POST', { keep_schedule: true }); },
+              onClick: (c) => { c(); runAndReload(jobApi('start'), { keep_schedule: true }); },
             },
           ],
         });
         return;
       }
-      case 'resume': postAndReload(jobApi('resume')); return;
+      case 'resume': runAndReload(jobApi('resume')); return;
+      case 'cancel-wait':
+        cancelCheckWait(el.dataset.url, () => {
+          showToastAfterLoad('The waiting run was cancelled.');
+          reloading = true;
+          location.reload();
+        });
+        return;
       case 'force-cancel':
         confirmModal({
           title: 'Force cancel check',
@@ -3789,8 +3815,7 @@
   // the game) is left out, and the page says how many.
   function startGameTest(ids) {
     if (!ids.length) return Promise.resolve();
-    return jsonFetch(G.checkUrl, { method: 'POST', body: JSON.stringify({ channel_ids: ids }) })
-      .then((res) => {
+    return runOrWait(G.checkUrl, { channel_ids: ids }, (res) => {
         const out = (res && res.left_out) || [];
         if (out.length) {
           showToastAfterLoad(`Checking ${counted(ids.length - out.length, 'channel')}. ` +
@@ -4166,11 +4191,12 @@
     const n = selectedCount();
     byId('gd-sel-count').textContent = `${n} selected`;
     byId('gd-clear-selection').style.display = n ? '' : 'none';
-    const running = !!testerStatus.is_running || G.jobStatus === 'RUNNING';
+    // Not dimmed while a check runs: Test selected then offers to wait in line (runOrWait(),
+    // dev/changelog/1900).
     const btn = byId('gd-test-selected');
     if (btn) {
-      btn.disabled = n === 0 || running;
-      btn.title = running ? 'A health check is already running' : '';
+      btn.disabled = n === 0;
+      btn.title = '';
       btn.innerHTML = n ? `${icon('test')} Test selected (${n})` : `${icon('test')} Test selected`;
     }
     // The two bulk participation menus and Remove selected, which exist on any stored group,
@@ -4360,6 +4386,10 @@
         // no in-place JS updater, so a status that has moved on needs a full reload
         // rather than a table that quietly disagrees with the bar above it.
         if ((justFinished || justStarted) && !reloading) { reloading = true; location.reload(); return; }
+        // A run of this check waits in line (dev/changelog/1900) and another run just ended: the
+        // line moved, so the notice is drawn again - with this check running, or the next wait.
+        const otherEnded = otherMoved && otherSig === null;
+        if (otherEnded && byId('check-waiting') && !reloading) { reloading = true; location.reload(); return; }
         wasRunning = isMine;
         clearTimeout(pollTimer);
         pollTimer = setTimeout(pollStatus, isMine ? 2000 : ((ownRunning || otherSig !== null) ? 3000 : 15000));
@@ -4561,9 +4591,9 @@
       testSelected.disabled = true;
       testSelected.textContent = 'Starting…';
       // A game's page runs the game's check over every picked channel, filtered out of view or not.
-      (isGame ? startGameTest(ids)
-        : jsonFetch(jobApi('test-selected'), { method: 'POST', body: JSON.stringify({ channel_ids: ids }) })
-          .then(() => { reloading = true; location.reload(); }))
+      (isGame ? startGameTest(ids) : runOrWait(jobApi('test-selected'), { channel_ids: ids }))
+        // Reached with the page staying: the offer to wait was shown (a reload follows a start).
+        .then(() => syncSelection())
         .catch(e => {
           err.textContent = e.message || 'Request failed.';
           err.style.display = '';

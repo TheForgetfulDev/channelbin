@@ -35,7 +35,6 @@ from app.database import (  # noqa: E402
     SEGMENT_ENDED, REC_STATUS_IN_PROGRESS,
 )
 from app import channel_tester, connection_limits as connlim, recorder  # noqa: E402
-from app.routes import channel_tests as ct_routes  # noqa: E402
 
 
 class FakeProc:
@@ -328,7 +327,8 @@ class ResumeUsesLatestTestPerChannelTests(unittest.TestCase):
         self.t.cleanup()
 
     def _resume(self):
-        with mock.patch.object(ct_routes, '_start_job_run') as spawn:
+        from tests.support.fakes import patched_run_start
+        with patched_run_start() as spawn:
             resp = self.client.post(f'/api/channel-tests/on-demand/{self.job_id}/resume',
                                     json={'force': True})
         return resp, spawn

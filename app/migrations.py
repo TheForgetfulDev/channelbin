@@ -4526,6 +4526,23 @@ def _m172_channel_avoids(conn, cur):
     conn.commit()
 
 
+def _m173_check_line(conn, cur):
+    """check_line: health checks waiting for the tester, which runs one thing at a time
+    (app/check_line.py, dev/changelog/1900). A new table and nothing to backfill: nothing waited
+    before this step. Re-runnable from the top."""
+    cur.executescript("""
+        CREATE TABLE IF NOT EXISTS check_line (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            kind VARCHAR(8) NOT NULL,
+            job_id INTEGER UNIQUE,
+            event_id INTEGER UNIQUE,
+            request TEXT NOT NULL,
+            queued_at DATETIME NOT NULL
+        );
+    """)
+    conn.commit()
+
+
 def _m163_channel_group_delete_at(conn, cur):
     """channel_groups.delete_at: when a person wants the group and its health check deleted
     (app/channel_groups.py::set_delete_at, dev/changelog/1839). No backfill and no obligation to
@@ -5610,6 +5627,7 @@ SCHEMA_MIGRATIONS = [
      _m171_test_game_check),
     (172, 'channel_avoids + sports_matches.avoid_id: a channel kept off games, with why',
      _m172_channel_avoids),
+    (173, 'check_line: health checks waiting for the tester', _m173_check_line),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

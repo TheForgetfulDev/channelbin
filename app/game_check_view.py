@@ -88,6 +88,7 @@ def page_context(event, cfg: dict, now: datetime) -> dict:
     """Everything templates/sports_game_check.html renders: the game, its league and its word for a
     game, its rows and head, and the league page's Record / Manage recording for it."""
     from flask import url_for
+    from . import check_line
     from .database import RecordingProfile, SportsLeague, UserPref
     from .routes.recordings import read_section_pref
     from .sports_data import event_game_name
@@ -115,6 +116,8 @@ def page_context(event, cfg: dict, now: datetime) -> dict:
         'column_pref': json.loads(col_pref.value) if col_pref and col_pref.value else None,
         'sections': SECTIONS, 'section_pref': read_section_pref('group_detail_sections_game'),
         'league_url': url_for('sports.league_page', league_id=league.id) if league else url_for('sports.sports_page'),
+        # A check of this game waiting for the tester (app/check_line.py, dev/changelog/1900).
+        'check_waiting': check_line.page_view(check_line.for_event(event.id)),
     }
 
 
