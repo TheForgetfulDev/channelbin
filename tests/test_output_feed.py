@@ -539,6 +539,7 @@ class LogoRouteTests(_FeedCase):
         with open(os.path.join(cache_dir, f'{self.ch.id}.png'), 'wb') as f:
             f.write(b'cached-bytes')
         self.ch.logo_cache_path = f'{self.ch.id}.png'
+        self.ch.logo_cache_source_url = self.ch.logo_url  # as the cache job records it
         db.session.commit()
         resp, get = self._get(self.ch.id)
         self.assertEqual((resp.status_code, resp.data), (200, b'cached-bytes'))

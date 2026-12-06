@@ -26,7 +26,7 @@ from app.database import (SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_STRONG, C
                           EpgAlternateEntry, EpgSource, EpgSourceChannel, SportsEvent, SportsLeague,
                           SportsMatch, SportsTeam, XtreamAccount)
 from app.epg_sources import add_url_source, ignore_shared_id, shared_ids  # noqa: E402
-from app.logo_cache import _fetch_one_logo  # noqa: E402
+from app.logo_cache import _fetch_one_logo, resolve_logo_url  # noqa: E402
 from sim.faults import _GAME_SLOT  # noqa: E402
 from tests.support.sim_sync import FAULT_WORLD, SimSyncCase, names_a_cut_chunk  # noqa: E402
 
@@ -441,8 +441,9 @@ class GuideContentFaultTests(_GuideCase):
 
 
 class _LogoCase(SimSyncCase):
-    def fetch_logo(self):
-        """The logo cache fetching the first served logo, as its scheduled job does."""
+    def logo_channel(self):
+        """A channel whose logo_url is the simulated provider's first served logo, a plain-http
+        address as most real providers' are."""
         view = self.sim.account('north-tv')
         row = next(r for r in self.world.panel_lineups['north-tv'].rows if r.channel.logo)
         account = XtreamAccount(name='north-tv', base_url=view.base_url,
@@ -454,6 +455,11 @@ class _LogoCase(SimSyncCase):
                           stream_url='http://unused.invalid/', in_guide=True, logo_url=url)
         db.session.add(channel)
         db.session.commit()
+        return channel, url
+
+    def fetch_logo(self):
+        """The logo cache fetching the first served logo, as its scheduled job does."""
+        channel, url = self.logo_channel()
         cache_dir = os.path.join(self.t._tmpdir, 'logos')
         _fetch_one_logo(channel, cache_dir, load_config())
         db.session.expire_all()
@@ -474,6 +480,30 @@ class LogoFaultTests(_LogoCase):
                 self.assertFalse(os.path.isdir(cache_dir) and os.listdir(cache_dir))
                 self.assertEqual(self.sim.ledger.entries(fault=kind)[-1].endpoint, 'logo')
                 self.sim.clear(fault)
+
+
+class PageLogoRouteTests(_LogoCase):
+    """Guards dev/docs/BUGS.md 2026-12-06 08:44 through the simulator: a page's logo is
+    ChannelBin's own route, which fetches the provider's plain-http logo for the request, so an
+    https page never loads the provider's address itself."""
+
+    def test_the_page_route_serves_the_providers_http_logo(self):
+        channel, url = self.logo_channel()
+        self.assertTrue(url.startswith('http://'))
+        src = resolve_logo_url(channel)
+        self.assertNotIn(url, src)
+        resp = self.t.client.get(src)
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.mimetype.startswith('image/'), resp.mimetype)
+        self.assertTrue(resp.data)
+        self.assertEqual(self.sim.ledger.entries()[-1].endpoint, 'logo')
+
+    def test_a_providers_svg_is_not_served_on_the_apps_origin(self):
+        self.sim.inject('logo_svg', 'logos')
+        channel, _url = self.logo_channel()
+        resp = self.t.client.get(resolve_logo_url(channel))
+        self.assertEqual(resp.status_code, 404)
+        self.assertNotIn(b'<script', resp.data)
 
 
 class DeadLogoHostTests(_LogoCase):

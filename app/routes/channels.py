@@ -6,7 +6,7 @@ from datetime import datetime
 from urllib.parse import parse_qsl, urlencode
 
 from flask import (Blueprint, render_template, request, redirect, url_for, flash, jsonify,
-                   abort, current_app, send_from_directory)
+                   abort, current_app)
 from werkzeug.datastructures import MultiDict
 
 from .. import db
@@ -28,7 +28,7 @@ from ..channel_groups import (clear_guide_listings_pins_on, group_channel_ids,
 from .. import channel_avoids, channel_hiding, duplicate_streams, history_filter, pip_channels
 from ..config import load_config
 from ..db_utils import chunked, retry_on_locked
-from ..logo_cache import get_logo_cache_dir, resolve_logo_url
+from ..logo_cache import resolve_logo_url, serve_logo
 from ..storage_dirs import manual_screenshot_paths
 from .. import fmt_utils
 from ..fmt_utils import counted, plural
@@ -890,15 +890,18 @@ def _quality_profile_stats(t):
 
 @channels_bp.route('/api/channels/<int:channel_id>/logo')
 def channel_logo(channel_id):
-    """Serve a cached channel logo. resolve_logo_url() only ever points a page at this
-    route when logo_cache_path is set, so a miss here means the file was removed from
-    under us (or the row changed) between render and request - a 404 either way."""
+    """Every channel logo a page shows: the cached copy, or the provider's fetched for this
+    request, so a page never loads a provider's address itself (logo_cache.resolve_logo_url,
+    dev/changelog/1901). Any channel in the catalog, since the search shows any. A logo that
+    could not be had is a 404 the browser keeps for an hour, so a dead logo host is not asked
+    again on every view while the page falls back to the channel's initials."""
     channel = db.session.get(Channel, channel_id)
-    if channel is None or not channel.logo_cache_path:
+    if channel is None:
         abort(404)
-    resp = send_from_directory(get_logo_cache_dir(), channel.logo_cache_path)
-    resp.headers['X-Content-Type-Options'] = 'nosniff'
-    return resp
+    got = serve_logo(channel, load_config(), 'Web page')
+    if isinstance(got, str):
+        return jsonify({'error': got}), 404, {'Cache-Control': 'max-age=3600'}
+    return got
 
 
 @channels_bp.route('/channels/<int:channel_id>')

@@ -452,7 +452,7 @@
         {{ field_number('recording.live_thumbnail.poster_frame_retry_step_seconds', 'Poster frame retry step (seconds)',
            'When the poster frame comes out black, how much later in the program the next try looks. If every try is black, the recording uses its final frame instead.', lt.get('poster_frame_retry_step_seconds', 60), gated_by=['recording.live_thumbnail.enabled'], tier='advanced') }}
         {{ field_bool('recording.logo_cache.enabled', 'Cache channel logos locally',
-           'Download and cache channel logos locally instead of loading them from the provider/CDN on every page view. Only caches logos for channels that are in your TV Guide or belong to a group (a channel group or a health-check group) - not your whole channel catalog, which can be tens of thousands of channels on some accounts. A background job fetches a small batch every few minutes; a logo is only re-fetched if the provider gives it a different URL.', lc.get('enabled', False), tier='basic') }}
+           'Keep channel logos on disk instead of ChannelBin fetching each one from the provider for the browser the first time a page shows it each day. Only caches logos for channels that are in your TV Guide or belong to a group (a channel group or a health-check group) - not your whole channel catalog, which can be tens of thousands of channels on some accounts. A background job fetches a small batch every few minutes; a logo is only re-fetched if the provider gives it a different URL.', lc.get('enabled', False), tier='basic') }}
       </div>
     {% endcall %}
 

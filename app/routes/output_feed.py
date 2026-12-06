@@ -17,7 +17,6 @@ call and six catalog actions at add time, accepts `[]` for the VOD and series on
 calls get.php, and builds `/live/<user>/<pass>/<id>.ts` against the address it was given.
 """
 import logging
-import os
 
 from flask import Blueprint, Response, current_app, g, jsonify, redirect, request, send_from_directory
 
@@ -25,6 +24,7 @@ from .. import output_feed, proxy_trust, public_listener
 from ..auth import lockout_key, lockout_words
 from ..config import load_config
 from ..fmt_utils import counted
+from ..logo_cache import LOGO_MAX_AGE, serve_logo
 
 log = logging.getLogger(__name__)
 
@@ -185,38 +185,21 @@ def xmltv():
     return Response(body, mimetype='application/xml')
 
 
-#: How long an IPTV player may keep a logo before asking again. A channel's logo seldom
-#: changes, and every ask of an uncached one is a fetch from the provider's logo host.
-_LOGO_MAX_AGE = 24 * 3600
-
-
 @output_feed_bp.route('/logo/<username>/<password>/<int:channel_id>')
 def logo(username, password, channel_id):
     """One channel's logo for the IPTV player (output_feed.logo_url): the logo cache's copy
     when there is one, else the provider's logo fetched for this request through the same
     downloader the cache uses, so it works with the logo cache off (its default) and with the
     password gate on. The provider's URL never reaches the player (dev/changelog/1618)."""
-    from ..logo_cache import download_logo, get_logo_cache_dir
     channel = output_feed.logo_channel(channel_id)
     # A channel outside the login's lineup answers as one the output does not have
     # (dev/changelog/1764).
     if channel is None or not output_feed.logo_in_lineup(g.feed_login, channel_id):
         return jsonify({'error': 'No such channel on the IPTV output'}), 404
-    if channel.logo_cache_path:
-        cache_dir = get_logo_cache_dir(g.cfg)
-        if os.path.isfile(os.path.join(cache_dir, channel.logo_cache_path)):
-            resp = send_from_directory(cache_dir, channel.logo_cache_path, max_age=_LOGO_MAX_AGE)
-            resp.headers['X-Content-Type-Options'] = 'nosniff'
-            return resp
-    if not channel.logo_url:
-        return jsonify({'error': 'The channel has no logo'}), 404
-    got = download_logo(channel.logo_url, g.cfg, f'IPTV output (logo for channel {channel.id})')
-    if got is None:
-        return jsonify({'error': 'The channel\'s logo could not be fetched'}), 404
-    body, content_type = got
-    return Response(body, mimetype=content_type,
-                    headers={'Cache-Control': f'max-age={_LOGO_MAX_AGE}',
-                             'X-Content-Type-Options': 'nosniff'})
+    got = serve_logo(channel, g.cfg, 'IPTV output')
+    if isinstance(got, str):
+        return jsonify({'error': got}), 404
+    return got
 
 
 @output_feed_bp.route('/logo/<username>/<password>/sports/<name>')
@@ -234,7 +217,7 @@ def sports_logo(username, password, name):
     if path is None:
         return jsonify({'error': 'No such icon on the IPTV output'}), 404
     if path:
-        resp = send_from_directory(image_dir(g.cfg, SPORTS_IMAGES), name, max_age=_LOGO_MAX_AGE)
+        resp = send_from_directory(image_dir(g.cfg, SPORTS_IMAGES), name, max_age=LOGO_MAX_AGE)
     else:
         resp = send_from_directory(current_app.static_folder, output_feed.OWN_LOGO_FILE, max_age=0)
         resp.headers['Cache-Control'] = 'no-store'

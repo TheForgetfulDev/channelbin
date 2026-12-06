@@ -44,7 +44,9 @@ class GroupRecordingLogoTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
         self.assertIn('group_rec_with_logo', html)
-        self.assertIn('http://example.test/logos/serving-member.png', html)
+        # Through ChannelBin's logo route, never the provider's address (dev/changelog/1901).
+        self.assertIn(f'/api/channels/{self.channel.id}/logo?v=', html)
+        self.assertNotIn('http://example.test/logos/serving-member.png', html)
 
     def test_group_recording_with_no_stamped_channel_falls_back_to_initials(self):
         # Defensive path: a group recording somehow missing its stamped channel_id
