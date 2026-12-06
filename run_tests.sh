@@ -17,8 +17,11 @@
 #                               does carry (DESIGN-simulator.md §4, dev/changelog/1223).
 #   ./run_tests.sh --select FILE   Only the modules a JSON file names, the ones it lists as
 #                               "first" (and the ones the last red run on this commit named)
-#                               before the rest, stopping when those are red. Recorded in the
-#                               untracked tests/.timing_selected.jsonl, never the history below.
+#                               before the rest, stopping when those are red. With a
+#                               "budget_s" in the file, the rest run in the order given until
+#                               the estimated time is used up, and the status line counts the
+#                               modules left out. Recorded in the untracked
+#                               tests/.timing_selected.jsonl, never the history below.
 #   ./run_tests.sh --map PATH   The whole suite, also writing to PATH which repo files each
 #                               module read (tests/support/testmap.py); about 6% slower.
 #   ./run_tests.sh --history PATH   Keep the whole-suite timing record in PATH instead.

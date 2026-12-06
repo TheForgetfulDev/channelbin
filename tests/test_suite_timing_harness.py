@@ -1069,9 +1069,9 @@ class TestMapRecorderTests(unittest.TestCase):
 
 
 class SelectedRunTests(unittest.TestCase):
-    """`--select` (dev/changelog/1780): a red first part stops the run, a selection that is
-    most of the suite runs the whole suite, and a selected run never touches the whole
-    suite's history."""
+    """`--select` (dev/changelog/1780, 1907): a red first part stops the run, a selection
+    over its time budget runs the head of its list and counts what it left out, only `all`
+    runs the whole suite, and a selected run never touches the whole suite's history."""
 
     MODULES = ['tests.test_a', 'tests.test_b', 'tests.test_c', 'tests.test_d', 'tests.test_e']
 
@@ -1082,10 +1082,12 @@ class SelectedRunTests(unittest.TestCase):
         self.selected = os.path.join(self.tmp, 'selected.jsonl')
         self.runs = []
         self.red = set()
+        self.weights = {}
         for target, value in (
                 ('HISTORY_PATH', self.full), ('SELECTED_HISTORY_PATH', self.selected),
                 ('_discover_modules', lambda: list(self.MODULES)),
-                ('_module_weights', lambda mods, hist: {m: 1.0 for m in mods}),
+                ('_module_weights', lambda mods, hist: {m: self.weights.get(m, 1.0)
+                                                        for m in mods}),
                 ('_git_info', lambda: ('abc1234', True)),
                 ('_run_sharded', self._fake_run),
                 ('_run_full', self._fake_full)):
@@ -1108,6 +1110,11 @@ class SelectedRunTests(unittest.TestCase):
     def _fake_full(self, args, jobs, log_dir):
         self.full_runs += 1
         return 0
+
+    def measured(self, jobs=4):
+        """A green whole-suite record: without one a budget has nothing to estimate from."""
+        timing._append_history({'ts_utc': '2026-12-01T00:00:00+00:00', 'failures': 0,
+                                'errors': 0, 'jobs': jobs, 'per_module': {}}, self.full)
 
     def run_select(self, spec):
         path = os.path.join(self.tmp, 'select.json')
@@ -1152,9 +1159,121 @@ class SelectedRunTests(unittest.TestCase):
         self.run_select({'modules': ['tests.test_b']})
         self.assertEqual(self.runs, [['tests.test_b']])
 
-    def test_most_of_the_suite_runs_the_whole_suite(self):
-        self.run_select({'first': [], 'modules': self.MODULES[:3]})   # 3 of 5 = 60%
-        self.assertEqual((self.full_runs, self.runs), (1, []))
+    def test_most_of_the_suite_is_still_a_selection(self):
+        """No share of the suite turns a selection into the whole suite (dev/changelog/1907)."""
+        self.run_select({'first': [], 'modules': self.MODULES})
+        self.assertEqual((self.full_runs, self.runs), (0, [sorted(self.MODULES)]))
+        self.assertFalse(os.path.exists(self.full))
+
+    def test_with_no_green_whole_run_the_budget_is_not_applied_and_the_run_says_so(self):
+        """Every weight is then a guess of 1.0, and a cut made from guesses would be a cut
+        nobody could explain."""
+        self.weights = {m: 9000.0 for m in self.MODULES}
+        self.run_select({'modules': self.MODULES, 'budget_s': 250})
+        self.assertEqual(self.runs, [sorted(self.MODULES)])
+        note = 'the time budget was not applied and every selected module ran'
+        out = self.err.getvalue()
+        self.assertIn('[TEST-SELECT] INFO no green run of the whole suite is recorded', out)
+        self.assertIn(note, [ln for ln in out.splitlines()
+                             if ln.startswith('[SUITE-TIMING] INFO selected')][-1])
+
+    def test_a_budget_never_leaves_a_run_with_nothing_in_it(self):
+        self.measured()
+        self.weights = {m: 4000.0 for m in self.MODULES}
+        code = self.run_select({'modules': ['tests.test_c', 'tests.test_a'], 'budget_s': 250})
+        self.assertEqual((code, self.runs), (0, [['tests.test_c']]))
+        self.assertIn('1 more module(s) read what changed', self.err.getvalue())
+
+    def test_the_estimate_divides_by_the_shards_of_the_record_the_weights_came_from(self):
+        self.measured(jobs=2)
+        self.weights = {m: 400.0 for m in self.MODULES}   # 200 s of wall each at 2 shards
+        self.run_select({'modules': self.MODULES, 'budget_s': 450})
+        self.assertEqual(self.runs, [['tests.test_a', 'tests.test_b']])
+
+    def test_a_selection_over_its_budget_runs_the_head_of_the_list_and_counts_the_rest(self):
+        # 400 s of module time each on 4 shards is 100 s of wall apiece.
+        self.measured()
+        self.weights = {m: 400.0 for m in self.MODULES}
+        log_dir = os.path.join(self.tmp, 'logs')
+        os.makedirs(log_dir)
+        path = os.path.join(self.tmp, 'select.json')
+        with open(path, 'w') as fh:
+            json.dump({'modules': ['tests.test_d', 'tests.test_b', 'tests.test_e',
+                                   'tests.test_a', 'tests.test_c'], 'budget_s': 250,
+                       'covered_by': 'the nightly'}, fh)
+        code = timing._run_selected(timing._parse_args(['--select', path]), 4, log_dir)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.runs, [['tests.test_b', 'tests.test_d']], 'not the first two given')
+        out = self.err.getvalue()
+        note = '3 more module(s) read what changed and were left to the nightly: '
+        self.assertIn('[TEST-SELECT] INFO ' + note, out)
+        status = [ln for ln in out.splitlines() if ln.startswith('[SUITE-TIMING] INFO selected')]
+        self.assertIn(note, status[-1], 'a reused line must still say what was left out')
+        self.assertIn('2 of 5 modules', status[-1])
+        with open(os.path.join(log_dir, timing.LEFT_OUT_NAME)) as fh:
+            self.assertEqual(fh.read().split(), ['tests.test_e', 'tests.test_a', 'tests.test_c'])
+        rec = timing._load_history(self.selected)[-1]
+        self.assertEqual((rec['modules'], rec['left_out'], rec['budget_s']), (2, 3, 250.0))
+        self.assertEqual(self.full_runs, 0)
+
+    def test_the_first_part_always_runs_and_counts_against_the_budget(self):
+        self.measured()
+        self.weights = {m: 400.0 for m in self.MODULES}
+        self.run_select({'first': ['tests.test_e', 'tests.test_d', 'tests.test_c'],
+                         'modules': ['tests.test_a', 'tests.test_b'], 'budget_s': 250})
+        self.assertEqual(self.runs, [['tests.test_c', 'tests.test_d', 'tests.test_e']])
+        self.assertIn('2 more module(s) read what changed and were left to the next run of '
+                      'the whole suite', self.err.getvalue())
+
+    def test_a_red_first_part_under_a_budget_still_ends_the_run(self):
+        self.measured()
+        self.weights = {m: 400.0 for m in self.MODULES}
+        self.red = {'tests.test_e'}
+        code = self.run_select({'first': ['tests.test_e'], 'modules': self.MODULES,
+                                'budget_s': 250})
+        self.assertEqual((code, self.runs), (1, [['tests.test_e']]))
+        self.assertNotIn('[TEST-SELECT]', self.err.getvalue())
+
+    def test_a_last_red_module_the_selection_also_names_runs_once(self):
+        timing._append_history({'ts_utc': '2026-12-02T00:00:00+00:00', 'git_commit': 'abc1234',
+                                'failures': 1, 'errors': 0,
+                                'failed_ids': ['tests.test_c.T.test_y']}, self.selected)
+        self.run_select({'modules': ['tests.test_b', 'tests.test_c']})
+        self.assertEqual(self.runs, [['tests.test_c'], ['tests.test_b']])
+
+    def test_a_selection_inside_its_budget_leaves_nothing_out_and_says_nothing(self):
+        self.measured()
+        self.run_select({'modules': self.MODULES, 'budget_s': 480})
+        self.assertEqual(self.runs, [sorted(self.MODULES)])
+        self.assertNotIn('left to', self.err.getvalue())
+        self.assertNotIn('left_out', timing._load_history(self.selected)[-1])
+
+    def test_a_spec_with_no_budget_runs_everything_it_names(self):
+        self.weights = {m: 9000.0 for m in self.MODULES}
+        self.run_select({'modules': self.MODULES})
+        self.assertEqual(self.runs, [sorted(self.MODULES)])
+
+    def test_weights_come_from_the_newer_of_the_two_whole_suite_histories(self):
+        """Tasks run selections, so the committed history alone goes stale; the spec names
+        the nightly's."""
+        nightly = os.path.join(self.tmp, 'nightly.jsonl')
+        green = {'failures': 0, 'errors': 0, 'per_module': {}}
+        timing._append_history(dict(green, ts_utc='2026-12-01T00:00:00+00:00'), self.full)
+        timing._append_history(dict(green, ts_utc='2026-12-05T00:00:00+00:00'), nightly)
+        timing._append_history(dict(green, ts_utc='2026-12-06T00:00:00+00:00', failures=1),
+                               nightly)
+        args = timing._parse_args(['--select', 'x'])
+        spec = {'weights_from': nightly}
+        self.assertEqual(timing._selection_history(args, spec)[0]['ts_utc'],
+                         '2026-12-05T00:00:00+00:00')
+        timing._append_history(dict(green, ts_utc='2026-12-07T00:00:00+00:00'), self.full)
+        self.assertEqual(timing._selection_history(args, spec)[-1]['ts_utc'],
+                         '2026-12-07T00:00:00+00:00')
+        self.assertEqual(len(timing._selection_history(args, {'weights_from': ''})), 2)
+        gone = {'weights_from': os.path.join(self.tmp, 'no', 'such.jsonl')}
+        self.assertEqual(len(timing._selection_history(args, gone)), 2)
+        self.assertEqual(len(timing._selection_history(args, {'weights_from': self.tmp})), 2,
+                         'a history that cannot be read is as good as none')
 
     def test_all_runs_the_first_part_then_the_whole_suite(self):
         self.run_select({'all': True, 'first': ['tests.test_e']})

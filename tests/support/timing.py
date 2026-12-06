@@ -94,9 +94,10 @@ CAPTURE_PREFIX = 'scenario_'
 SELECTED_HISTORY_PATH = os.path.join(_REPO, 'tests', '.timing_selected.jsonl')
 FULL_TIER = '0-2'
 SELECTED_TIER = 'selected'
-# A selection that is this share of the suite's measured time runs the whole suite instead:
-# the saving is small, and a whole run leaves a record the baseline can use.
-PROMOTE_SHARE = 0.6
+# What a selected run prints when its time budget left modules out; the close-out lifts the
+# line into its own block (dev/changelog/1907).
+SELECT_PREFIX = '[TEST-SELECT]'
+LEFT_OUT_NAME = 'left-out.txt'
 FAILED_MODULE_RE = re.compile(r'\b(tests\.test_\w+)')
 
 # Rolling-baseline tolerance: flag a run that exceeds the recent median by more than this.
@@ -705,19 +706,17 @@ def _module_weights(modules, history):
     (brand new, or renamed) gets the mean, which is a better guess than zero - zero would
     pile every new module into one shard.
 
-    These are relative weights, not predictions. A record from a sharded run carries per-test
-    times inflated by contention (~1.6x on this box), so the absolute planned-load figures
-    printed at the start of a run read high after the first parallel record lands. Packing
-    only ever compares weights against each other, so that scales out.
+    A record from a sharded run carries per-test times inflated by contention (~1.6x on this
+    box), so the absolute planned-load figures printed at the start of a run read high after
+    the first parallel record lands. Packing only ever compares weights against each other,
+    so that scales out. A selected run's time budget reads them as seconds, and divides by
+    the shard count of the record they came from (`_within_budget`): a record's module times
+    sum to its wall clock times its shards.
     """
-    charged = {}
-    for record in reversed(history):
-        # A whole-suite record only: a selected run's record holds a few modules, and every
-        # other module would fall back to the mean.
-        if (record.get('failures', 0) == 0 and record.get('errors', 0) == 0
-                and record.get('tier', FULL_TIER) == FULL_TIER):
-            charged = _charged(record)
-            break
+    # A whole-suite record only: a selected run's record holds a few modules, and every
+    # other module would fall back to the mean.
+    record = _newest_green_full(history)
+    charged = _charged(record) if record else {}
     if not charged:
         return {m: 1.0 for m in modules}
 
@@ -1029,9 +1028,12 @@ def _parse_args(argv):
                         'with or without its scenario_ prefix')
     p.add_argument('--select', metavar='FILE',
                    help='run the modules a JSON file names ({"first": [...], "modules": [...], '
-                        '"all": bool, "why": "..."}): "first" and the modules the last red run '
-                        'on this commit named, then the rest, stopping when the first part is '
-                        'red. Recorded apart from the whole suite (tests/.timing_selected.jsonl)')
+                        '"all": bool, "why": "...", "budget_s": N, "weights_from": PATH}): '
+                        '"first" and the modules the last red run on this commit named, then '
+                        'the rest in the order given, stopping when the first part is red or '
+                        'when the estimated wall time passes "budget_s" (the modules left out '
+                        'are counted on the status line, which says "covered_by" covers them). '
+                        'Recorded apart from the whole suite (tests/.timing_selected.jsonl)')
     p.add_argument('--map', metavar='PATH',
                    help='run the whole suite and write to PATH which repo files each test '
                         'module read (tests/support/testmap.py)')
@@ -1322,8 +1324,76 @@ def _read_select(path):
         raise SystemExit(f'{STATUS_PREFIX} FATAL --select {path} could not be read ({e})')
     if not isinstance(spec, dict):
         raise SystemExit(f'{STATUS_PREFIX} FATAL --select {path} is not a JSON object')
+    budget = spec.get('budget_s')
     return {'all': bool(spec.get('all')), 'first': list(spec.get('first') or []),
-            'modules': list(spec.get('modules') or []), 'why': str(spec.get('why') or '')}
+            'modules': list(spec.get('modules') or []), 'why': str(spec.get('why') or ''),
+            'budget_s': float(budget) if isinstance(budget, (int, float)) and budget > 0 else None,
+            'weights_from': str(spec.get('weights_from') or ''),
+            'covered_by': str(spec.get('covered_by') or 'the next run of the whole suite')}
+
+
+def _newest_green_full(history):
+    for record in reversed(history):
+        if (record.get('failures', 0) == 0 and record.get('errors', 0) == 0
+                and record.get('tier', FULL_TIER) == FULL_TIER):
+            return record
+    return None
+
+
+def _selection_history(args, spec):
+    """The whole-suite history a selected run takes its module weights from: this checkout's,
+    or the one the spec names when its newest green run is the newer of the two. A checkout
+    that runs only selections appends nothing to its own. A named history that cannot be read
+    is as good as none."""
+    own = _load_history(_history_path(args))
+    try:
+        other = _load_history(spec['weights_from']) if spec['weights_from'] else []
+    except OSError:
+        other = []
+    a, b = _newest_green_full(own), _newest_green_full(other)
+    if b and (not a or b.get('ts_utc', '') > a.get('ts_utc', '')):
+        return other
+    return own
+
+
+def _within_budget(first, rest, weights, jobs, budget):
+    """(kept, left, seconds): the head of `rest`, in the order given, that fits `budget`
+    seconds of estimated wall time beside the first part, what it leaves, and the estimate
+    for the whole selection. The first part always runs, and a run with no first part runs
+    at least the head of the list, so a budget never leaves a run with nothing in it. `jobs`
+    is the shard count of the record the weights came from: its module times sum to its
+    wall clock times that."""
+    def wall(mods):
+        return sum(weights.get(m, 0.0) for m in mods) / max(1, jobs)
+
+    whole = wall(first) + wall(rest)
+    if budget is None or whole <= budget:
+        return list(rest), [], whole
+    spent, kept = wall(first), []
+    for i, mod in enumerate(rest):
+        spent += wall([mod])
+        if spent > budget and (first or kept):
+            return kept, list(rest[i:]), whole
+        kept.append(mod)
+    return kept, [], whole
+
+
+def _note_left_out(left, kept, whole_s, budget, log_dir, covered_by):
+    """The sentence a budgeted run carries about what it did not run, printed as its own
+    line too. The names go beside the run's logs: a count on the line, never a silent cut."""
+    where = ''
+    if log_dir:
+        try:
+            with open(os.path.join(log_dir, LEFT_OUT_NAME), 'w', encoding='utf-8') as fh:
+                fh.write('\n'.join(left) + '\n')
+            where = f', named in {os.path.relpath(log_dir, _REPO)}/{LEFT_OUT_NAME}'
+        except OSError as e:
+            where = f' (their names could not be written: {e})'
+    note = (f'{len(left)} more module(s) read what changed and were left to {covered_by}: '
+            f'the selection is about {whole_s / 60:.0f} min against a budget of '
+            f'{budget / 60:.0f}, so the {kept} most direct ran{where}')
+    print(f'{SELECT_PREFIX} INFO {note}', file=sys.stderr, flush=True)
+    return note
 
 
 def _merge_phases(a, b):
@@ -1339,20 +1409,25 @@ def _merge_phases(a, b):
     return out
 
 
-def _selected_line(record, n_modules, n_all, why, first, stopped):
+def _selected_line(record, n_modules, n_all, why, first, stopped, left_note=''):
     total = record['total_wall']
     text = (f"{STATUS_PREFIX} INFO selected run: {record['test_count']} tests from {n_modules} "
             f"of {n_all} modules in {total:.1f}s{_facts_text(record)}")
     if first:
         text += f"; {first} run first{' and were red, so the rest did not run' if stopped else ''}"
+    if left_note:
+        text += f'; {left_note}'
     return text + f" - {why}; a selected run is not judged against the whole suite's baseline"
 
 
 def _run_selected(args, jobs, log_dir):
     """`--select`: the first part (the spec's own and the last red run's modules), then the
     rest, as one record in the selected history. A first part that is red ends the run: the
-    rest would only take minutes to say nothing new. A selection that is most of the suite's
-    measured time, or `all`, runs the whole suite after the first part instead."""
+    rest would only take minutes to say nothing new. A selection over the spec's time budget
+    runs the head of its list and says how many modules it left out, however much of the
+    suite it is. Only `all` runs the whole suite (after the first part): the caller had no
+    selection to make. With no green whole-suite record there is nothing to estimate from,
+    so the budget is not applied and the run says so."""
     spec = _read_select(args.select)
     modules = _discover_modules()
     known = set(modules)
@@ -1363,10 +1438,20 @@ def _run_selected(args, jobs, log_dir):
     commit, _dirty = _git_info()
     red = _last_red_modules(commit) & known
     first = sorted(set(spec['first']) | red)
-    weights = _module_weights(modules, _load_history(_history_path(args)))
-    chosen = set(first) | set(spec['modules'])
-    share = sum(weights[m] for m in chosen) / (sum(weights.values()) or 1.0)
-    promote = spec['all'] or share >= PROMOTE_SHARE
+    history = _selection_history(args, spec)
+    measured = _newest_green_full(history)
+    weights = _module_weights(modules, history)
+    in_first = set(first)
+    ordered = [m for m in dict.fromkeys(spec['modules']) if m not in in_first]
+    budget = spec['budget_s'] if measured else None
+    unmeasured_note = ''
+    if spec['budget_s'] and not measured and not spec['all']:
+        unmeasured_note = ('no green run of the whole suite is recorded to estimate from, so '
+                           'the time budget was not applied and every selected module ran')
+        print(f'{SELECT_PREFIX} INFO {unmeasured_note}', file=sys.stderr, flush=True)
+    rest, left, whole_s = _within_budget(first, ordered, weights,
+                                         _jobs_of(measured) if measured else jobs, budget)
+    chosen = in_first | set(rest)
     why = spec['why'] or 'selected'
 
     started_utc = datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -1393,14 +1478,13 @@ def _run_selected(args, jobs, log_dir):
             _report(line, merged['failed_ids'], log_dir)
             return 1
 
-    if promote:
-        reason = ('asked for the whole suite' if spec['all'] else
-                  f'the selection is {share * 100:.0f}% of the suite\'s measured time')
-        print(f'{STATUS_PREFIX} running the whole suite: {reason} ({why})',
+    if spec['all']:
+        print(f'{STATUS_PREFIX} running the whole suite: there was no selection to make ({why})',
               file=sys.stderr, flush=True)
         return _run_full(args, jobs, log_dir)
 
-    rest = sorted(chosen - set(first))
+    left_note = (_note_left_out(left, len(chosen), whole_s, budget, log_dir,
+                                spec['covered_by']) if left else unmeasured_note)
     if rest:
         shards, load = _pack_shards(rest, min(jobs, len(rest)), weights)
         print(f'{STATUS_PREFIX} {len(rest)} selected modules over {len(shards)} shards, '
@@ -1411,7 +1495,9 @@ def _run_selected(args, jobs, log_dir):
         raise SystemExit(f'{STATUS_PREFIX} FATAL --select named no modules to run')
     record = _measure(started_utc, cpu_before, merged)
     record.update(tier=SELECTED_TIER, jobs=min(jobs, len(chosen)), modules=len(chosen))
-    line = _selected_line(record, len(chosen), len(modules), why, len(first), False)
+    if left:
+        record.update(left_out=len(left), budget_s=budget)
+    line = _selected_line(record, len(chosen), len(modules), why, len(first), False, left_note)
     try:
         _append_history(record, SELECTED_HISTORY_PATH)
     except OSError as e:
