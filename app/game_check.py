@@ -1244,7 +1244,10 @@ class Summary:
     stopped before it finished), so the three always add up to `carrying`. `quality` is the
     league's recording quality over the copies (game_quality.Verdict), `at` how many streams that
     work have a working copy that measured the format it lands on, `best` the largest picture
-    among the copies that work, and `health` the best health score among them."""
+    among the copies that work, and `health` the best health score among them. `at_start` says
+    nothing carries the game now and the streams are those that carried it at its start
+    (sports_match.carried_at_start()), the channels a check of it then reaches (event_walk(),
+    dev/changelog/1899); `carrying` counts those."""
     carrying: int
     works: int
     failed: int
@@ -1253,6 +1256,7 @@ class Summary:
     at: int = 0
     best: Optional[tuple] = None
     health: Optional[int] = None
+    at_start: bool = False
 
     @property
     def checked(self) -> int:
@@ -1267,17 +1271,23 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     """{event id: Summary} for every game in `events` that channels carry, read for all of them
     together: the carrying channels, the channels, their latest tests and their leagues in one
     query each, and the bitrate window once when a league's recording quality ranks on bitrate.
-    The quality is judged per game in memory, as the channel list judges it (_list_verdicts())."""
+    The quality is judged per game in memory, as the channel list judges it (_list_verdicts()).
+    A game that started and that nothing carries now is summed over the channels that carried it
+    at its start (Summary.at_start), one more query for every such game together."""
     from . import db
     from .channel_groups import effective_score, format_key
     from .database import TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, Channel, SportsLeague
     from .game_quality import Choice, judge, load_window
     from .test_lookup import latest_tests_by_channel
     from .duplicate_streams import stream_keys
-    from .sports_match import carrying_channels
+    from .sports_match import carried_at_start, carrying_channels
     from .sports_times import SIDE_RECORD, Rules
     events = [e for e in events if e is not None]
     carried = carrying_channels([e.id for e in events], now)
+    over = [e.id for e in events if e.id not in carried and (began := e.guide_start or e.start_at) is not None
+            and began < now]
+    at_start = carried_at_start(over)
+    carried.update(at_start)
     ids = sorted(set().union(*carried.values())) if carried else []
     if not ids:
         return {}
@@ -1315,7 +1325,8 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
             carrying=len({stream_of.get(c.id, c.id) for c in mine}), works=len(working),
             failed=len(checked - working),
             newest=max((t.test_ended_at for _c, t in done), default=None), quality=verdict,
-            at=len(at_format), best=max(keys, key=_picture, default=None), health=max(scores, default=None))
+            at=len(at_format), best=max(keys, key=_picture, default=None), health=max(scores, default=None),
+            at_start=e.id in at_start)
     return out
 
 

@@ -690,7 +690,9 @@
         parts.push(`<p class="sp-intro">Every channel whose guide listing names this ${escHtml(data.one)}: <strong>${counted(data.every, 'channel')}</strong>, each counted once under the first of these it fits. Copies of one stream on several of your accounts are one channel, with a pill for each account.</p>`);
         data.sections.forEach((sec, i) => {
           if (i && !sec.count) return;
-          const lead = i === 0 && sec.count
+          // The summary sits on the section its channels come from: carrying, or aired for a game
+          // nothing carries now (sports_view.listings_view()).
+          const lead = data.summary && sec.kind === data.summary_kind && sec.count
             ? `<div class="sp-kind-sum">${summaryHtml(data.summary)}<button class="btn btn-sm" data-channels="${eventId}">Channel list ${icon('forward')}</button></div>` : '';
           parts.push(`<section class="sp-kind" data-kind="${sec.kind}"><h3 class="sp-h3">${escHtml(sec.title)} <span class="cnt">${nf(sec.count)}</span></h3>
             <p class="sp-intro sp-faint">${escHtml(sec.intro)}</p>${lead}
