@@ -98,6 +98,11 @@ SELECTED_TIER = 'selected'
 # line into its own block (dev/changelog/1907).
 SELECT_PREFIX = '[TEST-SELECT]'
 LEFT_OUT_NAME = 'left-out.txt'
+# A tree scan the spec names (`scans`) joins the first part when the newest green whole run
+# charged it no more than this. The commonest red run was a whole-tree invariant the change
+# broke, and those take a few seconds; a scan heavier than this would hold the other shards idle at the end
+# of the first part on every green run to save minutes on a rare red one (dev/changelog/1909).
+SCAN_FIRST_MAX_S = 15.0
 FAILED_MODULE_RE = re.compile(r'\b(tests\.test_\w+)')
 
 # Rolling-baseline tolerance: flag a run that exceeds the recent median by more than this.
@@ -1028,8 +1033,9 @@ def _parse_args(argv):
                         'with or without its scenario_ prefix')
     p.add_argument('--select', metavar='FILE',
                    help='run the modules a JSON file names ({"first": [...], "modules": [...], '
-                        '"all": bool, "why": "...", "budget_s": N, "weights_from": PATH}): '
-                        '"first" and the modules the last red run on this commit named, then '
+                        '"scans": [...], "all": bool, "why": "...", "budget_s": N, '
+                        '"weights_from": PATH}): "first", the modules the last red run on this '
+                        'commit named and the "scans" a measured run says are cheap, then '
                         'the rest in the order given, stopping when the first part is red or '
                         'when the estimated wall time passes "budget_s" (the modules left out '
                         'are counted on the status line, which says "covered_by" covers them). '
@@ -1328,6 +1334,7 @@ def _read_select(path):
         raise SystemExit(f'{STATUS_PREFIX} FATAL --select {path} is not a JSON object')
     budget = spec.get('budget_s')
     return {'all': bool(spec.get('all')), 'first': list(spec.get('first') or []),
+            'scans': list(spec.get('scans') or []),
             'modules': list(spec.get('modules') or []), 'why': str(spec.get('why') or ''),
             'budget_s': float(budget) if isinstance(budget, (int, float)) and budget > 0 else None,
             'weights_from': str(spec.get('weights_from') or ''),
@@ -1464,9 +1471,10 @@ def _selected_line(record, n_modules, n_all, why, first, stopped, left_note='', 
 
 
 def _run_selected(args, jobs, log_dir):
-    """`--select`: the first part (the spec's own and the last red run's modules), then the
-    rest, as one record in the selected history. A first part that is red ends the run: the
-    rest would only take minutes to say nothing new. A selection over the spec's time budget
+    """`--select`: the first part (the spec's own, the last red run's modules and the spec's
+    tree scans under SCAN_FIRST_MAX_S), then the rest, as one record in the selected
+    history. A first part that is red ends the run: the rest would only take minutes to say
+    nothing new. A selection over the spec's time budget
     runs the head of its list and says how many modules it left out, however much of the
     suite it is. Only `all` runs the whole suite (after the first part): the caller had no
     selection to make. With no green whole-suite record there is nothing to estimate from,
@@ -1489,6 +1497,11 @@ def _run_selected(args, jobs, log_dir):
     history = _selection_history(args, spec)
     measured = _newest_green_full(history)
     weights = _module_weights(modules, history)
+    # Unmeasured, every weight is the same guess and none of them says a scan is cheap.
+    selected = set(spec['modules'])
+    scans = {m for m in spec['scans'] if m in selected
+             and weights.get(m, 0.0) <= SCAN_FIRST_MAX_S} if measured else set()
+    first = sorted(set(first) | scans)
     in_first = set(first)
     ordered = [m for m in dict.fromkeys(spec['modules']) if m not in in_first]
     budget = spec['budget_s'] if measured else None
@@ -1514,8 +1527,11 @@ def _run_selected(args, jobs, log_dir):
         what = []
         if red:
             what.append(f'{len(red)} the last red run named')
-        if set(first) - red:
-            what.append(f'{len(set(first) - red)} changed')
+        changed = set(first) & set(spec['first'])
+        if changed - red:
+            what.append(f'{len(changed - red)} changed')
+        if set(first) - red - changed:
+            what.append(f'{len(set(first) - red - changed)} cheap that list a changed folder')
         print(f'{STATUS_PREFIX} first: {len(first)} module(s) ({", ".join(what)})',
               file=sys.stderr, flush=True)
         shards, _load = _pack_shards(first, min(jobs, len(first)), weights)

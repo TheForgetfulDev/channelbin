@@ -1242,6 +1242,43 @@ class SelectedRunTests(unittest.TestCase):
         self.run_select({'modules': ['tests.test_b', 'tests.test_c']})
         self.assertEqual(self.runs, [['tests.test_c'], ['tests.test_b']])
 
+    def test_a_cheap_tree_scan_runs_in_the_first_part(self):
+        """The commonest red close-out from 2026-11-28 to 12-06 (15 of 37) was a whole-tree
+        invariant the change broke, a few seconds of work found minutes in (dev/changelog/1909)."""
+        self.measured()
+        self.weights = {'tests.test_a': 2.0, 'tests.test_b': 300.0, 'tests.test_c': 5.0}
+        self.run_select({'modules': ['tests.test_a', 'tests.test_b', 'tests.test_c'],
+                         'scans': ['tests.test_c']})
+        self.assertEqual(self.runs, [['tests.test_c'], ['tests.test_a', 'tests.test_b']])
+        self.assertIn('first: 1 module(s) (1 cheap that list a changed folder)',
+                      self.err.getvalue())
+
+    def test_a_red_tree_scan_ends_the_run_before_the_rest(self):
+        self.measured()
+        self.weights = {'tests.test_a': 2.0, 'tests.test_b': 300.0, 'tests.test_c': 5.0}
+        self.red = {'tests.test_c'}
+        code = self.run_select({'modules': ['tests.test_a', 'tests.test_b', 'tests.test_c'],
+                                'scans': ['tests.test_c']})
+        self.assertEqual((code, self.runs), (1, [['tests.test_c']]))
+        self.assertIn('were red, so the rest did not run', self.err.getvalue())
+
+    def test_a_heavy_tree_scan_stays_with_the_rest(self):
+        self.measured()
+        heavy = timing.SCAN_FIRST_MAX_S + 1
+        self.weights = {'tests.test_a': 2.0, 'tests.test_c': heavy}
+        self.run_select({'modules': ['tests.test_a', 'tests.test_c'], 'scans': ['tests.test_c']})
+        self.assertEqual(self.runs, [['tests.test_a', 'tests.test_c']])
+
+    def test_with_no_green_whole_run_no_scan_is_called_cheap(self):
+        """Unmeasured, every weight is the same guess of 1.0."""
+        self.run_select({'modules': ['tests.test_a', 'tests.test_c'], 'scans': ['tests.test_c']})
+        self.assertEqual(self.runs, [['tests.test_a', 'tests.test_c']])
+
+    def test_a_scan_the_selection_does_not_owe_is_not_run(self):
+        self.measured()
+        self.run_select({'modules': ['tests.test_a'], 'scans': ['tests.test_c']})
+        self.assertEqual(self.runs, [['tests.test_a']])
+
     def test_a_selection_inside_its_budget_leaves_nothing_out_and_says_nothing(self):
         self.measured()
         self.run_select({'modules': self.MODULES, 'budget_s': 480})

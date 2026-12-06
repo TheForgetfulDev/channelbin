@@ -16,8 +16,9 @@
 #                               tests/test_capture_smoke.py is the short set the default run
 #                               does carry (DESIGN-simulator.md §4, dev/changelog/1223).
 #   ./run_tests.sh --select FILE   Only the modules a JSON file names, the ones it lists as
-#                               "first" (and the ones the last red run on this commit named)
-#                               before the rest, stopping when those are red. With a
+#                               "first" (with the ones the last red run on this commit named,
+#                               and the "scans" a green whole run measured as cheap) before
+#                               the rest, stopping when those are red. With a
 #                               "budget_s" in the file, the rest run in the order given until
 #                               the estimated time is used up, and the status line counts the
 #                               modules left out. Recorded in the untracked
