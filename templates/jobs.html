@@ -110,7 +110,7 @@
           <td data-label="Job name">
             <div class="jb-name">
               <span class="jb-dot {{ job.overlap }} tip-plain"
-                    data-tip="{% if job.get('overlap_probe') %}Not compared&#10;A quick check that takes a moment and never gets in another job's way.{% elif job.overlap == 'red' %}Overlaps another job&#10;This job runs at the same time as at least one other.{% elif job.overlap == 'yellow' %}Runs close to another job&#10;Another job starts within 5 minutes of this one.{% else %}No conflict&#10;Nothing else is scheduled near this job.{% endif %}"></span>
+                    data-tip="{% if job.get('overlap_waiting') %}Not compared&#10;It waits for the tester and starts as soon as it is free, so it has no time of its own to compare.{% elif job.get('overlap_probe') %}Not compared&#10;A quick check that takes a moment and never gets in another job's way.{% elif job.overlap == 'red' %}Overlaps another job&#10;This job runs at the same time as at least one other.{% elif job.overlap == 'yellow' %}Runs close to another job&#10;Another job starts within 5 minutes of this one.{% else %}No conflict&#10;Nothing else is scheduled near this job.{% endif %}"></span>
               {{ job.display_name }}
             </div>
             {% if job.get('what') %}<div class="jb-what">{{ job.what }}</div>{% endif %}
@@ -122,6 +122,7 @@
             {% elif job.type == 'active' %}{{ m.status_badge('b-warn', 'Active') }}
             {% elif job.type == 'on_event' %}{{ m.status_badge('b-paused', 'Per Recording') }}
             {% elif job.type == 'one_off' %}{{ m.status_badge('b-done', 'One-off') }}
+            {% elif job.type == 'waiting' %}{{ m.status_badge('b-auto', 'Waiting') }}
             {% else %}{{ m.status_badge('b-abort', job.type) }}
             {% endif %}
           </td>
@@ -170,7 +171,7 @@
                 {% if job.get('cancel_url') %}
                 <div class="sep"></div>
                 <button class="menu-item danger" data-act="cancel" data-url="{{ job.cancel_url }}"
-                        data-name="{{ job.display_name }}">Cancel scheduled run</button>
+                        data-name="{{ job.display_name }}"{% if job.get('cancel_waiting') %} data-waiting="1">Cancel waiting run{% else %}>Cancel scheduled run{% endif %}</button>
                 {% endif %}
               </div>
             </span>

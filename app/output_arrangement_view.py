@@ -662,7 +662,7 @@ def _check_view(cat, dyn, cfg: dict, ctx: dict) -> dict:
     """The Health check card of a dynamic category (17.8, 17.14): its schedule, its estimate,
     how its last run went and what it can be asked to do now. None when the category has no
     check, which the card says. A fixed number of queries."""
-    from . import check_owner, dynamic_categories
+    from . import check_line, check_owner, dynamic_categories
     from .channel_tester import get_status, health_check_profile_payload
     from .check_window import format_window_label
     from .database import HealthCheckProfile
@@ -687,7 +687,8 @@ def _check_view(cat, dyn, cfg: dict, ctx: dict) -> dict:
         'last_full': format_local(job.last_full_run_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
         'progress': ({'done': live.get('completed_channels', 0), 'total': live.get('total_channels', 0),
                       'channel': live.get('current_channel_name') or ''} if live else None),
-        'busy_with_other': bool(tester.get('is_running')) and live is None,
+        # A run of it waiting for the tester (app/check_line.py), beside `state`, never one of them.
+        'waiting': check_line.page_view(check_line.for_job(job.id)),
     }
 
 

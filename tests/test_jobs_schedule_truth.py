@@ -98,6 +98,7 @@ SAMPLE_IDS = {
     ('schedule_unarmed_start_check', 'UNARMED_START_JOB_ID'): ['recording_start_check'],
     ('schedule_account_stats_fold', "'account_stats_fold'"): ['account_stats_fold'],
     ('schedule_stream_check', 'stream_check_job_id(check_id)'): ['stream_check_{chk}'],
+    ('schedule_check_line_retry', 'CHECK_LINE_RETRY_JOB_ID'): ['check_line_retry'],
 }
 
 
@@ -168,6 +169,9 @@ class EveryScheduledJobIsNamedTests(unittest.TestCase):
         # is named for its state, so those ids are not rows of their own.
         on_recording_rows = {f'stop_{rec.id}', f'precheck_{rec.id}', f'gamecheck_{rec.id}', f'retry_{rec.id}',
                              f'stop_{live.id}', f'resume_{live.id}'}
+        # The health check line asking itself again is no row: the waiting runs are, and each
+        # says what it waits for (app/check_line.py, dev/changelog/1900).
+        on_recording_rows.add('check_line_retry')
         self.assertIn(f'active_{live.id}', row_ids)
         for job_id in sorted(ids - on_recording_rows):
             self.assertIn(job_id, row_ids, f'{job_id} has no row on /jobs')

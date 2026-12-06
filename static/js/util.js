@@ -1523,6 +1523,59 @@ function confirmModal({ title, message, consequence = '', list = null, confirmLa
   });
 }
 
+/* A health check refused because the tester is busy (a 409 carrying `can_wait`, from
+   routes/channel_tests.py::busy_refusal()): say what holds the tester and offer to wait in line
+   (app/check_line.py, dev/changelog/1900). `resend()` sends the same request again with
+   `wait: true` and returns its promise; `done(res)` runs once it is answered, with the server's
+   answer (`res.waiting` when the run went into line, else it started). Returns false, doing
+   nothing, for any other error, so a caller writes `if (offerCheckWait(...)) return;` ahead of
+   its own error handling. */
+function offerCheckWait(err, resend, done) {
+  if (!(err && err.status === 409 && err.data && err.data.can_wait)) return false;
+  buildModal({
+    title: 'A health check is running',
+    body: `<p>${escHtml(err.data.error || err.message)}</p>` +
+      '<p>Yours can wait in line and start by itself as soon as the tester is free. Until then it ' +
+      'shows on this check\'s page and on the Jobs page, where you can cancel it.</p>',
+    footer: [
+      { label: 'Cancel', class: 'btn' },
+      {
+        label: 'Wait and run it after',
+        class: 'btn btn-primary',
+        onClick: (close) => {
+          close();
+          resend()
+            .then((res) => done(res || {}))
+            .catch((e) => showToast(`Could not put it in line: ${e.message}`, { type: 'error' }));
+        },
+      },
+    ],
+  });
+  return true;
+}
+
+/* Cancel on a health check that waits for the tester (the check_waiting macro's button, a Jobs
+   page row): asks first, then POSTs `url` and runs `done()`. */
+function cancelCheckWait(url, done) {
+  buildModal({
+    title: 'Cancel the waiting run',
+    body: '<p>It leaves the line and does not run. The health check itself is kept as it is.</p>',
+    footer: [
+      { label: 'Keep it waiting', class: 'btn' },
+      {
+        label: 'Cancel the run',
+        class: 'btn btn-danger',
+        onClick: (close) => {
+          close();
+          jsonFetch(url, { method: 'POST' })
+            .then(() => done())
+            .catch((e) => showToast(`Could not cancel it: ${e.message}`, { type: 'error' }));
+        },
+      },
+    ],
+  });
+}
+
 /* The one "this stream is already a guide row" question, asked before Add to Guide gives a
    channel its own row when another row of its stream - the same URL, or the same provider
    stream on another account - is already in the guide. Two rows of one stream stay allowed:

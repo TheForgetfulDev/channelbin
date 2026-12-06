@@ -199,7 +199,8 @@ class RunOnDemandTestJobBusyTests(unittest.TestCase):
     It raised a JOB_SKIPPED alert until dev/changelog/928. The log is the right home and
     always was: this is the health-check subsystem reporting on itself, and unlike
     last_skip_reason (which belongs to the run actually going) a log line can name a
-    different job without giving one field two meanings."""
+    different job without giving one field two meanings. Since dev/changelog/1900 the run
+    waits in line rather than being skipped, and the line says that, naming both the same way."""
 
     def setUp(self):
         self.t = make_test_app()
@@ -218,7 +219,7 @@ class RunOnDemandTestJobBusyTests(unittest.TestCase):
 
     def _skip_log(self):
         return [e['msg'] for e in channel_tester.get_status()['logs']
-                if 'Run skipped' in e['msg']]
+                if 'is waiting in line' in e['msg']]
 
     def test_busy_job_skip_names_both_jobs_and_does_not_run(self):
         running_job = seed.make_test_job(name='Running Job', channels=[self.channel],
@@ -304,7 +305,10 @@ class ManualRunNowGuardTests(unittest.TestCase):
         return mock.patch('app.channel_tester.imminent_recording_conflict', return_value=None)
 
     def _post(self, url, **json_body):
-        with mock.patch('app.channel_tester.run_on_demand_test_job') as run_spy:
+        # The route hands the run a tester it already claimed (dev/changelog/1900); the stand-in
+        # gives it back as the run's own end would.
+        with mock.patch('app.channel_tester.run_on_demand_test_job',
+                        side_effect=lambda *a, **k: channel_tester._end_run()) as run_spy:
             resp = self.t.client.post(url, json=json_body)
             _join_test_threads()
         return resp, run_spy

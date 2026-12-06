@@ -9,8 +9,8 @@ from datetime import datetime
 from flask import Blueprint, render_template, request, jsonify, url_for, abort
 from sqlalchemy.orm import selectinload
 
-from .. import (db, health_bands, channel_hiding, duplicate_streams, dynamic_categories, history_filter, output_feed,
-                pip_channels)
+from .. import (db, health_bands, channel_hiding, check_line, duplicate_streams, dynamic_categories, history_filter,
+                output_feed, pip_channels)
 from ..database import (
     Channel, ChannelGroup, ChannelGroupMember, ChannelEvent, ChannelTest, Tag,
     Recording, RecordingEvent, RecordingProfile, HealthCheckProfile, OnDemandTestJob,
@@ -1827,6 +1827,9 @@ def build_group_detail_context(group):
         # Preview plays the group as the IPTV output would, offered there or not (dev/changelog/1645).
         'preview_feed_id': output_feed.feed_id_for_group(group.id) if is_stored and records else None,
         'bar_state': _action_bar_state(job, tester_status),
+        # A run of this check waiting for the tester (app/check_line.py) - beside bar_state, never
+        # one of its states: a check that completed can have a run waiting, as can a scheduled one.
+        'check_waiting': check_line.page_view(check_line.for_job(job.id)) if job is not None else None,
         'is_system': group.is_system,
         'payload': payload,
         'group_format': group_format,

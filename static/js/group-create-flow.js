@@ -429,7 +429,8 @@ function openGroupCreateFlow(opts) {
           ? `Group ${link} created with ${picked.length} channels. Its health check is `
             + 'not scheduled - start it whenever you want from the group\'s page.'
           : `Group ${link} created with ${picked.length} channels, and a health check `
-            + `${action === 'start' ? 'is running now' : 'on the schedule you set'}.`)
+            + `${action !== 'start' ? 'on the schedule you set.'
+              : (data.waiting ? `waiting to run. ${escHtml(data.waiting_message.replace(/^Waiting to run\. /, ''))}` : 'is running now.')}`)
           + (game && delOn ? ` It is deleted ${escHtml(cgWhen(tzInputValueToDate(delAt, displayTz())))}, with its health check.` : '');
       },
       // The selection deliberately survives: you are back where you were, with the same

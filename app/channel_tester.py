@@ -321,11 +321,15 @@ def health_check_signature() -> dict:
       RUNNING job ids             a check's own status, written just after the tester
                                   starts and just before it stops - without it a render in
                                   either gap shows the wrong chip and nothing moves after
-    Two in-memory reads and two small queries (a primary-key max and a scan of the
-    one-per-group jobs table), on every nav poll of every page."""
+      the check line's ids        a run put in line, cancelled or taken out as it starts
+                                  (app/check_line.py) - the Jobs page and a check's own page
+                                  show what waits
+    Two in-memory reads and three small queries (a primary-key max, a scan of the
+    one-per-group jobs table and one of the line, which is a handful of rows at most), on every
+    nav poll of every page."""
     from . import db
     from sqlalchemy import func
-    from .database import ChannelTest, OnDemandTestJob, OD_JOB_STATUS_RUNNING
+    from .database import CheckLineEntry, ChannelTest, OnDemandTestJob, OD_JOB_STATUS_RUNNING
     with _lock:
         s = _state
         busy = s.is_running
@@ -335,7 +339,9 @@ def health_check_signature() -> dict:
     running_jobs = [job_id for (job_id,) in db.session.query(OnDemandTestJob.id)
                     .filter(OnDemandTestJob.status == OD_JOB_STATUS_RUNNING)
                     .order_by(OnDemandTestJob.id)]
-    sig = '|'.join(str(p) for p in (*run, latest_test, ','.join(map(str, running_jobs))))
+    waiting = [entry_id for (entry_id,) in db.session.query(CheckLineEntry.id).order_by(CheckLineEntry.id)]
+    sig = '|'.join(str(p) for p in (*run, latest_test, ','.join(map(str, running_jobs)),
+                                    ','.join(map(str, waiting))))
     return {'sig': sig, 'busy': busy}
 
 
@@ -414,7 +420,7 @@ def _reset_run_state(job_id=None, run_kind='job', pre_check_recording_id=None, l
     _state.admission_ticket = admission.try_start(admission.KIND_TESTER, label)
 
 
-def _end_run():
+def _end_run(kick: bool = True):
     """End-of-run teardown: clear the run state and give the admission ticket back.
 
     Every path that ends a run goes through this rather than calling _state.clear()
@@ -427,6 +433,22 @@ def _end_run():
         _state.clear()
     admission.release(ticket)
     _note_check_ended()
+    # `kick=False` only from the line's own failed start, which must not start itself again
+    # over the entry it just failed on (app/check_line.py).
+    if kick:
+        _kick_check_line()
+
+
+def _kick_check_line():
+    """The tester is free: start the first health check waiting in line (app/check_line.py,
+    dev/changelog/1900). On a thread of its own, since this runs in every run's teardown and the
+    next run must not start inside the one that just ended. A failure to kick is logged; the line
+    is asked again when the next run ends and at startup."""
+    from .scheduler import kick_check_line
+    try:
+        kick_check_line()
+    except RuntimeError:
+        log.warning('Could not start the health check line after a run ended', exc_info=True)
 
 
 def _note_check_ended():
@@ -814,7 +836,7 @@ def imminent_recording_conflict() -> Optional[str]:
             'starting a health check run now may compete for the connection limit.')
 
 
-def _defer_run_past_recording(job_id: int, ct_cfg: dict, reason: str) -> None:
+def _defer_run_past_recording(job_id: int, ct_cfg: dict, reason: str) -> Optional[datetime]:
     """A recording blocks this scheduled run: queue one retry at the first gap long enough to
     finish it, and say so on the run log and the last-skip reason every other skip path here
     already writes to.
@@ -848,6 +870,41 @@ def _defer_run_past_recording(job_id: int, ct_cfg: dict, reason: str) -> None:
     with _lock:
         _state.last_skip_reason = detail
     _append_log('WARN', f'Run deferred - {detail}')
+    return retry_at
+
+
+def _running_snapshot() -> tuple:
+    """(run_kind, job id, pre-check recording id, stream-check account id) of the run holding
+    the tester: _describe_run()'s arguments. Must be called with _lock held."""
+    return (_state.run_kind, _state.current_job_id, _state.pre_check_recording_id,
+            _state.stream_check_account_id)
+
+
+def claim_for_job(job_id: int) -> Optional[tuple]:
+    """Take the tester for a run of health check `job_id`, deciding and registering under one
+    lock, or say what holds it: None once it is this job's, else _running_snapshot() of the run
+    that has it (describe_running() words it). A route claims before it answers, so "started" is
+    true when it is said and a start that loses the race is told so instead of being dropped
+    behind the answer (dev/changelog/1900). The claimed run is handed to
+    run_on_demand_test_job(claimed=True); a caller that cannot hand it over calls _end_run()."""
+    with _lock:
+        if _state.is_running:
+            return _running_snapshot()
+        _reset_run_state(job_id=job_id, label=f'health check job {job_id}')
+    return None
+
+
+def describe_running(running: tuple) -> str:
+    """claim_for_job()'s answer in words, as the subject of a sentence. Needs an app context."""
+    return _describe_run(*running)
+
+
+def running_words() -> Optional[str]:
+    """What the tester is busy with, as the subject of a sentence, or None when it is free.
+    Needs an app context."""
+    with _lock:
+        running = _running_snapshot() if _state.is_running else None
+    return _describe_run(*running) if running is not None else None
 
 
 def _describe_run(run_kind: str, job_id: Optional[int], pre_check_recording_id: Optional[int],
@@ -911,24 +968,63 @@ def _record_skipped_for_busy_tester(app, job_id: int, running_kind: str,
                         f'{running_desc} is already running')
 
 
-def _revert_job_status_after_busy_skip(app, job_id: int):
-    """Put a job row back to a resting status after its run was skipped for a busy tester.
+def _wait_in_line_for_busy_tester(app, job_id: int, running: tuple,
+                                  channel_id_subset: Optional[List[int]]):
+    """An unclaimed run found the tester busy with something else: it waits in line and starts
+    when the tester is free (app/check_line.py), rather than being skipped. Named on the run log
+    with what holds the tester. Called with _lock released."""
+    from .check_line import add_job
+    with app.app_context():
+        from . import db
+        from .database import OnDemandTestJob
+        job = db.session.get(OnDemandTestJob, job_id)
+        if job is None:
+            log.error('run_on_demand_test_job: job %d not found', job_id)
+            return
+        name = job.name
+        running_desc = _describe_run(*running)
+        # A scheduled fire keeps whatever schedule it has: nothing about waiting changes it.
+        add_job(job_id, channel_id_subset, keep_schedule=True)
+    log.info('Health check job %d is waiting in line - %s is using the tester', job_id, running_desc)
+    _append_log('WARN', f'Health check "{name}" is waiting in line: {running_desc} is using the '
+                        'tester. It starts by itself when the tester is free.')
 
-    Every manual entry point (start / resume / test-selected / restart / create) goes through
-    routes/channel_tests.py::_start_job_run, which commits status='RUNNING' and only then spawns
-    the thread. If that thread then loses the race for the tester, it returns from the busy
-    branch without ever reaching the try/finally that saves a final status, and the row stays
-    RUNNING with nothing behind it - recoverable only through the manual force-cancel route.
+
+def _drop_covered_line_entry(app, job_id: int):
+    """A run of a check's whole list has started: the same check waiting in line has nothing
+    left to do (check_line.covered_by_run()). Best-effort: the entry would only run the check once
+    more."""
+    from sqlalchemy.exc import SQLAlchemyError
+    from .check_line import covered_by_run
+    try:
+        with app.app_context():
+            covered_by_run(job_id)
+    except SQLAlchemyError:
+        log.warning('Could not take health check job %d out of the line as its run started', job_id,
+                    exc_info=True)
+
+
+def _revert_job_status_after_busy_skip(app, job_id: int, deferred_until: Optional[datetime] = None):
+    """Put a job row back to a resting status after a run that never tested anything.
+
+    Every manual entry point goes through routes/channel_tests.py::_start_job_run, which commits
+    status='RUNNING' and only then spawns the thread. A run that then steps aside (a recording
+    running or about to start) never reaches the save of a final status, and the row would stay
+    RUNNING with nothing behind it - recoverable only through the manual force-cancel route. A
+    row stranded RUNNING that reaches the busy branch is put back the same way.
 
     Reverting only a row that still reads RUNNING is what keeps a scheduled fire (whose row was
-    never set RUNNING) untouched. The caller additionally must not call this for the job that is
-    itself the busy run - see the call site.
+    never set RUNNING) untouched. The caller must not call this for the job that is itself the
+    busy run - see the call sites.
+
+    `deferred_until` is the retry a run that stepped aside armed: the row then reads SCHEDULED at
+    that time, which is what will happen, rather than CANCELLED over a run still to come.
     """
     with app.app_context():
         from . import db
         from .database import OnDemandTestJob
         from .db_utils import retry_on_locked
-        from .database import OD_JOB_STATUS_RUNNING
+        from .database import OD_JOB_STATUS_RUNNING, OD_JOB_STATUS_SCHEDULED
         from .scheduler import finalize_on_demand_job_status
 
         @retry_on_locked()
@@ -936,6 +1032,11 @@ def _revert_job_status_after_busy_skip(app, job_id: int):
             job = db.session.get(OnDemandTestJob, job_id)
             if job is None or job.status != OD_JOB_STATUS_RUNNING:
                 return None
+            if deferred_until is not None:
+                job.status = OD_JOB_STATUS_SCHEDULED
+                job.scheduled_start_time = deferred_until
+                db.session.commit()
+                return 'deferred', job.status
             kind = finalize_on_demand_job_status(job, False)
             new_status = job.status
             db.session.commit()
@@ -945,12 +1046,12 @@ def _revert_job_status_after_busy_skip(app, job_id: int):
 
     if result is not None:
         kind, new_status = result
-        log.warning('On-demand job %d was marked RUNNING by its manual start but the tester was '
-                    'already busy - reverted to %s (%s schedule)', job_id, new_status, kind)
+        log.warning('On-demand job %d was marked RUNNING by its manual start but its run tested '
+                    'nothing - reverted to %s (%s)', job_id, new_status, kind)
 
 
 def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[int]] = None,
-                            force: bool = False):
+                            force: bool = False, claimed: bool = False):
     """Test the channels of the job's owner (check_owner.run_channels: a group's stored
     membership in position order, the live in-guide+test_enabled set for the system 'TV Guide
     health check' group, which also honors channel_testing.skip_if_recording_active, or what a
@@ -959,6 +1060,11 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
     Called from a background thread. Only one run can be active at a time.
     channel_id_subset: if provided, only test channels whose IDs appear in this list
     (in the original channel order). Used by resume/restart routes.
+    claimed: the caller already holds the tester for this job (claim_for_job()) - every manual
+    route and the check line do, so what they told a person is what happens. Unclaimed callers
+    (a schedule's trigger, a deferral's retry, the window, startup) claim here, and one that
+    finds the tester busy waits in line (app/check_line.py) instead of being skipped, unless it
+    is this same check's own trigger firing while it runs (dev/changelog/1900).
     force: skips the imminent_recording_conflict() check below (DESIGN-concurrency.md 5.5).
     Manual routes set this after the user has already been warned and opted to proceed
     (same warn+force shape as accounts.sync_conflicts, 5.4); a scheduled fire never passes
@@ -971,24 +1077,19 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
     caused by nested app context teardowns (db.session.remove()) pulling out the
     connection that the outer context's session was using mid-loop.
     """
-    with _lock:
-        busy = _state.is_running
-        if busy:
-            running_kind = _state.run_kind
-            running_job_id = _state.current_job_id
-            running_pre_check_recording_id = _state.pre_check_recording_id
-        else:
-            _reset_run_state(job_id=job_id, label=f'health check job {job_id}')
-
-    if busy:
-        log.info('Channel test run already in progress - skipping on-demand job %d', job_id)
-        _record_skipped_for_busy_tester(app, job_id, running_kind, running_job_id,
-                                         running_pre_check_recording_id)
-        # Never for the job that IS the busy run: a recurring job's own trigger firing again
-        # mid-run lands here with running_job_id == job_id, and reverting then would take the
-        # live run's row out of RUNNING while it is still testing channels.
-        if running_job_id != job_id:
-            _revert_job_status_after_busy_skip(app, job_id)
+    running = None if claimed else claim_for_job(job_id)
+    if running is not None:
+        running_kind, running_job_id, running_pre_check_recording_id, _acct = running
+        if running_job_id == job_id and running_kind == 'job':
+            # This check's own trigger firing while it runs: the run it would start is the one
+            # going now, so it is skipped and its row is left alone - reverting it would take
+            # the live run's row out of RUNNING while it is still testing channels.
+            log.info('Health check job %d is already running - its trigger was skipped', job_id)
+            _record_skipped_for_busy_tester(app, job_id, running_kind, running_job_id,
+                                             running_pre_check_recording_id)
+            return
+        _wait_in_line_for_busy_tester(app, job_id, running, channel_id_subset)
+        _revert_job_status_after_busy_skip(app, job_id)
         return
 
     channels = []
@@ -997,9 +1098,12 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
     wait_sec = 180
     completed = False
     skipped = False
+    deferred_until = None
     loop_started = None
 
     try:
+        if channel_id_subset is None:
+            _drop_covered_line_entry(app, job_id)
         # ── Phase 1: load data, set RUNNING (short-lived context) ─────────────
         with app.app_context():
             from . import db
@@ -1032,7 +1136,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
             if active_rec is not None:
                 msg = 'A recording is currently in progress'
                 log.info('Deferring TV Guide health check run - %s', msg)
-                _defer_run_past_recording(job_id, ct_cfg, msg)
+                deferred_until = _defer_run_past_recording(job_id, ct_cfg, msg)
                 skipped = True
                 return
 
@@ -1040,7 +1144,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
                 conflict_reason = imminent_recording_conflict()
                 if conflict_reason:
                     log.info('Deferring on-demand job %d - %s', job_id, conflict_reason)
-                    _defer_run_past_recording(job_id, ct_cfg, conflict_reason)
+                    deferred_until = _defer_run_past_recording(job_id, ct_cfg, conflict_reason)
                     skipped = True
                     return
 
@@ -1095,6 +1199,12 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
         try:
             if not skipped:
                 _save_job_final_status(app, job_id, completed)
+            else:
+                # A manual start marks the row RUNNING before its thread runs; a run that then
+                # stepped aside (a recording running or about to start) never reaches the save
+                # above, and the row would stay RUNNING with nothing behind it. A scheduled
+                # fire's row was never RUNNING and is left as it is.
+                _revert_job_status_after_busy_skip(app, job_id, deferred_until)
         except Exception:
             log.exception('run_on_demand_test_job: failed to save final status for job %d', job_id)
         # In the `finally` on purpose: a run stopped, cancelled or aborted part-way still

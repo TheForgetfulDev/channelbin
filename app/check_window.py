@@ -222,13 +222,24 @@ def dispatch_tick(app):
             return
         job_id = jobs[0].id
 
+    # Claimed here, so a check that took the tester since the is_running() read above means this
+    # tick does nothing, as it always has, and the next tick asks again. An unclaimed run would
+    # wait in the health check line instead (app/check_line.py) and could start after the window
+    # closed (dev/changelog/1900).
+    if channel_tester.claim_for_job(job_id) is not None:
+        return
     import threading
-    threading.Thread(
-        target=channel_tester.run_on_demand_test_job,
-        args=(app, job_id),
-        daemon=True,
-        name=f'od-window-job-{job_id}',
-    ).start()
+    try:
+        threading.Thread(
+            target=channel_tester.run_on_demand_test_job,
+            args=(app, job_id),
+            kwargs={'claimed': True},
+            daemon=True,
+            name=f'od-window-job-{job_id}',
+        ).start()
+    except BaseException:
+        channel_tester._end_run()
+        raise
 
 
 def window_close(app):

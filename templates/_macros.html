@@ -393,3 +393,13 @@
 {%- set tip = "Preview.&#10;Plays it right here as an IPTV player gets it from ChannelBin, with its sound re-encoded so the browser can play it. It is a real play: it counts as one of the IPTV players at once, and while it plays one of your channels it uses a connection to your IPTV provider and gives it up to any recording that needs it. A waiting screen and an Up next channel use none." if feed is not none else "Preview.&#10;Plays this channel's live stream right here. Holds one of its account's connections while it runs, and gives it up to any recording that needs it." -%}
 <button class="{{ 'menu-item' if menu else 'btn btn-sm' }}{{ ' disabled' if why else '' }}{{ '' if menu else ' tip-plain' }}{{ ' ' ~ cls if cls else '' }}" data-act="preview"{% if feed is not none %} data-feed="{{ feed }}"{% else %} data-channel="{{ channel }}"{% endif %} data-name="{{ name }}"{% if why %} aria-disabled="true" data-why="{{ why }}"{% endif %}{% if not menu %} data-tip="{{ tip | safe }}"{% endif %}>{{ icon('preview') }}{{ label }}</button>
 {%- endmacro %}
+
+{#- A health check waiting for the tester (app/check_line.py, dev/changelog/1900): what waits,
+    when it starts, and Cancel. `w` is check_line.page_view(), None when nothing waits. The page
+    wires `data-act="cancel-wait"` to util.js::cancelCheckWait(). Above the check's action bar,
+    with the page's other notices. -#}
+{% macro check_waiting(w) -%}
+{%- if w %}
+<div class="notice notice-info notice-act" id="check-waiting"><div><strong>Waiting to run{% if w.what %}: {{ w.what }}{% endif %}.</strong> {{ w.when }} In line since {{ w.queued_at | local_time }}.</div><button class="btn btn-sm" data-act="cancel-wait" data-url="{{ w.cancel_url }}">Cancel run</button></div>
+{%- endif %}
+{%- endmacro %}
