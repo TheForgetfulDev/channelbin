@@ -389,7 +389,18 @@
   // The page again from the server: the head and the bar swapped, the boot block read anew and
   // the table redrawn over the search, filters and sort the person set. A category that is gone
   // goes back to the list.
-  async function refresh() {
+  //
+  // One swap of the page at a time, the check's poll included: a poll that left before a change
+  // was saved would otherwise come back after that change's own refresh and draw the older rows
+  // over it. Each waits for the one before it, so the last to finish is the last that asked.
+  let swaps = Promise.resolve();
+  const inTurn = (swap) => {
+    const run = swaps.then(swap);
+    swaps = run.catch(() => {});
+    return run;
+  };
+  const refresh = () => inTurn(swapPage);
+  async function swapPage() {
     let doc;
     try {
       doc = await swapFromServer(['.gd-head', '#ct-bar', '#ct-note', '#ct-fills', '#ct-barcard', '#ct-check', '#ct-history']);
@@ -789,7 +800,8 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
   // next tick and never leaves the page, and it swaps nothing a person may have open (the
   // history's lines), only what the check itself moves.
   let checkTimer = null;
-  async function pollCheck() {
+  const pollCheck = () => inTurn(swapCheck);
+  async function swapCheck() {
     if (document.querySelector('.modal-panel')) return;
     let doc;
     try {

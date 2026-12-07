@@ -34,6 +34,7 @@ Locking: this module's state is guarded by output_feed._lock, held only for read
 writes of fields, never across a spawn, a join, a database read or a pipe write. A rebuild
 runs on a thread of its own under the play's `_swap_lock`.
 """
+import functools
 import json
 import logging
 import os
@@ -373,6 +374,8 @@ class FrameQueue:
     runs ahead of the clock or the small one arrives in lumps (dev/changelog/1824)."""
 
     def __init__(self, frame_bytes: int, depth: int):
+        # The layout its frames are decoded to (frame_queue()), which says who may take them.
+        self.geometry = None
         self.frame_bytes = frame_bytes
         self.depth = max(1, depth)
         self._q: deque = deque()
@@ -442,7 +445,9 @@ class FrameQueue:
 
 def frame_queue(geometry) -> FrameQueue:
     """The small picture's FrameQueue for a play's layout."""
-    return FrameQueue(pip_frame_bytes(geometry), max(2, round(geometry.small_fps * QUEUE_SECONDS)))
+    frames = FrameQueue(pip_frame_bytes(geometry), max(2, round(geometry.small_fps * QUEUE_SECONDS)))
+    frames.geometry = geometry
+    return frames
 
 
 # ── What a picture's stream is ─────────────────────────────────────────────────────────────
@@ -1060,7 +1065,8 @@ def _swap_roles(pair: Pair, row) -> bool:
             return False
         pair.pictures = {P.ROLE_MAIN: inset, P.ROLE_INSET: main}
         main.role, inset.role = P.ROLE_INSET, P.ROLE_MAIN
-        pair.first_role = P.ROLE_INSET if pair.first_role == P.ROLE_MAIN else P.ROLE_MAIN
+        # pair.first_role stays: the picture now in that role is asked first, so the first
+        # play's big picture still is (DESIGN-pip-channels.md 9).
         for picture in (main, inset):
             # One that gave its connection to the other may now be the big picture.
             picture.ask_due = picture.ask_due or not picture.live
@@ -1218,14 +1224,18 @@ class Combined:
     def _new_frames(self) -> FrameQueue:
         return frame_queue(self.geometry)
 
-    def _frame(self, now: float) -> bytes:
+    def _frame(self, g, now: float) -> bytes:
+        """The next small-window frame for the combiner built to layout `g`. A combiner outlives
+        a layout save until the reaper's turn rebuilds it, and reads frames of the size it was
+        built for: frames decoded to another layout are never handed to it, and it gets its card
+        at its own size meanwhile (dev/docs/BUGS.md 2026-12-07)."""
         self.written += 1
         self._paced_at = now
-        frame = self.frames.take(now)
+        frames = self.frames
+        frame = frames.take(now) if frames.geometry == g else None
         if frame is not None:
             return frame
         self.cards += 1
-        g = self.geometry
         words = self._small_words()
         self.card_words[words] = self.card_words.get(words, 0) + 1
         return card_frame(words, g.small_w, g.small_h)
@@ -1529,7 +1539,7 @@ class Combined:
             return
         os.close(rd)
         stop = threading.Event()
-        threads = [threading.Thread(target=pace, args=(wr, stop, self._frame), daemon=True,
+        threads = [threading.Thread(target=pace, args=(wr, stop, functools.partial(self._frame, g)), daemon=True,
                                     name=f'pip-pace-{session.id}')]
         if reader is not None:
             threads.append(threading.Thread(target=pump, args=(reader, proc.stdin, stop),

@@ -323,6 +323,37 @@ def _enable_output_feed(t):
     ensure_login('tv', 'tv')
 
 
+def _seed_guide_with_plays(n):
+    """_seed_guide_scope, with four IPTV output plays in memory whatever `n` is: one live and
+    one ended on a guide channel, one live and one ended on a guide group. The dashboard names
+    them from one read of the whole catalog (output_feed_view.play_names, dev/changelog/1746),
+    which fills each group's `plays` through serving_member. The caller ends the live ones."""
+    import time
+
+    import app.output_feed as feed
+    from app.database import ChannelGroup
+    _seed_guide_scope(n)
+    ch = Channel.query.filter(Channel.in_guide.is_(True)).order_by(Channel.id).first()  # guide-flag-read-ok: seeding plays of the feed's own rows
+    grp = ChannelGroup.query.filter(ChannelGroup.name == 'Guide group 0').one()
+    member = grp.memberships[0].channel
+    now = datetime.utcnow()
+    for i, (feed_id, label, group_id, on, live) in enumerate((
+            (feed.feed_id_for_channel(ch.id), f'channel {ch.id} ({ch.name})', None, ch, True),
+            (feed.feed_id_for_group(grp.id), f'group {grp.id} ({grp.name})', grp.id, member, True),
+            (feed.feed_id_for_channel(ch.id), f'channel {ch.id} ({ch.name})', None, ch, False),
+            (feed.feed_id_for_group(grp.id), f'group {grp.id} ({grp.name})', grp.id, member, False))):
+        session = feed.RelaySession(
+            id=f'scaling-{i}', feed_id=feed_id, label=label, client=f'10.0.0.{i + 2}', group_id=group_id,
+            channel_id=on.id, channel_name=on.name, account_id=on.account_id,
+            ring=feed.Ring(feed.READ_CHUNK, 0), started_mono=time.monotonic(), started_at=now)
+        if live:
+            session.state = feed.STATE_STREAMING
+        else:
+            session.state, session.reason, session.ended_at = feed.STATE_STOPPED, feed.REASON_CLIENT_GONE, now
+        with feed._lock:
+            feed._sessions[session.id] = session
+
+
 def _seed_pip_feed(n):
     """_seed_sports_feed plus n picture-in-picture channels, every kind of picture among them and
     each with its swapped copy (dev/docs/DESIGN-pip-channels.md 4)."""
@@ -1501,6 +1532,27 @@ class PageScalingTests(unittest.TestCase):
 
     def test_dashboard_page(self):
         self._assert_row_independent(_seed_converting, '/')
+
+    def test_dashboard_page_with_iptv_output_plays(self):
+        """The dashboard's IPTV output card names its plays from one read of the catalog,
+        whatever the guide holds (dev/changelog/1746)."""
+        import app.output_feed as feed
+        seen = []
+
+        @contextlib.contextmanager
+        def _listed():
+            # Around the measured request: the page is known to list the plays rather than to
+            # pass by drawing none, and the live ones are ended before the app's teardown
+            # looks for anything left running.
+            seen.append((len(feed.live_sessions()), len(feed.recent_ended())))
+            try:
+                yield
+            finally:
+                feed.stop_all()
+
+        self._assert_row_independent(_seed_guide_with_plays, '/', prepare=_listed,
+                                     configure=_enable_output_feed)
+        self.assertEqual(seen, [(2, 2), (2, 2)])
 
     def test_dashboard_page_when_the_dvr_dir_turns_unusable(self):
         """The request on which the DVR directory first stops answering raises the standing

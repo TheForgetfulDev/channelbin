@@ -75,7 +75,7 @@ RESET = {
     'app/pip_engine.py': {'_pairs', '_gpu_why'},
     'app/output_feed.py': {'_sessions', '_internal', '_redirects', '_refused', '_login_starting', '_login_changes', '_list_fetched',
                            '_lineup_changes', '_lineup_now', '_accounts_changes', '_accounts_now',
-                           '_reaper', '_play_queue', '_log_writer', '_last_prune_mono',
+                           '_reaper', '_play_queue', '_log_writer', '_last_prune_mono', '_shutdown_lines', '_writer_app',
                            '_answers', '_answer_builds', '_answers_generation'},
     'app/postprocessor.py': {'_analysis_progress'},
     'app/public_listener.py': {'_server', '_thread'},

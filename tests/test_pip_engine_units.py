@@ -27,7 +27,7 @@ from app import config as cfgmod  # noqa: E402
 from app import normalize as nz  # noqa: E402
 from app import readiness, toolchain  # noqa: E402
 from app.database import FEED_PICTURE_CARD, FEED_PLAY_PICTURE  # noqa: E402
-from app.proc_utils import PIP_LAYOUT_CORNER, pip_geometry  # noqa: E402
+from app.proc_utils import PIP_LAYOUT_CORNER, pip_frame_bytes, pip_geometry  # noqa: E402
 
 DEVICE = '/dev/dri/renderD128'
 
@@ -327,9 +327,25 @@ class SmallWindowTests(unittest.TestCase):
             c._note_small()
         self.assertEqual(queued.call_count, 1, 'a real stop still has its line')
 
+    def test_a_running_combiner_is_never_handed_frames_of_a_new_layouts_size(self):
+        """dev/docs/BUGS.md 2026-12-07: a layout save replaced the play's layout and frame queue
+        at once, and the pacer of the combiner still running read both live, so until the
+        rebuild it wrote frames of the new size into a pipe read at the old size."""
+        c = _combined()
+        old = c.geometry
+        new = pip_geometry(PIP_LAYOUT_CORNER, 'br', 'l')
+        self.assertNotEqual(pip_frame_bytes(old), pip_frame_bytes(new))
+        c.set_geometry(new)
+        c.frames._q.append(b'f' * pip_frame_bytes(new))     # the new decoder's first frame
+        now = time.monotonic()
+        frame = c._frame(old, now)                           # the old combiner's pacer
+        self.assertEqual(len(frame), pip_frame_bytes(old), 'its card, at the size it reads')
+        self.assertEqual(c.frames.waiting(), 1, 'the new layout\'s frame is not taken from it')
+        self.assertEqual(c._frame(new, now), b'f' * pip_frame_bytes(new))
+
     def test_a_cards_words_are_counted_as_it_is_written(self):
         c = _combined()
-        frame = c._frame(time.monotonic())
+        frame = c._frame(c.geometry, time.monotonic())
         self.assertEqual(len(frame), c.frame_bytes)
         self.assertEqual((c.written, c.cards, c.card_words), (1, 1, {engine.SMALL_STARTING: 1}))
 

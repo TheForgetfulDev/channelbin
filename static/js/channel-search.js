@@ -2924,18 +2924,13 @@
           : 'Click to put the caret back in the search box, where Search in lives.'}`)}">searching ${esc(fieldLabels().join(', '))}</span>`);
     }
     // A link from a dynamic IPTV output category's history (f.catchange): the line counted every
-    // channel it named, and one deleted since is not here to show, so the difference is said.
+    // channel and channel group it named, and one deleted since is not here to show, so the
+    // difference is said.
     state.filters.filter((f) => f.key === 'catchange').forEach((f) => f.values.forEach((v) => {
       const line = (CFG.catchangeLabels || {})[String(v)];
-      if (!line) return;
-      if (line.groups) {
-        parts.push(`<span class="sep">&middot;</span> <span class="text-muted" data-tip="${tipAttr(
-          `The history line names ${nf(line.total)}. ${nf(line.groups)} of them ${line.groups === 1 ? 'is a channel group' : 'are channel groups'}, `
-          + `which this list of channels does not show. The line on the category's page names ${line.groups === 1 ? 'it' : 'them'}.`)}">${nf(line.groups)} of its ${nf(line.total)} ${line.groups === 1 ? 'is a channel group' : 'are channel groups'}</span>`);
-      }
-      if (!line.gone) return;
+      if (!line || !line.gone) return;
       parts.push(`<span class="sep">&middot;</span> <span class="text-muted" data-tip="${tipAttr(
-        `The history line names ${nf(line.total)} channel${line.total === 1 ? '' : 's'}. ${nf(line.gone)} of them `
+        `The history line names ${nf(line.total)} ${line.total === 1 ? 'channel or channel group' : 'channels and channel groups'}. ${nf(line.gone)} of them `
         + `${line.gone === 1 ? 'has' : 'have'} been deleted from ChannelBin since, so ${line.gone === 1 ? 'it is' : 'they are'} not in this list.`)}">${nf(line.gone)} of its ${nf(line.total)} no longer exist${line.gone === 1 ? 's' : ''}</span>`);
     }));
     // A degraded search is correct but slower. Reported, never merely logged.

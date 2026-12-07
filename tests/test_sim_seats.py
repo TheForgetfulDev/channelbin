@@ -97,6 +97,47 @@ class RefuseTests(_Seats):
         self.assertEqual(requests.get(self.url, timeout=5).status_code, 403)
 
 
+class RefuseHoldsAClosedConnectionTests(_Seats):
+    """A one-connection login on prod refused opens for over 1.7 s after its stream ended and
+    played the one at 3.3 s (dev/changelog/1830, basis observed): under `refuse`,
+    `release_hold_seconds` keeps a closed connection counted that long."""
+    over_limit = {'policy': 'refuse', 'release_hold_seconds': 1.5}
+
+    def test_an_open_right_after_a_close_is_refused_and_one_after_the_hold_plays(self):
+        self.hold(self.url).close()
+        self.assertTrue(wait_until(lambda: self.sim.connections_held('reeduser') == 1),
+                        'the closed connection is not being held')
+        soon = requests.get(self.urls[self.ids[1]], timeout=5)
+        self.assertEqual(soon.status_code, 403)
+        note = self.sim.ledger.entries()[-1].note
+        self.assertIn('over the connection limit of 1', note)
+        self.assertIn('closed and still counted (observed)', note)
+        self.assertEqual(self.sim.connections('reeduser'), 1)
+        self.assertTrue(wait_until(lambda: self.sim.connections('reeduser') == 0, 5.0))
+        self.assertEqual(read_for(self.urls[self.ids[1]], 0.2)[0], 200)
+
+    def test_a_cut_login_holds_nothing(self):
+        self.hold(self.url).close()
+        self.assertTrue(wait_until(lambda: self.sim.connections_held('reeduser') == 1))
+        self.sim.cut('reeduser', 'cut off: the test dropped the login')
+        self.assertEqual(self.sim.connections('reeduser'), 0)
+        self.assertEqual(read_for(self.urls[self.ids[1]], 0.2)[0], 200)
+
+
+class HoldNeedsRefuseTests(unittest.TestCase):
+    def test_a_hold_under_another_policy_is_refused_by_name(self):
+        from sim.world import WorldError
+        with self.assertRaises(WorldError) as ctx:
+            stream_world(over_limit={'policy': 'kick_oldest', 'release_hold_seconds': 2.0})
+        self.assertIn('release_hold_seconds needs policy "refuse"', str(ctx.exception))
+
+    def test_the_basis_is_observed_and_cites_what_was_seen(self):
+        from sim import faults
+        self.assertEqual(faults.PROVIDER_BEHAVIOR_BASIS['release_hold'], faults.OBSERVED)
+        self.assertEqual(faults.check_catalog(), [])
+        self.assertIn('2026-11-29', faults.RELEASE_HOLD_EVIDENCE)
+
+
 class KickOldestTests(_Seats):
     over_limit = {'kick_delay_seconds': 1.0}
 

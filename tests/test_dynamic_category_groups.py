@@ -135,12 +135,69 @@ class SearchMatchTests(_GroupCase):
         self.assertEqual(self.group_feed_id(cat_id, self.hbo_id), fid)
         self.assertEqual(self.group_member(cat_id, self.hbo_id).state, DYNAMIC_IN)
 
-    def test_the_search_link_of_a_history_line_says_how_many_are_channel_groups(self):
+    def found(self, value):
+        """(the rows Search Channels shows for a history line's link, as (kind, name), and what
+        its count line is told)."""
+        from werkzeug.datastructures import MultiDict
+        from app.channel_search import SearchState, catchange_parts, catchange_url_params, search
+        db.session.remove()
+        state = SearchState.from_params(MultiDict(catchange_url_params(*catchange_parts(value))))
+        rows = sorted((type(r).__name__, r.name) for r in search(state, want_counts=False, want_facets=False).rows)
+        html = self.client.get(f'/channels?f.catchange={value}').get_data(as_text=True)
+        labels = json.loads(html.split('catchangeLabels: ', 1)[1].split('\n', 1)[0].rstrip(','))
+        return rows, labels[value]
+
+    def test_the_search_link_of_a_history_line_lists_its_channel_groups_too(self):
+        """dev/changelog/1927: the line names Drama and the group HBO, and the link shows both.
+        Locals, which the line does not name, is not brought in."""
+        cat_id = self.make()
+        rows, label = self.found(f'{self.lines(cat_id)[0].id}.joined')
+        self.assertEqual(rows, [('Channel', 'Drama'), ('ChannelGroup', 'HBO')])
+        self.assertEqual((label['total'], label['gone']), (2, 0))
+        self.assertNotIn('groups', label)
+
+    def test_a_group_one_of_the_lines_channels_is_in_is_not_listed(self):
+        """The line names channels and groups, never a group through one of its channels."""
+        cat_id = self.make()
+        make_group('Drama feeds', [db.session.get(Channel, self.ids['Drama'])], in_guide=False)
+        db.session.commit()
+        rows, _label = self.found(f'{self.lines(cat_id)[0].id}.joined')
+        self.assertEqual(rows, [('Channel', 'Drama'), ('ChannelGroup', 'HBO')])
+
+    def searched(self, *params):
+        from werkzeug.datastructures import MultiDict
+        from app.channel_search import SearchState, search
+        db.session.remove()
+        shown = [('standing', s) for s in ('shownoepg', 'showuntested', 'showmembers')]
+        state = SearchState.from_params(MultiDict(list(params) + shown))
+        return sorted((type(r).__name__, r.name) for r in search(state, want_counts=False, want_facets=False).rows)
+
+    def test_what_is_typed_still_narrows_a_lines_groups_and_an_excluded_line_brings_none_in(self):
+        """A named group is a way into the results; an excluded line only takes one out, and
+        never lists every other group in the app."""
         cat_id = self.make()
         value = f'{self.lines(cat_id)[0].id}.joined'
-        html = self.client.get(f'/channels?f.catchange={value}').get_data(as_text=True)
-        found = json.loads(html.split('catchangeLabels: ', 1)[1].split('\n', 1)[0].rstrip(','))
-        self.assertEqual((found[value]['total'], found[value]['groups'], found[value]['gone']), (2, 1, 0))
+        self.assertEqual(self.searched(('f.catchange', value), ('q', 'hbo')), [('ChannelGroup', 'HBO')])
+        self.assertEqual(self.searched(('f.catchange', value), ('q', 'drama')), [('Channel', 'Drama')])
+        groups = [name for kind, name in self.searched(('x.catchange', value), ('q', 'drama')) if kind == 'ChannelGroup']
+        self.assertEqual(groups, [], 'Locals does not match what was typed')
+
+    def test_a_group_handed_a_deleted_groups_id_is_never_listed_for_it(self):
+        """A history row keeps a group's id only as a mark (17.13): the group that was HBO is
+        gone, and another made later under the same id is not the one the line names."""
+        cat_id = self.make()
+        value = f'{self.lines(cat_id)[0].id}.joined'
+        line_at = self.lines(cat_id)[0].at
+        old = db.session.get(ChannelGroup, self.hbo_id)
+        dc.forget_groups([old.id])
+        db.session.delete(old)
+        db.session.commit()
+        again = ChannelGroup(id=self.hbo_id, name='Not HBO', created_at=line_at + timedelta(minutes=5))
+        db.session.add(again)
+        db.session.commit()
+        rows, label = self.found(value)
+        self.assertEqual(rows, [('Channel', 'Drama')])
+        self.assertEqual((label['total'], label['gone']), (2, 1), 'the count line says one is gone')
 
 
 class ByHandTests(_GroupCase):

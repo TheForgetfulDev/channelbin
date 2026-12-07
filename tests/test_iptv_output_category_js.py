@@ -18,14 +18,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import add_login  # noqa: E402
-from tests.support.seed import make_account, make_channel  # noqa: E402
+from tests.support.seed import make_account, make_channel, make_group  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
-from app import db, output_arrangement  # noqa: E402
+from app import db, dynamic_categories, output_arrangement  # noqa: E402
 from app.database import OUTPUT_ITEM_FEED, OutputCategory, OutputItem  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS = os.path.join(REPO, 'tests', 'support', 'iptv_output_category_page.mjs')
+DYNAMIC_HARNESS = os.path.join(REPO, 'tests', 'support', 'iptv_output_category_dynamic.mjs')
+_DYNAMIC = {}
 JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 _OBSERVED = {}
 API = '/api/iptv-output/arrange'
@@ -157,6 +159,83 @@ class CategoryScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['phone_menu'][:2], ['Turn off for players', 'Preview'])
         self.assertEqual(self.obs['phone_charlie_badge'], 'Off the output')
         self.assertEqual(self.obs['phone_sort_sheet'][:2], ['Channel numberLow to high', 'Channel'])
+
+
+@unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
+class SearchedCategoryScriptTests(unittest.TestCase):
+    """Films, a category a search fills (DESIGN-output-feed.md 17): Drama, a channel, and HBO, a
+    channel group the search brought in (its channels Cinema and Action), sorted by name."""
+
+    def setUp(self):
+        if _DYNAMIC:
+            self.obs = _DYNAMIC
+            return
+        t = make_test_app(csrf=False)
+        try:
+            t.sandbox_config({'integrations': {'output_feed': {'enabled': True}}})
+            add_login('tv', 'tv-secret')
+            account = make_account('Acct')
+            chans = {name: make_channel(account, name=name, category_name='Movies', health_score=score)
+                     for name, score in (('Cinema', 90), ('Action', 50), ('Drama', 70))}
+            make_group('HBO', [chans['Cinema'], chans['Action']], in_guide=False)
+            db.session.commit()
+            output_arrangement.reconcile()
+            feed.forget_answers()
+            # "Show group members as their own rows" off, so the search answers with the group.
+            made = dynamic_categories.make('Films', 'f.cat=Movies&standing=shownoepg&standing=showuntested')
+            db.session.remove()
+            url = f"/iptv-output/arrange/{made['id']}"
+            html = t.client.get(url).get_data(as_text=True)
+        finally:
+            t.cleanup()
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'page.html'), 'w', encoding='utf-8') as fh:
+                fh.write(html)
+            with open(os.path.join(tmp, 'url.txt'), 'w', encoding='utf-8') as fh:
+                fh.write(url)
+            proc = subprocess.run([shutil.which('node'), DYNAMIC_HARNESS, tmp, REPO], capture_output=True,
+                                  text=True, cwd=REPO, timeout=120)
+        if proc.returncode != 0:
+            raise AssertionError(f'harness failed:\n{proc.stdout}\n{proc.stderr[-4000:]}')
+        _DYNAMIC.update(json.loads(proc.stdout))
+        self.obs = _DYNAMIC
+
+    def test_no_script_errors(self):
+        for key in ('errors', 'phone_errors', 'race_errors'):
+            self.assertEqual(self.obs[key], [], key)
+
+    def test_the_table_lists_the_channel_and_the_group(self):
+        self.assertEqual(self.obs['names'], ['Drama', 'HBO'])
+        self.assertEqual(self.obs['heads'], ['#', 'Channel', 'Status', 'Score', 'Format', 'Last checked',
+                                             'Account', 'Since', ''])
+        self.assertEqual(self.obs['cards_on_desktop'], 0, 'one of the two drawings, never both')
+        self.assertTrue(self.obs['has_check_card'] and self.obs['has_bar_card'])
+        self.assertNotIn('Channel group', self.obs['name_cells'][0])
+        self.assertIn('Channel group', self.obs['name_cells'][1], 'a group says so under its name')
+
+    def test_each_row_can_be_left_out_and_previewed(self):
+        for menu in self.obs['menus']:
+            self.assertIn('Preview', menu)
+            self.assertIn('Leave out of Films', menu)
+
+    def test_a_groups_phone_card_names_its_kind_once(self):
+        """dev/docs/BUGS.md 2026-12-04: a channel group's card said what it is twice."""
+        self.assertEqual(self.obs['phone_cards'], ['Drama', 'HBO'])
+        self.assertEqual(self.obs['phone_group_says'], [0, 1])
+        self.assertIn('Channel group', self.obs['phone_lines'][1])
+        self.assertIn('Leave out of Films', self.obs['phone_menus'][1])
+
+    def test_a_poll_that_left_before_a_change_never_draws_over_it(self):
+        """dev/docs/BUGS.md 2026-12-07: while the category's check ran, a poll's older page
+        could arrive after a saved change's own refresh and put the older rows back."""
+        self.assertEqual(self.obs['race_polls'], 1, 'the running check is polled')
+        self.assertTrue(self.obs['race_fresh_differs'], 'the stand-in for the changed page differs')
+        self.assertEqual(len(self.obs['race_posts']), 1, self.obs['race_posts'])
+        self.assertIn('/left-out', self.obs['race_posts'][0])
+        self.assertEqual(self.obs['race_gets_before_release'], 1,
+                         'the refresh waits for the poll that is already out')
+        self.assertEqual(self.obs['race_gets'], 2)
+        self.assertEqual(self.obs['race_names'], ['Drama (after the change)', 'HBO'])
 
 
 if __name__ == '__main__':

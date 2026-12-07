@@ -1303,10 +1303,12 @@ def _arrivals(known) -> list:
 
 class _Placer:
     """The stored categories and items, loaded once, and the one way a new one is added: at the
-    end of the list, or of its category."""
+    end of the list, or of its category. `as_today` is the backfill's: a category it makes
+    is recording the order its channels already have, so it starts on Manual."""
 
-    def __init__(self, now: datetime):
+    def __init__(self, now: datetime, as_today: bool = False):
         self.now = now
+        self.as_today = as_today
         cats = OutputCategory.query.all()
         # source_key is UNIQUE, and NULL only on a made category, which nothing arrives in.
         self.by_key = {c.source_key: c for c in cats if c.source_key is not None}
@@ -1322,14 +1324,15 @@ class _Placer:
     def category(self, source_name: str, sender: str):
         """The category `source_name` names, made at the end of the list when it has no row. A
         provider's category, and Uncategorized, which holds a provider's channels that came with
-        none, start sorted In provider's order; a league's and ChannelBin's own have no sort for
-        their channels (16.10)."""
+        none, start sorted In provider's order, or on Manual when the order being recorded is
+        the one a player already has (`as_today`); a league's and ChannelBin's own have no sort
+        for their channels (16.10)."""
         key = source_key(source_name)
         cat = self.by_key.get(key)
         if cat is None:
             builtin = _builtin_of(key)
             if builtin == OUTPUT_BUILTIN_UNCATEGORIZED or (builtin is None and sender == SENDER_PROVIDER):
-                item_sort = OUTPUT_SORT_PROVIDER
+                item_sort = OUTPUT_SORT_MANUAL if self.as_today else OUTPUT_SORT_PROVIDER
             elif builtin is not None or sender in (SENDER_LEAGUE, SENDER_CHANNELBIN):
                 item_sort = None
             else:
@@ -1465,7 +1468,13 @@ def backfill(cfg) -> None:
     """Discharge migration 159's obligation: record today's catalog as the arrangement, in
     today's order - categories in the order their first channel comes, each one's items in
     order - and stamp the obligation in the same commit. Run from create_app() before the scheduler starts. Adds only what has no row, so a
-    second run after a crash before the stamp changes nothing it already wrote."""
+    second run after a crash before the stamp changes nothing it already wrote.
+
+    Every category it makes starts on Manual: an upgrade changes no player's channel numbers,
+    which is what step 166 gives the categories of a database that crossed step 159 in an
+    earlier start. One that crosses both in one start has no category when 166 runs, and
+    In provider's order would re-sort each by a provider position no sync has written yet
+    (dev/docs/BUGS.md 2026-12-07)."""
     from .migrations import _BF_OUTPUT_ARRANGEMENT, finish_obligation, obligation_pending
     from .output_feed import unarranged_rows
     if not obligation_pending(_BF_OUTPUT_ARRANGEMENT):
@@ -1473,7 +1482,7 @@ def backfill(cfg) -> None:
 
     @retry_on_locked()
     def _fill_and_commit():
-        placer = _Placer(datetime.utcnow())
+        placer = _Placer(datetime.utcnow(), as_today=True)
         for row in unarranged_rows(cfg):
             placer.item(item_key(row), row.category, sender_of_row(row))
         finish_obligation(_BF_OUTPUT_ARRANGEMENT)

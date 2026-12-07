@@ -493,6 +493,11 @@ class Simulator:
         """How many connections a login holds right now, at its backend."""
         return self.headend.connections(username) if self.headend else 0
 
+    def connections_held(self, username: str) -> int:
+        """How many of those have closed and are still counted against the login's limit
+        (a backend's over_limit.release_hold_seconds)."""
+        return self.headend.connections_held(username) if self.headend else 0
+
     # --- standing state a test may change -------------------------------------------------
 
     def set_login_status(self, username: str, status: str) -> None:

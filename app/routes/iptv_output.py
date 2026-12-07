@@ -1021,6 +1021,7 @@ def delete_login(login_id):
     if username is None:
         return jsonify({'error': 'That login no longer exists'}), 404
     ended = output_feed.stop_login(login_id)
+    output_feed.forget_login_state(login_id)
     log.info('IPTV output: login %s deleted%s', username,
              f', {counted(ended, "play")} ended' if ended else '')
     turned_off = False
