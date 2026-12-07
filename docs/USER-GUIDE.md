@@ -279,7 +279,7 @@ channel.
 row is the same stream through the same connection, so it adds nothing; **Remove
 duplicates...** takes it out.
 
-![A channel group's page for Red Bull TV: three copies of the channel from two accounts, each with its Recording and Health check switches on, its last test result, score, format, bitrate and a screenshot. The best-scoring copy is starred. Above them, the group's health check is scheduled for the nightly maintenance window and its last run passed all three.](screenshots/channel-group.png)
+![A channel group's page for Red Bull TV. Three feeds of the channel from two accounts are one row each, with Recording and Health check switched on, a Pass result, a score of 100, the picture format, bitrate, a screenshot and the account. The feed a recording starts on is starred. Above the rows are the group's settings, its health check scheduled weekly in the maintenance window, and its last run, which passed all three.](screenshots/channel-group.png)
 
 Turn on **In Guide** to make the group a TV Guide row. A group in the guide always needs at least
 one copy with Recording on, because a guide row that cannot record anything would look normal

@@ -67,10 +67,10 @@ def rows(event, cfg: dict, now: datetime) -> dict:
     covered = coverage(channels, latest)
     duration = resolve_health_check_settings(cfg.get('channel_testing', {}), None)['test_duration_seconds']
     star = _star(event.id, cfg) if ids else {}
-    out = [_channel_result_row(ch, latest.get(ch.id), duration, {}, covered,
+    out = [_channel_result_row(ch, latest.get(ch.id), duration, covered,
                                order=n, best=star.get(ch.id), group=groups.get(ch.id),
                                test_source=sources.get(ch.id), recording_enabled=False, test_enabled=False,
-                               disabled=False, in_guide=False, monitored=True, dup_role=None, tags=[],
+                               disabled=False, in_guide=False, monitored=True, tags=[],
                                epg_channel_id=ch.epg_channel_id or '', lifecycle=None, lifecycle_date='',
                                format_source=None, format_blocked=False, mismatch=False, is_best=False)
            for n, ch in enumerate(channels, start=1)]

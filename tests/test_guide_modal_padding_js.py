@@ -386,6 +386,46 @@ class EditOpenedWindowTests(_Base, unittest.TestCase):
         self.assertEqual(self.obs['replace'], ['', ''])
 
 
+class DialogByStatusTests(unittest.TestCase):
+    """dev/changelog/1940: which dialog a program's recording opens is decided from the
+    shared status vocabulary, every status named."""
+
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which('node') is None or not os.path.isdir(JSDOM):
+            raise unittest.SkipTest('node or jsdom not installed')
+        cls.obs = _observe()['dialog_by_status']
+        if 'error' in cls.obs:
+            raise AssertionError(f'dialog_by_status threw in the page:\n{cls.obs["error"]}')
+        cls.seen = cls.obs['seen']
+
+    def test_every_status_the_app_declares_was_tried(self):
+        from app.database import status_vocabularies
+        self.assertEqual(sorted(self.obs['statuses']),
+                         sorted(status_vocabularies()['REC_STATUS'].values()))
+
+    def test_a_capturing_recording_opens_its_own_dialog(self):
+        self.assertEqual(
+            {s: (o['activeTitle'], o['pause']) for s, o in self.seen.items() if o['active']},
+            {'IN_PROGRESS': ('Recording in progress', 'Pause'),
+             'PAUSED': ('Recording paused', 'Resume'),
+             'RETRYING': ('Waiting to retry', None)})
+
+    def test_a_finished_recording_offers_a_new_one_and_a_scheduled_one_is_edited(self):
+        titles = {s: o['title'] for s, o in self.seen.items() if not o['active']}
+        unknown = titles.pop('NOT_A_STATUS')
+        self.assertEqual(titles.pop('SCHEDULED'), 'Edit recording')
+        self.assertEqual(set(titles.values()), {'Schedule new recording'})
+        self.assertEqual(sorted(titles), ['ABORTED', 'ANALYZING', 'COMPLETED', 'CONCATENATING',
+                                          'CONVERTING', 'FAILED'])
+        self.assertEqual(unknown, 'Edit recording')
+
+    def test_only_a_status_nobody_declared_is_complained_about(self):
+        self.assertEqual(len(self.obs['errors']), 1, self.obs['errors'])
+        for line in self.obs['errors']:
+            self.assertIn('recording status the Record dialog does not name: NOT_A_STATUS', line)
+
+
 class EditMovedRefillsTests(_Base, unittest.TestCase):
     """A 409 for a moved recording puts its current window in every field the user did not
     type into, keeps the one they did, and makes the next Save a decision on those times."""

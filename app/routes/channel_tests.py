@@ -17,7 +17,7 @@ from ..database import (
     OD_JOB_STATUS_CANCELLED, OD_JOB_IDLE_STATUSES,
 )
 from ..accounts import (
-    duplicates_within, duplicate_groups_within, lifecycle_states_for_channels,
+    duplicate_groups_within, lifecycle_states_for_channels,
     transfer_keeper_problem,
 )
 from ..channel_groups import (effective_score,
@@ -186,7 +186,7 @@ def _build_test_dict(t, test_duration_seconds=config_default('channel_testing.te
     }
 
 
-def _channel_result_row(ch, t, test_duration_seconds, dup_titles, coverage=None, **extra):
+def _channel_result_row(ch, t, test_duration_seconds, coverage=None, **extra):
     """Common per-channel row for test-results JSON endpoints; extras are caller-specific keys.
     `coverage` is stream_tests.coverage() for the page's rows, read once above the loop: a
     row whose answer is another copy's test says which copy (`covered`)."""
@@ -204,7 +204,6 @@ def _channel_result_row(ch, t, test_duration_seconds, dup_titles, coverage=None,
         'health_score': ch.health_score,
         'manual_health_adjustment': ch.manual_health_adjustment,
         'health_score_sample_count': ch.health_score_sample_count,
-        'duplicate_title': dup_titles.get(ch.id),
     }
     row.update(extra)
     return row
@@ -988,7 +987,6 @@ def on_demand_job_results(job_id):
     channels, disabled_ids = job_channel_lists(job)
     channel_ids = [ch.id for ch in channels]
     tests_by_channel = _latest_tests_by_channel(channel_ids, for_job_id=job_id)
-    dup_titles = duplicates_within(channels)
     dup_groups = _serialize_dup_groups(duplicate_groups_within(channels), cfg,
                                        tests_by_channel, set(disabled_ids))
 
@@ -997,7 +995,7 @@ def on_demand_job_results(job_id):
     rows = []
     for ch in channels:
         t = tests_by_channel.get(ch.id)
-        rows.append(_channel_result_row(ch, t, test_duration_seconds, dup_titles, covered,
+        rows.append(_channel_result_row(ch, t, test_duration_seconds, covered,
                                         in_guide=ch.in_guide, disabled=ch.id in disabled_ids))
 
     tester_status = get_status()

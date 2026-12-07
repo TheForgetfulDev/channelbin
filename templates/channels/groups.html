@@ -54,7 +54,7 @@
 <p class="grp-mnote" data-mnote="{{ g.id }}">
   {% if g.system %}
   This list is built automatically from your TV Guide: every guide channel with testing enabled
-  ({{ g.members | length }} right now). Add or remove a guide channel and it updates itself &mdash;
+  ({{ g.member_count }} right now). Add or remove a guide channel and it updates itself &mdash;
   there is nothing to edit here. Sorted by score, best first. Click any column to sort.
   {% else %}
   Sorted by score, best first. A recording starts on the channel marked {{ icon('best') }} and fails over
@@ -86,6 +86,7 @@
         data-tested="{{ m.tested_iso }}">
       <td>
         {{ channel_pill(m.name, m.url, logo_url=m.logo_url, initials=m.initials, acct_color=m.account_color) }}
+        {% if m.accounts | length > 1 %}<span class="grp-maccts">{% for a in m.accounts %}{{ account_pill(a.name, a.url, a.color, tip=(a.name ~ ".\nThe status, score and format on this line are from this account's copy.") if loop.first else ("Also on " ~ a.name ~ ".\nThe same channel through another account. Open the group for each account's own result.")) }}{% endfor %}</span>{% endif %}
         {% if m.is_best %}<span class="grp-best" data-tip="Best active channel.&#10;Highest effective score of the channels that are not disabled, so a recording from this group starts here and fails over downward. A higher-scored feed above it means that one is disabled.">{{ icon('best') }}</span>{% endif %}
         {% if m.disabled %}<span class="badge b-fail tip-plain" data-tip="Disabled.&#10;{{ m.disabled }}">{{ icon('failed') }} disabled</span>{% endif %}
       </td>
@@ -169,7 +170,7 @@
      data-guide="{{ 'in' if g.in_guide else 'out' }}"
      data-check="{{ g.check_dim }}" data-issues="{{ g.issues | join(' ') }}"
      data-accounts="{{ g.accounts | join('|') }}" data-name="{{ g.name | lower }}"
-     data-search="{{ (g.name ~ ' ' ~ (g.members | map(attribute='name') | join(' '))) | lower }}"
+     data-search="{{ (g.name ~ ' ' ~ (g.members | map(attribute='names') | join(' '))) | lower }}"
      data-members-count="{{ g.member_count }}"
      data-activity="{{ g.last_activity }}"
      data-payload="{{ g | tojson | forceescape }}">
