@@ -54,6 +54,10 @@ RULE_WORKING = 'working'         # until `count` work, in the league's recording
 RULE_ACCOUNTS = 'accounts'       # until `count` work, on at least `accounts` different accounts
 RULES = (RULE_CHECKS, RULE_WORKING, RULE_ACCOUNTS)
 
+#: The hours a person's check of a number of channels starts on when asked to skip the channels
+#: checked lately (Plan.skip_checked_hours, dev/changelog/1947).
+SKIP_CHECKED_HOURS_DEFAULT = 24
+
 
 @dataclass
 class Candidate:
@@ -177,7 +181,10 @@ class Plan:
     (dev/changelog/1840) - turn it off, so the pass stops at what was asked for, and `own` says the
     numbers are such a choice. `profile_id`/`profile_name` name the health check profile its checks
     run on, None and '' for the global settings; `profile_gone` says the profile chosen for it no
-    longer exists, so it runs on the global settings."""
+    longer exists, so it runs on the global settings. `skip_checked_hours`, a person's choice
+    under RULE_CHECKS only, leaves out every channel whose latest finished check (passed or
+    failed, another account's copy of its stream included) ended within that many hours, and
+    `skipped` is how many that left out when the check started (dev/changelog/1947)."""
     rule: str
     count: int
     accounts: int = 1
@@ -187,6 +194,8 @@ class Plan:
     profile_name: str = ''
     own: bool = False
     profile_gone: bool = False
+    skip_checked_hours: Optional[int] = None
+    skipped: int = 0
 
     @property
     def ceiling(self) -> int:
@@ -235,7 +244,13 @@ class Plan:
 
     def how_words(self) -> str:
         """How far it goes, in a phrase: "until 2 work on different accounts, at most 6 checks"."""
-        return how_words(self.rule, self.count, self.accounts, self.max_checks)
+        return how_words(self.rule, self.count, self.accounts, self.max_checks) + self._skip_words()
+
+    def _skip_words(self) -> str:
+        """The channels it skipped, as a clause to follow how far it goes, '' when it skips none."""
+        if self.skip_checked_hours is None:
+            return ''
+        return f', skipping channels checked in the last {counted(self.skip_checked_hours, "hour")}'
 
     def profile_words(self) -> str:
         """The profile it runs on, as the object of "on": a profile's name, or the global settings."""
@@ -258,7 +273,11 @@ class Plan:
                    f'at most {counted(self.max_checks, "check")}')
         else:
             raise ValueError(f'a rule Plan.setup_words() does not name: {self.rule!r}')
-        return f'It ran on {self.profile_words()}, {how}.'
+        skip = ''
+        if self.skip_checked_hours is not None:
+            many = 'none was' if not self.skipped else f'{self.skipped} {"was" if self.skipped == 1 else "were"}'
+            skip = f'{self._skip_words()} ({many})'
+        return f'It ran on {self.profile_words()}, {how}{skip}.'
 
 
 def how_words(rule: str, count: int, accounts: int, max_checks: int) -> str:
@@ -318,19 +337,28 @@ def plan_from(data: dict) -> tuple:
     numbers, why = plan_numbers(data)
     if numbers is None:
         return None, why
+    skip = data.get('skip_checked_hours')
+    if skip is not None:
+        # Under "Enough work" a channel checked lately is the one most worth counting, so the
+        # skip goes only with checking a number of channels.
+        if numbers['rule'] != RULE_CHECKS:
+            return None, 'Skipping channels checked lately goes only with checking a number of channels.'
+        if _whole(skip) is None:
+            return None, 'The hours to skip channels checked in must be a whole number of 1 or more.'
     pid, name = data.get('profile_id'), ''
     if pid is not None:
         profile = db.session.get(HealthCheckProfile, pid) if _whole(pid) else None
         if profile is None:
             return None, 'That health check profile no longer exists.'
         name = profile.name
-    return Plan(**numbers, profile_id=pid, profile_name=name, own=True), None
+    return Plan(**numbers, profile_id=pid, profile_name=name, own=True, skip_checked_hours=skip), None
 
 
 #: The keys of a game check request (POST /api/sports/events/<id>/check) that say what to run.
 #: A waiting check (app/check_line.py) keeps these and nothing else, and reads them again when
 #: it starts.
-REQUEST_KEYS = ('recording_id', 'channel_ids', 'rule', 'count', 'accounts', 'max_checks', 'profile_id')
+REQUEST_KEYS = ('recording_id', 'channel_ids', 'rule', 'count', 'accounts', 'max_checks', 'profile_id',
+                'skip_checked_hours')
 
 
 def check_request(event_id: int, data: dict) -> tuple:
@@ -555,9 +583,32 @@ def check_reach(event, cfg: dict, now: datetime, one: str = 'game') -> dict:
         note = start_note(one)
     else:
         note = walk_note(found, event, now, one)
+    ended = last_checked([c.channel_id for c in cands])
     return {'channels': len(cands), 'accounts': len({c.account_id for c in cands}),
-            'order': [c.account_id for c in cands], 'left_out': len(rows) - len(cands), 'why': why,
+            'order': [c.account_id for c in cands],
+            'checked_ago': [int((now - ended[c.channel_id]).total_seconds()) if c.channel_id in ended else None
+                            for c in cands],
+            'left_out': len(rows) - len(cands), 'why': why,
             'note': note, 'at_start': walk.at_start}
+
+
+def last_checked(channel_ids) -> dict:
+    """{channel id: when its latest finished check ended}, passed or failed, a check of another
+    account's copy of its stream that was about the stream included (test_lookup). A channel never
+    checked has no key. A fixed number of grouped queries."""
+    from .test_lookup import latest_finished_tests_by_channel
+    return {cid: t.test_ended_at for cid, t in latest_finished_tests_by_channel(channel_ids).items()}
+
+
+def skip_checked(cands, hours: int, now: datetime) -> tuple:
+    """(the CandidateList of `cands` left once every channel whose latest finished check ended
+    within `hours` of `now` is taken out, how many were taken out), for a person's check that skips
+    the channels checked lately (Plan.skip_checked_hours). The order and the judge are kept."""
+    since = now - timedelta(hours=hours)
+    ended = last_checked([c.channel_id for c in cands])
+    out = CandidateList(c for c in cands if c.channel_id not in ended or ended[c.channel_id] < since)
+    out.judge = getattr(cands, 'judge', None)
+    return out, len(cands) - len(out)
 
 
 def walk_note(found, event, now: datetime, one: str = 'game') -> str:

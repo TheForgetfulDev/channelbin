@@ -652,8 +652,9 @@ def _league_profile_chosen(league, cfg) -> bool:
 def event_check_setup(event_id):
     """What a game's health check dialog offers (dev/changelog/1835): the health check profiles
     with each one's settings, the choices it opens on (the automatic check's numbers), how many
-    channels it could check on how many accounts, and the league's recording quality, which is
-    what "working at the quality wanted" means. It opens on the league's own profile and numbers,
+    channels it could check on how many accounts and when each was last checked
+    (dev/changelog/1947), and the league's recording quality, which is what "working at the
+    quality wanted" means. It opens on the league's own profile and numbers,
     or the defaults in Settings (game_check.plan_for(), dev/changelog/1840). Asked when the dialog
     opens, never per row."""
     from datetime import datetime
@@ -679,6 +680,8 @@ def event_check_setup(event_id):
         'profiles_url': url_for('health_check_profiles.health_check_profiles_list'),
         'defaults': {'rule': plan.rule, 'count': plan.count, 'accounts': plan.accounts,
                      'max_checks': plan.max_checks, 'profile_id': plan.profile_id},
+        # Skip channels checked lately starts off, on this many hours (dev/changelog/1947).
+        'skip_hours': gc.SKIP_CHECKED_HOURS_DEFAULT,
         'opens_on': (f"It opens on {league.name}'s own settings for its check before a {one}."
                      if league is not None and (plan.own or _league_profile_chosen(league, cfg)) else ''),
         'quality': gc.quality_counts_words(choice, league.name if league else ''),

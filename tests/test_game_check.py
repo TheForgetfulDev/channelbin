@@ -928,6 +928,120 @@ class OwnPlanTests(_Game):
         self.assertTrue(all(t.pre_check_recording_id is None for t in ChannelTest.query.all()))
 
 
+class SkipCheckedTests(_Game):
+    """A person's check of a number of channels that skips the ones checked lately
+    (dev/changelog/1947): a channel whose latest finished check, passed or failed, ended within
+    the hours asked for is left out, and the check's summary says how many were. Only with a number
+    of channels: under Enough work a channel checked lately is the one most worth counting. No
+    dev/docs/BUGS.md entry: a feature."""
+
+    wide = OwnPlanTests.wide
+    start = OwnPlanTests.start
+
+    def checked_ago(self, channel, hours, status='COMPLETED', **kw):
+        at = datetime.utcnow() - timedelta(hours=hours)
+        make_channel_test(channel, all_null=False, status=status, test_started_at=at - timedelta(minutes=1),
+                          test_ended_at=at, **kw)
+        db.session.commit()
+
+    def test_channels_checked_within_the_hours_are_skipped_and_the_rest_checked(self):
+        chans = self.wide(6)
+        self.checked_ago(chans[0], 3)                     # passed, inside 24 hours
+        self.checked_ago(chans[2], 23, status='FAILED')   # failed counts as checked
+        self.checked_ago(chans[3], 25)                    # outside 24 hours
+        self.checked_ago(chans[4], 1, status='CANCELLED')  # a cut-off probe measured nothing
+        words = self.start(rule=game_check.RULE_CHECKS, count=6, skip_checked_hours=24)
+        # A channel's own checks move it in the order a recording takes, so the set is what is fixed.
+        self.assertEqual(sorted(self.checked), sorted([chans[1].id, chans[3].id, chans[4].id, chans[5].id]))
+        self.assertIn('set to check 6 channels, skipping channels checked in the last 24 hours (2 were)', words)
+
+    def test_without_the_skip_a_channel_checked_lately_is_checked_again(self):
+        chans = self.wide(3)
+        self.checked_ago(chans[0], 3)
+        words = self.start(rule=game_check.RULE_CHECKS, count=3)
+        self.assertEqual(sorted(self.checked), sorted(c.id for c in chans))
+        self.assertNotIn('skipping', words)
+
+    def test_the_hours_are_the_persons(self):
+        chans = self.wide(3)
+        self.checked_ago(chans[0], 3)
+        self.checked_ago(chans[1], 0.5)
+        words = self.start(rule=game_check.RULE_CHECKS, count=3, skip_checked_hours=1)
+        self.assertEqual(sorted(self.checked), sorted([chans[0].id, chans[2].id]))
+        self.assertIn('checked in the last 1 hour (1 was)', words)
+
+    def test_a_check_of_another_accounts_copy_of_its_stream_counts(self):
+        from app import account_links, duplicate_streams
+        from app.database import SCOPE_STREAM
+        chans = self.wide(3)
+        for ch in chans[:2]:
+            ch.stream_url = ch.raw_stream_url = f'http://one.example/live/u{ch.account_id}/p/501.ts'
+            ch.provider_stream_id = '501'
+        db.session.commit()
+        account_links.create_provider('Harbor', [chans[0].account_id, chans[1].account_id])
+        duplicate_streams.recompute_and_commit()
+        db.session.expire_all()
+        self.assertIsNotNone(db.session.get(type(chans[0]), chans[0].id).duplicate_cluster_id)
+        self.checked_ago(db.session.get(type(chans[0]), chans[0].id), 2, scope=SCOPE_STREAM)
+        self.start(rule=game_check.RULE_CHECKS, count=3, skip_checked_hours=24)
+        self.assertEqual(self.checked, [chans[2].id])
+
+    def test_nothing_left_to_check_is_refused_with_the_reason(self):
+        chans = self.wide(2)
+        for ch in chans:
+            self.checked_ago(ch, 1, status='FAILED')
+        plan, _ = game_check.plan_from({'rule': game_check.RULE_CHECKS, 'count': 2, 'skip_checked_hours': 24})
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test):
+            refusal = channel_tester.start_game_check(self.t.app, self.event.id, wait=True, plan=plan)
+        self.assertIsNotNone(refusal)
+        self.assertIn('was checked in the last 24 hours, so none was left to check', refusal.words)
+        self.assertEqual(self.checked, [])
+        self.assertFalse(channel_tester.get_status()['is_running'], 'a refusal gives the tester back')
+
+    def test_the_dialog_is_told_when_each_channel_was_last_checked(self):
+        chans = self.wide(3)
+        self.checked_ago(chans[1], 5, status='FAILED')
+        got = self.t.app.test_client().get(f'/api/sports/events/{self.event.id}/check').get_json()
+        self.assertEqual(got['skip_hours'], 24)
+        # One channel to an account, so an account id says which channel a place in the order is.
+        ago = dict(zip(got['reach']['order'], got['reach']['checked_ago']))
+        self.assertEqual((ago[chans[0].account_id], ago[chans[2].account_id]), (None, None))
+        self.assertAlmostEqual(ago[chans[1].account_id], 5 * 3600, delta=120)
+
+    def test_the_route_hands_the_skip_to_the_check(self):
+        self.wide(2)
+        with mock.patch.object(channel_tester, 'start_game_check', return_value=None) as start:
+            resp = self.t.app.test_client().post(f'/api/sports/events/{self.event.id}/check',
+                                                 json={'rule': 'checks', 'count': 2, 'skip_checked_hours': 12})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(start.call_args.kwargs['plan'].skip_checked_hours, 12)
+
+    def test_a_check_waiting_in_line_keeps_the_skip(self):
+        self.assertIn('skip_checked_hours', game_check.REQUEST_KEYS)
+
+    def test_the_skip_goes_only_with_a_number_of_channels_and_whole_hours(self):
+        G = game_check
+        bad = [
+            {'rule': G.RULE_WORKING, 'count': 2, 'max_checks': 6, 'skip_checked_hours': 24},
+            {'rule': G.RULE_ACCOUNTS, 'count': 2, 'accounts': 2, 'max_checks': 6, 'skip_checked_hours': 24},
+            {'rule': G.RULE_CHECKS, 'count': 2, 'skip_checked_hours': 0},
+            {'rule': G.RULE_CHECKS, 'count': 2, 'skip_checked_hours': '24'},
+            {'rule': G.RULE_CHECKS, 'count': 2, 'skip_checked_hours': True},
+            {'rule': G.RULE_CHECKS, 'count': 2, 'skip_checked_hours': 1.5},
+        ]
+        for data in bad:
+            with self.subTest(data=data):
+                plan, why = G.plan_from(data)
+                self.assertIsNone(plan)
+                self.assertTrue(why)
+        plan, why = G.plan_from({'rule': G.RULE_CHECKS, 'count': 2, 'skip_checked_hours': 48})
+        self.assertIsNone(why)
+        self.assertEqual(plan.skip_checked_hours, 48)
+        self.assertIn('skipping channels checked in the last 48 hours', plan.how_words())
+        plan, _ = G.plan_from({'rule': G.RULE_CHECKS, 'count': 2})
+        self.assertIsNone(plan.skip_checked_hours)
+
+
 class OwnPlanYieldTests(_Game):
     """A person's run and the tester's other work (dev/changelog/1835): it does not start while a
     recording's check or a health check is due, it gives the tester up only between checks, and

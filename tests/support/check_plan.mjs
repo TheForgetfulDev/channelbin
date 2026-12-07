@@ -28,7 +28,12 @@ const PLAN = () => ({ success: true, league: 'NFL', one: 'game',
 const SETTINGS = { test_duration_seconds: 30, wait_between_channels_seconds: 30, screenshots_enabled: true,
   connect_retries: 2, connect_timeout_seconds: 15, connect_retry_delay_seconds: 10 };
 const SETUP = { success: true, game: 'Gulls at Bears', one: 'game',
-  reach: { channels: 8, accounts: 2, order: [1, 2, 1, 2, 1, 2, 1, 2], left_out: 0, why: '', note: '' },
+  // checked_ago: seconds since each channel's latest finished check (dev/changelog/1947). Every
+  // channel on account 2 is inside 24 hours, so skipping them leaves one account; none is inside
+  // an hour.
+  reach: { channels: 8, accounts: 2, order: [1, 2, 1, 2, 1, 2, 1, 2], left_out: 0, why: '', note: '',
+    checked_ago: [null, 3600, 100000, 7200, null, 50000, 90000, 5000] },
+  skip_hours: 24,
   profiles: [{ id: null, name: 'Global defaults (no profile)', settings: SETTINGS, from_default: Object.keys(SETTINGS) },
     { id: 7, name: 'Quick check', settings: { ...SETTINGS, test_duration_seconds: 5 }, from_default: [] }],
   profiles_url: '/health-check-profiles',
@@ -95,7 +100,9 @@ const dialog = () => {
       .map((r) => [r.dataset.frow, r.style.display !== 'none'])),
     meta: q('#gk-rule-meta')?.textContent || '',
     readout: q('#gk-readout')?.textContent.replace(/\s+/g, ' ').trim() || '',
-    values: Object.fromEntries(['rule', 'count', 'accounts', 'max', 'checks', 'profile']
+    allText: q('[data-gk="all"]')?.textContent || null,
+    skipMeta: q('#gk-skip-meta')?.textContent || null,
+    values: Object.fromEntries(['rule', 'count', 'accounts', 'max', 'checks', 'profile', 'skip-hours']
       .filter((k) => q(`#gk-${k}`)).map((k) => [k, q(`#gk-${k}`).value])),
     link: link ? { href: link.getAttribute('href'), target: link.target } : null,
     save: { text: q('.modal-foot .btn-primary').textContent, disabled: q('.modal-foot .btn-primary').disabled },
@@ -103,6 +110,17 @@ const dialog = () => {
   };
 };
 const close = () => d.querySelectorAll('.modal').forEach((m) => m.remove());
+const toggle = (sel, on) => {
+  const el = d.querySelector(`.modal ${sel}`);
+  el.checked = on;
+  el.dispatchEvent(new w.Event('change', { bubbles: true }));
+};
+const start = async () => {
+  calls.length = 0;
+  click(d.querySelector('.modal .modal-foot .btn-primary'));
+  await wait(30);
+  return calls.filter((c) => c.method === 'POST').map((c) => ({ url: c.url, body: c.body }));
+};
 
 const out = { errors };
 let saved = 0;
@@ -158,6 +176,48 @@ calls.length = 0;
 click(d.querySelector('.modal .modal-foot .btn-primary'));
 await wait(30);
 out.gameAllButtonStart = calls.filter((c) => c.method === 'POST').map((c) => ({ url: c.url, body: c.body }));
+close();
+
+// Skip channels checked lately (dev/changelog/1947): with a number of channels only.
+await w.openGameCheck(9);
+await wait(20);
+out.skipOpened = dialog();
+set('#gk-rule', 'checks');
+out.skipChecks = dialog();
+toggle('#gk-skip', true);
+out.skipOn = dialog();
+set('#gk-skip-hours', 1);
+out.skipHour = dialog();
+set('#gk-skip-hours', 0);
+out.skipBadHours = dialog();
+set('#gk-skip-hours', 24);
+set('#gk-rule', 'all');
+out.skipAll = dialog();
+out.skipAllStart = await start();
+close();
+await w.openGameCheck(9);
+await wait(20);
+set('#gk-rule', 'checks');
+toggle('#gk-skip', true);
+click(d.querySelector('.modal [data-gk="all"]'));
+out.skipAllButton = dialog();
+out.skipAllButtonStart = await start();
+close();
+// Turned on, then Enough work chosen: the rows go and nothing is skipped or sent.
+await w.openGameCheck(9);
+await wait(20);
+set('#gk-rule', 'checks');
+toggle('#gk-skip', true);
+set('#gk-rule', 'working');
+out.skipWorking = dialog();
+out.skipWorkingStart = await start();
+close();
+// Off again: a number of channels sends no skip.
+await w.openGameCheck(9);
+await wait(20);
+set('#gk-rule', 'checks');
+set('#gk-checks', 4);
+out.skipOffStart = await start();
 close();
 
 process.stdout.write(JSON.stringify(out), () => process.exit(0));

@@ -4,7 +4,8 @@ mockup 74). How far the check goes on a league page opens a wide dialog on Use t
 own shows the rows a game's health check uses, a plan the server would refuse holds Save back with
 the reason, Save sends the whole plan in one PUT, a refusal keeps the dialog open and says why,
 and Use the default saves null. Run a health check on a game opens on the league's own profile
-and numbers, and says so. No dev/docs/BUGS.md entry: a feature.
+and numbers, and says so; with a number of channels it can skip the ones checked lately
+(dev/changelog/1947). No dev/docs/BUGS.md entry: a feature.
 
   python3 -m unittest tests.test_check_plan_js
 """
@@ -110,7 +111,8 @@ class CheckPlanScriptTests(unittest.TestCase):
 
     def test_all_eligible_channels_hides_every_number_and_counts_them_all(self):
         g = self.obs['gameAll']
-        self.assertEqual(g['shown'], {'checks': False, 'count': False, 'accounts': False, 'max': False})
+        self.assertEqual(g['shown'], {'checks': False, 'count': False, 'accounts': False, 'max': False,
+                                      'skip': True, 'skip-hours': False})
         self.assertEqual(g['meta'], 'Checks all 8 channels that can be checked, whatever they find.')
         self.assertIn('It makes 8 checks', g['readout'])
         self.assertFalse(g['save']['disabled'])
@@ -120,6 +122,60 @@ class CheckPlanScriptTests(unittest.TestCase):
         self.assertEqual(sent, [{'url': '/api/sports/events/9/check',
                                  'body': {'rule': 'checks', 'count': 8, 'profile_id': 7}}])
         self.assertEqual(sent, self.obs['gameAllButtonStart'])
+
+    # Skip channels checked lately (dev/changelog/1947). The setup's checked_ago puts the four
+    # channels on account 2 inside 24 hours and none inside an hour.
+
+    def test_skip_is_offered_only_with_a_number_of_channels(self):
+        self.assertFalse(self.obs['skipOpened']['shown']['skip'], 'Enough work at the quality offers no skip')
+        self.assertTrue(self.obs['skipChecks']['shown']['skip'])
+        self.assertFalse(self.obs['skipChecks']['shown']['skip-hours'], 'the hours show once it is on')
+        self.assertFalse(self.obs['skipWorking']['shown']['skip'])
+        self.assertFalse(self.obs['skipWorking']['shown']['skip-hours'])
+
+    def test_skip_starts_off_on_24_hours(self):
+        self.assertEqual(self.obs['skipChecks']['values']['skip-hours'], '24')
+        self.assertEqual(self.obs['skipChecks']['allText'], 'All 8')
+
+    def test_turned_on_it_says_how_many_it_skips_and_all_counts_the_rest(self):
+        o = self.obs['skipOn']
+        self.assertTrue(o['shown']['skip-hours'])
+        self.assertEqual(o['skipMeta'], '4 of the 8 channels were checked in the last 24 hours and are skipped.')
+        self.assertEqual(o['allText'], 'All 4')
+
+    def test_the_readout_counts_the_accounts_of_what_is_left(self):
+        self.assertIn('It moves between your 2 accounts', self.obs['skipChecks']['readout'])
+        self.assertIn('All of them are on one account', self.obs['skipOn']['readout'])
+
+    def test_the_count_follows_the_hours(self):
+        o = self.obs['skipHour']
+        self.assertEqual(o['skipMeta'], 'None of the 8 channels was checked in the last 1 hour, so none is skipped.')
+        self.assertEqual(o['allText'], 'All 8')
+
+    def test_hours_that_are_not_a_whole_number_hold_start_back(self):
+        o = self.obs['skipBadHours']
+        self.assertTrue(o['save']['disabled'])
+        self.assertEqual(o['note'], 'The hours must be a whole number of 1 or more.')
+
+    def test_all_eligible_counts_and_sends_only_what_is_left_with_the_hours(self):
+        o = self.obs['skipAll']
+        self.assertEqual(o['meta'], 'Checks all 4 channels that can be checked, whatever they find.')
+        self.assertIn('It makes 4 checks', o['readout'])
+        want = [{'url': '/api/sports/events/9/check',
+                 'body': {'rule': 'checks', 'count': 4, 'profile_id': 7, 'skip_checked_hours': 24}}]
+        self.assertEqual(self.obs['skipAllStart'], want)
+        self.assertEqual(self.obs['skipAllButton']['values']['checks'], '4')
+        self.assertEqual(self.obs['skipAllButtonStart'], want)
+
+    def test_enough_work_never_sends_a_skip(self):
+        self.assertEqual(self.obs['skipWorkingStart'],
+                         [{'url': '/api/sports/events/9/check',
+                           'body': {'rule': 'working', 'count': 3, 'max_checks': 9, 'profile_id': 7}}])
+
+    def test_left_off_a_number_of_channels_sends_no_skip(self):
+        self.assertEqual(self.obs['skipOffStart'],
+                         [{'url': '/api/sports/events/9/check',
+                           'body': {'rule': 'checks', 'count': 4, 'profile_id': 7}}])
 
 
 if __name__ == '__main__':
