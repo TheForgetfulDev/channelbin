@@ -496,6 +496,11 @@ class RouteTests(_Pip):
             self.assertIn('error', resp.get_json())
         self.assertEqual(PipChannel.query.count(), 0)
         resp = self.client.post('/api/iptv-output/pip/would-play', json=[1])
+        # A body that is not an object is refused before any route reads it
+        # (dev/docs/BUGS.md 2026-12-06 @ 06:31:57 PM); this route used to read it as empty.
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('error', resp.get_json())
+        resp = self.client.post('/api/iptv-output/pip/would-play', json={})
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.get_json()['seats'], '')
 
