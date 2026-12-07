@@ -128,8 +128,12 @@ _TPL_LITERAL_RE = re.compile(
     r"(?:status|\bst)\s*(?:==|!=|\bin\b|\bnot in\b)\s*\(?\s*'([A-Z_]+)'(?:\s*,\s*'([A-Z_]+)')*")
 _TPL_REF_RE = re.compile(r'\b(REC_STATUS|TEST_STATUS|OD_JOB_STATUS|ACCOUNT_STATUS|SYNC_LOG|'
                          r'EPG_STATUS|EPG_SCAN|JOB_RUN)\.([A-Z_]+)')
+# Any name ending in status, however it is spelled (`.status`, `recording_status`,
+# `jobStatus`), compared against a word or holding one as an object's property.
 _JS_LITERAL_RE = re.compile(
-    r"(?:\.(?:status|last_test_status|event_type)|\b\w*Status)\s*(?:===|!==)\s*'([A-Z_]+)'")
+    r"(?:\.event_type|\b\w*[sS]tatus)\s*(?:===|!==|:)\s*'([A-Z_]+)'")
+# A list or a set of statuses kept under a name that says so (`TERMINAL_STATUSES`).
+_JS_SET_RE = re.compile(r"\b\w*STATUS(?:ES)?\w*\s*=\s*(?:new Set\()?\[([^\]]*)")
 
 
 def find_template_literal_sites(text, words):
@@ -156,6 +160,8 @@ def find_js_literal_sites(text, words):
         for m in _JS_LITERAL_RE.finditer(line):
             if m.group(1) in words:
                 found.append((i, m.group(1)))
+        for m in _JS_SET_RE.finditer(line):
+            found.extend((i, w) for w in re.findall(r"'([A-Z_]+)'", m.group(1)) if w in words)
     return found
 
 
@@ -318,6 +324,22 @@ class JsLiteralStatusTests(unittest.TestCase):
                                                {'RUNNING'}), [(1, 'RUNNING')])
         self.assertEqual(find_js_literal_sites("if (jobStatus !== 'RUNNING') x();",
                                                {'RUNNING'}), [(1, 'RUNNING')])
+
+    def test_the_js_scan_sees_any_name_ending_in_status(self):
+        """dev/changelog/1940: the TV Guide chose its dialog from `prog.recording_status ===
+        'PAUSED'` and a typed `TERMINAL_STATUSES` set, spellings the scan did not match."""
+        self.assertEqual(find_js_literal_sites(
+            "const p = prog.recording_status === 'PAUSED';", {'PAUSED'}), [(1, 'PAUSED')])
+        self.assertEqual(find_js_literal_sites(
+            "if (ch.test_status !== 'FAILED') x();", {'FAILED'}), [(1, 'FAILED')])
+        self.assertEqual(find_js_literal_sites(
+            "openModal({ recording_status: 'SCHEDULED', id });", {'SCHEDULED'}), [(1, 'SCHEDULED')])
+        self.assertEqual(find_js_literal_sites(
+            "const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED']);", {'COMPLETED', 'FAILED'}),
+            [(1, 'COMPLETED'), (1, 'FAILED')])
+        self.assertEqual(find_js_literal_sites(
+            "const DONE_STATUS = ['COMPLETED'];", {'COMPLETED'}), [(1, 'COMPLETED')])
+        self.assertEqual(find_js_literal_sites("const label = { status: 'Ready' };", {'READY'}), [])
 
     def test_base_html_serves_every_family(self):
         with open(os.path.join(TPL_DIR, 'base.html'), encoding='utf-8') as fh:

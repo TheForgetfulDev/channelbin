@@ -557,6 +557,28 @@ await record('edit_pick_before_answer', async () => {
   return { errors: c.errors, before, stop: c.stopValue(), noteText: c.noteText() };
 });
 
+/* ── Which dialog a program's recording opens, by its status (dev/changelog/1940) ───── */
+await record('dialog_by_status', async () => {
+  const c = boot();
+  const vocab = JSON.parse(c.document.querySelector('meta[name="status-vocab"]').content).REC_STATUS;
+  const seen = {};
+  for (const status of [...Object.values(vocab), 'NOT_A_STATUS']) {
+    c.$('#active-rec-modal').style.display = 'none';
+    c.$('#active-rec-title').textContent = '';
+    c.$('#modal-title').textContent = '';
+    c.openModal({ ...PROG, has_recording: true, recording_id: 91, recording_status: status,
+                  recording_start_time: PROG.start_time, recording_stop_time: PROG.stop_time }, CH);
+    seen[status] = {
+      active: c.$('#active-rec-modal').style.display !== 'none',
+      activeTitle: c.$('#active-rec-title').textContent.trim(),
+      pause: c.$('#active-rec-pause-btn').style.display === 'none' ? null : c.$('#active-rec-pause-btn').textContent.trim(),
+      title: c.$('#modal-title').textContent.trim(),
+    };
+    if (seen[status].active) c.window.eval('closeActiveRecModal && closeActiveRecModal()');
+  }
+  return { errors: c.errors, seen, statuses: Object.values(vocab) };
+});
+
 console.log(JSON.stringify(out));
 // /guide's own setInterval(updateNowLine, ...) / setInterval(fetchAndRender, ...) keep the
 // event loop alive forever otherwise - this harness never needs them to fire.

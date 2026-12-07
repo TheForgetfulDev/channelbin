@@ -308,24 +308,26 @@ class GroupPageTests(_Case):
         db.session.expire_all()
         self.assertEqual(self._rows()['dup_groups'], [])
 
-    def test_the_extra_is_badged_with_its_lead_and_the_lead_is_not(self):
+    def test_the_set_is_on_the_page_once_and_no_row_repeats_it(self):
+        """The page marks a duplicate from the rows' own stream and account, and the Remove
+        duplicates dialog reads `dup_groups`; a per-row role or tooltip has no reader
+        (dev/changelog/1938)."""
         self._group()
         self.link(self.curated, self.direct)
-        rows = {r['channel_id']: r for r in self._rows()['rows']}
-        lead, extra = rows[self.a.id], rows[self.b.id]
-        self.assertEqual((lead['dup_role'], lead['duplicate_title']), ('lead', None))
-        self.assertEqual(extra['dup_role'], 'extra')
-        self.assertEqual(extra['duplicate_title'],
-                         'Duplicate of Freeform (skyline-curated), the lead copy.\n'
-                         'Same channel on skyline, through a different login.')
+        data = self._rows()
+        self.assertEqual(len(data['dup_groups']), 1)
+        self.assertEqual(len(data['rows']), 2)
+        for row in data['rows']:
+            self.assertNotIn('dup_role', row)
+            self.assertNotIn('duplicate_title', row)
 
-    def test_a_member_in_no_set_has_no_role(self):
+    def test_members_in_no_set_make_no_set(self):
         c = self.channel(self.other, 555, 'Unrelated')
         db.session.commit()
         g = seed.make_group(name='Mixed', members=[self.a, c])
         db.session.commit()
         self.gid = g.id
-        self.assertEqual({r['dup_role'] for r in self._rows()['rows']}, {None})
+        self.assertEqual(self._rows()['dup_groups'], [])
 
     def test_the_lead_is_the_recording_enabled_copy_even_when_ranked_lower(self):
         """The lead is what the group would record from first, so keeping it never changes
@@ -340,8 +342,6 @@ class GroupPageTests(_Case):
         self.assertEqual([r['channel_id'] for r in data['rows']][0], self.b.id,
                          'precondition: the recording-off copy ranks first')
         self.assertEqual(data['dup_groups'][0]['suggested_keep_id'], self.a.id)
-        roles = {r['channel_id']: r['dup_role'] for r in data['rows']}
-        self.assertEqual(roles, {self.a.id: 'lead', self.b.id: 'extra'})
 
     def test_the_page_has_one_duplicates_banner(self):
         self._group()

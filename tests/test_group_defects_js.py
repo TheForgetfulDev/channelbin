@@ -72,7 +72,7 @@ def _observe():
 
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')
 @unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
-class _Base(unittest.TestCase):
+class _Base:
     @classmethod
     def setUpClass(cls):
         got = _observe()
@@ -84,7 +84,7 @@ class _Base(unittest.TestCase):
             self.assertEqual(o['errors'], [], key)
 
 
-class GroupsListTestNowTests(_Base):
+class GroupsListTestNowTests(_Base, unittest.TestCase):
 
     def _start(self, key):
         return f"/api/channel-tests/on-demand/{self.meta[key]['job_id']}/start"
@@ -117,7 +117,7 @@ class GroupsListTestNowTests(_Base):
         self.assertIn("body: JSON.stringify({ keep_schedule: true })", js[start:start + 200])
 
 
-class CreateFlowFormatsTests(_Base):
+class CreateFlowFormatsTests(_Base, unittest.TestCase):
 
     def test_a_loaded_answer_names_formats_and_the_untested(self):
         o = self.obs['formats_ok']
@@ -138,8 +138,6 @@ class CreateFlowFormatsTests(_Base):
         self.assertIn('could not be loaded', o['notice'])
         self.assertNotIn('never health checked', o['notice'])
 
-
-del _Base
 
 if __name__ == '__main__':
     unittest.main()

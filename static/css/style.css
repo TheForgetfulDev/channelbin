@@ -1795,6 +1795,8 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .grp-mtable tr:last-child td { border-bottom: none; }
 .grp-mnote { font-size: var(--fs-md); color: var(--text-muted); line-height: 1.5; padding: .45rem .25rem .6rem; }
 .grp-mnote a { cursor: pointer; }
+/* The accounts of a channel the list folds to one line (dev/changelog/1939). */
+.grp-maccts { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; vertical-align: middle; }
 /* Nested opacity multiplies - a badge inside a .4-opacity parent could never clear
    .4, so the row itself carries no opacity and each dimmable part fades on its own;
    the status pill is deliberately left out so it stays legible (§14.4). */

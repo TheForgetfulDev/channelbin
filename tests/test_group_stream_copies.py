@@ -966,5 +966,54 @@ class ChannelCountTests(_Case):
         self.assertEqual(len(guide[0]['members']), 4, 'the tooltip still lists every account\'s copy')
 
 
+class GroupsListTableTests(_Case):
+    """dev/changelog/1939: the Groups list's opened table has one line per channel, the
+    count its row prints, never one per account's copy."""
+
+    def _table(self, grp):
+        html = self.t.client.get('/channel-groups').get_data(as_text=True)
+        table = html.split(f'data-mtable="{grp.id}"', 1)[1].split('</table>', 1)[0]
+        return html, table.split('<tr class="grp-mrow')[1:]
+
+    def test_the_table_has_as_many_lines_as_the_count(self):
+        grp = self.group(self.a1, self.a2, self.a3, self.c)
+        html, lines = self._table(grp)
+        self.assertIn('data-members-count="2"', html)
+        self.assertEqual(len(lines), 2)
+
+    def test_a_folded_line_names_the_first_copy_and_every_account(self):
+        grp = self.group(self.a2, self.a1, self.a3, self.c)
+        html, lines = self._table(grp)
+        news = next(line for line in lines if 'harbor news' in line.split('data-name="', 1)[1])
+        self.assertIn('data-name="harbor news hd"', news, 'the copy that joined first names the line')
+        self.assertIn('data-score="90"', news, 'the facts are the row a recording starts on')
+        self.assertEqual([news.count(f'>{name}<') for name in ('harbor-one', 'harbor-two', 'harbor-three')],
+                         [1, 1, 1])
+        self.assertLess(news.index('>harbor-one<'), news.index('>harbor-two<'),
+                        'the account whose facts are shown is first')
+        self.assertRegex(html, r'Best channel\.[^<]*<span class="acct-dot"[^>]*></span>Harbor News HD</span>',
+                         'the summary names the best channel as its line does')
+        weather = next(line for line in lines if 'data-name="harbor weather"' in line)
+        self.assertNotIn('grp-maccts', weather, 'a channel on one account gets no account pills')
+
+    def test_a_line_is_off_only_when_every_copy_is(self):
+        grp = self.group(self.a1, self.a2, self.c, off=[self.a1])
+        _, lines = self._table(grp)
+        news = next(line for line in lines if 'harbor news' in line.split('data-name="', 1)[1])
+        self.assertFalse(news.startswith(' is-disabled'))
+        self.assertIn('data-score="70"', news, 'the copy with Recording on is the one shown')
+        db.session.delete(grp)
+        db.session.commit()
+        grp = self.group(self.a1, self.a2, self.c, off=[self.a1, self.a2])
+        _, lines = self._table(grp)
+        news = next(line for line in lines if 'harbor news' in line.split('data-name="', 1)[1])
+        self.assertTrue(news.startswith(' is-disabled'))
+
+    def test_the_search_box_still_finds_a_copy_by_its_own_name(self):
+        self.group(self.a1, self.a2, self.c)
+        html = self.t.client.get('/channel-groups').get_data(as_text=True)
+        self.assertRegex(html, r'data-search="[^"]*harbor news hd[^"]*"')
+
+
 if __name__ == '__main__':
     unittest.main()

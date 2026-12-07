@@ -393,7 +393,7 @@
       openModal({
         has_recording: true,
         recording_id: Number(id),
-        recording_status: 'SCHEDULED',
+        recording_status: statusVocab('REC_STATUS').SCHEDULED,
         recording_start_time: d.start_iso,
         recording_stop_time: d.stop_iso,
         recording_profile_id: d.profile_id,

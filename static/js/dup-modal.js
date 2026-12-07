@@ -52,9 +52,12 @@ function openDupModal(opts) {
       // which is not the same as "never observed".
       bits.push(`score ${ch.score}${ch.health_score_sample_count === 0 ? ' (unrated)' : ''}`);
     }
-    if (ch.test_status && ch.test_status !== 'WAITING') {
+    // `test_status` is the server's display label (channel_tests._test_status_label():
+    // PASS, WARN, FAIL, CANCELLED or WAITING), not a stored status.
+    const untested = ch.test_status === 'WAITING'; // vocab-literal-ok: a display label, see above
+    if (ch.test_status && !untested) {
       bits.push(`last test ${ch.test_status}${ch.tested_et ? ' · ' + escHtml(ch.tested_et) : ''}`);
-    } else if (ch.test_status === 'WAITING') {
+    } else if (untested) {
       bits.push('never tested');
     }
     if (!bits.length) return '';

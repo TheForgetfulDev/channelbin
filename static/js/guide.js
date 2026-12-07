@@ -1685,8 +1685,35 @@ function openLengthSheet() {
 
 // ── Modal ─────────────────────────────────────────────────────────────────────
 
-const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED', 'ABORTED', 'CONCATENATING',
-                                  'ANALYZING', 'CONVERTING']);
+// What a program's recording is to the Record dialog. Every status is named and none left
+// to a default: an unknown one is said out loud and read as a recording still to edit.
+//   'active'   capturing now: its own dialog (pause, resume, stop)
+//   'finished' past capturing: nothing to edit, so its page
+//   'editable' still to come: the Record dialog, editing it
+function recDialogState(status) {
+  const REC = statusVocab('REC_STATUS');
+  // With no vocabulary every case below is undefined, and a missing status would match
+  // the first of them.
+  if (!REC.SCHEDULED) {
+    console.error('no recording status vocabulary on this page; the Record dialog cannot tell a status');
+    return 'editable';
+  }
+  switch (status) {
+    case REC.IN_PROGRESS:
+    case REC.PAUSED:
+    case REC.RETRYING: return 'active';
+    case REC.COMPLETED:
+    case REC.FAILED:
+    case REC.ABORTED:
+    case REC.CONCATENATING:
+    case REC.ANALYZING:
+    case REC.CONVERTING: return 'finished';
+    case REC.SCHEDULED: return 'editable';
+    default:
+      console.error('recording status the Record dialog does not name:', status);
+      return 'editable';
+  }
+}
 
 // Base (unpadded) start/stop the open modal pads from: a new recording's program, set by
 // openModal(), or an edit's window from loadEditWindow() - used to recompute padded times from
@@ -2167,9 +2194,9 @@ function activeRecModalEl() {
 }
 
 function openModal(prog, ch, opts = {}) {
-  const isActive = prog.has_recording && prog.recording_id &&
-    (prog.recording_status === 'IN_PROGRESS' || prog.recording_status === 'PAUSED' ||
-     prog.recording_status === 'RETRYING');
+  const recState = (prog.has_recording && prog.recording_id)
+    ? recDialogState(prog.recording_status) : null;
+  const isActive = recState === 'active';
 
   if (isActive) {
     openActiveRecModal(prog);
@@ -2198,8 +2225,7 @@ function openModal(prog, ch, opts = {}) {
     pickNote.style.display = n ? '' : 'none';
   }
 
-  const isTerminal = prog.has_recording && prog.recording_id &&
-    TERMINAL_STATUSES.has(prog.recording_status);
+  const isTerminal = recState === 'finished';
 
   const isEdit = prog.has_recording && prog.recording_id && !isTerminal;
 
@@ -2457,8 +2483,8 @@ let _activeRecId = null;
 
 function openActiveRecModal(prog) {
   _activeRecId = prog.recording_id;
-  const isPaused = prog.recording_status === 'PAUSED';
-  const isRetrying = prog.recording_status === 'RETRYING';
+  const isPaused = prog.recording_status === statusVocab('REC_STATUS').PAUSED;
+  const isRetrying = prog.recording_status === statusVocab('REC_STATUS').RETRYING;
 
   document.getElementById('active-rec-title').textContent =
     isPaused ? 'Recording paused' : isRetrying ? 'Waiting to retry' : 'Recording in progress';

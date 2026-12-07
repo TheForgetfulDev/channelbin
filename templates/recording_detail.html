@@ -1419,7 +1419,7 @@ function openEditModal() {
   openModal({
     has_recording: true,
     recording_id: {{ rec.id }},
-    recording_status: 'SCHEDULED',
+    recording_status: statusVocab('REC_STATUS').SCHEDULED,
     recording_start_time: {{ rec.start_time.isoformat() | tojson }},
     recording_stop_time: {{ rec.stop_time.isoformat() | tojson }},
     recording_profile_id: {{ rec.profile_id | tojson }},

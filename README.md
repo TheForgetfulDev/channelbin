@@ -129,7 +129,7 @@ and hands them to whatever you already use to watch them.
 - Per-account connection limits, so ChannelBin never opens more simultaneous streams to a
   provider than the account actually allows.
 
-<img src="docs/screenshots/channel-group.png" alt="A channel group holding three copies of Red Bull TV from two accounts, each turned on for recording and for the group's health check, with its last test result, score, picture format, bitrate and a screenshot. The best-scoring copy is starred; a recording starts there and fails over to the next.">
+<img src="docs/screenshots/channel-group.png" alt="A channel group's page for Red Bull TV: three feeds of the channel from two accounts, one row each, every one switched on for recording and for the group's health check, with its last result, score, picture format, bitrate, a screenshot and its account. The one a recording starts on is starred; it fails over to the others. Above the rows, the group's weekly health check and its last run, which passed all three.">
 
 **Guide and search**
 

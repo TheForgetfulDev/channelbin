@@ -33,7 +33,7 @@ from ..accounts import (
 )
 from ..channel_groups import (
     blocked_account_ids_now, effective_score, rank_members, suggest_candidates, group_reference_key,
-    channel_counts, stream_candidates, stream_count,
+    channel_counts, member_stream_key, stream_candidates, stream_count,
     derived_reference_key, lock_ranking_ids, resolution_pixels,
     classify_group_formats, group_format_outliers, format_key, format_label,
     member_channels, recording_members, test_member_ids, pick_best_member,
@@ -337,6 +337,7 @@ def _member_ctx(ch, latest_by_channel, disabled_tooltip, is_best):
         'url': url_for('channels.channel_detail', channel_id=ch.id),
         'logo_url': resolve_logo_url(ch) or None,
         'initials': _channel_initials(ch.name),
+        'account_id': ch.account_id,
         'account_name': ch.account.name,
         'account_color': ch.account.color,
         'score': effective_score(ch) if ch.health_score is not None else None,
@@ -349,6 +350,39 @@ def _member_ctx(ch, latest_by_channel, disabled_tooltip, is_best):
         'disabled': disabled_tooltip,
         'is_best': is_best,
     }
+
+
+def _fold_members(rows, channels, position_by_channel=None):
+    """The Groups list's opened table: one row per provider stream from `_member_ctx()`
+    rows and the channels they were built from, in the order given, so the table has as
+    many lines as the row's count says (`stream_count()`).
+
+    Folded the way the group's own page folds (static/js/group-detail.js::allStreams): the
+    status, score and format are the row a recording of the stream starts on (its first row
+    that is not switched off, or its first), and the name is the copy that joined the group
+    first, which no switch moves. `accounts` is every account holding a row of the stream,
+    that row's first; `names` is every copy's name, for the list's search box."""
+    position_by_channel = position_by_channel or {}
+    by_stream = {}
+    for row, ch in zip(rows, channels):
+        by_stream.setdefault(member_stream_key(ch), []).append((row, ch))
+    out = []
+    for pairs in by_stream.values():
+        lead = next((row for row, _ in pairs if not row['disabled']), pairs[0][0])
+        named = min(pairs, key=lambda p: position_by_channel.get(p[1].id, float('inf')))[0]
+        accounts = {}
+        for row in [lead] + [row for row, _ in pairs]:
+            accounts.setdefault(row['account_id'], {
+                'name': row['account_name'], 'color': row['account_color'],
+                'url': url_for('accounts.account_detail', account_id=row['account_id'])})
+        out.append({
+            **lead,
+            'name': named['name'], 'logo_url': named['logo_url'], 'initials': named['initials'],
+            'is_best': any(row['is_best'] for row, _ in pairs),
+            'accounts': list(accounts.values()),
+            'names': ' '.join(dict.fromkeys(row['name'] for row, _ in pairs)),
+        })
+    return out
 
 
 def _check_ctx(job, channel_ids, inherited, tests_by_job=None, ct_cfg=None):
@@ -571,6 +605,8 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
         health_cls, health_label = _worst_health([(health_cls, health_label),
                                                   (check_cls, check_label)])
 
+    table = _fold_members(members, view['members'],
+                          {m.channel_id: m.position for m in memberships or ()})
     return {
         'id': g.id, 'name': g.name, 'system': False,
         'in_guide': g.in_guide, 'format_strategy': g.format_strategy,
@@ -579,7 +615,7 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
         'attached_checks': [check] if check is not None else [],
         # Counted in channels, as the group's own page counts them: a provider stream once,
         # however many accounts' rows of it are members (dev/changelog/1893).
-        'members': members, 'member_count': stream_count(view['members']),
+        'members': table, 'member_count': stream_count(view['members']),
         'recording_count': stream_count(ch for ch in view['members']
                                         if ch.id in view['recording_ids']),
         'disabled_count': view['disabled_count'],
@@ -594,7 +630,8 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
         'unmonitored_count': unmon,
         'reference_label': view['reference_label'] if view['reference_key'] else None,
         'locked': view['locked'],
-        'best_active': next((m for m in members if m['is_best']), None),
+        # The starred line of the opened table, so the two name the channel alike.
+        'best_active': next((m for m in table if m['is_best']), None),
         'check': check, 'inherited_check': inherited_check,
         'check_dim': _check_dimension(check),
         'recordings': recordings,
@@ -639,7 +676,7 @@ def _system_group_row(g, latest_by_channel, channels, disabled_ids, job, tests_b
         'health_score': None, 'health_cls': health_cls, 'health_label': health_label,
         'health_set': [f'st-{health_cls}'], 'health_n': 0,
         'attached_checks': [check] if check is not None else [],
-        'members': members, 'member_count': stream_count(ranked),
+        'members': _fold_members(members, ranked), 'member_count': stream_count(ranked),
         'recording_count': 0, 'disabled_count': len(disabled_ids),
         'format_warning': None, 'unmonitored_count': 0,
         'reference_label': None, 'locked': False, 'best_active': None,
@@ -1298,16 +1335,6 @@ def group_detail_rows(group, job):
     dup_groups = _serialize_dup_sets(dup_sets, cfg, tests_by_channel=latest,
                                      disabled_ids=sitting_out_ids,
                                      lifecycle_by_channel=lifecycle_by_channel)
-    dup_role, dup_titles = {}, {}
-    for dset in dup_sets:
-        dup_role[dset['lead'].id] = 'lead'
-        for cid, copy in dset['copies'].items():
-            of = copy['of']
-            dup_role[cid] = 'extra'
-            dup_titles[cid] = (
-                f'Duplicate of {of.name} ({of.account.name})'
-                f'{", the lead copy" if of is dset["lead"] else ""}.\n'
-                + duplicate_streams.copy_note(copy['situation'], copy['provider']))
 
     test_duration = resolve_health_check_settings(
         cfg.get('channel_testing', {}), job.profile if job else None)['test_duration_seconds']
@@ -1341,7 +1368,7 @@ def group_detail_rows(group, job):
 
     rows = [
         _channel_result_row(
-            ch, latest.get(ch.id), test_duration, dup_titles, covered,
+            ch, latest.get(ch.id), test_duration, covered,
             in_guide=ch.in_guide,
             disabled=ch.id in disabled_ids,
             disabled_tip=(_TEST_DISABLED_TOOLTIP if ch.id in disabled_ids else None),
@@ -1374,8 +1401,6 @@ def group_detail_rows(group, job):
             # 4K variant, a backup - and the two tags that live in program titles rather than
             # channel names correctly offer nothing here.
             tags=tags_matching(all_tags, ch.name),
-            # 'lead', 'extra' or None: which copy of its duplicate set the row is.
-            dup_role=dup_role.get(ch.id),
             stream=duplicate_streams.row_key(ch),
             position=position_by_channel.get(ch.id),
         )
