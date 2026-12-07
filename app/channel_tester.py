@@ -26,7 +26,7 @@ from .account_links import (is_credential_refusal, is_resolution_failure,
                             note_refusal_for_holder, render_held_login,
                             roll_host_for_channel)
 from .config import config_default
-from .fmt_utils import iso_or_none
+from .fmt_utils import counted, iso_or_none
 from .postprocessor import EtaSmoother
 from .proc_utils import GrowthMonitor, terminate_or_kill, wait_for_file_data
 from .storage_dirs import SCREENSHOTS, image_dir
@@ -494,15 +494,31 @@ def _second_test(app, first_test_id, target_ids, wait_sec, job_id, never):
         from . import db
         from .config import load_config
         from .database import ChannelTest
-        from .stream_tests import needs_second, second_pick
+        from .stream_outcome import SCOPE_ACCOUNT, SCOPE_UNCONFIRMED
+        from .stream_tests import has_second_copy, needs_second, second_pick
         first = db.session.get(ChannelTest, first_test_id)
         if first is None or not needs_second(first):
             return
-        choice = second_pick(first.channel_id, target_ids, load_config(), never)
+        cfg = load_config()
+        choice = second_pick(first.channel_id, target_ids, cfg, never)
+        # Read only when nothing was picked: most failed channels have no other row of their
+        # stream, and a line about a copy that does not exist is noise on every one of them.
+        has_copy = choice is None and has_second_copy(first.channel_id, cfg, never)
+        first_scope = first.scope
     if choice is None:
-        _append_log('INFO', 'That failure could be the stream\'s or one account\'s, and no copy '
-                            'on another account can take a test now to tell which. It stays '
-                            'on this copy.')
+        if not has_copy:
+            return
+        # needs_second() let only these two scopes through.
+        if first_scope == SCOPE_ACCOUNT:
+            _append_log('INFO', 'That failure was this account\'s, and no copy on another '
+                                'account can take a test now, so the stream itself was not '
+                                'checked.')
+        elif first_scope == SCOPE_UNCONFIRMED:
+            _append_log('INFO', 'That failure could be the stream\'s or one account\'s, and no '
+                                'copy on another account can take a test now to tell which. It '
+                                'stays on this copy.')
+        else:
+            raise ValueError(f'unexpected scope for a second test: {first_scope!r}')
         return
     with _lock:
         if _state.stop_requested:
@@ -836,7 +852,32 @@ def imminent_recording_conflict() -> Optional[str]:
             'starting a health check run now may compete for the connection limit.')
 
 
-def _defer_run_past_recording(job_id: int, ct_cfg: dict, reason: str) -> Optional[datetime]:
+#: What will run a check after a run of it that could not be placed (_after_unplaced_run()).
+AFTER_SCHEDULE = 'schedule'   # a schedule of its own that is still ahead of it
+AFTER_RESTART = 'restart'     # a one-time schedule left standing in the past
+AFTER_NOTHING = 'nothing'
+
+
+def _after_unplaced_run(job) -> str:
+    """An AFTER_* for `job`, read before its run steps aside. A recurrence that is not paused
+    fires again, and so does a one-time schedule kept through a start by hand (still
+    registered, still ahead). A one-time check whose own trigger is the run stepping aside
+    keeps its row SCHEDULED at a time now past, which nothing fires but startup's "missed
+    scheduled time" start. Anything else has nothing ahead of it."""
+    from .database import OD_JOB_STATUS_SCHEDULED
+    if job.recurring:
+        return AFTER_NOTHING if job.recur_paused else AFTER_SCHEDULE
+    ahead = bool(job.scheduled_start_time and job.scheduled_start_time > datetime.utcnow())
+    if ahead and (job.scheduler_job_id or job.status == OD_JOB_STATUS_SCHEDULED):
+        return AFTER_SCHEDULE
+    if job.status == OD_JOB_STATUS_SCHEDULED:
+        return AFTER_RESTART
+    return AFTER_NOTHING
+
+
+def _defer_run_past_recording(job_id: int, ct_cfg: dict, reason: str,
+                              channel_id_subset: Optional[List[int]] = None,
+                              after: str = AFTER_SCHEDULE) -> Optional[datetime]:
     """A recording blocks this scheduled run: queue one retry at the first gap long enough to
     finish it, and say so on the run log and the last-skip reason every other skip path here
     already writes to.
@@ -851,21 +892,47 @@ def _defer_run_past_recording(job_id: int, ct_cfg: dict, reason: str) -> Optiona
     the reason names it, which is the only honest answer when every hour in the horizon is
     inside a recording.
 
+    `channel_id_subset`: a partial run (Test selected, a resume) stays partial across the
+    deferral, so the retry carries its channels. `after` is _after_unplaced_run()'s answer,
+    which words the line for a run that could not be placed: only a check with a schedule
+    still ahead of it is told it runs at its next scheduled time (dev/changelog/1934).
+
     Called with _lock released, like every other skip path in this file - `_append_log` and
     the state write take _lock themselves, briefly.
     """
     from .scheduler import defer_health_check_past_recording
     from .tz_utils import format_local
 
-    retry_at = defer_health_check_past_recording(job_id, ct_cfg, reason)
-    if retry_at is None:
-        # Deliberately does not name WHY no retry was queued: no gap inside the horizon and no
-        # scheduler to queue one on are two different causes, both logged at their own site,
-        # and a run-log line that picked one would be wrong half the time.
+    retry_at = defer_health_check_past_recording(job_id, ct_cfg, reason,
+                                                 channel_id_subset=channel_id_subset)
+    partial = channel_id_subset is not None
+    what = (f'this run of {counted(len(channel_id_subset), "channel")}' if partial
+            else 'this run')
+    if retry_at is not None and partial:
+        # "They will be tested", not "it will retry": the check's one retry may already owe
+        # more channels than these, and then tests them together.
+        detail = (f'{reason} - {what} was deferred: they will be tested at '
+                  f'{format_local(retry_at)}.')
+    elif retry_at is not None:
+        detail = f'{reason} - this run was deferred and will retry at {format_local(retry_at)}.'
+    # Below, deliberately not naming WHY no retry was queued: no gap inside the horizon and
+    # no scheduler to queue one on are two different causes, both logged at their own site,
+    # and a run-log line that picked one would be wrong half the time.
+    elif after == AFTER_SCHEDULE and partial:
+        detail = (f'{reason} - {what} was skipped and could not be deferred. The check\'s next '
+                  'scheduled run tests them with the rest.')
+    elif after == AFTER_SCHEDULE:
         detail = (f'{reason} - this run was skipped and could not be deferred, so it will '
                   'run at its next scheduled time.')
+    elif after == AFTER_RESTART:
+        detail = (f'{reason} - {what} was skipped and could not be deferred. Its scheduled '
+                  'time has passed, so it starts when ChannelBin next restarts unless you '
+                  'start it by hand first.')
+    elif after == AFTER_NOTHING:
+        detail = (f'{reason} - {what} was skipped and could not be deferred. Nothing will run '
+                  'it later: start it again by hand.')
     else:
-        detail = f'{reason} - this run was deferred and will retry at {format_local(retry_at)}.'
+        raise ValueError(f'unknown AFTER_* {after!r}')
 
     with _lock:
         _state.last_skip_reason = detail
@@ -1136,7 +1203,9 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
             if active_rec is not None:
                 msg = 'A recording is currently in progress'
                 log.info('Deferring TV Guide health check run - %s', msg)
-                deferred_until = _defer_run_past_recording(job_id, ct_cfg, msg)
+                deferred_until = _defer_run_past_recording(
+                    job_id, ct_cfg, msg, channel_id_subset=channel_id_subset,
+                    after=_after_unplaced_run(job))
                 skipped = True
                 return
 
@@ -1144,7 +1213,9 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
                 conflict_reason = imminent_recording_conflict()
                 if conflict_reason:
                     log.info('Deferring on-demand job %d - %s', job_id, conflict_reason)
-                    deferred_until = _defer_run_past_recording(job_id, ct_cfg, conflict_reason)
+                    deferred_until = _defer_run_past_recording(
+                        job_id, ct_cfg, conflict_reason, channel_id_subset=channel_id_subset,
+                        after=_after_unplaced_run(job))
                     skipped = True
                     return
 
@@ -3224,12 +3295,22 @@ def _probe_source_container_duration(url: str, append_log, timeout: int = 20):
 
 
 def _drain_stderr(pipe, buf: collections.deque):
-    """Read stderr lines into buf until EOF. Runs in a background thread."""
+    """Read stderr lines into buf until EOF, then close the pipe. Runs in a background thread.
+
+    The close belongs here: this thread is the pipe's only reader and the one place that
+    knows it has reached EOF, on every way a test ends (finished, failed to connect, stopped,
+    preempted). Left open, the handle lived until the garbage collector found it
+    (dev/changelog/1936)."""
     try:
         for line in pipe:
             buf.append(line.rstrip('\n'))
     except (OSError, ValueError):
         pass  # pipe closed when the ffmpeg process exits - nothing left to drain
+    finally:
+        try:
+            pipe.close()
+        except OSError:
+            pass  # best-effort: the read end of a dead child's pipe
 
 
 def _extract_stderr_error(lines: list) -> str:

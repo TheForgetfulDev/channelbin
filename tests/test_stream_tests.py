@@ -489,6 +489,48 @@ class RunTests(_Case):
         self.assertEqual(ChannelTest.query.filter_by(channel_id=self.solo.id).one().scope,
                          SCOPE_UNCONFIRMED)
 
+    def _log(self):
+        return [e['msg'] for e in channel_tester._state.log_entries]
+
+    def test_a_failed_channel_with_no_copies_says_nothing_about_a_copy(self):
+        """dev/docs/BUGS.md 2026-12-07: every failed channel that shares its stream with
+        nobody logged "no copy on another account can take a test now", as if one existed."""
+        self.results = {self.solo.id: (TEST_STATUS_FAILED, TIMED_OUT)}
+        self.run_job()
+        self.assertEqual([m for m in self._log() if 'copy on another account' in m], [])
+
+    def test_an_unclear_failure_whose_copies_are_all_busy_says_so(self):
+        self.results = {self.a.id: (TEST_STATUS_FAILED, TIMED_OUT)}
+        self.fill(self.acct_b)
+        self.fill(self.acct_c)
+        self.run_job()
+        self.assertEqual(self.tested, [self.a.id, self.solo.id])
+        said = [m for m in self._log() if 'copy on another account' in m]
+        self.assertEqual(len(said), 1)
+        self.assertIn("could be the stream's or one account's", said[0])
+
+    def test_a_copy_on_a_blocked_account_is_still_a_copy(self):
+        """Blocked is "cannot take a test now", not "no copy": the line is still written."""
+        self.results = {self.a.id: (TEST_STATUS_FAILED, TIMED_OUT)}
+        until = datetime.utcnow() + timedelta(hours=1)
+        account_blocks.add_account_block(self.acct_b.id, until)
+        account_blocks.add_account_block(self.acct_c.id, until)
+        self.run_job()
+        self.assertEqual(self.tested, [self.a.id, self.solo.id])
+        self.assertEqual(len([m for m in self._log() if 'copy on another account' in m]), 1)
+
+    def test_an_account_failure_whose_copies_are_all_busy_is_not_called_unclear(self):
+        """Same entry: a refused login is already the account's, and the line called it
+        "the stream's or one account's"."""
+        self.results = {self.a.id: (TEST_STATUS_FAILED, REFUSED)}
+        self.fill(self.acct_b)
+        self.fill(self.acct_c)
+        self.run_job()
+        said = [m for m in self._log() if 'copy on another account' in m]
+        self.assertEqual(len(said), 1)
+        self.assertIn("That failure was this account's", said[0])
+        self.assertNotIn("could be the stream's", said[0])
+
     def test_a_second_test_that_never_ran_changes_nothing(self):
         self.results = {self.a.id: (TEST_STATUS_FAILED, TIMED_OUT), self.c.id: (None, '')}
         self.run_job()

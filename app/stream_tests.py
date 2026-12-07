@@ -160,13 +160,12 @@ def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset()) 
     the better score. None when no such copy exists - nothing is learned then, and nothing
     else is tried. `never` as in pick(): a row the check lists and skips is not tested."""
     from .database import Channel
-    from .duplicate_streams import copies_by_independence, usable_copies
+    from .duplicate_streams import copies_by_independence
     first = db.session.get(Channel, first_channel_id)
     if first is None:
         return None
     listed = set(target_ids)
-    copies = [c for c in usable_copies(first, cfg)
-              if c.account_id != first.account_id and c.id not in never and c.test_enabled]
+    copies = _second_copies(first, cfg, never)
     if not copies:
         return None
     blocked, off, full = _usable_now(copies)
@@ -181,6 +180,25 @@ def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset()) 
     return Pick(ch.id, ch.name, ch.stream_url, _account_name(ch), PICK_COPY,
                 f'Testing "{first.name}" once more on account "{_account_name(ch)}", to learn '
                 f'whether that failure was the stream\'s or account "{_account_name(first)}"\'s.')
+
+
+def _second_copies(first, cfg, never, usable_now: bool = True):
+    """The rows a second test of `first`'s stream may be run on. `usable_now` False keeps the
+    ones on an account that is blocked or switched off at the moment."""
+    from .duplicate_streams import playable_copies, usable_copies
+    copies = usable_copies(first, cfg) if usable_now else playable_copies(first, cfg)
+    return [c for c in copies
+            if c.account_id != first.account_id and c.id not in never and c.test_enabled]
+
+
+def has_second_copy(first_channel_id: int, cfg=None, never=frozenset()) -> bool:
+    """Whether `first_channel_id`'s stream has a row on another account a second test could
+    ever be run on, whatever that account's state right now (blocked, switched off, full).
+    False is "this stream has no such copy", a different answer from "it has one and none can
+    take a test now" (second_pick() returning None over a True here)."""
+    from .database import Channel
+    first = db.session.get(Channel, first_channel_id)
+    return first is not None and bool(_second_copies(first, cfg, never, usable_now=False))
 
 
 def needs_second(test) -> bool:

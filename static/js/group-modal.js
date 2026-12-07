@@ -244,9 +244,6 @@ function openGroupModal(opts) {
   }
 
   // ── Suggestions (single-channel seed, or the fixed group) ────────────────
-  // Known format-mismatch candidates are rendered non-selectable; keep their ids so a
-  // submit can never include one even if a disabled checkbox is forced checked via DOM.
-  const nonSelectableIds = new Set();
   const suggestUrl = fixedGroup
     ? `/api/channel-groups/suggest?group_id=${fixedGroup.id}`
     : (initial.length === 1 ? `/api/channel-groups/suggest?channel_id=${initial[0].channel_id}` : null);
@@ -302,7 +299,8 @@ function openGroupModal(opts) {
       // Format badge: confirmed = same resolution/FPS as the group reference (recommended
       // pick); unverified = no health data, format can't be confirmed (added on faith,
       // subject to the post-test re-check); different = tested and a proven format mismatch
-      // (shown for visibility but not addable - the create/add guard would hard-block it).
+      // (addable like any other: adding is never refused over format, and a group that
+      // records answers with its own proceedable warning - dev/changelog/762, 1930).
       const fmtBadge = (r) => {
         if (r.format_status === 'confirmed')
           return `<span class="badge b-done" title="${escHtml(r.format || '')}">${icon('ok')} same format</span>`;
@@ -310,13 +308,11 @@ function openGroupModal(opts) {
           return `<span class="badge b-fail" title="${escHtml(r.format || '')} - different resolution/frame rate">${icon('failed')} mismatch</span>`;
         return `<span class="badge b-warn" title="no health data - run a health check to confirm">${icon('warning')} unverified</span>`;
       };
-      results.forEach(r => { if (r.selectable === false) nonSelectableIds.add(Number(r.channel_id)); });
       // Stat cells come from the candidate's latest health test; unknowns render as "-".
       const numCell = (v) => (v === null || v === undefined || v === '') ? '-' : v;
       const brCell = (kbps) => (kbps === null || kbps === undefined) ? '-' : fmtBitrate(kbps);
       const scoreCell = (v) => (v === null || v === undefined) ? '-' : `${icon('health-score')}${Math.round(v)}`;
       const rowsHtml = results.map(r => {
-        const disabled = r.selectable === false;
         const curGroups = r.current_groups || [];
         const groupNote = curGroups.length === 1
           ? `in group "${escHtml(curGroups[0])}"`
@@ -327,9 +323,9 @@ function openGroupModal(opts) {
           .join(' · ');
         const missing = r.lifecycle === 'missing' ? ` ${missingBadge(r)}` : '';
         return `
-        <tr class="${disabled ? 'suggest-row-disabled' : ''}">
+        <tr>
           <td class="st-cb"><input type="checkbox" class="group-suggest-cb" value="${r.channel_id}"
-                 data-channel-name="${escHtml(r.channel_name)}"${disabled ? ' disabled' : ''}></td>
+                 data-channel-name="${escHtml(r.channel_name)}"></td>
           <td class="st-fmt">${fmtBadge(r)}</td>
           <td class="st-ch">
             <span class="color-dot" style="background:${escHtml(r.account_color || 'var(--border)')}" title="${escHtml(r.account_name)}"></span>
@@ -365,7 +361,8 @@ function openGroupModal(opts) {
            couldn't be confirmed for any suggestion - run a health check to verify before grouping.`;
       if (data.different_count) {
         const excl = document.getElementById('group-suggest-excluded');
-        excl.textContent = `${data.different_count} feed(s) shown but cannot be added - different resolution/frame rate.`;
+        excl.textContent = `${counted(data.different_count, 'channel')} with a different resolution or frame rate. `
+          + 'You can still add one: a recording only uses the channels that match the format the group records in.';
         excl.style.display = '';
       }
       settleSuggest(null, true);
@@ -386,8 +383,7 @@ function openGroupModal(opts) {
   const currentChannelIds = () => {
     const suggested = Array.from(body.querySelectorAll('.group-suggest-cb:checked'))
       .map(cb => Number(cb.value));
-    return Array.from(new Set(selectedIds.concat(suggested)))
-      .filter(id => !nonSelectableIds.has(id));
+    return Array.from(new Set(selectedIds.concat(suggested)));
   };
 
   const submit = async (force) => {

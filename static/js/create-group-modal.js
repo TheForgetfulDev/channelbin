@@ -339,7 +339,10 @@ function openCreateGroupModal(opts) {
     }
     if (e.target.closest('[data-cg="run-check"]')) {
       if (!opts.jobId) { showToast('This health check has no run to start.', { type: 'error' }); return; }
-      jsonFetch(`/api/channel-tests/on-demand/${opts.jobId}/start`, { method: 'POST' })
+      // keep_schedule: the route drops a one-time schedule unless told to keep it, and
+      // this dialog has nowhere to ask.
+      jsonFetch(`/api/channel-tests/on-demand/${opts.jobId}/start`,
+                { method: 'POST', body: JSON.stringify({ keep_schedule: true }) })
         .then(() => { showToast('Health check started. Come back once it has run.'); location.reload(); })
         .catch(err => showToast(err.message, { type: 'error' }));
     }

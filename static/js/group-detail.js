@@ -1096,7 +1096,9 @@
     // switch is off", but they read as the same words - so the note is suppressed when a
     // 16.1 pill is already saying it louder and with the reason attached.
     const pillSaysUnmonitored = G.hasChannel && r.recording_enabled && !r.test_enabled;
-    if (G.hasChannel && !r.monitored && !pillSaysUnmonitored) out.push(`<span class="gd-note tip-plain" data-tip="Not monitored.&#10;No recurring health check covers this feed, so format drift will not be caught automatically.">not monitored</span>`);
+    // Only on a row the "N channels not monitored" banner counts (`participating`): a row
+    // this group neither records from nor checks loses nothing to format drift.
+    if (G.hasChannel && r.participating && !r.monitored && !pillSaysUnmonitored) out.push(`<span class="gd-note tip-plain" data-tip="Not monitored.&#10;No recurring health check covers this feed, so format drift will not be caught automatically.">not monitored</span>`);
     // The honest third state (DECIDED 5): joining a group no longer hides a channel, so a
     // member may carry its own guide row alongside the group's and this says which do.
     if (r.in_guide) out.push(`<span class="gd-note tip-plain" data-tip="Its own guide row.&#10;This channel appears in the TV Guide on its own as well as through this group. Joining a group does not hide it.">also its own guide row</span>`);
@@ -2147,7 +2149,7 @@
   // the set openDeleteMissingSelected() acts on and the bulk sheet uses to decide
   // whether that row is worth offering at all.
   function selectedMissingIds() {
-    return Array.from(selected).filter((id) => {
+    return selectedVisibleIds().filter((id) => {
       const r = rowById(id);
       return r && r.lifecycle === 'missing';
     });
@@ -2211,7 +2213,8 @@
     if (!bar) return;
     if (selecting) {
       const n = selectedCount();
-      bar.innerHTML = `<span class="gm-selcount">${n} selected</span>` +
+      const hidden = hiddenSelectedCount();
+      bar.innerHTML = `<span class="gm-selcount">${n} selected${hidden ? ` (${hidden} more not shown)` : ''}</span>` +
         '<button class="btn" data-act="select-all-visible">All</button>' +
         `<button class="btn btn-primary" data-act="bulk-sheet"${n ? '' : ' disabled'}>Actions ${icon('move-up')}</button>` +
         `<button class="btn btn-icon" data-act="select-done" aria-label="Leave selection mode">${icon('close')}</button>`;
@@ -3331,6 +3334,10 @@
         use_window: s.use_window,
       });
       gdSched.setMode(s.mode);
+      // What the dialog opened on. Save posts the schedule only when it differs: a
+      // reschedule resumes a paused check, is refused while the check runs, and puts a
+      // skipped run back (dev/changelog/1928).
+      gdSched.opened = { mode: s.mode, payload: JSON.stringify(gdSched.payload()) };
       body.querySelector('#gd-sched-mode').addEventListener('change', (e) => gdSched.setMode(e.target.value));
     }
 
@@ -3430,7 +3437,10 @@
         // copy of exactly the branching that file exists to centralize.
         const p = gdSched.payload();
         if (p && p.error) { showToast(p.error, { type: 'error' }); return; }
-        reqs.push(jsonFetch(jobApi('reschedule'), { method: 'POST', body: JSON.stringify(p) }));
+        const opened = gdSched.opened || {};
+        if (mode !== opened.mode || JSON.stringify(p) !== opened.payload) {
+          reqs.push(jsonFetch(jobApi('reschedule'), { method: 'POST', body: JSON.stringify(p) }));
+        }
       }
     }
     const delEl = body.querySelector('#gd-del');
@@ -3730,31 +3740,13 @@
         });
         return;
       case 'start': runAndReload(jobApi('start')); return;
-      case 'run-now': {
-        // Matches jobs.js's runPrompt() keep-prompt branch: three explicit
-        // buttons instead of a confirm() that overloaded Cancel to mean "run
-        // it, and drop the schedule" - the opposite of what Cancel says.
-        const nextRun = (G.schedule && G.schedule.next_run_et) || 'time unknown';
-        buildModal({
-          title: `Run ${G.jobName || 'this health check'} now`,
-          body: `<p>This check is scheduled to run again at <strong>${escHtml(nextRun)}</strong>. ` +
-                'Running it now does not change that unless you say so.</p>',
-          footer: [
-            { label: 'Cancel', class: 'btn' },
-            {
-              label: 'Run and drop the schedule',
-              class: 'btn',
-              onClick: (c) => { c(); runAndReload(jobApi('start'), { keep_schedule: false }); },
-            },
-            {
-              label: 'Run and keep it',
-              class: 'btn btn-primary',
-              onClick: (c) => { c(); runAndReload(jobApi('start'), { keep_schedule: true }); },
-            },
-          ],
+      case 'run-now':
+        runCheckNowPrompt({
+          name: G.jobName,
+          nextRun: G.schedule && G.schedule.next_run_et,
+          onRun: (keep) => runAndReload(jobApi('start'), { keep_schedule: keep }),
         });
         return;
-      }
       case 'resume': runAndReload(jobApi('resume')); return;
       case 'cancel-wait':
         cancelCheckWait(el.dataset.url, () => {
@@ -4170,8 +4162,14 @@
 
   // Selection is by channel: a channel is selected when every one of its rows is, and the
   // bulk verbs still receive the row ids, since a switch is a row's.
-  function selectedCount() {
-    return allStreams().filter(st => pickable(st).length && pickable(st).every(r => selected.has(r.channel_id))).length;
+  // The count on the bar and every bulk verb read the selection the same way: the picked
+  // channels that are in view. One a search or filter hides stays picked and is said beside
+  // the count, and no verb reaches it until it is in view again (dev/changelog/1932).
+  const wholePicked = (st) => pickable(st).length && pickable(st).every(r => selected.has(r.channel_id));
+  function selectedCount() { return visibleStreams().filter(wholePicked).length; }
+  function hiddenSelectedCount() { return allStreams().filter(wholePicked).length - selectedCount(); }
+  function selectedVisibleIds() {
+    return selectableVisible().filter(r => selected.has(r.channel_id)).map(r => r.channel_id);
   }
 
   // After the rows change: a channel that was selected stays selected whole (a copy that
@@ -4193,8 +4191,9 @@
     // nothing selectable, so it is not conditional on there being bulk verbs.
     renderBottomBar();
     const n = selectedCount();
-    byId('gd-sel-count').textContent = `${n} selected`;
-    byId('gd-clear-selection').style.display = n ? '' : 'none';
+    const hidden = hiddenSelectedCount();
+    byId('gd-sel-count').textContent = `${n} selected` + (hidden ? ` (${hidden} more not shown)` : '');
+    byId('gd-clear-selection').style.display = (n || hidden) ? '' : 'none';
     // Not dimmed while a check runs: Test selected then offers to wait in line (runOrWait(),
     // dev/changelog/1900).
     const btn = byId('gd-test-selected');
@@ -4256,6 +4255,13 @@
         // are in play, so §16's banners are re-decided server-side on every refresh
         // rather than patched here from what the client thinks changed.
         WARN = data.warnings;
+        // The group can leave the TV Guide in place (its last Recording switch went off, its
+        // last recording channel was removed), and the header's button says which way it goes.
+        if (typeof data.in_guide === 'boolean' && data.in_guide !== G.inGuide) {
+          G.inGuide = data.in_guide;
+          const guideBtn = document.querySelector('[data-act="guide-toggle"]');
+          if (guideBtn) guideBtn.textContent = G.inGuide ? 'Remove from Guide' : '+ Add to Guide';
+        }
         // Drop selections for channels no longer in the table, and keep a selected channel whole.
         settleSelection();
         renderList();
@@ -4384,7 +4390,7 @@
         // still offers Run rather than Stop. Only the message has an in-place updater, so
         // the rest needs the same reload the finish already takes. Guarded on jobStatus so
         // a page opened DURING a run (jobStatus already RUNNING) does not reload forever.
-        const ownRunning = isGame ? !!G.running : G.jobStatus === 'RUNNING';
+        const ownRunning = isGame ? !!G.running : G.jobStatus === statusVocab('OD_JOB_STATUS').RUNNING;
         const justStarted = isMine && !ownRunning;
         // The status badge and its action set are server-rendered per job status and have
         // no in-place JS updater, so a status that has moved on needs a full reload
@@ -4588,13 +4594,12 @@
   const testSelected = byId('gd-test-selected');
   if (testSelected) {
     testSelected.addEventListener('click', () => {
-      const ids = Array.from(selected);
+      const ids = selectedVisibleIds();
       if (!ids.length) return;
       const err = byId('gd-bulk-error');
       err.style.display = 'none';
       testSelected.disabled = true;
       testSelected.textContent = 'Starting…';
-      // A game's page runs the game's check over every picked channel, filtered out of view or not.
       (isGame ? startGameTest(ids) : runOrWait(jobApi('test-selected'), { channel_ids: ids }))
         // Reached with the page staying: the offer to wait was shown (a reload follows a start).
         .then(() => syncSelection())

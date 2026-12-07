@@ -4452,6 +4452,34 @@ def _plan_moves(first: int, stretches, in_guide: dict, kept: dict) -> list:
     return moves
 
 
+def provider_ids_not_identity(channels, case_sensitive: bool) -> set[int]:
+    """The ids of `channels` whose provider guide id says nothing about WHICH channel it is,
+    so two channels carrying it are not thereby the same channel: the EPG check found
+    unrelated channels of the account sharing the id (the stored finding, read through
+    _shared_id_flags(), never judged here), or the user stopped using it for that channel
+    (EPG_KEY_IGNORED, still in force). Two queries, whatever the channel count
+    (dev/changelog/1937)."""
+    carrying = [ch for ch in channels if (ch.epg_channel_id or '').strip()]
+    if not carrying:
+        return set()
+    shared: dict[int, set[str]] = {}
+    for (aid, _sid), ids in _shared_id_flags({ch.account_id for ch in carrying},
+                                             case_sensitive).items():
+        shared.setdefault(aid, set()).update(ids)
+    ignored: dict[int, list[str]] = {}
+    for cid, key in db.session.query(EpgChannelKey.channel_id, EpgChannelKey.key).filter(
+            EpgChannelKey.status == EPG_KEY_IGNORED, EpgChannelKey.key.isnot(None)):
+        ignored.setdefault(cid, []).append(key)
+    out = set()
+    for ch in carrying:
+        pid = ch.epg_channel_id.strip()
+        if norm_key(pid, case_sensitive) in shared.get(ch.account_id, ()):
+            out.add(ch.id)
+        elif any(ignores(pid, IgnoredId(key)) for key in ignored.get(ch.id, ())):
+            out.add(ch.id)
+    return out
+
+
 class _PlanContext(NamedTuple):
     """What a placement reads once for all its channels, however many chunks it plans in."""
     order: dict                 # {account_id: [source ids]}

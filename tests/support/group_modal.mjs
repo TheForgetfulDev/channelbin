@@ -28,10 +28,10 @@ const SUGGEST = [
   { channel_id: 11, channel_name: 'Fox Sports 1 HD', account_name: 'Acct A',
     account_color: '#ff0000', reason: 'epg_id', format_status: 'confirmed',
     format: '1920x1080', resolution: '1920x1080', fps: 60, bitrate_kbps: 5000,
-    health_score: 92, selectable: true },
+    health_score: 92 },
   { channel_id: 12, channel_name: 'FS1 backup', account_name: 'Acct B',
     account_color: '#00ff00', reason: 'name', format_status: 'unverified',
-    resolution: null, fps: null, bitrate_kbps: null, health_score: null, selectable: true },
+    resolution: null, fps: null, bitrate_kbps: null, health_score: null },
 ];
 
 /* A fresh window per scenario: openGroupModal writes into document.body and each scenario
@@ -58,8 +58,10 @@ function boot() {
   w.eval(`
     var ASKED = [];
     var PENDING = {};
-    jsonFetch = function (url) {
+    var SENT = [];
+    jsonFetch = function (url, opts) {
       ASKED.push(url);
+      if (opts && opts.body) SENT.push({ url: url, body: JSON.parse(opts.body) });
       return new Promise(function (res, rej) { PENDING[url] = { res: res, rej: rej }; });
     };
     function q(sel) { return document.querySelector(sel); }
@@ -104,6 +106,9 @@ function boot() {
                      tip: b ? b.getAttribute('data-tip') : null,
                      checkable: !tr.querySelector('.group-suggest-cb').disabled };
           }),
+        excluded_text: shown('#group-suggest-excluded')
+          ? q('#group-suggest-excluded').textContent.trim() : '',
+        sent: SENT.slice(),
         asked: ASKED.slice(),
       };
     }
@@ -181,6 +186,19 @@ await scenario('fixed_missing',
     Object.assign({}, SUGGEST[0], { lifecycle: null, lifecycle_date: '' }),
     Object.assign({}, SUGGEST[1], { lifecycle: 'missing', lifecycle_date: '2026-09-01' }),
   ] })]]);
+
+// 7b. A suggestion measured at another format: badged, and addable like any other, whatever a
+//     stale `selectable` on the row says (the server stopped sending one). Adding is
+//     never refused over format (dev/changelog/762, 1930).
+await scenario('fixed_mismatch',
+  `openGroupModal({ channels: [], fixedGroup: ${GROUP}, onDone: function () {} })`,
+  [['settled', RESOLVE({ seed_format_known: true, seed_format: '1080p60', different_count: 1, results: [
+    SUGGEST[0],
+    Object.assign({}, SUGGEST[1], { channel_id: 13, channel_name: 'FS1 720', format_status: 'different', selectable: false,
+      format: '1280x720 @ 60', resolution: '1280x720', fps: 60 }),
+  ] })],
+  ['submitted', "[].slice.call(document.querySelectorAll('#group-modal .group-suggest-cb'))"
+    + ".forEach(function (cb) { cb.checked = true; }); btn('submit').click();"]]);
 
 // 8. The soft warnings with duplicate sets: one line for every set, by URL or through a
 //    provider (dev/changelog/1175), counted on the extras, the provider name escaped.

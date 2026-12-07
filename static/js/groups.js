@@ -336,9 +336,23 @@
     }
     if (act === 'run-check') {
       const jobId = btn.dataset.job;
-      jsonFetch(CFG.startJobUrlBase + jobId + '/start', { method: 'POST' })
+      const start = (body) => jsonFetch(CFG.startJobUrlBase + jobId + '/start',
+                                        { method: 'POST', body: JSON.stringify(body) })
         .then(() => { showToast('Health check started.'); reload(); })
         .catch(err => showToast(err.message, { type: 'error' }));
+      // A check scheduled once for later asks, as its own page does: starting it by hand
+      // would use that schedule up (the route drops it unless told to keep it).
+      if (btn.dataset.once === '1') {
+        // Named for the group: this list never names a check (DESIGN.md 14.5).
+        const grpName = document.querySelector(`.grp-item[data-group="${gid}"] .grp-name`);
+        runCheckNowPrompt({
+          name: grpName ? `the health check of "${grpName.textContent.trim()}"` : null,
+          nextRun: btn.dataset.nextRun,
+          onRun: (keep) => start({ keep_schedule: keep }),
+        });
+        return;
+      }
+      start({});
       return;
     }
     if (act === 'clone') {

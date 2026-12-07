@@ -522,14 +522,6 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 
 .note-indicator { font-size: var(--fs-sm); cursor: help; margin-left: 4px; opacity: 0.85; }
 
-/* Group-modal suggest row for a known format-mismatch candidate: shown for
-   visibility but not addable (its checkbox is rendered disabled). */
-.suggest-row-disabled {
-  opacity: 0.6; cursor: not-allowed;
-  background: rgba(var(--bad-rgb),.06); border-radius: var(--radius-sm);
-}
-.suggest-row-disabled input[type="checkbox"] { cursor: not-allowed; }
-
 /* Suggest-Members candidate table (group-modal.js): compact rows with per-candidate
    latest-test stats so the user can pick good members. */
 .suggest-table { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
