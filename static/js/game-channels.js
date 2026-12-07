@@ -240,7 +240,8 @@ function gkRunSeconds(order, n, durSec, waitSec) {
    check (openGameCheck) and a league's own plan for its automatic check (openCheckPlan,
    dev/changelog/1840). `d` is the plan they open on ({rule, count, accounts, max_checks});
    `opts.quality` says what "working at the league's quality" counts, and `opts.all`, when given,
-   adds an "All N" button beside Channels to check and the GK_ALL choice. read() takes the rows'
+   adds an "All N" button beside Channels to check and the GK_ALL choice; it is read again on every
+   read() and show(), so a caller may change it while the dialog is open. read() takes the rows'
    values, problem() says why they cannot be used ('' when they can; the server asks the same,
    game_check.plan_from()), show() fits the rows to the rule, payload() is what the server takes,
    and byCount() says a rule counts checks rather than working channels. */
@@ -299,6 +300,11 @@ function gkPlanFields(d, opts = {}) {
     row('accounts', st.rule === GK_ACCOUNTS);
     row('max', !byCount(st.rule));
     $('#gk-rule-meta').innerHTML = ruleMeta(st.rule);
+    const allBtn = $('[data-gk="all"]');
+    if (allBtn) {
+      allBtn.textContent = `All ${opts.all}`;
+      allBtn.disabled = !opts.all;
+    }
   };
   const payload = (st) => {
     const out = { rule: byCount(st.rule) ? GK_CHECKS : st.rule, count: st.count };
@@ -320,9 +326,28 @@ async function openGameCheck(eventId) {
   const reach = setup.reach;
   const d = setup.defaults;
   const one = setup.one;
-  const plan = gkPlanFields(d, { quality: setup.quality, all: reach.channels });
+  // `all` follows Skip channels checked lately: what is left to check (dev/changelog/1947).
+  const planOpts = { quality: setup.quality, all: reach.channels };
+  const plan = gkPlanFields(d, planOpts);
   const st = { rule: d.rule, count: d.count, accounts: d.accounts, max: d.max_checks,
-    profile: d.profile_id === null || d.profile_id === undefined ? '' : String(d.profile_id) };
+    profile: d.profile_id === null || d.profile_id === undefined ? '' : String(d.profile_id),
+    skip: false, hours: setup.skip_hours };
+  // Skip channels checked lately (dev/changelog/1947): only with a number of channels, since
+  // under Enough work a channel checked lately is the one most worth counting. `checkedAgo` is
+  // each channel's seconds since its latest finished check, in reach.order's order, null for never.
+  const checkedAgo = reach.checked_ago || [];
+  const skipOn = () => st.skip && plan.byCount(st.rule);
+  const isSkipped = (i) => skipOn() && st.hours !== null && checkedAgo[i] !== null
+    && checkedAgo[i] !== undefined && checkedAgo[i] < st.hours * 3600;
+  const leftOrder = () => reach.order.filter((_a, i) => !isSkipped(i));
+  const skipMeta = () => {
+    if (!skipOn() || st.hours === null) {
+      return 'Leaves out each channel whose latest check, passed or failed, ended within the hours you set, so the checks go to channels it has not looked at lately.';
+    }
+    const n = reach.order.length - leftOrder().length;
+    if (!n) return `None of the ${counted(reach.channels, 'channel')} was checked in the last ${counted(st.hours, 'hour')}, so none is skipped.`;
+    return `${n} of the ${counted(reach.channels, 'channel')} ${n === 1 ? 'was' : 'were'} checked in the last ${counted(st.hours, 'hour')} and ${n === 1 ? 'is' : 'are'} skipped.`;
+  };
   const body = document.createElement('div');
   const left = reach.left_out
     ? ` ${counted(reach.left_out, 'other')} ${reach.left_out === 1 ? 'is' : 'are'} left out: switched off for health checks, or on an account that is blocked or switched off.`
@@ -337,7 +362,12 @@ async function openGameCheck(eventId) {
       ? `<div class="notice notice-warn">${escHtml(reach.why)}</div>`
       : `<p class="sp-intro">${escHtml(`${counted(reach.channels, 'channel')} ${reach.at_start ? 'that carried' : 'carrying'} it can be checked, on ${counted(reach.accounts, 'account')}.${left}`)}</p>${reach.note ? `<p class="sp-why">${escHtml(reach.note)}</p>` : ''}`) +
     (setup.opens_on ? `<p class="sp-why">${escHtml(setup.opens_on)}</p>` : '') +
-    '<fieldset class="gd-fset"><div class="gd-fset-head">How far it goes</div>' + plan.html + '</fieldset>' +
+    '<fieldset class="gd-fset"><div class="gd-fset-head">How far it goes</div>' + plan.html +
+    fieldRow({ id: 'skip', label: 'Skip channels checked lately', meta: `<span id="gk-skip-meta">${escHtml(skipMeta())}</span>`,
+      control: '<label class="switch"><input type="checkbox" id="gk-skip"><span class="knob"></span></label>' }) +
+    fieldRow({ id: 'skip-hours', sub: true, label: 'Checked in the last this many hours',
+      control: `<input type="number" id="gk-skip-hours" min="1" step="1" inputmode="numeric" value="${st.hours}" aria-label="Checked in the last this many hours">` }) +
+    '</fieldset>' +
     '<fieldset class="gd-fset"><div class="gd-fset-head">Health check</div>' +
     fieldRow({ label: 'Profile',
       meta: 'How long each channel is watched and how hard a check tries to connect. Unset options fall back to your global defaults. ' +
@@ -347,29 +377,45 @@ async function openGameCheck(eventId) {
     '</fieldset>';
 
   const $ = (sel) => body.querySelector(sel);
+  const whole = (v) => (/^\d+$/.test(String(v).trim()) && Number(v) >= 1 ? Number(v) : null);
   const read = () => {
+    st.skip = $('#gk-skip').checked;
+    st.hours = whole($('#gk-skip-hours').value);
+    // Before the plan's rows, whose All count it sets; the rule it needs is read first.
+    st.rule = $('#gk-rule').value;
+    planOpts.all = leftOrder().length;
     Object.assign(st, plan.read($));
     st.profile = $('#gk-profile').value;
   };
   // Why Start cannot be pressed, or ''.
-  const problem = () => reach.why || plan.problem(st);
+  const problem = () => {
+    if (reach.why) return reach.why;
+    if (skipOn()) {
+      if (st.hours === null) return 'The hours must be a whole number of 1 or more.';
+      if (!planOpts.all) return `Every channel was checked in the last ${counted(st.hours, 'hour')}, so none is left to check.`;
+    }
+    return plan.problem(st);
+  };
   const profileOf = () => setup.profiles.find((p) => String(p.id === null ? '' : p.id) === st.profile) || setup.profiles[0];
   const closing = () => {
     const p = profileOf();
     const most = plan.byCount(st.rule) ? st.count : st.max;
-    if (!most || !reach.channels) return '';
-    const n = Math.min(most, reach.channels);
-    const secs = gkRunSeconds(reach.order, n, p.settings.test_duration_seconds, p.settings.wait_between_channels_seconds);
+    const order = leftOrder();
+    if (!most || !order.length) return '';
+    const n = Math.min(most, order.length);
+    const secs = gkRunSeconds(order, n, p.settings.test_duration_seconds, p.settings.wait_between_channels_seconds);
     const upTo = plan.byCount(st.rule) ? '' : 'up to ';
-    const spread = reach.accounts > 1
-      ? ` It moves between your ${reach.accounts} accounts, so a check rarely waits out an account's pause.`
+    // The accounts of what is left: a skip can leave a single account's channels.
+    const accounts = new Set(order).size;
+    const spread = accounts > 1
+      ? ` It moves between your ${accounts} accounts, so a check rarely waits out an account's pause.`
       : ` All of them are on one account, so each check waits ${p.settings.wait_between_channels_seconds}s after the last.`;
     const short = st.rule === GK_ACCOUNTS && st.accounts > reach.accounts
       ? ` Only ${counted(reach.accounts, 'account')} can be reached, so it cannot find working channels on ${st.accounts}.` : '';
     // ccDurationPhrase (check-modal.js) is the group check's wording; this counts watching and
     // pauses only, and connecting adds to every check.
     return `It makes ${upTo}${counted(n, 'check')}: <strong>${escHtml(ccDurationPhrase(secs))}</strong> of watching and pauses, more with connecting.${escHtml(spread)}` +
-      (most > reach.channels ? ` ${escHtml(`Only ${counted(reach.channels, 'channel')} can be checked, so it stops there.`)}` : '') +
+      (most > order.length ? ` ${escHtml(`Only ${counted(order.length, 'channel')} can be checked, so it stops there.`)}` : '') +
       escHtml(short);
   };
   let startBtn = null;
@@ -377,6 +423,9 @@ async function openGameCheck(eventId) {
   const paint = () => {
     read();
     plan.show($, st);
+    $('[data-frow="skip"]').style.display = plan.byCount(st.rule) ? '' : 'none';
+    $('[data-frow="skip-hours"]').style.display = skipOn() ? '' : 'none';
+    $('#gk-skip-meta').textContent = skipMeta();
     $('#gk-readout').innerHTML = ccProfileReadout(profileOf(), closing());
     const why = problem();
     if (startBtn) startBtn.disabled = !!why;
@@ -386,7 +435,7 @@ async function openGameCheck(eventId) {
   body.addEventListener('change', paint);
   body.addEventListener('click', (e) => {
     if (e.target.closest('[data-gk="all"]')) {
-      $('#gk-checks').value = reach.channels;
+      $('#gk-checks').value = planOpts.all;
       paint();
     }
   });
@@ -396,6 +445,7 @@ async function openGameCheck(eventId) {
     const why = problem();
     if (why) { showToast(why, { type: 'warning' }); return; }
     const payload = { ...plan.payload(st), profile_id: st.profile === '' ? null : Number(st.profile) };
+    if (skipOn()) payload.skip_checked_hours = st.hours;
     // Held while the request is out, so a second press cannot start a second run.
     startBtn.disabled = true;
     const url = `/api/sports/events/${eventId}/check`;

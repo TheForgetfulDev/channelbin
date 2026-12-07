@@ -2176,6 +2176,11 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
                     if cands:
                         # What it looks for is what it can check, so its words count those.
                         plan = replace(plan, count=len(cands))
+                elif plan.skip_checked_hours is not None:
+                    # Read when the check starts, so one that waited in line skips what was
+                    # checked while it waited (dev/changelog/1947).
+                    cands, skipped = gc.skip_checked(cands, plan.skip_checked_hours, now)
+                    plan = replace(plan, skipped=skipped)
             elif rec.status == REC_STATUS_SCHEDULED:
                 # Its own channel first, or the member its group would start on, as its own check
                 # walks them; and the same margin, so the connection is free again for the start.
@@ -2204,6 +2209,10 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
                 return GameCheckRefusal(
                     'None of the channels you picked can be checked: each is switched off for health '
                     'checks, on an account that is blocked or switched off, or no longer carries the game.')
+            if plan.skipped:
+                return GameCheckRefusal(
+                    f'Every channel carrying {game} that can be checked was checked in the last '
+                    f'{counted(plan.skip_checked_hours, "hour")}, so none was left to check.')
             return GameCheckRefusal(gc.skip_words(gc.Pass()))
         with _lock:
             _state.total_channels = min(len(cands), plan.ceiling)
