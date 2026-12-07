@@ -695,7 +695,7 @@ def _search_guide(arguments: dict) -> dict:
         raise ToolArgumentError(f'looking_for must be one of: {", ".join(_LOOKING_FOR)}')
     programs = looking_for == 'programs'
     when = arguments.get('when') or []
-    if not isinstance(when, list) or any(w not in _WHEN for w in when):
+    if not isinstance(when, list) or any(not isinstance(w, str) or w not in _WHEN for w in when):
         raise ToolArgumentError(f'when must be a list of: {", ".join(_WHEN)}')
     since, until = time_arg(arguments, 'since'), time_arg(arguments, 'until')
     if since and until and since >= until:

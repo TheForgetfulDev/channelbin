@@ -12,6 +12,7 @@ channel but those picked (dev/changelog/1787), a row added later included. A log
 (dev/changelog/1765) take the place of the output's list in its catalog and in every walk its
 plays ask, are named in its refusals, keep it off picture-in-picture channels, and end its plays
 from an account a new list leaves out."""
+import dataclasses
 import json
 import time
 import unittest
@@ -1113,6 +1114,22 @@ class AccountsPlayTests(_AccountsCase):
         feed.flush_play_log()
         line = OutputFeedPlay.query.filter_by(kind=FEED_PLAY_REFUSED).one()
         self.assertEqual((line.feed_id, line.feed_login, line.count), (self.fid_alpha, FRIEND, 2))
+        self.assertIn(f'IPTV output login "{FRIEND}"', line.message)
+
+    def test_a_redirected_login_refused_over_its_accounts_raises_no_alert(self):
+        """A login sent straight to the provider is refused by name as a relayed one is
+        (_start_session), never through redirect_target()'s "nothing to play" alert
+        (dev/docs/BUGS.md 2026-12-06)."""
+        from app.database import Alert
+        self.set_accounts([self.other.id])
+        login = dataclasses.replace(self.friend(), provider_direct=True)
+        for _ in range(2):
+            with self.assertRaises(feed.FeedRefused) as refused:
+                feed.redirect_play(self.fid_alpha, '10.0.0.9', feed_cfg(), login=login)
+            self.assertEqual(refused.exception.status, 409)
+        self.assertEqual(Alert.query.count(), 0)
+        feed.flush_play_log()
+        line = OutputFeedPlay.query.filter_by(kind=FEED_PLAY_REFUSED).one()
         self.assertIn(f'IPTV output login "{FRIEND}"', line.message)
 
     def test_a_picture_in_picture_channel_is_refused_by_name(self):

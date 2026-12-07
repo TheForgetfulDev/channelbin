@@ -987,7 +987,11 @@ def _refresh_one(category_id: int, trigger: str, label: str, ctx, bounds: dict):
                 target, reason = verdicts[key].state, verdicts[key].reason
             else:
                 target = DYNAMIC_NO_MATCH
-                if group_id is not None:
+                if member.state == DYNAMIC_NO_MATCH and not member.sent:
+                    # Written as no match already and not looked up again above (moving_out),
+                    # so the reason it was given stands.
+                    reason = member.reason
+                elif group_id is not None:
                     reason = REASON_GROUP_NO_MATCH
                 else:
                     reason = REASON_UNLISTED if channel_id in gone_from_provider else REASON_NO_MATCH

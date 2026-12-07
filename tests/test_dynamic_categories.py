@@ -190,6 +190,26 @@ class MakeAndRefreshTests(_Case):
         # One that was never matched while listed gets no row at all.
         self.assertIsNone(OutputDynamicMember.query.filter_by(channel_id=new_id).first())
 
+    def test_an_unlisted_members_reason_stands_when_the_search_stops_returning_it(self):
+        """The refresh after the one that wrote "no longer lists it" did not look the channel
+        up again and rewrote the reason as the search's (dev/docs/BUGS.md 2026-12-06)."""
+        cat_id = self.make()
+        now = datetime.utcnow()
+        self.acct().last_sync_at = now
+        db.session.add(AccountSyncLog(account_id=self.account_id, started_at=now - timedelta(minutes=1),
+                                      completed_at=now, status='success'))
+        for name in ('Cinema', 'Action', 'News'):
+            db.session.get(Channel, self.ids[name]).last_seen_at = now
+        db.session.get(Channel, self.ids['Drama']).last_seen_at = now - timedelta(days=1)
+        db.session.commit()
+        dc.refresh([cat_id], DYNAMIC_TRIGGER_SYNC)
+        self.assertEqual(self.member(cat_id, 'Drama').reason, dc.REASON_UNLISTED)
+        db.session.get(Channel, self.ids['Drama']).category_name = 'Series'
+        db.session.commit()
+        dc.refresh([cat_id], DYNAMIC_TRIGGER_SYNC)
+        member = self.member(cat_id, 'Drama')
+        self.assertEqual((member.state, member.reason), (DYNAMIC_NO_MATCH, dc.REASON_UNLISTED))
+
     def test_a_new_match_joins_at_the_next_refresh(self):
         cat_id = self.make()
         self.ids['Western'] = make_channel(self.acct(), name='Western', category_name='Movies').id

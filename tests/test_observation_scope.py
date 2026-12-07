@@ -587,6 +587,23 @@ class DepartureStderrTests(unittest.TestCase):
         self.assertEqual(stream_outcome.departure_scope(departure_stderr(RecordingState())),
                          SCOPE_UNCONFIRMED)
 
+    def test_a_second_collect_keeps_what_the_first_one_read(self):
+        """A give-up collects again after the stall handling closed the segment; the second
+        collect has no spool and blanked the tail, so a refused login was scored as a failure
+        nobody could place (dev/docs/BUGS.md 2026-12-06)."""
+        import tempfile
+        from unittest import mock
+        from app import recorder
+        with tempfile.NamedTemporaryFile('w', suffix='.log', delete=False) as fh:
+            fh.write(f'{REFUSED}\n')
+        state = recorder.RecordingState(stderr_path=fh.name)
+        with mock.patch.object(recorder, 'get_state', return_value=state):
+            first = recorder.collect_segment_diagnostics(1)
+            second = recorder.collect_segment_diagnostics(1)
+        self.assertIn('401', first[1])
+        self.assertEqual(second[1], '')
+        self.assertEqual(stream_outcome.departure_scope(recorder.departure_stderr(state)), SCOPE_ACCOUNT)
+
     def test_a_new_segment_forgets_the_last_ones_stderr(self):
         """Read from the source: the tail is cleared where the next spool is taken, and set
         by the one function that consumes a spool."""

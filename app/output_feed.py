@@ -7086,6 +7086,8 @@ def redirect_play(feed_id: int, client: str, cfg=None, login: Optional[FeedLogin
             left = _left_dynamic(feed_id, login)
             if left:
                 _refuse_left_dynamic(play, left, client)
+        if play is not None and play.member is None and play.own_accounts and login is not None:
+            _outside_login_accounts(play, login, client)
         if play is not None and play.sports and play.member is None and not play.fault:
             return None, start_waiting(play, client, cfg)
         return redirect_target(feed_id, client, cfg, play=play), None

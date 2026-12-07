@@ -1098,10 +1098,12 @@ def _delete_account_and_jobs(account_id):
         clear_guide_listings_pins_on(channel_ids)
         # Not cascaded either, and channel ids are re-issued (DESIGN-sports-data.md 9): a
         # match goes, and a finished recording, its segments and a group's events lose the id.
+        # An answer keeping a channel off games goes with it, first, so one reaching other
+        # copies of the stream puts back what it kept there (dev/changelog/1889). Handed every
+        # id at once: the rows stay until the cascade below, so a chunk at a time would move
+        # an answer onto another row this delete takes.
+        channel_avoids.forget_channels(channel_ids)
         for chunk in chunked(channel_ids, _DELETE_CHUNK_SIZE):
-            # An answer keeping a channel off games goes with it, first, so one reaching other
-            # copies of the stream puts back what it kept there (dev/changelog/1889).
-            channel_avoids.forget_channels(chunk)
             SportsMatch.query.filter(SportsMatch.channel_id.in_(chunk)).delete(synchronize_session=False)
             detach_channel_references(chunk, pip_rows=pip_rows)
         # hidden-recompute-ok: the cascade takes memberships only of channels it deletes
@@ -1661,6 +1663,8 @@ def add_login_api(account_id):
     raw_hosts = data.get('hosts') or []
     if isinstance(raw_hosts, str):
         raw_hosts = raw_hosts.splitlines()
+    if not isinstance(raw_hosts, (list, tuple)):
+        return jsonify({'error': 'hosts must be a list of host names'}), 400
     try:
         hosts = list(dict.fromkeys(normalize_host(str(h)) for h in raw_hosts if str(h).strip()))
         row = add_login(account_id, *_login_fields(data))

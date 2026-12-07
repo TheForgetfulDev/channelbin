@@ -90,5 +90,60 @@ class SyncIntervalValidationTests(_ClientCase):
         self.assertEqual(Account.query.filter_by(name='New').count(), 0)
 
 
+class NonObjectJsonBodyTests(_ClientCase):
+    """A JSON body that is an array, a string or a number answers 400 on every route, which
+    read it as an object and raised (dev/docs/BUGS.md 2026-12-06)."""
+
+    URLS = ('/api/replacements/accept', '/api/iptv-output/logins',
+            '/api/iptv-output/arrange/categories/1/move', '/api/sports/events/1/remove')
+
+    def test_an_array_string_or_number_body_is_a_400(self):
+        for url in self.URLS:
+            for bad in ([1], 'x', 7, [], 0):
+                res = self.client.post(url, json=bad)
+                self.assertEqual(res.status_code, 400, (url, bad))
+                self.assertIn('JSON object', res.get_json()['error'])
+
+    def test_an_object_or_no_body_reaches_the_route(self):
+        for body in ({}, None):
+            res = self.client.post('/api/iptv-output/logins', json=body)
+            self.assertNotIn('JSON object', (res.get_json() or {}).get('error', ''))
+
+    def test_the_mcp_route_answers_for_itself(self):
+        from app.routes.ai_mcp import MCP_PATH
+        res = self.client.post(MCP_PATH, json=[{'jsonrpc': '2.0', 'method': 'ping', 'id': 1}])
+        self.assertNotIn('JSON object', res.get_data(as_text=True))
+
+class WrongTypedFieldTests(_ClientCase):
+    """A field of the wrong JSON type is a 400, never a 500 or a silent yes
+    (dev/docs/BUGS.md 2026-12-06)."""
+
+    def test_a_login_whose_hosts_is_not_a_list_is_a_400(self):
+        acc = make_account(name='Acct')
+        db.session.commit()
+        for bad in (5, True, {'a': 1}):
+            res = self.client.post(f'/api/accounts/{acc.id}/logins',
+                                   json={'name': 'L', 'username': 'u', 'password': 'p', 'hosts': bad})
+            self.assertEqual(res.status_code, 400, bad)
+            self.assertIn('hosts', res.get_json()['error'])
+
+    def test_a_missing_delete_with_a_non_numeric_id_is_a_400(self):
+        for body in ({'account_id': 'abc'}, {'group_id': 'abc'}, {'account_id': [1]}):
+            res = self.client.post('/channels/missing-delete', json=body)
+            self.assertEqual(res.status_code, 400, body)
+
+    def test_a_replacement_pair_takes_only_a_real_boolean_for_picked(self):
+        from app.routes.replacements import _pairs_from as _pairs
+        self.assertEqual(_pairs({'pairs': [{'old_id': 1, 'new_id': 2}]}), [(1, 2, False)])
+        self.assertEqual(_pairs({'pairs': [{'old_id': 1, 'new_id': 2, 'picked': True}]}), [(1, 2, True)])
+        for bad in ('false', 1, 'true'):
+            with self.assertRaises(ValueError, msg=bad):
+                _pairs({'pairs': [{'old_id': 1, 'new_id': 2, 'picked': bad}]})
+
+    def test_the_mcp_guide_search_names_a_when_that_is_not_text(self):
+        from app import mcp_tools
+        with self.assertRaises(mcp_tools.ToolArgumentError):
+            mcp_tools.TOOLS['search_guide'].run({'when': [{}]})
+
 if __name__ == '__main__':
     unittest.main()

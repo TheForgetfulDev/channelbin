@@ -2414,7 +2414,11 @@ def collect_segment_diagnostics(recording_id: int):
             os.unlink(path)
         except OSError:
             pass  # best-effort; the glob reap in _open_segment_stderr_spool collects strays
-    state.last_stderr_tail = tail
+    if path:
+        # Only a collect that had a spool: a give-up runs a second one over a segment the
+        # stall handling already closed, and that one must not blank what departure_stderr()
+        # reads the failure's scope from.
+        state.last_stderr_tail = tail
     return exit_code, tail, reconnects, spool_missing, jumps
 
 

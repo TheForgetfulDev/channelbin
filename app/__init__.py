@@ -180,6 +180,22 @@ def create_app(config_overrides=None, start_scheduler=True):
     from .routes.ai_mcp import mcp_bp
     csrf.exempt(mcp_bp)
 
+    # Every route reads its JSON body as an object (`request.get_json(silent=True) or {}`), so
+    # an array, string or number there would raise in the view and answer 500. Refused here,
+    # once, after the auth gate and the CSRF check have had their say. It runs BEFORE a
+    # blueprint's own before_request (the key gates of routes/ha.py and routes/output_feed.py,
+    # both GET-only): a blueprint that gains a JSON write route behind its own gate must
+    # check its key first. The MCP route is left alone: JSON-RPC's own handler answers for a
+    # body of any shape.
+    @app.before_request
+    def _refuse_non_object_json():
+        if (request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and request.is_json
+                and request.blueprint != mcp_bp.name):
+            body = request.get_json(silent=True)
+            if body is not None and not isinstance(body, dict):
+                return jsonify({'error': 'The request body must be a JSON object.'}), 400
+        return None
+
     from .auth import wants_json as _wants_json
     from .profile_posters import MAX_REQUEST_BYTES
 
