@@ -296,6 +296,8 @@ def create_app(config_overrides=None, start_scheduler=True):
         _ensure_system_health_job()
         _retire_sports_file_names()
         _move_main_output_login()
+        from . import output_feed
+        output_feed.recover_shutdown_plays(app)
         if tags_table_is_new:
             _seed_default_tags()
         if fresh:

@@ -121,6 +121,10 @@ class OverLimit:
     status: int = 403           # the refusal's HTTP status (refuse)
     ban_after: int = 3          # over-limit connections before the login is banned
     kick_delay_seconds: float = 5.5     # how long the cut-off connection still flows (kick_oldest)
+    # How long a connection that closed is still counted against the limit (refuse): a real
+    # one-connection login refused opens for over 1.7 s after its stream ended and played the
+    # one at 3.3 s (faults.RELEASE_HOLD_EVIDENCE). 0 frees the seat at the close.
+    release_hold_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -258,13 +262,20 @@ def _over_limit(d, where: str) -> OverLimit:
     default = OverLimit()
     v = _take(d, where, {'policy': default.policy, 'status': default.status,
                          'ban_after': default.ban_after,
-                         'kick_delay_seconds': default.kick_delay_seconds})
+                         'kick_delay_seconds': default.kick_delay_seconds,
+                         'release_hold_seconds': default.release_hold_seconds})
     status = v['status']
     if isinstance(status, bool) or not isinstance(status, int) or not 400 <= status <= 999:
         raise WorldError(f'{where}.status must be an HTTP status from 400 to 999, not {status!r}')
-    return OverLimit(_choice(v['policy'], f'{where}.policy', OVER_LIMIT_POLICIES), status,
+    policy = _choice(v['policy'], f'{where}.policy', OVER_LIMIT_POLICIES)
+    hold = _seconds(v['release_hold_seconds'], f'{where}.release_hold_seconds')
+    if hold and policy != 'refuse':
+        # Under the other two a new connection is served whatever is counted, so a held seat
+        # would only bring a kick or a ban forward: not what was seen, and not modeled.
+        raise WorldError(f'{where}.release_hold_seconds needs policy "refuse", not {policy!r}')
+    return OverLimit(policy, status,
                      _count(v['ban_after'], f'{where}.ban_after', 1),
-                     _seconds(v['kick_delay_seconds'], f'{where}.kick_delay_seconds'))
+                     _seconds(v['kick_delay_seconds'], f'{where}.kick_delay_seconds'), hold)
 
 
 def _backend(d, i, cal) -> BackendSpec:

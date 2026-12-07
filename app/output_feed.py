@@ -121,6 +121,7 @@ from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck
                          SlowDeliveryCheck, VideoArrivalMonitor, build_relay_cmd,
                          build_screen_play_cmd, classify_placeholder_segment,
                          count_stderr_matches, fast_delivery_detail, fast_delivery_settings, fast_replay_reader,
+                         read_capture_progress_line,
                          placeholder_detail, read_capture_content_position,
                          read_capture_frame_count, read_reconnect_jumps, read_stderr_tail,
                          replay_reader, slow_delivery_detail, slow_delivery_settings,
@@ -229,8 +230,7 @@ REASON_TEXT = {
     REASON_TOO_SLOW: 'The stream slowed to a trickle - too little of the program was arriving to play.',
     REASON_REPLAYING: ('The stream kept dropping and sending the same video again - almost none of '
                        'what arrived was new.'),
-    REASON_TOO_FAST: ('The stream raced ahead of real time - the provider was sending old video from '
-                      'its buffer, not the live channel.'),
+    REASON_TOO_FAST: 'The stream ran faster than real time, which a live channel cannot do.',
     REASON_VIDEO_STOPPED: 'The picture stopped while the sound kept playing.',
     REASON_PLACEHOLDER: 'The provider sent its "channel offline" clip instead of the channel.',
     REASON_LAUNCH_FAILED: 'Could not start.',
@@ -2495,8 +2495,10 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
     the output's list everywhere below (play_accounts); with one, a picture-in-picture channel is
     refused by name, since its pictures are shared by everyone watching and come from the
     output's list (dev/changelog/1765). `leaving_id` is the play the same IPTV player is changing
-    channel from (_leaving_play_of): a plain channel does not read that play's seat as its
-    account being full, since the tune-in ends it to take the seat (_take_over)."""
+    channel from (_leaving_play_of): a channel, a group and a sports channel do not read that
+    play's seat as its account being full, since the tune-in ends it to take the seat
+    (_take_over). A picture-in-picture channel's pictures are plays of their own and are not
+    told."""
     from .database import Channel, ChannelGroup, OutputDynamicMember
     from . import db
 
@@ -2528,7 +2530,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
         if group is None:
             return None
         return _group_play(Play(feed_id, f'group {group.id} ({group.name})', group=group, preview=preview),
-                           group, allowed, exclude_ids, viewer_id, cfg)
+                           group, allowed, exclude_ids, viewer_id or leaving_id, cfg)
     if kind == KIND_PIP:
         from . import pip_channels
         return pip_channels.resolve_feed(feed_id, cfg, exclude_ids=exclude_ids, event_id=event_id,
@@ -2543,7 +2545,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
                     preview=preview)
     if kind == KIND_SPORTS:
         play = _resolve_sports_play(feed_id, row_id, allowed, exclude_ids, event_id, now,
-                                    sports_window(fcfg), cfg, viewer_id)
+                                    sports_window(fcfg), cfg, viewer_id or leaving_id)
         if play is not None:
             play.preview = preview
         return play
@@ -2563,7 +2565,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
     if not group.on_output and not preview and not any_switch:
         play.why_none, play.fault = WHY_TAKEN_OFF, False
         return play
-    return _group_play(play, group, allowed, exclude_ids, viewer_id, cfg)
+    return _group_play(play, group, allowed, exclude_ids, viewer_id or leaving_id, cfg)
 
 
 def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Play':
@@ -3141,6 +3143,9 @@ _accounts_changes: dict = {}
 _accounts_now: dict = {}
 _reaper: Optional[threading.Thread] = None
 _play_queue: list = []        # lines of Recent plays waiting for the writer thread
+#: (app, line) of each play ended REASON_SHUTDOWN, until spool_shutdown_plays() files them.
+_shutdown_lines: list = []
+_writer_app = None            # the app the play log's writer was last started with
 _log_writer: Optional[threading.Thread] = None
 _log_kick = threading.Event()   # ends the writer's wait early (discard_play_log)
 _last_prune_mono: Optional[float] = None
@@ -3398,6 +3403,18 @@ def stop_login(login_id: int, reason: str = REASON_LOGIN_OFF) -> int:
         _login_changes[login_id] = _login_changes.get(login_id, 0) + 1
         live = _login_plays_locked(login_id)
     return sum(1 for s in live if _finish(s, reason))
+
+
+def forget_login_state(login_id: int) -> None:
+    """Drop what is kept in memory for a deleted login: its lineup and account lists and when
+    its player last fetched its channel list. Called after stop_login(), once the delete is
+    committed. Its stop_login() count stays: a tune-in the gate let in before the delete
+    registers after it and is refused on that count, and a dropped count reads as the 0 a
+    login that was never stopped carries (_LoginRoom). Login ids are never issued again, so
+    what stays is one number per deleted login."""
+    with _lock:
+        for kept in (_list_fetched, _lineup_changes, _lineup_now, _accounts_changes, _accounts_now):
+            kept.pop(login_id, None)
 
 
 def set_login_lineup(login_id: int, lineup: Optional[frozenset],
@@ -3908,7 +3925,10 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
         session.account_name = account_name
         session._played_checked = False
         seated = (first and not walked) or session.id in connlim.seated_holder_ids('viewer')
-        ending = walked and (not session.live or session._finishing)
+        # A play that ended before its seat was asked for: its teardown released what it held
+        # THEN, so the seat taken or moved above (a first play's, a walk's, a failover's) is
+        # one no later stop will release (dev/docs/BUGS.md 2026-12-07).
+        ending = not session.live or session._finishing
         # Asked in the hold set_login_accounts() hands a play its new list in: a failover, a
         # move or a game put on that was resolved on the old list ends here, and one named
         # after this hold is the account that call checks (dev/changelog/1765).
@@ -3919,8 +3939,9 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
             # seat it holds now is on another account, where nothing has asked for it.
             session.preempted, session.preempted_by = False, None
     if ending:
-        # Stopped while the walk was asking (shutdown, its row taken off): the stop released
-        # whatever the walk had taken, and the play is neither held nor preempted.
+        # Stopped while its seat was being asked for (shutdown, its row taken off, the player
+        # left mid-failover): the stop released what was held before this seat was taken, and
+        # the play is neither held nor preempted.
         connlim.release(member.account_id, 'viewer', session.id)
         raise FeedRefused(session.reason_text() or REASON_TEXT[REASON_STOPPED], 409)
     if outside:
@@ -4150,10 +4171,8 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
         sent = session.ring.arrival_words()
     log.log(level, 'Viewer %s: %s stopped after %s - %s%s', session.id, session.label,
             sent, reason, f' ({detail})' if detail else '')
-    # Not on shutdown: this runs in the signal handler then, where starting a thread that
-    # writes the database has no place. The log line above is that play's record.
-    if reason != REASON_SHUTDOWN and not session.internal:
-        _queue_play(session.app, {
+    if not session.internal:
+        entry = {
             'kind': FEED_PLAY_ENDED, 'at': session.ended_at, 'first_at': session.started_at,
             'feed_id': session.feed_id, 'label': session.label, 'client': session.client,
             'feed_login': session.feed_login or None, _LOGIN_ID_KEY: session.feed_login_id,
@@ -4170,7 +4189,14 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
             'seconds': int(max(0.0, time.monotonic() - session.started_mono)) if session.started_mono else 0,
             'bytes_sent': session.bytes_sent, 'moves': len(session.failovers),
             'account_seconds': json.dumps({str(aid): round(secs, 1) for aid, secs
-                                           in sorted(session.account_seconds.items())})})
+                                           in sorted(session.account_seconds.items())})}
+        if reason == REASON_SHUTDOWN:
+            # This runs in the signal handler then, where starting a thread that writes the
+            # database has no place: the line waits for spool_shutdown_plays().
+            with _lock:
+                _shutdown_lines.append((session.app, entry))
+        else:
+            _queue_play(session.app, entry)
     return True
 
 
@@ -4565,7 +4591,7 @@ def _queue_play(app, entry: dict) -> None:
     """Hand one line of Recent plays to the writer thread. `app` is the Flask app when the
     caller has one in hand (a session carries its own); None means the caller is inside a
     request, and with neither the line is dropped with a log line saying so."""
-    global _log_writer
+    global _log_writer, _writer_app
     if app is None:
         from flask import current_app, has_app_context
         if not has_app_context():
@@ -4575,6 +4601,7 @@ def _queue_play(app, entry: dict) -> None:
         app = current_app._get_current_object()
     with _lock:
         _play_queue.append(entry)
+        _writer_app = app
         if _log_writer is None:
             # A kick meant for a writer that had already exited would end this one's first
             # wait at once, writing the line before a caller's own flush_play_log() can.
@@ -4611,6 +4638,99 @@ def flush_play_log() -> int:
         _play_queue.clear()
     if batch:
         _write_plays(batch)
+    return len(batch)
+
+
+#: Beside the pidfile: local disk, private to one install, and kept by the container's volume.
+SHUTDOWN_SPOOL_NAME = 'output-plays-at-shutdown.json'
+_SPOOL_TIMES = ('at', 'first_at')
+_OBSERVED_KEYS = (_SCORE_KEY, _CREDIT_KEY, _SETTLE_KEY)
+
+
+def _spool_path(app) -> Optional[str]:
+    pidfile = app.config.get('PIDFILE_PATH') if app is not None else None
+    return os.path.join(os.path.dirname(pidfile), SHUTDOWN_SPOOL_NAME) if pidfile else None
+
+
+def spool_shutdown_plays() -> int:
+    """File the lines of Recent plays this process can no longer write: each play ended
+    REASON_SHUTDOWN, and any line still waiting for the writer thread. One small file beside
+    the pidfile, which recover_shutdown_plays() writes to the table at the next start
+    (dev/changelog/1915). No database, so the shutdown signal handler can call it. A health
+    observation still queued is not filed: it carries live objects, and is lost as before.
+    How many lines it filed."""
+    with _lock:
+        held = list(_shutdown_lines)
+        del _shutdown_lines[:]
+        queued = [e for e in _play_queue if not any(k in e for k in _OBSERVED_KEYS)]
+        _play_queue[:] = [e for e in _play_queue if any(k in e for k in _OBSERVED_KEYS)]
+        app = held[0][0] if held else _writer_app
+    lines = queued + [entry for _app, entry in held]
+    if not lines:
+        return 0
+    path = _spool_path(app)
+    if path is None:
+        log.error('Output feed: %s of Recent plays could not be kept across the restart (no '
+                  'folder to keep them in) and are lost', counted(len(lines), 'line'))
+        return 0
+    out = [{k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in entry.items()}
+           for entry in lines]
+    try:
+        try:
+            with open(path, encoding='utf-8') as f:
+                out = json.load(f) + out    # an earlier stop's lines no start has written yet
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError) as exc:
+            # TypeError: a file that parses and is not a list of lines.
+            log.warning('Output feed: the plays kept from an earlier stop could not be read '
+                        '(%s) and are replaced', exc)
+        tmp = f'{path}.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(out, f)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError) as exc:
+        # Every kind a write or an encode can raise: this runs in the shutdown handler, which
+        # still has the public port to stop and the pidfile to release.
+        log.error('Output feed: %s of Recent plays could not be kept across the restart (%s) '
+                  'and are lost', counted(len(lines), 'line'), exc)
+        return 0
+    log.info('Output feed: %s of Recent plays kept for the next start to write',
+             counted(len(lines), 'line'))
+    return len(lines)
+
+
+def recover_shutdown_plays(app) -> int:
+    """Write the lines spool_shutdown_plays() filed when the last process stopped, then remove
+    the file. Startup, inside an app context. The rows are written before the file goes, so a
+    write that fails keeps them for the next start. How many lines it wrote."""
+    path = _spool_path(app)
+    if path is None or not os.path.exists(path):
+        return 0
+    try:
+        with open(path, encoding='utf-8') as f:
+            raw = json.load(f)
+        batch = [{k: (datetime.fromisoformat(v) if k in _SPOOL_TIMES and v else v)
+                  for k, v in entry.items()} for entry in raw]
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        log.error('Output feed: the plays kept from the last stop could not be read (%s) and '
+                  'are lost; the file is left at %s', exc, path)
+        return 0
+    try:
+        _write_plays(batch)
+    except Exception:                                   # noqa: BLE001 - a start never fails on the play log
+        from . import db
+        db.session.rollback()
+        log.exception('Output feed: %s of Recent plays kept from the last stop could not be '
+                      'written; they stay filed for the next start', counted(len(batch), 'line'))
+        return 0
+    try:
+        os.remove(path)
+    except OSError as exc:
+        log.warning('Output feed: the plays kept from the last stop were written, but their '
+                    'file could not be removed (%s), so the next start writes them again', exc)
+    log.info('Output feed: %s of Recent plays from before the restart written',
+             counted(len(batch), 'line'))
     return len(batch)
 
 
@@ -4694,7 +4814,13 @@ def _write_plays(batch: list) -> None:
             holder.append(written)
     if batch:
         _write()
-        _prune_plays()
+        try:
+            _prune_plays()
+        except Exception:                               # noqa: BLE001 - the lines above are written
+            # Never raised to a caller, which would read it as the lines not being written and
+            # write them again (recover_shutdown_plays).
+            db.session.rollback()
+            log.exception('Output feed: old lines of Recent plays could not be removed')
 
 
 def _settle_scopes(holders: list, scope: str, cfg: Optional[dict] = None, tries: int = 0) -> None:
@@ -4782,8 +4908,9 @@ def _prune_plays() -> None:
 def kill_all_viewers():
     """Shutdown hook (run.py): end every relay so a restarted process never leaves an
     orphaned ffmpeg pulling a provider stream for an IPTV player it cannot serve. No DB, signal-handler
-    safe."""
+    safe. The plays it ends are filed for the next start to write to Recent plays."""
     stop_all(REASON_SHUTDOWN)
+    spool_shutdown_plays()
 
 
 def preempt_for_account(app, account_id: int, recording_id: int, movers: Optional[list] = None) -> bool:
@@ -5167,13 +5294,20 @@ def _live_verdict(session: RelaySession, now: float) -> Optional[tuple]:
                 log.error('Viewer %s: a slow-delivery verdict of unknown kind "%s", left as a '
                           'trickle', session.id, verdict.kind)
             return REASON_TOO_SLOW, detail
+    frames = (read_capture_frame_count(session.stderr_path)
+              if want_fast or video is not None else None)
     if want_fast:
         verdict = fast.update(position, now,
-                              replayed_since=fast_replay_reader(session.stderr_path))
+                              replayed_since=fast_replay_reader(session.stderr_path), frames=frames)
         if verdict is not None:
+            # Said here, while the spool exists: it goes when the play leaves this channel, and
+            # ffmpeg's own line is what tells video read too fast from video stamped at the
+            # wrong speed afterwards (dev/changelog/1916).
+            log.warning('Viewer %s: fast delivery on "%s": %s. ffmpeg last said: %s', session.id,
+                        session.channel_name, fast_delivery_detail(verdict),
+                        read_capture_progress_line(session.stderr_path) or 'nothing')
             return REASON_TOO_FAST, fast_delivery_detail(verdict)
     if video is not None:
-        frames = read_capture_frame_count(session.stderr_path)
         if frames:
             session.seen_video = True
         if session.seen_video and video.update(frames, session.bytes_in) == 'stopped':
@@ -5912,7 +6046,7 @@ def _died_phrase(reason: str) -> str:
     if reason == REASON_REPLAYING:
         return 'kept sending the same video again'
     if reason == REASON_TOO_FAST:
-        return 'raced ahead of real time, sending old video'
+        return 'ran faster than real time'
     if reason == REASON_VIDEO_STOPPED:
         return 'lost its picture while the sound kept playing'
     if reason == REASON_PLACEHOLDER:
@@ -7234,7 +7368,7 @@ def bundle_facts(cfg=None) -> dict:
 
 def reset_for_tests():
     """Stop everything and forget every session. tests/support/app.py only."""
-    global _last_prune_mono
+    global _last_prune_mono, _writer_app
     stop_all(REASON_SHUTDOWN)
     _pip_engine().reset_for_tests()
     wait_for_reaper()
@@ -7251,6 +7385,9 @@ def reset_for_tests():
         _accounts_now.clear()
         del _redirects[:]
     discard_play_log()
+    with _lock:
+        del _shutdown_lines[:]
+        _writer_app = None
     _last_prune_mono = None
     login_failures.reset()
     forget_answers()

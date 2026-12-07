@@ -964,6 +964,21 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
         self.assertEqual([c[0] for c in calls], [feed.REASON_TOO_FAST], calls)
         self.assertIn('at 2.48x real time for 120s straight', calls[0][1])
 
+    def test_a_fast_plays_verdict_keeps_its_frame_rate_and_ffmpegs_own_line(self):
+        """dev/changelog/1916: the relay's spool goes when the play leaves the channel, so
+        what the verdict measured is said while it exists, in the recorder's words."""
+        from app.proc_utils import FastDeliveryCheck
+        session = self._playing(self._progress(7260, 300.0) * 2)
+        session.fast_delivery = FastDeliveryCheck(1.5, 120.0)
+        session.fast_delivery.update(0.0, now=time.monotonic() - 121.0, frames=0)
+        with self.assertLogs('app.output_feed', 'WARNING') as logs:
+            calls = self._died(session)
+        self.assertEqual([c[0] for c in calls], [feed.REASON_TOO_FAST], calls)
+        self.assertRegex(calls[0][1], r'straight, (59\.\d|60\.0) video frames a second$')
+        self.assertTrue(any('ffmpeg last said: frame= 7260 fps=25' in line for line in logs.output),
+                        logs.output)
+        self.assertNotIn('old video', feed.REASON_TEXT[feed.REASON_TOO_FAST])
+
     def test_a_play_at_real_time_is_not_called_fast(self):
         self.assertEqual(self._died(self._playing(self._progress(3000, 121.0) * 2)), [])
 
@@ -1053,7 +1068,7 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
         self.assertEqual([c[0] for c in calls], [feed.REASON_FFMPEG_EXITED], calls)
 
     def test_every_new_reason_reads_as_words_on_a_move(self):
-        for reason, words in ((feed.REASON_TOO_FAST, 'raced ahead of real time'),
+        for reason, words in ((feed.REASON_TOO_FAST, 'ran faster than real time'),
                               (feed.REASON_VIDEO_STOPPED, 'lost its picture'),
                               (feed.REASON_PLACEHOLDER, '"channel offline" clip')):
             self.assertIn(words, feed.move_text('A', 'B', reason))

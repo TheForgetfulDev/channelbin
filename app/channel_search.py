@@ -2362,6 +2362,38 @@ def _catchange_predicate(value: str):
         OutputCategoryChangeRow.channel_id.isnot(None)))
 
 
+def _catchange_group_predicate(value: str):
+    """"Is this channel GROUP one that one line of a dynamic category's history names, under
+    this kind". A history row keeps a group's id only as a mark, since a deleted group's id can
+    be issued again (DESIGN-output-feed.md 17.13), so the id alone never finds a group: the
+    group must also have been made no later than the line was written. A group that took a
+    deleted one's id was made after every line that names the old one. A group with no made
+    time is older than the column and so than any line."""
+    from sqlalchemy import exists
+    from .database import OutputCategoryChange, OutputCategoryChangeRow
+    parts = catchange_parts(value)
+    if parts is None:
+        return db.false()
+    return exists().where(
+        OutputCategoryChangeRow.change_id == parts[0], OutputCategoryChangeRow.kind == parts[1],
+        OutputCategoryChangeRow.group_id == ChannelGroup.id,
+        OutputCategoryChange.id == OutputCategoryChangeRow.change_id,
+        or_(ChannelGroup.created_at.is_(None), ChannelGroup.created_at <= OutputCategoryChange.at))
+
+
+def catchange_groups(state: 'SearchState') -> tuple:
+    """(named, not_named) for the search's `catchange` filter: "a group one of the included
+    history lines names", and "a group none of the excluded lines names"; each None when the
+    filter has no such half. Two answers because they do different jobs: `named` is a way a
+    group gets into the results, `not_named` only ever takes one out."""
+    f = state.filter_for('catchange') if state is not None else None
+    if f is None:
+        return None, None
+    named = or_(*[_catchange_group_predicate(v) for v in f.values]) if f.values else None
+    not_named = not_(or_(*[_catchange_group_predicate(v) for v in f.ex])) if f.ex else None
+    return named, not_named
+
+
 def _event_predicate(value: str):
     """"Is this SHOWING a listing matched to this TheSportsDB event". Every guide match still in
     the guide and not marked a wrong match, of either strength, so the search shows the listings
@@ -3021,7 +3053,8 @@ def _group_row_filters(state: SearchState, ctx: 'SearchContext') -> list:
     `false`. `chan` names one channel by primary key (the duplicate drill-in builds it), so
     leaving it unanswered would put every group in the app into a three-row cluster view.
     `listings` lands on the channels the Programs notice counted, and a group row would be one
-    more row than that number.
+    more row than that number. `catchange` is answered by the groups its history line names
+    (catchange_groups), never by a group one of the line's channels happens to be in.
 
     The system group is excluded everywhere and permanently. Its membership is computed from
     `in_guide` + `test_enabled` rather than stored, so it has no `channel_group_members` rows
@@ -3044,8 +3077,10 @@ def _group_row_filters(state: SearchState, ctx: 'SearchContext') -> list:
                 preds.append(or_(*[_group_other_predicate(v, ctx) for v in f.values]))
             if f.ex:
                 preds.append(not_(or_(*[_group_other_predicate(v, ctx) for v in f.ex])))
-        elif f.key in ('chan', 'listings', 'catchange'):
+        elif f.key in ('chan', 'listings'):
             preds.append(db.false())
+        elif f.key == 'catchange':
+            preds.extend(p for p in catchange_groups(state) if p is not None)
     return preds
 
 
@@ -3147,6 +3182,12 @@ def matching_groups(state: SearchState, ctx: 'SearchContext', member_preds) -> l
             .where(Channel.id.in_(list(member_ids)), *member_preds))
     name_side = _group_name_predicate(state)
     reach = member_side if name_side is None else or_(member_side, name_side)
+    # A history line of an IPTV output category names a group itself, not through a member,
+    # and the row filter holds the result to the groups it names. What was typed still narrows
+    # them, by the group's own name. An excluded line is never a way in.
+    named, _not_named = catchange_groups(state)
+    if named is not None:
+        reach = named if name_side is None else and_(named, name_side)
     # The eager options are what keep the row builder's walk of memberships and their
     # channels two constant statements instead of two per group - the same reason the Groups
     # page uses them, and the same test file caught it.

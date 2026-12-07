@@ -152,8 +152,9 @@ class CardTests(_WatchedCase):
         card = self.logins_card()
         self.assertIn('>Watched</th>', card)
         self.assertIn('Never watched', card)
-        # A play live at a shutdown writes no line, so the card says it is not counted.
-        self.assertIn('a play still running when ChannelBin restarts is not counted', card)
+        # A play live at a shutdown is written at the next start (dev/changelog/1915), so the
+        # card no longer says it is not counted.
+        self.assertNotIn('restarts is not counted', card)
 
     def test_the_total_and_the_last_time_are_shown(self):
         row = db.session.get(OutputFeedLogin, self.kim_id)

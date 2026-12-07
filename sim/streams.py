@@ -20,7 +20,9 @@ seats, and two accounts on one backend share streams but not seats. What a backe
 login asks for one more connection than `max_connections` allows is its `over_limit` policy.
 The default is what a real provider did, seen once (DESIGN-simulator.md §3.10): the new
 connection plays and the login's oldest one ends a few seconds later, cleanly, as if the
-stream had finished. Refusing it, and allowing it then banning the login, are assumed.
+stream had finished. Refusing it, and allowing it then banning the login, are assumed. Under
+`refuse`, `release_hold_seconds` keeps a connection that closed counted for that long, which a
+real one-connection login was seen doing after its stream ended (observed).
 
 How a request is answered follows the same check. An Xtream stream URL is answered with a 302
 to a play URL carrying a token, `/live/play/<token>/<id>`, on one of the backend's stream hosts
@@ -515,8 +517,12 @@ class Seat:
         self.opened = self.last_seen = time.monotonic()
         self.kicked = threading.Event()
         self.kicked_why = ''
+        self.hold = 0.0
         self.cut_at = 0.0
         self.released = False
+        # Its connection closed and the backend still counts it until this moment
+        # (OverLimit.release_hold_seconds); None while it is open, or when nothing is held.
+        self.held_until = None
 
     def touch(self) -> None:
         self.last_seen = time.monotonic()
@@ -555,6 +561,8 @@ class Seats:
     def _alive(self, s: Seat, now: float, hls_idle: float) -> bool:
         if s.released or s.kicked.is_set():
             return False
+        if s.held_until is not None:
+            return now < s.held_until
         return s.kind == KIND_TS or now - s.last_seen <= hls_idle
 
     def _live(self, login: str, hls_idle: float) -> list:
@@ -574,8 +582,11 @@ class Seats:
             notes = []
             if len(live) >= lg.max_connections:
                 if policy.policy == 'refuse':
+                    held = sum(1 for s in live if s.held_until is not None)
                     return Grant(None, (policy.status, f'over the connection limit of '
-                                        f'{lg.max_connections}: refused (assumed)'))
+                                        f'{lg.max_connections}: refused (assumed)'
+                                        + (f'; {held} of them closed and still counted (observed)'
+                                           if held else '')))
                 if policy.policy == 'kick_oldest':
                     oldest = min(live, key=lambda s: s.opened)
                     self._kick(oldest, 'cut off: the login opened one connection too many',
@@ -594,6 +605,7 @@ class Seats:
                     notes.append(f'over the limit of {lg.max_connections} ({n} of '
                                  f'{policy.ban_after} before a ban): allowed (assumed)')
             seat = Seat(self, self._next, lg.username, kind)
+            seat.hold = policy.release_hold_seconds if policy.policy == 'refuse' else 0.0
             self._next += 1
             self._by_login.setdefault(lg.username, []).append(seat)
             return Grant(seat, None, notes)
@@ -607,6 +619,11 @@ class Seats:
 
     def release(self, seat: Seat) -> None:
         with self._lock:
+            if seat.hold > 0 and not seat.released and not seat.kicked.is_set():
+                # Closed, and counted a little longer: _live() lets it go when the hold is up.
+                if seat.held_until is None:
+                    seat.held_until = time.monotonic() + seat.hold
+                return
             seat.released = True
             seats = self._by_login.get(seat.login, [])
             if seat in seats:
@@ -615,6 +632,11 @@ class Seats:
     def count(self, login: str, hls_idle: float) -> int:
         with self._lock:
             return len(self._live(login, hls_idle))
+
+    def held(self, login: str, hls_idle: float) -> int:
+        """How many of the login's counted connections have closed and are still counted."""
+        with self._lock:
+            return sum(1 for s in self._live(login, hls_idle) if s.held_until is not None)
 
     def cut(self, login: str, why: str) -> int:
         """End every connection the login holds now, as a provider dropping it does; returns
@@ -1126,6 +1148,12 @@ class Headend:
         if lg is None:
             return 0
         return self.seats.count(username, self.hls_idle(lg.backend))
+
+    def connections_held(self, username: str) -> int:
+        lg = self.world.logins.get(username)
+        if lg is None:
+            return 0
+        return self.seats.held(username, self.hls_idle(lg.backend))
 
     def profiles_in_use(self) -> list[str]:
         """Every loop some channel of this world would serve."""

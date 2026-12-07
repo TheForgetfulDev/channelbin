@@ -18,6 +18,8 @@ temp dir (tests/support/netguard.py would refuse otherwise).
 import os
 import subprocess
 import sys
+import json
+import shutil
 import tempfile
 import time
 import unittest
@@ -34,7 +36,8 @@ from app.database import (  # noqa: E402
     STALL_DETECTED, Channel, ChannelEvent, Recording, RecordingEvent, RecordingSegment,
 )
 from app.proc_utils import (  # noqa: E402
-    DeliveryRateMonitor, delivery_ratio, read_capture_content_position,
+    DeliveryRateMonitor, FastDelivery, FastDeliveryCheck, delivery_ratio, fast_delivery_detail,
+    fast_delivery_evidence, read_capture_content_position, read_capture_progress_line,
     read_replay_seconds_since,
 )
 from app.recorder import RecordingState  # noqa: E402
@@ -182,6 +185,60 @@ class DeliveryRateMonitorTests(unittest.TestCase):
         m.reset()
         self.assertIsNone(m.update(600.0, now=130.0))
         self.assertIsNone(m.update(700.0, now=200.0))
+
+
+class FastDeliveryEvidenceTests(unittest.TestCase):
+    """dev/changelog/1916: a verdict carries the video frame rate over its own window and
+    ffmpeg's last progress line, in the same words and keys for a recording and a play."""
+
+    def test_a_verdict_carries_the_frame_rate_over_its_window(self):
+        check = FastDeliveryCheck(1.5, 120.0)
+        self.assertIsNone(check.update(0.0, now=1000.0, frames=100))
+        self.assertIsNone(check.update(120.0, now=1060.0, frames=3700))
+        verdict = check.update(242.0, now=1121.0, frames=7360)
+        self.assertEqual(round(verdict.ratio, 2), 2.0)
+        self.assertEqual(round(verdict.frame_rate, 1), 60.0)
+
+    def test_the_frames_never_decide_a_verdict_and_none_is_no_opinion(self):
+        check = FastDeliveryCheck(1.5, 120.0)
+        check.update(0.0, now=1000.0, frames=0)
+        self.assertIsNone(check.update(121.0, now=1121.0, frames=999999), 'real time is real time')
+        bare = FastDeliveryCheck(1.5, 120.0)
+        bare.update(0.0, now=1000.0)
+        self.assertIsNone(bare.update(242.0, now=1121.0).frame_rate)
+
+    def test_a_count_that_went_back_and_a_reset_say_nothing(self):
+        check = FastDeliveryCheck(1.5, 120.0)
+        check.update(0.0, now=1000.0, frames=500)
+        self.assertIsNone(check.update(242.0, now=1121.0, frames=20).frame_rate)
+        check.reset()
+        check.update(0.0, now=2000.0, frames=0)
+        self.assertEqual(round(check.update(242.0, now=2121.0, frames=3630).frame_rate, 1), 30.0)
+
+    def test_the_words_and_the_keys(self):
+        verdict = FastDelivery(2.0, 120.0, 60.0, 'frame= 7260 fps= 60 time=00:04:02.00 speed=2x')
+        self.assertEqual(fast_delivery_detail(verdict),
+                         'the feed delivered video at 2.00x real time for 120s straight, 60.0 video '
+                         'frames a second')
+        self.assertEqual(fast_delivery_evidence(verdict), {
+            'ratio': 2.0, 'window_seconds': 120.0, 'frame_rate': 60.0,
+            'ffmpeg_progress': 'frame= 7260 fps= 60 time=00:04:02.00 speed=2x'})
+        bare = FastDelivery(2.0, 120.0)
+        self.assertEqual(fast_delivery_detail(bare),
+                         'the feed delivered video at 2.00x real time for 120s straight')
+        self.assertEqual(fast_delivery_evidence(bare), {'ratio': 2.0, 'window_seconds': 120.0})
+
+    def test_the_newest_progress_line_is_read_from_a_live_spool(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        path = os.path.join(d, 'spool')
+        with open(path, 'w') as fh:
+            fh.write('ffmpeg version 7.1\n'
+                     'frame=  100 fps= 25 q=-1.0 size=  1kB time=00:00:04.00 speed=1x    \r'
+                     'frame=  250 fps= 50 q=-1.0 size=  2kB time=00:00:10.00 speed=2x    \r')
+        self.assertEqual(read_capture_progress_line(path),
+                         'frame= 250 fps= 50 q=-1.0 size= 2kB time=00:00:10.00 speed=2x')
+        self.assertEqual(read_capture_progress_line(os.path.join(d, 'none')), '')
 
 
 class FastDeliveryHealthObservationTests(unittest.TestCase):
@@ -448,6 +505,7 @@ class WatchdogFastDeliveryTests(unittest.TestCase):
                 'ended': seg.ended_at is not None,
                 'exit_reason': seg.exit_reason,
                 'event_detail': evt.detail if evt is not None else None,
+                'event_extra': json.loads(evt.extra_data) if evt is not None and evt.extra_data else {},
                 'event_segment': evt.segment_number if evt is not None else None,
                 'observations': ChannelEvent.query.filter_by(
                     channel_id=self.ch.id,
@@ -472,6 +530,15 @@ class WatchdogFastDeliveryTests(unittest.TestCase):
         self.assertIsNotNone(run['event_detail'])
         self.assertIn('real time', run['event_detail'])
         self.assertEqual(run['event_segment'], 0)
+
+    def test_the_event_keeps_the_frame_rate_and_ffmpegs_own_line(self):
+        """dev/changelog/1916: what tells video read too fast from video stamped at the
+        wrong speed is kept with the verdict, since nothing can measure it afterwards."""
+        extra = self._default_detection()['event_extra']
+        self.assertEqual(extra['frame_rate'], 0.0, 'the stand-in counts one frame, ever')
+        self.assertRegex(extra['ffmpeg_progress'], r'^frame=1 time=\d\d:\d\d:\d\d\.\d\d speed=5\.00x$')
+        self.assertGreaterEqual(extra['ratio'], 1.5)
+        self.assertIn('0.0 video frames a second', self._default_detection()['event_detail'])
 
     def test_the_event_claims_only_what_the_ratio_measured(self):
         """The ratio proves the delivery rate. It does not prove the picture is frozen,

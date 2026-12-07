@@ -1775,9 +1775,15 @@ def slow_delivery_detail(verdict: SlowDelivery, window_seconds: float) -> str:
 
 class FastDelivery(NamedTuple):
     """A FastDeliveryCheck verdict: the window ran at `ratio` seconds of program per second of
-    wall clock, net of reconnect replays, for `window_seconds` of wall clock."""
+    wall clock, net of reconnect replays, for `window_seconds` of wall clock. `frame_rate` is
+    the video frames ffmpeg counted per second of wall clock across the same window, None when
+    it counted none: at twice real time, twice the channel's frame rate is video read too fast
+    and the channel's own rate is video stamped at the wrong speed (dev/changelog/1916).
+    `progress` is ffmpeg's last progress line at the verdict, '' when it printed none."""
     ratio: float
     window_seconds: float
+    frame_rate: Optional[float] = None
+    progress: str = ''
 
 
 def fast_replay_reader(path):
@@ -1805,16 +1811,26 @@ class FastDeliveryCheck:
         self.ratio = ratio
         self.window_seconds = window_seconds
         self._rate = DeliveryRateMonitor(window_seconds)
+        self._frames = []  # (timestamp, video frame count), oldest first, pruned as _rate's are
         self.explained = None
 
     @property
     def enabled(self) -> bool:
         return bool(self.ratio) and self.ratio > 0
 
-    def update(self, content_seconds, now=None, replayed_since=None) -> Optional[FastDelivery]:
+    def update(self, content_seconds, now=None, replayed_since=None,
+               frames=None) -> Optional[FastDelivery]:
+        """`frames` is ffmpeg's video frame count at this look (read_capture_frame_count), kept
+        only as evidence for a verdict: it never decides one."""
         self.explained = None
         if not self.enabled:
             return None
+        now = time.monotonic() if now is None else now
+        if frames is not None:
+            self._frames.append((now, frames))
+            cutoff = now - self.window_seconds
+            while len(self._frames) > 1 and self._frames[1][0] <= cutoff:
+                self._frames.pop(0)
         observed = self._rate.update(content_seconds, now)
         if observed is None or observed < self.ratio:
             return None
@@ -1822,12 +1838,21 @@ class FastDeliveryCheck:
                     if replayed_since is not None else 0.0)
         own = self._rate.ratio_without(replayed) if replayed else observed
         if own is not None and own >= self.ratio:
-            return FastDelivery(own, self.window_seconds)
+            return FastDelivery(own, self.window_seconds, self._frame_rate())
         self.explained = (observed, own, replayed)
         return None
 
+    def _frame_rate(self) -> Optional[float]:
+        if len(self._frames) < 2:
+            return None
+        (first_at, first), (last_at, last) = self._frames[0], self._frames[-1]
+        if last_at <= first_at or last < first:
+            return None     # a count that went back is another ffmpeg's: nothing to say
+        return (last - first) / (last_at - first_at)
+
     def reset(self):
         self._rate.reset()
+        del self._frames[:]
 
 
 def fast_delivery_settings(cfg: dict) -> tuple:
@@ -1840,8 +1865,37 @@ def fast_delivery_settings(cfg: dict) -> tuple:
 
 def fast_delivery_detail(verdict: FastDelivery) -> str:
     """What a fast-delivery verdict measured, in the same words on a recording and a play."""
-    return (f'the feed delivered video at {verdict.ratio:.2f}x real time for '
+    said = (f'the feed delivered video at {verdict.ratio:.2f}x real time for '
             f'{verdict.window_seconds:.0f}s straight')
+    if verdict.frame_rate is not None:
+        # The measured rate alone: frames per second of program would be a figure worked out
+        # from two readings, and these sentences carry readings only (dev/changelog/964).
+        said += f', {verdict.frame_rate:.1f} video frames a second'
+    return said
+
+
+def fast_delivery_evidence(verdict: FastDelivery) -> dict:
+    """A fast-delivery verdict as the `extra` of the event or line that records it: the same
+    keys on a recording and a play. Only what was measured."""
+    out = {'ratio': round(verdict.ratio, 2), 'window_seconds': round(verdict.window_seconds, 1)}
+    if verdict.frame_rate is not None:
+        out['frame_rate'] = round(verdict.frame_rate, 1)
+    if verdict.progress:
+        out['ffmpeg_progress'] = verdict.progress
+    return out
+
+
+_PROGRESS_LINE_RE = re.compile(r'frame=[^\r\n]*')
+
+
+def read_capture_progress_line(path, max_bytes: int = STDERR_TAIL_MAX_BYTES) -> str:
+    """ffmpeg's newest progress line (frame=, fps=, time=, speed=) from its LIVE stderr spool,
+    '' when the spool cannot be read or holds none. A file read, as its siblings are."""
+    raw = _read_spool_end(path, max_bytes)
+    if raw is None:
+        return ''
+    lines = _PROGRESS_LINE_RE.findall(raw.decode('utf-8', errors='replace'))
+    return ' '.join(lines[-1].split()) if lines else ''
 
 
 def video_stopped_detail(stopped_seconds: float) -> str:

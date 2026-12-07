@@ -1414,6 +1414,14 @@ CATALOG = {k.name: k for k in _KINDS}
 # kick_oldest was seen once on a real login (DESIGN-simulator.md §3.10, dev/changelog/1220).
 # A scenario names the ones its world triggers in PROVIDER_BEHAVIORS (dev/changelog/1388).
 OVER_LIMIT_BASIS = {'refuse': ASSUMED, 'kick_oldest': MEASURED, 'allow_then_ban': ASSUMED}
+# Everything a scenario may name in PROVIDER_BEHAVIORS: the policies, and release_hold, which is
+# OverLimit.release_hold_seconds under `refuse` (a closed connection still counted against the
+# limit for a few seconds).
+PROVIDER_BEHAVIOR_BASIS = {**OVER_LIMIT_BASIS, 'release_hold': OBSERVED}
+RELEASE_HOLD_EVIDENCE = ('prod, 2026-11-29: a one-connection login refused opens 0.0, 0.6 and '
+                         '1.7 s after its stream ended and played the one at 3.3 s; 2026-11-21, '
+                         'a copy opened the moment another stream ended was refused the same '
+                         'way (dev/changelog/1830)')
 # Split by what a kind hits, not by its scope: a host's login kind that answers only stream
 # requests (wrong_reseller_login) is read back with the stream kinds, since no sync meets it.
 STREAM_KINDS = tuple(k.name for k in _KINDS if k.endpoints == (EP_STREAM,))
@@ -1452,6 +1460,7 @@ def check_catalog() -> list[str]:
     return problems
 
 
-__all__ = ['ASSUMED', 'CATALOG', 'MEASURED', 'OBSERVED', 'OVER_LIMIT_BASIS', 'REPRODUCED',
+__all__ = ['ASSUMED', 'CATALOG', 'MEASURED', 'OBSERVED', 'OVER_LIMIT_BASIS',
+           'PROVIDER_BEHAVIOR_BASIS', 'REPRODUCED',
            'STREAM_KINDS', 'SYNC_KINDS', 'ActiveFault', 'Ask', 'Fault', 'FaultBook', 'FaultError', 'Kind',
            'Trigger', 'View', 'faults_from_world', 'is_channel_label', 'make_fault']

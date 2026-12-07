@@ -270,6 +270,9 @@ class SwapKeepsConnectionsTests(_Connections):
         self.assertIs(s.combined.small, big)
         self.assertEqual(self.pictures(), (small, big), 'the pair\'s pictures changed places')
         self.assertEqual((small.role, big.role), (pip.ROLE_MAIN, pip.ROLE_INSET))
+        # The first play's big picture is asked first after a swap too, so "the same channel
+        # as the big picture" is never said of the big one (DESIGN-pip-channels.md 9).
+        self.assertIs(big.pair.ordered()[0], small)
         self.assertTrue(wait_for(lambda: s.combined.had_frame, 15), 'the new small picture is decoded')
         self.assertEqual(self.seats(self.account), [('viewer', big.session.id)])
         self.assertEqual(self.seats(self.small.account), [('viewer', small.session.id)])

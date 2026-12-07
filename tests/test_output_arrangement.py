@@ -18,8 +18,8 @@ from tests.support.seed import make_account, make_channel, make_group  # noqa: E
 
 import app.output_feed as feed  # noqa: E402
 from app import db, output_arrangement  # noqa: E402
-from app.database import (OUTPUT_BUILTIN_UNCATEGORIZED, OUTPUT_ITEM_FEED,  # noqa: E402
-                          OutputCategory, OutputFeedLogin, OutputItem)
+from app.database import (OUTPUT_BUILTIN_UNCATEGORIZED, OUTPUT_ITEM_FEED, OUTPUT_SORT_MANUAL,  # noqa: E402
+                          OUTPUT_SORT_PROVIDER, OutputCategory, OutputFeedLogin, OutputItem)
 
 USER, PASS = 'tv', 'tv-secret'
 FEED_ON = {'integrations': {'output_feed': {'enabled': True, 'reserve_seconds': 0}}}
@@ -413,6 +413,10 @@ class BackfillTests(_ArrangeCase):
         db.session.commit()
 
     def test_the_first_arrangement_is_todays_order_and_nothing_is_marked(self):
+        """dev/docs/BUGS.md 2026-12-07: the tables are empty when this runs on a database that
+        crossed steps 159 and 166 in one start, which is the state every test app is in. Its
+        categories record the order a player already has, so they start on Manual, as step
+        166 gives the categories of a database that crossed 159 in an earlier start."""
         from app.migrations import _BF_OUTPUT_ARRANGEMENT, obligation_pending
         self.channel('Alpha', 'News', 1)
         self.channel('Charlie', 'Sports', 2)
@@ -422,7 +426,7 @@ class BackfillTests(_ArrangeCase):
         self.assertFalse(obligation_pending(_BF_OUTPUT_ARRANGEMENT))
         cats = OutputCategory.query.order_by(OutputCategory.position).all()
         self.assertEqual([c.source_name for c in cats], ['News', 'Sports'])
-        self.assertEqual({c.item_sort for c in cats}, {'provider'})
+        self.assertEqual({c.item_sort for c in cats}, {OUTPUT_SORT_MANUAL})
         feed.forget_answers()
         self.assertEqual([s['name'] for s in self.streams()], ['Alpha', 'Bravo', 'Charlie'])
         later = self.channel('Delta', 'Movies', 4)
@@ -431,6 +435,15 @@ class BackfillTests(_ArrangeCase):
         output_arrangement.reconcile()
         self.assertIsNotNone(OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(later.id)).one_or_none(),
                              'what came after the backfill is placed by reconcile()')
+        self.assertEqual(OutputCategory.query.filter_by(source_name='Movies').one().item_sort,
+                         OUTPUT_SORT_PROVIDER, 'a category that arrives later is a new one')
+
+    def test_uncategorized_is_recorded_on_manual_too(self):
+        self.channel('Alpha', '', 1)
+        self._register()
+        output_arrangement.backfill(None)
+        cat = OutputCategory.query.one()
+        self.assertEqual((cat.builtin, cat.item_sort), (OUTPUT_BUILTIN_UNCATEGORIZED, OUTPUT_SORT_MANUAL))
 
 
 if __name__ == '__main__':

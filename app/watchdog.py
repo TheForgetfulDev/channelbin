@@ -23,9 +23,10 @@ from .account_links import (is_credential_refusal, is_resolution_failure,
 from .probe import parse_ffprobe
 from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck,
                          GrowthMonitor, SlowDeliveryCheck, VideoArrivalMonitor,
-                         classify_placeholder_segment, fast_replay_reader,
+                         classify_placeholder_segment, fast_delivery_detail,
+                         fast_delivery_evidence, fast_replay_reader,
                          read_capture_content_position, read_capture_frame_count,
-                         replay_reader, slow_delivery_detail,
+                         read_capture_progress_line, replay_reader, slow_delivery_detail,
                          slow_delivery_settings,
                          stderr_cause, terminate_or_kill, wait_for_file_data)
 
@@ -202,18 +203,6 @@ class PlaceholderVerdict(NamedTuple):
     content_seconds: float
     wall_seconds: float
     ratio: float
-
-
-class FastDeliveryVerdict(NamedTuple):
-    """What a capture killed for over-delivering was measured doing, for the event that
-    says so. `window_seconds` is wall clock, and naming it is not pedantry - content, wall,
-    scheduled and window durations are four different numbers on these surfaces.
-
-    Only what was measured: the content seconds the window covered would be `ratio *
-    window_seconds`, which is a reconstruction rather than a reading, and a number a reader
-    cannot trace back to something observed is what this whole feature exists to stop."""
-    ratio: float
-    window_seconds: float
 
 
 def member_has_delivered(recording_id: int, channel_id: int, before_segment_number: int) -> bool:
@@ -607,9 +596,13 @@ class WatchdogThread(threading.Thread):
                         # Only what is left after it is the feed's own speed (recording 32:
                         # 1.61x, 1.0x without its 73 s of replay, dev/changelog/1423).
                         verdict = delivery.update(
-                            position, replayed_since=fast_replay_reader(self.state.stderr_path))
+                            position, replayed_since=fast_replay_reader(self.state.stderr_path),
+                            frames=read_capture_frame_count(self.state.stderr_path))
                         if verdict is not None:
-                            fast_delivery = FastDeliveryVerdict(verdict.ratio, verdict.window_seconds)
+                            # The spool's own words, read now: the segment's file outlives
+                            # this, a play's spool does not, and both keep the same evidence.
+                            fast_delivery = verdict._replace(
+                                progress=read_capture_progress_line(self.state.stderr_path))
                         elif (delivery.explained is not None
                               and seg_num not in replay_explained_segments):
                             replay_explained_segments.add(seg_num)
@@ -972,15 +965,13 @@ class WatchdogThread(threading.Thread):
                                 add_recording_event(
                                     self.recording_id, FAST_DELIVERY_DETECTED,
                                     detail=(
-                                        f'Segment {seg_num} stopped: the feed delivered video at '
-                                        f'{fast_delivery.ratio:.2f}x real time for '
-                                        f'{fast_delivery.window_seconds:.0f}s straight. A feed '
+                                        f'Segment {seg_num} stopped: '
+                                        f'{fast_delivery_detail(fast_delivery)}. A feed '
                                         f'running this far ahead is not showing live content, so '
                                         f'the capture was stopped rather than left to fill the '
                                         f'recording with it.'),
                                     segment_number=seg_num,
-                                    extra={'ratio': round(fast_delivery.ratio, 2),
-                                           'window_seconds': round(fast_delivery.window_seconds, 1)})
+                                    extra=fast_delivery_evidence(fast_delivery))
                                 db.session.commit()
                                 return r
 
