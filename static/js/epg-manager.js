@@ -61,6 +61,8 @@
     renderCard(data.scan);
     const running = !!data.scan && data.scan.status === STATUS.RUNNING;
     setBusy(running);
+    // Found running by a page that did not start it: keep asking until it ends.
+    if (running) watch();
     if (!running) {
       clearInterval(timer);
       timer = null;

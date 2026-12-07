@@ -71,8 +71,14 @@ function openManualRecordModal() {
   // failing outright (dev/changelog/858): this modal usually has no channel_id at all (an
   // ad-hoc URL with nothing matched), but new_recording_json still tries a URL match, so it
   // can trip the same warning as the guide's record modal.
+  let sending = false;
   function submitManualRecord(payload, close) {
-    jsonFetch(MANUAL_RECORD_CONFIG.newRecordingUrl, { method: 'POST', body: payload }).then((data) => {
+    // One request per click: a second while the first is out would schedule twice.
+    if (sending) return;
+    sending = true;
+    jsonFetch(MANUAL_RECORD_CONFIG.newRecordingUrl, { method: 'POST', body: payload }).finally(() => {
+      sending = false;
+    }).then((data) => {
       if (data && data.success === false) {
         showManualWarnings(data, payload, close);
         return;

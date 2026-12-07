@@ -279,7 +279,14 @@
       const t = e.target.closest('[data-tab],[data-layout],[data-corner],[data-size],[data-day],[data-open],[data-dlg="swap"],[data-dlg="use-search"]');
       if (!t || t.getAttribute('aria-disabled') === 'true' || t.disabled) return;
       if (t.dataset.open) { openPicker(t.dataset.open); return; }
-      if (t.dataset.dlg === 'use-search') { closePicker(); return; }
+      if (t.dataset.dlg === 'use-search') {
+        // The box may hold a search typed before another kind of picture was chosen: the
+        // button uses what it shows.
+        const q = (d.q[d.view] || '').trim();
+        if (q) d[d.view] = { kind: 'search', ref: null, query: q };
+        closePicker();
+        return;
+      }
       if (t.dataset.tab) d.tab[t.dataset.tab] = t.dataset.k;
       else if (t.dataset.day) d.day[t.dataset.day] = t.dataset.k;
       else if (t.dataset.layout) d.layout = t.dataset.layout;

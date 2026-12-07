@@ -846,7 +846,7 @@ function progRecClass(prog) {
 }
 
 // Tooltips travel through an HTML attribute, so newlines are encoded and the shared portal
-// tooltip in util.js restores them.
+// tooltip in util.js restores them. For markup only: a `dataset.tip =` takes the plain text.
 function escTipAttr(text) {
   return escHtml(text).replace(/\n/g, '&#10;');
 }
@@ -1155,6 +1155,8 @@ function renderMidnightLines() {
 
 function updateNowLine() {
   document.querySelectorAll('.guide-now-line').forEach(el => el.remove());
+  // A collapsed axis is not real time, so a real-time offset would land on the wrong block.
+  if (isCollapseActive() && collapsedSegments.length) return;
 
   const now = new Date();
   if (now <= windowStart || now >= windowEnd) return;
@@ -1787,6 +1789,7 @@ function progHeadHtml(prog, { withTitle = true } = {}) {
    on something else belongs to a target the user has already left, so it is dropped rather
    than painted - otherwise a slow fetch names the previous group over the current one. */
 let _modalOpenToken = 0;
+let _modalSubmitting = false;
 
 /* The group disclosure (#modal-group-note). A group-backed recording captures from ONE
    member, picked by format lock + health score at record-start time and re-picked on
@@ -2238,6 +2241,8 @@ function openModal(prog, ch, opts = {}) {
   // the whole disclosure - the guide, the EPG search page, the dashboard's edit action and
   // the recording detail page all get it without knowing it exists (dev/changelog/904).
   _modalOpenToken += 1;
+  // An answer that landed after the last dialog closed must not show on this one.
+  document.getElementById('modal-error').style.display = 'none';
   showGroupNote(prog.group_id, _modalOpenToken);
   loadBlockPicker('modal', isEdit && !replaceRecId ? prog.recording_id : null);
 
@@ -2395,8 +2400,10 @@ async function submitModalForm(form, data) {
   const isReplace = document.getElementById('modal-replace-id').value !== '';
   const start = modalTimes().start.instant();
   const startsNow = Boolean(start) && start.getTime() <= Date.now();
+  const token = _modalOpenToken;
   try {
     const resp = await jsonFetch(form.action, { method: 'POST', body: data });
+    if (token !== _modalOpenToken) { fetchAndRender(); return; }   // answered for a dialog since reopened
     if (resp && resp.success === false) {
       showModalWarnings(resp, data);
       return;
@@ -2412,6 +2419,7 @@ async function submitModalForm(form, data) {
     if (typeof window.onScheduleSaved === 'function') window.onScheduleSaved();
     if (startsNow) followStartingRecording();
   } catch (e) {
+    if (token !== _modalOpenToken) return;
     // An edit refused because the recording moved since the dialog opened: every time the
     // user did not type takes the window it is on now, so a second Save is a decision made
     // against the real times; a typed one is theirs and stays.
@@ -3136,7 +3144,7 @@ function renderGroupBadge(ch) {
   if (!badge) return;
   const memberLines = (ch.members || []).map((m, i) =>
     `${i + 1}. ${m.name} (${m.account_name}) - score ${m.effective_score}${m.scored ? '' : ' (untested)'}`);
-  badge.dataset.tip = escTipAttr(
+  badge.dataset.tip = (
     `Channel group - records from the best of ${counted(ch.member_count || 0, 'channel')}` +
     // Each line below is one account's copy, and a channel can be on several.
     `${memberLines.length > (ch.member_count || 0) ? `, through ${counted(memberLines.length, 'account copy', 'account copies')}` : ''}\n` +
@@ -3176,7 +3184,7 @@ function renderHealthBadge(ch) {
 
   if (state === 'untested') {
     badge.textContent = '--';
-    badge.dataset.tip = escTipAttr(
+    badge.dataset.tip = (
       'Never tested\nThis channel has no health score yet. Run a health check to measure it.');
     return;
   }
@@ -3188,7 +3196,7 @@ function renderHealthBadge(ch) {
   ];
   if (ch.last_test_status === statusVocab('TEST_STATUS').FAILED) lines.push('The most recent health check FAILED.');
   else if (ch.last_test_error_detail) lines.push(ch.last_test_error_detail);
-  badge.dataset.tip = escTipAttr(lines.join('\n'));
+  badge.dataset.tip = lines.join('\n');
 }
 
 
@@ -3688,7 +3696,14 @@ document.addEventListener('DOMContentLoaded', function () {
     // Which page the dialog was opened on, for the new recording's creation event. The
     // server reads it against its own list and never trusts it for anything else.
     data.set('source', GUIDE_CONFIG.recordSource || '');
-    await submitModalForm(this, data);
+    // One request per click: a second submit while the first is out would schedule twice.
+    if (_modalSubmitting) return;
+    _modalSubmitting = true;
+    try {
+      await submitModalForm(this, data);
+    } finally {
+      _modalSubmitting = false;
+    }
   });
 
   // Cancel (scheduled-recording) button

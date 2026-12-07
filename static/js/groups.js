@@ -5,6 +5,7 @@
 (() => {
   'use strict';
   const CFG = window.GROUPS_CONFIG;
+  let creatingGroup = false;
 
   // ── Search + filter (§14.6) ──────────────────────────────────────────
   // Re-collected after a live refresh swaps the list (refreshList below).
@@ -372,13 +373,16 @@
         { label: 'Create', class: 'btn btn-primary', onClick: (close) => {
           const name = body.querySelector('#ng-name').value.trim();
           if (!name) { showToast('Give the group a name first.', { type: 'error' }); return false; }
+          if (creatingGroup) return false;   // one request per click
+          creatingGroup = true;
           jsonFetch(CFG.createGroupUrl, { method: 'POST', body: JSON.stringify({ name }) })
             .then((resp) => {
               showToast(`Created "${name}".`);
               if (resp && resp.detail_url) window.location = resp.detail_url;  // nav-ok: redirect after creating a group
               else reload();
             })
-            .catch(err => showToast(err.message, { type: 'error' }));
+            .catch(err => showToast(err.message, { type: 'error' }))
+            .finally(() => { creatingGroup = false; });
           return true;
         } },
       ],

@@ -145,5 +145,18 @@ class WrongTypedFieldTests(_ClientCase):
         with self.assertRaises(mcp_tools.ToolArgumentError):
             mcp_tools.TOOLS['search_guide'].run({'when': [{}]})
 
+    def test_name_match_picks_and_ids_that_are_not_lists_are_a_400(self):
+        """dev/docs/BUGS.md 2026-12-06 @ 08:38 PM: a number where a list belongs raised in the loop."""
+        from app.database import EpgSource
+        acc = make_account(name='Acct')
+        src = EpgSource(kind='url', owner_account_id=acc.id, name='S', url='http://s.test/epg.xml')
+        db.session.add(src)
+        db.session.commit()
+        for path, body in (('accept', {'picks': 5}), ('reject', {'picks': True}),
+                           ('propose-again', {'channel_ids': 7})):
+            res = self.client.post(f'/api/epg-sources/{src.id}/name-matches/{path}', json=body)
+            self.assertEqual(res.status_code, 400, (path, res.get_data(as_text=True)))
+
+
 if __name__ == '__main__':
     unittest.main()

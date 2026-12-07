@@ -9,12 +9,11 @@
 
 (() => {
   const esc = escHtml;
-  const band = (s) => (s == null ? 'hb-none' : s >= 90 ? 'hb-great' : s >= 80 ? 'hb-good' : s >= 50 ? 'hb-fair' : 'hb-poor');
 
   function choiceRow(c) {
     const score = c.score == null
       ? '<span class="h-mini hb-none tip-plain" data-tip="Never tested.">-</span>'
-      : `<span class="h-mini ${band(c.score)} tip-plain" data-tip="Lifetime health score ${c.score} of 100.">${c.score}</span>`;
+      : `<span class="h-mini ${healthBandCss(c.score)} tip-plain" data-tip="Lifetime health score ${c.score} of 100.">${c.score}</span>`;
     return `<label class="fp-radio${c.ok ? '' : ' sw-off'}">
       <div class="sw-row"><input type="radio" name="sw-member" value="${c.channel_id}"${c.ok ? '' : ' disabled'}>
         <span class="sw-name">${esc(c.name)}</span>${accountPill({ name: c.account.name, color: c.account.color })}${score}</div>

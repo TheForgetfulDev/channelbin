@@ -200,7 +200,7 @@ affects the verdict or the count beside Readiness in the menu.">Ignore this</but
       }).join(''), '']);
     }
     lines.push(['Last checked', row.last_run
-      ? escHtml(fmtTimeTz(new Date(row.last_run)))
+      ? escHtml(fmtTimeTz(utcIsoToDate(row.last_run)))
       : (status === 'not_run' ? 'Never' : 'When the page loaded'), '']);
     return `<div class="rd-detail">${lines.map(([k, v, cls]) =>
       `<div class="rd-dk">${escHtml(k)}</div><div class="rd-dv ${cls}">${v}</div>`).join('')}</div>`;
@@ -389,7 +389,16 @@ affects the verdict or the count beside Readiness in the menu.">Ignore this</but
     });
   }
 
+  // One run at a time: a second click would send every check again beside the first (a test
+  // notification twice, a provider login twice at once).
+  let runningAll = false;
   function runAll() {
+    if (runningAll || !state.data) return Promise.resolve();
+    runningAll = true;
+    return runAllChecks().finally(() => { runningAll = false; });
+  }
+
+  function runAllChecks() {
     const pending = state.data.checks.filter((c) => c.status === 'not_run').map((c) => c.id);
     if (!pending.length) {
       // Nothing is waiting, so this is a re-run of the expensive ones rather than a first

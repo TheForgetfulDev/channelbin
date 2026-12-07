@@ -58,7 +58,13 @@
     }
     const res = await jsonFetch('/api/ai-mcp/key', { method: 'POST' });
     newKey = res.key;
-    await refresh();
+    try {
+      await refresh();
+    } catch (e) {
+      // The old key is already dead and this one is shown only here: a failed redraw of the
+      // page must not lose it.
+      showKey();
+    }
     fillKey();
     showToast(res.replaced ? 'A new key is generated, and the old one no longer works. Copy the new one now.'
       : 'Your key is generated. Copy it now.');

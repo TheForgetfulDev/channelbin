@@ -374,7 +374,11 @@ def use_better_source_api(account_id):
         return jsonify({'error': 'Nothing selected.'}), 400
     if len(shown) > PIN_MAX:
         return jsonify({'error': f'At most {PIN_MAX:,} channels at a time.'}), 400
-    card = account_scorecard(account_id, get_display_tz(), _case_sensitive(), with_channels=True)
+    # The local day, as the page's list and the stored finding judge reach: a UTC day here
+    # would skip channels the person was just shown (dev/changelog/1913).
+    tz = get_display_tz()
+    card = account_scorecard(account_id, tz, _case_sensitive(), with_channels=True,
+                             day_of=lambda h: last_local_day(h, tz).isoformat())
     still = {c.channel_id for c in better_channels(card) if c.best == source.id}
     ids = [cid for cid in shown if cid in still]
     changed, skipped = _pin(account_id, ids, source) if ids else ([], [])

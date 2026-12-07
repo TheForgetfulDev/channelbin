@@ -572,8 +572,11 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
       });
       if (!ok) { sel.value = 'manual'; return; }
     }
-    await saved(catUrl('sort'), { sort: key, dir },
+    const was = sel ? sel.dataset.was : '';
+    const ok = await saved(catUrl('sort'), { sort: key, dir },
       key === 'manual' ? 'They keep the order they had, and the arrows move them by hand.' : 'Players get them in the new order.');
+    // A refused save leaves the stored order: the select says that one again.
+    if (!ok && sel && sel.isConnected && was) sel.value = was;
   }
 
   // A category a search fills: nothing in it was put there by hand, so nothing is asked about

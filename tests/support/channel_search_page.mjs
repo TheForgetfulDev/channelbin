@@ -709,6 +709,14 @@ async function tableScenario() {
   obs.kept_absent_tip = copyBadge ? copyBadge.getAttribute('data-tip') : '';
   obs.kept_absent_kept_name = (copyRow.dup.others.find((o) => o.id === copyRow.dup.kept_id) || {}).name;
 
+  /* A cluster with more copies than the tooltip lists: `others_hidden` is how many the
+     server's short list left out. */
+  const bigCluster = boot({ rows: { ...ROWS_DUP, rows: ROWS_DUP.rows.map((r) => (
+    r.dup ? { ...r, dup: { ...r.dup, others_hidden: 3 } } : r)) } });
+  await bigCluster.settle();
+  const bigBadge = bigCluster.$('#ch-list [data-act="dup-badge"]');
+  obs.big_cluster_tip = bigBadge ? bigBadge.getAttribute('data-tip') : '';
+
   /* The third guide state (dev/changelog/759). `discovery` is a member of the in-guide
      group "Fox" with no guide row of its own, so it is the row whose every control used
      to say "+ Add to Guide" while the "In your guide" filter matched it. */

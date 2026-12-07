@@ -568,5 +568,60 @@ class GpuOverlayTrialTests(unittest.TestCase):
         self.assertEqual(check.cost, readiness.ON_DEMAND)
 
 
+class CombinerEdgeTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-06 @ 08:38 PM: a combiner that never sent a byte was restarted every 20 s
+    for good; a rebuild that waited out a move to the card killed the card's clip; a combiner
+    that died with no big picture to build on raised; a decoder that could not start left its
+    stderr spool behind."""
+
+    def test_a_combiner_that_never_sent_anything_died_in_its_first_seconds(self):
+        combined = mock.Mock()
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        session = SimpleNamespace(combined=combined, launched_mono=100.0)
+        engine.check(session, proc, 100.0 + feed.CONNECT_TIMEOUT_SECONDS + 1, feed.STATE_STARTING)
+        self.assertEqual(combined.combiner_died.call_args.kwargs, {'worked_until': 100.0})
+
+    def test_a_rebuild_does_not_stop_what_a_play_that_left_is_playing(self):
+        c = _combined()
+        c.session.combined = None           # the play went to its card
+        c.session._finishing = False
+        c._stop_combiner = mock.Mock()
+        c._rebuild_combiner((engine.INPUT_LIVE, 1), '')
+        self.assertEqual(c._stop_combiner.call_count, 0)
+
+    def test_a_combiner_that_dies_with_no_big_picture_to_build_waits_for_one(self):
+        c = _combined()
+        proc = object()
+        c.session.proc = proc
+        c.session.stderr_path = ''
+        c.big_now = None
+        c._want_big = lambda: None
+        c._start_job = lambda job, args: job(*args)
+        c._rebuild_combiner = mock.Mock()
+        c._go_alone = mock.Mock()
+        c.combiner_died(proc, 'the combining ffmpeg exited with code 1')
+        self.assertEqual((c._rebuild_combiner.call_count, c._go_alone.call_count), (0, 0))
+
+    def test_a_decoder_that_cannot_start_leaves_no_stderr_spool(self):
+        c = _combined()
+        c.session._finishing = False
+        made = []
+        real = tempfile.mkstemp
+
+        def mkstemp(*a, **k):
+            fd, path = real(*a, **k)
+            made.append(path)
+            return fd, path
+        with mock.patch.object(engine, 'probe_picture', return_value=(None, False)), \
+                mock.patch.object(engine, 'build_decoder_cmd', return_value=['ffmpeg']), \
+                mock.patch.object(engine.tempfile, 'mkstemp', side_effect=mkstemp), \
+                mock.patch.object(engine.subprocess, 'Popen', side_effect=OSError('no ffmpeg')), \
+                mock.patch.object(feed, '_note_once'):
+            c._rebuild_decoder((engine.INPUT_LIVE, 1))
+        self.assertEqual(len(made), 1)
+        self.assertFalse(os.path.exists(made[0]))
+
+
 if __name__ == '__main__':
     unittest.main()

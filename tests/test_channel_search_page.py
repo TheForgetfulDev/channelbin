@@ -142,6 +142,17 @@ class DefaultSavedSearchTests(_PageTestCase):
         second = self.t.client.get(first.headers['Location'])
         self.assertEqual(second.status_code, 200)
 
+    def test_the_default_search_leaves_out_the_page_and_the_errand_it_was_saved_under(self):
+        """dev/docs/BUGS.md 2026-12-06 @ 08:38 PM: a search saved on page 3 of a "+ New rule" errand opened
+        every bare visit on page 3 with the rule bar up."""
+        self.save([{'name': 'Sports', 'params': 'q=sports&page=3&rule=new', 'is_default': True}])
+        resp = self.t.client.get(PAGE_URL)
+        self.assertEqual(resp.status_code, 302)
+        where = resp.headers['Location']
+        self.assertIn('q=sports', where)
+        self.assertNotIn('page=', where)
+        self.assertNotIn('rule=', where)
+
     def test_a_stated_search_is_never_overridden_by_the_default(self):
         self.save([{'name': 'Sports', 'params': 'q=sports', 'is_default': True}])
         resp = self.t.client.get(PAGE_URL + '?q=docs')
