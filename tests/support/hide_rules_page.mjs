@@ -143,5 +143,44 @@ record('sorted_by_matches', () => {
   return { asc, desc, errors: ctx.errors };
 });
 
+// Switching on a rule that hides its whole scope (dev/changelog/1946): the server refuses the
+// plain switch with the count, the page asks, and the second request carries `confirm`.
+// Navigation after the save is jsdom's "not implemented", so errors are filtered of it.
+async function toggleHidesEverything(answer) {
+  const ctx = boot();
+  const calls = [];
+  const reply = (status, body) => ({ ok: status < 300, status, statusText: '', headers: { get: () => null },
+                                     json: async () => body });
+  ctx.w.fetch = async (url, init = {}) => {
+    const body = JSON.parse(init.body || '{}');
+    calls.push({ url: String(url), method: init.method, body });
+    if (!body.confirm) {
+      return reply(409, { error: 'That pattern matches every channel you have - all 5 of them. Send confirm to save it anyway.',
+                          preview: { hides_everything: true, matched: 5 } });
+    }
+    return reply(200, { success: true, materialized: true, rule: { id: 1, match_count: 5 } });
+  };
+  const cb = ctx.w.document.querySelector('[data-act="toggle-rule"]');
+  cb.checked = true;
+  cb.dispatchEvent(new ctx.w.Event('change'));
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  await settle();
+  const modal = ctx.w.document.querySelector('.modal');
+  const seen = {
+    title: modal ? text(modal.querySelector('.modal-head h2')) : null,
+    body: modal ? text(modal.querySelector('.modal-body')) : null,
+    buttons: modal ? Array.from(modal.querySelectorAll('.modal-foot .btn')).map(text) : [],
+  };
+  if (modal) {
+    const btns = Array.from(modal.querySelectorAll('.modal-foot .btn'));
+    btns[answer === 'confirm' ? btns.length - 1 : 0].click();
+  }
+  await settle();
+  return { ...seen, calls, checked: cb.checked,
+           errors: ctx.errors.filter((e) => !e.includes('Not implemented')) };
+}
+out.toggle_confirmed = await toggleHidesEverything('confirm');
+out.toggle_cancelled = await toggleHidesEverything('cancel');
+
 out.ids = IDS;
 process.stdout.write(JSON.stringify(out));

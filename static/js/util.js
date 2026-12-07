@@ -821,7 +821,15 @@ function csrfToken() {
 // an abortable call has no reason to drop to a raw fetch() (dev/changelog/417). An
 // aborted call rejects with a DOMException named 'AbortError', never an Error carrying
 // data.error - callers that toast failures must let that one through.
+//
+// A request the server runs as a job (app/long_jobs.py) answers 202 with the job, and this
+// follows it to the end and resolves to the answer the request would have given, or throws its
+// error, so no caller needs a second path. While it runs a toast says what it is doing and how
+// far it has got; `opts.onJob(job)` hears each poll, for a caller showing progress of its own.
 async function jsonFetch(url, opts = {}) {
+  const { onJob } = opts;
+  opts = { ...opts };
+  delete opts.onJob;
   const isFormBody = opts.body instanceof FormData || opts.body instanceof URLSearchParams;
   if (opts.body !== undefined && opts.body !== null && !isFormBody) {
     opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
@@ -839,7 +847,50 @@ async function jsonFetch(url, opts = {}) {
     err.data = data;
     throw err;
   }
+  if (res.status === 202 && data && data.running && data.job) return _followLongJob(data.job, onJob);
   return data;
+}
+
+// What a running job is doing, in one line: "Deleting missing channels: 4,500 of 30,002", or
+// with the step it is on, "Deleting the EPG source - deleting its listings... 12s".
+function longJobLine(job) {
+  const what = job.text ? `${job.label} - ${job.text}` : job.label;
+  if (job.total) return `${what}: ${nf(job.done || 0)} of ${nf(job.total)}`;
+  return `${what}... ${fmtDur(job.seconds || 0)}`;
+}
+
+const LONG_JOB_POLL_MS = 1000;
+async function _followLongJob(job, onJob) {
+  let misses = 0;
+  try {
+    for (;;) {
+      showToast(longJobLine(job), { type: 'busy', durationMs: 3600000 });
+      if (onJob) onJob(job);
+      await new Promise((resolve) => setTimeout(resolve, LONG_JOB_POLL_MS));
+      let now;
+      try {
+        now = await jsonFetch(`/api/long-jobs/${encodeURIComponent(job.id)}`);
+        misses = 0;
+      } catch (e) {
+        // A dropped poll is not the job failing: it goes on running on the server, so the
+        // page asks again a few times before it says it lost track of it.
+        if (e.status || ++misses >= 5) throw e;
+        continue;
+      }
+      job = now.job;
+      if (!now.running) break;
+    }
+  } finally {
+    hideToast();
+  }
+  const r = job.result;
+  if (r.status >= 400) {
+    const err = new Error((r.body && r.body.error) || 'The request failed.');
+    err.status = r.status;
+    err.data = r.body;
+    throw err;
+  }
+  return r.body;
 }
 
 // Global fetch wrap: every same-origin state-changing request gets the CSRF header,

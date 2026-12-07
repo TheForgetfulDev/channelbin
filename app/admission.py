@@ -60,6 +60,8 @@ KIND_EPG_SCAN = 'epg_scan'
 KIND_SPORTS_MATCH = 'sports_match'
 KIND_EPG_CHECK = 'epg_check'
 KIND_OUTPUT_CATEGORIES = 'output_categories'
+KIND_CHANNEL_DELETE = 'channel_delete'
+KIND_EPG_CHANGE = 'epg_change'
 
 # Human prose for a refusal message, so a refused caller can hand the reason straight to a
 # user-facing surface without restating it. Keep these lowercase noun phrases - they are
@@ -76,6 +78,8 @@ KIND_LABELS = {
     KIND_SPORTS_MATCH: 'matching sports schedules to the guide',
     KIND_EPG_CHECK: 'comparing EPG sources',
     KIND_OUTPUT_CATEGORIES: 'refreshing the IPTV output\'s dynamic categories',
+    KIND_CHANNEL_DELETE: 'a channel delete',
+    KIND_EPG_CHANGE: 'an EPG source change',
 }
 
 # The yield order, as a table rather than as branches scattered across four modules.
@@ -140,24 +144,45 @@ KIND_LABELS = {
 #   sync (it reads the channel list a sync is rewriting), a rebuild (the index is half-filled),
 #   maintenance - and to itself. Nothing yields to it: a refusal records why on the category
 #   and queues the next try.
+# - **Channel delete** - a person's bulk delete of channels (Delete missing channels,
+#   routes/channels.py; an account's delete does not take it, since it stops its own sync
+#   first and this kind yields to sync). It commits a chunk of channels at a time so
+#   every other writer gets in between (dev/changelog/1943), which is also what lets
+#   work that reads channels see half a delete. So the readers and writers of the channel list
+#   yield to it: sync, a rebuild, hide rules, rule checks, the EPG scan and check, sports
+#   matching, the output's categories and maintenance. It yields to sync (which upserts the
+#   channels it would delete), to maintenance, to an EPG source change (which re-resolves
+#   channels) and to itself. A refusal is answered to the person who asked, who tries again.
+# - **EPG source change** - deleting, reordering or stopping a source by hand
+#   (app/epg_sources.py), which moves listings between the two tables in committed batches for
+#   tens of seconds on a large account. What reads or rewrites those listings yields to it:
+#   sync and a source refresh, rule checks, the EPG scan and check, sports matching and
+#   maintenance. It yields to a channel delete, maintenance and itself. It does NOT yield to
+#   sync: the routes already refuse while a source they touch is being refreshed, and a sync of
+#   an unrelated account is no reason to refuse a person.
 # - **Maintenance** yields to everything but the ledger, itself included. It is the most
 #   deferrable work in the app (pruning, retention, WAL reporting) and the heaviest per run,
 #   because EPG cleanup drags a `programs` index update and compaction behind it.
 #
 # Recordings appear in no tuple by design - see the module docstring.
+_DELETE, _EPG = KIND_CHANNEL_DELETE, KIND_EPG_CHANGE
 BLOCKED_BY = {
     KIND_TESTER: (),
-    KIND_SYNC: (KIND_TESTER, KIND_SYNC),
-    KIND_REBUILD: (KIND_SYNC, KIND_REBUILD, KIND_RULES),
-    KIND_HIDING: (KIND_SYNC, KIND_HIDING),
+    KIND_SYNC: (KIND_TESTER, KIND_SYNC, _DELETE, _EPG),
+    KIND_REBUILD: (KIND_SYNC, KIND_REBUILD, KIND_RULES, _DELETE),
+    KIND_HIDING: (KIND_SYNC, KIND_HIDING, _DELETE),
     KIND_LEDGER: (KIND_SYNC, KIND_MAINTENANCE, KIND_LEDGER),
-    KIND_RULES: (KIND_SYNC, KIND_REBUILD, KIND_MAINTENANCE, KIND_RULES),
-    KIND_EPG_SCAN: (KIND_SYNC, KIND_MAINTENANCE, KIND_EPG_SCAN),
-    KIND_SPORTS_MATCH: (KIND_SYNC, KIND_REBUILD, KIND_MAINTENANCE, KIND_SPORTS_MATCH),
-    KIND_EPG_CHECK: (KIND_SYNC, KIND_MAINTENANCE, KIND_EPG_CHECK),
-    KIND_OUTPUT_CATEGORIES: (KIND_SYNC, KIND_REBUILD, KIND_MAINTENANCE, KIND_OUTPUT_CATEGORIES),
+    KIND_RULES: (KIND_SYNC, KIND_REBUILD, KIND_MAINTENANCE, KIND_RULES, _DELETE, _EPG),
+    KIND_EPG_SCAN: (KIND_SYNC, KIND_MAINTENANCE, KIND_EPG_SCAN, _DELETE, _EPG),
+    KIND_SPORTS_MATCH: (KIND_SYNC, KIND_REBUILD, KIND_MAINTENANCE, KIND_SPORTS_MATCH, _DELETE, _EPG),
+    KIND_EPG_CHECK: (KIND_SYNC, KIND_MAINTENANCE, KIND_EPG_CHECK, _DELETE, _EPG),
+    KIND_OUTPUT_CATEGORIES: (KIND_SYNC, KIND_REBUILD, KIND_MAINTENANCE, KIND_OUTPUT_CATEGORIES,
+                             _DELETE),
+    KIND_CHANNEL_DELETE: (KIND_SYNC, KIND_MAINTENANCE, _DELETE, _EPG),
+    KIND_EPG_CHANGE: (KIND_MAINTENANCE, _DELETE, _EPG),
     KIND_MAINTENANCE: (KIND_TESTER, KIND_SYNC, KIND_REBUILD, KIND_HIDING, KIND_RULES,
-                       KIND_EPG_SCAN, KIND_SPORTS_MATCH, KIND_EPG_CHECK, KIND_MAINTENANCE),
+                       KIND_EPG_SCAN, KIND_SPORTS_MATCH, KIND_EPG_CHECK, KIND_MAINTENANCE,
+                       _DELETE, _EPG),
 }
 
 

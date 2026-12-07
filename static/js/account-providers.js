@@ -319,19 +319,26 @@
       .catch((e) => showToast(e.message || 'Could not load the source.', { type: 'error' }));
   }
 
+  // The dialog says what the delete would do to every reading account's guides, worked out
+  // by the server's dry run (dev/changelog/1945); a preview that fails falls back to the
+  // counts read from the row.
   function confirmEpgDelete(card, el) {
     const g = Number(el.dataset.guided || 0);
     const x = Number(el.dataset.extended || 0);
-    confirmModal({
+    const fromRow = (g ? `${g.toLocaleString()} channel${g === 1 ? "'s guide starts" : "s' guides start"} with it now. ` +
+      'Each switches to its next source, or has no guide.' : "No channel's guide starts with it right now.") +
+      (x ? ` It also continues ${x.toLocaleString()} channel${x === 1 ? "'s guide" : "s' guides"} past the end of an earlier source, and each of those ends sooner.` : '');
+    previewChange(`${epgUrl(card, el.dataset.sourceId)}/delete-preview`).then((p) => confirmModal({
       title: 'Delete EPG source',
       message: `Delete ${el.dataset.sourceName} and every listing it imported, for every account on ${card.dataset.name}?`,
-      consequence: (g ? `${g.toLocaleString()} channel${g === 1 ? "'s guide starts" : "s' guides start"} with it now. ` +
-        'Each switches to its next source, or has no guide.' : "No channel's guide starts with it right now.") +
-        (x ? ` It also continues ${x.toLocaleString()} channel${x === 1 ? "'s guide" : "s' guides"} past the end of an earlier source, and each of those ends sooner.` : ''),
+      consequence: p.failed ? fromRow : '',
+      list: p.failed ? null : p.lines,
       confirmLabel: 'Delete source',
       danger: true,
-    }).then((ok) => {
-      if (ok) send(epgUrl(card, el.dataset.sourceId), { method: 'DELETE' }).catch(() => {});
+    })).then((ok) => {
+      if (!ok) return;
+      showToast('Deleting the source...', { type: 'busy', durationMs: 3600000 });
+      send(epgUrl(card, el.dataset.sourceId), { method: 'DELETE' }).catch(() => {});
     });
   }
 

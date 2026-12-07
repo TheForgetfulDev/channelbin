@@ -989,8 +989,10 @@ def before_channel_delete(channel_ids, cfg) -> int:
     db.session.flush()
     # An account delete removes channels through the ORM cascade, which would act on any
     # tests, events or exclusions it had already loaded for them; those moved.
-    for obj in list(db.session.identity_map.values()):
-        if isinstance(obj, Channel) and obj.id in ids:
+    # Read by identity key, never `obj.id`: a chunked delete has already removed earlier
+    # chunks' rows, and loading an expired one of those raises (dev/changelog/1943).
+    for key, obj in list(db.session.identity_map.items()):
+        if isinstance(obj, Channel) and key[1][0] in ids:
             db.session.expire(obj, ['tests', 'events', 'health_exclusions'])
     return touched
 

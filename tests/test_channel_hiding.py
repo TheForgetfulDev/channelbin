@@ -470,5 +470,33 @@ class LeavingAHealthCheckTests(_HidingTestCase):
         self.assertTrue(ch.hidden_deferred)
 
 
+class OnlyMovedRowsAreWrittenTests(_HidingTestCase):
+    """dev/docs/BUGS.md 2026-12-07 @ 04:03:50 PM ET: saving a hide rule that hid 105
+    channels rewrote all 262,909 rows and ran the whole-table duplicate recompute, 10 s
+    holding the write lock. A whole-table pass now writes only the rows whose answer moves
+    and re-ranks only their clusters."""
+
+    def setUp(self):
+        super().setUp()
+        from app.database import ChannelHideRule, HIDE_TARGET_CATEGORY_GLOB
+        self.chs = [self._channel(f'Ch {i}', category_name='SI| Sport' if i == 0 else 'US| News')
+                    for i in range(5)]
+        db.session.add(ChannelHideRule(target=HIDE_TARGET_CATEGORY_GLOB, pattern='SI|*'))
+        db.session.commit()
+
+    def test_a_whole_table_pass_counts_and_writes_only_the_rows_that_moved(self):
+        from unittest import mock
+        with mock.patch.object(duplicate_streams, 'recompute') as whole_table:
+            moved = channel_hiding.recompute()
+            db.session.commit()
+            again = channel_hiding.recompute()
+            db.session.commit()
+        self.assertEqual(moved, 1)
+        self.assertEqual(again, 0, 'nothing moved the second time')
+        whole_table.assert_not_called()
+        db.session.expire_all()
+        self.assertEqual([c.id for c in Channel.query.filter_by(hidden=True)], [self.chs[0].id])
+
+
 if __name__ == '__main__':
     unittest.main()

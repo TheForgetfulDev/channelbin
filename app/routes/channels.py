@@ -25,10 +25,12 @@ from ..accounts import (
 )
 from ..channel_groups import (clear_guide_listings_pins_on, group_channel_ids,
                               report_orphaned_guide_groups)
-from .. import channel_avoids, channel_hiding, duplicate_streams, history_filter, pip_channels
+from .. import (admission, channel_avoids, channel_hiding, duplicate_streams, history_filter,
+               long_jobs, pip_channels)
 from ..config import load_config
 from ..db_utils import chunked, retry_on_locked
 from ..logo_cache import resolve_logo_url, serve_logo
+from ..long_jobs import long_job
 from ..storage_dirs import manual_screenshot_paths
 from .. import fmt_utils
 from ..fmt_utils import counted, plural
@@ -1542,6 +1544,7 @@ def missing_delete_preview():
 
 
 @channels_bp.route('/channels/missing-delete', methods=['POST'])
+@long_job('Deleting missing channels', kind=admission.KIND_CHANNEL_DELETE)
 def missing_delete():
     """Bulk-delete channels missing from the provider feed (dev/changelog/248). A
     deliberate exception to "channels are never hard-deleted"
@@ -1559,8 +1562,6 @@ def missing_delete():
     a client's claim about it (same shape as repoint_channel's re-validation above). The
     id list narrows WHICH channels are considered; it never asserts that one is missing
     from its feed or that it is unblocked, both of which are re-derived here."""
-    from ..recorder import delete_files
-
     body = request.get_json(silent=True) or {}
     raw_account_id = body.get('account_id')
     raw_group_id = body.get('group_id')
@@ -1578,19 +1579,34 @@ def missing_delete():
     # at all, and deserves the same refusal/not-missing reporting rather than the silent
     # zero-count a bare group/account sweep gets.
     explicit = requested_ids is not None
-    cfg = load_config()
-    pip_rows = set()
+    return _missing_delete(account_id, group_id, requested_ids, explicit, load_config())
+
+
+def _missing_delete(account_id, group_id, requested_ids, explicit, cfg):
+    """The delete itself, under its admission ticket (KIND_CHANNEL_DELETE, taken by the
+    route's long_job).
+
+    A chunk of channels at a time, each chunk its own committed unit holding the write lock
+    for a moment, so every other writer - a recording starting or failing over above all - gets
+    in between chunks. One unit over 30,000 channels held the lock long enough to lock the
+    scheduler out (dev/docs/BUGS.md 2026-12-07 @ 04:03:39 PM, dev/changelog/1943). Each chunk
+    re-checks that its channels are still eligible inside the unit that deletes them, so one a
+    recording was scheduled on in the meantime is left, and nothing of it is touched. The
+    channels of one replacement chain go in one chunk (_chain_ordered()), so a chain is
+    re-pointed past every member the delete takes, as one unit over the whole set did. An
+    interrupted delete leaves some channels deleted and the rest not, which is safe: the
+    eligible set is worked out afresh by every run. The counters, the duplicate fold and the
+    orphaned-group alert run at the end whatever happened to the chunks."""
+    from ..recorder import delete_files
+    from ..channel_successors import before_channel_delete
 
     @retry_on_locked()
-    def _do_delete_and_commit():
-        pip_rows.clear()    # a retried attempt names only what it deleted
+    def _partition():
         eligible, blocked_inuse, blocked_active = _missing_delete_candidates(
             account_id, cfg, group_id=group_id, channel_ids=requested_ids)
-        # What the partition decided is carried back out of the closure rather than
-        # discarded: an explicitly-requested delete that acted on nothing has to say why,
-        # and one that acted on only some of what was asked has to say how many it left.
-        # Read here, inside the same unit that decided it, so both describe the state the
-        # delete actually saw.
+        # What the partition decided is carried back out rather than discarded: an
+        # explicitly-requested delete that acted on nothing has to say why, and one that acted
+        # on only some of what was asked has to say how many it left.
         skipped = {
             'blocked_inuse_count': len(blocked_inuse),
             'blocked_active_count': len(blocked_active),
@@ -1600,87 +1616,186 @@ def missing_delete():
         }
         refusal = _refusal_reason(
             requested_ids if explicit else None, eligible, blocked_inuse, blocked_active)
-        ids = [ch.id for ch in eligible]
-        if not ids:
-            return 0, 0, [], set(), refusal, skipped
-        touched_account_ids = {ch.account_id for ch in eligible}
-
-        # First: a replacement link naming one of these moves the history the channel that
-        # replaced it was counting onto that channel, before the tests and events below go
-        # (dev/docs/DESIGN-channel-successors.md section 7) - and before the screenshot paths
-        # are read, so a moved test keeps its file.
-        from ..channel_successors import before_channel_delete
-        before_channel_delete(ids, cfg)
-
-        # Screenshot files aren't part of the DB and won't go away with the row
-        # (CLAUDE.md "teardown releases everything the create path acquired"), so their
-        # paths are read while the ChannelTest rows that carry them still exist. Only the
-        # paths are collected here - the unlink itself is a non-idempotent side effect and
-        # runs after this closure has durably committed, mirroring delete_recording.
-        screenshot_paths = []
+        ids = sorted(ch.id for ch in eligible)
+        accounts, groups = set(), set()
         for chunk in chunked(ids, _DELETE_CHUNK_SIZE):
-            screenshot_paths.extend(
-                p for (p,) in db.session.query(ChannelTest.screenshot_path)
-                .filter(ChannelTest.channel_id.in_(chunk))
-                .filter(ChannelTest.screenshot_path.isnot(None)).all()
-            )
-            screenshot_paths.extend(manual_screenshot_paths(cfg, chunk))
+            accounts.update(a for (a,) in db.session.query(Channel.account_id)
+                            .filter(Channel.id.in_(chunk)).distinct())
+            # Which groups are about to lose a member, read while the membership rows still
+            # exist. Any of them left in the TV Guide with nothing switched on for recording
+            # is DESIGN-channel-groups-model.md 15's breach path 3 with nobody present to
+            # confirm it, so it gets an alert at the end rather than an action here.
+            groups.update(gid for (gid,) in db.session.query(ChannelGroupMember.group_id)
+                          .filter(ChannelGroupMember.channel_id.in_(chunk)).distinct())
+        chunks = _chain_ordered(ids)
+        db.session.rollback()
+        return chunks, skipped, refusal, accounts, groups
 
-        # Which groups are about to lose a member, read while the membership rows still
-        # exist. Any of them left in the TV Guide with nothing switched on for recording
-        # is DESIGN-channel-groups-model.md 15's breach path 3 with nobody present to
-        # confirm it, so it gets an alert after the commit rather than an action here.
-        touched_group_ids = set()
-        for chunk in chunked(ids, _DELETE_CHUNK_SIZE):
-            touched_group_ids.update(
-                gid for (gid,) in db.session.query(ChannelGroupMember.group_id)
-                .filter(ChannelGroupMember.channel_id.in_(chunk)).distinct().all())
+    chunks, skipped, refusal, touched_accounts, touched_groups = _partition()
+    # Only the explicit-id scopes produce a refusal. An account or group sweep with nothing
+    # eligible is a legitimate no-op ("nothing to clean up"), not a request that failed.
+    if refusal is not None:
+        log.info('Channel delete refused (%d requested): %s', len(requested_ids), refusal)
+        return jsonify({'error': refusal}), 409
+    total = sum(len(c) for c in chunks)
+    long_jobs.report(done=0, total=total)
 
-        clear_guide_listings_pins_on(ids)
-        # Before the rows and their observations go: the copies on other accounts that read
-        # these channels' facts about the stream are owed a replay without them.
-        duplicate_streams.queue_rescores_for_deleted(ids)
+    @retry_on_locked()
+    def _delete_chunk_and_commit(chunk, still_going):
+        # Re-checked inside the unit that deletes: between chunks a recording may have been
+        # scheduled on one of these, or it may have gone into the guide or a group.
+        now_ids = [ch.id for ch in _missing_delete_candidates(
+            account_id if group_id is None else None, cfg, group_id=group_id,
+            channel_ids=chunk)[0]]
+        paths, pips, unlinked = [], set(), 0
+        if now_ids:
+            # A replacement link naming one of these moves the history the channel that
+            # replaced it was counting onto that channel, before the tests and events go
+            # (dev/docs/DESIGN-channel-successors.md section 7) - and before the screenshot
+            # paths are read, so a moved test keeps its file. An answer keeping a channel off
+            # games moves to a copy no later chunk deletes (dev/changelog/1889).
+            before_channel_delete(now_ids, cfg)
+            channel_avoids.forget_channels(now_ids, going=still_going)
+            clear_guide_listings_pins_on(now_ids)
+            # The copies on other accounts that read these channels' facts about the stream
+            # are owed a replay without them, queued while the rows and observations exist.
+            duplicate_streams.queue_rescores_for_deleted(now_ids)
+            # Screenshot files are not rows and do not go with them (CLAUDE.md "teardown
+            # releases everything the create path acquired"): their paths are read while the
+            # tests that carry them still exist, and unlinked once the rows are gone for good.
+            paths = [p for (p,) in db.session.query(ChannelTest.screenshot_path)
+                     .filter(ChannelTest.channel_id.in_(now_ids))
+                     .filter(ChannelTest.screenshot_path.isnot(None))]
+            paths.extend(manual_screenshot_paths(cfg, now_ids))
+            unlinked = _delete_channel_rows(now_ids, pips)
+        db.session.commit()
+        return len(now_ids), len(chunk) - len(now_ids), unlinked, paths, pips
 
-        unlinked_recordings = 0
-        for chunk in chunked(ids, _DELETE_CHUNK_SIZE):
-            # No recording on an eligible channel is still capturing: an active one blocks it.
-            unlinked_recordings += detach_channel_references(chunk, pip_rows=pip_rows)
-            db.session.query(ChannelGroupMember).filter(
-                ChannelGroupMember.channel_id.in_(chunk)).delete(synchronize_session=False)
-            db.session.query(ChannelTest).filter(
-                ChannelTest.channel_id.in_(chunk)).delete(synchronize_session=False)
-            db.session.query(ChannelEvent).filter(
-                ChannelEvent.channel_id.in_(chunk)).delete(synchronize_session=False)
-            # A query-level delete skips Channel.health_exclusions' ORM cascade.
-            db.session.query(ChannelHealthExclusion).filter(
-                ChannelHealthExclusion.channel_id.in_(chunk)).delete(synchronize_session=False)
-            db.session.query(EPGEntry).filter(
-                EPGEntry.channel_id.in_(chunk)).delete(synchronize_session=False)
-            db.session.query(EpgAlternateEntry).filter(
-                EpgAlternateEntry.channel_id.in_(chunk)).delete(synchronize_session=False)
-            db.session.query(EpgChannelKey).filter(
-                EpgChannelKey.channel_id.in_(chunk)).delete(synchronize_session=False)
-            db.session.query(EpgSourceAgreement).filter(
-                EpgSourceAgreement.channel_id.in_(chunk)).delete(synchronize_session=False)
-            db.session.query(EpgChannelStretch).filter(
-                EpgChannelStretch.channel_id.in_(chunk)).delete(synchronize_session=False)
-            # Channel ids are re-issued, so a match or an answer left behind would be inherited
-            # by the next channel to get this id (DESIGN-sports-data.md 9, dev/changelog/1889).
-            # The answers first: one reaching other copies of the stream put back what it kept.
-            channel_avoids.forget_channels(chunk)
-            db.session.query(SportsMatch).filter(
-                SportsMatch.channel_id.in_(chunk)).delete(synchronize_session=False)
-            db.session.query(Channel).filter(
-                Channel.id.in_(chunk)).delete(synchronize_session=False)
+    totals = {'deleted': 0, 'unlinked': 0, 'kept': 0}
+    screenshot_paths, pip_rows = [], set()
+    broken = []
+    remaining = {i for c in chunks for i in c}
+    try:
+        for chunk in chunks:
+            n, kept, unlinked, paths, pips = _delete_chunk_and_commit(chunk, set(remaining))
+            remaining.difference_update(chunk)
+            totals['deleted'] += n
+            totals['kept'] += kept
+            totals['unlinked'] += unlinked
+            screenshot_paths.extend(paths)
+            pip_rows.update(pips)
+            long_jobs.report(done=totals['deleted'] + totals['kept'], total=total)
+    except BaseException:
+        # A chunk that failed on anything but a lock left its transaction open with part of
+        # its deletes in it: never let the counting below commit half a chunk.
+        db.session.rollback()
+        raise
+    finally:
+        if totals['deleted']:
+            long_jobs.report(text='recounting')
+            _after_channels_deleted(touched_accounts)
+            delete_files(screenshot_paths)
+        if touched_groups:
+            broken = report_orphaned_guide_groups(
+                touched_groups, cause='The channels it could record from were deleted as '
+                                      'missing from the provider.')
+        pip_channels.refresh_detached(pip_rows, 'channel')
+    log.info('Missing-channel bulk delete: %d channel(s) deleted (account_id=%s, group_id=%s, '
+             'requested=%s), %d terminal recording(s) unlinked, %d left because they were no '
+             'longer eligible when their chunk came', totals['deleted'], account_id, group_id,
+             len(requested_ids) if requested_ids is not None else None, totals['unlinked'],
+             totals['kept'])
+    return jsonify({
+        'success': True,
+        'deleted_count': totals['deleted'],
+        'recordings_preserved': totals['unlinked'],
+        # Named in the response as well as alerted: the user IS present for this one, they
+        # are just not looking at those groups. Telling them here is cheaper than making
+        # them find the alert.
+        'broken_guide_groups': len(broken),
+        # Channels that were eligible when the delete started and no longer were when their
+        # chunk was reached (a recording scheduled on one, say, or it was seen again): left,
+        # and counted.
+        'kept_count': totals['kept'],
+        # Same reasoning one step down: a selection delete that took 7 of the 10 asked for
+        # reports the 3 it left and why, rather than letting the count quietly disagree
+        # with what was selected. All zero for the account and group sweeps.
+        **skipped,
+    })
 
-        # account.channel_count/epg_entry_count and the duplicate fold's columns are all
-        # stored values that only self-heal on the next full sync
-        # (_mark_success_and_commit in app/accounts.py, duplicate_streams.recompute()) -
-        # a bulk delete is exactly the kind of out-of-band change that leaves them stale
-        # (dashboard/accounts-page counts wrong; surviving channels still flagged DUP)
-        # without an explicit recompute here, and repeated real syncs aren't always an
-        # option (provider rate limiting).
-        for acct_id in touched_account_ids:
+
+def _delete_channel_rows(ids, pip_rows) -> int:
+    """Every row of these channels, the channels last. Does not commit. Returns how many
+    finished recordings were unlinked from them."""
+    # No recording on an eligible channel is still capturing: an active one blocks it.
+    unlinked = detach_channel_references(ids, pip_rows=pip_rows)
+    for model in (ChannelGroupMember, ChannelTest, ChannelEvent,
+                  # A query-level delete skips Channel.health_exclusions' ORM cascade.
+                  ChannelHealthExclusion,
+                  EPGEntry, EpgAlternateEntry, EpgChannelKey, EpgSourceAgreement,
+                  EpgChannelStretch,
+                  # Channel ids are re-issued, so a match left behind would be inherited by the
+                  # next channel to get this id (DESIGN-sports-data.md 9, dev/changelog/1889).
+                  SportsMatch):
+        db.session.query(model).filter(model.channel_id.in_(ids)).delete(
+            synchronize_session=False)
+    db.session.query(Channel).filter(Channel.id.in_(ids)).delete(synchronize_session=False)
+    return unlinked
+
+
+def _chain_ordered(ids) -> list:
+    """`ids` (sorted) in chunks of about _DELETE_CHUNK_SIZE, the channels one replacement chain
+    links (A replaced by B, B by C) always in one chunk: before_channel_delete() re-points a
+    chain past every member it is handed, so a chain split across chunks would end on a
+    channel the next chunk deletes. A chain longer than a chunk makes its chunk longer."""
+    from ..database import ChannelReplacement
+    going = set(ids)
+    parent = {}
+
+    def root(x):
+        while parent.get(x, x) != x:
+            parent[x] = parent.get(parent[x], parent[x])
+            x = parent[x]
+        return x
+
+    for chunk in chunked(ids, _DELETE_CHUNK_SIZE):
+        for old, new in db.session.query(ChannelReplacement.old_channel_id,
+                                         ChannelReplacement.new_channel_id).filter(db.or_(
+                ChannelReplacement.old_channel_id.in_(chunk),
+                ChannelReplacement.new_channel_id.in_(chunk))):
+            if old in going and new in going:
+                parent[root(old)] = root(new)
+    members = {}
+    for i in ids:
+        members.setdefault(root(i), []).append(i)
+    out, current, placed = [], [], set()
+    for i in ids:
+        r = root(i)
+        if r in placed:
+            continue
+        placed.add(r)
+        if current and len(current) + len(members[r]) > _DELETE_CHUNK_SIZE:
+            out.append(current)
+            current = []
+        current.extend(members[r])
+    if current:
+        out.append(current)
+    return out
+
+
+def _after_channels_deleted(account_ids) -> None:
+    """The stored numbers a bulk delete leaves stale, recomputed once at its end.
+
+    account.channel_count/epg_entry_count and the duplicate fold's columns are stored values
+    that only self-heal on the next full sync (_mark_success_and_commit in app/accounts.py,
+    duplicate_streams.recompute()) - a bulk delete is exactly the kind of out-of-band change
+    that leaves them stale (dashboard/accounts-page counts wrong; surviving channels still
+    flagged DUP) without an explicit recompute here, and repeated real syncs aren't always an
+    option (provider rate limiting). A deleted channel also leaves every rule that matched it
+    (dev/changelog/1291)."""
+    @retry_on_locked()
+    def _recount_and_commit():
+        for acct_id in account_ids:
             acct = db.session.get(Account, acct_id)
             if acct is None:
                 continue
@@ -1690,44 +1805,12 @@ def missing_delete():
         # This delete removes rows outright rather than going through channel_hiding's one
         # recompute, so it is the one other caller of the counter that recompute() would
         # otherwise keep in sync on its own - a deleted hidden channel must leave the count.
-        channel_hiding.refresh_hidden_channel_counts(touched_account_ids)
+        channel_hiding.refresh_hidden_channel_counts(account_ids)
         duplicate_streams.recompute()
-
         db.session.commit()
-        return len(ids), unlinked_recordings, screenshot_paths, touched_group_ids, None, skipped
 
-    (deleted_count, unlinked_recordings, screenshot_paths,
-     touched, refusal, skipped) = _do_delete_and_commit()
-    # Only the explicit-id scopes produce a refusal. An account or group sweep with nothing
-    # eligible is a legitimate no-op ("nothing to clean up"), not a request that failed.
-    if refusal is not None:
-        log.info('Channel delete refused (%d requested): %s', len(requested_ids), refusal)
-        return jsonify({'error': refusal}), 409
-    if deleted_count:
-        # A deleted channel leaves every rule that matched it (dev/changelog/1291).
-        channel_hiding.refresh_rule_stats_and_commit()
-    delete_files(screenshot_paths)
-    broken = report_orphaned_guide_groups(
-        touched, cause='The channels it could record from were deleted as missing from '
-                       'the provider.')
-    pip_channels.refresh_detached(pip_rows, 'channel')
-    log.info('Missing-channel bulk delete: %d channel(s) deleted (account_id=%s, group_id=%s, '
-             'requested=%s), %d terminal recording(s) unlinked', deleted_count, account_id,
-             group_id, len(requested_ids) if requested_ids is not None else None,
-             unlinked_recordings)
-    return jsonify({
-        'success': True,
-        'deleted_count': deleted_count,
-        'recordings_preserved': unlinked_recordings,
-        # Named in the response as well as alerted: the user IS present for this one, they
-        # are just not looking at those groups. Telling them here is cheaper than making
-        # them find the alert.
-        'broken_guide_groups': len(broken),
-        # Same reasoning one step down: a selection delete that took 7 of the 10 asked for
-        # reports the 3 it left and why, rather than letting the count quietly disagree
-        # with what was selected. All zero for the account and group sweeps.
-        **skipped,
-    })
+    _recount_and_commit()
+    channel_hiding.refresh_rule_stats_and_commit()
 
 
 @channels_bp.route('/api/channels/<int:channel_id>/test-now', methods=['POST'])

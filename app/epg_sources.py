@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import and_, case, delete, func, insert, literal, select, union_all, update
 
-from . import db
+from . import db, long_jobs
 from .database import (Account, Channel, ChannelEvent, CHANNEL_EPG_FILL_CHANGED,
                        CHANNEL_EPG_KEY_CHANGED, EpgChannelStretch, EPG_FINDING_SHARED_ID,
                        EPG_STRETCH_FILLS, EPG_STRETCH_NOTHING_PAST_END, EPG_STRETCH_NO_OVERLAP,
@@ -1479,6 +1479,7 @@ def reresolve_channels(channel_ids, case_sensitive: bool, *,
             promotions.setdefault(new, []).append(r.id)
         else:
             orphaned.append(r.id)
+    long_jobs.report(text='moving listings between sources')
     # Out before in: the old first source's rows and those of the sources that continued it.
     for new, ids in leaving.items():
         demote_others(ids, new)
@@ -1662,6 +1663,15 @@ def delete_url_source(source_id: int, case_sensitive: bool) -> SourceRemoval | N
     affected = [cid for (cid,) in db.session.query(Channel.id)
                 .filter(Channel.epg_source_id == source_id)]
     filled = stretch_channel_ids(source_id)
+    # Its listings first, a span of ids per transaction as an import deletes its window, so
+    # a source of a million rows never holds the write lock for the half minute one
+    # transaction took on the dev box (dev/changelog/1945). The source and every channel's
+    # pointer stand until the unit below commits: an interrupted delete leaves a source with
+    # fewer listings, which a second Delete finishes and a refresh would refill.
+    long_jobs.report(text='deleting its listings')
+    from .accounts import _delete_source_window
+    for model in (EPGEntry, EpgAlternateEntry):
+        _delete_source_window(model, source_id, datetime.min)
 
     @retry_on_locked()
     def _delete_and_commit():
@@ -4739,7 +4749,8 @@ def place_stretches(channel_ids, case_sensitive: bool,
     ctx = _plan_context([r for r in rows if _is_guided(r)], case_sensitive, True)
     changed = moved_in = moved_out = 0
     names = _LazyNames()
-    for batch in chunked(rows, _PLACE_CHUNK):
+    long_jobs.report(text='placing the listings that continue each guide', done=0, total=len(rows))
+    for batch_no, batch in enumerate(chunked(rows, _PLACE_CHUNK)):
         @retry_on_locked()
         def _place_and_commit(batch=batch):
             # Read, decide and move in one write transaction: a plan read before another
@@ -4754,6 +4765,7 @@ def place_stretches(channel_ids, case_sensitive: bool,
             return (*done, len(placements))
         n_in, n_out, n = _place_and_commit()
         moved_in, moved_out, changed = moved_in + n_in, moved_out + n_out, changed + n
+        long_jobs.report(done=min(len(rows), (batch_no + 1) * _PLACE_CHUNK))
     return Placed(changed, moved_in, moved_out)
 
 
@@ -5233,6 +5245,18 @@ def stop_trial(account_id: int, source_id: int) -> OrderTrial | None:
            else None)
     return OrderTrial([Trial(account_id, [s for s in present if s != source_id],
                              sorted(affected | set(filled)), affected)], own)
+
+
+def delete_trial(source_id: int) -> OrderTrial:
+    """delete_url_source()'s change as a trial: every account reading the source stops reading
+    it, one stop_trial() each (dev/changelog/1945). A delete asks no own-order question, so
+    none is carried. With nobody reading it, no trial, and the preview says nothing changes."""
+    trials = []
+    for account_id in sorted(subscriber_ids(source_id)):
+        t = stop_trial(account_id, source_id)
+        if t is not None:
+            trials.extend(t.trials)
+    return OrderTrial(trials)
 
 
 def _following_order(account_id: int, entries, present: list) -> list:

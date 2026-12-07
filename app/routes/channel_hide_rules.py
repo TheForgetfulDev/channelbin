@@ -21,6 +21,7 @@ from ..database import (Account, Channel, ChannelHideRule,
                         HIDE_TARGET_NAME_GLOB)
 from ..db_utils import retry_on_locked
 from ..fmt_utils import iso_or_none
+from ..long_jobs import long_job
 
 channel_hide_rules_bp = Blueprint('channel_hide_rules', __name__)
 
@@ -232,6 +233,7 @@ def list_categories():
 
 
 @channel_hide_rules_bp.route(_BASE, methods=['POST'])
+@long_job('Saving the hide rule')
 def create_rule():
     """Add a rule, then apply it.
 
@@ -278,6 +280,7 @@ def create_rule():
 
 
 @channel_hide_rules_bp.route(f'{_BASE}/<int:rule_id>', methods=['PATCH'])
+@long_job('Saving the hide rule')
 def update_rule(rule_id):
     """Edit a rule's pattern, scope or on/off switch, then re-apply."""
     rule = db.session.get(ChannelHideRule, rule_id)
@@ -326,6 +329,7 @@ def update_rule(rule_id):
 
 
 @channel_hide_rules_bp.route(f'{_BASE}/<int:rule_id>', methods=['DELETE'])
+@long_job('Deleting the hide rule')
 def delete_rule(rule_id):
     """Drop a rule and give back whatever it was hiding.
 

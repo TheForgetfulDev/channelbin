@@ -28,6 +28,7 @@ from .epg_manager import epg_manager_bp
 from .sports import sports_bp
 from .iptv_output import iptv_output_bp
 from .replacements import replacements_bp
+from .long_jobs import long_jobs_bp
 
 
 def register_blueprints(app):
@@ -65,3 +66,4 @@ def register_blueprints(app):
     app.register_blueprint(iptv_output_bp)
     app.register_blueprint(ai_mcp_page_bp)
     app.register_blueprint(replacements_bp)
+    app.register_blueprint(long_jobs_bp)

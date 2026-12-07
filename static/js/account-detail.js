@@ -770,6 +770,10 @@
             onClick: (close) => {
               const method = url.endsWith('stop-using') ? 'POST' : 'DELETE';
               close();
+              /* Said at once: on a large account the change runs for tens of seconds, and
+                 util.js's job toast takes over once the server says it is still going. */
+              showToast(method === 'DELETE' ? 'Deleting the source...' : 'Stopping the source...',
+                { type: 'busy', durationMs: 3600000 });
               withOwnOrderConfirm(url, method, extra).then(() => setTimeout(reload, 1500)).catch(() => {});
               return false;
             },
@@ -791,6 +795,7 @@
     return send({}).catch((e) => {
       const need = e && e.data && e.data.confirm_required;
       if (!need) throw e;
+      hideToast();   // a "working" toast from the caller is not true while this asks
       return confirmModal({
         title: 'Give this account its own order?',
         message: need.message,
@@ -868,6 +873,7 @@
       .then(() => setTimeout(reload, 1500)),
     'source-delete': (el) => confirmSourceRemoval(el, {
       title: 'Delete EPG source', verb: 'Delete source', url: sourceUrl(el.dataset.sourceId),
+      previewUrl: `${sourceUrl(el.dataset.sourceId)}/delete-preview`,
       what: (name) => `Delete <strong>${name}</strong> and every listing it imported?`,
     }),
     'source-stop': (el) => confirmSourceRemoval(el, {

@@ -599,9 +599,12 @@ class AdmissionTests(_EngineCase):
         self.rid = self.rule('grain=airings&q=Cup+Race')
 
     def test_rules_yield_to_exactly_sync_rebuild_maintenance_and_themselves(self):
+        # And to a channel delete and an EPG source change, which rewrite what a rule reads
+        # a batch at a time (dev/changelog/1943).
         self.assertEqual(set(admission.BLOCKED_BY[admission.KIND_RULES]),
                          {admission.KIND_SYNC, admission.KIND_REBUILD,
-                          admission.KIND_MAINTENANCE, admission.KIND_RULES})
+                          admission.KIND_MAINTENANCE, admission.KIND_RULES,
+                          admission.KIND_CHANNEL_DELETE, admission.KIND_EPG_CHANGE})
 
     def test_each_blocker_refuses_a_run_and_nothing_is_evaluated(self):
         for kind in (admission.KIND_SYNC, admission.KIND_REBUILD,

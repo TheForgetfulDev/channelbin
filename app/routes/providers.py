@@ -11,7 +11,8 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
-from .. import db
+from .. import admission, db
+from ..long_jobs import long_job
 from ..account_links import (configured_seats, create_provider_full, delete_provider_full,
                              hosts_for_accounts, login_hosts_for_logins, logins_for_accounts,
                              move_account_provider, rename_provider, share_login, unshare_login)
@@ -575,6 +576,7 @@ def save_provider_epg_source_api(provider_id, source_id):
 
 @providers_bp.route('/api/providers/<int:provider_id>/epg-sources/<int:source_id>',
                     methods=['DELETE'])
+@long_job('Deleting the EPG source', kind=admission.KIND_EPG_CHANGE)
 def delete_provider_epg_source_api(provider_id, source_id):
     """Take a source off the provider's list by deleting it (§15.3): it goes from every
     account that reads it, own-order ones included, and each channel it was the guide for
@@ -596,6 +598,18 @@ def delete_provider_epg_source_api(provider_id, source_id):
     return jsonify({'success': True, 'message': f'Deleted "{name}". {clause}'})
 
 
+@providers_bp.route('/api/providers/<int:provider_id>/epg-sources/<int:source_id>/delete-preview')
+@long_job('Working out what this changes')
+def delete_provider_epg_source_preview_api(provider_id, source_id):
+    """What deleting a provider's source would change for every account reading it
+    (dev/changelog/1945). Reads only."""
+    _provider, _source, err = _provider_source_or_404(provider_id, source_id)
+    if err:
+        return err
+    from ..epg_sources import delete_trial, preview_json
+    return jsonify(preview_json(delete_trial(source_id), _cs()))
+
+
 @providers_bp.route('/api/providers/<int:provider_id>/epg-sources/<int:source_id>/refresh',
                     methods=['POST'])
 def refresh_provider_epg_source_api(provider_id, source_id):
@@ -614,6 +628,7 @@ def refresh_provider_epg_source_api(provider_id, source_id):
 
 @providers_bp.route('/api/providers/<int:provider_id>/epg-sources/<int:source_id>/give',
                     methods=['POST'])
+@long_job('Giving the EPG source to the account', kind=admission.KIND_EPG_CHANGE)
 def give_provider_epg_source_api(provider_id, source_id):
     """Move a provider's source to one of its accounts (§15.3): it leaves the list and is
     that account's alone; every other account reading it stops. Body {account_id}."""
@@ -642,6 +657,7 @@ def give_provider_epg_source_api(provider_id, source_id):
 
 
 @providers_bp.route('/api/providers/<int:provider_id>/epg-order/<int:entry_id>/move-preview')
+@long_job('Working out what this changes')
 def move_provider_epg_entry_preview_api(provider_id, entry_id):
     """What moving one entry of the provider's list would do to the guides of the accounts
     following it (?direction=up|down). Reads only."""
@@ -660,6 +676,7 @@ def move_provider_epg_entry_preview_api(provider_id, entry_id):
 
 @providers_bp.route('/api/providers/<int:provider_id>/epg-order/<int:entry_id>/move',
                     methods=['POST'])
+@long_job('Moving the EPG source', kind=admission.KIND_EPG_CHANGE)
 def move_provider_epg_entry_api(provider_id, entry_id):
     """Body {direction: 'up' | 'down'}: one place on the provider's list (§15.3). Every
     account following its order is re-decided from listings already held; accounts on

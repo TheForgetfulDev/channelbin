@@ -341,6 +341,73 @@ class ProviderOrderTests(_Rig):
         self.assertEqual(es.join_trial([self.beta], pid).trials, [], 'already on it')
 
 
+class DeleteSourceTests(_OneAccount):
+    """Deleting a source: its dialog shows the dry run's counts, its listings go a span of ids
+    per transaction, and it runs under the EPG-change admission kind (dev/docs/BUGS.md
+    2026-12-07 @ 04:03:50 PM ET, dev/changelog/1945)."""
+
+    def test_deleting_a_source_is_predicted(self):
+        trial = es.delete_trial(self.ext_id)
+        p = self._assert_predicts(
+            trial, lambda: es.delete_url_source(self.ext_id, False), self.channels)
+        self.assertEqual(p.accounts, 1)
+        self.assertEqual(p.refilled, 2, 'c1 and c6 lose their continuation')
+        self.assertEqual(p.shorter, 2)
+
+    def test_the_delete_preview_answers_and_writes_nothing(self):
+        before = self._fingerprint()
+        r = self.client.get(f'/api/accounts/{self.acct_id}/epg-sources/{self.ext_id}/'
+                            'delete-preview')
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(r.get_json()['refilled'], 2)
+        self.assertTrue(r.get_json()['lines'])
+        self.assertEqual(self._fingerprint(), before)
+
+    def test_its_listings_go_a_span_of_ids_per_transaction(self):
+        from unittest import mock
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+        from app import accounts
+        held, most = [0], [0]
+
+        def on_execute(conn, cursor, statement, params, context, executemany):
+            if statement.lstrip().upper().startswith(('DELETE FROM EPG_ENTRIES',
+                                                      'DELETE FROM EPG_ALTERNATE_ENTRIES')):
+                held[0] += max(cursor.rowcount, 0)
+                most[0] = max(most[0], held[0])
+
+        def on_commit(conn):
+            held[0] = 0
+
+        ext_rows = (EPGEntry.query.filter_by(source_id=self.ext_id).count()
+                    + EpgAlternateEntry.query.filter_by(source_id=self.ext_id).count())
+        self.assertGreater(ext_rows, 100)
+        event.listen(Engine, 'after_cursor_execute', on_execute)
+        event.listen(Engine, 'commit', on_commit)
+        try:
+            with mock.patch.object(accounts, 'EPG_IMPORT_DELETE_ID_SPAN', 10):
+                es.delete_url_source(self.ext_id, False)
+        finally:
+            event.remove(Engine, 'after_cursor_execute', on_execute)
+            event.remove(Engine, 'commit', on_commit)
+        db.session.expire_all()
+        self.assertEqual(EPGEntry.query.filter_by(source_id=self.ext_id).count()
+                         + EpgAlternateEntry.query.filter_by(source_id=self.ext_id).count(), 0)
+        self.assertIsNone(db.session.get(EpgSource, self.ext_id))
+        self.assertLessEqual(most[0], 10, 'a transaction deleted more listings than one span')
+
+    def test_a_change_is_refused_while_another_runs(self):
+        from app import admission
+        ticket = admission.try_start(admission.KIND_EPG_CHANGE, 'moving the EPG source')
+        try:
+            r = self.client.delete(f'/api/accounts/{self.acct_id}/epg-sources/{self.ext_id}')
+        finally:
+            admission.release(ticket)
+        self.assertEqual(r.status_code, 409)
+        self.assertIn('nothing was changed', r.get_json()['error'])
+        self.assertIsNotNone(db.session.get(EpgSource, self.ext_id))
+
+
 class LinesTests(unittest.TestCase):
 
     def _preview(self, **kw):

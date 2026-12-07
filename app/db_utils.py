@@ -12,6 +12,7 @@ from flask_sqlalchemy.session import Session as FlaskSQLAlchemySession
 from sqlalchemy import event as sa_event
 from sqlalchemy import text
 from sqlalchemy.exc import DatabaseError, OperationalError
+from sqlalchemy.orm.exc import StaleDataError
 
 log = logging.getLogger(__name__)
 
@@ -379,7 +380,7 @@ def rollback_quietly(after):
         log.warning('Rollback after %s also failed', after, exc_info=True)
 
 
-def retry_on_locked(max_attempts=5, base_delay=0.15, rollback_session=True):
+def retry_on_locked(max_attempts=5, base_delay=0.15, rollback_session=True, retry_stale=False):
     """Retry a whole function on SQLite lock contention that outlasts busy_timeout.
 
     On OperationalError('database is locked'), rolls back the session and re-runs
@@ -393,14 +394,33 @@ def retry_on_locked(max_attempts=5, base_delay=0.15, rollback_session=True):
     jobstore add_job/remove_job, which write through the jobstore's own engine
     (also sqlalchemy.exc.OperationalError on lock) and must not disturb whatever
     session state the calling request has pending.
+
+    retry_stale=True also re-runs the unit once on StaleDataError: a row it read and then
+    updated was deleted by another writer in between (a channel delete committing between a
+    read and its write, dev/docs/BUGS.md 2026-12-07 @ 04:03:40 PM). The re-run reads afresh and sees the
+    delete. Only for a unit whose re-read decides what it writes, as every unit here must.
     """
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
             delay = base_delay
-            for attempt in range(1, max_attempts + 1):
+            stale_retried = False
+            attempt = 0
+            while True:
+                attempt += 1
                 try:
                     return func(*args, **kwargs)
+                except StaleDataError:
+                    if not retry_stale or stale_retried:
+                        raise
+                    # Not an attempt: the lock retries keep their own count.
+                    stale_retried = True
+                    attempt -= 1
+                    from . import db
+                    db.session.rollback()
+                    log.warning('Rows %s read were deleted before it wrote them; reading '
+                                'again', func.__qualname__)
+                    continue
                 except OperationalError as exc:
                     if not _is_locked_error(exc) or attempt == max_attempts:
                         raise

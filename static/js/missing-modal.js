@@ -121,7 +121,12 @@ async function openMissingModal(opts) {
        channels can take a second or two - this is the honest-progress answer to that,
        not a fix for it (CLAUDE.md product principle 1). */
     del.textContent = 'Deleting…';
-    jsonFetch(opts.deleteUrl, { method: 'POST', body: JSON.stringify(opts.deleteBody || {}) })
+    /* A big delete runs as a job and commits a chunk at a time (dev/changelog/1943); the
+       button counts what it has got through, so a minutes-long delete never looks frozen. */
+    const onJob = (job) => {
+      if (job.total) del.textContent = `Deleting… ${nf(job.done || 0)} of ${nf(job.total)}`;
+    };
+    jsonFetch(opts.deleteUrl, { method: 'POST', body: JSON.stringify(opts.deleteBody || {}), onJob })
       .then((res) => {
         /* Close now rather than after the toast delay below: a caller whose onDone does
            an in-place refresh instead of navigating away (group-detail.js) has nothing
@@ -131,7 +136,7 @@ async function openMissingModal(opts) {
            surface the dialog is gone by now and a bare "Deleted 7" against 10 selected
            rows reads as a bug rather than as the exclusions the user was just shown. */
         const skipped = (res.blocked_inuse_count || 0) + (res.blocked_active_count || 0)
-          + (res.not_missing_count || 0);
+          + (res.not_missing_count || 0) + (res.kept_count || 0);
         showToast(`Deleted ${nf(res.deleted_count)} channel${res.deleted_count === 1 ? '' : 's'}`
           + (res.recordings_preserved
             ? ` (${nf(res.recordings_preserved)} recording${res.recordings_preserved === 1 ? '' : 's'} kept, name-only)`

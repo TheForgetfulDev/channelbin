@@ -343,14 +343,16 @@ def _forget(answers) -> int:
     return len(answers)
 
 
-def forget_channels(channel_ids, now: datetime = None) -> int:
+def forget_channels(channel_ids, now: datetime = None, going=None) -> int:
     """The answers set on these channels, with every channel-delete path, in its own unit, before
     the rows go. An answer for every copy of the stream moves to a copy that stays (the lowest id
     left in the cluster), with an event there saying so, since it is about the stream and the
     stream is still on another account; one with no copy left, and every one-row answer, is
-    deleted and puts back what it rejected. Returns how many were deleted."""
+    deleted and puts back what it rejected. Returns how many were deleted. `going` names more
+    channels the same delete takes later (a chunked delete's later chunks, dev/changelog/1943),
+    so no answer moves to one of them."""
     ids = sorted({i for i in channel_ids if i is not None})
-    gone = set(ids)
+    gone = set(ids) | set(going or ())
     found = []
     for chunk in chunked(ids, 900):
         found += ChannelAvoid.query.filter(ChannelAvoid.channel_id.in_(chunk)).all()

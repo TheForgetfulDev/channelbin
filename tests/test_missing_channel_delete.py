@@ -1218,5 +1218,131 @@ class ChannelDetailDeleteEntryPointTests(unittest.TestCase):
         self.assertIn('missingDelete', body)
 
 
+class ChunkedDeleteTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-07 @ 04:03:39 PM ET: a 30,000-channel Delete missing channels
+    was one transaction, so it held SQLite's one write lock for its whole length and the
+    scheduler's own bookkeeping gave up waiting. It now commits a chunk at a time, re-checks
+    each chunk before deleting it, and runs under an admission ticket."""
+
+    def setUp(self):
+        self.t = make_test_app(csrf=False)
+        self.account = seed.make_account(name='Acct A')
+        self.chs = [_missing_channel(self.account, i, name=f'Gone {i}') for i in range(1, 7)]
+        db.session.commit()
+        self.ids = [ch.id for ch in self.chs]
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def _post(self):
+        return self.t.client.post('/channels/missing-delete',
+                                  json={'account_id': self.account.id})
+
+    def _left(self):
+        db.session.expire_all()
+        return sorted(i for (i,) in db.session.query(Channel.id).filter(Channel.id.in_(self.ids)))
+
+    def test_no_write_transaction_deletes_more_than_one_chunk(self):
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+        per_txn, most = [0], [0]
+
+        def on_execute(conn, cursor, statement, params, context, executemany):
+            if statement.lstrip().upper().startswith('DELETE FROM CHANNELS '):
+                per_txn[0] += 1
+                most[0] = max(most[0], per_txn[0])
+
+        def on_commit(conn):
+            per_txn[0] = 0
+
+        event.listen(Engine, 'before_cursor_execute', on_execute)
+        event.listen(Engine, 'commit', on_commit)
+        try:
+            with mock.patch('app.routes.channels._DELETE_CHUNK_SIZE', 2):
+                resp = self._post()
+        finally:
+            event.remove(Engine, 'before_cursor_execute', on_execute)
+            event.remove(Engine, 'commit', on_commit)
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        self.assertEqual(resp.get_json()['deleted_count'], 6)
+        self.assertEqual(self._left(), [])
+        self.assertEqual(most[0], 1, 'a transaction deleted more than one chunk of channels')
+
+    def test_a_channel_scheduled_on_mid_delete_is_left_and_counted(self):
+        last = self.ids[-1]
+        from app import long_jobs
+
+        def between_chunks(done=None, total=None, text=None):
+            if done == 2:
+                seed.make_recording(status='SCHEDULED', channel_id=last)
+                db.session.commit()
+
+        with mock.patch('app.routes.channels._DELETE_CHUNK_SIZE', 2), \
+                mock.patch.object(long_jobs, 'report', side_effect=between_chunks):
+            resp = self._post()
+        body = resp.get_json()
+        self.assertEqual(resp.status_code, 200, body)
+        self.assertEqual(body['deleted_count'], 5)
+        self.assertEqual(body['kept_count'], 1)
+        self.assertEqual(self._left(), [last])
+
+    def test_a_channel_left_mid_delete_keeps_its_answers(self):
+        """Nothing of a channel's delete happens before its chunk re-checks it: a channel kept
+        because a recording was scheduled on it keeps the answer keeping it off games."""
+        from app import channel_avoids as ca, long_jobs
+        from app.database import ChannelAvoid
+        last = self.ids[-1]
+        db.session.add(ChannelAvoid(channel_id=last, reach=ca.REACH_ONE, scope=ca.AVOID_ALL,
+                                    reason=ca.REASON_OTHER, source=ca.SOURCE_REMOVE))
+        db.session.commit()
+
+        def between_chunks(done=None, total=None, text=None):
+            if done == 2:
+                seed.make_recording(status='SCHEDULED', channel_id=last)
+                db.session.commit()
+
+        with mock.patch('app.routes.channels._DELETE_CHUNK_SIZE', 2), \
+                mock.patch.object(long_jobs, 'report', side_effect=between_chunks):
+            self.assertEqual(self._post().status_code, 200)
+        db.session.expire_all()
+        self.assertEqual(ChannelAvoid.query.filter_by(channel_id=last).count(), 1)
+
+    def test_one_replacement_chain_goes_in_one_chunk(self):
+        from app.database import ChannelReplacement, REPLACE_MATCH_PICKED
+        from app.routes.channels import _chain_ordered
+        a, x, b = self.ids[0], self.ids[1], self.ids[2]
+        db.session.add(ChannelReplacement(old_channel_id=a, new_channel_id=b,
+                                          accepted_at=datetime.utcnow(), old_name='Gone 1',
+                                          match_kind=REPLACE_MATCH_PICKED))
+        db.session.commit()
+        with mock.patch('app.routes.channels._DELETE_CHUNK_SIZE', 1):
+            chunks = _chain_ordered([a, x, b])
+        self.assertEqual(chunks, [[a, b], [x]])
+
+    def test_refused_in_words_while_a_sync_runs(self):
+        from app import admission
+        ticket = admission.try_start(admission.KIND_SYNC, 'account 1')
+        try:
+            resp = self._post()
+        finally:
+            admission.release(ticket)
+        self.assertEqual(resp.status_code, 409)
+        self.assertIn('An account sync is already running', resp.get_json()['error'])
+        self.assertIn('nothing was changed', resp.get_json()['error'])
+        self.assertEqual(self._left(), self.ids)
+
+    def test_a_running_delete_holds_off_sync_and_sports_matching(self):
+        from app import admission
+        ticket = admission.try_start(admission.KIND_CHANNEL_DELETE, 'deleting missing channels')
+        try:
+            for kind in (admission.KIND_SYNC, admission.KIND_SPORTS_MATCH, admission.KIND_HIDING,
+                         admission.KIND_RULES, admission.KIND_CHANNEL_DELETE):
+                refused = admission.try_start(kind, 'x')
+                admission.release(refused)
+                self.assertFalse(refused.granted, kind)
+        finally:
+            admission.release(ticket)
+
+
 if __name__ == '__main__':
     unittest.main()

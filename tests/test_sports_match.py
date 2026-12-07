@@ -1537,6 +1537,40 @@ class TeardownTests(MatchCase):
         sports_match._store_event(event.id, found, KICKOFF, 1, NOW)
         self.assertEqual(SportsMatch.query.count(), 0)
 
+    def test_a_channel_deleted_between_the_read_and_the_write_is_read_again(self):
+        """dev/docs/BUGS.md 2026-12-07 @ 04:03:40 PM ET: Delete missing channels committed
+        between _store_event's read of a game's matches and its write, and the write raised
+        StaleDataError ("expected to update 233 row(s); 204 were matched")."""
+        import sqlite3
+        from unittest.mock import patch
+        event = self.game(2, 1)
+        keep, keep_entry = self.row('PFL Football', sub_title='Harborview Gulls at Ironvale Bears')
+        gone, gone_entry = self.row('PFL Football', sub_title='Harborview Gulls at Ironvale Bears')
+        self.run_match()
+        self.assertEqual(len(self.matches(event)), 2)
+        found = [sports_match.Found(sports_match.Row(e.channel_id, None, e.title, e.sub_title, e.start_time,
+                                                     e.stop_time, False), SPORTS_MATCH_STRONG, 'x')
+                 for e in (keep_entry, gone_entry)]
+        path = self.t.app.config['SQLALCHEMY_DATABASE_URI'].replace('sqlite:///', '', 1)
+        gone_id, real, fired = gone.id, sports_match._apply_answer, []
+
+        def delete_once(match, covered, now):
+            if not fired:
+                fired.append(1)
+                other = sqlite3.connect(path)
+                other.execute('DELETE FROM sports_matches WHERE channel_id = ?', (gone_id,))
+                other.execute('DELETE FROM epg_entries WHERE channel_id = ?', (gone_id,))
+                other.execute('DELETE FROM channels WHERE id = ?', (gone_id,))
+                other.commit()
+                other.close()
+            return real(match, covered, now)
+
+        with patch.object(sports_match, '_apply_answer', side_effect=delete_once), \
+                self.assertLogs('app.db_utils', 'WARNING'):
+            sports_match._store_event(event.id, found, KICKOFF, 2, NOW)
+        db.session.expire_all()
+        self.assertEqual([m.channel_id for m in self.matches(event)], [keep.id])
+
     def test_deleting_the_account_deletes_its_channels_matches(self):
         from app.routes.accounts import _delete_account_and_jobs
         event = self.game(2, 1)
@@ -2217,12 +2251,38 @@ class TrustAndRunTests(MatchCase):
         db.session.add(SportsState(id=1, match_note='Found 3 events of 3 in the guide.'))
         db.session.commit()
         self.game(2, 1)
-        with patch.object(sports_match, 'match_league', side_effect=RuntimeError('boom')), \
+        # A league's own failure is caught and named (the test below); one past the leagues
+        # still stops the run.
+        with patch('app.sports_data.link_unfinished_recordings', side_effect=RuntimeError('boom')), \
                 self.assertLogs('app.sports_match', 'ERROR'):
             with self.assertRaises(RuntimeError):
                 sports_match.run(now=NOW, pause=0)
         db.session.expire_all()
         self.assertIn('stopped with an error (RuntimeError)', db.session.get(SportsState, 1).match_note)
+        self.assertEqual(admission.active_kinds(), set())
+
+    def test_one_league_that_stops_is_named_and_the_others_still_match(self):
+        """dev/docs/BUGS.md 2026-12-07 @ 04:03:40 PM ET: one league's StaleDataError ended the
+        whole run, so every league after it went unmatched until the next run."""
+        from unittest.mock import patch
+        db.session.add(SportsState(id=1))
+        db.session.commit()
+        self.game(2, 1)
+        hockey_game = self.game(12, 11, league=self.hockey)
+        self.row('PHL Hockey', sub_title='Harborview Lightning at Ironvale Blackhawks')
+        real = sports_match.match_league
+
+        def football_fails(league_id, *a, **kw):
+            if league_id == self.football.id:
+                raise RuntimeError('boom')
+            return real(league_id, *a, **kw)
+
+        with patch.object(sports_match, 'match_league', side_effect=football_fails), \
+                self.assertLogs('app.sports_match', 'ERROR'):
+            note = self.run_match()
+        self.assertIn('1 league stopped with an error', note)
+        self.assertIn('Pretend Football League (RuntimeError)', note)
+        self.assertEqual(len(self.matches(hockey_game)), 1)
         self.assertEqual(admission.active_kinds(), set())
 
     def test_a_run_names_what_it_found(self):
