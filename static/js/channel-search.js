@@ -1420,15 +1420,12 @@
   function dupBadge(row) {
     if (!row.dup) return '';
     const d = row.dup;
-    const shown = (d.others || []).slice(0, 4);
-    const more = (d.others || []).length > shown.length
-      ? `\n  + ${d.others.length - shown.length} more` : '';
-    // A copy shown because its kept copy is absent has no copies hidden: none of them folds.
-    const hidden = d.others_hidden && !d.kept_absent
-      ? '\n\nSome of them are hidden right now because "Show duplicates" is off.' : '';
+    const shown = d.others || [];
+    // `others_hidden` counts the copies the server's short list left out, nothing else.
+    const more = d.others_hidden ? `\n  + ${nf(d.others_hidden)} more` : '';
     const tip = `Duplicate stream.\n${d.count} channels ${dupKeyClause(d)}. The other` +
       `${d.count === 2 ? '' : 's'}:\n` +
-      shown.map((c) => `  ${c.name}   (${c.category || 'no category'})`).join('\n') + more + hidden +
+      shown.map((c) => `  ${c.name}   (${c.category || 'no category'})`).join('\n') + more +
       (d.kept_absent ? `\n\n${keptAbsentNote(d)}` : '') +
       '\n\nClick to see just that cluster. A "Your search" button appears so you can return.';
     return `<span class="badge b-warn" data-act="dup-badge" data-id="${row.id}" data-tip="${tipAttr(tip)}">DUP &times;${d.count}</span>`;  // icon-ok: a multiplication sign, not an icon
@@ -3167,8 +3164,10 @@
     const context = state.addToGroup;
     const ruleCtx = state.rule;
     const outcatCtx = state.outcat;
+    const replaceCtx = state.replaceRec;
     parseState(params);
     state.outcat = outcatCtx;
+    state.replaceRec = replaceCtx;
     state.addToGroup = context;
     // Loading a saved search is a natural way to build a rule's search, so the rule errand
     // survives it too.
@@ -3508,6 +3507,7 @@
      asking for different counts, must not make it read as edited - and the action
      context is an errand rather than part of the search. */
   const IDENTITY_SKIP = ['page', 'per_page', 'facets', 'add_to_group', 'replace_rec', 'rule', 'outcat'];
+  const SAVED_SKIP = ['page', 'add_to_group', 'replace_rec', 'rule', 'outcat'];
   function paramsKey(params) {
     const p = new URLSearchParams(params || '');
     IDENTITY_SKIP.forEach((k) => p.delete(k));
@@ -3684,8 +3684,13 @@
     // Saving over the same name is how the "edited" badge is answered, so it
     // overwrites - but it says which of the two it did, because a silent
     // overwrite of somebody else's search is the failure mode here.
-    if (existing) existing.params = snapshot();
-    else savedSearches.push({ name, params: snapshot(), is_default: false });
+    // The search only: the page it was on and the errand it was opened for are not part
+    // of it, and a default search would replay them on every visit.
+    const kept = toParams();
+    SAVED_SKIP.forEach((k) => kept.delete(k));
+    const params = kept.toString();
+    if (existing) existing.params = params;
+    else savedSearches.push({ name, params, is_default: false });
     loadedSaved = name;
     persistSaved(() => {
       // Undo exactly what was just done above, so a failed persist can't leave the
@@ -4294,10 +4299,13 @@
      rule rather than one per arrangement. */
   function toggleStanding(key) {
     if (state.standing.has(key)) state.standing.delete(key); else state.standing.add(key);
+    // Chosen here, as a URL `standing=` is: a flip of the grain keeps it.
+    state.standingExplicit = true;
     applyNow();
   }
   function resetStanding() {
     state.standing = new Set(defaultStandingFor());
+    state.standingExplicit = false;
     applyNow();
   }
 
@@ -5852,6 +5860,8 @@
     const item = e.target.closest('.col-item');
     if (!item || !dragKey) return;
     e.preventDefault();
+    // Dropped on itself: nothing moves (indexOf below would be -1).
+    if (item.dataset.col === dragKey) { dragKey = null; return; }
     const cs = colState();
     const order = cs.order.filter((k) => k !== dragKey);
     order.splice(order.indexOf(item.dataset.col), 0, dragKey);
@@ -5933,6 +5943,8 @@
       applyNow(false);
     } catch (err) {
       showToast(err.message || 'Could not add every channel. Try again.', { type: 'error' });
+      // The ones that went through are in the guide: the rows say so.
+      applyNow(false);
     } finally {
       btn.disabled = false;
       btn.textContent = label;

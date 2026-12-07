@@ -615,6 +615,13 @@ class TableTests(_PageJs, unittest.TestCase):
         self.assertNotIn('is not in these results', self.obs['dup_badge_tip'])
         self.assertNotIn('hidden right now', tip)
 
+    def test_a_cluster_longer_than_the_tooltip_says_how_many_more(self):
+        """dev/docs/BUGS.md 2026-12-06 @ 08:38 PM: the count of copies the short list left out was read
+        as "some are hidden because Show duplicates is off", whatever that option said."""
+        tip = self.obs['big_cluster_tip']
+        self.assertIn('+ 3 more', tip)
+        self.assertNotIn('hidden right now', tip)
+
     def test_the_drill_in_turns_show_duplicates_on(self):
         """Otherwise the copies it just went to look at are the very rows that are hidden
         without it. ADDS the key rather than removing one (dev/changelog/778) - the old

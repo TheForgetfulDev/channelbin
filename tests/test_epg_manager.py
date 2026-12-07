@@ -402,5 +402,23 @@ class RouteTests(_AppCase):
         self.assertTrue(Account.query.count() >= 3)
 
 
+class UseBetterDayBasisTests(RouteTests):
+    def test_use_better_judges_reach_by_the_local_day_as_the_page_does(self):
+        """dev/docs/BUGS.md 2026-12-06 @ 08:38 PM: the route judged reach by the UTC day, so a channel the
+        page listed (two sources ending on different local days, one UTC day) was skipped."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        card = AccountScorecard(self.acc.id, [], None, [])
+        with mock.patch('app.epg_scorecard.account_scorecard', return_value=card) as asked, \
+                mock.patch('app.routes.epg_manager.get_display_tz',
+                           return_value=ZoneInfo('America/New_York')):
+            self.client.post(f'/api/epg-manager/accounts/{self.acc.id}/use-better',
+                             json={'source_id': self.second.id, 'channel_ids': [self.ch.id]})
+        day_of = asked.call_args.kwargs.get('day_of')
+        self.assertIsNotNone(day_of, 'no day basis handed over: the scorecard falls back to UTC days')
+        # 03:00 UTC on the 10th is still the 9th in New York.
+        self.assertEqual(day_of(datetime(2026, 12, 10, 3, 0)), '2026-12-09')
+
+
 if __name__ == '__main__':
     unittest.main()

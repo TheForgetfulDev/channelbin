@@ -5265,9 +5265,10 @@ def _member_died(session: RelaySession, reason: str, detail: str) -> None:
         # The reaper judged an ffmpeg it read a moment ago. A play that has since gone to
         # ChannelBin's own clip, or is on its way to its card, has no channel left to fail over
         # from, and a failover beside that move would start a second clip nothing stops. One
-        # being torn down was ended by someone else.
-        if (session._failing_over or session._carding or session.own_picture or not session.live
-                or session._finishing):
+        # being torn down was ended by someone else, and one a recording is moving off its
+        # connection was killed by that move (preempt_for_account).
+        if (session._failing_over or session._moving or session._carding or session.own_picture
+                or not session.live or session._finishing):
             return
         session._failing_over = True
         _claim_stretch_end(session, reason)
@@ -5279,6 +5280,18 @@ def _member_died(session: RelaySession, reason: str, detail: str) -> None:
         if departure is not None and departure.confirmed:
             _confirm_stream_down(session, departure)
         _failover(session, reason, detail, departure)
+    except Exception as exc:                            # noqa: BLE001 - one play, never left half-moved
+        with _lock:
+            stranded = session.live and session.proc is None and not session._finishing
+        if not stranded:
+            raise
+        # _failover() had already stopped the channel: a play left live with no ffmpeg is
+        # skipped by the reaper and would hold its seat for good, so it ends by name
+        # (move_by_hand's guard).
+        log.exception('Viewer %s: moving %s off a channel that %s failed', session.id,
+                      session.label, _died_phrase(reason))
+        _finish(session, REASON_LAUNCH_FAILED,
+                detail=f'moving it to another channel failed: {mask_creds_in_text(str(exc))}')
     finally:
         with _lock:
             session._failing_over = False
@@ -5864,6 +5877,8 @@ def _put_on_screen(session: RelaySession, play: Play, cfg: dict, failed_name: st
     except FeedRefused as exc:
         if session.live:
             _finish(session, REASON_SCREEN_FAILED, detail=exc.message)
+        # _finish() announces no seat for a play that ended on its waiting screen.
+        recheck_waiting(held_only=True)
         return True
     if still:
         _make_moving_later(session, cfg, screen, held)
@@ -6059,7 +6074,12 @@ def _next_channel_or_refuse(session: RelaySession) -> None:
     full account (seat_standing, dev/changelog/1642), so a full account at the top of its answer
     means every one is full."""
     from .config import load_config
-    exclude = frozenset(session.failed_ids | {session.channel_id})
+    # Rows of a stream this play found dead are no next channel: _failover() never moves a
+    # play by hand onto one, so counting one here would stop the channel and end the play.
+    with _lock:
+        dead_ids = frozenset().union(*(session.stream_rows.get(k, frozenset())
+                                       for k in session.dead_stream_keys))
+    exclude = frozenset(session.failed_ids | dead_ids | {session.channel_id})
     play = resolve_play(session.feed_id, load_config(), exclude_ids=exclude,
                         event_id=session.event_id, viewer_id=session.id, preview=session.preview,
                         accounts=session.login_accounts)
@@ -6548,16 +6568,22 @@ def _check_waiting(session: RelaySession, proc: subprocess.Popen, now: float) ->
     asked) the play asks again on a thread of its own, so a clip made on the way never holds up
     the reaper."""
     failed = _clip_failed_reason(session)
-    rc = proc.poll()
+    with _lock:
+        # A swap (_stop_current) takes the clip down between the reaper's snapshot and here;
+        # its exit and its cleared clock are the swap's doing, never a failed clip.
+        if session.proc is not proc:
+            return
+        last_data, launched = session.last_data_mono, session.launched_mono
+        rc = proc.poll()
     if rc is not None:
         tail = read_stderr_tail(session.stderr_path)
         _finish(session, failed, detail=f'ffmpeg exited with code {rc}' + (f': {tail}' if tail else ''))
         return
-    if session.last_data_mono is None:
-        if now - session.launched_mono > CONNECT_TIMEOUT_SECONDS:
+    if last_data is None:
+        if now - launched > CONNECT_TIMEOUT_SECONDS:
             _finish(session, failed, detail='the clip sent nothing in time')
             return
-    elif now - session.last_data_mono > session.stall_timeout:
+    elif now - last_data > session.stall_timeout:
         _finish(session, failed, detail=f'no data for {session.stall_timeout:.0f}s')
         return
     if session.app is None:
@@ -6583,9 +6609,18 @@ def _recheck(session: RelaySession) -> None:
                     _recheck_showing(session)
                 elif session.on_card:
                     _recheck_card(session)
-    except Exception:                                   # noqa: BLE001 - one play's re-check, never the feed
+    except Exception as exc:                            # noqa: BLE001 - one play's re-check, never the feed
         log.exception('Viewer %s: %s could not ask again what it shows', session.id,
                       session.own_picture_name or session.label)
+        with _lock:
+            stranded = (session.live and session.proc is None and not session._finishing
+                        and not (session._failing_over or session._moving or session._carding))
+            own = session.state in OWN_PICTURE_STATES
+        if stranded:
+            # The swap had stopped its clip: never a live play with no ffmpeg, which the
+            # reaper would skip for good.
+            _finish(session, _clip_failed_reason(session) if own else REASON_LAUNCH_FAILED,
+                    detail=f'{type(exc).__name__}: {exc}')
     finally:
         with _lock:
             session._rechecking = False
@@ -6628,9 +6663,11 @@ def _recheck_locked(session: RelaySession) -> None:
             return
     elif play.fault:
         # The game is on, and listed only where the feed may not play from: what a tune-in
-        # is refused for with FEED_NO_MEMBER, so the play ends the same way.
+        # is refused for with FEED_NO_MEMBER, so the play ends the same way. As there, no
+        # alert for a login whose own accounts leave the game out, nor for a preview.
         detail = f'{play.why_none}'
-        if _finish(session, REASON_NO_MEMBER, detail=detail):
+        if (_finish(session, REASON_NO_MEMBER, detail=detail)
+                and not play.own_accounts and not session.preview):
             source = f'feed:{session.feed_id}:no-member'
             if not has_open_alert('FEED_NO_MEMBER', source):
                 create_alert('FEED_NO_MEMBER', f'IPTV output: nothing to play for {play.label}',
@@ -6977,6 +7014,8 @@ def _put_on_card(session: RelaySession, play: Play, cfg: dict, held: str = None)
     except FeedRefused as exc:
         if session.live:
             _finish(session, REASON_CARD_FAILED, detail=exc.message)
+        # _finish() announces no seat for a play that ended on its card.
+        recheck_waiting(held_only=True)
         return False
     if still:
         _make_moving_later(session, cfg, card.screen, held)

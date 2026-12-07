@@ -1102,6 +1102,10 @@ def row_changed(row_id: int) -> int:
             with feed._lock:
                 session = picture.session
                 picture.failed_ids.clear()
+                if session is not None:
+                    # ended() folds the session's own set back in: the old source's failures
+                    # are not the new one's.
+                    session.failed_ids.clear()
                 picture.event_id = None
                 picture.taken_why = ''
                 picture.yielded = False
@@ -1476,6 +1480,11 @@ class Combined:
         session = self.session
         with feed._lock:
             shape, g, big = self._shape, self.geometry, self.big
+            left = self.closed or session.combined is not self
+        if left:
+            # The play went to its card or its big picture alone while this waited its turn:
+            # what it plays now is not this combiner's to stop.
+            return
         self._stop_combiner()
         if self.closed or not session.live or session._finishing:
             return
@@ -1600,6 +1609,10 @@ class Combined:
                 if session.proc is not proc:
                     return   # already rebuilt for another reason
             want = self._want_big() or self.big_now
+            if want is None:
+                # The windows changed and the new big picture has nothing yet: the next
+                # tick builds once it does.
+                return
             if blamed:
                 self.big_gpu = False
                 name = self.big.pane.name or 'the big picture'
@@ -1678,6 +1691,7 @@ class Combined:
         reader = small.buffer.reader()
         log.info('Viewer %s: decoding its small picture (%s) %.1fs behind its newest bytes: %s', session.id,
                  small.pane.name or 'not yet named', reader.behind(), mask_creds_in_text(' '.join(cmd)))
+        path = ''
         try:
             fd, path = tempfile.mkstemp(prefix='channelbin-pip-small-', suffix='.stderr')
             os.close(fd)
@@ -1685,6 +1699,11 @@ class Combined:
                 proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                         bufsize=0)
         except OSError as exc:
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass   # best-effort cleanup of an empty spool
             log.error('Viewer %s: the small picture\'s decoder could not start: %s', session.id, exc)
             feed._note_once(session, f'The small picture could not be decoded ({exc}).')
             self.small_now = want
@@ -1933,7 +1952,9 @@ def check(session, proc, now: float, state: str) -> None:
         combined.combiner_died(proc, f'the combining ffmpeg exited with code {rc}')
     elif state == feed.STATE_STARTING:
         if now - session.launched_mono > feed.CONNECT_TIMEOUT_SECONDS:
-            combined.combiner_died(proc, 'the combining ffmpeg sent nothing in time')
+            # Never sent a byte: it died in its first seconds, whenever that was noticed.
+            combined.combiner_died(proc, 'the combining ffmpeg sent nothing in time',
+                                   worked_until=session.launched_mono)
     else:
         silent = combined.silent_for(now)
         if silent is not None and silent > session.stall_timeout:

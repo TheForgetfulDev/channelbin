@@ -2305,7 +2305,19 @@ class RelayCopyCapTests(_Relay):
 
     def _play_events(self, channel_id):
         from app.database import CHANNEL_PLAY_HEALTH_OBSERVATION, ChannelEvent
-        feed.flush_play_log()
+        # Until the log is quiet: the writer thread may hold a batch of its own, and a scope
+        # raised before its observation was written is queued again for the next batch, so
+        # one flush can read the row a moment before it is raised (seen once under a loaded
+        # suite, 2026-12-07).
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            wrote = feed.flush_play_log()
+            with feed._lock:
+                busy = bool(feed._play_queue) or feed._log_writer is not None
+            if not wrote and not busy:
+                break
+            feed._log_kick.set()
+            time.sleep(0.05)
         db.session.remove()
         return ChannelEvent.query.filter_by(channel_id=channel_id,
                                             event_type=CHANNEL_PLAY_HEALTH_OBSERVATION).all()
@@ -2786,7 +2798,8 @@ class SportsScreenRuleTests(_FeedCase):
         from app import sports_screen as ss
         proc = mock.Mock()
         proc.poll.return_value = None
-        session = mock.Mock(app=object(), recheck_due=False, _rechecking=False, live=True,
+        # The clip the reaper read is still the session's: one a swap replaced is not judged.
+        session = mock.Mock(app=object(), recheck_due=False, _rechecking=False, live=True, proc=proc,
                             last_data_mono=time.monotonic(), stall_timeout=30.0,
                             last_recheck_mono=time.monotonic() - 40, recheck_seconds=60.0,
                             screen_held=ss.HELD_CHANNELS_FAILED, up_next_number=None, pip_row_id=None)

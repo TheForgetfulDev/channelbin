@@ -353,8 +353,10 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
       });
       if (!ok) { sel.value = 'manual'; return; }
     }
-    await saved('/api/iptv-output/arrange/sort', { sort: key, dir },
+    const ok = await saved('/api/iptv-output/arrange/sort', { sort: key, dir },
       key === 'manual' ? 'The categories keep the order they had, and the arrows move them by hand.' : 'Players get the categories in the new order.');
+    // A refused save leaves the stored order: the select says that one again.
+    if (!ok && sel && sel.isConnected && was) sel.value = was;
   }
 
   // Put one of the login's differences back to Everyone's (output_arrangement.BACKS).

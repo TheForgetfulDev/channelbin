@@ -404,7 +404,11 @@ function openCreateCheckModal(opts) {
     }
   });
 
+  let sending = false;
   function submit(close) {
+    // One request per click: a second Create while the first is out is refused as a
+    // duplicate, over the first one's success.
+    if (sending) return;
     // In nameless mode there is no input to read and the server derives the job name from
     // the group, so `name` is left out of the payload entirely rather than guessed at here.
     const nameEl = body.querySelector('#cc-name');
@@ -431,7 +435,9 @@ function openCreateCheckModal(opts) {
       close();
       onDone();
     };
+    sending = true;
     send(payload).then(created).catch((err) => {
+      sending = false;
       // The tester became busy after this dialog opened: nothing was created yet.
       if (offerCheckWait(err, () => send({ ...payload, wait: true }), created)) return;
       showToast(err.message, { type: 'error' });

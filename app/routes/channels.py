@@ -291,6 +291,10 @@ def _saved_searches():
     return rows if isinstance(rows, list) else []
 
 
+#: Not part of a saved search: the page it was saved on and the errand it was opened for.
+_SAVED_SEARCH_SKIP = frozenset({'page', 'add_to_group', 'replace_rec', 'rule', 'outcat'})
+
+
 def _default_saved_search_params():
     """The query string of the saved search marked default, or '' when there is none.
 
@@ -316,8 +320,10 @@ def _default_saved_search_params():
                         row.get('name'), exc)
             return ''
         # Built from to_params(), never by re-emitting the stored text: that function is the
-        # URL contract, so a link into this search has exactly one speller.
-        return urlencode(state.to_params())
+        # URL contract, so a link into this search has exactly one speller. The page and the
+        # errand a search was saved under are not part of it (dev/changelog/1913).
+        return urlencode([(k, v) for k, v in state.to_params()
+                          if k not in _SAVED_SEARCH_SKIP])
     return ''
 
 

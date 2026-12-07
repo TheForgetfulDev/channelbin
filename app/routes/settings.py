@@ -397,8 +397,10 @@ def api_settings_field():
         if problem:
             return jsonify({'error': problem}), 400
     if path == 'channel_testing.game_check.profile_id':
-        # The select sends text: '' is the global settings, anything else a profile's id that
-        # must still exist (dev/changelog/1840).
+        # '' is the global settings, anything else a profile's id that must still exist
+        # (dev/changelog/1840). The page's select sends a numeric choice as a number.
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            value = str(value)
         if value in ('', None):
             value = None
         elif isinstance(value, str) and value.strip().isdecimal():

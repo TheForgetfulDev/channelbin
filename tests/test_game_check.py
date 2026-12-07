@@ -1741,6 +1741,11 @@ class LeaguePlanRouteTests(_Game):
         self.assertEqual(load_config()['channel_testing']['game_check']['profile_id'], self.pid)
         self.assertEqual(save('999').status_code, 400)
         self.assertEqual(save('quick').status_code, 400)
+        # The page's select sends a numeric choice as a number (dev/docs/BUGS.md 2026-12-06 @ 08:38 PM).
+        self.assertEqual(save('').status_code, 200)
+        self.assertEqual(save(self.pid).status_code, 200)
+        self.assertEqual(load_config()['channel_testing']['game_check']['profile_id'], self.pid)
+        self.assertEqual(save(True).status_code, 400)
         self.assertEqual(save('').status_code, 200)
         self.assertIsNone(load_config()['channel_testing']['game_check']['profile_id'])
 

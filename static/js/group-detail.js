@@ -3357,7 +3357,9 @@
   // Each block is its own request - the strategy, the pinned lock, the warnings, the
   // schedule and the profile are five different endpoints, and one failing must not
   // silently swallow the others.
+  let settingsSaving = false;
   function saveSettings(body, close, gdSched) {
+    if (settingsSaving) return;   // one save per click
     const reqs = [];
     if (G.hasChannel && body.querySelector('#gd-fmt-block')) {
       // Pinning is ONE request: /format sets the `manual` strategy along with the lock,
@@ -3449,9 +3451,10 @@
         }));
       }
     }
+    settingsSaving = true;
     Promise.all(reqs)
       .then(() => { close(); reloading = true; location.reload(); })
-      .catch(e => showToast(e.message || 'Could not save settings.', { type: 'error' }));
+      .catch((e) => { settingsSaving = false; showToast(e.message || 'Could not save settings.', { type: 'error' }); });
   }
 
   // ── Row + page actions ────────────────────────────────────────────────────
@@ -3733,7 +3736,7 @@
         // it, and drop the schedule" - the opposite of what Cancel says.
         const nextRun = (G.schedule && G.schedule.next_run_et) || 'time unknown';
         buildModal({
-          title: `Run ${escHtml(G.jobName || 'this health check')} now`,
+          title: `Run ${G.jobName || 'this health check'} now`,
           body: `<p>This check is scheduled to run again at <strong>${escHtml(nextRun)}</strong>. ` +
                 'Running it now does not change that unless you say so.</p>',
           footer: [

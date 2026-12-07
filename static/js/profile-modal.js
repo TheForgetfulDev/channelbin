@@ -504,11 +504,15 @@ function openProfileModal(opts) {
     return out;
   };
 
+  let saving = false;
   function submit(close) {
+    // One request per click: a second Add while the first is out makes a second profile.
+    if (saving) return;
     const current = read();
     const error = pmValidate(fields, current);
     if (error) { showToast(error, { type: 'error' }); return; }
     const name = pmPayload(fields, current).name;
+    saving = true;
     jsonFetch(opts.submitUrl, {
       method: opts.method,
       body: JSON.stringify(payload(current)),
@@ -527,7 +531,7 @@ function openProfileModal(opts) {
       showToast(`Profile "${name}" saved.`);
       close();
       onDone();
-    }).catch((err) => showToast(err.message, { type: 'error' }));
+    }).catch((err) => showToast(err.message, { type: 'error' })).finally(() => { saving = false; });
   }
 
   const modal = buildModal({

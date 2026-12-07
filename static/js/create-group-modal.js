@@ -117,7 +117,7 @@ function openCreateGroupModal(opts) {
     if (!known.length) {
       return { html: '<div class="notice notice-warn notice-act"><div><strong>None of these channels has a ' +
         'measured resolution or frame rate.</strong><p>Nothing can be checked for you: the group would be ' +
-        'created on trust, and a feed that turns out not to match gets disabled the first time it is tested.</p>' +
+        'created on trust, and a feed that turns out not to match is skipped while it does not. Nothing is switched off.</p>' +
         `<p>Running the check first takes a few minutes and tells you which of these ${survivors.length} ` +
         'channels actually belong together.</p></div>' +
         '<button class="btn btn-sm" data-cg="run-check">Run it now</button></div>', block: null };
@@ -128,7 +128,7 @@ function openCreateGroupModal(opts) {
     if (keys.length > 1) {
       return { html: `<div class="notice notice-bad"><strong>${keys.length} different formats among these ` +
         `channels.</strong> ${bad} channel${bad === 1 ? ' does' : 's do'} not match. Remove ${bad === 1 ? 'it' : 'them'} ` +
-        'below, or create the group anyway and they will be added but automatically taken out of failover.' +
+        'below, or create the group anyway: they are added, and skipped while they do not match. Nothing is switched off.' +
         `<p>Compared against <strong>${escHtml(fmtLabel(refKey))}</strong>, the format of ` +
         `<strong>${escHtml(ref.name)}</strong> - the highest-scored channel that has been tested. That is the ` +
         'feed a recording would start on, so it is the one the rest of the group has to match.</p></div>',
@@ -217,8 +217,8 @@ function openCreateGroupModal(opts) {
           'channel that has been tested. Every other channel is compared against this one.">reference</span>';
       } else if (bad) {
         flag = '<span class="pr-flag pr-nomatch tip-plain" data-tip="Does not match.&#10;This feed reports a ' +
-          'different resolution or frame rate than the reference, so failover onto it produces a file that ' +
-          'will not play cleanly.">does not match</span>';
+          'different resolution or frame rate than the reference, so it is skipped while it does not ' +
+          'match.">does not match</span>';
       } else if (isKept && !k) {
         flag = '<span class="pr-flag pr-untested tip-plain" data-tip="Never tested.&#10;No health check has ' +
           'measured this feed, so nothing can be compared. It is being taken on trust.">never tested</span>';
@@ -425,6 +425,8 @@ function openCreateGroupModal(opts) {
     });
   }
 
+  let creating = false;
+
   function confirmMismatch(onYes) {
     const n = mismatchCount;
     const outcome = 'They stay in the group, and the format lock filters them out whenever ChannelBin ' +
@@ -466,7 +468,11 @@ function openCreateGroupModal(opts) {
     footer: [
       { label: 'Cancel', class: 'btn', onClick: (c) => c() },
       { label: 'Create the copy', class: 'btn btn-primary', onClick: (close) => {
-        const submit = (allow) => post(allow)
+        const submit = (allow) => {
+          // One request per click: a second while the first is out is refused as a duplicate.
+          if (creating) return null;
+          creating = true;
+          return post(allow).finally(() => { creating = false; })
           .then((resp) => {
             // The server owns the mismatch warning; this modal's own count only pre-empts
             // it (dev/changelog/762). If the server saw a mismatch this screen did not -
@@ -475,6 +481,7 @@ function openCreateGroupModal(opts) {
             showToast(createdMessage(resp)); close(); onDone(resp);
           })
           .catch(err => showToast(err.message, { type: 'error' }));
+        };
         if (mismatchCount) { confirmMismatch(() => submit(true)); return false; }
         submit(false);
         return false;

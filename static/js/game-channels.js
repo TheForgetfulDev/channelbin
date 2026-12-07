@@ -138,8 +138,8 @@ function gcAnswer(a) {
 function gcMarks(a) {
   const m = {};
   const add = (id, html) => { if (id != null) m[id] = (m[id] || '') + html; };
-  if (a && a.record.channel) add(a.record.channel.id, '<span class="badge b-sched tip-plain" data-tip="If the game started now, a recording would start on this channel.">A recording would start here</span>');
-  if (a && a.play.channel) add(a.play.channel.id, '<span class="badge b-auto tip-plain" data-tip="If the game started now, its sports channel on your IPTV output would play this channel.">Its sports channel would play this</span>');
+  if (a && a.record.channel) add(a.record.channel.id, `<span class="badge b-sched tip-plain" data-tip="If the ${escHtml(a.one || 'game')} started now, a recording would start on this channel.">A recording would start here</span>`);
+  if (a && a.play.channel) add(a.play.channel.id, `<span class="badge b-auto tip-plain" data-tip="If the ${escHtml(a.one || 'game')} started now, its sports channel on your IPTV output would play this channel.">Its sports channel would play this</span>`);
   return m;
 }
 

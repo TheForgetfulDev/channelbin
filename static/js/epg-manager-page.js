@@ -802,13 +802,15 @@
     const q = simQuery();
     const cur = STATE.similar.get(q);
     if (!cur || cur.loading || cur.pagesLoaded >= cur.pages) { STATE.simShown += SIM_STEP; render(); return; }
+    if (cur.fetching) return;   // a second click would append the same page twice
+    cur.fetching = true;
     const p = new URLSearchParams(q);
     p.set('page', cur.pagesLoaded + 1);
     jsonFetch(`/api/epg-manager/similar?${p}`).then((d) => {
       cur.clusters = cur.clusters.concat(d.clusters);
       cur.pagesLoaded += 1;
       STATE.simShown += SIM_STEP;
-    }).catch((e) => showToast(e.message, { type: 'error' })).then(render);
+    }).catch((e) => showToast(e.message, { type: 'error' })).then(() => { cur.fetching = false; render(); });
   }
 
   function clusterHtml(c) {
@@ -947,9 +949,27 @@
 
   // A following account that moves or stops a source its provider's list placed gets its own
   // order (DESIGN-epg-sources.md §15.3). The server refuses with `confirm_required`; the
-  // preview already showed that sentence, so the confirm it answered is sent with the request.
+  // preview's dialog carries that sentence, and `confirm` is sent only when it did. A preview
+  // that failed, or an order that changed since, gets the refusal and asks then.
   function post(url, body) {
     return jsonFetch(url, { method: 'POST', body: JSON.stringify(body || {}) });
+  }
+
+  function postOwnOrder(url, body) {
+    return post(url, body).catch((e) => {
+      const need = e && e.data && e.data.confirm_required;
+      if (!need) throw e;
+      hideToast();
+      return confirmModal({
+        title: 'Give this account its own order?',
+        message: need.message,
+        consequence: 'The account page can follow the provider\'s order again.',
+        confirmLabel: 'Continue',
+      }).then((ok) => {
+        if (!ok) { const stop = new Error(''); stop.cancelled = true; throw stop; }
+        return post(url, { ...body, confirm: true });
+      });
+    });
   }
 
   // The server's preview of an order change, then the confirm that leads with its verdict.
@@ -963,7 +983,7 @@
         consequence: pv.own_order ? `${pv.own_order} The account page can follow the provider's order again.` : '',
         confirmLabel,
         danger,
-      }).then((ok) => (ok ? { confirm: true } : null));
+      }).then((ok) => (ok ? (pv.own_order ? { confirm: true } : {}) : null));
     });
   }
 
@@ -1000,7 +1020,7 @@
       }).then((extra) => {
         if (!extra) return null;
         showToast('Moving the source and re-deciding each channel\'s guide...', { durationMs: 60000 });
-        return post(`/api/accounts/${a.id}/epg-sources/${sid}/move`, { direction: dir, ...extra })
+        return postOwnOrder(`/api/accounts/${a.id}/epg-sources/${sid}/move`, { direction: dir, ...extra })
           .then((res) => { hideToast(); showToastAfterLoad(res.message); location.reload(); });
       }).catch((e) => { hideToast(); failed(e); });
     }
@@ -1013,7 +1033,7 @@
       }).then((extra) => {
         if (!extra) return null;
         showToast('Stopping the source and re-deciding each channel\'s guide...', { durationMs: 60000 });
-        return post(`/api/accounts/${aid}/epg-sources/${sid}/stop-using`, extra)
+        return postOwnOrder(`/api/accounts/${aid}/epg-sources/${sid}/stop-using`, extra)
           .then((res) => { hideToast(); showToastAfterLoad(res.message); location.reload(); });
       }).catch((e) => { hideToast(); failed(e); });
     }
@@ -1058,10 +1078,22 @@
           showToast(`Accepting ${n(picks.length)} name matches...`, { durationMs: 120000 });
           const chunks = [];
           for (let i = 0; i < picks.length; i += 500) chunks.push(picks.slice(i, i + 500));
+          // A chunk already saved stays saved, so a later failure still reports the count
+          // and reloads (as the review page's own loop does).
           let accepted = 0;
-          return chunks.reduce((pr, chunk) => pr.then(() => post(`/api/epg-sources/${f.source_id}/name-matches/accept`, { picks: chunk })
-            .then((res) => { accepted += res.accepted || 0; })), Promise.resolve())
-            .then(() => { hideToast(); return done({ message: `Accepted ${counted(accepted, 'name match', 'name matches')}.` }); });
+          let stale = 0;
+          let stopped = null;
+          return chunks.reduce((pr, chunk) => pr.then(() => (stopped ? null : post(`/api/epg-sources/${f.source_id}/name-matches/accept`, { picks: chunk })
+            .then((res) => { accepted += res.accepted || 0; stale += res.stale || 0; })
+            .catch((e) => { stopped = (e && e.message) || 'Request failed.'; }))), Promise.resolve())
+            .then(() => {
+              hideToast();
+              const parts = [`Accepted ${counted(accepted, 'name match', 'name matches')}.`];
+              if (stale) parts.push(`${n(stale)} ${stale === 1 ? 'was' : 'were'} no longer proposed and ${stale === 1 ? 'was' : 'were'} left alone.`);
+              if (stopped) parts.push(`Stopped before the rest: ${stopped}`);
+              showToast(parts.join(' '), { type: stopped ? 'error' : undefined, durationMs: 10000 });
+              return reloadScope();
+            });
         });
       }).catch((e) => { hideToast(); failed(e); });
     }

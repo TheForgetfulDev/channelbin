@@ -193,7 +193,10 @@
   // Each block is its own request - the profile, the pacing, the offset, the notes and the
   // guide-check enrollment are five different endpoints, and one failing must not silently swallow the
   // others. Only what actually changed is sent.
+  let settingsSaving = false;
   function saveSettings(body, close) {
+    // One save at a time: the guide-check route is a flip, so a second click would undo it.
+    if (settingsSaving) return;
     const profileRaw = body.querySelector('#cd-profile').value;
     const profileId = profileRaw === '' ? null : Number(profileRaw);
     const adjustment = Math.max(-100, Math.min(100, Number(body.querySelector('#cd-adjust').value) || 0));
@@ -236,7 +239,9 @@
     }
 
     if (!reqs.length) { close(); return; }
+    settingsSaving = true;
     Promise.all(reqs)
+      .finally(() => { settingsSaving = false; })
       .then(() => {
         close();
         renderSettingsBar();
@@ -404,7 +409,7 @@
         const visibleAgain = st.epg_gap
           ? 'Channel is visible again. Its guide data returns at the next sync.'
           : 'Channel is visible again.';
-        showToast(st.label || (override === true ? 'Channel hidden.' : visibleAgain));
+        showToastAfterLoad(st.label || (override === true ? 'Channel hidden.' : visibleAgain));
         location.reload();
       })
       .catch((e) => showActionError(e.message || 'Could not change this channel.'));
@@ -720,8 +725,9 @@
     if (!src) return;
     // .cd-sheet-row, not guide.css's .guide-sheet-row: guide.css is only loaded when this
     // channel has EPG data, and these actions exist on every channel.
-    const rows = Array.from(src.querySelectorAll('.menu-item')).map(b =>
-      `<button type="button" class="cd-sheet-row" data-sheet-act="${b.dataset.act}">${b.innerHTML}</button>`
+    const items = Array.from(src.querySelectorAll('.menu-item'));
+    const rows = items.map((b, i) =>
+      `<button type="button" class="cd-sheet-row" data-sheet-act="${b.dataset.act}" data-sheet-i="${i}">${b.innerHTML}</button>`
     ).join('');
     // buildModal already renders as a bottom sheet at phone widths (style.css 9.6), and the
     // bar that opens this is phone-only, so no panel variant is needed.
@@ -732,7 +738,8 @@
       // Closed before dispatching: several of these open a modal of their own, and stacking
       // one on top of the sheet leaves two overlays and two backdrops.
       sheet.closeModal();
-      pageAction(row.dataset.sheetAct, row);
+      // The menu's own item, not the copy: an action reads its data attributes (data-override).
+      pageAction(row.dataset.sheetAct, items[Number(row.dataset.sheetI)] || row);
     });
   }
 

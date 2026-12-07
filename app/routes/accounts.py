@@ -2730,7 +2730,8 @@ def _shared_row_view(finding, account_names, source_names, tz, h24) -> dict:
 
 def _review_picks(data) -> list[tuple[int, str]]:
     picks = []
-    for p in data.get('picks') or []:
+    raw = data.get('picks')
+    for p in raw if isinstance(raw, list) else []:
         try:
             picks.append((int(p['channel_id']), str(p['xml_id'])))
         except (KeyError, TypeError, ValueError):
@@ -2834,7 +2835,8 @@ def propose_again_api(source_id):
     if err:
         return err
     ids = []
-    for cid in (request.get_json(silent=True) or {}).get('channel_ids') or []:
+    raw = (request.get_json(silent=True) or {}).get('channel_ids')
+    for cid in raw if isinstance(raw, list) else []:
         try:
             ids.append(int(cid))
         except (TypeError, ValueError):

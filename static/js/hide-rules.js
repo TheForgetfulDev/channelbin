@@ -368,6 +368,7 @@ function wireFormInputs(onChange) {
   patternInput.addEventListener('input', (e) => {
     formState.pattern = e.target.value;
     formState.confirmed = false;
+    previewSeq += 1;   // an answer for the pattern before this one is stale now
     clearTimeout(previewTimer);
     document.getElementById('rf-preview').innerHTML = '<span class="preview-spin"></span><span class="preview-hint">Checking...</span>';
     previewTimer = setTimeout(onChange, 300);
@@ -442,6 +443,7 @@ function duplicateRuleExists() {
 
 function openPatternForm(existingRule, opts) {
   opts = opts || {};
+  previewSeq += 1;   // a late answer for the form before this one draws nowhere
   formState = existingRule
     ? { editingId: existingRule.id, target: existingRule.target, account_id: existingRule.account_id, pattern: existingRule.pattern, confirmed: false }
     : { editingId: null, target: opts.target || 'name_glob',

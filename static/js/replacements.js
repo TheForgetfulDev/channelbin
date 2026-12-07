@@ -302,6 +302,7 @@
       fetch(`/api/channels/search?${p.toString()}`).then((r) => r.json()).then((d) => {
         if (mine !== seq) return;
         found = (d.success && d.rows ? d.rows : []).filter((r) => r.id !== cid && r.kind !== 'group');
+        choice = null;   // the new list shows nothing ticked
         list.innerHTML = found.length ? found.map((r) => `<li><label><input type="radio" name="rs-pick" value="${r.id}">
           <span>${escHtml(r.name)} <span class="text-faint small">${escHtml((r.account && r.account.name) || '')}</span></span></label></li>`).join('')
           : '<li class="text-faint small">No channel matches.</li>';
