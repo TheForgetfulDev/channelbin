@@ -5,6 +5,63 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.58.0 - 2026-12-07
+
+A health check started while another one runs can now wait its turn, a game's health check
+reaches a game that is already over, and a long list of fixes across the IPTV output, picture in
+picture, the TV Guide and Settings.
+
+**Added**
+
+- Starting a health check while another one runs offers "Wait and run it after" instead of saying
+  no. The check waits in line and starts by itself when the tester is free, first come first
+  served. A waiting check shows on its own page and at the top of Jobs, with Cancel run.
+- A game's health check can stop when it has checked all eligible channels.
+- A game that is over can be checked again, on the channels that carried it when it started.
+
+**Changed**
+
+- A game that is over keeps its health bar, quality badge and best health, over the channels that
+  carried it at its start, instead of losing them when its last listing ends.
+- A game's check page shows how far its check was set to go under the Summary bar, instead of the
+  check's whole write-up.
+
+**Fixed**
+
+- Three ways a health check could end up never running with nothing saying so.
+- Channel logos show on a ChannelBin served over https with no mixed-content warnings, including
+  logos a provider serves from a bare IP address: pages now load every logo through ChannelBin's
+  own address.
+- A health check calls a screenshot solid color only when nearly all of the full-size picture, in
+  color, is one color. It was judged on a small gray copy and flagged real pictures.
+- The Search page opens faster: counting missing and hidden channels took most of its load time.
+- An IPTV output play could be left live with no stream behind it after an unexpected error, and a
+  connection given back when a channel's card or waiting screen failed to start went unannounced.
+- Picture in picture: a combiner that never sent anything no longer restarts forever, a queued
+  rebuild no longer cuts the channel card's clip, and a changed picture no longer keeps the old
+  source's failed channels.
+- An IPTV output login sent to channels outside its own accounts, a waiting play ended for its
+  login's own accounts, and a preview no longer raise a "nothing to play" alert.
+- A recording that gives up after a stall no longer counts a refused login as possibly the
+  stream's fault.
+- A game's health check that met a deleted channel skipped every other channel on that account.
+- Deleting an account could leave a "kept off games" answer on a channel that no longer exists.
+- A channel group's check tallies missed a test that ran on another account's copy of a channel.
+- Saving Settings could switch the MCP server on or change its key or scope. Only the AI MCP page
+  can now.
+- Settings' Game check profile choice could never be saved.
+- EPG Manager's Use button for a source judged the source's reach by the UTC day and skipped
+  channels the page had listed.
+- The record dialog could schedule a recording twice on a double click, and show a late answer on
+  the next program.
+- TV Guide tooltips showed escaped characters.
+- On a phone, Hide channel in the channel page's menu did nothing, and the toast after hiding or
+  showing a channel was lost.
+- A write request whose body was not a JSON object answered with a server error instead of a
+  plain refusal.
+- About thirty smaller fixes in channel search, the TV Guide, EPG Manager, picture in picture and
+  the IPTV output.
+
 ## 0.57.0 - 2026-12-05
 
 ChannelBin now treats one IPTV provider's stream as one channel, whichever of your accounts
