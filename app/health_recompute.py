@@ -179,13 +179,22 @@ def _stored_weight(breakdown, fallback):
     return fallback
 
 
-def _test_label(test):
-    """How a ChannelTest is named to a human - in the ledger, a confirm dialog and an event."""
-    from .tz_utils import format_local
-    label = f'Health check on {format_local(test.test_started_at)}'
+def _test_label(test, clock=None):
+    """How a ChannelTest is named to a human - in the ledger, a confirm dialog and an event.
+    `clock` formats the time; a per-row caller passes one built once (_clock())."""
+    label = f'Health check on {(clock or _clock())(test.test_started_at)}'
     if test.quality_score is not None:
         label += f' (scored {test.quality_score}/100)'
     return label
+
+
+def _clock():
+    """format_local with the display timezone and clock format read once, for a loop over
+    rows: unbound, each call reads the config twice (dev/changelog/1943 measured 5,517 reads in
+    one account delete's score replays)."""
+    from .tz_utils import format_local, get_display_tz, is_24h
+    tz, h24 = get_display_tz(), is_24h()
+    return lambda dt: format_local(dt, tz=tz, h24=h24)
 
 
 def _chain(channel_id, through_links):
@@ -257,7 +266,7 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
                            CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
                            CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION)
     from .stream_outcome import reaches_copies
-    from .tz_utils import format_local
+    format_local = _clock()
 
     chain = _chain(channel_id, through_links)
     own_ids = [channel_id] + [c[0] for c in chain]
@@ -282,7 +291,8 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
         weight = _stored_weight(breakdown, observation_weight(t.duration_seconds, cfg))
         obs.append(Observation(
             SOURCE_TEST, t.id, t.test_started_at, t.quality_score, weight,
-            _test_label(t), (SOURCE_TEST, t.id) in excluded, t.channel_id, t.scope))
+            _test_label(t, format_local), (SOURCE_TEST, t.id) in excluded, t.channel_id,
+            t.scope))
 
     # Either column alone is enough: the correction can exist on a row whose primary
     # observation was never written (its channel had already been re-observed by the time
@@ -644,6 +654,23 @@ def raise_scope(kind, source_id, scope, cfg):
         recompute_copies(channel, cfg, 'a failure on another copy of this stream was confirmed '
                                        'as the stream\'s on a second account')
     return channel
+
+
+def settle_owed_after_request(logger) -> None:
+    """A request that moved the duplicate fold may have queued score replays for streams that
+    gained or lost a copy (duplicate_streams._queue_rescores flags `g`). They run once the
+    request's own commit is in - after the response is built (app/__init__.py), or at the end
+    of a long job's body (app/long_jobs.py) - and never fail it: a row left queued is replayed
+    by the next sync or the next start (dev/changelog/1883)."""
+    from flask import g
+    from . import db
+    if g.pop('health_rescore_queued', False):
+        try:
+            settle_stream_changes()
+        except Exception:  # noqa: BLE001 - the request's own work is already committed
+            db.session.rollback()
+            logger.exception('Health scores: the recompute owed after a change of copies '
+                             'failed and stays queued for the next sync or start')
 
 
 def settle_stream_changes(cfg=None, resumed: bool = False) -> int:

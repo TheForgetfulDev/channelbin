@@ -5,7 +5,8 @@ from urllib.parse import urlsplit
 from flask import (Blueprint, render_template, request, redirect, url_for, flash, current_app,
                    abort, jsonify)
 
-from .. import channel_avoids, channel_hiding, db, duplicate_streams, pip_channels
+from .. import admission, channel_avoids, channel_hiding, db, duplicate_streams, pip_channels
+from ..long_jobs import long_job
 from ..accounts import (NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_MPEGTS_LIVE,
                         coerce_normalization_mode, global_normalization_mode,
                         norm_mode_example, norm_mode_label, normalize_url_with_mode,
@@ -1385,6 +1386,7 @@ def renormalize_urls_api(account_id):
 
 
 @accounts_bp.route('/api/accounts/<int:account_id>', methods=['DELETE'])
+@long_job('Deleting the account')
 def delete_account_api(account_id):
     account, err = _json_account(account_id)
     if err:
@@ -2158,6 +2160,7 @@ def save_epg_source_api(account_id, source_id):
 
 @accounts_bp.route('/api/accounts/<int:account_id>/epg-sources/<int:source_id>',
                    methods=['DELETE'])
+@long_job('Deleting the EPG source', kind=admission.KIND_EPG_CHANGE)
 def delete_epg_source_api(account_id, source_id):
     """Delete a url source (§9.5): its listings, directory, keys and jobs, and every
     channel it was the guide for moves to its next source. Refused while it is being
@@ -2209,6 +2212,7 @@ def refresh_epg_source_api(account_id, source_id):
 
 @accounts_bp.route('/api/accounts/<int:account_id>/epg-sources/<int:source_id>/stop-using',
                    methods=['POST'])
+@long_job('Stopping the EPG source on this account', kind=admission.KIND_EPG_CHANGE)
 def stop_using_epg_source_api(account_id, source_id):
     """Stop reading a source (§3). Offered for the provider's guide; a url source is
     deleted instead, since nothing else can read it yet."""
@@ -2269,6 +2273,7 @@ def use_epg_source_again_api(account_id, source_id):
 
 @accounts_bp.route('/api/accounts/<int:account_id>/epg-sources/<int:source_id>/move',
                    methods=['POST'])
+@long_job('Moving the EPG source', kind=admission.KIND_EPG_CHANGE)
 def move_epg_source_api(account_id, source_id):
     """Body {direction: 'up' | 'down'}: one place in the account's priority order
     (DESIGN-epg-sources.md §5.2). Every channel's guide is re-decided from listings already
@@ -2317,6 +2322,7 @@ def _preview_answer(trial):
 
 
 @accounts_bp.route('/api/accounts/<int:account_id>/epg-sources/<int:source_id>/move-preview')
+@long_job('Working out what this changes')
 def move_epg_source_preview_api(account_id, source_id):
     """What Move up / Move down would change (?direction=up|down). Reads only."""
     _account, err = _json_account(account_id)
@@ -2329,6 +2335,7 @@ def move_epg_source_preview_api(account_id, source_id):
 
 
 @accounts_bp.route('/api/accounts/<int:account_id>/epg-sources/<int:source_id>/stop-using-preview')
+@long_job('Working out what this changes')
 def stop_using_epg_source_preview_api(account_id, source_id):
     """What Stop using would change. Reads only."""
     _account, err = _json_account(account_id)
@@ -2337,7 +2344,20 @@ def stop_using_epg_source_preview_api(account_id, source_id):
     return _preview_answer(stop_trial(account_id, source_id))
 
 
+@accounts_bp.route('/api/accounts/<int:account_id>/epg-sources/<int:source_id>/delete-preview')
+@long_job('Working out what this changes')
+def delete_epg_source_preview_api(account_id, source_id):
+    """What Delete source would change for every account reading it (dev/changelog/1945).
+    Reads only."""
+    _account, _source, err = _json_owned_source(account_id, source_id)
+    if err:
+        return err
+    from ..epg_sources import delete_trial
+    return _preview_answer(delete_trial(source_id))
+
+
 @accounts_bp.route('/api/accounts/<int:account_id>/epg-order/follow-preview')
+@long_job('Working out what this changes')
 def follow_provider_order_preview_api(account_id):
     """What "Follow <provider>'s order again" would change. Reads only."""
     _account, err = _json_account(account_id)
@@ -2357,6 +2377,7 @@ def _own_order_refusal(exc):
 
 
 @accounts_bp.route('/api/accounts/<int:account_id>/epg-order/follow', methods=['POST'])
+@long_job("Following the provider's EPG order", kind=admission.KIND_EPG_CHANGE)
 def follow_provider_order_api(account_id):
     """"Follow <provider>'s order again" (§15.3): the provider's list re-applied, any of
     its sources this account dropped read again, the account's own sources after."""
@@ -2389,6 +2410,7 @@ def _switched_sentence(n: int) -> str:
 
 @accounts_bp.route('/api/accounts/<int:account_id>/epg-sources/<int:source_id>/move-to-provider',
                    methods=['POST'])
+@long_job('Moving the EPG source to the provider', kind=admission.KIND_EPG_CHANGE)
 def move_epg_source_to_provider_api(account_id, source_id):
     """"Move to <provider>" (§15.4): this account's url source becomes its provider's and
     every account on the provider reads it, with what the database holds copied at once.

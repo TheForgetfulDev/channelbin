@@ -387,6 +387,7 @@ def reset_module_globals():
     import app.accounts as accounts
     import app.connection_limits as connection_limits
     import app.admission as admission
+    import app.long_jobs as long_jobs
     import app.auth as auth
     import app.public_listener as public_listener
     import app.proxy_trust as proxy_trust
@@ -421,6 +422,8 @@ def reset_module_globals():
     # What each port heard from a reverse proxy is the readiness check's input.
     proxy_trust.reset_for_tests()
     admission.reset_for_tests()
+    # A job a test left running or finished must not answer the next module's poll.
+    long_jobs._jobs.clear()
     # A catch-up left running is a live thread into a torn-down app, and a failed one's
     # error would show as a notice on the next module's Accounts pages.
     account_stats.reset_for_tests()
@@ -783,6 +786,9 @@ class TestApp:
             # test that exercises the protection itself keeps the default and reads the
             # token through tests/support/csrf.py::csrf_token().
             self.app.config['WTF_CSRF_ENABLED'] = False
+        # A long request's body runs in the request thread, so a route test reads the answer
+        # it always read; tests/test_long_jobs.py turns this off to exercise the job itself.
+        self.app.config['LONG_JOBS_INLINE'] = True
         _assert_engines_are_sandboxed(self.app, overrides['database']['path'])
         _assert_db_backup_dir_is_sandboxed(overrides, self._tmpdir)
         self._started_scheduler = start_scheduler

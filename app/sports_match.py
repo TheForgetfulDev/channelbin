@@ -1556,7 +1556,7 @@ def _utc(when) -> str:
     return when.strftime('%Y-%m-%d %H:%M') if when else 'none'
 
 
-@retry_on_locked()
+@retry_on_locked(retry_stale=True)
 def _store_event(event_id: int, found: list, guide_start, guide_channels: int, now: datetime,
                  behind=None, covered: dict = None) -> tuple:
     """One event's matches in one commit: found rows updated or added, rows no longer found marked
@@ -1615,7 +1615,7 @@ def _store_event(event_id: int, found: list, guide_start, guide_channels: int, n
     return added, gone
 
 
-@retry_on_locked()
+@retry_on_locked(retry_stale=True)
 def _store_names(event_ids: list, found: dict, now: datetime, covered: dict = None) -> tuple:
     """A league's channel-name matches in one commit, for the events a name could still name: found
     rows updated or added by (event, channel), so a rename moves the same row and a rejection
@@ -1865,8 +1865,16 @@ def run(now: datetime = None, pause: float = PAUSE_SECONDS) -> str:
         last_run = state.last_match_at if state is not None else None
         db.session.rollback()
         totals = Counter()
+        failed = []
         for league_id in league_ids:
-            totals.update(match_league(league_id, now, pause, clock, last_run, skip_rules))
+            # One league's failure is that league's: it is logged and named in the note, and
+            # the other leagues still match (dev/docs/BUGS.md 2026-12-07 @ 04:03:40 PM).
+            try:
+                totals.update(match_league(league_id, now, pause, clock, last_run, skip_rules))
+            except Exception as exc:  # noqa: BLE001 - logged with its traceback and named
+                db.session.rollback()
+                log.exception('Sports match: league %d stopped with an error', league_id)
+                failed.append((league_id, type(exc).__name__))
         from .sports_data import ROUND_ROW_CAP, link_unfinished_recordings
         linked = link_unfinished_recordings(now)
         # Automated recordings of a game follow the time it goes by (dev/changelog/1631).
@@ -1901,6 +1909,14 @@ def run(now: datetime = None, pause: float = PAUSE_SECONDS) -> str:
         if totals['lookups']:
             note += (f' Queued {counted(totals["lookups"], "lookup")} by name for games the guide lists where '
                      f"TheSportsDB's schedule came back cut at {ROUND_ROW_CAP} games.")
+        if failed:
+            names = dict(db.session.query(SportsLeague.id, SportsLeague.name).filter(
+                SportsLeague.id.in_([i for i, _ in failed])))
+            db.session.rollback()
+            note += (f' {counted(len(failed), "league")} stopped with an error and kept the matches '
+                     f'of the run before: ' + ', '.join(f'{names.get(i, f"league {i}")} ({kind})'
+                                                         for i, kind in failed)
+                     + '. The log has the details.')
         _store_note(note, now, ran=True)
         log.info('Sports match: %s', note)
         return note

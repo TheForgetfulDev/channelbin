@@ -276,6 +276,11 @@ def _reason_expr(resolved: ResolvedRules):
         else_=null())
 
 
+#: The most rows a whole-table pass re-ranks by id (duplicate_streams.rerank() binds every id
+#: in one statement); past it the pass runs the whole-table recompute instead.
+RERANK_MAX = 5000
+
+
 def recompute(channel_ids=None, account_id=None, resolved=None) -> int:
     """Rewrite `hidden` / `hidden_reason` / `hidden_deferred` from the sources, drop the EPG
     entries of whatever is hidden afterwards, and refresh `Account.hidden_channel_count` for
@@ -289,7 +294,7 @@ def recompute(channel_ids=None, account_id=None, resolved=None) -> int:
 
     `channel_ids` scopes the pass to the channels whose inputs just moved and `account_id`
     scopes it to one account (what a sync wants, where an id list would be 12,696 long);
-    both None recomputes the whole table. Returns the number of rows the statement touched.
+    both None recomputes the whole table. Returns the number of rows whose answer moved.
 
     `resolved` is a `ResolvedRules` the caller already built - pass it only when it was
     resolved over a scope at least as wide as this call's, since a narrower resolution has
@@ -330,24 +335,38 @@ def recompute(channel_ids=None, account_id=None, resolved=None) -> int:
 
     protected = protection_expr()
     wants = _wants_hidden_expr(resolved)
+    hidden = case((and_(wants, not_(protected)), True), else_=False)
+    deferred = case((and_(wants, protected), True), else_=False)
+    reason = _reason_expr(resolved)
 
+    # Only the rows whose answer moves are written. Rewriting all 262,909 rows of the dev
+    # copy to the values they already held took 4.5 s and a 4 s commit for a rule hiding 105
+    # channels, all of it holding the write lock (dev/changelog/1946); asked of every row and
+    # written to few, the pass is still one statement over one state of the inputs.
     stmt = update(Channel).values(
-        hidden=case((and_(wants, not_(protected)), True), else_=False),
-        hidden_deferred=case((and_(wants, protected), True), else_=False),
-        hidden_reason=_reason_expr(resolved),
-    )
+        hidden=hidden, hidden_deferred=deferred, hidden_reason=reason,
+    ).where(or_(Channel.hidden.is_distinct_from(hidden),
+                Channel.hidden_deferred.is_distinct_from(deferred),
+                Channel.hidden_reason.is_distinct_from(reason)))
     if scope_terms:
         stmt = stmt.where(*scope_terms)
-    result = db.session.execute(stmt.execution_options(synchronize_session=False))
+    moved = [cid for (cid,) in db.session.execute(
+        stmt.returning(Channel.id).execution_options(synchronize_session=False))]
+    changed = len(moved)
     purge_hidden_epg(scope_terms)
     # `hidden` is the top rung of the duplicate keep rule, and this bulk write is one the
     # session's after-flush re-rank never sees. A scoped pass re-ranks its own channels'
-    # clusters; a wider one is always followed by the whole-table recompute (a sync runs
-    # it after its upserts) or runs it here.
+    # clusters. A whole-table pass re-ranks the clusters of the rows whose answer moved, an
+    # index seek each, where the whole-table recompute took 2 s (dev/changelog/1946); past
+    # RERANK_MAX rows it runs that recompute instead, since a re-rank names every id in one
+    # statement. An account's pass is always followed by the recompute (a sync runs it after
+    # its upserts).
     if channel_ids is not None:
         duplicate_streams.rerank(channel_ids)
-    elif account_id is None:
+    elif account_id is None and changed > RERANK_MAX:
         duplicate_streams.recompute()
+    elif account_id is None and changed:
+        duplicate_streams.rerank(moved)
 
     # Which accounts this pass could have moved the hidden count for, account_id's own
     # column never changes so this is exactly as safe to read after the UPDATE as before it.
@@ -360,7 +379,7 @@ def recompute(channel_ids=None, account_id=None, resolved=None) -> int:
     else:
         touched_account_ids = None   # whole table: every account
     refresh_hidden_channel_counts(touched_account_ids)
-    return result.rowcount or 0
+    return changed
 
 
 def refresh_hidden_channel_counts(account_ids=None) -> None:

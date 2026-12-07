@@ -62,6 +62,32 @@ class RetryOnLockedSemanticsTests(unittest.TestCase):
         self.assertEqual(unit(), 'done')
         self.assertEqual(calls['n'], 3)  # 2 locked + 1 success - succeeded unit not re-run
 
+    def test_a_stale_read_is_read_again_once_without_using_a_lock_attempt(self):
+        """dev/docs/BUGS.md 2026-12-07 @ 04:03:40 PM: retry_stale re-runs a unit whose rows were
+        deleted under it, once; it is not one of the lock attempts, so a stale read after the
+        last lock retry still gets its re-run and an answer, never a silent None."""
+        from sqlalchemy.orm.exc import StaleDataError
+        calls = {'n': 0}
+
+        @retry_on_locked(max_attempts=3, base_delay=0.001, retry_stale=True)
+        def unit():
+            calls['n'] += 1
+            if calls['n'] < 3:
+                raise _locked_error()
+            if calls['n'] == 3:
+                raise StaleDataError('expected to update 2 row(s); 1 were matched')
+            return 'done'
+
+        self.assertEqual(unit(), 'done')
+        self.assertEqual(calls['n'], 4)
+
+        @retry_on_locked(base_delay=0.001, retry_stale=True)
+        def twice():
+            raise StaleDataError('again')
+
+        with self.assertRaises(StaleDataError):
+            twice()
+
     def test_non_locked_operationalerror_is_not_retried(self):
         calls = {'n': 0}
 

@@ -183,6 +183,26 @@ class AccountPillTests(unittest.TestCase):
         self.assertEqual(v['rows'], boot['rows'])
         self.assertEqual(v['tiles'], boot['tiles'])
 
+    def test_a_rule_that_hides_everything_is_switched_on_after_asking(self):
+        """dev/docs/BUGS.md 2026-12-07 @ 04:03:42 PM ET: switching on a rule that hides its
+        whole scope showed the API's "Send confirm to save it anyway" as an error, and nothing
+        on the page could send `confirm`, so the rule could only be deleted and made again."""
+        v = _observe()['toggle_confirmed']
+        self.assertEqual(v['errors'], [])
+        self.assertEqual(v['title'], 'Turn on a rule that hides everything?')
+        self.assertIn('all 5 of them', v['body'])
+        self.assertNotIn('Send confirm', v['body'])
+        self.assertEqual(v['buttons'], ['Cancel', 'Turn on'])
+        self.assertEqual([c['body'] for c in v['calls']],
+                         [{'enabled': True}, {'enabled': True, 'confirm': True}])
+        self.assertTrue(v['checked'])
+
+    def test_cancelling_leaves_the_rule_off(self):
+        v = _observe()['toggle_cancelled']
+        self.assertEqual(v['errors'], [])
+        self.assertEqual(len(v['calls']), 1)
+        self.assertFalse(v['checked'])
+
     def test_matches_sorts_on_the_scoped_count(self):
         v = self._view('sorted_by_matches')
         self.assertEqual(v['asc'], ['US| *', 'UK| News', 'AR|*'])

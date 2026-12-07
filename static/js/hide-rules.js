@@ -220,12 +220,41 @@ function renderRulesSection() {
   wireSortHeaders(el, ruleSort, () => renderRulesSection());
   el.querySelectorAll('[data-act="toggle-rule"]').forEach(cb => cb.addEventListener('change', () => {
     const enabled = cb.checked;
-    jsonFetch(`${API_BASE}/${cb.dataset.id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) })
-      .then((data) => afterSave(data, enabled
-        ? `Rule turned on. Re-applying to ${nf(data.rule.match_count)} channels...`
-        : 'Rule turned off. Channels it matched may become visible again.'))
+    // Applying a rule re-checks every channel, so the switch says it is working at once
+    // rather than after the answer (dev/changelog/1946).
+    const send = (extra = {}) => {
+      showToast(enabled ? 'Turning the rule on...' : 'Turning the rule off...',
+        { type: 'busy', durationMs: 3600000 });
+      return jsonFetch(`${API_BASE}/${cb.dataset.id}`,
+        { method: 'PATCH', body: JSON.stringify({ enabled, ...extra }) });
+    };
+    const putBack = () => { cb.checked = !enabled; };   // the knob where the server has it
+    send()
       .catch((err) => {
-        cb.checked = !enabled;   // put the knob back where the server has it
+        // A rule that hides its whole scope is switched on only once the person has seen
+        // how many channels that is, as the form asks before saving one.
+        const p = err && err.status === 409 && err.data && err.data.preview;
+        if (!(enabled && p && p.hides_everything)) throw err;
+        hideToast();
+        return confirmModal({
+          title: 'Turn on a rule that hides everything?',
+          message: `This rule matches every channel in its scope, all ${nf(p.matched)} of them. Turning it on hides them all.`,
+          consequence: 'They stay on their pages, and turning the rule off shows them again.',
+          confirmLabel: 'Turn on',
+          danger: true,
+        }).then((ok) => {
+          if (!ok) { putBack(); return null; }
+          return send({ confirm: true });
+        });
+      })
+      .then((data) => {
+        if (!data) return;
+        afterSave(data, enabled
+          ? `Rule turned on. Re-applying to ${nf(data.rule.match_count)} channels...`
+          : 'Rule turned off. Channels it matched may become visible again.');
+      })
+      .catch((err) => {
+        putBack();
         showToast(err.message || 'Could not change that rule.', { type: 'error' });
       });
   }));
@@ -482,6 +511,7 @@ function trySaveForm(closeFn) {
   const payload = { target: formState.target, account_id: formState.account_id, pattern: formState.pattern };
   if (formState.confirmed) payload.confirm = true;
   const url = isEdit ? `${API_BASE}/${formState.editingId}` : API_BASE;
+  showToast('Saving the rule...', { type: 'busy', durationMs: 3600000 });
   jsonFetch(url, { method: isEdit ? 'PATCH' : 'POST', body: JSON.stringify(payload) })
     .then((data) => {
       closeFn();

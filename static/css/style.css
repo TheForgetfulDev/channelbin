@@ -722,6 +722,14 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .toast.toast-error::before { background: var(--bad); }
 .toast.toast-warning::before { background: var(--warn); }
 .toast.toast-info::before { background: var(--accent); }
+/* Work still running (util.js jsonFetch following a long job): the dot turns into a spinner
+   ring, so the toast reads as busy rather than as a result. */
+/* duplicated from .spinner - a pseudo-element cannot take the class */
+.toast.toast-busy::before {
+  width: 10px; height: 10px; background: none;
+  border: 2px solid var(--border); border-top-color: var(--accent);
+  animation: spin .6s linear infinite;
+}
 .toast a { color: var(--accent-text); text-decoration: underline; }
 
 /* ── App footer (version stamp; app_version injected app-wide) ───────── */
