@@ -1576,6 +1576,23 @@ function cancelCheckWait(url, done) {
   });
 }
 
+/* The one "run it now, and what about its schedule" question, asked before a health check
+   scheduled once for a later time is started by hand: running it early uses that schedule
+   up unless the person keeps it. `onRun(keep)` gets true for Run and keep it; Cancel runs
+   nothing. A check with any other schedule, or none, starts without this question. */
+function runCheckNowPrompt({ name, nextRun, onRun }) {
+  return buildModal({
+    title: `Run ${name || 'this health check'} now`,
+    body: `<p>This check is scheduled to run at <strong>${escHtml(nextRun || 'a time that is not known')}</strong>. ` +
+          'Running it now does not change that unless you say so.</p>',
+    footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Run and drop the schedule', class: 'btn', onClick: (c) => { c(); onRun(false); } },
+      { label: 'Run and keep it', class: 'btn btn-primary', onClick: (c) => { c(); onRun(true); } },
+    ],
+  });
+}
+
 /* The one "this stream is already a guide row" question, asked before Add to Guide gives a
    channel its own row when another row of its stream - the same URL, or the same provider
    stream on another account - is already in the guide. Two rows of one stream stay allowed:

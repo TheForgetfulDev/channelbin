@@ -1348,6 +1348,10 @@ def group_detail_rows(group, job):
             is_best=ch.id == best_active_id,
             mismatch=ch.id in outlier_ids,
             monitored=ch.id in monitored_ids,
+            # Whether the "N channels not monitored" banner would count this row: the row's
+            # own "not monitored" note is drawn from the same answer, so the two agree
+            # (dev/changelog/1931).
+            participating=ch.id in participating_ids,
             # The two switches, and what the lock does to this member right now. A
             # non-stored group has no memberships at all, so its rows carry neither.
             recording_enabled=stored and ch.id in recording_ids,
@@ -1400,6 +1404,9 @@ def group_detail_rows(group, job):
         'stranded': {str(cid): view for cid, view in stranded.items()},
         'counts': counts,
         'total': len(channel_ids),
+        # Read again on every refresh: the group leaves the guide in place when its last
+        # recording channel goes, and the page's guide button follows (dev/changelog/1932).
+        'in_guide': bool(stored and group.in_guide),
         # `total` is member rows; a channel on several accounts is one channel.
         'channel_total': stream_count(channels),
         # The auto backup lines by stream, and whether the group brings copies at all.
@@ -3375,6 +3382,14 @@ def suggest():
 
     all_channels = Channel.query.all()
     latest_by_channel = _latest_tests_by_channel([c.id for c in all_channels])
+    cfg = load_config()
+    # A guide id the provider put on unrelated channels, or one the user stopped using, is
+    # no evidence two channels are one. Asked once, of the channels carrying a seed's id.
+    from .. import epg_sources
+    seed_epg_ids = {(c.epg_channel_id or '').strip() for c in seed_channels} - {''}
+    epg_id_not_identity = epg_sources.provider_ids_not_identity(
+        [c for c in all_channels if (c.epg_channel_id or '').strip() in seed_epg_ids],
+        epg_sources.case_sensitive_matching(cfg))
 
     # The reference format every candidate is classified against - lock-aware for a group
     # (group_reference_key: locked format, else best active member), or the single seed's
@@ -3382,7 +3397,7 @@ def suggest():
     # keeps a 720p candidate from reading "same format" just because it matches one of a
     # mixed group's 720p members.
     if group is not None:
-        streak_threshold = load_config().get('channel_testing', {}).get(
+        streak_threshold = cfg.get('channel_testing', {}).get(
             'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
         ref_key = group_reference_key(group, list(group.memberships), latest_by_channel,
                                       streak_threshold)
@@ -3393,8 +3408,9 @@ def suggest():
     # best (most-confident) format status seen from any seed.
     best = {}   # channel_id -> {'ch', 'reason', 'status'}
     for seed in seed_channels:
-        for ch, reason, status in suggest_candidates(seed, all_channels, latest_by_channel,
-                                                     reference_key=ref_key):
+        for ch, reason, status in suggest_candidates(
+                seed, all_channels, latest_by_channel, reference_key=ref_key,
+                epg_id_not_identity=epg_id_not_identity):
             cur = best.get(ch.id)
             if cur is None:
                 best[ch.id] = {'ch': ch, 'reason': reason, 'status': status}
@@ -3405,8 +3421,8 @@ def suggest():
                     cur['status'] = status
 
     seed_ids = {c.id for c in seed_channels}
-    # 'different' candidates are known-incompatible (the create/add guard hard-blocks them),
-    # but we still list them as red, non-selectable "mismatch" rows for visibility.
+    # A 'different' candidate is listed with a red "mismatch" badge and can be added like
+    # any other: adding is never refused over format (dev/changelog/762, 1930).
     results = []
     for entry in best.values():
         ch, reason, status = entry['ch'], entry['reason'], entry['status']
@@ -3420,7 +3436,6 @@ def suggest():
             'account_color': ch.account.color,
             'reason': reason,
             'format_status': status,
-            'selectable': status != 'different',
             'format': format_label(format_key(test)),
             'resolution': (test.resolution if test else None),
             'fps': (round(test.fps) if test and test.fps else None),

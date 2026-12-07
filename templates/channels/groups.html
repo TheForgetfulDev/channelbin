@@ -218,7 +218,7 @@
           {# "Test now" here and on the group page, same verb for the same action - this
              one read "Run <name> now" while the detail page's read "Test again", for one
              POST to one route (dev/changelog/1076). #}
-          <button class="menu-item" data-act="run-check" data-group="{{ g.id }}" data-job="{{ g.check.job_id }}">Test now</button>
+          <button class="menu-item" data-act="run-check" data-group="{{ g.id }}" data-job="{{ g.check.job_id }}"{% if g.check.state == 'once' %} data-once="1"{% if g.check.scheduled_et and g.check.scheduled_et != '-' %} data-next-run="{{ g.check.scheduled_et }}"{% endif %}{% endif %}>Test now</button>
           {% endif %}
           <div class="sep"></div>
           <button class="menu-item" data-act="clone" data-group="{{ g.id }}"{% if g.system %} disabled{% endif %}>Clone</button>

@@ -1757,7 +1757,7 @@ class RunProgressBarTests(unittest.TestCase):
         js = _read('static/js/group-detail.js')
         poll = js[js.index('function pollStatus()'):]
         # A game's page (dev/changelog/1888) reads its own run from G.running.
-        self.assertIn("const ownRunning = isGame ? !!G.running : G.jobStatus === 'RUNNING';", poll)
+        self.assertIn("const ownRunning = isGame ? !!G.running : G.jobStatus === statusVocab('OD_JOB_STATUS').RUNNING;", poll)
         self.assertIn('const justStarted = isMine && !ownRunning;', poll)
         self.assertIn('if ((justFinished || justStarted) && !reloading)', poll)
 

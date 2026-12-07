@@ -10,9 +10,13 @@ count of tests is the count of connections the simulator was asked for.
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_sim_stream_checks
 """
+import collections
+import gc
 import os
 import sys
+import threading
 import unittest
+import warnings
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -84,6 +88,47 @@ class OneTestPerStreamTests(_RunRig):
                           self.row(self.b).consecutive_test_failures), (2, 2))
         self.assert_replay_matches(self.a)
         self.assert_replay_matches(self.b)
+
+
+class StderrHandleTests(_RunRig):
+    """dev/docs/BUGS.md 2026-12-07: a test's ffmpeg wrote its stderr to a pipe the tester read
+    to the end and never closed, so the handle stayed open until the garbage collector found
+    it (`ResourceWarning: unclosed file`, at the lines that drop the finished process)."""
+
+    def _run_collecting_warnings(self):
+        before = set(threading.enumerate())
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            tests = self.run_job()
+            for th in set(threading.enumerate()) - before:
+                th.join(timeout=10)
+            gc.collect()
+        return tests, [str(w.message) for w in caught
+                       if issubclass(w.category, ResourceWarning) and 'unclosed file' in str(w.message)]
+
+    def test_a_test_that_plays_leaves_no_handle_for_the_collector(self):
+        tests, unclosed = self._run_collecting_warnings()
+        self.assertEqual([t.status for t in tests], [TEST_STATUS_COMPLETED])
+        self.assertEqual(unclosed, [])
+
+    def test_a_test_that_fails_to_connect_leaves_none_either(self):
+        self.sim.inject('wrong_reseller_login', self.h1, accepts=[FERN[0]])
+        tests, unclosed = self._run_collecting_warnings()
+        self.assertEqual(len(tests), 2)
+        self.assertEqual(unclosed, [])
+
+
+class DrainClosesThePipeTests(unittest.TestCase):
+
+    def test_the_reader_closes_the_pipe_at_its_end(self):
+        r, w = os.pipe()
+        with os.fdopen(w, 'w') as out:
+            out.write('one\ntwo\n')
+        pipe = os.fdopen(r, 'r')
+        buf = collections.deque(maxlen=50)
+        channel_tester._drain_stderr(pipe, buf)
+        self.assertEqual(list(buf), ['one', 'two'])
+        self.assertTrue(pipe.closed)
 
 
 class OfflineClipRunTests(_RunRig):

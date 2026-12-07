@@ -403,5 +403,66 @@ result.fold_phone = await run('fold', {
       switches: el.querySelectorAll('input[type=checkbox]').length }));
   },
 }, true);
+// The Settings dialog's Save (dev/changelog/1928). A Save ends in a reload, so each gets a
+// page of its own.
+const openSettings = async (c) => {
+  c.click(c.d.querySelector('[data-act="settings"]'));
+  await c.settle();
+};
+result.settings_untouched = await run('sched', {
+  save: async (c, obs) => {
+    await openSettings(c);
+    obs.mode = c.d.querySelector('#gd-sched-mode').value;
+    await c.confirm();
+  },
+});
+result.settings_other_day = await run('sched', {
+  save: async (c, obs) => {
+    await openSettings(c);
+    const day = c.d.querySelector('#gdsched-recur-day');
+    day.value = String((Number(day.value) + 1) % 7);
+    day.dispatchEvent(new c.w.Event('change', { bubbles: true }));
+    await c.confirm();
+  },
+});
+
+// A group in the guide with no schedule: Recording off on its third channel.
+const P = META.plain.channel_ids;
+result.plain = await run('plain', {
+  // The banner's count and the rows' "not monitored" notes are the same rows (dev/changelog/1931).
+  not_monitored: async (c, obs) => {
+    obs.banner = text(c.d.getElementById('gd-unmonitored-banner'));
+    obs.noted = P.filter((id) => Array.from(tableRow(c, id).querySelectorAll('.gd-note'))
+      .some((n) => text(n) === 'not monitored'));
+    obs.participating = c.rows.rows.filter((r) => r.participating).map((r) => r.channel_id);
+    obs.unmonitored = c.rows.rows.filter((r) => !r.monitored).map((r) => r.channel_id);
+  },
+  // The group leaves the guide in place; the next read of the rows says so (dev/changelog/1932).
+  left_guide: async (c, obs) => {
+    const btn = () => text(c.d.querySelector('[data-act="guide-toggle"]'));
+    obs.before = btn();
+    c.rows.in_guide = false;
+    await flip(c, tableRow(c, P[0]).querySelector('input[data-part="test"]'), false);
+    obs.after = btn();
+  },
+});
+// A search hides some of what is picked: the count and every verb read the picked rows in
+// view (dev/changelog/1932). Test selected ends in a reload, so it is last on its page.
+result.fold_hidden_selection = await run('fold', {
+  count_and_test: async (c, obs) => {
+    await flip(c, c.d.getElementById('gd-select-all'), true);
+    obs.all = text(c.d.getElementById('gd-sel-count'));
+    const box = c.d.getElementById('gd-search');
+    box.value = 'zed';
+    box.dispatchEvent(new c.w.Event('input', { bubbles: true }));
+    await c.settle();
+    obs.names = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-c-name .gd-name-link')).map(text);
+    obs.count = text(c.d.getElementById('gd-sel-count'));
+    obs.test_btn = text(c.d.getElementById('gd-test-selected'));
+    obs.clear_shown = c.d.getElementById('gd-clear-selection').style.display !== 'none';
+    c.click(c.d.getElementById('gd-test-selected'));
+    await c.settle();
+  },
+});
 process.stdout.write(JSON.stringify(result));
 process.exit(0);

@@ -159,11 +159,13 @@ class SuggestMarksProviderRemovedTests(unittest.TestCase):
         for row in by_id.values():
             self.assertNotIn('stream_url', row)
 
-    def test_a_removed_candidate_is_still_listed_and_selectable(self):
-        """Marked, never filtered: whether a dropped feed is still wanted is the user's call."""
+    def test_a_removed_candidate_is_still_listed(self):
+        """Marked, never filtered: whether a dropped feed is still wanted is the user's call.
+        No candidate carries a `selectable` answer: every listed one can be added
+        (dev/changelog/1930)."""
         gone, _live, by_id = self._suggest()
         self.assertIn(gone.id, by_id)
-        self.assertTrue(by_id[gone.id]['selectable'])
+        self.assertNotIn('selectable', by_id[gone.id])
 
     def test_a_live_candidate_carries_no_state(self):
         _gone, live, by_id = self._suggest()

@@ -739,14 +739,10 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     const s = B.check.schedule || {};
     if (B.check.state !== 'scheduled_once') { checkDo('start', {}, 'The health check has started.'); return; }
     // Running a one-time check early would use up its schedule: the owner says which.
-    buildModal({
-      title: `Run ${B.check.name} now`,
-      body: `<p>This check is scheduled to run at <strong>${escHtml(s.next_run_et || 'a time that is not known')}</strong>. Running it now does not change that unless you say so.</p>`,
-      footer: [
-        { label: 'Cancel', class: 'btn' },
-        { label: 'Run and drop the schedule', class: 'btn', onClick: (c) => { c(); checkDo('start', { keep_schedule: false }, 'The health check has started.'); } },
-        { label: 'Run and keep it', class: 'btn btn-primary', onClick: (c) => { c(); checkDo('start', { keep_schedule: true }, 'The health check has started.'); } },
-      ],
+    runCheckNowPrompt({
+      name: B.check.name,
+      nextRun: s.next_run_et,
+      onRun: (keep) => checkDo('start', { keep_schedule: keep }, 'The health check has started.'),
     });
   }
 

@@ -92,8 +92,13 @@ def _observe():
         make_channel_test(chs[1], job_id=sched.check.id, status='COMPLETED')
         db.session.commit()
         fold, fold_ids, fold_accounts = _seed_fold()
+        plain_chs = [make_channel(acc, name=n) for n in ('Delta One', 'Echo Two', 'Foxtrot Off')]
+        db.session.flush()
+        plain = make_group(name='Plain feeds', members=plain_chs, in_guide=True,
+                           disabled=[plain_chs[2].id])
+        db.session.commit()
         meta = {}
-        for key, grp in (('sched', sched), ('stuck', stuck), ('fold', fold)):
+        for key, grp in (('sched', sched), ('stuck', stuck), ('fold', fold), ('plain', plain)):
             path = f'/channel-groups/{grp.id}'
             page = t.client.get(path)
             assert page.status_code == 200, page.status_code
@@ -105,6 +110,7 @@ def _observe():
                 json.dump(rows.get_json(), fh)
             meta[key] = {'path': path, 'group_id': grp.id, 'job_id': grp.check.id,
                          'group_name': grp.name, 'channel_ids': [c.id for c in chs]}
+        meta['plain']['channel_ids'] = [c.id for c in plain_chs]
         meta['fold']['ids'] = fold_ids
         meta['fold']['accounts'] = fold_accounts
         with open(os.path.join(tmp, 'meta.json'), 'w', encoding='utf-8') as fh:
@@ -414,6 +420,87 @@ class OneRowPerChannelTests(unittest.TestCase):
         self.assertEqual(o['fox']['open'], 'Accounts and info')
         self.assertEqual([(c['account'], c['notes'], c['switches']) for c in o['copies']],
                          [('Attic', [], 2), ('Basement', ['used first'], 2), ('Cellar', ['auto backup'], 1)])
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class GroupPageStateTests(unittest.TestCase):
+    """The Settings dialog's Save, the "not monitored" note, the guide button and the
+    selection count (dev/docs/BUGS.md 2026-12-07; dev/changelog/1928, 1931, 1932)."""
+
+    @classmethod
+    def setUpClass(cls):
+        got = _observe()
+        cls.obs, cls.meta = got['obs'], got['meta']
+
+    def _posts(self, key, scenario):
+        o = self.obs[key][scenario]
+        self.assertNotIn('threw', o)
+        self.assertEqual(o['errors'], [])
+        return o['posts']
+
+    def test_saving_settings_with_nothing_changed_does_not_post_the_schedule(self):
+        """Every Save re-posted /reschedule, which resumes a paused check, is refused while
+        the check runs and puts a skipped run back."""
+        self.assertEqual(self.obs['settings_untouched']['save']['mode'], 'recur')
+        posts = self._posts('settings_untouched', 'save')
+        self.assertEqual([p['url'] for p in posts if 'schedule' in p['url']], [])
+
+    def test_saving_a_changed_schedule_posts_it_once(self):
+        posts = self._posts('settings_other_day', 'save')
+        job = self.meta['sched']['job_id']
+        sent = [p for p in posts if p['url'].endswith('/reschedule')]
+        self.assertEqual([p['url'] for p in sent], [f'/api/channel-tests/on-demand/{job}/reschedule'])
+        self.assertTrue(sent[0]['body']['recurring'])
+
+    def test_the_not_monitored_note_is_on_the_rows_the_banner_counts(self):
+        """The banner counted the rows with Recording on that no recurring check covers,
+        while the note sat on every uncovered row, Recording on or off."""
+        o = self.obs['plain']['not_monitored']
+        self.assertNotIn('threw', o)
+        a, b, off = self.meta['plain']['channel_ids']
+        # The group's row in the guide is covered by the app's own TV Guide check, through
+        # the one channel serving it; the other two are covered by nothing.
+        self.assertEqual(sorted(o['participating']), sorted([a, b]))
+        self.assertIn(off, o['unmonitored'])
+        counted = sorted(set(o['participating']) & set(o['unmonitored']))
+        self.assertEqual(len(counted), 1)
+        self.assertIn('1 channel not monitored', o['banner'])
+        self.assertEqual(sorted(o['noted']), counted)
+
+    def test_the_guide_button_follows_a_group_that_left_the_guide(self):
+        """`left_guide` moved the group out of the guide while the header went on offering
+        "Remove from Guide", which then tried to add it."""
+        o = self.obs['plain']['left_guide']
+        self.assertNotIn('threw', o)
+        self.assertEqual(o['before'], 'Remove from Guide')
+        self.assertEqual(o['after'], '+ Add to Guide')
+
+    def test_the_rows_say_whether_the_group_is_in_the_guide(self):
+        t = make_test_app()
+        try:
+            acc = make_account()
+            for in_guide in (True, False):
+                grp = make_group(name=f'G {in_guide}', members=[make_channel(acc, name=f'C {in_guide}')],
+                                 in_guide=in_guide)
+                db.session.commit()
+                data = t.client.get(f'/api/channel-groups/{grp.id}/detail-rows').get_json()
+                self.assertIs(data['in_guide'], in_guide)
+        finally:
+            t.cleanup()
+
+    def test_the_selected_count_and_test_selected_read_the_rows_in_view(self):
+        """With a search on, the bar counted every picked channel, the bulk switches acted
+        on the ones in view and Test selected on all of them."""
+        o = self.obs['fold_hidden_selection']['count_and_test']
+        self.assertNotIn('threw', o)
+        self.assertEqual(o['all'], '4 selected')
+        self.assertEqual(o['names'], ['Zed TV'])
+        self.assertEqual(o['count'], '1 selected (3 more not shown)')
+        self.assertEqual(o['test_btn'], 'Test selected (1)')
+        self.assertTrue(o['clear_shown'])
+        sent = [p for p in o['posts'] if p['url'].endswith('/test-selected')]
+        self.assertEqual([p['body']['channel_ids'] for p in sent], [[self.meta['fold']['ids']['zed']]])
 
 
 if __name__ == '__main__':

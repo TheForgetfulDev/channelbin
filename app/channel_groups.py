@@ -2991,13 +2991,19 @@ def sweep_all_groups(app):
                               getattr(group, 'id', '?'))
 
 
-def suggest_candidates(seed_channel, all_channels, latest_by_channel, reference_key=_UNSET):
+def suggest_candidates(seed_channel, all_channels, latest_by_channel, reference_key=_UNSET,
+                       epg_id_not_identity=frozenset()):
     """The suggest-duplicates helper: channels likely to be the same logical
     channel as seed_channel, ranked strongest-match first.
 
     Match signals (common name + EPG ID match; dev/changelog/157):
       - epg_id: same non-empty epg_channel_id - strong
       - name:   same normalized name - weaker
+
+    `epg_id_not_identity` is the channel ids whose guide id does not say which channel it
+    is (epg_sources.provider_ids_not_identity(): an id the provider put on unrelated
+    channels, or one the user stopped using). Neither side of an epg_id match may be one;
+    such a pair can still match by name (dev/changelog/1937).
 
     Each match is also classified by video-format confidence relative to a reference
     format (using the shared format_key over `latest_by_channel`, a channel_id -> latest
@@ -3032,7 +3038,9 @@ def suggest_candidates(seed_channel, all_channels, latest_by_channel, reference_
     for ch in all_channels:
         if ch.id == seed_channel.id:
             continue
-        epg_match = bool(seed_epg) and (ch.epg_channel_id or '').strip() == seed_epg
+        epg_match = (bool(seed_epg) and (ch.epg_channel_id or '').strip() == seed_epg
+                     and seed_channel.id not in epg_id_not_identity
+                     and ch.id not in epg_id_not_identity)
         name_match = bool(seed_name) and normalize_channel_name(ch.name) == seed_name
         if epg_match and name_match:
             reason = 'epg_id+name'

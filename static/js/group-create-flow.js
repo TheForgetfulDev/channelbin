@@ -99,10 +99,18 @@ function cgLockedFormat(g) {
 }
 
 /* The one place a format warning is true - see rule 3 in the file header. */
-function cgExistingGroupNotice(rows, group, formatFor) {
+function cgExistingGroupNotice(rows, group, formatFor, formatsFailed) {
   if (!group || !group.in_guide) return '';
   const lock = cgLockedFormat(group);
   if (!lock) return '';
+  // No answer is not "never health checked": with the formats unread, nothing below can
+  // be said about any channel.
+  if (formatsFailed) {
+    return '<div class="notice notice-warn"><strong>'
+      + `"${escHtml(group.name)}" is in the TV Guide and its format is locked to ${escHtml(lock)}.</strong><br>`
+      + 'These channels\' formats could not be loaded, so whether they match is not known here. '
+      + 'A channel that does not match still joins the group, and the lock skips it wherever a channel is picked.</div>';
+  }
   const differs = [];
   const unknown = [];
   rows.forEach((r) => {
@@ -174,20 +182,25 @@ function openGroupCreateFlow(opts) {
   // Both fetched once and then reused across every screen and every Back: the existing
   // groups the picker offers (with the in_guide/lock data the one true warning is judged
   // against), and each picked channel's measured format. `formats` stays null until it
-  // lands, which is not the same as "every channel is untested" - see cgPickedHtml.
+  // lands, which is not the same as "every channel is untested" - see cgPickedHtml. A
+  // request that failed leaves it null and sets `formatsFailed`, which the list and the
+  // notice say in words; the next screen that asks tries again.
   let groups = null;
   let formats = null;
+  let formatsFailed = false;
 
   function loadFormats(then) {
     if (formats !== null) { then(); return; }
     jsonFetch(`/api/channel-tests/formats?channel_ids=${picked.map((r) => r.channel_id).join(',')}`)
-      .then((data) => { formats = data.formats || {}; })
-      .catch(() => { formats = {}; })
+      .then((data) => { formats = data.formats || {}; formatsFailed = false; })
+      .catch(() => { formatsFailed = true; })
       .finally(then);
   }
   // A channel absent from the map has no measurement - unknown, which is never the same
   // claim as a format that differs.
   const formatOf = (row) => (formats ? formats[String(row.channel_id)] || null : null);
+  const pickedHtml = () => cgPickedHtml(picked, formatOf, formats !== null)
+    + (formatsFailed ? '<p class="page-intro">Could not load these channels\' formats, so none is shown.</p>' : '');
 
   function dismissIntro() {
     introSeen = GROUP_INTRO_VERSION;
@@ -274,7 +287,7 @@ function openGroupCreateFlow(opts) {
       + fieldRow({
         full: true, label: `Channels in it (${picked.length})`,
         meta: (game ? `<p class="cg-picked-why">${cgPickedWhy(picked.length, game.streams)}</p>` : '')
-          + `<div id="cg-picked-host">${cgPickedHtml(picked, formatOf, formats !== null)}</div>`,
+          + `<div id="cg-picked-host">${pickedHtml()}</div>`,
       })
       + '</fieldset>'
       + '<div id="cg-notices"></div>'
@@ -297,7 +310,7 @@ function openGroupCreateFlow(opts) {
       body.querySelector('[data-frow="name"]').style.display = isNew ? '' : 'none';
       // Rule 2 in the file header: a brand new group is warned about nothing.
       body.querySelector('#cg-notices').innerHTML = isNew
-        ? '' : cgExistingGroupNotice(picked, groupFor(mode), formatOf) + cgDeleteNotice(groupFor(mode));
+        ? '' : cgExistingGroupNotice(picked, groupFor(mode), formatOf, formatsFailed) + cgDeleteNotice(groupFor(mode));
       if (game) {
         body.querySelector('[data-frow="del"]').style.display = isNew ? '' : 'none';
         body.querySelector('[data-frow="del-at"]').style.display = isNew && delOn ? '' : 'none';
@@ -349,7 +362,7 @@ function openGroupCreateFlow(opts) {
     // buckets it sorts the selection into are exactly what just arrived.
     loadFormats(() => {
       const host = body.querySelector('#cg-picked-host');
-      if (host) host.innerHTML = cgPickedHtml(picked, formatOf, true);
+      if (host) host.innerHTML = pickedHtml();
       syncMode();
     });
 

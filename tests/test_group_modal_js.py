@@ -234,5 +234,28 @@ class DuplicateSetsWarningTests(_Base, unittest.TestCase):
         self.assertEqual(w['dedup'], 'Choose which to keep…')
 
 
+class MismatchedSuggestionTests(_Base, unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-07 (dev/changelog/1930): the dialog disabled the checkbox of a
+    suggestion measured at another format, stripped it from the submit and said it "cannot be
+    added", enforcing a refusal the server dropped in dev/changelog/762."""
+
+    def _row(self, frame):
+        return {r['name']: r for r in self.obs['fixed_mismatch'][frame]['suggest_badges']}['FS1 720']
+
+    def test_a_mismatched_suggestion_can_be_ticked(self):
+        self.assertTrue(self._row('settled')['checkable'])
+
+    def test_the_note_says_it_can_still_be_added(self):
+        text = self.obs['fixed_mismatch']['settled']['excluded_text']
+        self.assertIn('1 channel with a different resolution or frame rate', text)
+        self.assertIn('You can still add one', text)
+        self.assertNotIn('cannot be added', text)
+
+    def test_a_ticked_mismatch_is_sent_to_the_server(self):
+        sent = self.obs['fixed_mismatch']['submitted']['sent']
+        self.assertEqual([s['url'] for s in sent], ['/api/channel-groups/7/members'])
+        self.assertEqual(sorted(sent[0]['body']['channel_ids']), [11, 13])
+
+
 if __name__ == '__main__':
     unittest.main()

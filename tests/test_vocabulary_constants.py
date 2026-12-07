@@ -128,7 +128,8 @@ _TPL_LITERAL_RE = re.compile(
     r"(?:status|\bst)\s*(?:==|!=|\bin\b|\bnot in\b)\s*\(?\s*'([A-Z_]+)'(?:\s*,\s*'([A-Z_]+)')*")
 _TPL_REF_RE = re.compile(r'\b(REC_STATUS|TEST_STATUS|OD_JOB_STATUS|ACCOUNT_STATUS|SYNC_LOG|'
                          r'EPG_STATUS|EPG_SCAN|JOB_RUN)\.([A-Z_]+)')
-_JS_LITERAL_RE = re.compile(r"\.(?:status|last_test_status|event_type)\s*(?:===|!==)\s*'([A-Z_]+)'")
+_JS_LITERAL_RE = re.compile(
+    r"(?:\.(?:status|last_test_status|event_type)|\b\w*Status)\s*(?:===|!==)\s*'([A-Z_]+)'")
 
 
 def find_template_literal_sites(text, words):
@@ -309,6 +310,14 @@ class JsLiteralStatusTests(unittest.TestCase):
                                                {'SCHEDULED'}), [(1, 'SCHEDULED')])
         self.assertEqual(find_js_literal_sites(
             f"if (r.status === 'SCHEDULED') x(); // {MARKER}: why", {'SCHEDULED'}), [])
+
+    def test_the_js_scan_sees_a_status_held_in_a_camel_case_name(self):
+        """dev/changelog/1933: `G.jobStatus === 'RUNNING'` on the group page was a
+        re-typed job status the scan could not see, because it matched `.status` only."""
+        self.assertEqual(find_js_literal_sites("const own = G.jobStatus === 'RUNNING';",
+                                               {'RUNNING'}), [(1, 'RUNNING')])
+        self.assertEqual(find_js_literal_sites("if (jobStatus !== 'RUNNING') x();",
+                                               {'RUNNING'}), [(1, 'RUNNING')])
 
     def test_base_html_serves_every_family(self):
         with open(os.path.join(TPL_DIR, 'base.html'), encoding='utf-8') as fh:
