@@ -366,6 +366,13 @@ def api_settings_proxy_check():
                     'planted': output_feed_view.PROXY_PROBE_ADDRESS})
 
 
+# Written only by app/routes/ai_mcp_page.py, whose routes check a key exists before the
+# switch goes on, turn the switch off with the last key and write the page's History
+# (dev/changelog/1815). A save here would skip all three.
+MCP_PAGE_LEAVES = ('integrations.mcp.enabled', 'integrations.mcp.api_key_hash',
+                   'integrations.mcp.api_key_scope')
+
+
 @settings_bp.route('/api/settings/field', methods=['POST'])
 def api_settings_field():
     """Save a single config field. Body: {path, value}."""
@@ -377,6 +384,9 @@ def api_settings_field():
         return jsonify({'error': 'Missing path'}), 400
     if (path == 'flask' or path.startswith('flask.')) and path not in GUI_FLASK_KEYS:
         return jsonify({'error': f'{path} is changed in config.yaml only'}), 400
+    if path in MCP_PAGE_LEAVES:
+        return jsonify({'error': 'The MCP server is turned on and off, and its key made, on '
+                                 'the AI MCP page.'}), 400
     if path == 'flask.behind_proxy' and not isinstance(value, bool):
         return jsonify({'error': 'Say whether ChannelBin is behind a reverse proxy'}), 400
     if path == 'flask.trusted_proxies':

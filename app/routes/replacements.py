@@ -68,8 +68,13 @@ def _pairs_from(body):
     for p in raw:
         if not isinstance(p, dict):
             raise ValueError('Each pair names old_id and new_id')
+        # A real boolean: the string "false" is truthy, and reading it as picked by hand
+        # would waive the check that the two rows are one stream.
+        picked = p.get('picked', False)
+        if not isinstance(picked, bool):
+            raise ValueError('picked must be true or false')
         try:
-            pairs.append((int(p['old_id']), int(p['new_id']), bool(p.get('picked'))))
+            pairs.append((int(p['old_id']), int(p['new_id']), picked))
         except (KeyError, TypeError, ValueError):
             raise ValueError('Each pair names old_id and new_id') from None
     return pairs

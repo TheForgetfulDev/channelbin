@@ -333,5 +333,29 @@ class HistoryPageTests(_Page):
                                                          mcp_history.CHANGES), kind)
 
 
+class SettingsFieldRouteTests(unittest.TestCase):
+    """The switch, the key's hash and its scope are the AI MCP page's to write: the generic
+    settings save took all three, with none of the page's checks or History
+    (dev/docs/BUGS.md 2026-12-06)."""
+
+    def setUp(self):
+        self.t = make_test_app(csrf=False)
+        self.client = self.t.app.test_client()
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def test_the_field_route_refuses_the_pages_leaves(self):
+        from app.config import load_config
+        for path, value in (('integrations.mcp.enabled', True),
+                            ('integrations.mcp.api_key_hash', 'x'),
+                            ('integrations.mcp.api_key_scope', 'read_write')):
+            res = self.client.post('/api/settings/field', json={'path': path, 'value': value})
+            self.assertEqual(res.status_code, 400, path)
+            self.assertIn('AI MCP page', res.get_json()['error'])
+        mcp = load_config()['integrations']['mcp']
+        self.assertFalse(mcp['enabled'])
+        self.assertFalse(mcp.get('api_key_hash'))
+
 if __name__ == '__main__':
     unittest.main()

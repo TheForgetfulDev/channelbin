@@ -40,7 +40,7 @@
 
   // ── Formatting ─────────────────────────────────────────────────────────────
 
-  const n = (v) => (v == null ? '--' : Number(v).toLocaleString('en-US'));
+  const n = (v) => (v == null ? '--' : Number(v).toLocaleString());
   const pct = (part, whole) => (whole ? Math.round((part * 100) / whole) : null);
   const pctText = (p) => (p == null ? '--' : (p > 0 && p < 1 ? '<1%' : `${p}%`));
   const TODAY = BOOT.today;

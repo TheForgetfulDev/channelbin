@@ -195,6 +195,19 @@ class LookupTests(_Case):
                              {cid: t.id for cid, t in single.items()})
         self.assertTrue(batch[job.id] and batch[other.id])
 
+    def test_the_batched_lookup_reads_a_test_run_on_a_copy_it_was_not_asked_about(self):
+        """A check tests a copy it does not list when its own rows' accounts cannot take a
+        test; the batched lookup read that test into no listed row (dev/docs/BUGS.md
+        2026-12-06)."""
+        job = seed.make_test_job(name='Nightly', channels=[self.b])
+        db.session.commit()
+        passed = self.observe(self.a, job_id=job.id)
+        single = latest_tests_by_channel([self.b.id], for_job_id=job.id)
+        batch = latest_tests_by_job([job.id], [self.b.id])
+        self.assertEqual(single[self.b.id].id, passed.id)
+        self.assertEqual({cid: t.id for cid, t in batch.get(job.id, {}).items()},
+                         {self.b.id: passed.id})
+
     def test_the_bitrate_window_holds_a_copys_measurements(self):
         first = self.observe(self.a, bitrate_kbps=5000)
         second = self.observe(self.c, bitrate_kbps=7000)

@@ -1554,9 +1554,12 @@ def missing_delete():
 
     body = request.get_json(silent=True) or {}
     raw_account_id = body.get('account_id')
-    account_id = int(raw_account_id) if raw_account_id not in (None, '') else None
     raw_group_id = body.get('group_id')
-    group_id = int(raw_group_id) if raw_group_id not in (None, '') else None
+    try:
+        account_id = int(raw_account_id) if raw_account_id not in (None, '') else None
+        group_id = int(raw_group_id) if raw_group_id not in (None, '') else None
+    except (TypeError, ValueError):
+        return jsonify({'error': 'account_id and group_id must be whole numbers'}), 400
     try:
         requested_ids = _parse_requested_ids(body.get('channel_ids'))
     except _BadRequestedIds as err:

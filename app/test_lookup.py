@@ -189,9 +189,15 @@ def latest_tests_by_job(job_ids, channel_ids) -> dict:
     best = _ids(wanted, False)
     if reach:
         shared = _ids({c for rows in reach.values() for c in rows}, True)
+        # Keyed by the row a test ran on, which may be a copy `channel_ids` does not list
+        # (stream_tests.pick() and a second test both test one).
+        readers = {}
+        for cid, rows in reach.items():
+            for row in rows:
+                readers.setdefault(row, []).append(cid)
         for (job_id, other), tid in shared.items():
-            for cid in reach.get(other, ()):
-                if cid != other and cid in reach and tid > best.get((job_id, cid), 0):
+            for cid in readers.get(other, ()):
+                if cid != other and tid > best.get((job_id, cid), 0):
                     best[(job_id, cid)] = tid
     tests = {}
     for chunk in _chunks(sorted(set(best.values()))):

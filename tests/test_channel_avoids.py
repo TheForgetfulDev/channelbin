@@ -459,6 +459,23 @@ class TeardownTests(Case):
         ev = ChannelEvent.query.filter_by(channel_id=b.id, event_type=CHANNEL_AVOID_CHANGED).one()
         self.assertEqual(json.loads(ev.extra_data)['action'], 'moved')
 
+    def test_an_every_copy_answer_never_moves_to_a_row_the_same_delete_takes(self):
+        """Two rows of one stream on the deleted account, a delete chunk apart: the answer went
+        to the other row, which the cascade then took, and stayed on an id the database issues
+        again (dev/docs/BUGS.md 2026-12-06)."""
+        from unittest import mock
+        from app.routes import accounts as routes
+        low = self.rig.channel('Twin low', self.rig.acc1)
+        high = self.rig.channel('Twin high', self.rig.acc1)
+        low.duplicate_cluster_id = high.duplicate_cluster_id = low.id
+        db.session.commit()
+        self.keep([high.id], channel_avoids.AVOID_GAME)
+        with mock.patch.object(routes, '_DELETE_CHUNK_SIZE', 1):
+            deleted, _ = routes._delete_account_and_jobs(self.rig.acc1.id)
+        self.assertTrue(deleted)
+        db.session.expire_all()
+        self.assertEqual(ChannelAvoid.query.count(), 0)
+
     def test_the_missing_channel_delete_takes_its_answers(self):
         ch = self.rig.channel()
         self.keep([ch.id], channel_avoids.AVOID_ALL)

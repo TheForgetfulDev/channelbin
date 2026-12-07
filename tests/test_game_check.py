@@ -142,6 +142,33 @@ class _Game(unittest.TestCase):
 
 class WalkTests(_Game):
 
+    def test_a_channel_deleted_during_the_pass_does_not_cost_its_account_its_other_channels(self):
+        """A check that took no connection because its channel was gone was read as the account
+        refusing, so every later channel on that account was skipped (dev/docs/BUGS.md
+        2026-12-06)."""
+        from app.database import Channel
+        shared = make_account('Shared', max_connections=1)
+        first = self.channel('Sport A', 90, account=shared)
+        second = self.channel('Sport B', 50, account=shared)
+        for ch in (first, second):
+            self.lists(ch, self.race - timedelta(minutes=30), hours=3.5)
+        lone, _none = self.supercars(wide_scores=())
+        rid = self.recording(lone)
+        first_id, second_id = first.id, second.id
+        real = self._fake_test
+
+        def gone(app, channel_id, *a, **kw):
+            if channel_id != first_id:
+                return real(app, channel_id, *a, **kw)
+            self.checked.append(channel_id)
+            with app.app_context():
+                Channel.query.filter_by(id=first_id).delete()
+                db.session.commit()
+            return None
+        self._fake_test = gone
+        self.run_check(rid)
+        self.assertEqual(self.checked, [lone.id, first_id, second_id])
+
     def test_a_recording_deleted_during_its_check_still_ends_the_pass_on_the_game(self):
         """The recording goes while its own check runs: the pass is still ended on the game, with its
         words, never left marked running for the game's check page to call cut off

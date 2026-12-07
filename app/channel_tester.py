@@ -1964,8 +1964,12 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
             with _lock:
                 _state.current_channel_id = None
             if test_id is None:
-                refused.add(cand.account_id)
-                _keep(gc.Turn(cand, gc.OUTCOME_REFUSED, _refusal_words(app, cand), rank=rank))
+                why = _refusal_words(app, cand)
+                # A channel deleted mid-pass says nothing about its account, whose other
+                # channels still get their turn.
+                if why != _CHANNEL_GONE:
+                    refused.add(cand.account_id)
+                _keep(gc.Turn(cand, gc.OUTCOME_REFUSED, why, rank=rank))
                 continue
             rested_at[cand.account_id] = time.monotonic()
             turn = _game_check_turn(app, cand, test_id, recording_id, cfg, event_id)
@@ -2210,6 +2214,9 @@ def _finish_game_check(app, event_id, recording_id, game, p, plan, when, own_id,
             gc.move_recording(recording_id, own_id, target, cfg, p)
 
 
+_CHANNEL_GONE = 'the channel is gone'
+
+
 def _refusal_words(app, cand) -> str:
     """Why run_channel_test took no connection for `cand`: the user's switch or block when one
     applies, else a full account (its other refusal, a channel gone, has no account to name)."""
@@ -2219,7 +2226,7 @@ def _refusal_words(app, cand) -> str:
         from .account_links import unusable_reason
         from .database import Channel
         if db.session.get(Channel, cand.channel_id) is None:
-            return 'the channel is gone'
+            return _CHANNEL_GONE
         why = (unusable_reason(cand.account_id, cand.account_name)
                or blocked_reason(cand.account_id, cand.account_name))
         return why or 'its account had no connection free'
