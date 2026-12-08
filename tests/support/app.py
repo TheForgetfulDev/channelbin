@@ -396,6 +396,7 @@ def reset_module_globals():
     import app.concatenator as concatenator
     import app.config as config
     import app.fs_utils as fs_utils
+    import app.game_auto_check as game_auto_check
     import app.output_feed as output_feed
     import app.postprocessor as postprocessor
     import app.preview as preview
@@ -412,6 +413,8 @@ def reset_module_globals():
     import app.examples as examples
     import app.toolchain as toolchain
 
+    # A game the sweep looked at in one module must not be skipped as already looked at in the next.
+    game_auto_check.forget_looks()
     # A start or stop that raised in one module must not count as a retry in the next.
     scheduler._job_errors.clear()
     scheduler._starts_in_flight.clear()

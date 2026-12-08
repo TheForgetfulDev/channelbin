@@ -53,7 +53,7 @@
 <div class="notice notice-info"><div><strong>This is a recording's own check.</strong> A recording of this {{ one }} checks its channels before it starts and moves off its own channel when that one fails. Stop ends the check, and the recording starts on the channel it has.</div></div>
 {% endif %}
 {% if p.state == PASS.STOPPED %}
-<div class="notice notice-info"><div><strong>Stopped{% if p.ended_at %} {{ p.ended_at | local_time }}{% endif %}, when Stop was pressed.</strong> It reached {{ c.reached }} channel{{ 's' if c.reached != 1 else '' }}{% if c.cut_off %}, and the one it was checking was cut off, so that check says nothing about the channel{% endif %}. Run a health check to check the rest.</div></div>
+<div class="notice notice-info"><div><strong>Stopped{% if p.ended_at %} {{ p.ended_at | local_time }}{% endif %}, when Stop was pressed.</strong> It reached {{ c.reached }} channel{{ 's' if c.reached != 1 else '' }}{% if c.cut_off %}, and the one it was checking was cut off, so that check says nothing about the channel{% endif %}. {% if p.auto %}It was the {{ one }}'s automatic health check, which picks up again in an hour; run a health check to check the rest now.{% else %}Run a health check to check the rest.{% endif %}</div></div>
 {% elif p.state == PASS.CUT_OFF %}
 <div class="notice notice-warn"><div><strong>This check did not finish.</strong> It started{% if p.started_at %} {{ p.started_at | local_time }}{% endif %} and was still checking when ChannelBin stopped (a restart or an update), so it never ended on its own. What it found for the {{ c.reached }} channel{{ 's' if c.reached != 1 else '' }} it reached is kept, and the bar counts them. Run a health check to check the rest.</div></div>
 {% elif p.state == PASS.ERROR %}

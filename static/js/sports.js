@@ -1080,6 +1080,17 @@
     // the card's game-times address, then the card redrawn like any of its rows.
     const plan = e.target.closest('[data-gt-url] [data-check-plan]');
     if (plan) { openCheckPlan(plan.dataset.checkPlan, plan.closest('[data-gt-url]').dataset.gtUrl, refresh); return; }
+    // A league's automatic health checks (mockup 80): league-auto-check.js's dialog, then the page
+    // swapped like any other change.
+    const ac = e.target.closest('#sp-autocheck [data-ac]');
+    if (ac) {
+      const card = ac.closest('#sp-autocheck');
+      const team = ac.dataset.team ? Number(ac.dataset.team) : null;
+      if (ac.dataset.ac === 'edit') openAutoCheck(card, team, false, refresh);
+      else if (ac.dataset.ac === 'add') openAutoCheck(card, null, true, refresh);
+      else if (ac.dataset.ac === 'remove') removeAutoCheckTeam(card, team, ac.dataset.name, refresh);
+      return;
+    }
     const act = e.target.closest('[data-act]');
     if (!act) return;
     closeMenus();

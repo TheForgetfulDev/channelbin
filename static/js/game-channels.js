@@ -92,7 +92,7 @@ function gcStatus(data) {
     return `<p class="gc-progress">Checking ${Math.min(data.running.done + 1, most)} of up to ${most}${at ? `: ${escHtml(at.name)}${at.account ? ` (${escHtml(at.account.name)})` : ''}` : ''}.${gcCheckLink(data, 'Open the check')}</p>`;
   }
   if (data.last) {
-    return `<p class="sp-intro">${escHtml(`${data.last.manual ? 'Checked' : 'Checked on its own'} ${fmtAgo(new Date(data.last.at))}.`)} ${escHtml(data.last.summary)}${gcCheckLink(data, 'See the results')}</p>`;
+    return `<p class="sp-intro">${escHtml(`${data.last.manual ? 'Checked' : (data.last.auto ? 'Checked by its automatic health check' : 'Checked on its own')} ${fmtAgo(new Date(data.last.at))}.`)} ${escHtml(data.last.summary)}${gcCheckLink(data, 'See the results')}</p>`;
   }
   return `<p class="sp-intro">These channels have not been checked for this ${escHtml(data.one)}.</p>`;
 }
@@ -244,7 +244,9 @@ function gkRunSeconds(order, n, durSec, waitSec) {
    read() and show(), so a caller may change it while the dialog is open. read() takes the rows'
    values, problem() says why they cannot be used ('' when they can; the server asks the same,
    game_check.plan_from()), show() fits the rows to the rule, payload() is what the server takes,
-   and byCount() says a rule counts checks rather than working channels. */
+   and byCount() says a rule counts checks rather than working channels. `opts.every` makes GK_ALL a
+   stored "every channel" choice with no count, for a league's automatic health check (mockup 80):
+   no All N button, and read() gives it a null count that problem() accepts. */
 function gkPlanFields(d, opts = {}) {
   const num = (id, value, label) => `<input type="number" id="${id}" min="1" step="1" inputmode="numeric" value="${value}" aria-label="${escHtml(label)}">`;
   const RULE_LABEL = {
@@ -256,14 +258,15 @@ function gkPlanFields(d, opts = {}) {
   // What the chosen rule does, in a sentence under it. Every rule is named.
   const ruleMeta = (rule) => {
     if (rule === GK_CHECKS) return 'Checks that many channels, whatever they find.';
+    if (rule === GK_ALL && opts.every) return escHtml(opts.everyWords || 'Checks every channel that can be checked, whatever they find.');
     if (rule === GK_ALL) return escHtml(`Checks all ${counted(opts.all, 'channel')} that can be checked, whatever they find.`);
     if (rule === GK_WORKING) return escHtml(opts.quality || '');
     if (rule === GK_ACCOUNTS) return 'Counts the working channels once they are on enough different accounts, so one account going down does not take them all.';
     throw new Error(`a rule the dialog does not name: ${rule}`);
   };
-  const rules = opts.all === undefined ? [GK_CHECKS, GK_WORKING, GK_ACCOUNTS] : [GK_CHECKS, GK_ALL, GK_WORKING, GK_ACCOUNTS];
+  const rules = opts.all === undefined && !opts.every ? [GK_CHECKS, GK_WORKING, GK_ACCOUNTS] : [GK_CHECKS, GK_ALL, GK_WORKING, GK_ACCOUNTS];
   const byCount = (rule) => rule === GK_CHECKS || rule === GK_ALL;
-  const allBtn = opts.all === undefined ? ''
+  const allBtn = opts.all === undefined || opts.every ? ''
     : `<button type="button" class="btn btn-sm" data-gk="all"${opts.all ? '' : ' disabled'}>All ${opts.all}</button>`;
   const html =
     // `wide`: the rules' names do not fit the default 220px control.
@@ -279,10 +282,12 @@ function gkPlanFields(d, opts = {}) {
   const whole = (v) => (/^\d+$/.test(String(v).trim()) && Number(v) >= 1 ? Number(v) : null);
   const read = ($) => {
     const rule = $('#gk-rule').value;
+    if (rule === GK_ALL && opts.every) return { rule, count: null, accounts: whole($('#gk-accounts').value), max: whole($('#gk-max').value) };
     const count = rule === GK_ALL ? (opts.all || null) : whole($(rule === GK_CHECKS ? '#gk-checks' : '#gk-count').value);
     return { rule, count, accounts: whole($('#gk-accounts').value), max: whole($('#gk-max').value) };
   };
   const problem = (st) => {
+    if (st.rule === GK_ALL && opts.every) return '';
     if (st.count === null) return 'The number of channels must be a whole number of 1 or more.';
     if (byCount(st.rule)) return '';
     if (st.max === null) return 'The most checks it makes must be a whole number of 1 or more.';
