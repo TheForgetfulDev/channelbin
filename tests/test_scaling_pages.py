@@ -963,6 +963,33 @@ def _scaling_game_check_event_id():
     return SportsEvent.query.filter_by(tsdb_id=930000).one().id
 
 
+def _automatic_checks_on(t):
+    """The scaling league's automatic health check on, a team switched off and another on its
+    own answer, so the league page's card reads each game's progress and the dialog's read has
+    answers to resolve (app/game_auto_check.py, mockup 80)."""
+    t.sandbox_config({'sports_data': {'game_times': {'leagues': {'9000': {
+        'auto_check': {'rule': 'checks', 'count': 6, 'skip': 24},
+        'team_checks': {'1001': 'off', '1002': {'rule': 'all'}}}}}}})
+
+
+def _seed_sports_league_auto_checks(n):
+    """_seed_sports_league_page, with every game's channels checked for the game, so each row's
+    line counts what its game has."""
+    from app.database import ChannelTest, SportsEvent
+    _seed_sports_league_page(n)
+    events = SportsEvent.query.filter(SportsEvent.tsdb_id >= 500000, SportsEvent.tsdb_id < 600000).all()
+    for i, t in enumerate(ChannelTest.query.all()):
+        t.game_check_event_id = events[i % len(events)].id
+    db.session.commit()
+
+
+def _scaling_auto_check_url():
+    from app.database import SportsEvent
+    ids = ','.join(str(e.id) for e in SportsEvent.query.filter(SportsEvent.tsdb_id >= 500000,
+                                                                 SportsEvent.tsdb_id < 600000))
+    return f'/api/sports/leagues/{_scaling_sports_league_id()}/auto-check?events={ids}'
+
+
 def _scaling_sports_league_id():
     from app.database import SportsLeague
     return SportsLeague.query.filter_by(name='Scaling league').one().id
@@ -1594,6 +1621,18 @@ class PageScalingTests(unittest.TestCase):
 
     def test_sports_league_page(self):
         self._assert_row_independent(_seed_sports_league_page, lambda: f'/sports/{_scaling_sports_league_id()}')
+
+    def test_sports_league_page_with_automatic_checks(self):
+        """The Automatic health checks card and each game's line read every game's progress in a
+        fixed handful of queries (app/game_auto_check.card(), mockup 80)."""
+        self._assert_row_independent(_seed_sports_league_auto_checks,
+                                     lambda: f'/sports/{_scaling_sports_league_id()}',
+                                     configure=_automatic_checks_on)
+
+    def test_league_auto_check_dialog_read(self):
+        """The dialog's read over every game on the page: no walk, no query per game."""
+        self._assert_row_independent(_seed_sports_league_auto_checks, _scaling_auto_check_url,
+                                     configure=_automatic_checks_on)
 
     def test_game_check_page(self):
         self._assert_row_independent(_seed_game_check_page,

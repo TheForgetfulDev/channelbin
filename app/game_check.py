@@ -184,7 +184,13 @@ class Plan:
     longer exists, so it runs on the global settings. `skip_checked_hours`, a person's choice
     under RULE_CHECKS only, leaves out every channel whose latest finished check (passed or
     failed, another account's copy of its stream included) ended within that many hours, and
-    `skipped` is how many that left out when the check started (dev/changelog/1947)."""
+    `skipped` is how many that left out when the check started (dev/changelog/1947).
+
+    A game's automatic health check (app/game_auto_check.py) carries what the game already has:
+    `prior_checked` streams checked for it before this pass, `prior_working` streams carrying it
+    that work and `prior_accounts` the accounts those are on, so `reached()` and `ceiling` count
+    the game's whole life, not one pass. `every` is its "every channel" choice, a RULE_CHECKS
+    plan whose count is everything left to check. All four are empty for every other check."""
     rule: str
     count: int
     accounts: int = 1
@@ -196,14 +202,24 @@ class Plan:
     profile_gone: bool = False
     skip_checked_hours: Optional[int] = None
     skipped: int = 0
+    prior_checked: int = 0
+    prior_working: int = 0
+    prior_accounts: frozenset = frozenset()
+    every: bool = False
 
     @property
-    def ceiling(self) -> int:
+    def most(self) -> int:
+        """The most checks the plan makes over the game's life: its count under RULE_CHECKS."""
         if self.rule == RULE_CHECKS:
             return self.count
         if self.rule in (RULE_WORKING, RULE_ACCOUNTS):
             return self.max_checks
-        raise ValueError(f'a rule Plan.ceiling does not name: {self.rule!r}')
+        raise ValueError(f'a rule Plan.most does not name: {self.rule!r}')
+
+    @property
+    def ceiling(self) -> int:
+        """The most checks this pass makes: what `most` leaves after the checks made before it."""
+        return max(self.most - self.prior_checked, 0)
 
     @property
     def plain(self) -> bool:
@@ -213,11 +229,12 @@ class Plan:
     def reached(self, p: 'Pass') -> bool:
         """True once `p` has what this plan looks for."""
         if self.rule == RULE_CHECKS:
-            return p.checked() >= self.count
+            return p.checked() + self.prior_checked >= self.count
+        working = len(p.working()) + self.prior_working
         if self.rule == RULE_WORKING:
-            return len(p.working()) >= self.count
+            return working >= self.count
         if self.rule == RULE_ACCOUNTS:
-            return len(p.working()) >= self.count and len(p.working_accounts()) >= self.accounts
+            return working >= self.count and len(p.working_accounts() | self.prior_accounts) >= self.accounts
         raise ValueError(f'a rule Plan.reached() does not name: {self.rule!r}')
 
     @property
@@ -233,7 +250,7 @@ class Plan:
         """What the plan looks for, as the object of "short of the ..." and "set to check ...".
         `inside` is the format phrase (" in 1080p, 60 fps") when the league has one."""
         if self.rule == RULE_CHECKS:
-            return counted(self.count, 'channel')
+            return 'every channel' if self.every else counted(self.count, 'channel')
         if self.rule == RULE_WORKING:
             return f'{self.count} working{inside}'
         if self.rule == RULE_ACCOUNTS:
@@ -244,6 +261,8 @@ class Plan:
 
     def how_words(self) -> str:
         """How far it goes, in a phrase: "until 2 work on different accounts, at most 6 checks"."""
+        if self.every:
+            return 'check every channel' + self._skip_words()
         return how_words(self.rule, self.count, self.accounts, self.max_checks) + self._skip_words()
 
     def _skip_words(self) -> str:
@@ -263,7 +282,7 @@ class Plan:
     def setup_words(self) -> str:
         """The choices in a sentence, for the summary of a check that ran on them."""
         if self.rule == RULE_CHECKS:
-            how = f'set to check {counted(self.count, "channel")}'
+            how = 'set to check every channel' if self.every else f'set to check {counted(self.count, "channel")}'
         elif self.rule == RULE_WORKING:
             how = f'set to check until {self.count} worked, at most {counted(self.max_checks, "check")}'
         elif self.rule == RULE_ACCOUNTS:
@@ -402,7 +421,7 @@ def check_request(event_id: int, data: dict) -> tuple:
     return {'recording_id': rid, 'plan': plan, 'channel_ids': picked}, None
 
 
-def _profile(pid) -> tuple:
+def profile_of(pid) -> tuple:
     """(profile id, name, gone) for a stored profile choice: (None, '', False) for the global
     settings, and (None, '', True) for an id no profile has any more. One query."""
     from . import db
@@ -426,7 +445,7 @@ def default_numbers(cfg: dict) -> dict:
 def default_plan(cfg: dict) -> Plan:
     """The plan a league with no choices of its own runs on: default_numbers() on Settings'
     channel_testing.game_check.profile_id (None for the global settings). Reads one profile."""
-    pid, name, gone = _profile(settings(cfg)['profile_id'])
+    pid, name, gone = profile_of(settings(cfg)['profile_id'])
     return Plan(**default_numbers(cfg), compare_formats=True, profile_id=pid, profile_name=name,
                 profile_gone=gone)
 
@@ -441,7 +460,7 @@ def league_plan(rule, cfg: dict) -> Plan:
     if choice == PROFILE_GLOBAL:
         pid, name, gone = None, '', False
     else:
-        pid, name, gone = _profile(choice if choice is not None else settings(cfg)['profile_id'])
+        pid, name, gone = profile_of(choice if choice is not None else settings(cfg)['profile_id'])
     return Plan(**(own or default_numbers(cfg)), compare_formats=own is None, profile_id=pid,
                 profile_name=name, own=own is not None, profile_gone=gone)
 
@@ -877,17 +896,26 @@ def _fmt(key) -> str:
     return format_label(key) if key else 'another format'
 
 
-def _stop_words(p: Pass, plan: Plan) -> str:
-    """Why the pass ended short, or '' when it found what it looked for. Every stop is named."""
+def _stop_words(p: Pass, plan: Plan, resumes: bool = False) -> str:
+    """Why the pass ended short, or '' when it found what it looked for. Every stop is named.
+    `resumes`: a later pass picks up where this one stopped (a game's automatic health check)."""
     if p.stop in (STOP_ENOUGH, STOP_COUNT):
         return ''
     if p.stop == STOP_MAX_CHECKS:
+        if plan.prior_checked:
+            return (f'It stopped once {counted(plan.most, "channel")} had been checked for the game, the most '
+                    f'it was set to check.')
         return f'It stopped after {counted(plan.ceiling, "check")}, the most it was set to make.'
     if p.stop == STOP_TIME:
+        if resumes:
+            return 'It stopped as the game was about to start.'
         return 'It stopped to leave the connection free before the recording starts.'
     if p.stop == STOP_STOPPED:
         return "It stopped when Stop was pressed on the game's health check page."
     if p.stop == STOP_YIELD:
+        if resumes:
+            return ('It stopped to leave the tester free for another check that wanted it, or because its '
+                    'setting changed. Its next pass checks the rest.')
         return ("It stopped to leave the tester free for a recording's check or a scheduled health "
                 'check due to start soon. Run it again to check the rest.')
     if p.stop == STOP_END:
@@ -900,7 +928,7 @@ def _stop_words(p: Pass, plan: Plan) -> str:
 
 
 def summary(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
-            tail: str = '', when: str = 'before the recording', setup: str = '') -> str:
+            tail: str = '', when: str = 'before the recording', setup: str = '', resumes: bool = False) -> str:
     """The event detail for a pass: each channel's turn, what it means for the recording, why it
     ended, and when it checks again. `when` says which check it was ("before the recording",
     "when asked", "before it starts"); `setup` is the choices it ran on (Plan.setup_words())."""
@@ -921,8 +949,9 @@ def summary(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
     elif p.stop == STOP_END:
         parts = [skip_words(p)] + ([setup] if setup else [])
     else:
-        parts = [f'No channel carrying {game} was checked {when}.', _stop_words(p, plan)] + ([setup] if setup else [])
-    for extra in (tail, _stop_words(p, plan) if p.turns else ''):
+        parts = [f'No channel carrying {game} was checked {when}.', _stop_words(p, plan, resumes)] + (
+            [setup] if setup else [])
+    for extra in (tail, _stop_words(p, plan, resumes) if p.turns else ''):
         if extra:
             parts.append(extra)
     if next_pass_at:
@@ -1059,6 +1088,9 @@ def move_target(p: Pass, own_id: int) -> Optional[Turn]:
 #                 shows the words of the pass before it
 #   recording_id  the recording a pass checked for, None for a game nobody's recording
 #   manual        a person ran it, not the automatic check or a recording's own
+#   auto          the game's automatic health check ran it (app/game_auto_check.py): its words
+#                 never move channel_check_at, which is the check before a game's alone, so
+#                 ended_at says when it ran (note_auto_pass())
 #   running       a pass started and has not finished: with no live run behind it, it was cut
 #                 off (ChannelBin stopped while it ran). The walk clears it before it gives the
 #                 tester back, on an error too (note_pass_end()), so a finished pass never reads
@@ -1115,12 +1147,14 @@ def turn_record(t: Turn) -> dict:
             'outcome': t.outcome, 'test_id': t.test_id, 'covered': bool(t.covered)}
 
 
-def note_pass_start(event_id: int, manual: bool, recording_id: Optional[int], plan_words: str, total: int):
+def note_pass_start(event_id: int, manual: bool, recording_id: Optional[int], plan_words: str, total: int,
+                    auto: bool = False):
     """A pass of the game's channels has started: its turns are kept from here as each one ends."""
     def change(record):
         record.update({'running': True, 'started_at': iso_or_none(datetime.utcnow()), 'ended_at': None,
-                       'manual': bool(manual), 'recording_id': recording_id, 'plan': plan_words,
-                       'total': total, 'stop': None, 'turns': [], 'ran': True, 'error': None})
+                       'manual': bool(manual), 'auto': bool(auto), 'recording_id': recording_id,
+                       'plan': plan_words, 'total': total, 'stop': None, 'turns': [], 'ran': True,
+                       'error': None})
     _write_record(event_id, change)
 
 
@@ -1153,7 +1187,7 @@ def note_event_pass(event_id: int, words: str, recording_id: Optional[int], manu
         errored = bool(p is None and record.get('error') and not record.get('running')
                        and record.get('summary_of') != record.get('started_at'))
         record.update({'summary': words, 'recording_id': recording_id, 'manual': bool(manual),
-                       'running': False})
+                       'auto': False, 'running': False})
         if p is not None:
             record.update({'stop': p.stop, 'turns': [turn_record(t) for t in p.turns], 'ran': True})
             record['ended_at'] = record.get('ended_at') or iso_or_none(datetime.utcnow())
@@ -1166,13 +1200,34 @@ def note_event_pass(event_id: int, words: str, recording_id: Optional[int], manu
     _write_record(event_id, change, finished=True)
 
 
+def note_auto_pass(event_id: int, words: str, p: Pass):
+    """Sum up a pass of the game's automatic health check (app/game_auto_check.py): its words,
+    turns and stop, as note_event_pass() keeps a pass's, but channel_check_at stays where it is.
+    That time says the check before the game has run (due_events()), and an early pass must never
+    stand in for it."""
+    def change(record):
+        record.update({'summary': words, 'recording_id': None, 'manual': False, 'auto': True,
+                       'running': False, 'stop': p.stop, 'turns': [turn_record(t) for t in p.turns],
+                       'ran': True})
+        record['ended_at'] = record.get('ended_at') or iso_or_none(datetime.utcnow())
+        record['started_at'] = record.get('started_at') or record['ended_at']
+        record['summary_of'] = record.get('started_at')
+    _write_record(event_id, change)
+
+
 def last_pass(event) -> Optional[dict]:
-    """{'at', 'summary', 'recording_id', 'manual'} for the game's last finished check, or None."""
-    if event is None or event.channel_check_at is None:
+    """{'at', 'summary', 'recording_id', 'manual', 'auto'} for the game's last finished check, or
+    None. An automatic health check's pass is timed by its own end, since it never moves
+    channel_check_at."""
+    if event is None:
         return None
     found = _check_record(event)
-    return {'at': event.channel_check_at, 'summary': found.get('summary') or '',
-            'recording_id': found.get('recording_id'), 'manual': bool(found.get('manual'))}
+    auto = bool(found.get('auto')) and not found.get('running')
+    at = _parse_iso(found.get('ended_at')) if auto else event.channel_check_at
+    if at is None:
+        return None
+    return {'at': at, 'summary': found.get('summary') or '',
+            'recording_id': found.get('recording_id'), 'manual': bool(found.get('manual')), 'auto': auto}
 
 
 def _parse_iso(value) -> Optional[datetime]:
@@ -1223,7 +1278,8 @@ def pass_view(event, live: bool) -> dict:
     fresh = 'summary_of' not in record or record.get('summary_of') == record.get('started_at')
     return {'state': state, 'turns': record.get('turns') or [], 'stop': record.get('stop'),
             'started_at': started, 'ended_at': None if state in (PASS_RUNNING, PASS_CUT_OFF) else ended,
-            'manual': bool(record.get('manual')), 'recording_id': record.get('recording_id'),
+            'manual': bool(record.get('manual')), 'auto': bool(record.get('auto')),
+            'recording_id': record.get('recording_id'),
             'plan': record.get('plan') or '', 'total': record.get('total') or 0,
             'summary': (record.get('summary') or '') if fresh and state != PASS_RUNNING else '',
             'error': record.get('error') or ''}
@@ -1345,7 +1401,11 @@ class Summary:
     among the copies that work, and `health` the best health score among them. `at_start` says
     nothing carries the game now and the streams are those that carried it at its start
     (sports_match.carried_at_start()), the channels a check of it then reaches (event_walk(),
-    dev/changelog/1899); `carrying` counts those."""
+    dev/changelog/1899); `carrying` counts those. `streams` are the streams carrying it;
+    `working` the streams with a working copy the league's recording quality does not pass over
+    (game_check.Pass.working()'s reading) and `working_accounts` the accounts of their working
+    copies, which a game's automatic health check counts toward what it is set to find
+    (app/game_auto_check.py)."""
     carrying: int
     works: int
     failed: int
@@ -1355,6 +1415,9 @@ class Summary:
     best: Optional[tuple] = None
     health: Optional[int] = None
     at_start: bool = False
+    streams: frozenset = frozenset()
+    working: frozenset = frozenset()
+    working_accounts: frozenset = frozenset()
 
     @property
     def checked(self) -> int:
@@ -1419,12 +1482,16 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
         working, checked = streams(works), streams(done)
         at_format = streams((c, t) for c, t in works
                             if verdict.key is not None and format_key(t) == verdict.key)
+        passed_over = verdict.passed_ids
+        kept = [(c, t) for c, t in works if c.id not in passed_over]
+        carrying = frozenset(stream_of.get(c.id, c.id) for c in mine)
         out[e.id] = Summary(
-            carrying=len({stream_of.get(c.id, c.id) for c in mine}), works=len(working),
+            carrying=len(carrying), works=len(working),
             failed=len(checked - working),
             newest=max((t.test_ended_at for _c, t in done), default=None), quality=verdict,
             at=len(at_format), best=max(keys, key=_picture, default=None), health=max(scores, default=None),
-            at_start=e.id in at_start)
+            at_start=e.id in at_start, streams=carrying, working=frozenset(streams(kept)),
+            working_accounts=frozenset(c.account_id for c, _t in kept))
     return out
 
 

@@ -1921,7 +1921,7 @@ def _yield_for(plan, recording_id: Optional[int], protects_start: bool = False, 
 def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Optional[int], cfg: dict,
                      out_of_time=None, settings: Optional[dict] = None, yield_to=None,
                      event_id: Optional[int] = None, manual: bool = False,
-                     for_recording: Optional[int] = None):
+                     for_recording: Optional[int] = None, auto: bool = False):
     """One pass down `cands` (game_check), the tester already registered by the caller, which
     ends the run. Stops once `plan` (game_check.Plan) has what it looks for, after its ceiling of
     checks, when `out_of_time()` says the connection must be left free, when `yield_to()` says a
@@ -1948,8 +1948,8 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
 
     `event_id` is the game: each test is stamped with it, and the pass is kept on the game as it
     goes (game_check.note_pass_start(), note_turn(), dev/changelog/1888), so its check page shows
-    each turn as it ends and a pass cut off by a restart still shows what it reached. `manual` and
-    `for_recording` say whose pass it is."""
+    each turn as it ends and a pass cut off by a restart still shows what it reached. `manual`,
+    `for_recording` and `auto` (the game's automatic health check) say whose pass it is."""
     from . import game_check as gc
     p = gc.Pass()
     judge = getattr(cands, 'judge', None)
@@ -1963,7 +1963,7 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
     if event_id is not None:
         with app.app_context():
             gc.note_pass_start(event_id, manual, for_recording, plan.how_words(),
-                               min(len(cands), plan.ceiling))
+                               min(len(cands), plan.ceiling), auto=auto)
 
     def _judge():
         if judge is not None:
@@ -2072,7 +2072,7 @@ class GameCheckRefusal(NamedTuple):
 
 def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
                      manual: bool = True, wait: bool = False,
-                     plan=None, channel_ids=None, left_out=None) -> Optional['GameCheckRefusal']:
+                     plan=None, channel_ids=None, left_out=None, auto=None) -> Optional['GameCheckRefusal']:
     """Check a game's channels now (dev/changelog/1806): a person's health check of a game
     (`manual`), or the automatic check of a game nobody records that its league checks. With
     `recording_id` the order is that recording's (its own channel first; a running recording's
@@ -2094,6 +2094,12 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
     game's list leaves out (switched off for health checks, a blocked or switched-off account, no
     longer carrying the game) is not checked; its id goes on `left_out`, a list the caller passes,
     so the page can say so.
+
+    `auto` (game_auto_check.AutoGame, never with anything above) is a pass of the game's automatic
+    health check: its plan and profile are the answer's (AutoGame.base_plan()), the channels are
+    the game's walk less what it already has (AutoGame.narrow()), it gives the tester up whenever
+    `auto.yield_to()` says anything else wants it, and its words never move the time the check
+    before the game reads (game_check.note_auto_pass()). The pass is left on `auto.result`.
 
     Returns a GameCheckRefusal saying why nothing started, or None once the pass is under way - on a thread of its own unless `wait`, since a pass holds the tester for
     minutes. The same walk, stops and seats as a recording's own check (_game_check_walk()); a
@@ -2133,7 +2139,9 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
         own_plan = plan is not None
         if own_plan and recording_id is not None:
             raise ValueError("a recording's check runs on its league's plan, never a person's")
-        plan = plan if own_plan else gc.plan_for(event, cfg)
+        if auto is not None and (own_plan or recording_id is not None or manual):
+            raise ValueError("an automatic health check runs on its own answer, for no recording and no person")
+        plan = auto.base_plan() if auto is not None else (plan if own_plan else gc.plan_for(event, cfg))
         if own_plan and plan.profile_id is not None:
             from .database import HealthCheckProfile
             if db.session.get(HealthCheckProfile, plan.profile_id) is None:
@@ -2165,7 +2173,10 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
             own_id = rec.channel_id if rec is not None else None
             if rec is None:
                 cands = gc.event_candidates(event, cfg, now, judged=plan.own)
-                if picked is not None:
+                if auto is not None:
+                    cands, plan = auto.narrow(cands, now)
+                    out_of_time = auto.out_of_time
+                elif picked is not None:
                     listed = cands
                     cands = gc.CandidateList(replace(c, recent_pass=False) for c in listed
                                              if c.channel_id in picked)
@@ -2205,6 +2216,8 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
             return GameCheckRefusal(f'Could not work out which channels carry {game}.')
         if not cands:
             _end_run()
+            if auto is not None:
+                return GameCheckRefusal(f'Nothing is left for the automatic health check of {game} to check now.')
             if picked is not None:
                 return GameCheckRefusal(
                     'None of the channels you picked can be checked: each is switched off for health '
@@ -2216,12 +2229,15 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
             return GameCheckRefusal(gc.skip_words(gc.Pass()))
         with _lock:
             _state.total_channels = min(len(cands), plan.ceiling)
-        when = 'when asked' if manual else 'before it starts'
-        setup = '' if plan.plain else plan.setup_words()
-        # A run on own numbers gives the tester up between its checks when a recording's check
-        # or a health check is due (dev/changelog/1835, 1840). The automatic sweep also asks
-        # before each game, and on the default numbers makes a short pass it keeps whole.
-        yield_to = _yield_for(plan, recording_id)
+        if auto is not None:
+            when, setup, yield_to = auto.when, auto.setup_words(plan), auto.yield_to
+        else:
+            when = 'when asked' if manual else 'before it starts'
+            setup = '' if plan.plain else plan.setup_words()
+            # A run on own numbers gives the tester up between its checks when a recording's check
+            # or a health check is due (dev/changelog/1835, 1840). The automatic sweep also asks
+            # before each game, and on the default numbers makes a short pass it keeps whole.
+            yield_to = _yield_for(plan, recording_id)
 
     def _work():
         # A person's check is not stamped as the recording's: stamped tests make the pre-check
@@ -2230,12 +2246,14 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
         try:
             p = _game_check_walk(app, cands, plan, wait_seconds, stamp, cfg, out_of_time=out_of_time,
                                  settings=walk_settings, yield_to=yield_to, event_id=event_id,
-                                 manual=manual, for_recording=recording_id)
+                                 manual=manual, for_recording=recording_id, auto=auto is not None)
         finally:
             _end_run()
+        if auto is not None:
+            auto.result = p
         with app.app_context():
             _finish_game_check(app, event_id, recording_id, game, p, plan, when,
-                               own_id, start_id, moves, manual, cfg, setup=setup)
+                               own_id, start_id, moves, manual, cfg, setup=setup, auto=auto is not None)
 
     if wait:
         _work()
@@ -2259,7 +2277,7 @@ def _run_logged(fn, what: str):
 
 
 def _finish_game_check(app, event_id, recording_id, game, p, plan, when, own_id,
-                       start_id, moves, manual, cfg, setup: str = ''):
+                       start_id, moves, manual, cfg, setup: str = '', auto: bool = False):
     """A started check's last step: its words on the game and, for a recording, a PRE_CHECK_*
     event and the move a failed own channel gets (as run_game_check's Phase 3). Reads the
     recording again: an edit, a start or a cancel during the pass wins."""
@@ -2268,8 +2286,11 @@ def _finish_game_check(app, event_id, recording_id, game, p, plan, when, own_id,
     from .database import REC_STATUS_SCHEDULED, Recording, add_recording_event
     from .db_utils import retry_on_locked
     if recording_id is None:
-        detail = gc.summary(p, game, plan, None, when=when, setup=setup)
-        gc.note_event_pass(event_id, detail, None, manual, p=p)
+        detail = gc.summary(p, game, plan, None, when=when, setup=setup, resumes=auto)
+        if auto:
+            gc.note_auto_pass(event_id, detail, p)
+        else:
+            gc.note_event_pass(event_id, detail, None, manual, p=p)
         log.info('Game check of %s (event %d): %s', game, event_id, detail)
         return
     rec = db.session.get(Recording, recording_id, populate_existing=True)

@@ -28,12 +28,14 @@ is recorded at and played at on the IPTV output (`record_quality`/`record_format
 `output_quality`/`output_format`, dev/changelog/1807), which app/game_quality.py applies. And a
 league's own health check profile and how far its check goes (`check_profile`, `check_plan`,
 dev/changelog/1840): league answers only, since their default is Settings'
-channel_testing.game_check, read by game_check.league_plan().
+channel_testing.game_check, read by game_check.league_plan(). And the league's automatic health
+check and each team's own (`auto_check`, `team_checks`, app/game_auto_check.py), league answers
+with no default at all: nothing set is off.
 
 Stored in config.yaml under sports_data.game_times: `go_by`, `cover_both_minutes`, `wait_hours` and
 `check_games`, the two quality answers and their formats for the default, and `leagues`, keyed by TheSportsDB's league id, holding only the answers a league
-changed. Written only through set_default(), set_league() and forget_league(), each under
-config_write_lock across its whole read-modify-write.
+changed. Written only through set_default(), set_league(), set_auto_check(), forget_profile_in() and
+forget_league(), each under config_write_lock across its whole read-modify-write.
 """
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -131,6 +133,10 @@ _FIELDS = ('go_by', 'cover_both_minutes', 'wait_hours', 'check_games', 'record_q
 #: (dev/changelog/1840). `check_profile` is a HealthCheckProfile id or game_check.PROFILE_GLOBAL;
 #: `check_plan` is {rule, count, accounts, max_checks} (game_check.plan_numbers()).
 _LEAGUE_FIELDS = ('check_profile', 'check_plan')
+#: A league's automatic health check (game_auto_check.clean_answer()'s shape, absent = off) and its
+#: teams' own answers ({team TheSportsDB id: an answer or game_auto_check.OFF}). Written only by
+#: set_auto_check(), never through set_league().
+_AUTO_FIELDS = ('auto_check', 'team_checks')
 
 
 @dataclass(frozen=True)
@@ -146,6 +152,8 @@ class Rule:
     output_format: object = None
     check_profile: object = None              # the league's own profile choice, else None
     check_plan: object = None                 # the league's own plan numbers, else None
+    auto_check: object = None                 # the league's automatic health check, None = off
+    team_checks: dict = field(default_factory=dict)  # {team TheSportsDB id (int): answer or OFF}
     own: dict = field(default_factory=dict)   # the league's own answers, only those it changed
 
     @property
@@ -204,6 +212,19 @@ def _clean(raw: dict) -> dict:
         numbers, _why = plan_numbers(raw['check_plan'])
         if numbers is not None:
             out['check_plan'] = numbers
+    from .game_auto_check import OFF, clean_answer
+    answer, _why = clean_answer(raw.get('auto_check'))
+    if answer is not None:
+        out['auto_check'] = answer
+    teams = {}
+    for team, value in (raw.get('team_checks') or {}).items() if isinstance(raw.get('team_checks'), dict) else ():
+        if not str(team).isdecimal() or int(team) < 1:
+            continue
+        answer, _why = clean_answer(value) if value != OFF else (OFF, '')
+        if answer is not None:
+            teams[int(team)] = answer
+    if teams:
+        out['team_checks'] = teams
     return out
 
 
@@ -232,6 +253,7 @@ class Rules:
         d = self.default
         values = {k: own.get(k, getattr(d, k)) for k in ('go_by', 'cover_both_minutes', 'wait_hours', 'check_games')}
         values.update({k: own.get(k) for k in _LEAGUE_FIELDS})
+        values.update({'auto_check': own.get('auto_check'), 'team_checks': dict(own.get('team_checks') or {})})
         for side in SIDES:
             # A quality and its format go together: a league that chose its own quality chose its
             # own format with it, and one on the default follows the default's format too.
@@ -484,17 +506,72 @@ def set_league(league_tsdb_id, changes: dict) -> Rule:
     return Rules().of(league_tsdb_id)
 
 
+def set_auto_check(league_tsdb_id, team_tsdb_id, answer) -> Rule:
+    """Save a league's automatic health check (`team_tsdb_id` None) or one team's own
+    (app/game_auto_check.py). `answer` is an answer (game_auto_check.clean_answer()'s shape), None
+    for off on the league and for "the league's" on a team, or game_auto_check.OFF for a team
+    switched off on purpose. Raises ValueError with the reason when it cannot be saved."""
+    from .game_auto_check import OFF, clean_answer
+    if answer == OFF and team_tsdb_id is None:
+        answer = None
+    if answer is not None and answer != OFF:
+        answer, why = clean_answer(answer)
+        if answer is None:
+            raise ValueError(why)
+    key = str(league_tsdb_id)
+    with config_write_lock:
+        _cfg, file_cfg = load_for_edit()
+        leagues = {str(k): dict(v) for k, v in (_section(file_cfg).get('leagues') or {}).items()
+                   if isinstance(v, dict)}
+        own = leagues.get(key, {})
+        if team_tsdb_id is None:
+            if answer is None:
+                own.pop('auto_check', None)
+            else:
+                own['auto_check'] = answer
+        else:
+            teams = {str(k): v for k, v in (own.get('team_checks') or {}).items()}
+            if answer is None:
+                teams.pop(str(team_tsdb_id), None)
+            else:
+                teams[str(team_tsdb_id)] = answer
+            if teams:
+                own['team_checks'] = teams
+            else:
+                own.pop('team_checks', None)
+        if own:
+            leagues[key] = own
+        else:
+            leagues.pop(key, None)
+        _put_leagues(file_cfg, leagues)
+        save_config(file_cfg)
+    return Rules().of(league_tsdb_id)
+
+
 def forget_profile_in(file_cfg: dict, profile_id: int) -> list:
     """Drop every league's choice of a deleted health check profile from config.yaml's dict, so
-    those leagues follow the default again (dev/changelog/1840). The caller holds
-    config_write_lock across its read, this and its save. Returns the league ids it changed."""
+    those leagues follow the default again (dev/changelog/1840), and the profile of every automatic
+    health check, a league's or a team's, that ran on it, which then runs on the global health
+    check settings. The caller holds config_write_lock across its read, this and its save. Returns
+    the league ids it changed."""
     leagues = {str(k): dict(v) for k, v in (_section(file_cfg).get('leagues') or {}).items()
                if isinstance(v, dict)}
-    changed = [k for k, own in leagues.items() if own.get('check_profile') == profile_id]
+    changed = []
+    for k, own in leagues.items():
+        hit = False
+        if own.get('check_profile') == profile_id:
+            own.pop('check_profile')
+            hit = True
+        answers = [own.get('auto_check')] + list((own.get('team_checks') or {}).values())
+        for answer in answers:
+            if isinstance(answer, dict) and answer.get('profile') == profile_id:
+                answer.pop('profile')
+                hit = True
+        if hit:
+            changed.append(k)
     if not changed:
         return []
     for k in changed:
-        leagues[k].pop('check_profile')
         if not leagues[k]:
             leagues.pop(k)
     _put_leagues(file_cfg, leagues)

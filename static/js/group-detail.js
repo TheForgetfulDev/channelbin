@@ -2316,7 +2316,10 @@
     else if (p.state === PS.ERROR) when = `ended on an error ${at(p.ended_at)}`;
     else if (p.state === PS.NOT_RUN) when = `could not run ${at(p.ended_at)}`;
     else when = `in a state this page does not name (${p.state})`;
-    const whose = p.manual ? 'when asked' : (p.recording_id ? 'for a recording' : 'on its own');
+    let whose = 'on its own';
+    if (p.manual) whose = 'when asked';
+    else if (p.recording_id) whose = 'for a recording';
+    else if (p.auto) whose = 'by its automatic health check';
     if (label) label.innerHTML = `Last check <span class="gd-sum-when">${escHtml(when)}, ${escHtml(whose)}</span>`;
     const seg = (kind, n) => (n ? `<div class="stackbar-seg ${kind}" style="flex:${n}"></div>` : '');
     const other = (c.skipped || 0) + (c.cut_off || 0);

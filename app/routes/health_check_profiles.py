@@ -88,23 +88,39 @@ def health_check_profiles_list():
 
 
 def _game_check_uses(cfg: dict) -> dict:
-    """{profile id: [what runs on it]} for the checks before a game (dev/changelog/1840): the
-    default in Settings and each league that chose a profile of its own, so the delete confirm can
-    say what falls back. One query for the leagues' names."""
-    from ..database import SportsLeague
+    """{profile id: [what runs on it]} for the checks of a game's channels: the checks before a game
+    (dev/changelog/1840), the default in Settings and each league that chose a profile of its own,
+    and the automatic health checks of a league or a team (app/game_auto_check.py), so the delete
+    confirm can say what falls back. Two queries at most, for the leagues' and teams' names."""
+    from ..database import SportsLeague, SportsTeam
     from ..game_check import settings
     from ..sports_times import Rules
     out = {}
     default = settings(cfg)['profile_id']
     if default is not None:
         out.setdefault(default, []).append("every league's check before a game")
-    chosen = {tsdb: own['check_profile'] for tsdb, own in Rules(cfg).overrides().items()
+    overrides = Rules(cfg).overrides()
+    chosen = {tsdb: own['check_profile'] for tsdb, own in overrides.items()
               if isinstance(own.get('check_profile'), int)}
-    if chosen:
-        names = {str(lg.tsdb_id): lg.name for lg in SportsLeague.query.filter(
-            SportsLeague.tsdb_id.in_([int(k) for k in chosen if k.isdecimal()]))}
-        for tsdb, pid in sorted(chosen.items(), key=lambda kv: names.get(kv[0], kv[0]).lower()):
-            out.setdefault(pid, []).append(f"{names.get(tsdb, 'a league')}'s check before a game")
+    autos = []    # (league tsdb id, team id or None, profile id)
+    for tsdb, own in overrides.items():
+        answer = own.get('auto_check')
+        if isinstance(answer, dict) and isinstance(answer.get('profile'), int):
+            autos.append((tsdb, None, answer['profile']))
+        for team, answer in (own.get('team_checks') or {}).items():
+            if isinstance(answer, dict) and isinstance(answer.get('profile'), int):
+                autos.append((tsdb, team, answer['profile']))
+    leagues = set(chosen) | {tsdb for tsdb, _t, _p in autos}
+    names = {str(lg.tsdb_id): lg.name for lg in SportsLeague.query.filter(
+        SportsLeague.tsdb_id.in_([int(k) for k in leagues if k.isdecimal()]))} if leagues else {}
+    teams = {t for _l, t, _p in autos if t}
+    team_names = dict(db.session.query(SportsTeam.tsdb_id, SportsTeam.full_name)
+                      .filter(SportsTeam.tsdb_id.in_(teams)).all()) if teams else {}
+    for tsdb, pid in sorted(chosen.items(), key=lambda kv: names.get(kv[0], kv[0]).lower()):
+        out.setdefault(pid, []).append(f"{names.get(tsdb, 'a league')}'s check before a game")
+    for tsdb, team, pid in sorted(autos, key=lambda a: (names.get(a[0], a[0]).lower(), a[1] or 0)):
+        whose = team_names.get(team, f'team {team}') if team else names.get(tsdb, 'a league')
+        out.setdefault(pid, []).append(f"{whose}'s automatic health check")
     return out
 
 

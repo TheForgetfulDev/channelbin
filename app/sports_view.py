@@ -58,8 +58,9 @@ RESULTS = {
     SPORTS_FETCH_CAPPED: ('b-warn', f'Cut at {ROUND_ROW_CAP}'),
     SPORTS_FETCH_CAPPED_PAST: ('b-warn', f'Cut at {ROUND_ROW_CAP}'),
 }
-SECTIONS = ('about', 'times', 'upcoming', 'feed', 'matching', 'updates')
-SECTION_NAMES = {'about': 'This league', 'times': 'Game time settings', 'upcoming': 'Upcoming games',
+SECTIONS = ('about', 'times', 'autocheck', 'upcoming', 'feed', 'matching', 'updates')
+SECTION_NAMES = {'about': 'This league', 'times': 'Game time settings', 'autocheck': 'Automatic health checks',
+                 'upcoming': 'Upcoming games',
                  'feed': 'On your IPTV output',
                  'matching': 'Matching your guide',
                  'updates': 'Schedule updates'}
@@ -823,6 +824,12 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, page: int = 1, fee
     feed = sports_feed.card_context(league, follows, teams, all_events, cfg)
     feed.update(_feed_page(feed, league, feed_q, feed_page, link))
     where['feed_page'] = feed['page']
+    from .game_auto_check import card as auto_card
+    auto = auto_card(league, rule, follows, teams, [e for _row, e in here], cfg, now, one, many)
+    games = _enrich_games([row for row, _e in here], [e for _row, e in here], counts, names, checked_at,
+                          cfg, now, tz, h24, league=league, one=one)
+    for g, (_row, e) in zip(games, here):
+        g['auto'] = auto['lines'].get(e.id, '')
     return {
         'league': league, 'status': status, 'badge': badge, 'label': label, 'tip': tip, 'lead': f'{lead} {", ".join(bits)}.' if bits else lead,
         'added': format_local(league.created_at, 'date', tz=tz, h24=h24), 'message': message, 'followed': bool(person),
@@ -830,8 +837,7 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, page: int = 1, fee
                             rounds=rounds, teams=teams,
                             line=queue_line(now) if status == STATUS_FILLING else None),
         'no_games_note': _no_games_note(status, settings['horizon_days']),
-        'games': _enrich_games([row for row, _e in here], [e for _row, e in here], counts, names, checked_at,
-                               cfg, now, tz, h24, league=league, one=one),
+        'games': games, 'auto': auto,
         'games_total': len(shown),
         'games_pager': _pager(page, len(paged), here[0][0]['day'], here[-1][0]['day'],
                               lambda n: link(page=n)) if here else None,
@@ -1085,6 +1091,15 @@ def default_times_card(leagues, rules, h24) -> dict:
         if 'check_plan' in own:
             c = own['check_plan']
             bits.append(f"checks {how_words(c['rule'], c['count'], c['accounts'], c['max_checks'])}")
+        # A league's automatic health check (app/game_auto_check.py) is set on its own page and has
+        # no default here; it is named so a league whose only own answer it is still reads.
+        if 'auto_check' in own:
+            bits.append('an automatic health check')
+        if 'team_checks' in own:
+            n = len(own['team_checks'])
+            bits.append(f"{counted(n, 'team')} with {'its' if n == 1 else 'their'} own automatic health check")
+        if not bits:
+            continue
         named.append(f'{by_tsdb[tsdb_id]} ({", ".join(bits)})')
     sunday, example = wait_example(rules.default.wait_hours, h24)
     return {'rule': rules.default, 'own': {}, 'labels': GO_BY_LABELS, 'many': 'games',

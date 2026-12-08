@@ -3068,7 +3068,9 @@ def tester_wanted_soon(exclude_recording: int = None, health_checks: bool = True
 def _game_check_sweep_work():
     """The sweep's thread: each due game checked and its result kept on it (a game none of whose
     channels can be checked is noted too, so it is not asked again). The tester being busy ends
-    the sweep; the next one tries again while the game is still inside its lead."""
+    the sweep; the next one tries again while the game is still inside its lead. With every check
+    before a game done, the automatic health checks of leagues and teams get the tester
+    (_auto_check_sweep())."""
     global _game_sweep_busy
     from . import game_check as gc
     from .channel_tester import start_game_check
@@ -3076,10 +3078,12 @@ def _game_check_sweep_work():
         with _app.app_context():
             from .config import load_config
             due = [(e.id, gc.game_start(e)) for e in gc.due_events(load_config(), datetime.utcnow())]
+        finished = True
         for event_id, _start in due:
             if tester_wanted_soon():
                 log.info('Game check sweep: a recording\'s check or a health check is due soon, so '
                          'the rest wait for the next sweep')
+                finished = False
                 break
             try:
                 refusal = start_game_check(_app, event_id, manual=False, wait=True)
@@ -3092,15 +3096,82 @@ def _game_check_sweep_work():
                 continue
             if refusal.busy:
                 log.info('Game check sweep: %s', refusal.words)
+                finished = False
                 break
             with _app.app_context():
                 gc.note_event_pass(event_id, refusal.words, None, manual=False)
             log.info('Game check sweep: event %d - %s', event_id, refusal.words)
+        if finished:
+            _auto_check_sweep()
     except Exception:
         log.exception('Game check sweep raised')
     finally:
         with _game_sweep_lock:
             _game_sweep_busy = False
+
+
+def _wanted_before_auto_check() -> bool:
+    """Whether anything else wants the tester, so a game's automatic health check gives it up
+    (app/game_auto_check.py): it is the tester's lowest priority. A recording's check or a health
+    check due soon (tester_wanted_soon()), a check waiting in line (app/check_line.py) or a check
+    before a game that is due (game_check.due_events())."""
+    if tester_wanted_soon():
+        return True
+    with _app.app_context():
+        from . import check_line
+        from .config import load_config
+        from .game_check import due_events
+        return bool(check_line.entries()) or bool(due_events(load_config(), datetime.utcnow()))
+
+
+def _auto_check_yield(g):
+    """What a pass of `g` asks between its checks: whether anything else wants the tester, or the
+    answer it runs on was changed or switched off since it started."""
+    def ask():
+        if _wanted_before_auto_check():
+            return True
+        from . import game_auto_check as gac
+        with _app.app_context():
+            from .config import load_config
+            return gac.answer_now(g.event_id, load_config()) != g.answer
+    return ask
+
+
+def _auto_check_sweep():
+    """One pass over each game whose automatic health check has something to do
+    (game_auto_check.due()), soonest first, while nothing else wants the tester. A pass that gave
+    the tester up, or found it busy, ends the sweep; the next one goes on."""
+    from . import game_auto_check as gac
+    from .channel_tester import start_game_check
+    from .game_check import STOP_YIELD
+    with _app.app_context():
+        from .config import load_config
+        games = gac.due(load_config(), datetime.utcnow())
+    for g in games:
+        if _wanted_before_auto_check():
+            log.info('Automatic health checks: another check wants the tester, so the rest wait for '
+                     'the next sweep')
+            return
+        with _app.app_context():
+            from .config import load_config
+            # A person may have changed or switched off the answer while this sweep ran.
+            if gac.answer_now(g.event_id, load_config()) != g.answer:
+                continue
+        g.yield_to = _auto_check_yield(g)
+        try:
+            refusal = start_game_check(_app, g.event_id, manual=False, wait=True, auto=g)
+        except Exception:
+            log.exception('Automatic health checks: event %d raised; it is looked at again within the hour',
+                          g.event_id)
+            gac.note_look(g, raised=True)
+            continue
+        gac.note_look(g, refusal)
+        if refusal is not None:
+            log.info('Automatic health checks: event %d - %s', g.event_id, refusal.words)
+            if refusal.busy:
+                return
+        elif g.result is not None and g.result.stop == STOP_YIELD:
+            return
 
 
 def _sports_worker_job():

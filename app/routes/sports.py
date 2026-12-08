@@ -447,6 +447,137 @@ def league_check_plan(league_id):
     })
 
 
+@sports_bp.route('/api/sports/leagues/<int:league_id>/auto-check')
+def league_auto_check(league_id):
+    """What a league page's Automatic health checks dialog acts on (app/game_auto_check.py, mockup
+    80): the league's answer and each team's, the teams that could have one, the health check
+    profiles, and for each game on the page (`events`, ids) what its readout estimates from: the
+    accounts of the streams carrying it, how long ago each was last checked, and what the game has
+    so far. A fixed handful of queries whatever the count, and no walk. Reads only."""
+    from datetime import datetime
+    from .. import game_auto_check as gac
+    from .. import game_check as gc
+    from ..channel_tester import health_check_profile_payload
+    from ..config import load_config
+    from ..database import Channel, HealthCheckProfile, SportsEvent, SportsFollow, SportsTeam
+    from ..duplicate_streams import stream_keys
+    from ..game_quality import SIDE_RECORD, Choice
+    league = db.session.get(SportsLeague, league_id)
+    if league is None:
+        return jsonify({'error': 'That league no longer exists.'}), 404
+    cfg = load_config()
+    now = datetime.utcnow()
+    rule = sports_times.Rules(cfg).of(league.tsdb_id)
+    try:
+        ids = [int(i) for i in (request.args.get('events') or '').split(',') if i.strip()]
+    except ValueError:
+        return jsonify({'error': 'events must be a list of numbers.'}), 400
+    events = (SportsEvent.query.filter(SportsEvent.id.in_(ids), SportsEvent.league_id == league.id).all()
+              if ids else [])
+    one, many = sports_view.league_nouns(league)
+    follows = SportsFollow.query.filter_by(league_id=league.id).all()
+    whole = any(f.team_tsdb_id == 0 for f in follows)
+    followed = {f.team_tsdb_id for f in follows if f.team_tsdb_id}
+    playing = {}
+    for home, home_name, away, away_name in db.session.query(
+            SportsEvent.home_team_id, SportsEvent.home_name, SportsEvent.away_team_id, SportsEvent.away_name
+    ).filter(SportsEvent.league_id == league.id, SportsEvent.home_team_id > 0).distinct():
+        playing[home] = home_name
+        playing[away] = away_name
+    own = rule.team_checks or {}
+    team_ids = set(playing) | followed | set(own)
+    names = dict(db.session.query(SportsTeam.tsdb_id, SportsTeam.full_name)
+                 .filter(SportsTeam.tsdb_id.in_(team_ids)).all()) if team_ids else {}
+
+    def name(t):
+        return names.get(t) or playing.get(t) or f'Team {t}'
+    pickable = sorted(({'id': t, 'name': name(t)} for t in team_ids
+                       if t and t not in own and (whole or t in followed)), key=lambda t: t['name'].lower())
+    carried = sports_match.carrying_channels([e.id for e in events], now)
+    all_ids = sorted(set().union(*carried.values())) if carried else []
+    stream_of = stream_keys(all_ids)
+    accounts = (dict(db.session.query(Channel.id, Channel.account_id).filter(Channel.id.in_(all_ids)).all())
+                if all_ids else {})
+    ended = gc.last_checked(all_ids)
+    have = gac.progress(events, cfg, now)
+    games = []
+    for e in sorted(events, key=lambda ev: gc.game_start(ev) or now):
+        firsts = {}
+        for cid in sorted(carried.get(e.id, ())):
+            firsts.setdefault(stream_of.get(cid, cid), cid)
+        reps = sorted(firsts.values())
+        prog = have.get(e.id, gac.Progress())
+        start = gc.game_start(e)
+        games.append({
+            'id': e.id, 'name': sports_data.event_game_name(e), 'home': e.home_team_id or None,
+            'away': e.away_team_id or None, 'started': start is not None and start <= now,
+            'followed': whole or e.home_team_id in followed or e.away_team_id in followed,
+            'order': [accounts.get(cid) for cid in reps],
+            'checked_ago': [int((now - ended[cid]).total_seconds()) if cid in ended else None for cid in reps],
+            'checked': len(prog.checked), 'worked': len(prog.working)})
+    profiles = HealthCheckProfile.query.order_by(HealthCheckProfile.name).all()
+    plan = gc.league_plan(rule, cfg)
+    return jsonify({
+        'success': True, 'league': league.name, 'one': one, 'many': many,
+        'whole': whole, 'followed': bool(follows),
+        'league_answer': gac.payload(rule.auto_check),
+        'league_words': (gac.answer_words(rule.auto_check, one, {p.id: p.name for p in profiles})
+                         if gac.is_on(rule.auto_check) else gac.off_words(one)),
+        'teams': sorted(({'id': t, 'name': name(t), 'answer': gac.payload(a), 'followed': whole or t in followed}
+                         for t, a in own.items()), key=lambda t: t['name'].lower()),
+        'pickable': pickable,
+        'profiles': health_check_profile_payload(cfg.get('channel_testing', {}), profiles)['profiles'],
+        'profiles_url': url_for('health_check_profiles.health_check_profiles_list'),
+        'defaults': {'rule': plan.rule, 'count': plan.count, 'accounts': plan.accounts,
+                     'max_checks': plan.max_checks},
+        'skip_hours': gac.SKIP_HOURS_DEFAULT,
+        'quality': gc.quality_counts_words(Choice(SIDE_RECORD, rule.quality(SIDE_RECORD),
+                                                  rule.quality_format(SIDE_RECORD)), league.name),
+        'games': games,
+    })
+
+
+@sports_bp.route('/api/sports/leagues/<int:league_id>/auto-check', methods=['PUT'])
+def set_league_auto_check(league_id):
+    """Save a league's automatic health check (`team` null) or one team's own (app/game_auto_check.py,
+    mockup 80). `answer`: the choices, null for off on the league and for "the league's" on a team,
+    or "off" for a team switched off on purpose."""
+    from .. import game_auto_check as gac
+    from ..database import HealthCheckProfile
+    league = db.session.get(SportsLeague, league_id)
+    if league is None:
+        return jsonify({'error': 'That league no longer exists.'}), 404
+    data = request.get_json(silent=True) or {}
+    team = data.get('team')
+    if team is not None and (isinstance(team, bool) or not isinstance(team, int) or team < 1):
+        return jsonify({'error': 'team must be a team id or null.'}), 400
+    answer = data.get('answer')
+    if not (answer is None or isinstance(answer, dict) or answer == gac.OFF):
+        return jsonify({'error': 'Choose how far the check goes.'}), 400
+    if team is not None and answer is not None:
+        from sqlalchemy import or_
+        from ..database import SportsEvent, SportsFollow
+        plays = db.session.query(SportsEvent.id).filter(
+            SportsEvent.league_id == league.id,
+            or_(SportsEvent.home_team_id == team, SportsEvent.away_team_id == team)).first() is not None
+        follows = SportsFollow.query.filter_by(league_id=league.id, team_tsdb_id=team).first() is not None
+        if not (plays or follows):
+            return jsonify({'error': f'That team does not play in {league.name}.'}), 400
+    if isinstance(answer, dict) and answer.get('profile') is not None:
+        pid = answer['profile']
+        if isinstance(pid, bool) or not isinstance(pid, int) or db.session.get(HealthCheckProfile, pid) is None:
+            return jsonify({'error': 'That health check profile no longer exists.'}), 400
+    try:
+        rule = sports_times.set_auto_check(league.tsdb_id, team, answer)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    gac.forget_looks()
+    log.info('Sports: %s automatic health check%s: %s', league.name, f' for team {team}' if team else '',
+             answer if answer is not None else ('off' if team is None else "the league's"))
+    return jsonify({'success': True, 'league_answer': gac.payload(rule.auto_check),
+                    'teams': {str(t): gac.payload(a) for t, a in (rule.team_checks or {}).items()}})
+
+
 @sports_bp.route('/api/sports/game-times', methods=['PUT'])
 def set_default_game_times():
     """The default every league goes by unless its own page says otherwise."""
@@ -634,7 +765,8 @@ def event_channels(event_id):
         + (f" A check counts only channels in {listed['quality']['record']['format']}, the format a recording "
            f"would take. How far it goes: {plan.how_words()}."
            if listed['quality'] and listed['quality']['record']['format'] else ''),
-        'last': ({'at': f"{last['at'].isoformat()}Z", 'summary': last['summary'], 'manual': last['manual']}
+        'last': ({'at': f"{last['at'].isoformat()}Z", 'summary': last['summary'], 'manual': last['manual'],
+                  'auto': last['auto']}
                  if last else None),
         'running': gc.running_pass(event.id, held + ([rec.id] if rec is not None else [])),
         'wanted': plan.count, 'max_checks': plan.ceiling,
