@@ -801,9 +801,10 @@ def channel_search_catalog_api():
     groups = (ChannelGroup.query
               .filter_by(is_system=False)
               .order_by(db.func.lower(ChannelGroup.name)).all())
-    # Distinct, non-empty, sorted - the rail's own vocabulary for the category facet, which
-    # has to list a value even when the current search counts zero of it (the three-state
-    # control has to let you exclude something you cannot currently see).
+    # Distinct, non-empty, sorted - the rail's own vocabulary for the category facet. Every
+    # value, even one the current search counts zero of: the page folds those behind a line
+    # that brings them back, so one can still be excluded, and a chip or a saved search can
+    # name any of them (dev/changelog/1949).
     categories = sorted(
         name for (name,) in db.session.query(Channel.category_name).distinct().all() if name)
     examples = field_examples()

@@ -83,6 +83,9 @@ _FIXTURES = {
     # merely uncounted) - the real, counted 0 that a "Filter by" suggestion must not
     # offer (dev/docs/BUGS.md 2026-08-12, the 0-result suggestion bug).
     'rows_acctfacets.json': '/api/channels/search?facets=acct',
+    # The category facet counted, for the folding of a category nothing in the search
+    # counts (dev/changelog/1949).
+    'rows_catfacets.json': '/api/channels/search?facets=cat',
     'catalog.json': '/api/channels/search/catalog',
 }
 
@@ -525,6 +528,58 @@ class SuggestionZeroResultTests(_PageJs, unittest.TestCase):
         self.assertIn('Alpha', self.obs['sugg_html_nonzero_count'])
         # All six of Alpha's channels: duplicates show by default (dev/changelog/1458).
         self.assertIn('>6<', self.obs['sugg_html_nonzero_count'])
+
+
+class EmptyCategoryTests(_PageJs, unittest.TestCase):
+    """A provider category nothing in the search counts is left out of the rail, the + Filter
+    popover and the phone's Filters sheet, behind one line that says how many and brings them
+    back (dev/changelog/1949). On prod 848 of 1,776 categories had every channel hidden and
+    sat in the list at 0. Radio is a real one here, its one channel kept out by a standing
+    option; two catalog-only names stand in for categories with no channel at all."""
+
+    SCENARIO = 'empty_category'
+
+    def test_the_category_facet_was_counted(self):
+        self.assertTrue(self.obs['counted'])
+
+    def test_the_rail_leaves_out_a_category_counting_zero_and_says_how_many(self):
+        self.assertEqual(self.obs['rail_values'], ['Docs', 'Sports'])
+        self.assertIn('3 categories with nothing in this search are not listed',
+                      self.obs['rail_note'])
+        self.assertIn('Show them', self.obs['rail_note'])
+
+    def test_show_them_lists_every_category_in_its_place(self):
+        self.assertEqual(self.obs['rail_values_shown'],
+                         ['Docs', 'Radio', 'Sports', 'Zero Land', 'Zero Two'])
+        self.assertIn('Hide the 3 categories', self.obs['rail_note_shown'])
+
+    def test_a_category_in_the_filter_stays_listed_when_folded(self):
+        self.assertEqual(self.obs['filter_after_exclude'], ['Zero Land'])
+        self.assertEqual(self.obs['rail_values_folded_with_one_excluded'],
+                         ['Docs', 'Sports', 'Zero Land'])
+        self.assertIn('2 categories with nothing in this search are not listed',
+                      self.obs['rail_note_folded_with_one_excluded'])
+
+    def test_the_popover_folds_the_same_way(self):
+        self.assertEqual(self.obs['pop_values'], ['Docs', 'Sports'])
+        self.assertIn('3 categories with nothing in this search', self.obs['pop_note'])
+        self.assertEqual(self.obs['pop_values_shown'],
+                         ['Docs', 'Radio', 'Sports', 'Zero Land', 'Zero Two'])
+        self.assertTrue(self.obs['pop_open_after_show'])
+
+    def test_the_phone_sheet_folds_the_same_way(self):
+        self.assertEqual(self.obs['sheet_values'], ['Docs', 'Sports'])
+        self.assertIn('3 categories with nothing in this search', self.obs['sheet_note'])
+        self.assertEqual(self.obs['sheet_values_shown'],
+                         ['Docs', 'Radio', 'Sports', 'Zero Land', 'Zero Two'])
+
+    def test_an_uncounted_category_facet_lists_everything(self):
+        self.assertEqual(self.obs['uncounted_values'],
+                         ['Docs', 'Radio', 'Sports', 'Zero Land', 'Zero Two'])
+        self.assertEqual(self.obs['uncounted_note'], '')
+
+    def test_the_page_raised_no_errors(self):
+        self.assertEqual(self.obs['errors'], [])
 
 
 class TableTests(_PageJs, unittest.TestCase):

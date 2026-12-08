@@ -4041,6 +4041,33 @@
     return counts[value] || 0;
   }
 
+  /* A provider category nothing in this search counts is left out of the lists a person picks
+     from - on prod about half of them, every channel hidden - behind one line that says how
+     many and brings them back, so excluding one is still a tap away (dev/changelog/1949). A
+     value that is included or excluded stays, and a count of null (not counted) is not a
+     zero. Keyed by dimension, with the noun the line uses. */
+  const FOLD_EMPTY = { cat: ['category', 'categories'] };
+  const showEmpty = new Set();
+  // `items` are the host's own rows, each carrying `c` (countOf) and `st` (valueState).
+  function foldEmpty(key, items) {
+    if (!FOLD_EMPTY[key]) return { items, empty: 0 };
+    const isEmpty = (x) => x.c === 0 && x.st === 0;
+    const empty = items.filter(isEmpty).length;
+    return { items: showEmpty.has(key) ? items : items.filter((x) => !isEmpty(x)), empty };
+  }
+  function emptyNoteHtml(key, empty) {
+    if (!empty) return '';
+    const [one, many] = FOLD_EMPTY[key];
+    const noun = empty === 1 ? one : many;
+    return showEmpty.has(key)
+      ? `<div class="fac-note"><button class="fac-more" data-empty="${esc(key)}">Hide the ${nf(empty)} ${noun} with nothing in this search</button></div>`
+      : `<div class="fac-note">${nf(empty)} ${noun} with nothing in this search ${empty === 1 ? 'is' : 'are'} not listed.
+          <button class="fac-more" data-empty="${esc(key)}">Show them</button></div>`;
+  }
+  const toggleShowEmpty = (key) => {
+    if (showEmpty.has(key)) showEmpty.delete(key); else showEmpty.add(key);
+  };
+
   // `attr` is which data-* the box answers to: the rail's boxes are data-railq (one per
   // facet), the + Filter popover's is data-popq. Two names rather than one, because
   // renderRail() restores focus by looking its own boxes up by that attribute and must not
@@ -4068,16 +4095,16 @@
     const f = findF(dim.key);
     const n = f ? f.values.length + f.ex.length : 0;
     const hasNeg = !!(f && f.ex.length);
-    const values = dimValues(dim.key);
     const show = railShowFor(dim.key);
-    const hasBox = values.length > show;
-    const q = (hasBox ? (railQ[dim.key] || '') : '').trim().toLowerCase();
 
     // No reordering, ever: a value must stay where it was when you click it.
     // Selection reads from .sel-on and the count badge instead.
-    let scored = values.map((v) => ({ v, label: String(dimLabel(dim.key, v)),
-                                      c: countOf(dim.key, v), st: valueState(dim.key, v),
-                                      tip: dimTip(dim.key, v) }));
+    const folded = foldEmpty(dim.key, dimValues(dim.key).map((v) => ({
+      v, label: String(dimLabel(dim.key, v)), c: countOf(dim.key, v),
+      st: valueState(dim.key, v), tip: dimTip(dim.key, v) })));
+    let scored = folded.items;
+    const hasBox = scored.length > show;
+    const q = (hasBox ? (railQ[dim.key] || '') : '').trim().toLowerCase();
     if (q) scored = scored.filter((x) => x.label.toLowerCase().includes(q));
     const open = railOpen.has(dim.key) || n > 0 || (!!q && !!scored.length);
     // A value you turned on must never vanish because the list is collapsed, and
@@ -4105,9 +4132,10 @@
       <div class="fac-b">
         ${box}
         ${shown.map((x) => valueRowHtml(dim.key, x.v, x.label, x.c, x.tip)).join('')}
-        ${shown.length ? '' : noValueHtml(dim.key, q)}
+        ${shown.length || (folded.empty && !q) ? '' : noValueHtml(dim.key, q)}
         ${fillInControlsHtml(dim.key, q)}
         ${moreBtn}
+        ${emptyNoteHtml(dim.key, folded.empty)}
       </div></div>`;
   }
 
@@ -4529,12 +4557,13 @@
     }
 
     const dim = dimByKey(fDim) || { key: fDim, label: fDim, help: '' };
-    const values = dimValues(fDim);
     const q = (railQ[fDim] || '').trim().toLowerCase();
     // No reordering, same as the rail: a value must stay where it was when you
     // tapped it. Selection reads from .sel-on and the header count instead.
-    let scored = values.map((v) => ({ v, label: String(dimLabel(fDim, v)),
-                                      c: countOf(fDim, v), st: valueState(fDim, v) }));
+    const folded = foldEmpty(fDim, dimValues(fDim).map((v) => ({
+      v, label: String(dimLabel(fDim, v)), c: countOf(fDim, v), st: valueState(fDim, v) })));
+    const listed = folded.items.length;
+    let scored = folded.items;
     if (q) scored = scored.filter((x) => x.label.toLowerCase().includes(q));
     // A value you turned on must never be out of reach behind Show all.
     const show = railShowFor(fDim);
@@ -4544,7 +4573,7 @@
     const moreBtn = !q && (scored.length > shown.length || all)
       ? `<button class="fac-more" data-more="${esc(fDim)}">${
         all ? 'Show less' : `Show all ${nf(scored.length)}`}</button>` : '';
-    const box = values.length > show
+    const box = listed > show
       ? findBoxHtml('rsearch', railQ[fDim] || '', `Find in ${dim.label.toLowerCase()}...`, fDim) : '';
     const make = DIM_CREATE[fDim]
       ? `<div class="prow"><span class="pv text-faint" style="font-size:.8rem">Not listed?</span>
@@ -4553,9 +4582,9 @@
     return `<button class="sh-back" data-fback="1">${icon('back')} All filters</button>
       ${box}
       ${shown.map((x) => valueRowHtml(fDim, x.v, x.label, x.c)).join('')}
-      ${shown.length ? '' : noValueHtml(fDim, q)}
+      ${shown.length || (folded.empty && !q) ? '' : noValueHtml(fDim, q)}
       ${fillInControlsHtml(fDim, q)}
-      ${moreBtn}${make}
+      ${moreBtn}${emptyNoteHtml(fDim, folded.empty)}${make}
       ${dim.help ? `<div class="sh-note">${esc(dim.help)}</div>` : ''}`;
   }
 
@@ -4596,6 +4625,8 @@
         renderFiltersSheet();
         return;
       }
+      const empty = e.target.closest('[data-empty]');
+      if (empty) { toggleShowEmpty(empty.dataset.empty); renderFiltersSheet(); return; }
       const clr = e.target.closest('[data-findclr]');
       if (clr) { railQ[clr.dataset.findclr] = ''; renderFiltersSheet(); return; }
       const drill = e.target.closest('[data-fdim]');
@@ -5228,19 +5259,20 @@
            are AND'd. Each value is off, included or excluded, right where you are looking at it.</div>`;
     } else {
       const dim = dimByKey(popDim) || { key: popDim, label: popDim, help: '' };
-      const all = dimValues(popDim);
       const q = popQ.trim().toLowerCase();
+      const folded = foldEmpty(popDim, dimValues(popDim).map((v) => ({
+        v, label: String(dimLabel(popDim, v)), c: countOf(popDim, v), st: valueState(popDim, v) })));
+      const all = folded.items;
       // Filtered here rather than hidden in place: the caret is restored by the rewrite,
       // which is what the hide-in-place spelling existed to avoid needing.
-      const values = q
-        ? all.filter((v) => String(dimLabel(popDim, v)).toLowerCase().includes(q)) : all;
+      const values = q ? all.filter((x) => x.label.toLowerCase().includes(q)) : all;
       html = `<button class="pop-back" data-back="1">${icon('back')} All filters</button>
         <h5>${esc(dim.label)}</h5>
         ${all.length > railShowFor(popDim) ? findBoxHtml('pop-search', popQ, `Filter ${dim.label.toLowerCase()}...`, '__pop__', 'popq') : ''}
-        <div class="pop-scroll">${values.map((v) =>
-          valueRowHtml(popDim, v, String(dimLabel(popDim, v)), countOf(popDim, v))).join('')
-          || noValueHtml(popDim, q)}</div>
+        <div class="pop-scroll">${values.map((x) => valueRowHtml(popDim, x.v, x.label, x.c)).join('')
+          || (folded.empty && !q ? '' : noValueHtml(popDim, q))}</div>
         ${fillInControlsHtml(popDim, q)}
+        ${emptyNoteHtml(popDim, folded.empty)}
         ${dim.help ? `<div class="pnote">${esc(dim.help)}</div>` : ''}`;
     }
     if (!rewriteKeepingFocus(body, html, () => renderFilterPop())) return;
@@ -5453,6 +5485,8 @@
     if (tri) { toggleValue(tri.dataset.key, tri.dataset.value, tri.dataset.dir === 'exc'); return; }
     const clr = e.target.closest('[data-findclr]');
     if (clr) { popQ = ''; renderFilterPop(); return; }
+    const empty = e.target.closest('[data-empty]');
+    if (empty) { toggleShowEmpty(empty.dataset.empty); renderFilterPop(); return; }
     const dim = e.target.closest('[data-dim]');
     if (dim) { popDim = dim.dataset.dim; popQ = ''; renderFilterPop({ reposition: true }); return; }
     if (e.target.closest('[data-back]')) {
@@ -6310,6 +6344,8 @@
       renderRail();
       return;
     }
+    const empty = e.target.closest('[data-empty]');
+    if (empty) { toggleShowEmpty(empty.dataset.empty); renderRail(); return; }
     const clr = e.target.closest('[data-findclr]');
     if (clr) { railQ[clr.dataset.findclr] = ''; renderRail(); return; }
 
