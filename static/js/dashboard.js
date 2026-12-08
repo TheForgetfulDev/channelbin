@@ -819,7 +819,8 @@ const REGIONS = {
   health: ['.dash-sec[data-sec="health"]'],
   recordings: ['#dash-sub', '.dash-pulse', '#dash-timeline',
                '.dash-sec[data-sec="live"]', '.dash-sec[data-sec="upcoming"]', '#dash-setup'],
-  // Redrawn after a play is moved from it (play-move.js), its only trigger.
+  // Redrawn on its feed signature and minute tick (__applyFeedSignature), and after a play
+  // is moved from it (play-move.js).
   viewers: ['.dash-sec[data-sec="viewers"]'],
 };
 const RERENDER_MS = 60 * 1000;
@@ -936,6 +937,23 @@ window.__applyRecordingSignature = (sig) => {
   if (sig !== pulse.dataset.recSig) { requestRefresh('recordings'); return; }
   if (document.hidden) return;
   if (minuteDue('recordings')) requestRefresh('recordings');
+};
+
+/* Watching now's pair of triggers, for the accounts pair's two reasons. /api/nav-status's
+   feed_signature (app/routes/dashboard.py::feed_signature) moves when a play starts, ends,
+   changes channel or state, or an ended or refused play has been gone a minute, so the
+   section shows what is happening now without a reload. The minute tick keeps a live play's
+   Elapsed and a refused play's count and last try true, so it runs only while the section
+   lists something (dev/changelog/1948). An empty signature means the output was turned off:
+   the server renders no section then, and a swap only replaces a node both pages have, so
+   the section is taken off here or every poll would fetch the page again. */
+window.__applyFeedSignature = (sig) => {
+  const sec = dashSec('viewers');
+  if (!sec || typeof sig !== 'string') return;
+  if (sig === '') { sec.remove(); applySections(); return; }
+  if (sig !== sec.dataset.feedSig) { requestRefresh('viewers'); return; }
+  if (document.hidden || sec.hidden || !sec.querySelector('.drow')) return;
+  if (minuteDue('viewers')) requestRefresh('viewers');
 };
 
 // Which task row means "a health check is running", from the server's own vocabulary

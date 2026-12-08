@@ -134,6 +134,68 @@ def recording_signature() -> str:
     return f'{total}|{len(rows)}|{digest}'
 
 
+#: How long an ended play stays on Watching now after it ended, and a refused one after its
+#: last try. The Dashboard shows what is happening right now; the IPTV Output page's Recent
+#: plays keeps the history. A player retries a refused play about every half minute, so a
+#: refusal that is still going on stays listed (dev/changelog/1948).
+FEED_RECENT_SECONDS = 60
+
+
+def feed_rows(fcfg: dict, now: datetime) -> dict:
+    """Watching now's plays at `now` (naive UTC), for an output feed that is on: the live
+    ones this mode relays, the ended and refused ones of the last FEED_RECENT_SECONDS, and
+    the redirected tune-ins, which ChannelBin never sees end. feed_signature() is built from
+    this same answer, so the page and the trigger that re-renders it cannot disagree."""
+    from .. import output_feed
+    mode = output_feed.mode_of(fcfg)
+    cutoff = now - timedelta(seconds=FEED_RECENT_SECONDS)
+    # In redirect mode the plays ChannelBin sees are its own pictures (a waiting screen, an
+    # Up next channel) and every play on a login not sent straight to the provider
+    # (output_feed.seen_in_mode).
+    live = [s for s in output_feed.live_sessions() if output_feed.seen_in_mode(s, mode)]
+    # Two reads of the sessions: a play that ended between them is already in `live`, where
+    # it renders as ended, and is not drawn a second time.
+    live_ids = {s.id for s in live}
+    return {
+        'mode': mode,
+        'live': live,
+        'ended': [s for s in output_feed.recent_ended()
+                  if s.id not in live_ids and s.ended_at is not None
+                  and s.ended_at >= cutoff][:5],
+        # Proxy mode redirects nothing; a tune-in kept from before a change of mode is still
+        # on the IPTV Output page's Recent plays.
+        'redirects': (output_feed.recent_redirects()[:5]
+                      if output_feed.redirects_some(fcfg) else []),
+        'refused': [r for r in output_feed.recent_refused() if r['at'] >= cutoff][:5],
+    }
+
+
+def feed_signature(rows: dict) -> str:
+    """A short string that changes whenever Watching now's rows change: a play starts, ends,
+    changes state or channel, or an ended or refused one ages out of feed_rows(). Read from
+    memory, no database. /api/nav-status carries it and the Dashboard renders the one its rows
+    were read at. A refused play's last try and count are left out, and its rows are keyed
+    in a fixed order rather than the newest-first order they render in, since a player
+    retrying every half minute would otherwise re-render the section on every poll; the
+    minute tick keeps those and the elapsed times current."""
+    key = (rows['mode'],
+           [(s.id, s.state, s.channel_id, len(s.failovers)) for s in rows['live']],
+           [s.id for s in rows['ended']],
+           [(r['at'], r['feed_id'], r['feed_login']) for r in rows['redirects']],
+           sorted((r['feed_id'], r['message'], r['feed_login']) for r in rows['refused']))
+    return hashlib.blake2s(repr(key).encode(), digest_size=8).hexdigest()
+
+
+def current_feed_signature(cfg=None) -> str:
+    """feed_signature() of the rows Watching now would render now, '' while the output feed
+    is off (the section is not on the page then)."""
+    from .. import output_feed
+    fcfg = output_feed.feed_config(cfg)
+    if not output_feed.is_enabled(fcfg):
+        return ''
+    return feed_signature(feed_rows(fcfg, datetime.utcnow()))
+
+
 def _section_state():
     """(order, enabled_map) for the dashboard's sections, from the user's stored prefs.
 
@@ -637,19 +699,11 @@ def dashboard():
     feed_cfg = output_feed.feed_config(cfg)
     section_defs = dict(DASHBOARD_SECTIONS)
     if output_feed.is_enabled(feed_cfg):
-        feed_mode = output_feed.mode_of(feed_cfg)
-        feed = {'mode': feed_mode,
-                # In redirect mode the plays ChannelBin sees are its own pictures (a waiting
-                # screen, an Up next channel) and every play on a login not sent straight to
-                # the provider (output_feed.seen_in_mode).
-                'live': [s.to_dict() for s in output_feed.live_sessions()
-                         if output_feed.seen_in_mode(s, feed_mode)],
-                'ended': [s.to_dict() for s in output_feed.recent_ended()][:5],
-                # Proxy mode redirects nothing; a tune-in kept from before a change of mode is
-                # still on the IPTV Output page's Recent plays.
-                'redirects': (output_feed.recent_redirects()[:5]
-                              if output_feed.redirects_some(feed_cfg) else []),
-                'refused': output_feed.recent_refused()[:5]}
+        rows = feed_rows(feed_cfg, now)
+        feed = {'mode': rows['mode'], 'signature': feed_signature(rows),
+                'live': [s.to_dict() for s in rows['live']],
+                'ended': [s.to_dict() for s in rows['ended']],
+                'redirects': rows['redirects'], 'refused': rows['refused']}
         # Named as the IPTV Output page names them: the guide row and its kind, never the
         # label the logs use (dev/changelog/1746).
         from ..output_feed_view import play_names
@@ -1129,7 +1183,8 @@ def nav_status():
     same job for /alerts (dev/changelog/1131), and `recording_signature` for the Dashboard's
     recording regions (dev/changelog/1143). `health_check` is
     `channel_tester.health_check_signature()`, which the Groups list and the Channel page
-    follow a test run on (dev/changelog/1158).
+    follow a test run on (dev/changelog/1158). `feed_signature` is the Dashboard's Watching
+    now trigger, '' while the output feed is off.
     """
     from .system import _system_stats_dict
     from ..channel_tester import health_check_signature
@@ -1146,6 +1201,7 @@ def nav_status():
         account_sync=sync_sig,
         alert_signature=alert_signature(),
         recording_signature=recording_signature(),
+        feed_signature=current_feed_signature(),
         recordings_total=recordings_total,
         health_check=health_check_signature(),
     )

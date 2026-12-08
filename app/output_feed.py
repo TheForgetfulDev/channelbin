@@ -2837,6 +2837,7 @@ class RelaySession:
     started_mono: float = 0.0
     started_at: datetime = field(default_factory=datetime.utcnow)
     ended_at: Optional[datetime] = None
+    ended_mono: float = 0.0          # set with ended_at, so an ended play's length stops counting
     launched_mono: float = 0.0       # when the current member's ffmpeg was started
     last_data_mono: Optional[float] = None
     last_read_mono: Optional[float] = None
@@ -3069,7 +3070,7 @@ class RelaySession:
             'channel_name': self.channel_name, 'account_id': self.account_id,
             'state': self.state, 'reason': self.reason, 'reason_text': self.reason_text(),
             'detail': self.detail, 'bytes_sent': self.bytes_sent,
-            'elapsed_seconds': round(now - self.started_mono, 1) if self.started_mono else 0,
+            'elapsed_seconds': round(self.elapsed_seconds(now), 1),
             'started_at': self.started_at, 'ended_at': self.ended_at,
             'failovers': list(self.failovers),
             'waiting': self.waiting, 'waiting_for': self.waiting_for, 'showing': self.showing,
@@ -3081,6 +3082,13 @@ class RelaySession:
             'move_why': {MOVE_NOWHERE: MOVE_NOWHERE_TEXT,
                          MOVE_TWO_PICTURES: MOVE_TWO_PICTURES_TEXT}.get(move_offer(self), ''),
         }
+
+    def elapsed_seconds(self, now: float) -> float:
+        """How long the play has run: to `now` while it is live, to its end once it has
+        ended, so an ended play's length is not the time since it started."""
+        if not self.started_mono:
+            return 0.0
+        return max(0.0, (self.ended_mono or now) - self.started_mono)
 
     def _screen_seconds(self, now: float) -> float:
         """How long the play has been on the waiting screen, or on its card over every time it
@@ -4149,13 +4157,15 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
                     _remove_stderr(session, note=reason != REASON_SHUTDOWN, ended=reason)
                     session.ring.clear()
         with _lock:
+            end_mono = time.monotonic()
             if on_screen:
-                session.screen_seconds = session._screen_seconds(time.monotonic())
+                session.screen_seconds = session._screen_seconds(end_mono)
             session.state = STATE_STOPPED
             session.slot_claimed = False
             session.reason = reason
             session.detail = detail
             session.ended_at = datetime.utcnow()
+            session.ended_mono = end_mono
             # Its reader may still be draining past the join's timeout, or be this thread.
             _close_phase_locked(session)
     finally:
@@ -4186,7 +4196,7 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
             'message': ' '.join(x for x in (session.reason_text(), detail, _screen_note(session),
                                             _moves_note(session), play_notes(session),
                                             reserve_short_note(session.ring)) if x),
-            'seconds': int(max(0.0, time.monotonic() - session.started_mono)) if session.started_mono else 0,
+            'seconds': int(session.elapsed_seconds(time.monotonic())),
             'bytes_sent': session.bytes_sent, 'moves': len(session.failovers),
             'account_seconds': json.dumps({str(aid): round(secs, 1) for aid, secs
                                            in sorted(session.account_seconds.items())})}
