@@ -36,6 +36,22 @@ frames (dev/changelog/1143; dev/docs/BUGS.md 2026-09-26 @ 08:50:16 PM). Invarian
   (l) An unchanged signature refreshes them once a minute in a visible tab, in the same
       fetch as the accounts section's tick.
 
+Watching now, the IPTV output's plays, used to redraw only after a play was moved from it,
+so a page left open kept a play that had ended long ago and a live play's Elapsed stood
+still. It now follows the nav poll's feed_signature and a minute tick (dev/docs/BUGS.md
+2026-12-07 @ 08:18:21 PM). Invariants:
+
+  (m) The section renders the signature the poll reports, and an agreeing payload fetches
+      nothing.
+  (n) A play that ends redraws the section with its end, leaving the recording sections
+      alone, and a minute later it leaves the section, both without a reload; then it
+      converges.
+  (o) An unchanged signature redraws it once a minute while it lists a play (a live one, or
+      a refused one whose count and last try move), in a visible tab only, and not at all
+      when it lists nothing.
+  (p) The output turned off takes the section off the page, and no poll fetches the page
+      for it again.
+
 tests/support/dashboard_sections.mjs replays each scenario against the markup the
 dashboard route really rendered; every assertion lives here.
 
@@ -47,11 +63,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import app.output_feed as feed  # noqa: E402
 from app import db  # noqa: E402
 from app.database import (  # noqa: E402
     Account, AccountSyncLog, Recording,
@@ -195,6 +213,28 @@ def _observe():
         db.session.commit()
         active_run['finished'] = snapshot('finished')
 
+        # Watching now, with the accounts and recordings held at `finished`: the output
+        # feed on, one play live, then ended, then ended over a minute ago.
+        t.sandbox_config({'integrations': {'output_feed': {'enabled': True}}})
+        ch = seed.make_channel(db.session.get(Account, zulu_id), name='Feed ch', in_guide=True)
+        db.session.commit()
+        play = feed.RelaySession(
+            id='play1', feed_id=feed.feed_id_for_channel(ch.id), label='channel (Feed ch)',
+            client='10.0.0.9', group_id=None, channel_id=ch.id, channel_name='Feed ch',
+            account_id=zulu_id, ring=feed.Ring(1024, 0), started_mono=time.monotonic() - 90)
+        with feed._lock:
+            feed._sessions[play.id] = play
+        active_run['feed_live'] = snapshot('feed_live')
+        if not feed._finish(play, feed.REASON_CLIENT_GONE):
+            raise AssertionError('the hand-built play did not end')
+        active_run['feed_ended'] = snapshot('feed_ended')
+        play.ended_at = datetime.utcnow() - timedelta(seconds=61)
+        active_run['feed_gone'] = snapshot('feed_gone')
+        feed._note_refused(play.feed_id, play.label, '10.0.0.9', 'Nothing to play: its account is off.')
+        active_run['feed_refused'] = snapshot('feed_refused')
+        t.sandbox_config({'integrations': {'output_feed': {'enabled': False}}})
+        active_run['feed_off'] = snapshot('feed_off')
+
         with open(os.path.join(tmp, 'recordings.json'), 'w', encoding='utf-8') as f:
             json.dump(rec_ids, f)
 
@@ -210,6 +250,9 @@ def _observe():
     finally:
         with ct._lock:
             ct._state = ct.RunState()
+        feed.stop_all()
+        with feed._lock:
+            feed._sessions.clear()
         t.cleanup()
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -647,3 +690,84 @@ class RecordingMinuteTickTests(_Base, unittest.TestCase):
         self.assertEqual(self.obs['visibleTab']['pageFetches'], 1)
         self.assertTrue(self.obs['visibleTab']['replaced'])
         self.assertTrue(self.obs['visibleTab']['accountsReplaced'])
+
+
+class FeedBootTests(_Base, unittest.TestCase):
+    SCENARIO = 'feed_boot'
+
+    def test_the_hook_is_registered_on_the_nav_status_poll(self):
+        self.assertEqual(self.obs['hook'], 'function')
+
+    def test_the_section_carries_the_signature_the_poll_reports(self):
+        self.assertTrue(self.obs['feedSig'])
+        self.assertEqual(self.obs['feedSig'], self.obs['navSig'])
+
+    def test_a_payload_that_agrees_with_the_page_fetches_nothing(self):
+        self.assertEqual(self.obs['pageFetches'], 0)
+
+
+class FeedPlayEndsTests(_Base, unittest.TestCase):
+    """The defect: a play that ended stayed on the page as it was when the page loaded."""
+    SCENARIO = 'feed_ends'
+
+    def test_the_page_opened_on_a_live_play(self):
+        self.assertIn('WATCHING', self.obs['before'])
+
+    def test_its_end_is_drawn_without_a_reload(self):
+        self.assertEqual(self.obs['ended']['pageFetches'], 1)
+        self.assertTrue(self.obs['ended']['replaced'])
+        self.assertIn('ENDED', self.obs['ended']['text'])
+        self.assertNotIn('WATCHING', self.obs['ended']['text'])
+        self.assertTrue(self.obs['ended']['liveUntouched'])
+        self.assertEqual(self.obs['navigations'], [])
+
+    def test_a_minute_later_it_leaves_the_section(self):
+        self.assertEqual(self.obs['gone']['pageFetches'], 2)
+        self.assertNotIn('ENDED', self.obs['gone']['text'])
+        self.assertIn('No IPTV player is watching', self.obs['gone']['text'])
+
+    def test_it_converges(self):
+        self.assertEqual(self.obs['pageFetchesAfterNextPoll'], 2)
+
+
+class FeedMinuteTickTests(_Base, unittest.TestCase):
+    """A live play's Elapsed moves while nothing else does, so the signature alone cannot
+    keep it true."""
+    SCENARIO = 'feed_minute_tick'
+
+    def test_a_background_tab_is_not_redrawn(self):
+        self.assertFalse(self.obs['hiddenTab'])
+
+    def test_a_visible_tab_redraws_it(self):
+        self.assertTrue(self.obs['visibleTab'])
+
+
+class FeedNoTickWhenNothingIsListedTests(_Base, unittest.TestCase):
+    SCENARIO = 'feed_quiet_tick'
+
+    def test_an_empty_section_is_not_redrawn_on_the_tick(self):
+        self.assertFalse(self.obs['replaced'])
+
+
+class FeedRefusedTickTests(_Base, unittest.TestCase):
+    """A refused play a player keeps retrying stays listed, and its "asked N times" and
+    "last at" move with no live play to start the tick."""
+    SCENARIO = 'feed_refused_tick'
+
+    def test_a_section_listing_a_refused_play_is_redrawn_on_the_tick(self):
+        self.assertTrue(self.obs['listsRefused'])
+        self.assertTrue(self.obs['replaced'])
+
+
+class FeedTurnedOffTests(_Base, unittest.TestCase):
+    """The server renders no section once the output is off, and a swap only replaces a node
+    both pages have: left on the page, the section's old signature would differ from the
+    poll's empty one on every poll."""
+    SCENARIO = 'feed_off'
+
+    def test_the_section_leaves_the_page(self):
+        self.assertTrue(self.obs['hadSection'])
+        self.assertFalse(self.obs['hasSection'])
+
+    def test_no_poll_fetches_the_page_for_it(self):
+        self.assertEqual(self.obs['pageFetches'], 0)

@@ -27,7 +27,8 @@ import { JSDOM, VirtualConsole } from 'jsdom';
 const [, , DIR, REPO] = process.argv;
 const read = (f) => fs.readFileSync(`${DIR}/${f}`, 'utf8');
 const STATE_NAMES = ['idle', 'syncing', 'synced', 'checking', 'checking2',
-                     'scheduled', 'started', 'finished'];
+                     'scheduled', 'started', 'finished', 'feed_live', 'feed_ended', 'feed_gone',
+                     'feed_refused', 'feed_off'];
 const STATES = {};
 for (const s of STATE_NAMES) {
   STATES[s] = { html: read(`${s}.html`), nav: JSON.parse(read(`${s}.json`)) };
@@ -175,6 +176,8 @@ function boot(start, { serve = start } = {}) {
     pageFetches: () => sent.filter((p) => p === '/').length,
     runFetches: () => sent.filter((p) => p === '/api/channel-tests/active-run').length,
     syncSig: () => (sec('accounts') || { dataset: {} }).dataset.syncSig,
+    feedSig: () => (sec('viewers') || { dataset: {} }).dataset.feedSig,
+    viewersText: () => (sec('viewers') || { textContent: '' }).textContent.replace(/\s+/g, ' '),
     // The setup banner's "N of 4 done", or null with no banner on the page.
     setupDone: () => {
       const el = $('#dash-setup .gs-b-eyebrow');
@@ -567,6 +570,80 @@ await record('rec_minute_tick', async (start) => {
   const visibleTab = { pageFetches: c.pageFetches(), replaced: c.$('.dash-pulse') !== pulse,
                        accountsReplaced: c.sec('accounts') !== acct };
   return { errors: c.errors, hiddenTab, visibleTab };
+});
+
+/* ── Watching now: a play ends, then ages out ─────────────────────────── */
+await record('feed_boot', async (start) => {
+  const c = start('feed_live');
+  await c.settle();
+  return {
+    errors: c.errors, hook: typeof c.window.__applyFeedSignature,
+    feedSig: c.feedSig(), navSig: STATES.feed_live.nav.feed_signature,
+    pageFetches: c.pageFetches(),
+  };
+});
+
+await record('feed_ends', async (start) => {
+  const c = start('feed_live');
+  await c.settle();
+  const before = c.viewersText();
+  const viewers = c.sec('viewers');
+  const live = c.sec('live');
+  c.server.state = 'feed_ended';
+  await c.poll();
+  const ended = { pageFetches: c.pageFetches(), replaced: c.sec('viewers') !== viewers,
+                  text: c.viewersText(), liveUntouched: c.sec('live') === live };
+  c.server.state = 'feed_gone';
+  await c.poll();
+  const gone = { pageFetches: c.pageFetches(), text: c.viewersText() };
+  await c.poll();
+  return { errors: c.errors, navigations: c.navigations, before, ended, gone,
+           pageFetchesAfterNextPoll: c.pageFetches() };
+});
+
+const feedTick = async (start, state) => {
+  const c = start(state);
+  await c.settle();
+  const realNow = c.window.Date.now.bind(c.window.Date);
+  c.window.Date.now = () => realNow() + 61 * 1000;
+  return c;
+};
+
+await record('feed_minute_tick', async (start) => {
+  const c = await feedTick(start, 'feed_live');
+  const viewers = c.sec('viewers');
+  Object.defineProperty(c.document, 'hidden', { configurable: true, get: () => true });
+  await c.poll();
+  const hiddenTab = c.sec('viewers') !== viewers;
+  Object.defineProperty(c.document, 'hidden', { configurable: true, get: () => false });
+  await c.poll();
+  return { errors: c.errors, hiddenTab, visibleTab: c.sec('viewers') !== viewers };
+});
+
+await record('feed_quiet_tick', async (start) => {
+  const c = await feedTick(start, 'feed_gone');
+  const viewers = c.sec('viewers');
+  await c.poll();
+  return { errors: c.errors, replaced: c.sec('viewers') !== viewers };
+});
+
+await record('feed_refused_tick', async (start) => {
+  const c = await feedTick(start, 'feed_refused');
+  const viewers = c.sec('viewers');
+  const listsRefused = c.viewersText().includes('REFUSED');
+  await c.poll();
+  return { errors: c.errors, listsRefused, replaced: c.sec('viewers') !== viewers };
+});
+
+await record('feed_off', async (start) => {
+  const c = start('feed_live');
+  await c.settle();
+  const hadSection = Boolean(c.sec('viewers'));
+  c.server.state = 'feed_off';
+  await c.poll();
+  await c.poll();
+  return { errors: c.errors, hadSection, hasSection: Boolean(c.sec('viewers')),
+           pageFetches: c.pageFetches() };
 });
 
 process.stdout.write(JSON.stringify(out));

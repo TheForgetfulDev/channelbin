@@ -132,8 +132,9 @@
   {#- data-sync-sig is what dashboard.js compares /api/nav-status's account_sync against to
       know these rows have gone stale, exactly as #acct-live does on /accounts. It rides on
       the section node itself because that node is what gets swapped, so the swapped-in copy
-      carries the signature it was rendered at rather than inheriting the old one. -#}
-  <div class="dash-sec" data-sec="{{ key }}"{% if key == 'accounts' %} data-sync-sig="{{ sync_sig }}"{% endif %}{% if not section_on[key] %} hidden{% endif %}>
+      carries the signature it was rendered at rather than inheriting the old one.
+      data-feed-sig does the same for Watching now against feed_signature. -#}
+  <div class="dash-sec" data-sec="{{ key }}"{% if key == 'accounts' %} data-sync-sig="{{ sync_sig }}"{% elif key == 'viewers' and feed %} data-feed-sig="{{ feed.signature }}"{% endif %}{% if not section_on[key] %} hidden{% endif %}>
 
   {#- ── Timeline (16.3). Its body is drawn by dashboard.js from the blob above,
         because every bar is positioned in pixels off a scale only the client
