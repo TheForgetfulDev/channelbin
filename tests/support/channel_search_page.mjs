@@ -44,6 +44,7 @@ const ROWS_AIRINGS = Object.assign(
   JSON.parse(read('airings_facets.json')),
   { declined: [], declined_reason: '' });
 const ROWS_ACCTFACETS = JSON.parse(read('rows_acctfacets.json'));
+const ROWS_CATFACETS = JSON.parse(read('rows_catfacets.json'));
 // The rail's real answer with One row per channel on: which facets it left out, and why.
 const FACETS_FIRSTONLY = JSON.parse(read('airings_facets_firstonly.json'));
 
@@ -578,6 +579,83 @@ async function suggestionFacetScenario() {
   obs.sugg_html_nonzero_count = c.$('#sugg').innerHTML;
 
   obs.errors = c.errors;
+  return obs;
+}
+
+/* A provider category nothing in the search counts is folded out of the lists a person picks
+   from, behind a line that says how many and brings them back (dev/changelog/1949). Radio
+   reads 0 by default, its one channel kept out by a standing option; two names the catalog
+   lists and no channel carries stand in for a category whose every channel is hidden. */
+const EMPTY_CATS = ['Zero Land', 'Zero Two'];
+async function emptyCategoryScenario() {
+  const catalog = Object.assign({}, CATALOG,
+    { categories: CATALOG.categories.concat(EMPTY_CATS).sort() });
+  const listed = (sel) => c.$$(`${sel} .prow[data-key="cat"]`).map((el) => el.dataset.value);
+  const note = (sel) => {
+    const btn = c.$(`${sel} [data-empty="cat"]`);
+    return btn ? btn.parentNode.textContent.replace(/\s+/g, ' ').trim() : '';
+  };
+  // A control that is not there is an observation, not a crash: the module's other scenarios
+  // still report.
+  const clickIf = (el) => { if (el) c.click(el); };
+  const obs = {};
+
+  let c = boot({ rows: ROWS_CATFACETS, catalog });
+  await c.settle();
+  obs.counted = c.sent.some((s) => s.url.includes('/api/channels/search/facets')
+    && new URLSearchParams(s.url.split('?')[1]).getAll('facets').includes('cat'));
+  obs.rail_values = listed('#rail');
+  obs.rail_note = note('#rail');
+  clickIf(c.$('#rail [data-empty="cat"]'));
+  await c.wait(20);
+  obs.rail_values_shown = listed('#rail');
+  obs.rail_note_shown = note('#rail');
+  // Excluding one that reads 0, then folding again: a value in the filter stays listed.
+  clickIf(c.$('#rail .tri button[data-key="cat"][data-value="Zero Land"][data-dir="exc"]'));
+  await c.settle();
+  obs.filter_after_exclude = c.params()['x.cat'] || [];
+  clickIf(c.$('#rail [data-empty="cat"]'));
+  await c.wait(20);
+  obs.rail_values_folded_with_one_excluded = listed('#rail');
+  obs.rail_note_folded_with_one_excluded = note('#rail');
+  obs.errors = c.errors.slice();
+
+  // The + Filter popover answers the same way.
+  c = boot({ rows: ROWS_CATFACETS, catalog });
+  await c.settle();
+  clickIf(c.$('#fb-add'));
+  await c.wait(30);
+  clickIf(c.$('#fb-pop-body [data-dim="cat"]'));
+  await c.wait(30);
+  obs.pop_values = listed('#fb-pop-body');
+  obs.pop_note = note('#fb-pop-body');
+  clickIf(c.$('#fb-pop-body [data-empty="cat"]'));
+  await c.wait(30);
+  obs.pop_values_shown = listed('#fb-pop-body');
+  obs.pop_open_after_show = c.$('#fb-pop').classList.contains('open');
+  obs.errors = obs.errors.concat(c.errors);
+
+  // And the phone's Filters sheet.
+  c = boot({ rows: ROWS_CATFACETS, catalog, width: 375 });
+  await c.settle();
+  clickIf(c.$('#addf2'));
+  await c.wait(20);
+  clickIf(c.$('.cs-sheet [data-fdim="cat"]'));
+  await c.wait(20);
+  obs.sheet_values = listed('.cs-sheet');
+  obs.sheet_note = note('.cs-sheet');
+  clickIf(c.$('.cs-sheet [data-empty="cat"]'));
+  await c.wait(20);
+  obs.sheet_values_shown = listed('.cs-sheet');
+  obs.errors = obs.errors.concat(c.errors);
+
+  // Not counted is not zero: with the category facet uncounted every value is listed.
+  c = boot({ catalog });
+  await c.settle();
+  obs.uncounted_values = listed('#rail');
+  obs.uncounted_note = note('#rail');
+  obs.errors = obs.errors.concat(c.errors);
+  obs.empty_cats = EMPTY_CATS;
   return obs;
 }
 
@@ -2578,6 +2656,7 @@ const run = async () => {
     ['boot', bootScenario],
     ['box', boxScenario],
     ['suggestion_facets', suggestionFacetScenario],
+    ['empty_category', emptyCategoryScenario],
     ['table', tableScenario],
     ['name_col', nameColScenario],
     ['saved', savedScenario],
