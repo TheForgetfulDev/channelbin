@@ -5,6 +5,74 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.59.0 - 2026-12-09
+
+Automatic health checks for a league and its teams, long deletes and saves that show they are
+running instead of freezing the page, and a round of fixes on the channel group pages and the
+IPTV output.
+
+**Added**
+
+- A league page has an Automatic health checks card. A league, or a team in it, can have each
+  followed game's channels checked as soon as the guide lists the game, and each channel that
+  starts carrying it later, until the game has what it is set to: a number of channels, every
+  channel, or enough working channels on enough accounts. These checks run after any other
+  check and never stand in for the check just before a game. (#194)
+- A game's health check can skip channels checked in the last so many hours, 24 to start, so
+  checking one game several times a day reaches the channels it has not looked at lately. The
+  dialog counts what it will skip, and the check's summary says how many it skipped.
+- The Category filter in channel search folds away the categories the search has nothing in,
+  behind one line that says how many, with Show them to bring them back.
+
+**Changed**
+
+- Delete missing channels, every EPG source change (delete, move, stop using, follow again) and
+  saving or switching a hide rule now run as jobs with a busy toast that counts as they go. Delete
+  missing channels commits a few hundred channels at a time, so a large delete no longer locks
+  out the scheduler or a recording starting at that moment.
+- Saving a hide rule writes only the channels whose answer changes, which took one large install
+  from 10 seconds to under 3.
+- Deleting an EPG source shows the same preview of what moves as reordering sources does.
+- The Channel Groups list shows one line per channel when a group is opened, with the accounts
+  that carry it beside the name, matching the group's own channel count.
+- When a recording or an IPTV output play gives up on a feed for running faster than real time,
+  the event now names the video frame rate over that window and ffmpeg's last progress line.
+
+**Fixed**
+
+- Saving a channel group's Settings dialog no longer resumes a paused recurring check, puts back a
+  skipped run, or fails while the check is running.
+- Test now on the Channel Groups list, and Run it now when cloning a group, no longer drop a
+  one-time schedule without asking.
+- A Test selected run held back by a recording about to start came back as a run of the check's
+  whole channel list.
+- The Add matching channels dialog let no one add a channel measured at another format, which a
+  group has allowed for some time.
+- A group's page marked every unchecked channel "not monitored" while its banner counted fewer.
+- A group's page offered Remove from Guide after the group had already left the guide, counted
+  hidden picks as selected while a filter was on, and treated a failed formats request as every
+  channel being untested.
+- Group suggestions no longer pair channels on a guide id that a provider put on many unrelated
+  channels, or one the user told ChannelBin to ignore.
+- A health check's run log no longer says no copy on another account can take a test for every
+  failure, including channels that have no copies.
+- An IPTV output play running when ChannelBin stops now appears in Recent plays and counts toward
+  account usage and its login's watched time.
+- An IPTV player changing channel to a channel group or a sports channel read its own old play's
+  connection as the account being full.
+- An IPTV output play that ended while its launch was still waiting for a connection left that
+  connection held by nobody.
+- A searched IPTV output category's page could redraw older rows over a change just saved, and a
+  count on its history line now lists the channel groups it names beside the channels.
+- A database upgraded from before the IPTV output arrangement straight to a current release now
+  puts its categories on Manual, keeping the order players already have.
+- Picture in picture: saving a new size for a channel being watched no longer feeds the running
+  combiner frames of the wrong size, and after swapping the two pictures the big one stays the
+  one asked for first.
+- The Dashboard's Watching now showed an ended play's time since it started instead of its
+  length, kept ended plays however old, and never updated itself.
+- A channel deleted while sports matching ran stopped the whole run.
+
 ## 0.58.0 - 2026-12-07
 
 A health check started while another one runs can now wait its turn, a game's health check
