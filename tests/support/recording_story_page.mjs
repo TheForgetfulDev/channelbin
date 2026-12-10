@@ -67,8 +67,8 @@ const click = (w, el) => el.dispatchEvent(new w.MouseEvent('click', { bubbles: t
 
 // ── The list: does a tap on the health pill reach the recording? ──
 const list = boot(read('list.html'), 'http://localhost:5000/recordings');
-const row = list.window.document.querySelector(`.rec-list .rows .row[data-id="${IDS.list_row}"]`);
-const pill = row && row.querySelector('.h-mini');
+const row = list.window.document.querySelector(`#rec-list tr.rec-row[data-id="${IDS.list_row}"]`);
+const pill = row && row.querySelector('[data-col="health"] .h-mini');
 const pillNavs = (() => {
   const before = list.navigations.length;
   if (pill) click(list.window, pill);

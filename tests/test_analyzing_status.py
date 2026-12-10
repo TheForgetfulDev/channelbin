@@ -191,7 +191,7 @@ class AnalyzingIsNamedByEverySurfaceTests(unittest.TestCase):
         self.assertIn(REC_STATUS_ANALYZING, REC_STATUS_DISPLAY)
         section, _st, _badge, label, _pulse = REC_STATUS_DISPLAY[REC_STATUS_ANALYZING]
         self.assertEqual(section, 'live')
-        self.assertEqual(label, 'ANALYZING')
+        self.assertEqual(label, 'Analyzing')
 
     def test_the_restart_modal_explains_it_in_words(self):
         from app.routes.settings import _BLOCKING_PHRASE

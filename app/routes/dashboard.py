@@ -24,7 +24,8 @@ from ..config import load_config
 from ..tz_utils import UTC, get_display_tz, is_24h, to_local, to_naive_utc, format_local, relative
 from ..accounts import get_sync_progress, next_sync_map, sync_signature
 from .channel_tests import get_active_run_summary, schedule_phrase
-from ..fmt_utils import REC_STATUS_DISPLAY, counted, rec_is_waiting, rec_status_display
+from ..fmt_utils import REC_STATUS_DISPLAY, counted, initials, rec_is_waiting, rec_status_display
+from ..logo_cache import resolve_logo_url
 from ..recording_story import partial_note, stopped_early_note
 
 dashboard_bp = Blueprint('dashboard', __name__)
@@ -917,6 +918,14 @@ def _activity_status_dict():
             return r.group.name
         return r.channel.name if r.channel is not None else ''
 
+    def _logo(r):
+        # The logo tile beside a row (design/standard.md 4.22), for the name _channel() gives
+        # it: a group's row names the group, so it wears the group's initials, never its
+        # serving channel's logo (dev/changelog/1252). A pure function of loaded columns.
+        if r.group is not None or r.channel is None:
+            return ''
+        return resolve_logo_url(r.channel)
+
     active_rec_data = []
     for r in live_recs:
         secs_remaining = max(0, (r.stop_time - now).total_seconds())
@@ -924,6 +933,7 @@ def _activity_status_dict():
             'id': r.id,
             'name': r.name,
             'channel': _channel(r),
+            'logo': _logo(r), 'initials': initials(_channel(r)),
             'href': url_for('recordings.recording_detail', recording_id=r.id),
             'status': r.status,
             # Named, not just counted: "3 recordings" is a lie when one of them is a dead
@@ -949,6 +959,7 @@ def _activity_status_dict():
         'id': r.id,
         'name': r.name,
         'channel': _channel(r),
+        'logo': _logo(r), 'initials': initials(_channel(r)),
         'href': url_for('recordings.recording_detail', recording_id=r.id),
         'status': r.status,
         'starts_at': _at(r.start_time),

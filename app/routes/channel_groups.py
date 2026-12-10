@@ -61,7 +61,7 @@ from ..channel_successors import group_stranded_view, stranded_match_counts
 from ..config import load_config
 from ..db_utils import retry_on_locked
 from ..output_arrangement import forget_items
-from ..fmt_utils import iso_or_none, plural
+from ..fmt_utils import initials, iso_or_none, plural
 from ..logo_cache import resolve_logo_url
 from ..tz_utils import local_input_value, format_local
 from .channel_tests import (
@@ -320,13 +320,6 @@ _TEST_DISABLED_TOOLTIP = ('Testing is turned off for this channel (Channels &rsa
     'It still appears in the TV Guide, but the automatic health check skips it.')
 
 
-def _channel_initials(name):
-    # duplicated from app/routes/recordings.py::_channel_initials - same tiny
-    # letters-only-first-3 rule, not worth a shared import for two lines.
-    letters = ''.join(c for c in (name or '') if c.isalnum())
-    return (letters[:3] or '?').upper()
-
-
 def _member_ctx(ch, latest_by_channel, disabled_tooltip, is_best):
     """One member row's worth of display fields - the same shape for every group, so the
     page renders them all with one template block."""
@@ -336,7 +329,7 @@ def _member_ctx(ch, latest_by_channel, disabled_tooltip, is_best):
         'name': ch.name,
         'url': url_for('channels.channel_detail', channel_id=ch.id),
         'logo_url': resolve_logo_url(ch) or None,
-        'initials': _channel_initials(ch.name),
+        'initials': initials(ch.name),
         'account_id': ch.account_id,
         'account_name': ch.account.name,
         'account_color': ch.account.color,

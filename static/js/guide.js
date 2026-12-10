@@ -764,17 +764,14 @@ function recCssClass(status, partial) {
   return chip ? chip.cls : '';
 }
 
-// The server's word, cased for a chip - CONCATENATING's becomes "Joining". The vocabulary
-// is written for the Recordings list's upper-case badges, and the guide's chips are sentence case
-// (DESIGN.md 4) - so this recases the one table rather than keeping a second one in the
-// guide's own casing, which is the thing that drifted.
+// The server's word for a chip, from the one table (app/fmt_utils.py), never a second copy
+// in the guide's own casing, which is the thing that drifted. The table is sentence case,
+// as the guide's chips are, since dev/changelog/1966.
 function recChipWord(status, partial, stopped, starting) {
   const chip = recChipFor(status, partial, stopped, starting);
   if (!chip) return null;
   if (chip.word) return chip.word;
-  const label = recStatusLabel(status);
-  if (!label) return null;
-  return label.replace(/\S+/g, w => w.charAt(0) + w.slice(1).toLowerCase());
+  return recStatusLabel(status) || null;
 }
 
 // The chip's meaning is carried by its colour, so it carries a tooltip with a distinct text

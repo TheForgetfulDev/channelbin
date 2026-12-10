@@ -1309,10 +1309,10 @@ html.wide { --page-max: none; }
    the document (same as overflow:auto would) - fine here since neither .list-head
    nor .acct-head is sticky; Channels/Browse's .arow-head IS sticky (dev/changelog/557)
    and is deliberately NOT converted this way - that page needs a different, JS-level
-   fix and is tracked separately in the backlog. Two containers, two page-specific
-   names, because .rec-list and .acct-list need different thresholds (the rows have
-   different minimum content widths) and .list-scroll is shared markup. */
-.rec-toolbar, .rec-list { container-type: inline-size; container-name: rec-list; }
+   fix and is tracked separately in the backlog. A page-specific name, because each
+   list has its own threshold (the rows have different minimum content widths) and
+   .list-scroll is shared markup. The Recordings list was the first of these; it is a
+   table now (dev/changelog/1966). */
 .acct-list { container-type: inline-size; container-name: acct-list; }
 .list-head {
   display: grid; grid-template-columns: minmax(240px,2.2fr) 150px 90px 90px 62px 44px;
@@ -1342,45 +1342,6 @@ html.wide { --page-max: none; }
 }
 .rows .row::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--edge-w); background: var(--border-soft); }
 .rows .row:hover { border-top-color: var(--border); border-right-color: var(--border); border-bottom-color: var(--border); background: var(--bg2); }
-/* Reflow to the mobile card layout whenever .rec-list's actual available width drops
-   below the row's real minimum (measured empirically, dev/changelog/561: ~794px with
-   the default visible columns) - covers a true narrow phone AND a wider window where
-   the sidebar has eaten the room, the same condition either way. Deliberately
-   duplicates the ≤960px .c-title/.c-actions/.c-stats/.prog/[data-col="time"]
-   declarations in the plain @media block further down rather than replacing them:
-   those bare selectors are also load-bearing for dashboard.html's unrelated
-   .c-actions usage, and this stays scoped to .rec-list so it can never reach there.
-   Every selector here is .rec-list-prefixed for the same reason. */
-@container rec-list (max-width: 800px) {
-  .rec-list .list-head { display: none; }
-  .rec-list .rows .row {
-    display: grid; gap: 7px; padding: 11px 12px 11px calc(13px + var(--edge-w));
-    grid-template-columns: 76px minmax(0,1fr) auto;
-    grid-template-areas: "title title kebab" "time time time" "stats stats stats";
-  }
-  .rec-list .rows .row.st-live { grid-template-areas: "title title kebab" "time time time" "stats stats stats" "prog prog prog"; }
-  .rec-list .c-title { grid-area: title; }
-  .rec-list .c-title .name { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
-  .rec-list .c-actions { grid-area: kebab; justify-content: flex-start; align-self: start; }
-  .rec-list [data-col="time"] { grid-area: time; }
-  .rec-list .c-stats {
-    grid-area: stats; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-    font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--fs-md);
-  }
-  .rec-list .c-stats .c-num, .rec-list .c-stats .c-health { text-align: left; }
-  .rec-list .prog { grid-area: prog; }
-  .rec-list .rows .row [data-col="account"], .rec-list .rows .row [data-col="output"] { grid-column: 1 / -1; }
-}
-/* The mobile sort chip (DESIGN.md 9.4) has to follow the same condition as
-   .list-head's visibility above, not raw viewport width - there's no clickable
-   column header to sort by whenever the card layout is showing, regardless of why.
-   .rec-toolbar carries its own same-named container (declared above) because the
-   toolbar and .list-scroll are siblings, not ancestor/descendant - a @container
-   query can only see its own subtree. Both containers measure to the same width in
-   practice (full-width siblings under .main), so they cross the threshold together. */
-@container rec-list (max-width: 800px) {
-  .sort-chip-wrap { display: inline-flex; }
-}
 .sec-head {
   display: flex; align-items: center; gap: 10px; margin: 26px 2px 10px;
   font-size: var(--fs-sm); font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--text-muted);
@@ -1398,9 +1359,6 @@ html.wide { --page-max: none; }
 .row.st-paused::before { background: var(--purple); }
 .row.st-retry::before { background: var(--warn); }
 
-.c-title { min-width: 0; display: flex; align-items: center; gap: 12px; }
-.c-title .txt { min-width: 0; flex: 1; display: flex; flex-direction: column; }
-.c-title .name { font-weight: 600; font-size: var(--fs-base); letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
 .thumb {
   flex: 0 0 84px; width: 84px; height: 47px; border-radius: var(--radius-sm); border: 1px solid var(--border-soft);
   overflow: hidden; display: flex; align-items: center; justify-content: center;
@@ -1410,22 +1368,11 @@ html.wide { --page-max: none; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .thumb.logo-fallback img { width: auto; height: auto; max-width: 70%; max-height: 70%; object-fit: contain; }
 .meta { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: var(--fs-sm); color: var(--text-muted); flex-wrap: wrap; }
-.tech-line { font-size: var(--fs-xs); color: var(--text-faint); font-family: var(--font-mono); margin-top: 2px; }
-.c-time { font-size: var(--fs-md); color: var(--text-muted); line-height: 1.5; }
-.c-time .day { color: var(--text); font-weight: 500; }
-.c-time .rel { color: var(--text-faint); font-size: var(--fs-sm); }
-/* desktop: invisible wrapper - duration/size/health stay independent grid columns,
-   each still ordered by data-col via applyColumns(); becomes one flex line at ≤960px */
-.c-stats { display: contents; }
-.c-num { font-size: var(--fs-md); font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text); text-align: right; }
-.c-num .unit { color: var(--text-faint); font-size: var(--fs-sm); }
-.c-num .sub { display: block; color: var(--text-faint); font-size: var(--fs-xs); font-weight: 400; }
 /* partial-duration flag sits BEFORE the digits (alignment-safe; DESIGN.md 3.1) */
 .dur-flag { color: var(--warn); font-weight: 700; margin-right: 5px; }
-.row.st-live .dur-flag { color: var(--text-faint); } /* live = expected-partial */
+.row.st-live .dur-flag, .rec-row[data-quick="now"] .dur-flag { color: var(--text-faint); } /* live = expected-partial */
 .dur-amber { color: var(--warn); }
 .dur-flag.dur-quiet { color: var(--text-faint); } /* stopped early by the user: short, not trouble */
-.c-health { font-size: var(--fs-sm); color: var(--text-muted); text-align: right; }
 .h-mini { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); font-weight: 700; border-radius: 999px; padding: 2px 9px; }
 .h-mini.ok { background: var(--ok-soft); color: var(--ok); }
 .h-mini.warn { background: var(--warn-soft); color: var(--warn); }
@@ -1942,7 +1889,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 /* ── Table as cards in a narrow desktop column (DESIGN.md 3.2, opt-in) ──
    `.table-scroll` is a named size container, so a table too wide for the column it sits
    in can take the card form off the room it actually has rather than the viewport - the
-   same move `.rec-list` makes for its rows (dev/changelog/561). Just above the mobile
+   same move `.acct-list` makes for its rows (dev/changelog/561). Just above the mobile
    breakpoint the sidebar is back and the content column is about 670px, less room than
    a phone's card layout had, and a contained sideways drag is not an acceptable answer at
    any width (dev/changelog/1345). Opt-in per table with a threshold class, because most
@@ -2604,9 +2551,9 @@ body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
   .fr-changed { align-self: flex-start; }
   .fr-ctl input[type=text], .fr-ctl input[type=number], .fr-ctl select,
   .fr-ctl textarea { font-size: 16px; padding: 8px 10px; }
-  /* Recording list card (DESIGN.md 9.4, mockup 03): one card per row - name wraps
-     full-width (never truncated/squeezed beside the thumb), badges+time on their own
-     line, duration/size/health grouped into one mono stats line via .c-stats. */
+  /* The hybrid list's phone card (DESIGN.md 9.4, mockup 03): one card per row, the name
+     full-width, the time on its own line. The Recordings list it was drawn for is a
+     table with the phone card of design/standard.md 4.10 now (dev/changelog/1966). */
   .rows .row {
     /* left pad keeps the status bar's --edge-w reservation (see .rows .row) */
     display: grid; gap: 7px; padding: 11px 12px 11px calc(13px + var(--edge-w));
@@ -2614,15 +2561,8 @@ body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
     grid-template-areas: "title title kebab" "time time time" "stats stats stats";
   }
   .rows .row.st-live { grid-template-areas: "title title kebab" "time time time" "stats stats stats" "prog prog prog"; }
-  .c-title { grid-area: title; }
-  .c-title .name { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
   .c-actions { grid-area: kebab; justify-content: flex-start; align-self: start; }
   [data-col="time"] { grid-area: time; }
-  .c-stats {
-    grid-area: stats; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-    font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--fs-md);
-  }
-  .c-stats .c-num, .c-stats .c-health { text-align: left; }
   .prog { grid-area: prog; }
   /* account/output are off by default (COLUMNS off:true) - if a user enabled them on
      desktop, give them their own full-width row here rather than squeezing into the
@@ -2754,7 +2694,7 @@ body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
 
 /* ── Reorderable sections ──────────────────────────────────────────── */
 /* Order/visibility are applied by group-detail.js through a generated stylesheet
-   keyed on [data-section] - same mechanism as the Recordings list's columns. */
+   keyed on [data-section] - the mechanism the Recordings list used for its columns before its rebuild (dev/changelog/1966). */
 .gd-sections { display: flex; flex-direction: column; }
 .gd-sections > .card { margin-top: 18px; }
 .seclayout-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 2px; border-bottom: 1px solid var(--border-soft); }
@@ -3541,7 +3481,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    ══════════════════════════════════════════════════════════════════════ */
 
 /* ── Section head (16.2) ─────────────────────────────────────────────
-   .sec-head already exists above as the recordings list's bare divider row.
+   .sec-head already exists above as the hybrid list's bare divider row.
    These are ADDITIVE - a head that carries no <h2> and no .sec-actions is
    unchanged by them, which is what keeps that page working. */
 .sec-head h2 {
@@ -3753,8 +3693,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 }
 
 /* ── The section row ─────────────────────────────────────────────────
-   Built on the recordings list's anatomy but with its OWN track list, under its
-   own class: .list-head above is the recordings list's grid, and borrowing the
+   Built on the hybrid list's anatomy but with its OWN track list, under its
+   own class: .list-head above is the hybrid list's grid, and borrowing the
    name would silently give these rows that page's column widths.
 
    Per CLAUDE.md's CSS rule the header and each row are separate grid containers,
@@ -3769,7 +3709,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   text-transform: uppercase; color: var(--text-faint);
 }
 .dash-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Clickable column headers (mirrors .list-head's own rule, the recordings list). */
+/* Clickable column headers (mirrors .list-head's own rule, the hybrid list). */
 .dash-head .sortable { cursor: pointer; }
 .dash-head .sortable:hover { color: var(--text-muted); }
 .dash-head .sorted { color: var(--accent-text); }
@@ -3794,7 +3734,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .dash-rows .drow::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--edge-w); background: var(--border-soft); }
 .dash-rows .drow:hover { background: var(--bg2); }
 /* Every recording status this page shows is named explicitly (CLAUDE.md, "states are
-   enumerated") - same class names and colors as the recordings list's `.row.st-*`, so the
+   enumerated") - same class names and colors as the hybrid list's `.row.st-*`, so the
    two surfaces cannot color a status two different ways. */
 .drow.st-sched::before  { background: var(--accent); }
 .drow.st-live::before   { background: var(--live); }
@@ -4035,7 +3975,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .drow .d-title { grid-column: 1 / 3; grid-row: 1; }
   .drow .d-name { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
   .drow .d-meta { white-space: normal; overflow: visible; text-overflow: clip; }
-  /* Beats the recordings list's unscoped `.c-actions { grid-area: kebab }` in
+  /* Beats the hybrid list's unscoped `.c-actions { grid-area: kebab }` in
      this same breakpoint, which names an area this grid does not have. */
   .dash-rows .drow .c-actions { grid-column: 3; grid-row: 1; justify-self: end; align-self: start; }
   /* Row 2: the badge on its own line rather than in a column of its own - a lone
@@ -4060,7 +4000,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 /* ══ Accounts list (DESIGN.md §17.1/§17.2/§17.5) ══════════════════════════════
    templates/accounts.html + static/js/accounts.js.
 
-   Built on the recordings list's anatomy but under its OWN class names: .list-head /
+   Built on the hybrid list's anatomy but under its OWN class names: .list-head /
    .rows .row above IS that page's six-track grid, and its ≤960px block assigns
    grid-template-areas to .c-title / .c-actions globally - borrowing the names would
    silently import both. Same call the dashboard's section rows made (.dash-head /
@@ -4217,7 +4157,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .spark { height: 16px; gap: 3px; }
   .spark i { width: 5px; }
 }
-/* Same reflow-off-available-space idea as .rec-list above (dev/changelog/561), on
+/* Same reflow-off-available-space idea as .acct-list above (dev/changelog/561), on
    .acct-list's own measured minimum (~706px with the default columns). Deliberately
    duplicates the ≤960px block above rather than replacing it, and every selector
    here is .acct-list-prefixed: .arow/.a-name/etc. are ALSO Channels (Browse)'s class
@@ -4525,7 +4465,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
      track for a 30px button would narrow both for the whole list. */
   .prow .p-actions { position: absolute; top: 9px; right: 10px; }
 }
-/* Same reflow-off-available-space idea as .rec-list/.acct-list (dev/changelog/561): a
+/* Same reflow-off-available-space idea as .acct-list (dev/changelog/561): a
    real narrow phone and a wider window with the sidebar eating its --sidebar-w starve the row
    identically, and neither is "more correct" to key off. Deliberately duplicates the
    ≤960px block rather than replacing it, and every selector is .prof-list-prefixed -
@@ -4881,12 +4821,12 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 /* ══ Auto-record rules: the list and a rule's page (mockup 42, dev/changelog/1189) ════════
    templates/rules.html, templates/rule_detail.html. A rule's page is the group page's shell
    (.gd-head, .gd-statezone, .gd-actionbar, .gd-sections, .gd-setbar, .card, .statlist) and
-   the list is the recordings list's card-table hybrid (.list-head + .rows .row); only what
+   the list is the card-table hybrid (.list-head + .rows .row); only what
    those have no equivalent for is written here. */
 
 /* The list's tracks: fixed lengths and fr only. The header and each row are separate grid
    containers, so a content-sized track would size per row and slide the labels off their
-   columns (CLAUDE.md CSS). A named container, the .rec-list / .acct-list pattern: the row
+   columns (CLAUDE.md CSS). A named container, the .acct-list pattern: the row
    starves at its own minimum whether a phone or the sidebar took the room. */
 .rl-list { container-type: inline-size; container-name: rl-list; }
 .rl-list .list-head,
@@ -5445,4 +5385,171 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    page's left a wide empty strip down the left. */
 @media (max-width: 480px) {
   #ct-card > .card-body { padding-left: 6px; padding-right: 6px; }
+}
+
+/* ── List parts of the redesign (design/standard.md 4.8 to 4.12, 4.15, 4.22; first built
+   by Recordings, dev/changelog/1966) ──────────────────────────────────────────────────
+   A list is one card (.band-list) holding its list bar and its rows; over each day or
+   section a band (.band). A list with many facts per row is a table.tbl, its bands a
+   `tr.band-head` row per <tbody>; a table that also carries .pcard turns each row into the
+   phone card under 960px, from the same markup, so a list is rendered once and has one
+   updater. A cell takes its place in the phone card by its class: .pc-lead, .pc-main,
+   .pc-chips, .pc-menu; any other cell is the desktop's alone. Inside a cell, .pc-only shows
+   on a phone only and .pc-desk on a desktop only. */
+.band-list { padding: 0; }
+.band-list > .table-scroll { border-top: 1px solid var(--border-soft); }
+.band {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; padding: 11px 18px 9px;
+  background: var(--bg2); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border-soft);
+  font-size: var(--fs-base); color: var(--text); text-transform: none; letter-spacing: 0;
+}
+.band-name { font-weight: 700; }
+.band-n { margin-left: auto; color: var(--text-muted); font-size: var(--fs-md); font-weight: 400; }
+.tbl tr.band-head > th { padding: 0; border-bottom: none; }
+/* Under :where() so the phone card's own padding wins over them without a fight. */
+.band-list :where(.tbl) th:first-child, .band-list :where(.tbl) td:first-child { padding-left: 18px; }
+.band-list :where(.tbl) th:last-child, .band-list :where(.tbl) td:last-child { padding-right: 18px; }
+.band-list .tbl tr.band-head > th { padding: 0; }
+.band-list :where(.tbl) td { padding-top: 11px; padding-bottom: 11px; }
+/* The list row (4.9): a lead, the name over one line, a note, then its facts and its menu. The
+   name's cell takes what the others leave, so the page never scrolls sideways for a name. */
+.tbl td.row-main { width: 100%; max-width: 0; }
+.row-name { font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-sub { color: var(--text-muted); font-size: var(--fs-md); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-link { color: var(--accent-hover); }
+.row-note { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: var(--fs-sm); color: var(--text-muted); }
+.row-note.bad { color: var(--bad-text); }
+.row-note.warn { color: var(--warn-text); }
+.row-progress { display: inline-flex; width: 120px; height: 6px; border-radius: 999px; background: var(--bg3); overflow: hidden; flex: none; }
+.row-progress > i { display: block; height: 100%; background: var(--live); border-radius: 999px; }
+.row-progress.converting > i { background: var(--accent); }
+.tbl td.row-lead { width: 1%; padding-right: 4px; }
+/* The row's menu stands apart from the last column, with the card's own gutter at its right
+   (design/standard.md 4.11, dev/changelog/1958). */
+.tbl td.row-menu { width: 1%; padding-left: 20px; text-align: right; white-space: nowrap; }
+.pc-only { display: none; }
+
+/* The logo tile (4.22): a channel's logo on a light tile, or its initials on a dark one. The
+   20 by 16 tile inside a line of text keeps a 4px corner: --radius-sm is too round for it. */
+.logo-tile {
+  width: 34px; height: 34px; border-radius: var(--radius-sm); display: inline-grid; place-items: center;
+  flex: none; overflow: hidden; background: var(--logo-tile); vertical-align: middle;
+}
+.logo-tile img { max-width: 84%; max-height: 80%; object-fit: contain; display: block; }
+.logo-tile.none { background: var(--bg2); border: 1px solid var(--border); color: var(--text-muted); font-weight: 700; font-size: var(--fs-xs); letter-spacing: .02em; }
+.logo-tile.xs { width: 20px; height: 16px; border-radius: 4px; margin-right: 5px; vertical-align: -3px; }
+.logo-tile.xs.none { font-size: var(--fs-3xs); }
+
+/* The list bar (4.12): search, filter chips with counts, + Filter, then sort and Columns. */
+.toolbar.list-bar { margin: 0; padding: 14px 18px; }
+.list-bar .search { width: 320px; max-width: 100%; }
+.list-bar-r { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.chip-n { margin-left: 4px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.chip.active .chip-n { color: var(--on-solid); }
+.chip.chip-add { border-style: dashed; }
+/* Sort (4.15): the button names the order in use; the menu marks the key in use and its way. */
+.sort-btn .icon:first-child { color: var(--accent-hover); }
+.menu button.menu-item.sort-key { display: flex; align-items: center; gap: 8px; }
+.menu button.menu-item.sort-key.on { background: var(--accent-soft); }
+.sort-key .sort-dir { margin-left: auto; padding-left: 12px; color: var(--text-muted); font-size: var(--fs-sm); }
+.sort-key .icon { color: var(--text-faint); }
+.sort-key.on .icon { color: var(--accent-hover); }
+
+@media (max-width: 960px) {
+  .toolbar.list-bar { padding: 12px 14px; }
+  .list-bar .search { width: 100%; }
+  .list-bar-r { margin-left: 0; }
+  .list-bar-cols { display: none; }
+  /* The phone card (4.10), from a table's own rows. */
+  table.pcard, table.pcard tbody { display: block; }
+  table.pcard thead { display: none; }
+  table.pcard tr.band-head, table.pcard tr.band-head > th { display: block; }
+  table.pcard tbody > tr:not(.band-head) {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "lead main menu" "lead chips menu"; gap: 6px 12px; align-items: center;
+    padding: 12px 14px; border-top: 1px solid var(--border-soft);
+  }
+  table.pcard tbody > tr:not(.band-head):not(:has(> .pc-lead)) {
+    grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main menu" "chips menu";
+  }
+  table.pcard tr.band-head + tr { border-top: none; }
+  table.pcard td { display: none; padding: 0; border: none; }
+  table.pcard td.pc-lead { display: block; grid-area: lead; align-self: start; width: auto; padding: 0; }
+  table.pcard td.pc-main { display: block; grid-area: main; width: auto; max-width: none; padding: 0; }
+  table.pcard td.pc-chips { display: flex; grid-area: chips; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0; }
+  table.pcard td.pc-menu { display: block; grid-area: menu; align-self: start; width: auto; padding: 0; }
+  table.pcard .pc-only { display: block; }
+  table.pcard .pc-chips .pc-only { display: inline-flex; }
+  table.pcard .pc-desk { display: none; }
+  table.pcard .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  table.pcard .row-sub { white-space: normal; }
+  .band { padding: 10px 14px 8px; }
+  /* A big number's label and line wrap rather than end in "..." two to a row (mockup 88). */
+  .mtile .m-k, .mtile .m-s { white-space: normal; overflow-wrap: anywhere; }
+}
+/* The phone card in a narrow desktop column too: a table carrying .cards-under-900 takes it
+   off the room its .table-scroll actually has, as the .tbl-cards tables do (dev/changelog/1345)
+   - Recordings at 1024 wide left its name column 77px (dev/changelog/1966). Duplicated from the
+   960px block above: a container query and a media query cannot share one prelude, so the two
+   change together. */
+@container table-scroll (max-width: 900px) {
+  table.pcard.cards-under-900, table.pcard.cards-under-900 tbody { display: block; }
+  table.pcard.cards-under-900 thead { display: none; }
+  table.pcard.cards-under-900 tr.band-head, table.pcard.cards-under-900 tr.band-head > th { display: block; }
+  table.pcard.cards-under-900 tbody > tr:not(.band-head) {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "lead main menu" "lead chips menu"; gap: 6px 12px; align-items: center;
+    padding: 12px 14px; border-top: 1px solid var(--border-soft);
+  }
+  table.pcard.cards-under-900 tbody > tr:not(.band-head):not(:has(> .pc-lead)) {
+    grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main menu" "chips menu";
+  }
+  table.pcard.cards-under-900 tr.band-head + tr { border-top: none; }
+  table.pcard.cards-under-900 td { display: none; padding: 0; border: none; }
+  table.pcard.cards-under-900 td.pc-lead { display: block; grid-area: lead; align-self: start; width: auto; padding: 0; }
+  table.pcard.cards-under-900 td.pc-main { display: block; grid-area: main; width: auto; max-width: none; padding: 0; }
+  table.pcard.cards-under-900 td.pc-chips { display: flex; grid-area: chips; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0; }
+  table.pcard.cards-under-900 td.pc-menu { display: block; grid-area: menu; align-self: start; width: auto; padding: 0; }
+  table.pcard.cards-under-900 .pc-only { display: block; }
+  table.pcard.cards-under-900 .pc-chips .pc-only { display: inline-flex; }
+  table.pcard.cards-under-900 .pc-desk { display: none; }
+  table.pcard.cards-under-900 .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  table.pcard.cards-under-900 .row-sub { white-space: normal; }
+  table.pcard.cards-under-900 .band { padding: 10px 14px 8px; }
+}
+
+/* ── Recordings (templates/index.html, dev/changelog/1966) ── */
+.rec-thumb {
+  position: relative; width: 80px; height: 45px; border-radius: var(--radius-sm); display: grid; place-items: center;
+  padding: 0; border: 1px solid var(--border-soft); background: var(--bg2); overflow: hidden; color: var(--text-faint);
+}
+button.rec-thumb { cursor: zoom-in; font: inherit; }
+.rec-thumb > img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.rec-thumb-logo { display: none; }
+.rec-thumb.gone { cursor: default; }
+.rec-thumb.gone > img { display: none; }
+.rec-thumb.gone > .rec-thumb-logo { display: grid; }
+.rec-st { width: 1%; white-space: nowrap; }
+.rec-st .badge + .badge { margin-left: 4px; }
+.rec-time { width: 1%; white-space: nowrap; color: var(--text-muted); }
+.rec-day { color: var(--text); font-weight: 500; }
+.rec-time .rec-day { display: block; }
+.rec-rel { color: var(--text-faint); font-size: var(--fs-sm); }
+.rec-pct { font-variant-numeric: tabular-nums; }
+.row-tech { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-faint); }
+.rec-tbl td.num { white-space: nowrap; }
+.rec-tbl .unit { color: var(--text-faint); font-size: var(--fs-sm); }
+.rec-tbl td.num .sub { display: block; color: var(--text-faint); font-size: var(--fs-xs); }
+.rec-acct-cell { white-space: nowrap; color: var(--text-muted); }
+.rec-file { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--fs-sm); }
+.rec-acct { color: var(--text-muted); font-size: var(--fs-sm); }
+.rec-row { cursor: pointer; }
+.mtile[data-quick] { cursor: pointer; }
+.mtile[data-quick]:hover { background: var(--bg2); }
+.mtile.warn[data-quick]:hover { background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg2); }
+.empty-state > span { display: block; }
+.empty-state .empty-act { margin-top: 14px; }
+@media (max-width: 960px) {
+  .rec-thumb { width: 64px; height: 36px; }
+  table.pcard td.pc-lead .rec-thumb:not(.has-img) { width: 36px; height: 36px; background: none; border: none; }
 }

@@ -9,8 +9,8 @@
 
    What is real: every page, nav-status payload and times payload is what the Flask app
    answered at each database state; base.html's own inline poll calls the hook; util.js,
-   filter-bar.js, guide.js and recordings.js are the shipped files, inlined where their
-   <script src> tags sit. Faked: the network (answers from whichever state the scenario
+   filter-bar.js, column-picker.js, sort-menu.js, guide.js and recordings.js are the shipped
+   files, inlined where their <script src> tags sit. Faked: the network (answers from whichever state the scenario
    says the server is in), EventSource, and the clock where a scenario moves it. A reload
    is observed as jsdom's "Not implemented: navigation" report.
 
@@ -88,7 +88,11 @@ function boot(start) {
   const { document } = window;
   window.scrollTo = () => {};
   const $ = (s) => document.querySelector(s);
-  const row = (id) => $(`.rec-list .rows .row[data-id="${id}"]`);
+  const row = (id) => $(`#rec-list tr.rec-row[data-id="${id}"]`);
+  // The list's bands (dev/changelog/1966) under the section names these scenarios were
+  // written with: Now is the old In Progress, Coming up the old Scheduled, a day's band the
+  // old Completed.
+  const SECTION = { now: 'live', upcoming: 'sched' };
   const c = {
     window, document, server, errors, navigations, warnings, $,
     settle: (ms = 60) => new Promise((r) => setTimeout(r, ms)),
@@ -97,32 +101,35 @@ function boot(start) {
     pageFetches: () => sent.filter((p) => p === 'GET /recordings').length,
     timesFetches: () => sent.filter((p) => p === 'GET /api/recordings/times').length,
     posts: () => sent.filter((p) => p.startsWith('POST ')),
-    recSig: () => ($('#rec-sub') || { dataset: {} }).dataset.recSig,
-    sub: () => ($('#rec-sub') || { textContent: '' }).textContent.trim(),
+    recSig: () => ($('#rec-sig') || { dataset: {} }).dataset.recSig,
+    sub: () => ($('#rec-stats .mtile[data-quick="now"] .m-v') || { textContent: '' }).textContent.trim(),
     sectionOf: (id) => {
       const r = row(id);
-      return r ? r.closest('.rows').dataset.section : null;
+      if (!r) return null;
+      const band = r.closest('tbody').dataset.band;
+      return SECTION[band] || (band === 'sorted' ? 'sorted' : 'done');
     },
     acts: (id) => {
       const r = row(id);
       return r ? Array.from(r.querySelectorAll('[data-act]')).map((b) => b.dataset.act) : null;
     },
-    visible: () => Array.from(document.querySelectorAll('.rec-list .rows .row'))
-      .filter((r) => r.style.display !== 'none').map((r) => Number(r.dataset.id)),
-    order: (section) => Array.from(document.querySelectorAll(
-      `.rec-list .rows[data-section="${section}"] .row`)).map((r) => Number(r.dataset.id)),
+    visible: () => Array.from(document.querySelectorAll('#rec-list tr.rec-row'))
+      .filter((r) => !r.hidden).map((r) => Number(r.dataset.id)),
+    order: (band) => Array.from(document.querySelectorAll(
+      `#rec-list tbody[data-band="${band}"] tr.rec-row`)).filter((r) => !r.hidden)
+      .map((r) => Number(r.dataset.id)),
     rel: (id) => {
       const r = row(id);
-      const el = r && r.querySelector('[data-col="time"] .rel');
+      const el = r && r.querySelector('[data-col="time"] .rec-rel');
       return el ? el.textContent : null;
     },
     day: (id) => {
       const r = row(id);
-      const el = r && r.querySelector('[data-col="time"] .day');
+      const el = r && r.querySelector('[data-col="time"] .rec-day');
       return el ? el.textContent : null;
     },
     sortedCol: () => {
-      const h = $('.list-head .sortable.sorted');
+      const h = $('#rec-list thead th.sortable.sorted');
       const ic = h && h.querySelector('.sort-ind [data-icon]');
       return h ? `${h.dataset.sort}:${ic ? ic.dataset.icon : ''}` : null;
     },
@@ -190,7 +197,7 @@ await record('finished', async (start) => {
 await record('search_and_sort', async (start) => {
   const c = start('scheduled');
   await c.settle();
-  c.click(c.$('.list-head .sortable[data-sort="name"]'));
+  c.click(c.$('#rec-list thead th.sortable[data-sort="name"]'));
   const input = c.$('#rec-search');
   input.value = 'show';
   input.dispatchEvent(new c.window.Event('input', { bubbles: true }));
@@ -200,7 +207,7 @@ await record('search_and_sort', async (start) => {
   return {
     errors: c.errors, visibleBefore, visibleAfter: c.visible(),
     search: c.$('#rec-search').value, sortedCol: c.sortedCol(),
-    liveOrder: c.order('live'),
+    sortedOrder: c.order('sorted'),
   };
 });
 
@@ -242,7 +249,7 @@ await record('menu_hold', async (start) => {
   c.server.state = 'started';
   await c.poll();
   const whileOpen = { pageFetches: c.pageFetches(), soonSection: c.sectionOf(IDS.soon),
-                      stillOpen: Boolean(c.$('.rec-list .menu.open')) };
+                      stillOpen: Boolean(c.$('#rec-list .menu.open')) };
   c.document.dispatchEvent(new c.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await c.poll();
   return { errors: c.errors, menuOpen, whileOpen,

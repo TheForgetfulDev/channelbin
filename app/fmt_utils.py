@@ -16,25 +16,28 @@ from .database import (
 #
 # The LABEL is the half that makes this shared rather than a recordings-list detail. A
 # status is stored under one name and shown under another - CONCATENATING is shown as
-# JOINING, ABORTED as CANCELLED - so a surface that renders the stored value prints a word
+# "Joining", ABORTED as "Cancelled" - so a surface that renders the stored value prints a word
 # no other page uses for that state. That was live on the Dashboard and the channel page
 # for as long as the rename existed (dev/changelog/867 relabeled the badge but reached only
 # two of four surfaces), and it is the reason this table is here and not in a route module.
+#
+# Labels are sentence case, as every chip in the redesign is (design/standard.md 4.20,
+# dev/changelog/1966); the stored statuses stay in capitals.
 #
 # Three post-capture phases, each naming its own. CONCATENATING used to read "PROCESSING",
 # which was tolerable while it was the only one; next to a second phase that is also
 # processing it says nothing (dev/changelog/867).
 REC_STATUS_DISPLAY = {
-    REC_STATUS_SCHEDULED:     ('sched', 'st-sched',  'b-sched',  'SCHEDULED',     False),
-    REC_STATUS_IN_PROGRESS:   ('live',  'st-live',   'b-live',   'RECORDING',     True),
-    REC_STATUS_PAUSED:        ('live',  'st-paused', 'b-paused', 'PAUSED',        False),
-    REC_STATUS_RETRYING:      ('live',  'st-retry',  'b-retry',  'RETRYING',      False),
-    REC_STATUS_CONCATENATING: ('live',  'st-concat', 'b-concat', 'JOINING',       True),
-    REC_STATUS_ANALYZING:     ('live',  'st-concat', 'b-concat', 'ANALYZING',     True),
-    REC_STATUS_CONVERTING:    ('live',  'st-concat', 'b-concat', 'CONVERTING',    True),
-    REC_STATUS_COMPLETED:     ('done',  'st-done',   'b-done',   'COMPLETED',     False),
-    REC_STATUS_FAILED:        ('done',  'st-fail',   'b-fail',   'FAILED',        False),
-    REC_STATUS_ABORTED:       ('done',  'st-abort',  'b-abort',  'CANCELLED',     False),
+    REC_STATUS_SCHEDULED:     ('sched', 'st-sched',  'b-sched',  'Scheduled',     False),
+    REC_STATUS_IN_PROGRESS:   ('live',  'st-live',   'b-live',   'Recording',     True),
+    REC_STATUS_PAUSED:        ('live',  'st-paused', 'b-paused', 'Paused',        False),
+    REC_STATUS_RETRYING:      ('live',  'st-retry',  'b-retry',  'Retrying',      False),
+    REC_STATUS_CONCATENATING: ('live',  'st-concat', 'b-concat', 'Joining',       True),
+    REC_STATUS_ANALYZING:     ('live',  'st-concat', 'b-concat', 'Analyzing',     True),
+    REC_STATUS_CONVERTING:    ('live',  'st-concat', 'b-concat', 'Converting',    True),
+    REC_STATUS_COMPLETED:     ('done',  'st-done',   'b-done',   'Completed',     False),
+    REC_STATUS_FAILED:        ('done',  'st-fail',   'b-fail',   'Failed',        False),
+    REC_STATUS_ABORTED:       ('done',  'st-abort',  'b-abort',  'Cancelled',     False),
 }
 
 # Just the words, for the surfaces that need the vocabulary without the classes - the
@@ -55,7 +58,7 @@ REC_STATUS_BADGES = {status: row[2] for status, row in REC_STATUS_DISPLAY.items(
 # the machine. Narrower than "any post-capture phase" on purpose: a join is never parked.
 _WAITABLE_STATUSES = (REC_STATUS_ANALYZING, REC_STATUS_CONVERTING)
 
-REC_WAITING_LABEL = 'WAITING'
+REC_WAITING_LABEL = 'Waiting'
 
 
 def rec_is_waiting(status, waiting):
@@ -84,6 +87,13 @@ def rec_status_display(status, waiting=False):
         section, st_class, badge_class, _label, _pulse = row
         return (section, st_class, badge_class, REC_WAITING_LABEL, False)
     return row
+
+
+def initials(name):
+    """A channel's or group's initials for a logo tile with no logo (design/standard.md 4.22):
+    its first three letters or digits, upper case, or "?"."""
+    letters = ''.join(c for c in (name or '') if c.isalnum())
+    return (letters[:3] or '?').upper()
 
 
 def rec_status_label(status, waiting=False):

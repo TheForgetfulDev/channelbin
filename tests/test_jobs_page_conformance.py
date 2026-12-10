@@ -91,18 +91,33 @@ class JobsPageConformanceTests(unittest.TestCase):
         self.assertRegex(self.html, r'<a class="tab active" href="/jobs" aria-current="page">Jobs</a>')
 
     def test_the_table_is_the_shared_component_in_a_card(self):
-        """DESIGN.md 3.2 - the bespoke .jobs-table and .jobs-table-wrap are gone, and the
-        table opts into the phone card reflow (dev/changelog/1017)."""
-        self.assertIn('<table class="tbl tbl-cards">', self.html)
+        """DESIGN.md 3.2 - the bespoke .jobs-table and .jobs-table-wrap are gone. On a phone
+        the table is the phone card of design/standard.md 4.10 (.pcard), never the "label:
+        value" form (.tbl-cards) it had until dev/changelog/1966."""
+        self.assertIn('<table class="tbl pcard">', self.html)
         self.assertRegex(
-            self.html, r'<div class="card-body table-scroll">\s*<table class="tbl tbl-cards">')
+            self.html, r'(?s)<div class="card band-list">.*?<div class="table-scroll">\s*<table class="tbl pcard">')
+        self.assertNotIn('tbl-cards', self.html)
+        self.assertNotIn('data-label=', self.html)
         self.assertNotIn('jobs-table', self.html)
+
+    def test_each_cell_has_its_place_in_the_phone_card(self):
+        """design/standard.md 4.10 (dev/changelog/1966): the name and its lines are the card's
+        main, the type chip its chips, the menu its menu, and every line of the Next run and
+        Schedule columns is said on the card too, so a phone loses none of them."""
+        row = _tr_rows(self.html)[0]
+        self.assertRegex(row, r'<td class="pc-main">\s*<div class="jb-name">')
+        self.assertIn('<td class="pc-chips">', row)
+        self.assertIn('<td class="row-menu pc-menu">', row)
+        self.assertRegex(row, r'<div class="row-sub pc-only">Next: ')
+        self.assertIn('<div class="jb-stop pc-only">stops Aug 03, 2026 10:00 PM</div>', row)
+        sync = _tr_rows(self.html)[1]
+        self.assertIn('<div class="row-sub pc-only">every 12 hours</div>', sync)
 
     def test_the_name_column_is_not_a_repeat_of_the_card_title(self):
         """Under a card titled Jobs, a bare `Job` header read as a repeat
         (dev/changelog/1368). The phone card's label follows the header."""
         self.assertIn('<th>Job name</th>', self.html)
-        self.assertIn('<td data-label="Job name">', self.html)
         self.assertNotIn('<th>Job</th>', self.html)
 
     def test_overlap_is_an_edge_and_a_dot_not_a_row_tint(self):
@@ -135,7 +150,7 @@ class JobsPageConformanceTests(unittest.TestCase):
         body = phone.group(1)
         for key, token in (('red', '--bad'), ('yellow', '--warn')):
             self.assertRegex(
-                body, rf'\.tbl-cards tbody tr\[data-overlap="{key}"\] {{[^}}]*inset[^}}]*{token}',
+                body, rf'\.pcard tbody tr\[data-overlap="{key}"\] {{[^}}]*inset[^}}]*{token}',
                 f'the {key} overlap edge is not painted on the card itself')
             self.assertRegex(
                 body,

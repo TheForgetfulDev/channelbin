@@ -41,7 +41,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Server-rendered pages: endpoint -> how many .tbl-cards tables it must draw.
 REFLOWING_PAGES = {
     '/tags': 1,
-    '/jobs': 1,
     # The account stats comparison (dev/changelog/1029); drawn only with two or more
     # accounts, so the fixture below seeds a second one.
     '/accounts': 1,
@@ -297,7 +296,8 @@ class OptInTests(unittest.TestCase):
                     path = os.path.join(root, name)
                     if 'tbl-cards' in _read(os.path.relpath(path, REPO)):
                         found.add(os.path.relpath(path, REPO))
-        registered = {'templates/tags.html', 'templates/jobs.html', 'templates/rule_detail.html',
+        # The Jobs tab left for the phone card of design/standard.md 4.10 (dev/changelog/1966).
+        registered = {'templates/tags.html', 'templates/rule_detail.html',
                       'templates/sports_league.html',
                       'templates/iptv_output.html',
                       # Both its tables; every cell's data-label is checked by

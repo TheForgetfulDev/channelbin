@@ -77,7 +77,7 @@ class RecordingStatusVocabTests(_PageCase):
         seed.make_recording(status=REC_STATUS_ABORTED, channel_id=self.ch.id,
                             health_quality_score=40)
         body = self.get(f'/channels/{self.ch.id}')
-        self.assertGreaterEqual(body.count('<span class="badge b-abort">CANCELLED</span>'), 2)
+        self.assertGreaterEqual(body.count('<span class="badge b-abort">Cancelled</span>'), 2)
         self.assertNotIn('>ABORTED<', body)
 
 

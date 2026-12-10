@@ -1,13 +1,17 @@
 {% extends "base.html" %}
 {% block title %}Recordings - ChannelBin{% endblock %}
 
-{% from "_macros.html" import page_head, status_badge, channel_pill, csrf_field, record_dialog_config %}
+{% from "_macros.html" import page_head, page_about, status_badge, icon_tile, logo_tile, csrf_field, record_dialog_config %}
+
+{#- The Recordings list, rebuilt to design/standard.md (dev/changelog/1966): one card holding
+    a band list - Now, Coming up, then a band a day - a row a recording, which a phone draws
+    as the phone card (4.10) from the same rows. -#}
 
 {# Schedule recording asks how: a .menu on desktop, the same three links as tiles in the
    phone's bottom sheet (static/js/recordings.js). In the header and on the empty page. #}
 {% macro schedule_menu() %}
 <span class="menu-wrap">
-  <button type="button" class="btn btn-primary" data-menu data-sched-menu aria-haspopup="true">Schedule recording {{ icon('dropdown', 'btn-caret') }}</button>
+  <button type="button" class="btn btn-primary" data-menu data-sched-menu aria-haspopup="true">{{ icon('record') }} Schedule recording {{ icon('dropdown', 'btn-caret') }}</button>
   <div class="menu">
     <a href="{{ url_for('guide.guide') }}">{{ icon('nav-guide') }} From the TV Guide</a>
     <a href="{{ url_for('channels.channel_browser', grain='airings') }}">{{ icon('airings') }} From a search</a>
@@ -17,162 +21,184 @@
 {% endmacro %}
 
 {% block content %}
-{#- data-rec-sig is the recording signature this render was read at; static/js/recordings.js
-    compares /api/nav-status's recording_signature against it and swaps this count and the
-    list when they differ. It sits here because this span is on the empty page too
+{#- The recording signature this render was read at; static/js/recordings.js compares
+    /api/nav-status's recording_signature against it and swaps the numbers and the list when
+    they differ. On the empty page too, where a first recording arriving reloads it
     (dev/changelog/1144). -#}
-{% set head_extra %}<span class="sub" id="rec-sub" data-rec-sig="{{ rec_sig }}">{{ total }} total{% if live_now %} · {{ live_now }} recording now{% endif %}</span>{% endset %}
-{% call page_head('Recordings', extra=head_extra) %}
-  {# The same pair at every width (DESIGN.md 9.3, amended 2026-10-31): the rules that
-     schedule by themselves, and a one-off recording. #}
-    <a href="{{ url_for('auto_rules.rules_page') }}" class="btn btn-primary">Auto-record <span class="arw">{{ icon('forward') }}</span></a>
-    {{ schedule_menu() }}
+<span id="rec-sig" data-rec-sig="{{ rec_sig }}" hidden></span>
+{% call page_head('Recordings', lede='Everything recorded, recording now and coming up.') %}
+  <a href="{{ url_for('auto_rules.rules_page') }}" class="btn">Auto-record {{ icon('forward') }}</a>
+  {{ schedule_menu() }}
+  {% call page_about('Recordings') %}
+  <p>What is recording or finishing up sits at the top, then what is coming up, soonest first.
+    Below that, every finished recording, one band a day, newest first.</p>
+  <ul>
+    <li>A failed or cancelled recording says why under its name. Its page has the whole story.</li>
+    <li>Health is the recording's own score, how much of the program it captured cleanly. Point
+      at it for the stalls and restarts behind it.</li>
+    <li>Click a picture to see it big, and a channel to open the channel.</li>
+  </ul>
+  {% endcall %}
 {% endcall %}
 
 {% if total == 0 %}
-  <div class="empty-state">
-    <p>No recordings yet.</p>
-    <p style="margin-top:12px">{{ schedule_menu() }}</p>
-  </div>
+  <section class="card">
+    <div class="empty-state">
+      {{ icon_tile('recordings', 'red') }}
+      <b>No recordings yet</b>
+      <span>Schedule one from the TV Guide or a search, or let Auto-record find them.</span>
+      <p class="empty-act">{{ schedule_menu() }}</p>
+    </div>
+  </section>
 {% else %}
 
-<div class="toolbar rec-toolbar">
-  <input class="search" id="rec-search" placeholder="Search recordings...">
-  <div class="chips" id="filter-chips">
-    <div class="menu-wrap">
-      <button class="chip" data-menu>+ Filter</button>
-      {# Filled by static/js/filter-bar.js from the dimension registry below, so the
-         list of filters and the predicate they drive cannot drift apart. #}
-      <div class="menu pop-left" id="filter-menu"></div>
-    </div>
-    {# Saved filters (dev/changelog/1156). In the chip row rather than beside Columns so it
-       is still there at phone widths, where .toolbar .right is hidden. filter-bar.js
-       writes the label: which saved filter is on, and whether it has been changed. #}
-    <div class="menu-wrap">
-      <button class="chip" id="saved-filters-chip" type="button" data-menu>Saved {{ icon('dropdown') }}</button>
-      <div class="menu pop-left" id="saved-filters-menu"></div>
-    </div>
-    {# Mobile only (DESIGN.md 9.4): desktop sorts via the column headers, which
-       don't exist at mobile widths - this chip is the mobile sort control. #}
-    <div class="menu-wrap sort-chip-wrap">
-      <button class="chip" id="sort-chip" data-menu>Sort: Time {{ icon('dropdown') }}</button>
-      <div class="menu" id="sort-menu">
-        <div class="pop-title">Sort by</div>
-        <button class="menu-item" data-sortfield="start">Date</button>
-        <button class="menu-item" data-sortfield="name">Name</button>
-        <button class="menu-item" data-sortfield="dur">Duration</button>
-        <button class="menu-item" data-sortfield="size">Size</button>
-      </div>
-    </div>
-  </div>
-  <div class="right">
-    <div class="menu-wrap">
-      <button class="btn btn-sm" data-menu>{{ icon('layout') }} Columns</button>
-      <div class="menu" id="columns-menu">
-        <div class="pop-title">Columns - drag {{ icon('drag') }} to reorder</div>
-        <div class="pop-note">Saved to the server - follows you across browsers.</div>
-      </div>
-    </div>
-  </div>
+<div class="stat-row row-4" id="rec-stats">
+  <div class="mtile" data-quick="now" data-tip="Recording now: capturing, paused or reconnecting.&#10;Click to show what is on now.">{{ icon_tile('record', 'red') }}<div class="m-k">Recording now</div><div class="m-v">{{ stats.recording }}</div><div class="m-s">{{ stats.recording_note }}</div></div>
+  <div class="mtile" data-quick="upcoming" data-tip="Click to show what is coming up.">{{ icon_tile('edit-recording', 'blue') }}<div class="m-k">Scheduled</div><div class="m-v">{{ stats.scheduled }}</div><div class="m-s">{{ stats.scheduled_note }}</div></div>
+  <div class="mtile" data-quick="done" data-tip="Finished recordings that started in the last {{ stats.days }} days.&#10;Click to show every finished recording.">{{ icon_tile('ok', 'green') }}<div class="m-k">Finished in {{ stats.days }} days</div><div class="m-v">{{ stats.done }}</div><div class="m-s">{{ stats.done_note }}</div></div>
+  <div class="mtile{% if stats.trouble %} warn{% endif %}" data-quick="problem" data-tip="Failed or cancelled recordings that started in the last {{ stats.days }} days.&#10;Click to show every one.">{{ icon_tile('failed', 'amber') }}<div class="m-k">Failed or cancelled</div><div class="m-v">{{ stats.trouble }}</div><div class="m-s">In the last {{ stats.days }} days</div></div>
 </div>
 
-{# Sidebar-width overflow (dev/docs/BUGS.md): the fixed-track grid below has no give,
-   so a scroll container is needed once the sidebar leaves less room than the columns'
-   own minimum - header and rows share this one box so they scroll in lockstep. #}
-<div class="list-scroll rec-list">
-<div class="list-head" id="list-head">
-  <span class="sortable" data-sort="name">Recording name<span class="sort-ind"></span></span>
-  <span class="sortable" data-col="time" data-sort="start">Time<span class="sort-ind"></span></span>
-  {# The mark before a duration had no word anywhere on the page (dev/changelog/1293). #}
-  <span class="sortable num tip" data-col="duration" data-sort="dur" data-tip="How long the recording is.&#10;An amber mark before it: it captured less than it was scheduled for. A grey one: it is still recording, or you stopped it early. Point at the mark for the numbers.">Duration<span class="sort-ind"></span></span>
-  <span class="sortable num" data-col="size" data-sort="size">Size<span class="sort-ind"></span></span>
-  <span class="sortable num tip" data-col="health" data-sort="health" data-tip="Segments / stalls.&#10;A stall is a moment the stream stopped and the watchdog restarted ffmpeg - each restart starts a new segment.">Health<span class="sort-ind"></span></span>
-  <span data-col="account">Account</span>
-  <span data-col="output">Output file</span>
-  {# Spacer over the row kebab. Needs .c-actions: applyColumns() gives every
-     [data-col] header an explicit order, so an unclassed span keeps order 0 and
-     would sort into column 2, shifting every header label off its column. #}
-  <span class="c-actions"></span>
-</div>
-
-{% for title, sec_key, rows in sections %}
-{% if rows %}
-<div class="sec-head" data-section="{{ sec_key }}">{{ title }} <span class="cnt">{{ rows|length }}</span><span class="line"></span></div>
-<div class="rows" data-section="{{ sec_key }}">
-  {% for r in rows %}
-  <div class="row {{ r.st_class }}" data-href="{{ url_for('recordings.recording_detail', recording_id=r.id) }}" data-id="{{ r.id }}"
-       data-name="{{ r.name|lower }}" data-status="{{ r.status }}"
-       data-channel="{{ r.pill.label if r.pill else '' }}" data-member="{{ r.member_pill.label if r.member_pill else '' }}" data-account="{{ r.acct_name or '' }}"
-       data-start="{{ r.sort_start }}" data-dur="{{ r.sort_dur }}" data-size="{{ r.sort_size }}" data-health="{{ r.sort_health }}">
-    <div class="c-title">
-      {% if r.thumb_url %}
-      {#- A live row has no frame until the capture has written one, and an empty grey box
-          read as broken: it falls back the way a row with no screenshot does - the
-          channel's logo, else "-". -#}
-      {% set fb_logo = (r.member_pill or r.pill).logo_url if (r.member_pill or r.pill) else none %}
-      <div class="thumb has-img" data-shot="{{ r.thumb_url }}"{% if fb_logo %} data-logo="{{ fb_logo }}"{% endif %}><img src="{{ r.thumb_url }}" alt="" loading="lazy" onerror="const t = this.parentElement; t.classList.remove('has-img'); if (t.dataset.logo) { t.classList.add('logo-fallback'); this.onerror = () => { t.classList.remove('logo-fallback'); this.remove(); t.textContent = '-'; }; this.src = t.dataset.logo; delete t.dataset.logo; } else { this.remove(); t.textContent = '-'; }"></div>
-      {% elif (r.member_pill or r.pill) and (r.member_pill or r.pill).logo_url %}
-      <div class="thumb logo-fallback"><img src="{{ (r.member_pill or r.pill).logo_url }}" alt="" loading="lazy" onerror="this.parentElement.classList.remove('logo-fallback'); this.remove(); this.parentElement.textContent='-';"></div>
-      {% else %}
-      <div class="thumb">-</div>
-      {% endif %}
-      <div class="txt">
-        <div class="name">{{ r.name }}</div>
-        {% if r.tech_line %}
-        <div class="tech-line{% if r.tech_source == 'output' %} tip-plain" data-tip="From the final output file (recorded before capture-time probing existed).{% endif %}">{{ r.tech_line }}</div>
-        {% endif %}
-        <div class="meta">
-          {{ status_badge(r.badge_class, r.badge_label, pulse=r.badge_pulse) }}
-          {% if r.converted_gaps %}<span class="badge b-warn tip-plain" data-tip="The converted file is missing {{ r.converted_gaps }} of video the recording has, so it stalls there. The source .ts was kept - Retry conversion on the recording converts it again.">Gaps in file</span>{% endif %}
-          {% if r.pill %}{{ channel_pill(r.pill.label, r.pill.url, logo_url=r.pill.logo_url, initials=r.pill.initials, acct_color=r.pill.acct_color) }}{% endif %}
-          {% if r.member_pill %}{{ channel_pill(r.member_pill.label, r.member_pill.url, logo_url=r.member_pill.logo_url, initials=r.member_pill.initials, acct_color=r.member_pill.acct_color, tip=r.member_pill.tip) }}{% endif %}
+<section class="card band-list rec-card">
+  <div class="toolbar list-bar">
+    <input class="search" id="rec-search" placeholder="Find a recording, channel or group" aria-label="Find a recording, channel or group">
+    <div class="chips" id="rec-quick">
+      {%- for key, label in (('all', 'All'), ('now', 'Now'), ('upcoming', 'Upcoming'), ('done', 'Finished'), ('problem', 'Failed or cancelled')) %}
+      <button type="button" class="chip{% if key == 'all' %} active{% endif %}" data-quick="{{ key }}" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">{{ label }} <span class="chip-n">{{ total if key == 'all' else stats.quick[key] }}</span></button>
+      {%- endfor %}
+    </div>
+    <div class="chips" id="filter-chips">
+      <div class="menu-wrap">
+        <button class="chip chip-add" data-menu>{{ icon('add') }} Filter</button>
+        {# Filled by static/js/filter-bar.js from the dimension registry in recordings.js,
+           so the list of filters and the predicate they drive cannot drift apart. #}
+        <div class="menu pop-left" id="filter-menu"></div>
+      </div>
+      {# Saved filters (dev/changelog/1156); filter-bar.js writes the label: which saved
+         filter is on, and whether it has been changed. #}
+      <div class="menu-wrap">
+        <button class="chip" id="saved-filters-chip" type="button" data-menu>Saved {{ icon('dropdown') }}</button>
+        <div class="menu pop-left" id="saved-filters-menu"></div>
+      </div>
+    </div>
+    <div class="list-bar-r">
+      <div class="menu-wrap">
+        <button type="button" class="btn btn-sm sort-btn" id="rec-sort-btn" data-menu>Sort</button>
+        <div class="menu" id="rec-sort-menu"></div>
+      </div>
+      <div class="menu-wrap list-bar-cols">
+        <button class="btn btn-sm" data-menu>{{ icon('layout') }} Columns</button>
+        <div class="menu" id="columns-menu">
+          <div class="pop-title">Columns - drag {{ icon('drag') }} to reorder</div>
+          <div class="pop-note">Saved to the server - follows you across browsers.</div>
         </div>
       </div>
     </div>
-    <div class="c-time" data-col="time"><span class="day">{{ r.day }}</span><br>{{ r.start|local_time_only }} - {{ r.stop|local_time_only }}<br><span class="rel">{{ r.rel }}</span></div>
-    {# .c-stats is display:contents on desktop (each cell keeps its own grid column via
-       data-col order, per applyColumns()) and becomes one mono stats line at mobile
-       widths (DESIGN.md 9.4), grouping duration/size/health the way mockup 03 does. #}
-    <div class="c-stats">
-    <div class="c-num" data-col="duration">{% if r.dur_flag %}<span class="dur-flag{% if r.dur_flag == 'stopped' %} dur-quiet{% endif %} tip-plain" data-tip="{{ r.dur_tip }}">{{ icon('partial') }}</span>{% endif %}{{ r.dur_str or '-' }}</div>
-    <div class="c-num" data-col="size">{% if r.size_num %}{{ r.size_num }} <span class="unit">{{ r.size_unit }}</span>{% if r.rate %}<span class="sub tip-plain" data-tip="{{ r.rate_tip }}">{{ r.rate }}</span>{% endif %}{% else %}-{% endif %}</div>
-    <div class="c-health" data-col="health">
-      {% if r.health.tip %}<span class="h-mini {{ r.health.cls }} tip-plain" data-tip="{{ r.health.tip }}">{% if r.health.icon %}{{ icon(r.health.icon) }}{% endif %}{{ r.health.label }}</span>
-      {% else %}<span class="h-mini na">-</span>{% endif %}
-    </div>
-    </div>
-    <div class="c-time" data-col="account">{% if r.acct_name %}{{ r.acct_name }}{% else %}<span class="rel">-</span>{% endif %}</div>
-    <div class="c-time" data-col="output">{% if r.output_file %}<span style="font-family:var(--font-mono);font-size:var(--fs-sm);word-break:break-all">{{ r.output_file }}</span>{% else %}<span class="rel">-</span>{% endif %}</div>
-    <div class="c-actions">
-      <button class="btn btn-sm btn-icon" data-menu>{{ icon('more') }}</button>
-      <div class="menu">
-        <a href="{{ url_for('recordings.recording_detail', recording_id=r.id) }}">Details</a>
-        {% if r.status == REC_STATUS.SCHEDULED %}
-        <button class="menu-item" data-act="edit-schedule" data-id="{{ r.id }}"
-                data-rec-name="{{ r.name }}"
-                data-edit="{{ r.edit | tojson | forceescape }}">Edit schedule</button>
-        <div class="sep"></div>
-        <button class="menu-item danger" data-act="cancel" data-id="{{ r.id }}" data-rec-name="{{ r.name }}">Cancel recording</button>
-        {% elif r.status in (REC_STATUS.IN_PROGRESS, REC_STATUS.PAUSED, REC_STATUS.RETRYING) %}
-        <div class="sep"></div>
-        <button class="menu-item danger" data-act="stop" data-id="{{ r.id }}" data-rec-name="{{ r.name }}">Stop recording</button>
-        {% elif r.status in (REC_STATUS.COMPLETED, REC_STATUS.FAILED, REC_STATUS.ABORTED) %}
-        <div class="sep"></div>
-        <button class="menu-item danger" data-act="delete" data-id="{{ r.id }}" data-rec-name="{{ r.name }}">Delete</button>
-        {% endif %}
-      </div>
-    </div>
-    {% if r.progress_pct is not none %}
-    <div class="prog"><div style="width: {{ '%.1f'|format(r.progress_pct) }}%"></div></div>
-    {% endif %}
   </div>
-  {% endfor %}
-</div>
-{% endif %}
-{% endfor %}
-</div>
 
-<div id="rec-no-results" class="empty-state" style="display:none">No recordings match the current filter.</div>
+  <div class="table-scroll" id="rec-list">
+  <table class="tbl pcard cards-under-900 rec-tbl">
+    <thead>
+      <tr>
+        <th class="row-lead"></th>
+        <th>Status</th>
+        <th class="sortable" data-sort="name">Recording<span class="sort-ind"></span></th>
+        <th class="sortable" data-col="time" data-sort="date">Time<span class="sort-ind"></span></th>
+        {# The mark before a duration had no word anywhere on the page (dev/changelog/1293). #}
+        <th class="sortable num tip" data-col="duration" data-sort="duration" data-tip="How long the recording is.&#10;An amber mark before it: it captured less than it was scheduled for. A grey one: it is still recording, or you stopped it early. Point at the mark for the numbers.">Duration<span class="sort-ind"></span></th>
+        <th class="sortable num" data-col="size" data-sort="size">Size<span class="sort-ind"></span></th>
+        <th class="sortable num tip" data-col="health" data-sort="health" data-tip="The recording's own score: how much of the program it captured cleanly.&#10;A warning mark: it stalled, or gave up before its stop time. Point at a score for the stalls and restarts behind it.">Health<span class="sort-ind"></span></th>
+        <th data-col="account">Account</th>
+        <th data-col="output">Output file</th>
+        <th class="row-menu"></th>
+      </tr>
+    </thead>
+    {% for b in bands %}
+    <tbody data-band="{{ b.key }}">
+      <tr class="band-head"><th colspan="10"><div class="band"><b class="band-name"{% if b.key not in ('now', 'upcoming') %} data-day="{{ b.key }}"{% endif %}>{{ b.label }}</b><span class="band-n">{{ b.rows|length }} {{ 'recording' if b.rows|length == 1 else 'recordings' }}</span></div></th></tr>
+      {% for r in b.rows %}
+      {% set ch = r.member_pill or (r.pill if not r.is_group else none) %}
+      <tr class="rec-row" data-href="{{ url_for('recordings.recording_detail', recording_id=r.id) }}" data-id="{{ r.id }}"
+          data-name="{{ r.name|lower }}" data-status="{{ r.status }}" data-quick="{{ r.quick }}" data-band="{{ r.band }}"
+          data-channel="{{ r.pill.label if r.pill else '' }}" data-member="{{ r.member_pill.label if r.member_pill else '' }}" data-account="{{ r.acct_name or '' }}"
+          data-start="{{ r.sort_start }}" data-dur="{{ r.sort_dur }}" data-size="{{ r.sort_size }}" data-health="{{ r.sort_health }}">
+        <td class="row-lead pc-lead">
+          {%- if r.thumb_url %}
+          {#- A live row has no frame until the capture has written one: it falls back to the
+              channel's logo tile, as a row with no picture shows. -#}
+          <button type="button" class="rec-thumb has-img" data-shot="{{ r.thumb_url }}" aria-label="See the picture from {{ r.name }}"><img src="{{ r.thumb_url }}" alt="" loading="lazy" onerror="this.parentElement.classList.add('gone');"><span class="rec-thumb-logo">{% if r.lead %}{{ logo_tile(r.lead.logo_url, r.lead.initials) }}{% endif %}</span></button>
+          {%- elif r.lead %}
+          <span class="rec-thumb">{{ logo_tile(r.lead.logo_url, r.lead.initials) }}</span>
+          {%- else %}
+          <span class="rec-thumb"></span>
+          {%- endif %}
+        </td>
+        <td class="rec-st pc-chips">
+          {{ status_badge(r.badge_class, r.badge_label, pulse=r.badge_pulse) }}
+          {% if r.converted_gaps %}<span class="badge b-warn tip-plain" data-tip="The converted file is missing {{ r.converted_gaps }} of video the recording has, so it stalls there. The source .ts was kept - Retry conversion on the recording converts it again.">Gaps in file</span>{% endif %}
+          {% if r.health.cls in ('warn', 'bad') %}<span class="pc-only h-mini {{ r.health.cls }}">{{ icon('warning') }}{{ r.health.text }}</span>{% endif %}
+          {% if r.acct_name %}<span class="pc-only rec-acct">{{ r.acct_name }}</span>{% endif %}
+        </td>
+        <td class="row-main pc-main">
+          <div class="row-name">{{ r.name }}</div>
+          <div class="row-sub pc-desk">
+            {%- if ch %}<a class="row-link{% if ch.tip %} tip-plain{% endif %}" href="{{ ch.url }}"{% if ch.tip %} data-tip="{{ ch.tip }}"{% endif %}>{{ logo_tile(ch.logo_url, ch.initials, 'xs') }}{{ ch.label }}</a>{% endif %}
+            {%- if r.is_group %}{% if ch %} · {% endif %}group <a class="row-link" href="{{ r.pill.url }}">{{ r.pill.label }}</a>{% endif %}
+            {%- if r.rule_name %}{% if ch or r.is_group %} · {% endif %}rule <a class="row-link" href="{{ url_for('auto_rules.rule_page', rule_id=r.rule_id) }}">{{ r.rule_name }}</a>{% endif %}
+            {%- if not ch and not r.is_group and not r.rule_name %}<span class="muted">Channel not recorded</span>{% endif -%}
+          </div>
+          <div class="row-sub pc-only"><span class="rec-day">{{ r.day }}</span> {{ r.start|local_time_only }} · <span class="rec-dur">{{ r.dur_str or '-' }}</span><span class="rec-size">{% if r.size_num %} · {{ r.size_num }} {{ r.size_unit }}{% endif %}</span></div>
+          {%- if r.reason %}
+          <div class="row-note {{ r.reason[1] }}">{{ r.reason[0] }}</div>
+          {%- elif r.progress_pct is not none %}
+          <div class="row-note"><span class="row-progress{% if r.status == REC_STATUS.CONVERTING %} converting{% endif %}"><i style="width: {{ '%.1f'|format(r.progress_pct) }}%"></i></span><span class="rec-pct">{{ '%.0f'|format(r.progress_pct) }}%</span></div>
+          {%- endif %}
+          {%- if r.tech_line %}
+          <div class="row-sub row-tech pc-desk{% if r.tech_source == 'output' %} tip-plain" data-tip="From the final output file (recorded before capture-time probing existed).{% endif %}">{{ r.tech_line }}</div>
+          {%- endif %}
+        </td>
+        <td class="rec-time" data-col="time"><span class="rec-day">{{ r.day }}</span><div class="row-sub">{{ r.start|local_time_only }} - {{ r.stop|local_time_only }}</div><div class="rec-rel">{{ r.rel }}</div></td>
+        <td class="num" data-col="duration">{% if r.dur_flag %}<span class="dur-flag{% if r.dur_flag == 'stopped' %} dur-quiet{% endif %} tip-plain" data-tip="{{ r.dur_tip }}">{{ icon('partial') }}</span>{% endif %}{{ r.dur_str or '-' }}</td>
+        <td class="num" data-col="size">{% if r.size_num %}{{ r.size_num }} <span class="unit">{{ r.size_unit }}</span>{% if r.rate %}<span class="sub tip-plain" data-tip="{{ r.rate_tip }}">{{ r.rate }}</span>{% endif %}{% else %}-{% endif %}</td>
+        <td class="num" data-col="health">
+          {%- if r.health.score is not none and r.health.tip %}<span class="h-mini {{ r.health.score | health_css(health_bands) }} tip-plain" data-tip="{{ r.health.tip }}">{% if r.health.cls in ('warn', 'bad') %}{{ icon('warning') }}{% endif %}{{ r.health.score | round | int }}</span>
+          {%- elif r.health.tip %}<span class="h-mini {{ r.health.cls }} tip-plain" data-tip="{{ r.health.tip }}">{% if r.health.icon %}{{ icon(r.health.icon) }}{% endif %}{{ r.health.label }}</span>
+          {%- else %}<span class="h-mini na">-</span>{% endif -%}
+        </td>
+        <td class="rec-acct-cell" data-col="account">{% if r.acct_name %}{{ r.acct_name }}{% else %}<span class="muted">-</span>{% endif %}</td>
+        <td class="rec-file" data-col="output">{% if r.output_file %}<span class="tip-plain" data-tip="{{ r.output_file }}">{{ r.output_file }}</span>{% else %}<span class="muted">-</span>{% endif %}</td>
+        <td class="row-menu pc-menu">
+          <button class="btn btn-sm btn-icon" data-menu aria-label="More for {{ r.name }}">{{ icon('more') }}</button>
+          <div class="menu">
+            <a href="{{ url_for('recordings.recording_detail', recording_id=r.id) }}">Open</a>
+            {% if r.status == REC_STATUS.SCHEDULED %}
+            <button class="menu-item" data-act="edit-schedule" data-id="{{ r.id }}"
+                    data-rec-name="{{ r.name }}"
+                    data-edit="{{ r.edit | tojson | forceescape }}">Edit schedule</button>
+            <div class="sep"></div>
+            <button class="menu-item danger" data-act="cancel" data-id="{{ r.id }}" data-rec-name="{{ r.name }}">Cancel recording</button>
+            {% elif r.status in (REC_STATUS.IN_PROGRESS, REC_STATUS.PAUSED, REC_STATUS.RETRYING) %}
+            <div class="sep"></div>
+            <button class="menu-item danger" data-act="stop" data-id="{{ r.id }}" data-rec-name="{{ r.name }}">Stop recording</button>
+            {% elif r.status in (REC_STATUS.COMPLETED, REC_STATUS.FAILED, REC_STATUS.ABORTED) %}
+            <div class="sep"></div>
+            <button class="menu-item danger" data-act="delete" data-id="{{ r.id }}" data-rec-name="{{ r.name }}">Delete</button>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    {% endfor %}
+  </table>
+  </div>
+
+  <div id="rec-no-results" class="empty-state" hidden>
+    {{ icon_tile('search', 'blue') }}
+    <b>Nothing here</b>
+    <span>No recording matches this search or filter.</span>
+  </div>
+</section>
 
 {# Edit-schedule modal - shared with the TV Guide, see DESIGN.md's "Schedule Recording
    page" ruling: editing a SCHEDULED recording opens the same record-modal the guide uses. #}
@@ -186,8 +212,11 @@ const GUIDE_CONFIG = {
 };
 </script>
 <script src="{{ url_for('static', filename='js/guide.js') }}"></script>
-{# The shared filter bar (DESIGN.md 3.11); recordings.js registers its dimensions. #}
+{# The shared parts (design/standard.md 4.11, 4.12, 4.15); recordings.js registers its
+   filter dimensions, columns and sort keys. #}
 <script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
+<script src="{{ url_for('static', filename='js/column-picker.js') }}"></script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script type="application/json" id="rec-col-prefs">{{ col_prefs | tojson }}</script>
 <script type="application/json" id="rec-saved-filters">{{ saved_filters | tojson }}</script>
 {% endif %}
