@@ -126,6 +126,17 @@
 <span class="icon-tile it-{{ tone }}" aria-hidden="true">{{ icon(name) }}</span>
 {%- endmacro %}
 
+{# A channel's logo on a light tile, or its initials on a dark one (design/standard.md 4.22).
+   `size` is '' (34px, leading a row) or 'xs' (inside a line of text). util.js::logoTile()
+   draws the same markup. A logo that fails to load falls back to the initials. #}
+{% macro logo_tile(logo_url, initials, size='') -%}
+{%- if logo_url -%}
+<span class="logo-tile{% if size %} {{ size }}{% endif %}" data-ini="{{ initials or '' }}" aria-hidden="true"><img src="{{ logo_url }}" alt="" loading="lazy" onerror="const t = this.parentElement; t.classList.add('none'); t.textContent = t.dataset.ini;"></span>
+{%- else -%}
+<span class="logo-tile none{% if size %} {{ size }}{% endif %}" aria-hidden="true">{{ initials or '' }}</span>
+{%- endif -%}
+{%- endmacro %}
+
 {# Status badge (3.4): cls = b-live/b-done/b-sched/b-fail/b-abort/b-concat/b-paused/
    b-retry/b-running/b-warn. A raw Recording.status gets its cls from the `rec_status_badge`
    filter and a ChannelTest from `test_status_badge` - never a class glued from the status,

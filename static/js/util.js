@@ -493,6 +493,18 @@ function iconTile(name, tone) {
   return `<span class="icon-tile it-${escHtml(tone)}" aria-hidden="true">${icon(name)}</span>`;
 }
 
+// duplicated from templates/_macros.html::logo_tile - a row drawn in JS has no Jinja.
+// A channel's logo on a light tile, or its initials on a dark one (design/standard.md 4.22);
+// `size` is '' (34px) or 'xs' (inside a line of text). A logo that fails to load falls back
+// to the initials.
+function logoTile(logoUrl, initials, size = '') {
+  const cls = `logo-tile${size ? ` ${size}` : ''}`;
+  if (!logoUrl) return `<span class="${cls} none" aria-hidden="true">${escHtml(initials || '')}</span>`;
+  return `<span class="${cls}" data-ini="${escHtml(initials || '')}" aria-hidden="true">`
+    + `<img src="${escHtml(logoUrl)}" alt="" loading="lazy"`
+    + ` onerror="const t = this.parentElement; t.classList.add('none'); t.textContent = t.dataset.ini;"></span>`;
+}
+
 // duplicated from templates/_macros.html::account_pill - a dialog drawn in JS has no Jinja.
 // `a` is {name, color, url}: a link to the account page when `url` is given, and a plain pill
 // when it is not (a pill inside a radio label, where a link would steal the click).

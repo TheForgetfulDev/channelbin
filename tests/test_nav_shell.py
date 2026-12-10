@@ -401,7 +401,9 @@ class SearchPageNameTests(unittest.TestCase):
 
 class RecordingsHeaderTests(unittest.TestCase):
     """The Recordings header, the same at every width (DESIGN.md §9.3, amended 2026-10-31):
-    "Auto-record ->" and "Schedule recording" with a caret, both primary."""
+    "Auto-record ->" and "Schedule recording" with a caret. Since the page's rebuild
+    (design/standard.md 4.1, dev/changelog/1966) Schedule recording is the one main action and
+    Auto-record a plain button beside it."""
 
     @classmethod
     def setUpClass(cls):
@@ -415,14 +417,15 @@ class RecordingsHeaderTests(unittest.TestCase):
     def _head(self):
         return _slice(self.html, '<div class="page-head">', '<div class="empty-state">')
 
-    def test_auto_record_is_a_primary_link_to_the_rules(self):
-        self.assertRegex(self._head(), r'<a href="/rules" class="btn btn-primary">Auto-record '
-                                       r'<span class="arw"><svg class="icon" data-icon="forward"')
+    def test_auto_record_is_a_link_to_the_rules(self):
+        self.assertRegex(self._head(), r'<a href="/rules" class="btn">Auto-record '
+                                       r'<svg class="icon" data-icon="forward"')
 
     def test_schedule_recording_is_a_primary_menu_with_a_caret_and_no_plus(self):
         head = self._head()
         self.assertRegex(head, r'<button type="button" class="btn btn-primary" data-menu data-sched-menu'
-                               r'[^>]*>Schedule recording <svg class="icon btn-caret" data-icon="dropdown"')
+                               r'[^>]*><svg class="icon" data-icon="record"[^>]*>.*?</svg> '
+                               r'Schedule recording <svg class="icon btn-caret" data-icon="dropdown"')
         menu = _slice(head, '<div class="menu">', '</div>')
         self.assertEqual(re.findall(r'<a href="([^"]+)">.*?</svg> ([^<]+)</a>', menu),
                          [('/guide', 'From the TV Guide'),

@@ -163,9 +163,10 @@ class StartedTests(_Base, unittest.TestCase):
         self.assertIn('stop', self.obs['after']['soonActs'])
         self.assertNotIn('cancel', self.obs['after']['soonActs'])
 
-    def test_the_header_count_follows(self):
+    def test_the_recording_now_number_follows(self):
+        """The big number swapped with the list (dev/changelog/1966)."""
         self.assertNotEqual(self.obs['after']['sub'], self.obs['after']['subBefore'])
-        self.assertIn('2 recording now', self.obs['after']['sub'])
+        self.assertEqual(self.obs['after']['sub'], '2')
 
     def test_one_fetch_no_reload_then_converges(self):
         self.assertEqual(self.obs['after']['pageFetches'], 1)
@@ -197,9 +198,10 @@ class SearchAndSortTests(_Base, unittest.TestCase):
         self.assertEqual(sorted(self.obs['visibleAfter']), sorted([_IDS['soon'], _IDS['live']]))
 
     def test_the_sort_survives(self):
-        """Alpha before Zeta by name; the server renders In Progress newest-start first."""
+        """Alpha before Zeta by name, in the one band a sort other than by date draws
+        (dev/changelog/1966); the server renders the list by date."""
         self.assertEqual(self.obs['sortedCol'], 'name:sort-asc')
-        self.assertEqual(self.obs['liveOrder'], [_IDS['live'], _IDS['soon']])
+        self.assertEqual(self.obs['sortedOrder'], [_IDS['live'], _IDS['soon']])
 
 
 class FilterTests(_Base, unittest.TestCase):
@@ -297,8 +299,8 @@ class TimesEndpointTests(unittest.TestCase):
         self.assertTrue(d['success'])
         t = d['rows'][str(rid)]
         page = self.client.get('/recordings').get_data(as_text=True)
-        m = re.search(r'data-id="%d".*?<span class="day">(.*?)</span>.*?<span class="rel">(.*?)</span>'
-                      % rid, page, re.S)
+        m = re.search(r'data-id="%d".*?<td class="rec-time" data-col="time"><span class="rec-day">(.*?)</span>'
+                      r'.*?<div class="rec-rel">(.*?)</div>' % rid, page, re.S)
         self.assertIsNotNone(m)
         self.assertEqual((m.group(1), m.group(2)), (t['day'], t['rel']))
         self.assertTrue(t['rel'].startswith('in '))
@@ -311,7 +313,7 @@ class SavedDefaultTests(_Base, unittest.TestCase):
     SCENARIO = 'saved_default'
 
     def test_the_default_filters_the_list_at_load(self):
-        self.assertEqual(self.obs['atBoot']['chips'], ['Status is COMPLETED'])
+        self.assertEqual(self.obs['atBoot']['chips'], ['Status is Completed'])
         self.assertEqual(sorted(self.obs['atBoot']['visible']), sorted([_IDS['done'], _IDS['live']]))
 
     def test_a_value_nothing_carries_is_named_not_dropped_quietly(self):
@@ -320,7 +322,7 @@ class SavedDefaultTests(_Base, unittest.TestCase):
 
     def test_it_survives_the_swap_and_writes_nothing(self):
         self.assertEqual(self.obs['pageFetches'], 1)
-        self.assertEqual(self.obs['afterSwap']['chips'], ['Status is COMPLETED'])
+        self.assertEqual(self.obs['afterSwap']['chips'], ['Status is Completed'])
         self.assertEqual(self.obs['afterSwap']['visible'], [_IDS['done']])
         self.assertEqual(self.obs['posts'], [])
 

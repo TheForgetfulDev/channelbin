@@ -271,7 +271,7 @@ class SingleMobileBreakpointTests(unittest.TestCase):
 
         Required, not tidiness: `@media` is written in prose all over this tree, and a
         prelude regex bounded by the next `{` runs straight out of a comment and into the
-        following rule. The comment above `@container rec-list` says "the plain @media block
+        following rule. The comment above the old `@container rec-list` said "the plain @media block
         further down" and made that container query read as a 800px media query.
         """
         return cls._BLOCK_COMMENT_RE.sub('', _read(path))
@@ -302,7 +302,7 @@ class SingleMobileBreakpointTests(unittest.TestCase):
             f'{MOBILE_BREAKPOINT_PX}px and there is deliberately only one of it - a second '
             'one is where landscape phones fell through before dev/changelog/1094. If a '
             'surface genuinely needs to reflow on its own available width rather than the '
-            'viewport, use a named container (.rec-list/.acct-list/.prof-list), not a new '
+            'viewport, use a named container (.acct-list/.prof-list), not a new '
             f'breakpoint: {bad}')
 
     def test_every_matchmedia_uses_the_mobile_breakpoint(self):

@@ -60,15 +60,16 @@ class GroupRecordingLogoTests(unittest.TestCase):
         html = resp.get_data(as_text=True)
         # The orphan's own row, found by its exact link rather than its id, which as a short
         # number is somewhere on any page (dev/changelog/1097).
-        rows = re.findall(r'<div class="row [^"]*" data-href="/recordings/%d"(.*?)<div class="c-time"'
+        rows = re.findall(r'<tr class="rec-row" data-href="/recordings/%d"(.*?)</tr>'
                           % orphan.id, html, re.S)
         self.assertEqual(len(rows), 1)
-        self.assertIn('<div class="name">group_rec_no_channel</div>', rows[0])
-        pills = re.findall(r'<a class="ch-pill"[^>]*>(.*?)</a>', rows[0], re.S)
-        self.assertEqual(len(pills), 1)
-        self.assertRegex(pills[0], r'<span class="ch-logo"[^>]*>MYG</span>')
-        self.assertNotIn('<img', pills[0])
-        self.assertNotIn('logo-fallback', rows[0])
+        self.assertIn('<div class="row-name">group_rec_no_channel</div>', rows[0])
+        # The line under the name (dev/changelog/1966): the group's link alone, no logo.
+        links = re.findall(r'<a class="row-link[^"]*"[^>]*>(.*?)</a>', rows[0], re.S)
+        self.assertEqual(links, ['My Group'])
+        # The row's tile is the group's initials, never a made-up logo.
+        self.assertRegex(rows[0], r'<span class="logo-tile none" aria-hidden="true">MYG</span>')
+        self.assertNotIn('<img', rows[0])
 
 
 if __name__ == '__main__':

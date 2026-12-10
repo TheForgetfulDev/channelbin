@@ -151,15 +151,15 @@ class RenderedStateTests(unittest.TestCase):
     @unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
     def test_the_parked_row_renders_waiting_and_the_others_their_phase(self):
         obs = _observe()['progress_repeats']['rows']
-        self.assertEqual(obs[str(_IDS['parked'])]['text'], 'WAITING')
-        self.assertEqual(obs[str(_IDS['conv'])]['text'], 'CONVERTING')
+        self.assertEqual(obs[str(_IDS['parked'])]['text'], 'Waiting')
+        self.assertEqual(obs[str(_IDS['conv'])]['text'], 'Converting')
 
 
 class CaptureCompleteTests(_Base, unittest.TestCase):
     SCENARIO = 'capture_complete'
 
     def test_the_row_relabels_to_joining(self):
-        self.assertEqual(self.row('live')['text'], 'JOINING')
+        self.assertEqual(self.row('live')['text'], 'Joining')
         self.assertEqual(self.row('live')['cls'], 'badge b-concat')
         self.assertEqual(self.obs['refreshes'], 1)
         self.assertEqual(self.obs['reloads'], 0)
@@ -169,7 +169,7 @@ class AbortedTests(_Base, unittest.TestCase):
     SCENARIO = 'aborted'
 
     def test_the_row_relabels_to_cancelled(self):
-        self.assertEqual(self.row('live')['text'], 'CANCELLED')
+        self.assertEqual(self.row('live')['text'], 'Cancelled')
         self.assertEqual(self.obs['refreshes'], 1)
         self.assertEqual(self.obs['reloads'], 0)
 
@@ -178,7 +178,7 @@ class DeadStreamTests(_Base, unittest.TestCase):
     SCENARIO = 'dead_stream'
 
     def test_the_row_relabels_to_failed(self):
-        self.assertEqual(self.row('live')['text'], 'FAILED')
+        self.assertEqual(self.row('live')['text'], 'Failed')
         self.assertEqual(self.row('live')['cls'], 'badge b-fail')
         self.assertEqual(self.obs['refreshes'], 1)
         self.assertEqual(self.obs['reloads'], 0)
@@ -188,7 +188,7 @@ class YieldTests(_Base, unittest.TestCase):
     SCENARIO = 'yield'
 
     def test_a_parked_conversion_badges_waiting(self):
-        self.assertEqual(self.row('conv')['text'], 'WAITING')
+        self.assertEqual(self.row('conv')['text'], 'Waiting')
         self.assertEqual(self.obs['refreshes'], 1)
         self.assertEqual(self.obs['reloads'], 0)
 
@@ -197,7 +197,7 @@ class ResumeTests(_Base, unittest.TestCase):
     SCENARIO = 'resume'
 
     def test_a_resumed_conversion_badges_converting(self):
-        self.assertEqual(self.row('parked')['text'], 'CONVERTING')
+        self.assertEqual(self.row('parked')['text'], 'Converting')
         self.assertEqual(self.obs['refreshes'], 1)
         self.assertEqual(self.obs['reloads'], 0)
 
@@ -207,10 +207,10 @@ class ProgressRepeatTests(_Base, unittest.TestCase):
 
     def test_repeated_progress_neither_relabels_nor_rerenders(self):
         self.assertEqual(self.obs['refreshes'], 0)
-        self.assertEqual(self.row('conv')['text'], 'CONVERTING')
+        self.assertEqual(self.row('conv')['text'], 'Converting')
 
     def test_progress_does_not_clear_waiting(self):
-        self.assertEqual(self.row('parked')['text'], 'WAITING')
+        self.assertEqual(self.row('parked')['text'], 'Waiting')
 
 
 class StaleSwapTests(_Base, unittest.TestCase):
@@ -225,7 +225,7 @@ class StaleSwapTests(_Base, unittest.TestCase):
         self.assertEqual(self.obs['reloads'], 0)
 
     def test_the_badge_still_says_what_sse_said(self):
-        self.assertEqual(self.row('live')['text'], 'JOINING')
+        self.assertEqual(self.row('live')['text'], 'Joining')
 
 
 class StatsRepeatTests(_Base, unittest.TestCase):
@@ -233,14 +233,14 @@ class StatsRepeatTests(_Base, unittest.TestCase):
 
     def test_a_snapshot_repeating_the_status_does_nothing(self):
         self.assertEqual(self.obs['refreshes'], 0)
-        self.assertEqual(self.row('live')['text'], 'RECORDING')
+        self.assertEqual(self.row('live')['text'], 'Recording')
 
 
 class NoStatusTests(_Base, unittest.TestCase):
     SCENARIO = 'no_status'
 
     def test_a_frame_without_a_status_never_relabels(self):
-        self.assertEqual(self.row('live')['text'], 'RECORDING')
+        self.assertEqual(self.row('live')['text'], 'Recording')
         self.assertEqual(self.row('live')['status'], REC_STATUS_IN_PROGRESS)
         self.assertEqual(self.obs['refreshes'], 0)
 

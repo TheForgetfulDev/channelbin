@@ -290,7 +290,7 @@ class RenderTests(_Case):
     def test_a_late_row_that_is_not_held_still_says_starting(self):
         self._scheduled(start_offset=-5, name='Just Due')
         html = self.client.get('/recordings').get_data(as_text=True)
-        self.assertIn('<span class="rel">starting</span>', html)
+        self.assertIn('<div class="rec-rel">starting</div>', html)
 
     def test_the_dashboard_row_says_what_it_is_waiting_for(self):
         rid = self._scheduled(name='Held Show')

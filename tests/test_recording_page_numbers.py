@@ -209,9 +209,12 @@ class LiveListSizeTests(_LivePage, unittest.TestCase):
 
     def test_a_live_thumbnail_that_fails_falls_back_to_the_logo(self):
         html = self._get('/recordings').get_data(as_text=True)
-        row = html.split(f'data-id="{self.rid}"', 1)[1].split('class="txt"', 1)[0]
-        self.assertIn(f'data-logo="/api/channels/{self.channel_id}/logo?v=', row)
-        self.assertIn('t.dataset.logo', row)
+        # The picture's cell (dev/changelog/1966): an image that fails marks its button, which
+        # then shows the channel's logo tile it carries beside the image.
+        row = html.split(f'data-id="{self.rid}"', 1)[1].split('class="rec-st', 1)[0]
+        self.assertIn("onerror=\"this.parentElement.classList.add('gone');\"", row)
+        tile = row.split('class="rec-thumb-logo"', 1)[1]
+        self.assertIn(f'<img src="/api/channels/{self.channel_id}/logo?v=', tile)
 
 
 class LivePageNumbersTests(_LivePage, unittest.TestCase):

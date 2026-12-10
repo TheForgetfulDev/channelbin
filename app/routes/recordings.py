@@ -47,7 +47,7 @@ from ..recorder import (
     finished_image_dirs, finished_image_path, MoveRequest, switch_choices, block_move_preview,
     game_members,
 )
-from ..tz_utils import parse_form_time, format_local
+from ..tz_utils import parse_form_time, format_local, to_local
 from ..account_blocks import recording_blocks, set_recording_blocks, rearm_waiting_starts
 from ..accounts import normalize_url, normalize_url_loose
 from ..config import load_config, resolve_ffmpeg_path
@@ -1068,11 +1068,6 @@ def _join_strip_context(rec):
     return None, len(joinable_segments(rec.segments))
 
 
-def _channel_initials(name):
-    letters = ''.join(c for c in (name or '') if c.isalnum())
-    return (letters[:3] or '?').upper()
-
-
 def _row_times(rec, now, tz):
     """(day label, relative line) for one row of the recordings list - the two cells of it
     that change with the clock alone. _index_row renders them into the page, and
@@ -1348,6 +1343,50 @@ def schedule_edit_payload(rec) -> dict:
     }
 
 
+def _progress_pct(rec, now):
+    """How far a recording has got, 0-100, or None: through its window while recording,
+    through its conversion while converting. The list renders it and its minute tick
+    re-asks it, so the bar and the tick cannot disagree."""
+    if rec.status == REC_STATUS_IN_PROGRESS:
+        total = (rec.stop_time - rec.start_time).total_seconds()
+        if total > 0:
+            return max(0, min(100, (now - rec.start_time).total_seconds() / total * 100))
+        return None
+    if rec.status == REC_STATUS_CONVERTING and rec.conversion_progress_pct is not None:
+        return rec.conversion_progress_pct
+    return None
+
+
+def _list_band(rec, section, tz):
+    """The Recordings list's band a row sits in (design/standard.md 4.8): Now, Coming up, or
+    the local date it started on. Every section rec_status_display() gives is named."""
+    if section == 'live':
+        return 'now'
+    if section == 'sched':
+        return 'upcoming'
+    if section == 'done':
+        return to_local(rec.start_time, tz).date().isoformat()
+    log.warning('Recording %s has a list section the list does not know (%r); shown under its '
+                'day.', rec.id, section)
+    return to_local(rec.start_time, tz).date().isoformat()
+
+
+def _quick_view(rec, section):
+    """Which of the list's quick views (Now, Upcoming, Finished, Failed or cancelled) a row
+    belongs to. A status none of them names is under All alone, never counted as a failure."""
+    if section == 'live':
+        return 'now'
+    if section == 'sched':
+        return 'upcoming'
+    if rec.status == REC_STATUS_COMPLETED:
+        return 'done'
+    if rec.status in (REC_STATUS_FAILED, REC_STATUS_ABORTED):
+        return 'problem'
+    log.warning('Recording %s has a status no quick view names (%r); it is under All only.',
+                rec.id, rec.status)
+    return 'other'
+
+
 def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
                thumb_enabled=True):
     """file_formats is channel_groups.file_format_stretches() over the recording's format
@@ -1493,7 +1532,7 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
         pill = {'label': group.name,
                 'url': url_for('channel_groups.group_detail', group_id=group.id),
                 'logo_url': None,
-                'initials': _channel_initials(group.name),
+                'initials': fmt_utils.initials(group.name),
                 'acct_color': None}
         if rec.channel is not None:
             if rec.status == REC_STATUS_SCHEDULED:
@@ -1507,14 +1546,14 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
                 'label': rec.channel.name,
                 'url': url_for('channels.channel_detail', channel_id=rec.channel.id),
                 'logo_url': resolve_logo_url(rec.channel),
-                'initials': _channel_initials(rec.channel.name),
+                'initials': fmt_utils.initials(rec.channel.name),
                 'acct_color': rec.channel.account.color if rec.channel.account else None,
                 'tip': member_tip}
     elif rec.channel is not None:
         pill = {'label': rec.channel.name,
                 'url': url_for('channels.channel_detail', channel_id=rec.channel.id),
                 'logo_url': resolve_logo_url(rec.channel),
-                'initials': _channel_initials(rec.channel.name),
+                'initials': fmt_utils.initials(rec.channel.name),
                 'acct_color': rec.channel.account.color if rec.channel.account else None}
 
     acct = rec.channel.account if rec.channel else None
@@ -1527,13 +1566,7 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
     has_thumb = thumb_enabled and (
         rec.status == REC_STATUS_IN_PROGRESS
         or (rec.status != REC_STATUS_SCHEDULED and rec.id in thumb_ids))
-    progress_pct = None
-    if rec.status == REC_STATUS_IN_PROGRESS:
-        total = (rec.stop_time - rec.start_time).total_seconds()
-        if total > 0:
-            progress_pct = max(0, min(100, (now - rec.start_time).total_seconds() / total * 100))
-    elif rec.status == REC_STATUS_CONVERTING and rec.conversion_progress_pct is not None:
-        progress_pct = rec.conversion_progress_pct
+    progress_pct = _progress_pct(rec, now)
 
     return {
         'id': rec.id, 'name': rec.name, 'status': rec.status,
@@ -1555,10 +1588,25 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
         'converted_gaps': (fmt_utils.fmt_duration(rec.converted_gap_seconds, with_seconds=True)
                            if (rec.converted_gap_seconds or 0) > 0 else None),
         'edit': edit,
-        # sort keys
+        # The list's band (design/standard.md 4.8): Now, Coming up, then a day each, by the
+        # local date the recording started on.
+        'band': _list_band(rec, section, tz),
+        'reason': recording_story.list_reason(rec),
+        # Whose logo tile a row shows: the channel it records from (a group's serving
+        # channel), else the group's initials.
+        'lead': member_pill or pill,
+        'rule_id': rec.rule_id,
+        'is_group': group is not None,
+        # The list's quick view this row belongs to (the All / Now / Upcoming / Finished /
+        # Failed or cancelled chips).
+        'quick': _quick_view(rec, section),
+        'final_size': size_bytes or 0,
+        # sort keys. Health sorts by the recording's own score; one with no score has none,
+        # and sorts last whichever way the sort runs.
         'sort_start': int(rec.start_time.timestamp()),
         'sort_dur': int(dur_secs or 0), 'sort_size': size_bytes or 0,
-        'sort_health': stalls,
+        'sort_health': ('' if rec.health_quality_score is None
+                        else round(rec.health_quality_score)),
     }
 
 
@@ -1584,6 +1632,59 @@ def _saved_filters():
         log.warning('Saved recordings-list filters are not valid JSON - ignoring them.')
         return []
     return rows if isinstance(rows, list) else []
+
+
+#: How far back the Recordings page's "Finished" and "Failed or cancelled" numbers count.
+LIST_STATS_DAYS = 30
+
+
+def _list_bands(rows, now, tz):
+    """The Recordings list's bands and its four big numbers, from rows already built.
+
+    Bands (design/standard.md 4.8): Now (recording, or finishing up), Coming up (soonest
+    first), then a band a day of finished recordings, newest first. Each is {key, label, rows};
+    a day's key is its local date, which /api/recordings/times re-labels as the clock moves.
+    Pure over the rows: no query, no disk."""
+    from ..tz_utils import date_label
+    from datetime import date as _date
+    now_rows = sorted((r for r in rows if r['band'] == 'now'), key=lambda r: r['start'])
+    upcoming = sorted((r for r in rows if r['band'] == 'upcoming'), key=lambda r: r['start'])
+    bands = []
+    if now_rows:
+        bands.append({'key': 'now', 'label': 'Now', 'rows': now_rows})
+    if upcoming:
+        bands.append({'key': 'upcoming', 'label': 'Coming up', 'rows': upcoming})
+    days = {}
+    for r in rows:
+        if r['band'] not in ('now', 'upcoming'):
+            days.setdefault(r['band'], []).append(r)
+    for key in sorted(days, reverse=True):
+        bands.append({'key': key, 'label': date_label(_date.fromisoformat(key), now, tz),
+                      'rows': sorted(days[key], key=lambda r: r['start'], reverse=True)})
+
+    since = now - timedelta(days=LIST_STATS_DAYS)
+    recording = [r for r in now_rows if r['status'] in WINDOW_OPEN_STATUSES]
+    finishing = len(now_rows) - len(recording)
+    done = [r for r in rows if r['status'] == REC_STATUS_COMPLETED and r['start'] >= since]
+    trouble = [r for r in rows if r['status'] in (REC_STATUS_FAILED, REC_STATUS_ABORTED)
+               and r['start'] >= since]
+    nxt = upcoming[0] if upcoming else None
+    stats = {
+        'recording': len(recording),
+        'recording_note': (f'{finishing} finishing up' if finishing
+                           else 'Nothing finishing up'),
+        'scheduled': len(upcoming),
+        'scheduled_note': (f"Next: {date_label(to_local(nxt['start'], tz).date(), now, tz)} "
+                           f"{format_local(nxt['start'], 'time')}" if nxt
+                           else 'Nothing scheduled'),
+        'done': len(done),
+        'done_note': f"{fmt_utils.fmt_bytes(sum(r['final_size'] for r in done))} recorded",
+        'trouble': len(trouble),
+        'days': LIST_STATS_DAYS,
+        'quick': {k: sum(1 for r in rows if r['quick'] == k)
+                  for k in ('now', 'upcoming', 'done', 'problem')},
+    }
+    return bands, stats
 
 
 @recordings_bp.route('/recordings')
@@ -1620,21 +1721,22 @@ def index():
                        live_seg_bytes=(_open_segment_bytes(r.active_segment)
                                        if r.status == REC_STATUS_IN_PROGRESS else 0))
             for r in recordings]
-    sections = [
-        ('In Progress', 'live', [r for r in rows if r['section'] == 'live']),
-        ('Scheduled', 'sched', [r for r in rows if r['section'] == 'sched']),
-        ('Completed', 'done', [r for r in rows if r['section'] == 'done']),
-    ]
-    live_now = sum(1 for r in rows if r['status'] == REC_STATUS_IN_PROGRESS)
+    bands, stats = _list_bands(rows, now, tz)
 
-    from ..database import UserPref, RecordingProfile
+    # The rule that made each recording, named on its line: one query for every rule's name
+    # (a handful of rows), never one per recording.
+    from ..database import AutoRule, UserPref, RecordingProfile
+    rule_names = dict(db.session.query(AutoRule.id, AutoRule.name).all())
+    for r in rows:
+        r['rule_name'] = rule_names.get(r['rule_id'])
+
     pref = db.session.get(UserPref, 'recordings_columns')
     col_prefs = json.loads(pref.value) if pref and pref.value else None
     saved_filters = {'key': RECORDINGS_SAVED_FILTERS_PREF, 'list': _saved_filters()}
     profiles = RecordingProfile.query.order_by(RecordingProfile.name).all()
 
-    return render_template('index.html', sections=sections, total=len(rows),
-                           live_now=live_now, col_prefs=col_prefs, rec_sig=rec_sig,
+    return render_template('index.html', bands=bands, stats=stats, total=len(rows),
+                           col_prefs=col_prefs, rec_sig=rec_sig,
                            saved_filters=saved_filters,
                            profiles=profiles)  # _record_modal.html + GUIDE_CONFIG.profiles expect this name
 
@@ -1654,10 +1756,18 @@ def recording_times():
     from ..tz_utils import get_display_tz
     now = datetime.utcnow()
     tz = get_display_tz()
+    from ..tz_utils import date_label
     rows = {}
+    days = set()
     for rec in Recording.query.all():
         day, rel = _row_times(rec, now, tz)
         rows[rec.id] = {'day': day, 'rel': rel}
+        pct = _progress_pct(rec, now)
+        if pct is not None:
+            rows[rec.id]['pct'] = round(pct, 1)
+        days.add(to_local(rec.start_time, tz).date())
+    # Each day band's heading: "Today" becomes "Yesterday" at midnight with no re-render.
+    bands = {d.isoformat(): date_label(d, now, tz) for d in days}
     # A row whose window is open also has two cells that grow with the clock - captured so
     # far and size - and without this they froze at whatever the last full render read,
     # minutes behind the recording's own page. Its own query, with the segments, so the
@@ -1670,7 +1780,7 @@ def recording_times():
         rows[rec.id]['cells'] = {k: cells[k] for k in ('dur_str', 'dur_flag', 'dur_tip',
                                                        'size_num', 'size_unit', 'rate',
                                                        'rate_tip')}
-    return jsonify({'success': True, 'rows': rows})
+    return jsonify({'success': True, 'rows': rows, 'bands': bands})
 
 
 def read_section_pref(key):
@@ -4004,7 +4114,7 @@ def retry_concat(recording_id):
         return redirect(url_for('recordings.index'))
 
     if rec.status not in (REC_STATUS_FAILED, REC_STATUS_CONCATENATING):
-        flash('Retrying the join is only available for FAILED or stuck JOINING recordings.', 'error')
+        flash('Retrying the join is only available for failed recordings or ones stuck joining.', 'error')
         return redirect(url_for('recordings.recording_detail', recording_id=recording_id))
 
     # CONCATENATING is accepted above to rescue a row stranded by a crash, but the same

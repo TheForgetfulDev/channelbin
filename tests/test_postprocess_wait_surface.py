@@ -286,7 +286,7 @@ class ListRowTests(unittest.TestCase):
 
     def test_a_parked_row_badges_waiting_and_stops_pulsing(self):
         row, _ = self._row(REC_STATUS_ANALYZING)
-        self.assertEqual('WAITING', row['badge_label'])
+        self.assertEqual('Waiting', row['badge_label'])
         self.assertFalse(row['badge_pulse'])
 
     def test_a_parked_row_names_the_blocker(self):
@@ -308,13 +308,13 @@ class ListRowTests(unittest.TestCase):
 
     def test_an_unparked_converting_row_still_reads_as_converting(self):
         row, _ = self._row(REC_STATUS_CONVERTING, parked=False, pct=66.4)
-        self.assertEqual('CONVERTING', row['badge_label'])
+        self.assertEqual('Converting', row['badge_label'])
         self.assertTrue(row['badge_pulse'])
         self.assertIn('converting', row['rel'])
 
     def test_an_unparked_analyzing_row_still_reads_as_ended(self):
         row, _ = self._row(REC_STATUS_ANALYZING, parked=False)
-        self.assertEqual('ANALYZING', row['badge_label'])
+        self.assertEqual('Analyzing', row['badge_label'])
         self.assertIn('ago', row['rel'])
 
 

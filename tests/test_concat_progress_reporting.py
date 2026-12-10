@@ -427,7 +427,7 @@ class JoinSurfaceTests(_ConcatCase):
             html = c.get('/recordings').get_data(as_text=True)
 
         self.assertIn('1 of 3 segments', html)
-        rel = [r for r in re.findall(r'<span class="rel">([^<]*)</span>', html)
+        rel = [r for r in re.findall(r'<div class="rec-rel">([^<]*)</div>', html)
                if r.startswith('joining')]
         self.assertEqual(len(rel), 1)
         self.assertIn('25%', rel[0].split(' · '))

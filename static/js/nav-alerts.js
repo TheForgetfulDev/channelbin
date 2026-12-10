@@ -76,7 +76,7 @@
     if (!r || !(r.active || []).length) return null;
     const row = (x, verb, at, rel) => `<a class="pop-row pop-main" href="${escHtml(x.href)}">`
       + `<span class="pop-t">${escHtml(x.name)}</span>`
-      + `<span class="pop-d"><span class="ellipsis">${escHtml(x.channel || '')}</span><span class="nowrap">${x.channel ? ' · ' : ''}${verb} ${escHtml(at)} (${escHtml(rel)})</span></span>`
+      + `<span class="pop-d"><span class="ellipsis">${x.channel ? logoTile(x.logo, x.initials, 'xs') : ''}${escHtml(x.channel || '')}</span><span class="nowrap">${x.channel ? ' · ' : ''}${verb} ${escHtml(at)} (${escHtml(rel)})</span></span>`
       + `<span class="pop-st">${chip(recStatusLabel(x.status), recStatusClass(x.status))}</span></a>`;
     const sched = r.scheduled || [];
     return shell({

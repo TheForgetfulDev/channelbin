@@ -17,10 +17,11 @@ than guessing (CLAUDE.md principle 1).
 import json
 import re
 
-from . import fmt_utils
+from . import database as _db, fmt_utils
 from .database import (
     FAILURE_DEAD_STREAM_DETECTED, FAILURE_FAST_DELIVERY_DETECTED, FAILURE_MAX_CONSECUTIVE_FAILURES,
-    GROUP_FAILOVER, REC_STATUS_COMPLETED, REC_STATUS_FAILED, RECORDING_LOGIN_REFUSED,
+    GROUP_FAILOVER, REC_STATUS_ABORTED, REC_STATUS_COMPLETED, REC_STATUS_FAILED,
+    RECORDING_LOGIN_REFUSED,
     RECORDING_RETRY_SCHEDULED, RECORDING_STOPPED_EARLY,
 )
 from .proc_utils import stderr_cause
@@ -390,3 +391,50 @@ def what_happened(rec, restart_attempts=0, stderr_tails=None, open_segment_bytes
                         f'{fmt_utils.fmt_duration(rec.actual_duration_seconds, with_seconds=True)} '
                         f'of video{size}.')
     return lines
+
+
+# One short sentence per FAILED and ABORTED reason, for the line under a recording's name on
+# the Recordings list (design/standard.md 4.9, dev/changelog/1966). The recording page's strip
+# says the long form; this is what fits under a name. Every value of both vocabularies has
+# one (tests/test_recordings_page_conformance.py), so a new reason never reaches the list as
+# a bare "Failed".
+FAILURE_LIST_WORDS = {
+    _db.FAILURE_MAX_CONSECUTIVE_FAILURES: 'Gave up: the feed failed too many times in a row.',
+    _db.FAILURE_DEAD_STREAM_DETECTED: 'Gave up: the stream kept dying as soon as it reconnected.',
+    _db.FAILURE_FAST_DELIVERY_DETECTED: 'The feed raced ahead of real time, so it was not the live program.',
+    _db.FAILURE_LAUNCH_FAILED: 'ffmpeg could not be started on this machine.',
+    _db.FAILURE_CONVERSION_COLLISION: 'Never started: it waited for a conversion and its window ended.',
+    _db.FAILURE_CONNECTION_SLOT_TIMEOUT: 'Never started: no free connection on its account in time.',
+    _db.FAILURE_DVR_DIR_UNUSABLE: 'Never started: the recordings folder could not be used.',
+    _db.FAILURE_MISSED_AT_STARTUP: 'Never started: ChannelBin was not running during its window.',
+    _db.FAILURE_START_ERROR: 'Never started: every try to start it hit an error.',
+    _db.FAILURE_ACCOUNT_BLOCKED: 'Never started: every account it could use was blocked.',
+    _db.FAILURE_SWITCHED_OFF: "Never started: its account's hosts or logins were turned off.",
+    _db.FAILURE_ALL_SEGMENTS_PLACEHOLDER: "Every part was the provider's offline clip, not the program.",
+    _db.FAILURE_SEGMENT_FILES_MISSING: 'Its recorded parts went missing before they could be joined.',
+    _db.FAILURE_NO_VALID_SEGMENTS: 'The stream never sent any data.',
+    _db.FAILURE_PAUSED_NOTHING_CAPTURED: 'Paused before anything was recorded, and its window ended.',
+    _db.FAILURE_INSUFFICIENT_DISK_SPACE: 'Not enough free disk space to join its parts.',
+    _db.FAILURE_CONCAT_ERROR: 'Joining its recorded parts failed.',
+    _db.FAILURE_SOURCE_MISSING: 'Its joined file was gone, so the conversion could not resume.',
+    _db.FAILURE_CONVERSION_FAILED: 'Recorded and joined, but the conversion gave up.',
+}
+
+CANCEL_LIST_WORDS = {
+    _db.CANCEL_BEFORE_START: 'Cancelled before it started.',
+    _db.CANCEL_GROUP_CHANGE: 'Cancelled by a change to its channel group, before it started.',
+    _db.CANCEL_DURING_CAPTURE: 'Stopped while recording, and what it recorded was discarded.',
+    _db.CANCEL_DURING_ANALYSIS: 'Cancelled while checking the file. The recorded file was kept.',
+    _db.CANCEL_DURING_CONVERSION: 'Cancelled while converting. The source file was kept.',
+}
+
+
+def list_reason(rec):
+    """(sentence, tone) for the line under a FAILED or ABORTED recording's name on the list,
+    or None for any other status. A row from before the vocabularies says only that much."""
+    if rec.status == REC_STATUS_FAILED:
+        return (FAILURE_LIST_WORDS.get(rec.failure_reason, 'Failed. Its page says what happened.'),
+                'bad')
+    if rec.status == REC_STATUS_ABORTED:
+        return CANCEL_LIST_WORDS.get(rec.cancel_reason, 'Cancelled.'), 'warn'
+    return None

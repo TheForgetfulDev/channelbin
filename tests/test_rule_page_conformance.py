@@ -276,9 +276,9 @@ class LedgerTests(_Ledger):
     def test_a_pick_wears_its_recordings_status_in_the_recordings_pages_words(self):
         """fmt_utils.REC_STATUS_DISPLAY - one word per status app-wide (dev/changelog/961)."""
         html = self.get(f'/rules/{self.rid}?shown=48')
-        want = {self.next_pick: ('b-sched', 'SCHEDULED'), self.recording: ('b-live', 'RECORDING'),
-                self.recorded: ('b-done', 'COMPLETED'), self.failed: ('b-fail', 'FAILED'),
-                self.aborted: ('b-abort', 'CANCELLED'), self.called_off: ('b-abort', 'CANCELLED')}
+        want = {self.next_pick: ('b-sched', 'Scheduled'), self.recording: ('b-live', 'Recording'),
+                self.recorded: ('b-done', 'Completed'), self.failed: ('b-fail', 'Failed'),
+                self.aborted: ('b-abort', 'Cancelled'), self.called_off: ('b-abort', 'Cancelled')}
         for n, badge in want.items():
             self.assertEqual(self.badge(self.ledger_row(html, n)), badge, n)
         self.assertIn('<span class="pulse"></span>', self.ledger_row(html, self.recording))
@@ -290,7 +290,7 @@ class LedgerTests(_Ledger):
                              'this rule will not schedule it again.'),
             self.deleted: (('b-abort', 'Deleted'), 'It was recorded, and later deleted.'),
             self.deleted_failed: (('b-fail', 'Failed'), 'The recording failed, and was later deleted.'),
-            self.deleted_never_started: (('b-abort', 'CANCELLED'),
+            self.deleted_never_started: (('b-abort', 'Cancelled'),
                                          'It was cancelled, and its recording was later deleted.'),
         }
         for n, (badge, fate) in cases.items():

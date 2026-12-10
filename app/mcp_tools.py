@@ -199,9 +199,9 @@ _DURATIONS_HELP = (
 
 _STATUS_HELP = (
     '"status" is ChannelBin\'s stored state ({statuses}); "status_shown_as" is the word '
-    'ChannelBin\'s own pages show for it (ABORTED is shown as CANCELLED, IN_PROGRESS as '
-    'RECORDING, CONCATENATING as JOINING, and post-processing waiting on another recording as '
-    'WAITING). failure_reason says why a FAILED recording failed, gave_up_reason why '
+    'ChannelBin\'s own pages show for it (ABORTED is shown as Cancelled, IN_PROGRESS as '
+    'Recording, CONCATENATING as Joining, and post-processing waiting on another recording as '
+    'Waiting). failure_reason says why a FAILED recording failed, gave_up_reason why '
     'ChannelBin stopped a capture before its stop time (its note says whether anything was '
     'kept), cancel_reason what was happening when one was cancelled.')
 

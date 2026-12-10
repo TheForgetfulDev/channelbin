@@ -534,7 +534,7 @@ class ListRecordingsTests(_RecordingToolApp):
         self.assertEqual([r['id'] for r in out['recordings']], [cancelled.id])
         row = out['recordings'][0]
         self.assertEqual((row['status'], row['status_shown_as'], row['cancel_reason']),
-                         ('ABORTED', 'CANCELLED', CANCEL_DURING_CAPTURE))
+                         ('ABORTED', 'Cancelled', CANCEL_DURING_CAPTURE))
 
     def test_every_status_lists_with_a_word_and_no_capture_numbers_before_it_is_over(self):
         for status in mcp_tools.REC_STATUSES:

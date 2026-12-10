@@ -6,8 +6,8 @@
 {#  Scheduled jobs (dev/changelog/446), the System page's Jobs tab since dev/changelog/1965.
 
     Converted against the generic components - DESIGN.md 3.2 (.tbl inside a
-    .card, wrapped in .table-scroll, opted into the .tbl-cards phone reflow -
-    every <td> therefore needs a data-label), 3.4 (badge + left edge, never a row tint),
+    .card, wrapped in .table-scroll), the phone card of design/standard.md 4.10 (.pcard,
+    each cell placed by its pc-* class, dev/changelog/1966), 3.4 (badge + left edge, never a row tint),
     3.6 (row actions behind a kebab), 3.10 (one h1), 3.14 (empty state). No
     page-specific DESIGN.md section governs it.
 
@@ -36,15 +36,13 @@
 .tbl tbody tr[data-overlap="red"] td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
 .tbl tbody tr[data-overlap="yellow"] td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 
-/* Below 960 the row IS the card (.tbl-cards), so an edge on its first cell marks one line
-   of the card instead of the card. Moved onto the row, where the same inset shadow follows
-   the card's own border-radius around the corner - which is what the group page's member
-   cards need a clipped ::before bar to achieve. */
+/* Below 960 the row IS the phone card (.pcard), so an edge on its first cell would mark one
+   line of the card instead of the card: it moves onto the row. */
 @media (max-width: 960px) {
-  .tbl-cards tbody tr[data-overlap="red"] td:first-child { box-shadow: none; }
-  .tbl-cards tbody tr[data-overlap="yellow"] td:first-child { box-shadow: none; }
-  .tbl-cards tbody tr[data-overlap="red"] { box-shadow: inset 3px 0 0 var(--bad); }
-  .tbl-cards tbody tr[data-overlap="yellow"] { box-shadow: inset 3px 0 0 var(--warn); }
+  .pcard tbody tr[data-overlap="red"] td:first-child { box-shadow: none; }
+  .pcard tbody tr[data-overlap="yellow"] td:first-child { box-shadow: none; }
+  .pcard tbody tr[data-overlap="red"] { box-shadow: inset 3px 0 0 var(--bad); }
+  .pcard tbody tr[data-overlap="yellow"] { box-shadow: inset 3px 0 0 var(--warn); }
 }
 
 .jb-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; }
@@ -86,10 +84,10 @@
   <span><span class="jb-dot yellow"></span> Within 5 minutes of one</span>
   <span><span class="jb-dot green"></span> Nothing nearby</span>
 </div>
-<div class="card">
+<div class="card band-list">
   <div class="card-head"><h2>{{ m.icon_tile('nav-jobs', 'violet') }}Jobs <span class="cnt">{{ jobs | length }}</span></h2></div>
-  <div class="card-body table-scroll">
-    <table class="tbl tbl-cards">
+  <div class="table-scroll">
+    <table class="tbl pcard">
       <thead>
         <tr>
           <th>Job name</th>
@@ -102,15 +100,23 @@
       <tbody>
         {% for job in jobs %}
         <tr data-overlap="{{ job.overlap }}">
-          <td data-label="Job name">
+          <td class="pc-main">
             <div class="jb-name">
               <span class="jb-dot {{ job.overlap }} tip-plain"
                     data-tip="{% if job.get('overlap_waiting') %}Not compared&#10;It waits for the tester and starts as soon as it is free, so it has no time of its own to compare.{% elif job.get('overlap_probe') %}Not compared&#10;A quick check that takes a moment and never gets in another job's way.{% elif job.overlap == 'red' %}Overlaps another job&#10;This job runs at the same time as at least one other.{% elif job.overlap == 'yellow' %}Runs close to another job&#10;Another job starts within 5 minutes of this one.{% else %}No conflict&#10;Nothing else is scheduled near this job.{% endif %}"></span>
               {{ job.display_name }}
             </div>
             {% if job.get('what') %}<div class="jb-what">{{ job.what }}</div>{% endif %}
+            {#- The phone card's lines (design/standard.md 4.10): what the Next run and
+                Schedule columns say on a desktop, every line of them, so a phone loses none. #}
+            <div class="row-sub pc-only">Next: {{ job.next_run_et }} ({{ job.next_run_relative }})</div>
+            {% if job.stop_run_et %}<div class="jb-stop pc-only">stops {{ job.stop_run_et }}</div>{% endif %}
+            {% for line in job.get('pending_lines', []) %}<div class="jb-stop pc-only">{{ line }}</div>{% endfor %}
+            {% if job.schedule_description %}<div class="row-sub pc-only">{{ job.schedule_description }}</div>{% endif %}
+            {% if job.get('duration_line') %}<div class="jb-rel pc-only">{{ job.duration_line }}</div>{% endif %}
+            {% if job.get('last_run_line') %}<div class="jb-rel pc-only jb-last {{ job.last_run_tone or '' }}">{{ job.last_run_line }}</div>{% endif %}
           </td>
-          <td data-label="Type">
+          <td class="pc-chips">
             {# Every type gets its own branch - a new one added to _build_job_list
                must be named here rather than landing in a silent fallthrough. #}
             {% if job.type == 'recurring' %}{{ m.status_badge('b-sched', 'Recurring') }}
@@ -121,7 +127,7 @@
             {% else %}{{ m.status_badge('b-abort', job.type) }}
             {% endif %}
           </td>
-          <td data-label="Next run">
+          <td>
             <div class="mono">{{ job.next_run_et }}</div>
             <div class="jb-rel">{{ job.next_run_relative }}</div>
             {% if job.stop_run_et %}
@@ -131,7 +137,7 @@
             <div class="jb-stop">{{ line }}</div>
             {% endfor %}
           </td>
-          <td data-label="Schedule" class="muted">
+          <td class="muted">
             {{ job.schedule_description or '-' }}
             {% if job.get('duration_line') %}
             <div class="jb-rel">{{ job.duration_line }}</div>
@@ -140,7 +146,7 @@
             <div class="jb-rel jb-last {{ job.last_run_tone or '' }}">{{ job.last_run_line }}</div>
             {% endif %}
           </td>
-          <td style="text-align:right;">
+          <td class="row-menu pc-menu">
             {% set has_actions = job.edit_url or job.get('run_url') or job.get('run_disabled_reason') or job.get('skip_url') or job.get('cancel_url') %}
             {% if has_actions %}
             <span class="menu-wrap">

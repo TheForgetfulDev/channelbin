@@ -485,7 +485,7 @@ class AnalysisSurfaceTests(unittest.TestCase):
 
         html = self._html('/recordings')
 
-        rel = [r for r in re.findall(r'<span class="rel">([^<]*)</span>', html)
+        rel = [r for r in re.findall(r'<div class="rec-rel">([^<]*)</div>', html)
                if r.startswith('checking')]
         self.assertEqual(len(rel), 1)
         self.assertIn('43%', rel[0].split(' · '))

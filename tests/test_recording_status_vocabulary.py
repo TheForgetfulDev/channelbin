@@ -51,8 +51,8 @@ class StatusLabelTableTests(unittest.TestCase):
     def test_the_two_renamed_statuses_keep_their_human_words(self):
         """The rename is the whole reason this table is shared rather than local to the
         recordings list. If either of these reverts, two pages disagree again."""
-        self.assertEqual('JOINING', rec_status_label(REC_STATUS_CONCATENATING))
-        self.assertEqual('CANCELLED', rec_status_label(REC_STATUS_ABORTED))
+        self.assertEqual('Joining', rec_status_label(REC_STATUS_CONCATENATING))
+        self.assertEqual('Cancelled', rec_status_label(REC_STATUS_ABORTED))
 
     def test_an_unknown_status_is_shown_rather_than_swallowed(self):
         self.assertEqual('SOMETHING_NEW', rec_status_label('SOMETHING_NEW'))
@@ -64,7 +64,7 @@ class StatusLabelTableTests(unittest.TestCase):
         """postprocess_waiting_since is set on ANALYZING and CONVERTING rows only. A join is
         never parked, so a stale column must not turn a live join into WAITING."""
         for status in (REC_STATUS_ANALYZING, REC_STATUS_CONVERTING):
-            self.assertEqual('WAITING', rec_status_display(status, waiting=True)[3])
+            self.assertEqual('Waiting', rec_status_display(status, waiting=True)[3])
             self.assertFalse(rec_status_display(status, waiting=True)[4])
         for status in (REC_STATUS_CONCATENATING, REC_STATUS_IN_PROGRESS):
             self.assertEqual(REC_STATUS_DISPLAY[status][3],
@@ -79,15 +79,22 @@ class StatusLabelTableTests(unittest.TestCase):
 
     def test_the_table_has_one_definition(self):
         """A second copy is how the Dashboard drifted in the first place. app/fmt_utils.py
-        is the canonical home; nothing else may spell the labels out again."""
+        is the canonical home; nothing else may spell the labels out again. Since the labels
+        went to sentence case (dev/changelog/1966) the word is also the heading of the
+        Dashboard's join progress cell ("Joining: 25%"), which is not a status label; that one
+        line shape is the only one let through, so a second label map in any spelling still
+        fails here."""
         import subprocess
         out = subprocess.run(
-            ['grep', '-rn', "'JOINING'", 'app/', 'templates/', 'static/js/'],
+            ['grep', '-rnE', "['\"]Joining['\"]", 'app/', 'templates/', 'static/js/'],
             capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(
                 os.path.abspath(__file__)))).stdout
-        files = {line.split(':')[0] for line in out.splitlines() if line.strip()}
+        progress_heading = "cells[r.id] = [('Joining', "
+        files = {line.split(':')[0] for line in out.splitlines()
+                 if line.strip() and not (line.startswith('app/routes/dashboard.py:')
+                                          and progress_heading in line)}
         self.assertEqual({'app/fmt_utils.py'}, files,
-                         f'the JOINING label is written in more than one place: {files}')
+                         f'the Joining label is written in more than one place: {files}')
 
 
 class ChannelPageStatusTests(unittest.TestCase):
@@ -114,7 +121,7 @@ class ChannelPageStatusTests(unittest.TestCase):
         m = re.search(r'<td data-label="Status"><span class="badge[^"]*">([^<]*)</span></td>',
                       html)
         self.assertIsNotNone(m, 'no observation status cell rendered')
-        self.assertEqual('CANCELLED', m.group(1).strip())
+        self.assertEqual('Cancelled', m.group(1).strip())
 
 
 # The terminal-frame guard that lived here (dev/docs/BUGS.md 2026-09-14 @ 10:12:44 AM ET)

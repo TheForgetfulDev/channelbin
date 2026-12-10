@@ -1,31 +1,33 @@
-/* The Recordings list (templates/index.html) - DESIGN.md 3.1/3.9/3.11, mobile 9.3/9.4.
+/* The Recordings list (templates/index.html) - design/standard.md 4.8 to 4.15, rebuilt to it
+   in dev/changelog/1966: one card holding a band list (Now, Coming up, a band a day), a table
+   that a phone draws as the phone card.
 
-   KEEPING ITSELF CURRENT (dev/changelog/1144). The list used to be drawn once: a finished
-   recording kept reading Recording with a "Stop recording" menu item, a scheduled one never
-   moved to In Progress, and "in 5 min" never counted down. Two writers now, on two scales,
-   and they never write the same node:
+   KEEPING ITSELF CURRENT (dev/changelog/1144). Two writers, on two scales, and they never
+   write the same node:
 
-     - the ROW SET - #rec-sub and the whole .rec-list (header, sections, rows) - is swapped
-       for a fresh server render when /api/nav-status's recording_signature differs from
-       the one #rec-sub was rendered at, and after this page's own actions;
-     - the CLOCK CELLS inside each row (the day label and the relative line) are rewritten
-       once a minute from /api/recordings/times, because re-rendering every row to move
-       "in 5 min" to "in 4 min" costs ~1.3 ms and 1.7 KB per recording.
+     - the ROW SET - #rec-sig, the big numbers (#rec-stats) and the whole table (#rec-list) -
+       is swapped for a fresh server render when /api/nav-status's recording_signature
+       differs from the one #rec-sig was rendered at, and after this page's own actions;
+     - the CLOCK CELLS inside each row (the day, the relative line, a progress bar, a day
+       band's heading) are rewritten once a minute from /api/recordings/times, because
+       re-rendering every row to move "in 5 min" to "in 4 min" costs ~1.3 ms and 1.7 KB per
+       recording.
 
-   Everything the user chose lives outside the swapped markup - sort, search text, filter
-   chips, visible columns, the list's sideways scroll - and is re-applied after each swap.
-   Handlers are delegated to the document for the same reason: a listener bound to a row
+   Everything the person chose lives outside the swapped markup - sort, search text, the
+   quick view, filter chips, columns, the list's sideways scroll - and is re-applied after each
+   swap. Handlers are delegated to the document for the same reason: a listener bound to a row
    goes with the row.
 
-   escHtml/jsonFetch/swapFromServer/sortChildren/bindNavClicks/buildModal/showToast/
-   openLightbox and the delete-confirm helpers come from util.js; createFilterBar from
-   filter-bar.js; openModal from guide.js. */
+   escHtml/jsonFetch/swapFromServer/bindNavClicks/buildModal/showToast/openLightbox and the
+   delete-confirm helpers come from util.js; createFilterBar from filter-bar.js;
+   createColumnPicker from column-picker.js; createSortMenu from sort-menu.js; openModal from
+   guide.js. */
 
 (() => {
   'use strict';
 
-  const recSub = () => document.getElementById('rec-sub');
-  const recList = () => document.querySelector('.rec-list');
+  const recSig = () => document.getElementById('rec-sig');
+  const recList = () => document.getElementById('rec-list');
 
   /* Schedule recording asks how (DESIGN.md 9.3, amended 2026-10-31). A desktop opens the
      button's own .menu through util.js; a phone gets the same three links as big tiles in
@@ -55,148 +57,154 @@
      the last recording going - is handled in refresh() below. */
   if (!recList()) {
     window.__applyRecordingSignature = (sig) => {
-      const sub = recSub();
-      if (sub && typeof sig === 'string' && sig !== sub.dataset.recSig) {
+      const s = recSig();
+      if (s && typeof sig === 'string' && sig !== s.dataset.recSig) {
         location.reload();
       }
     };
     return;
   }
 
-  // ── Columns: visibility + order, persisted server-side (DESIGN.md 3.11) ──
-  const COLUMNS = [
-    { key: 'time',     label: 'Time',        width: '150px' },
-    { key: 'duration', label: 'Duration',    width: '90px'  },
-    { key: 'size',     label: 'Size',        width: '90px'  },
-    { key: 'health',   label: 'Health',      width: '62px'  },
-    { key: 'account',  label: 'Account',     width: '110px', off: true },
-    { key: 'output',   label: 'Output file', width: 'minmax(140px, 1fr)', off: true },
-  ];
-  const savedPrefs = readBootJson('rec-col-prefs');
-  const colState = savedPrefs && Array.isArray(savedPrefs.order)
-    ? savedPrefs
-    : { order: COLUMNS.map(c => c.key), hidden: COLUMNS.filter(c => c.off).map(c => c.key) };
-  // tolerate prefs saved before a column existed
-  COLUMNS.forEach(c => { if (!colState.order.includes(c.key)) colState.order.push(c.key); });
+  const table = () => recList().querySelector('table');
+  // Re-read on every call rather than captured once: the row set is swapped.
+  const allRows = () => Array.from(document.querySelectorAll('#rec-list tr.rec-row'));
 
-  // A stylesheet rather than inline styles on the rows, so rows swapped in later pick the
-  // column setup up with nothing to re-apply.
+  // ── Columns: on or off and in order, kept per person (design/standard.md 4.11) ──
+  const COLUMNS = ['time', 'duration', 'size', 'health', 'account', 'output'];
   const colStyle = document.createElement('style');
   document.head.appendChild(colStyle);
+  let picker = null;
 
+  /* Hidden columns by a stylesheet, so rows swapped in later are hidden with nothing to
+     re-apply; order by moving each row's cells, since a table has no CSS order. A hidden
+     cell's place does not matter, so only the shown ones are moved, to just before the
+     menu, in the chosen order. */
   const applyColumns = () => {
-    const visible = colState.order.filter(k => !colState.hidden.includes(k));
-    const widths = visible.map(k => COLUMNS.find(c => c.key === k).width);
-    let css = `@media (min-width: 961px) { .list-head, .rows .row { grid-template-columns: minmax(240px,2.2fr) ${widths.join(' ')} 44px; } }\n`;
-    colState.order.forEach((k, i) => {
-      css += `[data-col="${k}"] { order: ${i + 1}; ${colState.hidden.includes(k) ? 'display: none;' : ''} }\n`;
+    colStyle.textContent = COLUMNS.filter((k) => !picker.isOn(k))
+      .map((k) => `#rec-list [data-col="${k}"] { display: none; }`).join('\n');
+    const shown = picker.shown();
+    document.querySelectorAll('#rec-list thead tr, #rec-list tr.rec-row').forEach((tr) => {
+      const menu = tr.querySelector(':scope > .row-menu');
+      shown.forEach((k) => {
+        const cell = tr.querySelector(`:scope > [data-col="${k}"]`);
+        if (cell) tr.insertBefore(cell, menu);
+      });
     });
-    css += '.c-title { order: 0; } .c-actions { order: 98; } .prog { order: 99; }\n';
-    colStyle.textContent = css;
   };
+  picker = createColumnPicker({
+    menuEl: document.getElementById('columns-menu'),
+    columns: COLUMNS,
+    labels: { time: 'Time', duration: 'Duration', size: 'Size', health: 'Health', account: 'Account', output: 'Output file' },
+    off: ['account', 'output'],
+    stored: readBootJson('rec-col-prefs'),
+    prefKey: 'recordings_columns',
+    onChange: applyColumns,
+  });
   applyColumns();
 
-  // duplicated from static/js/column-picker.js - the shared picker this page has not moved onto
-  // yet (tracked in the backlog)
-  const saveColumns = () => {
-    jsonFetch('/api/user-prefs/recordings_columns', {
-      method: 'POST',
-      body: JSON.stringify({ value: colState }),
-    }).catch(() => showToast('Could not save column setup', { type: 'error' }));
-  };
+  // ── Sort (design/standard.md 4.15): by date the bands stay, Now and Coming up first and
+  //    the days turned round for oldest first; by anything else the rows are one list, under
+  //    one band saying so, because a day's band would split what the sort joined. ──
+  const SORT_KEYS = [
+    { k: 'date', label: 'Date', start: -1, up: 'oldest first', down: 'newest first', attr: 'start' },
+    { k: 'name', label: 'Name', start: 1, up: 'A to Z', down: 'Z to A', attr: 'name' },
+    { k: 'duration', label: 'Duration', start: -1, up: 'shortest first', down: 'longest first', attr: 'dur' },
+    { k: 'size', label: 'Size', start: -1, up: 'smallest first', down: 'biggest first', attr: 'size' },
+    { k: 'health', label: 'Health', start: 1, up: 'worst first', down: 'best first', attr: 'health' },
+  ];
+  const sortKey = (k) => SORT_KEYS.find((x) => x.k === k);
 
-  // Columns popover: checkbox list with drag-to-reorder grips
-  const colMenu = document.getElementById('columns-menu');
-  const buildColMenu = () => {
-    colMenu.querySelectorAll('.col-item').forEach(el => el.remove());
-    const note = colMenu.querySelector('.pop-note');
-    colState.order.forEach(key => {
-      const col = COLUMNS.find(c => c.key === key);
-      const item = document.createElement('label');
-      item.className = 'col-item';
-      item.draggable = true;
-      item.dataset.key = key;
-      item.innerHTML = `<span class="grip">${icon('drag')}</span><input type="checkbox" ${colState.hidden.includes(key) ? '' : 'checked'}> ${col.label}`;
-      item.querySelector('input').addEventListener('change', (e) => {
-        if (e.target.checked) colState.hidden = colState.hidden.filter(k => k !== key);
-        else if (!colState.hidden.includes(key)) colState.hidden.push(key);
-        applyColumns();
-        saveColumns();
-      });
-      item.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', key); });
-      item.addEventListener('dragover', (e) => e.preventDefault());
-      item.addEventListener('drop', (e) => {
-        e.preventDefault();
-        const from = e.dataTransfer.getData('text/plain');
-        if (!from || from === key) return;
-        const order = colState.order.filter(k => k !== from);
-        order.splice(order.indexOf(key), 0, from);
-        colState.order = order;
-        applyColumns();
-        saveColumns();
-        buildColMenu();
-      });
-      colMenu.insertBefore(item, note);
-    });
-  };
-  buildColMenu();
+  /* The sorted band: made once, kept across swaps by being re-made when a swap drops it. */
+  function sortedBand() {
+    let tb = table().querySelector('tbody[data-band="sorted"]');
+    if (!tb) {
+      tb = document.createElement('tbody');
+      tb.dataset.band = 'sorted';
+      tb.innerHTML = '<tr class="band-head"><th colspan="10"><div class="band"><b class="band-name"></b><span class="band-n"></span></div></th></tr>';
+      table().querySelector('thead').after(tb);
+    }
+    return tb;
+  }
 
-  // ── Sort: clickable headers on desktop (DESIGN.md 3.1/10.3), a Sort chip on
-  //    mobile where there are no column headers to click (DESIGN.md 9.4) - both
-  //    drive the same sortKey/sortDir state, applied inside each section. ──
-  let sortKey = 'start', sortDir = 'desc';
-  const SORT_NUMERIC = { start: 1, dur: 1, size: 1, health: 1 };
-  const SORT_LABEL = { start: 'Time', name: 'Name', dur: 'Duration', size: 'Size' };
-  const sortChip = document.getElementById('sort-chip');
+  function compare(key, dir) {
+    const num = key.k !== 'name';
+    const val = (r) => r.dataset[key.attr];
+    return (a, b) => {
+      const va = val(a), vb = val(b);
+      // A row with nothing to sort by (a health score never measured) goes last either way.
+      if (num && (va === '') !== (vb === '')) return va === '' ? 1 : -1;
+      const c = num ? (Number(va) - Number(vb)) : va.localeCompare(vb);
+      return (c * dir) || a.dataset.name.localeCompare(b.dataset.name);
+    };
+  }
 
   const applySort = () => {
-    document.querySelectorAll('.rec-list .rows').forEach(sec => {
-      sortChildren(sec, '.row', row => {
-        const v = row.dataset[{ name: 'name', start: 'start', dur: 'dur', size: 'size', health: 'health' }[sortKey]];
-        return SORT_NUMERIC[sortKey] ? parseInt(v || '0', 10) : (v || '');
-      }, sortDir);
-    });
-    document.querySelectorAll('.list-head .sortable').forEach(h => {
-      const active = h.dataset.sort === sortKey;
-      h.classList.toggle('sorted', active);
-      h.querySelector('.sort-ind').innerHTML = active ? ' ' + icon(sortDir === 'desc' ? 'sort-desc' : 'sort-asc') : '';
-    });
-    if (sortChip) {
-      const label = SORT_LABEL[sortKey] || sortKey;
-      sortChip.innerHTML = `Sort: ${escHtml(label)} ${icon(sortDir === 'desc' ? 'sort-desc' : 'sort-asc')}`;
+    const { k, dir } = sorter.get();
+    const key = sortKey(k);
+    const t = table();
+    const bodies = Array.from(t.querySelectorAll('tbody[data-band]:not([data-band="sorted"])'));
+    if (k === 'date') {
+      // Every row back in its own band first, then each band in order.
+      const home = {};
+      bodies.forEach((tb) => { home[tb.dataset.band] = tb; });
+      allRows().forEach((r) => {
+        const tb = home[r.dataset.band];
+        if (tb && r.parentElement !== tb) tb.appendChild(r);
+      });
+      const old = t.querySelector('tbody[data-band="sorted"]');
+      if (old) old.remove();
+      const fixed = bodies.filter((tb) => ['now', 'upcoming'].includes(tb.dataset.band));
+      const days = bodies.filter((tb) => !['now', 'upcoming'].includes(tb.dataset.band))
+        .sort((a, b) => (a.dataset.band < b.dataset.band ? 1 : -1) * (dir > 0 ? -1 : 1));
+      [...fixed, ...days].forEach((tb) => t.appendChild(tb));
+      // Now and Coming up always run soonest first, as the server draws them.
+      fixed.forEach((tb) => {
+        Array.from(tb.querySelectorAll('tr.rec-row')).sort(compare(sortKey('date'), 1))
+          .forEach((r) => tb.appendChild(r));
+      });
+      days.forEach((tb) => {
+        Array.from(tb.querySelectorAll('tr.rec-row')).sort(compare(key, dir))
+          .forEach((r) => tb.appendChild(r));
+      });
+    } else {
+      const tb = sortedBand();
+      tb.querySelector('.band-name').textContent = `Sorted by ${sorter.words().charAt(0).toLowerCase()}${sorter.words().slice(1)}`;
+      allRows().sort(compare(key, dir)).forEach((r) => tb.appendChild(r));
     }
+    document.querySelectorAll('#rec-list thead th.sortable').forEach((h) => {
+      const on = h.dataset.sort === k;
+      h.classList.toggle('sorted', on);
+      h.querySelector('.sort-ind').innerHTML = on ? ` ${icon(dir > 0 ? 'sort-asc' : 'sort-desc')}` : '';
+    });
   };
-  const setSort = (key) => {
-    if (sortKey === key) sortDir = sortDir === 'desc' ? 'asc' : 'desc';
-    else { sortKey = key; sortDir = SORT_NUMERIC[key] ? 'desc' : 'asc'; }
-    applySort();
-  };
-  document.addEventListener('click', (e) => {
-    const h = e.target.closest('.list-head .sortable');
-    if (h) setSort(h.dataset.sort);
-  });
-  document.querySelectorAll('#sort-menu [data-sortfield]').forEach(b => {
-    b.addEventListener('click', () => setSort(b.dataset.sortfield));
-  });
-  applySort();
 
-  // ── Search + filter chips ──
-  // Re-read on every call rather than captured once: the row set is swapped.
-  const allRows = () => Array.from(document.querySelectorAll('.rec-list .rows .row'));
+  const sorter = createSortMenu({
+    btnEl: document.getElementById('rec-sort-btn'),
+    menuEl: document.getElementById('rec-sort-menu'),
+    keys: SORT_KEYS,
+    state: { k: 'date', dir: -1 },
+    onChange: () => { applySort(); applyFilter(); },
+  });
+  document.addEventListener('click', (e) => {
+    const h = e.target.closest('#rec-list thead th.sortable');
+    if (h) sorter.set(h.dataset.sort);
+  });
+
+  // ── Search, the quick view and the filter chips ──
   const searchInput = document.getElementById('rec-search');
-  const chipsWrap = document.getElementById('filter-chips');
-  const filterMenu = document.getElementById('filter-menu');
+  const quickWrap = document.getElementById('rec-quick');
   const noResults = document.getElementById('rec-no-results');
+  let quick = 'all';
 
   // The dimension registry for the shared filter bar (static/js/filter-bar.js,
   // DESIGN.md 3.11). Values inside one dimension OR together (Channel: FS1 or FS2) while
-  // different dimensions AND (Channel: FS1 and Status: recording). Every value is
+  // different dimensions AND (Channel: FS1 and Status: Recording). Every value is
   // whatever the rows actually carry, so a filter can never offer a choice that matches
   // nothing.
-  const rowValues = (attr) => [...new Set(allRows().map(r => r.dataset[attr]).filter(Boolean))]
-    .sort().map(v => ({ v, label: v }));
+  const rowValues = (attr, label = (v) => v) => [...new Set(allRows().map((r) => r.dataset[attr]).filter(Boolean))]
+    .sort().map((v) => ({ v, label: label(v) }));
   const FILTER_DIMS = [
-    { k: 'status', label: 'Status', values: () => rowValues('status'),
+    { k: 'status', label: 'Status', values: () => rowValues('status', (v) => recStatusLabel(v) || v),
       match: (row, v) => row.dataset.status === v },
     { k: 'channel', label: 'Channel', values: () => rowValues('channel'),
       match: (row, v) => row.dataset.channel === v },
@@ -205,34 +213,61 @@
   ];
 
   let filterBar = null;
-  const applyFilter = () => {
+  function applyFilter() {
     const q = searchInput.value.trim().toLowerCase();
     let visible = 0;
-    allRows().forEach(row => {
+    allRows().forEach((row) => {
       const searchMatch = !q || row.dataset.name.includes(q) || (row.dataset.channel || '').toLowerCase().includes(q)
         || (row.dataset.member || '').toLowerCase().includes(q);
-      const show = searchMatch && filterBar.matches(row);
-      row.style.display = show ? '' : 'none';
+      const show = searchMatch && (quick === 'all' || row.dataset.quick === quick) && filterBar.matches(row);
+      row.hidden = !show;
       if (show) visible++;
     });
-    document.querySelectorAll('.rec-list .rows').forEach(sec => {
-      const shown = Array.from(sec.children).filter(r => r.style.display !== 'none').length;
-      sec.style.display = shown ? '' : 'none';
-      const head = document.querySelector(`.rec-list .sec-head[data-section="${sec.dataset.section}"]`);
-      if (!head) return;
-      head.style.display = shown ? '' : 'none';
-      // The count must track what is actually visible - a section reading "55"
-      // above a single search hit states a number the page is contradicting.
-      const cnt = head.querySelector('.cnt');
-      if (cnt) cnt.textContent = shown;
+    table().querySelectorAll('tbody[data-band]').forEach((tb) => {
+      const shown = tb.querySelectorAll('tr.rec-row:not([hidden])').length;
+      tb.hidden = !shown;
+      // The count must track what is actually visible - a band reading "55" above a single
+      // search hit states a number the page is contradicting.
+      const n = tb.querySelector('.band-n');
+      if (n) n.textContent = counted(shown, 'recording');
     });
-    noResults.style.display = visible === 0 ? '' : 'none';
+    table().hidden = visible === 0;
+    noResults.hidden = visible !== 0;
+  }
+
+  /* The quick view's counts are the whole list's, so a chip says what it would show before
+     it is picked; recounted after every swap. */
+  const countQuick = () => {
+    const rows = allRows();
+    quickWrap.querySelectorAll('[data-quick]').forEach((c) => {
+      const k = c.dataset.quick;
+      c.querySelector('.chip-n').textContent = k === 'all' ? rows.length
+        : rows.filter((r) => r.dataset.quick === k).length;
+    });
   };
+  const setQuick = (k) => {
+    quick = k;
+    quickWrap.querySelectorAll('[data-quick]').forEach((c) => {
+      const on = c.dataset.quick === k;
+      c.classList.toggle('active', on);
+      c.setAttribute('aria-pressed', String(on));
+    });
+    applyFilter();
+  };
+  quickWrap.addEventListener('click', (e) => {
+    const c = e.target.closest('[data-quick]');
+    if (c) setQuick(c.dataset.quick);
+  });
+  // A big number opens what it counts (design/standard.md 4.6).
+  document.addEventListener('click', (e) => {
+    const tile = e.target.closest('#rec-stats .mtile[data-quick]');
+    if (tile) setQuick(tile.dataset.quick);
+  });
   searchInput.addEventListener('input', applyFilter);
 
   filterBar = createFilterBar({
-    chipsEl: chipsWrap,
-    menuEl: filterMenu,
+    chipsEl: document.getElementById('filter-chips'),
+    menuEl: document.getElementById('filter-menu'),
     dims: FILTER_DIMS,
     rows: allRows,
     note: 'Choices inside one filter are an "or"; different filters are an "and".',
@@ -246,23 +281,24 @@
   });
   // A default saved filter is already on the bar by now, and the bar does not notify
   // while it is still being built.
+  applySort();
   applyFilter();
 
-  // ── Click targets (DESIGN.md 3.9): row -> details; thumb -> lightbox;
-  //    pills are real links; the actions cell swallows its clicks ──
+  // ── Click targets (DESIGN.md 3.9): row -> its page; picture -> lightbox; the channel,
+  //    group and rule are real links; the menu cell swallows its clicks ──
   // The kebab handler is delegated on document (util.js), so nothing inside a row
   // may stopPropagation on the way up - that would swallow the event before it
   // reaches document and the menu would never open. The row guards itself instead.
   // The health pill is the exception among tooltips: its tooltip is a summary of the
   // recording page's "What happened" card, and a tap on a phone opens no tooltip, so a
   // pill that swallowed the tap left the one plain account out of reach (dev/changelog/1270).
-  const NO_NAV = '.c-actions, .ch-pill, .thumb.has-img, .menu, [data-tip]:not(.h-mini)';
+  const NO_NAV = '.row-menu, .row-link, .rec-thumb.has-img:not(.gone), .menu, [data-tip]:not(.h-mini)';
   bindNavClicks(document, (e) => {
-    const row = e.target.closest('.rec-list .rows .row');
+    const row = e.target.closest('#rec-list tr.rec-row');
     return row && !e.target.closest(NO_NAV) ? row.dataset.href : null;
   });
   document.addEventListener('click', (e) => {
-    const thumb = e.target.closest('.rec-list .thumb.has-img');
+    const thumb = e.target.closest('#rec-list .rec-thumb.has-img:not(.gone)');
     if (thumb) openLightbox(thumb.dataset.shot);
   });
 
@@ -275,7 +311,7 @@
 
   // An open row menu holds a swap - replacing the row would close it mid-choice - and the
   // next poll (or the next action) asks again.
-  const busy = () => Boolean(document.querySelector('.rec-list .menu.open'));
+  const busy = () => Boolean(document.querySelector('#rec-list .menu.open'));
 
   function refresh({ force = false } = {}) {
     if (inFlight) { again = true; return; }
@@ -284,14 +320,15 @@
     if (!list) return;
     inFlight = true;
     const scrollX = list.scrollLeft;
-    swapFromServer(['#rec-sub', '.rec-list'])
+    swapFromServer(['#rec-sig', '#rec-stats', '#rec-list'])
       .then((doc) => {
         // The last recording went: the server renders the empty page, which has no list to
         // swap in and none of this page's controls.
-        if (!doc.querySelector('.rec-list')) { location.reload(); return; }
-        const swapped = recList();
-        if (swapped) swapped.scrollLeft = scrollX;
+        if (!doc.getElementById('rec-list')) { location.reload(); return; }
+        recList().scrollLeft = scrollX;
+        applyColumns();
         applySort();
+        countQuick();
         // Re-offers the values the new rows carry and drops a chosen value no row carries
         // any more (DESIGN.md 3.11), then filters the new rows.
         filterBar.apply();
@@ -305,18 +342,23 @@
   }
 
   window.__applyRecordingSignature = (sig) => {
-    const sub = recSub();
-    if (!sub || typeof sig !== 'string') return;
-    if (sig !== sub.dataset.recSig) { refresh(); return; }
+    const s = recSig();
+    if (!s || typeof sig !== 'string') return;
+    if (sig !== s.dataset.recSig) { refresh(); return; }
     tick();
   };
 
-  // A row still recording: its duration and size cells grow with the clock too.
+  // A row still recording: its duration and size cells grow with the clock too, and so does
+  // the phone card's line that repeats them.
   // duplicated from templates/index.html - the duration and size cells, written by the
   // minute tick into a row the swap rendered, so the row is never re-rendered for them.
   function writeLiveCells(row, c) {
     const dur = row.querySelector('[data-col="duration"]');
     const size = row.querySelector('[data-col="size"]');
+    const cardDur = row.querySelector('.rec-dur');
+    const cardSize = row.querySelector('.rec-size');
+    if (cardDur) cardDur.textContent = c.dur_str || '-';
+    if (cardSize) cardSize.textContent = c.size_num ? ` · ${c.size_num} ${c.size_unit}` : '';
     if (dur) {
       const flag = c.dur_flag
         ? `<span class="dur-flag${c.dur_flag === 'stopped' ? ' dur-quiet' : ''} tip-plain" data-tip="${escHtml(c.dur_tip || '')}">${icon('partial')}</span>` : '';
@@ -339,14 +381,22 @@
     jsonFetch('/api/recordings/times')
       .then((d) => {
         const rows = (d && d.rows) || {};
-        document.querySelectorAll('.rec-list .rows .row[data-id]').forEach((row) => {
+        allRows().forEach((row) => {
           const t = rows[row.dataset.id];
           if (!t) return;
-          const day = row.querySelector('[data-col="time"] .day');
-          const rel = row.querySelector('[data-col="time"] .rel');
-          if (day) day.textContent = t.day;
-          if (rel) rel.textContent = t.rel;
+          row.querySelectorAll('.rec-day').forEach((el) => { el.textContent = t.day; });
+          row.querySelectorAll('.rec-rel').forEach((el) => { el.textContent = t.rel; });
+          if (typeof t.pct === 'number') {
+            const bar = row.querySelector('.row-progress > i');
+            const pct = row.querySelector('.rec-pct');
+            if (bar) bar.style.width = `${t.pct}%`;
+            if (pct) pct.textContent = `${Math.round(t.pct)}%`;
+          }
           if (t.cells) writeLiveCells(row, t.cells);
+        });
+        const bands = (d && d.bands) || {};
+        document.querySelectorAll('#rec-list .band-name[data-day]').forEach((el) => {
+          if (bands[el.dataset.day]) el.textContent = bands[el.dataset.day];
         });
         tickedAt = Date.now();
       })
@@ -357,7 +407,7 @@
   // Saving an edited schedule from the shared record modal (guide.js).
   window.onScheduleSaved = () => refresh({ force: true });
 
-  // ── Kebab actions (confirm anatomy per DESIGN.md section 4) ──
+  // ── Menu actions (confirm anatomy per DESIGN.md section 4) ──
   const ACTIONS = {
     stop: {
       title: 'Stop recording',
@@ -383,7 +433,7 @@
     },
   };
   document.addEventListener('click', (e) => {
-    const btn = e.target.closest('.rec-list [data-act]');
+    const btn = e.target.closest('#rec-list [data-act]');
     if (!btn) return;
     // Read now: the row this button sits in may be swapped out while its dialog is open.
     const id = btn.dataset.id;
@@ -424,7 +474,7 @@
             if (spec.payload) opts.body = JSON.stringify(spec.payload());
             jsonFetch(spec.url(id), opts)
               .then(() => { close(); refresh({ force: true }); })
-              .catch(err => { close(); showToast(err.message, { type: 'error' }); });
+              .catch((err) => { close(); showToast(err.message, { type: 'error' }); });
             return false;
           } },
       ],

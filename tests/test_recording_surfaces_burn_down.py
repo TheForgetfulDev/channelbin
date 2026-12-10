@@ -356,14 +356,14 @@ class ParkedLabelTests(unittest.TestCase):
                             postprocess_waiting_since=now)
         db.session.commit()
         html = self.t.client.get(f'/channels/{ch.id}').get_data(as_text=True)
-        self.assertIn('>WAITING<', html)
-        self.assertNotIn('>ANALYZING<', html)
+        self.assertIn('>Waiting<', html)
+        self.assertNotIn('>Analyzing<', html)
 
     def test_the_filter_takes_the_parked_stamp(self):
         from app.fmt_utils import rec_status_label
-        self.assertEqual('WAITING', rec_status_label(REC_STATUS_CONVERTING, waiting=True))
-        self.assertEqual('CONVERTING', rec_status_label(REC_STATUS_CONVERTING))
-        self.assertEqual('JOINING', rec_status_label(REC_STATUS_CONCATENATING, waiting=True),
+        self.assertEqual('Waiting', rec_status_label(REC_STATUS_CONVERTING, waiting=True))
+        self.assertEqual('Converting', rec_status_label(REC_STATUS_CONVERTING))
+        self.assertEqual('Joining', rec_status_label(REC_STATUS_CONCATENATING, waiting=True),
                          'a join is never parked, so the stamp changes nothing there')
 
 

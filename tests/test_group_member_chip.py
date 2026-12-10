@@ -7,6 +7,9 @@ every failover - so it follows the recording rather than the member it was sched
 group chip gives up the member's logo and account dot to it, so a row never shows two chips
 wearing one channel's identity, and a group recording with no stamped member shows the group
 chip alone.
+
+Since the Recordings list's rebuild (dev/changelog/1966) the chips are the line under a
+recording's name: its channel as a link with its logo tile, then "group" and the group's link.
 """
 import os
 import re
@@ -20,11 +23,12 @@ from tests.support import seed  # noqa: E402
 from app import db  # noqa: E402
 from app.database import REC_STATUS_IN_PROGRESS, REC_STATUS_COMPLETED  # noqa: E402
 
-PILL = re.compile(r'<a class="ch-pill[^"]*"[^>]*>.*?</a>', re.S)
+PILL = re.compile(r'<a class="(?:ch-pill|row-link)[^"]*"[^>]*>.*?</a>', re.S)
 
 
 def _row(html, rec_id):
-    rows = re.findall(r'<div class="row [^"]*" data-href="/recordings/%d"(.*?)<div class="c-time"'
+    """The list row's main cell: the name and the line under it."""
+    rows = re.findall(r'<tr class="rec-row" data-href="/recordings/%d"(.*?)<td class="rec-time"'
                       % rec_id, html, re.S)
     assert len(rows) == 1, rows
     return rows[0]
@@ -53,19 +57,17 @@ class GroupMemberChipTests(unittest.TestCase):
     def _chips(self, html):
         return PILL.findall(html)
 
-    def test_the_row_carries_the_group_chip_and_then_the_member_chip(self):
+    def test_the_row_carries_the_member_link_and_then_the_group_link(self):
         html = self.t.client.get('/recordings').get_data(as_text=True)
-        chips = [c for c in self._chips(_row(html, self.rec.id)) if 'acct-pill' not in c]
+        chips = self._chips(_row(html, self.rec.id))
         self.assertEqual(len(chips), 2, chips)
-        group_chip, member_chip = chips
+        member_chip, group_chip = chips
         self.assertIn(f'/channel-groups/{self.group.id}', group_chip)
-        self.assertRegex(group_chip, r'<span class="ch-logo"[^>]*>MYG</span>')
-        self.assertNotIn('<img', group_chip, 'the group chip does not wear the member logo')
-        self.assertNotIn('acct-dot', group_chip, 'a group has no account')
+        self.assertIn('My Group', group_chip)
+        self.assertNotIn('<img', group_chip, 'the group link does not wear the member logo')
         self.assertIn(f'/channels/{self.member.id}', member_chip)
         self.assertIn('Serving Member', member_chip)
         self.assertIn(f'/api/channels/{self.member.id}/logo?v=', member_chip)
-        self.assertIn('acct-dot', member_chip)
         self.assertIn('capturing from right now', member_chip)
 
     def test_the_row_searches_by_member_name(self):
@@ -99,19 +101,22 @@ class GroupMemberChipTests(unittest.TestCase):
                                      channel_id=self.member.id, with_segment=True)
         db.session.commit()
         html = self.t.client.get('/recordings').get_data(as_text=True)
-        chips = [c for c in self._chips(_row(html, single.id)) if 'acct-pill' not in c]
+        chips = self._chips(_row(html, single.id))
         self.assertEqual(len(chips), 1, chips)
         self.assertIn(f'/channels/{self.member.id}', chips[0])
-        self.assertIn('<img', chips[0], 'the one chip keeps the logo')
+        self.assertIn('<img', chips[0], 'the one link keeps the logo')
 
     def test_a_group_recording_with_no_member_shows_the_group_chip_alone(self):
         orphan = seed.make_recording(status=REC_STATUS_COMPLETED, name='orphan_rec',
                                      channel_id=None, group_id=self.group.id, with_segment=True)
         db.session.commit()
         html = self.t.client.get('/recordings').get_data(as_text=True)
-        chips = [c for c in self._chips(_row(html, orphan.id)) if 'acct-pill' not in c]
+        row = _row(html, orphan.id)
+        chips = self._chips(row)
         self.assertEqual(len(chips), 1, chips)
         self.assertIn(f'/channel-groups/{self.group.id}', chips[0])
+        self.assertRegex(row, r'<span class="logo-tile none" aria-hidden="true">MYG</span>',
+                         "the row's tile is the group's initials")
 
 
 if __name__ == '__main__':

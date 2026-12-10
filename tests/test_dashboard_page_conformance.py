@@ -245,8 +245,8 @@ class WindowOpenRowTests(unittest.TestCase):
 
     def test_each_row_is_badged_as_its_own_status(self):
         block = self._live_block()
-        self.assertRegex(block, r'class="badge b-paused"[^>]*>PAUSED<')
-        self.assertRegex(block, r'class="badge b-retry"[^>]*>RETRYING<')
+        self.assertRegex(block, r'class="badge b-paused"[^>]*>Paused<')
+        self.assertRegex(block, r'class="badge b-retry"[^>]*>Retrying<')
 
     def test_the_stat_cells_are_server_rendered_not_left_as_dashes(self):
         """Only a capturing recording emits STATS_SNAPSHOT, so these rows never get an SSE
@@ -595,9 +595,9 @@ class RowHealthEdgeAndSortTests(unittest.TestCase):
         dev/changelog/867's rename was for."""
         now = datetime.utcnow()
         expect = {
-            'SCHEDULED': 'SCHEDULED', 'IN_PROGRESS': 'RECORDING', 'PAUSED': 'PAUSED',
-            'RETRYING': 'RETRYING', 'CONCATENATING': 'JOINING', 'ANALYZING': 'ANALYZING',
-            'CONVERTING': 'CONVERTING',
+            'SCHEDULED': 'Scheduled', 'IN_PROGRESS': 'Recording', 'PAUSED': 'Paused',
+            'RETRYING': 'Retrying', 'CONCATENATING': 'Joining', 'ANALYZING': 'Analyzing',
+            'CONVERTING': 'Converting',
         }
         with self.t.app.app_context():
             acc = make_account()
@@ -643,10 +643,10 @@ class RowHealthEdgeAndSortTests(unittest.TestCase):
         html = self.client.get('/').get_data(as_text=True)
         m = re.search(rf'<span class="badge[^"]*" id="badge-{parked_id}">([^<]*)</span>', html)
         self.assertIsNotNone(m)
-        self.assertEqual('WAITING', m.group(1).strip())
+        self.assertEqual('Waiting', m.group(1).strip())
         m = re.search(rf'<span class="badge[^"]*" id="badge-{joining_id}">([^<]*)</span>', html)
         self.assertIsNotNone(m)
-        self.assertEqual('JOINING', m.group(1).strip())
+        self.assertEqual('Joining', m.group(1).strip())
 
     def test_the_page_hands_its_javascript_the_same_label_table_it_rendered(self):
         """dashboard.js relabels a badge from the status on an SSE frame. It reads the
