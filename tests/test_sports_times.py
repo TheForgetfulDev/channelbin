@@ -382,7 +382,7 @@ class PagesTests(unittest.TestCase):
     def test_the_card_carries_the_two_quality_rows_and_saves_them(self):
         """Recording quality and IPTV output quality (dev/changelog/1807, mockup 69): a league row on
         the default, its own choice saved, A format you choose with its picker, and the default's
-        rows on Sports Schedules."""
+        rows on Sports."""
         html = self.page(f'/sports/{self.nba.id}')
         self.assertIn('data-gt-field="record_quality"', html)
         self.assertIn('data-gt-field="output_quality"', html)
@@ -454,10 +454,11 @@ class PagesTests(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertIn('whole number', r.get_json()['error'])
 
-    def test_sports_schedules_sets_the_default_and_names_leagues_with_their_own(self):
+    def test_the_sports_page_sets_the_default_and_names_leagues_with_their_own(self):
         self.put(f'/api/sports/leagues/{self.f1.id}/game-times', {'go_by': 'both'})
-        html = self.page('/sports')
-        self.assertIn('<h2>Game time settings</h2>', html)
+        html = self.page('/sports?tab=settings')
+        self.assertIn('Defaults for every league</h2>', html)
+        self.assertIn('<span class="band-name">Game time settings</span>', html)
         self.assertIn('Leagues with their own choice: Formula 1 (Cover both).', html)
         self.assertEqual(self.put('/api/sports/game-times', {'go_by': 'guide'}).status_code, 200)
         self.assertEqual(st.Rules().default.go_by, st.GO_GUIDE)

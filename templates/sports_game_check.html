@@ -26,7 +26,7 @@
 {% block content %}
 {% set p = head.pass %}
 {% set c = head.counts %}
-{% set head_extra %}{{ beta_mark('Sports Schedules') }} {{ pass_badge(p, one, true) }}{% endset %}
+{% set head_extra %}{{ beta_mark('Sports') }} {{ pass_badge(p, one, true) }}{% endset %}
 {% set head_lede %}
 {%- if payload.at_start -%}
 No listing of this {{ one }} is on now, so its health check takes the channels that carried it at its start: {{ payload.total }} channel{{ 's' if payload.total != 1 else '' }}, in the order a recording made then took them.

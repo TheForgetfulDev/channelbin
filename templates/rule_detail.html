@@ -111,7 +111,7 @@
       <h2>Expected {{ sports.many }}{% if sports.rows %} <span class="cnt">{{ sports.rows | length }}</span>{% endif %}</h2>
       {% if sports.league_url %}
       <div class="card-head-actions">
-        <a class="btn btn-sm" href="{{ sports.league_url }}">{{ about }} on Sports Schedules <span class="arw">{{ icon('forward') }}</span></a>
+        <a class="btn btn-sm" href="{{ sports.league_url }}">{{ about }} on Sports <span class="arw">{{ icon('forward') }}</span></a>
       </div>
       {% endif %}
     </div>
@@ -142,7 +142,7 @@
       </div>
       {% else %}
       <p class="card-note">TheSportsDB lists no {{ sports.many }} of {{ about }} in the next {{ sports.horizon }} days, or its
-        schedule has not been fetched yet. Sports Schedules says which.</p>
+        schedule has not been fetched yet. The Sports page says which.</p>
       {% endif %}
       <p class="sp-credit">{{ sports.one | capitalize }} details from TheSportsDB.</p>
     </div>

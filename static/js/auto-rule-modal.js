@@ -107,7 +107,7 @@ const AUTO_RULE_FOCUS = {
 
 /* The About row and Skip game replays (DESIGN-sports-data.md 10, dev/changelog/1490), or '' when
    the page offers no league list. `leagues` is auto_rules_sports.dialog_leagues(): only leagues
-   already on Sports Schedules, with the teams their stored games name. */
+   already on Sports, with the teams their stored games name. */
 function autoRuleSportsRows(leagues, rule, sportsUrl) {
   if (!Array.isArray(leagues)) return '';
   const leagueId = rule ? rule.sports_league_id : null;
@@ -117,13 +117,13 @@ function autoRuleSportsRows(leagues, rule, sportsUrl) {
   // Offered for a league whose events include practice or qualifying, and kept for a rule that has it
   // on whatever its league holds now, so it can always be turned off (dev/changelog/1633).
   const sessions = on && (!!(league && league.sessions) || !!rule.sports_sessions);
-  const link = sportsUrl ? `<a href="${escHtml(sportsUrl)}">Sports Schedules</a>` : 'Sports Schedules';
+  const link = sportsUrl ? `<a href="${escHtml(sportsUrl)}">Sports</a>` : 'Sports';
   const none = leagues.length ? '' : ` No league is on ${link} yet; add one there first.`;
   return fieldRow({
     label: 'About', stack: true,
     meta: `Optional: a league, or one team in it, from ${link}. The rule then shows the games it `
       + 'expects, says when one is not in the guide yet, records each game once, and can skip game '
-      + 'replays. Naming one follows it on Sports Schedules for as long as the rule names it. It does '
+      + 'replays. Naming one follows it on Sports for as long as the rule names it. It does '
       + `not change what the search finds.${none}`,
     control: '<div class="ar-about">'
       + '<select id="ar-league" aria-label="League"><option value="">Nothing</option>'

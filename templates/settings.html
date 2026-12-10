@@ -670,11 +670,11 @@
         {{ field_number('channel_testing.game_check.lead_minutes', 'Game check lead time (minutes)',
            'How long before a game recording\'s start to check its channels. When too few work, it checks once more 20 minutes before the start.', gc.get('lead_minutes', 120), tier='advanced') }}
         {{ field_number('channel_testing.game_check.passing_wanted', 'Working channels to find',
-           'Stop checking once this many of the game\'s channels have worked, each on a different account: one to start on, the rest to move to. A league can choose its own on its page under Sports Schedules.', gc.get('passing_wanted', 2), tier='advanced') }}
+           'Stop checking once this many of the game\'s channels have worked, each on a different account: one to start on, the rest to move to. A league can choose its own on its page in Sports.', gc.get('passing_wanted', 2), tier='advanced') }}
         {{ field_number('channel_testing.game_check.max_checks', 'Most checks per pass',
-           'The most channels one pass checks. Each check holds one of the account\'s connections for about a minute. A league can choose its own on its page under Sports Schedules.', gc.get('max_checks', 6), tier='advanced') }}
+           'The most channels one pass checks. Each check holds one of the account\'s connections for about a minute. A league can choose its own on its page in Sports.', gc.get('max_checks', 6), tier='advanced') }}
         {{ field_select('channel_testing.game_check.profile_id', 'Game check profile',
-           'The health check profile a game\'s check runs on: how long each channel is watched, how long an account rests between checks, and how hard a check tries to connect. A league can choose its own on its page under Sports Schedules.',
+           'The health check profile a game\'s check runs on: how long each channel is watched, how long an account rests between checks, and how hard a check tries to connect. A league can choose its own on its page in Sports.',
            gc.get('profile_id') if gc.get('profile_id') is not none else '', game_check_profile_options, tier='advanced') }}
       </div>
       {% set win = ct.get('window', {}) %}
@@ -859,11 +859,11 @@
          examples=['https://tv.example.com']) }}
       </div>
 
-      {#- How the Sports Schedules page's worker paces itself (app/sports_data.py). What to follow
+      {#- How the Sports pages' worker paces itself (app/sports_data.py). What to follow
           is on that page, not here: these are the system's half of it. -#}
       {% set sportscfg = cfg.get('sports_data', {}) %}
       <div data-sub>
-      <div class="sec-sub"><strong>TheSportsDB</strong>How the <a href="{{ url_for('sports.sports_page') }}">Sports Schedules</a> page keeps its schedules current. With nothing followed, no calls are made.</div>
+      <div class="sec-sub"><strong>TheSportsDB</strong>How the <a href="{{ url_for('sports.sports_page') }}">Sports</a> page keeps its schedules current. With nothing followed, no calls are made.</div>
       {{ field_number('sports_data.call_spacing_seconds', 'Seconds between calls',
          'How long to wait between one call to TheSportsDB and the next. With the variation below, the shortest possible wait has to be at least 8 seconds: TheSportsDB answers about 10 calls a minute from one address, then refuses every call for two minutes.',
          sportscfg.get('call_spacing_seconds', 10), tier='advanced') }}

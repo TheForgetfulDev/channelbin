@@ -320,7 +320,7 @@ class ChannelRowTests(_PageCase):
         sports = feed.feed_id_for_sports(1)
         resp = self.post(f'/api/iptv-output/rows/{sports}', {'on': False})
         self.assertEqual(resp.status_code, 400)
-        self.assertIn('Sports Schedules', resp.get_json()['error'])
+        self.assertIn('Sports', resp.get_json()['error'])
 
 
 class BlockedAccountTests(_PageCase):

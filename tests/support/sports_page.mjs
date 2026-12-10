@@ -1,4 +1,4 @@
-/* Drives the REAL Sports Schedules list (static/js/sports.js over the markup the app rendered) in
+/* Drives the REAL Sports page (static/js/sports.js over the markup the app rendered) in
    jsdom and prints what it observed as JSON. Called by tests/test_sports_page_js.py, which owns every
    assertion - this file only reports. Faked: fetch (answers per request, and a GET of the page
    can be held back and marked through GET_PLAN), followHref, setInterval (recorded,
@@ -9,7 +9,7 @@ import { fakeLayout } from './jsdom_layout.mjs';
 
 const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/list.html`, 'utf8');
-const JS = ['util.js', 'sports.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const JS = ['util.js', 'sort-menu.js', 'sports.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 const errors = [];
@@ -29,9 +29,9 @@ const intervals = [];
 w.setInterval = (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; };
 const requests = [];
 // Each GET of the page takes the next entry: { mark, gate } answers, once the promise `gate` (if
-// any) settles, with the page's #sports-body marked data-v="<mark>"; { fail: true } answers 500.
+// any) settles, with the page's events card marked data-v="<mark>"; { fail: true } answers 500.
 const GET_PLAN = [];
-const pageCopy = (mark) => HTML.replace('id="sports-body"', `id="sports-body" data-v="${mark}"`);
+const pageCopy = (mark) => HTML.replace('id="sp-games"', `id="sp-games" data-v="${mark}"`);
 const ANSWERS = {
   'POST /api/sports/lookup': (body) => {
     if (body.text === 'soon') return [409, { error: 'ChannelBin makes one call at a time to TheSportsDB, and one just went out. Try again in 8 seconds.' }];
@@ -64,35 +64,53 @@ w.fetch = (url, opts = {}) => {
                            text: () => Promise.resolve(HTML) });
 };
 w.eval(JS[0]);
+// The page's own config, which an inline script sets and outside-only scripts do not run.
+const config = HTML.match(/window\.SPORTS_ALL = \{[\s\S]*?\n\};/);
+if (config) w.eval(config[0]);
 w.eval('window.OPENED = []; followHref = function (e, url) { OPENED.push(url); };');
 w.eval(JS[1]);
+w.eval(JS[2]);
 
 const click = async (el) => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await wait(); };
-const order = () => Array.from(d.querySelectorAll('#sp-rows .row')).map((r) => r.dataset.name);
-const out = { errors, requests };
+// The picker's tiles, in the order on screen.
+const order = () => Array.from(d.querySelectorAll('#lp-tiles .lp-tile')).map((t) => t.dataset.name);
+const sortBy = async (k) => {
+  await click(d.getElementById('lp-sort-btn'));
+  const key = d.querySelector(`#lp-sort-menu [data-sort-key="${k}"]`);
+  if (key) await click(key);
+};
+const out = { errors, requests, configured: Boolean(config) };
 
 out.default_order = order();
-await click(d.querySelector('[data-sort="name"]'));
+out.events = Array.from(d.querySelectorAll('#sp-games .ev-row')).map((r) => r.querySelector('.ev-league').textContent);
+await sortBy('name');
 out.by_name = order();
-out.sorted_marked = d.querySelector('[data-sort="name"]').classList.contains('sorted');
-await click(d.querySelector('[data-sort="name"]'));
-out.by_name_flipped = order();
-await click(d.querySelector('[data-sort="count"]'));
-out.by_count = order();
-out.chip = d.getElementById('sp-sort-chip').textContent.trim();
+out.sort_words = d.getElementById('lp-sort-btn').textContent.trim();
+out.sort_saved = requests.filter((r) => r.path === '/api/user-prefs/sports_league_sort').map((r) => r.body.value);
 
-await click(d.querySelector('#sp-rows .row .rl-sum'));
+// Customize this page: the bar, and each side card can go to the other column.
+await click(d.getElementById('sp-customize'));
+out.customize = { bar: Boolean(d.querySelector('.customize-bar')),
+  across: Array.from(d.querySelectorAll('[data-secacross]')).map((b) => b.dataset.secacross) };
+w.eval('closeMenus()');
+await click(Array.from(d.querySelectorAll('.customize-bar button')).find((b) => b.textContent.trim() === 'Done') || d.body);
+
+// A small card's row opens its league; an event's row opens nothing, and its menu stays a menu.
+const quiet = d.querySelector('#sp-quiet .side-row .row-sub');
+if (quiet) await click(quiet);
 out.opened = w.OPENED.slice();
 w.OPENED.length = 0;
-await click(d.querySelector('#sp-rows .row .c-actions button'));
+await click(d.querySelector('#sp-games .ev-row .row-main'));
+out.event_opened_page = w.OPENED.length;
+await click(d.querySelector('#sp-games .ev-row .row-menu'));
 out.kebab_opened_page = w.OPENED.length;
-out.kebab_menu_open = Boolean(d.querySelector('#sp-rows .menu.open'));
+out.kebab_menu_open = Boolean(d.querySelector('#sp-games .menu.open'));
 
 /* ---- The live refresh: a turn is run by hand through the interval the script set ---------- */
 const live = intervals.find((i) => i.ms === 30000);
 out.live_interval = Boolean(live);
 const pageGets = () => requests.filter((r) => r.method === 'GET' && r.path === '/sports').length;
-const mark = () => d.getElementById('sports-body').dataset.v || null;
+const mark = () => d.getElementById('sp-games').dataset.v || null;
 const turn = async (ms = 30) => {
   const before = pageGets();
   live.fn();
@@ -105,8 +123,7 @@ if (live) {
   out.live_menu_gets = await turn();
   w.eval('closeMenus()');
 
-  await click(d.querySelector('[data-sort="name"]'));
-  await click(d.querySelector('[data-sort="name"]'));
+  await sortBy('name');
   out.live_sorted = order();
   GET_PLAN.push({ mark: 'idle' });
   out.live_idle = { gets: await turn(), mark: mark(), order: order() };
@@ -120,39 +137,35 @@ if (live) {
   out.live_shown_mark = mark();
 
   const field = d.createElement('input');
-  d.getElementById('sports-body').append(field);
+  d.getElementById('sp-games').append(field);
   field.value = 'half typed';
   out.live_typing_gets = await turn();
   field.remove();
 
-  w.getSelection().selectAllChildren(d.querySelector('#sp-rows .rl-name'));
+  w.getSelection().selectAllChildren(d.querySelector('#sp-games .row-name'));
   out.live_selection_gets = await turn();
   w.getSelection().removeAllRanges();
 
   GET_PLAN.push({ fail: true });
   const navsBefore = navigations.length;
   out.live_fail_gets = await turn();
-  out.live_fail = { navigations: navigations.length - navsBefore, rows: d.querySelectorAll('#sp-rows .row').length };
+  out.live_fail = { navigations: navigations.length - navsBefore, rows: d.querySelectorAll('#sp-games .ev-row').length };
 
   // A timed swap still in flight when an action refreshes: the action's render must be the one left.
   let release;
   GET_PLAN.push({ mark: 'timed', gate: new Promise((r) => { release = r; }) }, { mark: 'action' });
   live.fn();
   await wait(5);
-  // The confirm takes the league's own noun from the row, so a race is never a game.
-  const stopRow = d.querySelector('#sp-rows .row');
-  stopRow.dataset.dialog = JSON.stringify({ ...JSON.parse(stopRow.dataset.dialog), one: 'race', many: 'races' });
-  await click(d.querySelector('#sp-rows .row .c-actions button'));
-  await click(d.querySelector('#sp-rows .menu.open [data-act="stop"]'));
-  out.stop_confirm = d.querySelector('.modal-panel').textContent;
-  await click(Array.from(d.querySelectorAll('.modal-foot button')).find((b) => b.textContent.trim() === 'Stop following'));
+  // The action: a default on the Settings tab saved, which redraws the page.
+  const goBy = d.querySelector('#sp-times [data-gt-field]');
+  if (goBy) goBy.dispatchEvent(new w.Event('change', { bubbles: true }));
   const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) await wait(10); };
   await wait(30);
   release();
   // The action's GET goes out only once the timed swap is done; give its own swap time to land.
   await until(() => GET_PLAN.length === 0);
   await wait(100);
-  out.live_race = { mark: mark(), deletes: requests.filter((r) => r.method === 'DELETE').length };
+  out.live_race = { mark: mark(), saves: requests.filter((r) => r.method === 'PUT' && r.path === '/api/sports/game-times').length };
 }
 w.eval('closeMenus()');
 
@@ -160,16 +173,18 @@ out.add_button = d.getElementById('sp-add').textContent.trim();
 await click(d.getElementById('sp-add'));
 // A missing control is recorded as a missing observation, so each test fails on its own.
 const press = async (el) => { if (el) await click(el); };
-const footButtons = () => Array.from(d.querySelectorAll('.modal-foot button'));
+// The dialog opened last: the page also holds the record dialog, drawn by the server and hidden.
+const dlg = () => Array.from(d.querySelectorAll('.modal')).pop();
+const footButtons = () => Array.from(dlg().querySelectorAll('.modal-foot button'));
 const foot = () => footButtons().map((b) => b.textContent.trim());
 const footButton = (label) => footButtons().find((b) => b.textContent.trim() === label);
-out.add_title = d.querySelector('.modal-head h2').textContent;
-const hint = d.querySelector('.modal-body .form-hint a');
+out.add_title = dlg().querySelector('.modal-head h2').textContent;
+const hint = dlg().querySelector('.modal-body .form-hint a');
 out.hint_link = hint ? { text: hint.textContent, target: hint.target, rel: hint.rel } : null;
 out.picks = d.querySelectorAll('.sp-pick').length;
 out.entry_foot = foot();
 out.search_disabled_empty = footButton('Search') ? footButton('Search').disabled : null;
-out.body_buttons = d.querySelectorAll('.modal-body button.btn').length;
+out.body_buttons = dlg().querySelectorAll('.modal-body button.btn').length;
 const type = async (text) => {
   const input = d.getElementById('sp-entry');
   input.value = text;
@@ -183,10 +198,10 @@ out.calls_while_typing = requests.length;
 const searchButton = () => footButton('Search') || d.querySelector('[data-lookup]');
 await type('NHL');
 out.search_disabled_shipped_name = footButton('Search') ? footButton('Search').disabled : null;
-out.dialog_text = d.querySelector('.modal-panel').textContent;
+out.dialog_text = dlg().querySelector('.modal-panel').textContent;
 await type('soon');
 out.search_disabled_typed = footButton('Search') ? footButton('Search').disabled : null;
-out.dialog_text += d.querySelector('.modal-panel').textContent;
+out.dialog_text += dlg().querySelector('.modal-panel').textContent;
 await press(searchButton());
 out.too_soon = d.querySelector('.sp-msg.warn') ? d.querySelector('.sp-msg.warn').textContent : null;
 await type('xyzzy');
@@ -202,7 +217,7 @@ const onlyTeam = d.querySelector('input[name="sp-t"][value="teams"]');
 out.only_team_checked = onlyTeam ? onlyTeam.checked : null;
 out.confirm_foot = foot();
 out.best_match_after_search = Boolean(d.getElementById('sp-best'));
-out.confirm_text = d.querySelector('.modal-panel').textContent;
+out.confirm_text = dlg().querySelector('.modal-panel').textContent;
 await press(footButton('Back'));
 out.back_value = d.getElementById('sp-entry') ? d.getElementById('sp-entry').value : null;
 out.back_foot = foot();
@@ -220,13 +235,13 @@ if (d.getElementById('sp-entry')) {
   await press(searchButton());
   out.choices = Array.from(d.querySelectorAll('[data-choice]')).map((b) => b.textContent.trim());
   out.choices_foot = foot();
-  out.choices_text = d.querySelector('.modal-panel').textContent;
+  out.choices_text = dlg().querySelector('.modal-panel').textContent;
   await press(d.querySelector('[data-choice="1"]'));
   out.choice_confirm_team = d.querySelector('.sp-follow-group') ? d.querySelector('.sp-follow-group').textContent : null;
   out.best_match_after_choice = Boolean(d.getElementById('sp-best'));
   await escape();
   out.escape_value = d.getElementById('sp-entry') ? d.getElementById('sp-entry').value : null;
-  out.escape_dialog_open = Boolean(d.querySelector('.modal'));
+  out.escape_dialog_open = Boolean(d.getElementById('sp-entry'));
 }
 if (d.getElementById('sp-entry')) {
   await type('reds');

@@ -1,4 +1,4 @@
-"""What the Sports Schedules pages show (dev/docs/DESIGN-sports-data.md 11).
+"""What the Sports pages show (dev/docs/DESIGN-sports-data.md 11).
 
 A fixed number of queries per page, however many leagues and games there are: tz and the clock
 format are read once and handed down, and nothing is asked per row. Status comes from what the queue
@@ -83,14 +83,15 @@ LAYOUT_COLS = {'stats': 'top', 'games': 'main', 'setsum': 'side', 'autocheck': '
 LAYOUT_PREF_KEY = 'sports_league_layout'
 
 
-def layout_columns(pref) -> dict:
-    """Each Games-tab card's column on a desktop: its home, or the one the person moved it to,
-    read as util.js::initSectionLayout reads `cols`, so the page is drawn where it stays and
-    never moves a card after it opens. `pref` is the stored layout, user-written JSON."""
+def layout_columns(pref, cols=None) -> dict:
+    """Each card's column on a desktop: its home (`cols`, a league's Games tab's by default), or the
+    one the person moved it to, read as util.js::initSectionLayout reads `cols`, so the page is
+    drawn where it stays and never moves a card after it opens. `pref` is the stored layout,
+    user-written JSON."""
     saved = pref.get('cols') if isinstance(pref, dict) else None
     saved = saved if isinstance(saved, dict) else {}
     return {k: (saved[k] if home in ('main', 'side') and saved.get(k) in ('main', 'side') else home)
-            for k, home in LAYOUT_COLS.items()}
+            for k, home in (cols or LAYOUT_COLS).items()}
 #: Which view of a league's Settings tab is open, kept for that page alone (design/standard.md 4.14).
 SETTINGS_VIEW_PREF = 'sports_league_settings_view'
 
@@ -349,85 +350,6 @@ def _minutes(seconds: int) -> str:
     return counted(int(round(seconds / 60)), 'minute')
 
 
-def list_context() -> dict:
-    now = datetime.utcnow()
-    tz, h24 = get_display_tz(), is_24h()
-    settings = _settings()
-    leagues = SportsLeague.query.order_by(SportsLeague.name).all()
-    fetches, follows, missing, teams = _load_all()
-    upcoming = _group([e for e in _upcoming_query(now, settings, tz).all() if still_ahead(e, now, tz)],
-                      lambda e: e.league_id)
-    from .database import AutoRule
-    rule_names = dict(db.session.query(AutoRule.id, AutoRule.name).filter(AutoRule.sports_league_id.isnot(None)))
-
-    cfg = load_config()
-    rules = Rules(cfg)
-    rows = []
-    nexts = []
-    for league in leagues:
-        lfollows = follows.get(league.id, [])
-        lfetches = fetches.get(league.id, [])
-        events = upcoming.get(league.id, [])
-        status = league_status(lfollows, lfetches, missing.get(league.id, 0))
-        badge, label, edge, rank, tip = STATUSES[status]
-        mine = [e for e in events if _is_followed(e, lfollows)]
-        one, plural = _noun(league, events)
-        updated = _last_updated(lfetches)
-        first = mine[0] if mine else None
-        nxt = None
-        if first is not None:
-            nxt = _game_row(first, rules.of(league.tsdb_id), now, tz, h24)
-        rows.append({
-            'id': league.id, 'name': league.name, 'status': status, 'badge': badge, 'label': label,
-            'edge': edge, 'rank': rank, 'tip': tip, 'followed': bool(lfollows),
-            'summary': _follow_text(league, lfollows, teams, plural) if lfollows else (league.sport or 'Not followed'),
-            'next': nxt, 'next_sort': _sort_key(first),
-            # Run a health check on the next game (dev/changelog/1835). What carries it, and the
-            # summary of those channels, are read for every league together (_next_channels()).
-            'next_id': first.id if first is not None else None, 'one': one,
-            'no_game': tuple(text.format(many=plural) for text in NO_GAME_HEAD[status]),
-            'count': len(mine) if lfollows else 0,
-            'updated': ago(updated, now), 'updated_at': format_local(updated, 'day_datetime', none_value='', tz=tz, h24=h24),
-            'updated_sort': int((now - updated).total_seconds()) if updated else 10 ** 9,
-            'has_teams': _can_change_teams([f for f in lfollows if not f.rule_id], events),
-            # The person's own follow, as on the league's page; a rule's is changed on the rule.
-            'dialog': _dialog(league, [f for f in lfollows if not f.rule_id], teams, events, settings,
-                              sorted(rule_names[f.rule_id] for f in lfollows if f.rule_id in rule_names),
-                              one=one, many=plural),
-        })
-        if first is not None:
-            nexts.append((rows[-1], first, league))
-    _next_channels(nexts, cfg, now, tz)
-    rows.sort(key=lambda r: (r['next_sort'], r['name']))
-    followed = sum(1 for r in rows if r['followed'])
-    return {
-        'times': default_times_card(leagues, rules, h24),
-        'rows': rows, 'followed': followed, 'not_followed': len(rows) - followed,
-        'upcoming_total': sum(r['count'] for r in rows),
-        'banner': _banner([r['status'] for r in rows], fetches, follows, db.session.get(SportsState, 1),
-                          settings, now, tz, h24),
-    }
-
-
-def _next_channels(nexts, cfg, now, tz) -> None:
-    """Each league's next game on Sports Schedules gets what its league page's Where it's on cell
-    leads with and the summary of its channels (dev/changelog/1838), read for every league together."""
-    if not nexts:
-        return
-    events = [e for _row, e, _league in nexts]
-    ids = [e.id for e in events]
-    counts = sports_match.game_counts(ids, now)
-    names = sports_match.name_counts(ids)
-    state = db.session.get(SportsState, 1)
-    checked_at = state.last_match_at if state is not None else None
-    guide_end = db.session.query(func.max(EPGEntry.start_time)).scalar()
-    sums = game_check.summaries(events, cfg, now)
-    for row, event, league in nexts:
-        row['next_guide'] = _guide_cell(event, counts.get(event.id), names.get(event.id), checked_at, guide_end, now, tz)
-        s = sums.get(event.id)
-        row['next_summary'] = summary_view(s, league.name, row['one'], now) if s else None
-
-
 def _sort_key(event) -> str:
     """Soonest game first, and a league with no game last."""
     if event is None:
@@ -472,8 +394,12 @@ def picker_context(current_id, cfg, now, tz) -> dict:
     settings = _settings()
     leagues = SportsLeague.query.order_by(SportsLeague.name).all()
     fetches, follows, missing, _teams = _load_all()
-    upcoming = _group([e for e in _upcoming_query(now, settings, tz).all() if still_ahead(e, now, tz)],
-                      lambda e: e.league_id)
+    # The week counts what the Sports page and a league's page list (the rest of today included,
+    # _on_league_page()), so a tile and the page's own count never disagree; the next event and
+    # the upcoming count are the ones still to start.
+    since = _league_page_since(now, tz)
+    listed = _group([e for e in _upcoming_query(now, settings, tz, since=since).all() if _on_league_page(e, since, now, tz)],
+                    lambda e: e.league_id)
     marks = league_marks(leagues, cfg)
     week_end = now + timedelta(days=PICKER_DAYS)
     tiles = []
@@ -481,9 +407,10 @@ def picker_context(current_id, cfg, now, tz) -> dict:
         lfollows = follows.get(league.id, [])
         status = league_status(lfollows, fetches.get(league.id, []), missing.get(league.id, 0))
         _badge, label, _edge, rank, tip = STATUSES[status]
-        mine = [e for e in upcoming.get(league.id, []) if _is_followed(e, lfollows)] if lfollows else []
+        on_page = [e for e in listed.get(league.id, []) if _is_followed(e, lfollows)] if lfollows else []
+        mine = [e for e in on_page if still_ahead(e, now, tz)]
         one, many = _noun(league, mine)
-        week = sum(1 for e in mine if (e.start_at or datetime.combine(e.local_date, time.min)) < week_end)
+        week = sum(1 for e in on_page if _week_start(e) < week_end)
         first = mine[0] if mine else None
         if not lfollows:
             when = 'Not followed'
@@ -970,7 +897,7 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES
     from .game_auto_check import card as auto_card
     auto = auto_card(league, rule, follows, teams, [e for _row, e in here], cfg, now, one, many)
     rows = _enrich_games([row for row, _e in here], [e for _row, e in here], counts, named, checked_at,
-                         cfg, now, tz, h24, league=league, one=one)
+                         cfg, now, tz, h24, {league.id: league}, {e.id: one for _row, e in here})
     for g, (_row, e) in zip(rows, here):
         g['auto'] = auto['lines'].get(e.id, '')
         g['in_guide'] = e.id in in_guide
@@ -1021,6 +948,188 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES
         'layout_names': {'stats': 'Big numbers', 'games': many.capitalize(), 'setsum': 'Settings',
                          'autocheck': 'Automatic health checks', 'guidecheck': 'Last guide check', 'about': 'This league'},
         'league_url': f'https://www.thesportsdb.com/league/{league.tsdb_id}',
+    }
+
+# ---------------------------------------------------------------------------
+# The Sports page: every followed league at once (design/standard.md, the Sports rebuild)
+# ---------------------------------------------------------------------------
+
+#: The Sports page's tabs, each its own address through ?tab=.
+ALL_TAB_EVENTS = 'events'
+ALL_TABS = (ALL_TAB_EVENTS, TAB_SETTINGS)
+#: The cards of its Events tab a person arranges (design/standard.md 4.4), with the column each
+#: starts in: the big numbers across the top, the events, then the side column.
+ALL_LAYOUT = ('stats', 'events', 'soon', 'quiet')
+ALL_LAYOUT_COLS = {'stats': 'top', 'events': 'main', 'soon': 'side', 'quiet': 'side'}
+ALL_LAYOUT_PREF_KEY = 'sports_page_layout'
+ALL_LAYOUT_NAMES = {'stats': 'Big numbers', 'events': 'Events this week', 'soon': 'Recording soon',
+                    'quiet': 'Between seasons'}
+#: Which view of the Sports page's Settings tab is open, kept for that page alone.
+ALL_SETTINGS_VIEW_PREF = 'sports_settings_view'
+#: The recordings Recording soon lists; its count says how many there are in all.
+SOON_SHOWN = 6
+
+
+def _week_start(event):
+    return event.start_at or datetime.combine(event.local_date, time.min)
+
+
+#: A league whose schedule ChannelBin could not read whole: none of its events is a reason to say
+#: there are none (NO_GAME_HEAD). Every status is named.
+UNKNOWN_STATUSES = {STATUS_FAILED: True, STATUS_SLOW: True, STATUS_FILLING: True, STATUS_LOOK: False,
+                    STATUS_OK: False, STATUS_OFF: False}
+
+
+def _all_stats(base, in_guide, leagues, unknown, now, tz) -> list:
+    """The Events tab's big numbers (design/standard.md 4.6): today, this week, in your guide and
+    the next one up, each counted from the events listed. `unknown` says some league's schedule
+    could not be read, so a nought is never said as "nothing on". (icon, tile, value, label, line
+    under)."""
+    today = [e for row, e in base if row['day'] == 'Today']
+    week = [e for _row, e in base]
+    # A nought that is not known is a dash, with why under it.
+    none = 'An update did not finish, so not known' if unknown else None
+
+    def n(items):
+        return str(len(items)) if items or not unknown else '-'
+    leagues_line = f"In {counted(len({e.league_id for e in week}), 'league')}"
+    out = [('airings', 'blue', n(today), 'Events today',
+            f'{sum(1 for e in today if e.id in in_guide)} in your guide' if today else none or 'Nothing on today'),
+           ('nav-sports', 'violet', n(week), 'This week',
+            (f'{leagues_line}. An update did not finish' if unknown else leagues_line) if week
+            else none or 'Nothing on in the next 7 days'),
+           ('nav-guide', 'green', n(in_guide) if week else n(week), 'In your guide',
+            'The rest appear when your provider lists them' if len(week) > len(in_guide)
+            else 'Every event this week' if week else none or 'Nothing to find yet')]
+    nxt = next(((row, e) for row, e in base if row['time'] and still_ahead(e, now, tz)), None)
+    if nxt is not None:
+        row, e = nxt
+        out.append(('play', 'amber', row['time'], 'Next up', f"{row['day']}, {leagues[e.league_id].name}: {row['game']}"))
+    return out
+
+
+def _recording_soon(marks_by_name, now, tz, h24) -> dict:
+    """Recording soon: the recordings of games that are recording now or will, soonest first, as
+    {'rows', 'total'}. A row opens its recording. Two queries."""
+    from flask import url_for
+    from .database import REC_STATUS_SCHEDULED, WINDOW_OPEN_STATUSES, AutoRule, Recording, RecordingSports
+    from .fmt_utils import rec_status_display
+    q = (db.session.query(Recording, RecordingSports.league_name)
+         .join(RecordingSports, RecordingSports.recording_id == Recording.id)
+         .filter(RecordingSports.removed_at.is_(None), Recording.stop_time > now,
+                 Recording.status.in_((REC_STATUS_SCHEDULED, *WINDOW_OPEN_STATUSES)))
+         .order_by(Recording.start_time, Recording.id))
+    found = q.all()
+    rule_ids = sorted({r.rule_id for r, _l in found[:SOON_SHOWN] if r.rule_id})
+    rules = dict(db.session.query(AutoRule.id, AutoRule.name).filter(AutoRule.id.in_(rule_ids))) if rule_ids else {}
+    rows = []
+    for rec, league_name in found[:SOON_SHOWN]:
+        _section, _edge, badge, label, pulse = rec_status_display(rec.status)
+        when = _when_text(day_label(rec.start_time, now, tz), format_local(rec.start_time, 'clock', tz=tz, h24=h24))
+        by = f"by the {rules[rec.rule_id]} rule" if rec.rule_id in rules else 'scheduled by hand'
+        rows.append({'name': rec.name, 'sub': f'{when} · {by}', 'url': url_for('recordings.recording_detail', recording_id=rec.id),
+                     'mark': marks_by_name.get(league_name), 'league': league_name,
+                     'badge': badge, 'label': label, 'pulse': pulse, 'now': rec.status != REC_STATUS_SCHEDULED})
+    return {'rows': rows, 'total': len(found)}
+
+
+def all_context(games: str = GAMES_ALL, every: bool = False, tab: str = ALL_TAB_EVENTS) -> dict:
+    """The Sports page: every followed league's events this week, soonest first, a band a day
+    (design/standard.md 4.8), with the big numbers, Recording soon and Between seasons beside them,
+    and Defaults for every league on its Settings tab. `games` filters the events (all, in your
+    guide, not in it) and `every` shows the rest past the first page's worth of days. Its events
+    are read for every league together: a fixed number of queries however many leagues there are."""
+    from flask import url_for
+    from .game_auto_check import lines_for
+    cfg = load_config()
+    now = datetime.utcnow()
+    tz, h24 = get_display_tz(), is_24h()
+    settings = _settings()
+    leagues = SportsLeague.query.order_by(SportsLeague.name).all()
+    by_id = {lg.id: lg for lg in leagues}
+    fetches, follows, missing, teams = _load_all()
+    followed = {lid for lid, rows in follows.items() if rows and lid in by_id}
+    since = _league_page_since(now, tz)
+    week_end = now + timedelta(days=PICKER_DAYS)
+    ahead = ([e for e in _upcoming_query(now, settings, tz, since=since)
+              .filter(SportsEvent.league_id.in_(sorted(followed))).all()
+              if _on_league_page(e, since, now, tz) and _is_followed(e, follows[e.league_id])] if followed else [])
+    shown = [e for e in ahead if _week_start(e) < week_end]
+    of_league = _group(shown, lambda e: e.league_id)
+    # A league's word read from all its events listed, as its own page reads it.
+    nouns = {lid: _noun(by_id[lid], evs) for lid, evs in _group(ahead, lambda e: e.league_id).items()}
+    nouns.update({lid: _noun(by_id[lid]) for lid in followed if lid not in nouns})
+    rules = Rules(cfg)
+    games = games if games in GAMES_FILTERS else GAMES_ALL
+    tab = tab if tab in ALL_TABS else ALL_TAB_EVENTS
+    ids = [e.id for e in shown]
+    counts = sports_match.game_counts(ids, now)
+    named = sports_match.name_counts(ids)
+    in_guide = {e.id for e in shown if (counts.get(e.id) or {}).get('channels') or (named.get(e.id) or {}).get('channels')}
+    base = [(_game_row(e, rules.of(by_id[e.league_id].tsdb_id), now, tz, h24), e) for e in shown]
+    picked = [pair for pair in base if games == GAMES_ALL or (pair[1].id in in_guide) == (games == GAMES_IN)]
+    paged = day_pages(picked, lambda pair: pair[0]['day'])
+    here = [pair for pg in paged for pair in pg] if every else paged[0]
+
+    def link(**over):
+        s = {'games': games, 'every': every, 'tab': ALL_TAB_EVENTS, **over}
+        args = {}
+        if s['games'] != GAMES_ALL:
+            args['games'] = s['games']
+        if s['every']:
+            args['every'] = 1
+        if s['tab'] != ALL_TAB_EVENTS:
+            args['tab'] = s['tab']
+        return url_for('sports.sports_page', **args)
+
+    state = db.session.get(SportsState, 1)
+    checked_at = state.last_match_at if state is not None else None
+    here_events = [e for _row, e in here]
+    ones = {e.id: nouns[e.league_id][0] for e in here_events}
+    rows = _enrich_games([row for row, _e in here], here_events, counts, named, checked_at, cfg, now, tz, h24,
+                         by_id, ones)
+    here_of = _group(here_events, lambda e: e.league_id)
+    auto = lines_for([(rules.of(by_id[lid].tsdb_id), follows[lid], here_of.get(lid, []), *nouns[lid])
+                      for lid in sorted(here_of)], teams, cfg, now)
+    for g, e in zip(rows, here_events):
+        g['auto'] = auto.get(e.id, '')
+        g['in_guide'] = e.id in in_guide
+        g['one'] = ones[e.id]
+    marks = league_marks(leagues, cfg)
+    statuses = {lg.id: league_status(follows.get(lg.id, []), fetches.get(lg.id, []), missing.get(lg.id, 0))
+                for lg in leagues}
+    unknown = any(UNKNOWN_STATUSES[statuses[lid]] for lid in followed)
+    quiet = []
+    for lid in sorted(followed - set(of_league), key=lambda i: by_id[i].name.casefold()):
+        league = by_id[lid]
+        nxt = next((e for e in ahead if e.league_id == lid), None)
+        status = statuses[lid]
+        if nxt is not None:
+            when = f'Next {nouns[lid][0]} {event_when(nxt, now, tz, h24)[0]}'
+        elif status in (STATUS_OK, STATUS_LOOK):
+            when = f'Nothing listed in the {settings["horizon_days"]} days this schedule covers'
+        else:
+            when = NO_GAME_HEAD[status][1].format(many=nouns[lid][1])
+        quiet.append({'name': league.name, 'mark': marks[lid], 'when': when,
+                      'url': url_for('sports.league_page', league_id=lid)})
+    banner = _banner(list(statuses.values()), fetches, follows, state, settings, now, tz, h24)
+    return {
+        'banner': banner if banner is None or banner['tone'] != 'ok' else None,
+        # Up to date is said where the events are, not as a banner over every visit.
+        'up_to_date': f"{banner['title']} {banner['sub']}" if banner is not None and banner['tone'] == 'ok' else '',
+        'followed_count': len(followed),
+        'events': rows, 'days': _day_bands(rows, games == GAMES_ALL),
+        'events_total': len(shown), 'games_filter': games,
+        'events_rest': len(picked) - len(here), 'every_url': link(every=True),
+        'filter_chips': [(GAMES_ALL, 'All', len(shown), link(games=GAMES_ALL, every=False)),
+                         (GAMES_IN, 'In your guide', len(in_guide), link(games=GAMES_IN, every=False)),
+                         (GAMES_OUT, 'Not in your guide', len(shown) - len(in_guide), link(games=GAMES_OUT, every=False))],
+        'tab': tab, 'tab_urls': {t: link(tab=t) for t in ALL_TABS},
+        'stats': _all_stats(base, in_guide, by_id, unknown, now, tz) if followed else [],
+        'unknown': unknown,
+        'marks': marks, 'soon': _recording_soon({lg.name: marks[lg.id] for lg in leagues}, now, tz, h24),
+        'quiet': quiet, 'picker': picker_context(None, cfg, now, tz),
+        'times': default_times_card(leagues, rules, h24),
     }
 
 
@@ -1093,6 +1202,7 @@ def _day_bands(rows, fold: bool) -> list:
         for r in d['rows']:
             r['folds'] = id(r) in ids
         d['folded'] = [r['game'] for r in quiet]
+        d['leagues'] = len({r.get('league_id') for r in d['rows']})
     return days
 
 
@@ -1277,7 +1387,7 @@ def times_card(league, one, many, rules, keep_days, followed_since, now, h24) ->
 
 
 def default_times_card(leagues, rules, h24) -> dict:
-    """Sports Schedules' Game time settings card: the default every league goes by, and the leagues
+    """The Sports page's Defaults for every league: the default every league goes by, and the leagues
     with their own choice named beside it."""
     from .game_check import PROFILE_GLOBAL, how_words
     from .sports_times import (CHECK, GO, GO_BY_LABELS, MAX_COVER_BOTH_MINUTES, MAX_WAIT_HOURS, QUALITY_LABELS,
@@ -1459,17 +1569,19 @@ def _live_now(events, counts, cfg, now, tz, h24) -> dict:
             for e in found}
 
 
-def _enrich_games(rows, events, counts, names, checked_at, cfg, now, tz, h24, league=None, one='game') -> list:
-    """The league page's extra columns, from counts read once for every shown event. Both times show
-    only for a game with live listings and a real time from TheSportsDB: a race's 00:00 placeholder is
-    not a time to disagree with (7). Each row's Record button or recording comes from one batch too
-    (_record_rows)."""
+def _enrich_games(rows, events, counts, names, checked_at, cfg, now, tz, h24, leagues, ones) -> list:
+    """An event row's extra columns, from counts read once for every shown event, on a league's
+    page and on the page of every league alike. `leagues` is {league id: league}, `ones` {event id:
+    its league's word for one}. Both times show only for a game with live listings and a real time
+    from TheSportsDB: a race's 00:00 placeholder is not a time to disagree with (7). Each row's
+    Record button or recording comes from one batch too (_record_rows)."""
     guide_end = db.session.query(func.max(EPGEntry.start_time)).scalar()
     live = _live_now(events, counts, cfg, now, tz, h24)
-    acts = _record_rows(events, counts, names, league, guide_end, one, now, tz, h24) if league is not None else {}
+    acts = _record_rows(events, counts, names, guide_end, ones, now, tz, h24)
     for row, event in zip(rows, events):
         c = counts.get(event.id)
         row['id'] = event.id
+        row['league_id'] = event.league_id
         row['tsdb_url'] = f'https://www.thesportsdb.com/event/{event.tsdb_id}'
         row['guide'] = _guide_cell(event, c, names.get(event.id), checked_at, guide_end, now, tz)
         row['live'] = live.get(event.id)
@@ -1481,7 +1593,8 @@ def _enrich_games(rows, events, counts, names, checked_at, cfg, now, tz, h24, le
     checking = _checking(rows, events)
     for row, event in zip(rows, events):
         s = sums.get(event.id)
-        row['summary'] = summary_view(s, league.name if league is not None else '', one, now) if s else None
+        league = leagues.get(event.league_id)
+        row['summary'] = summary_view(s, league.name if league is not None else '', ones[event.id], now) if s else None
         row['checking'] = checking.get(event.id)
     return rows
 
@@ -1850,14 +1963,15 @@ def game_record_row(event, league, one, now, tz, h24) -> dict:
     counts = sports_match.game_counts([event.id], now)
     names = sports_match.name_counts([event.id])
     guide_end = db.session.query(func.max(EPGEntry.start_time)).scalar()
-    return _record_rows([event], counts, names, league, guide_end, one, now, tz, h24).get(event.id) or {}
+    return _record_rows([event], counts, names, guide_end, {event.id: one}, now, tz, h24).get(event.id) or {}
 
 
-def _record_rows(events, counts, names, league, guide_end, one, now, tz, h24) -> dict:
+def _record_rows(events, counts, names, guide_end, ones, now, tz, h24) -> dict:
     """{event id: {record, held, replay_held, search}} for each shown game: Record's label or why it
     is greyed, the game's recording for the pill and Manage recording, and Search programs' link or
-    why not. A fixed number of queries for any number of games; an event channel's pick needs the
-    league's GameIndex, read only when some game has nothing but an event channel."""
+    why not. `ones` is {event id: its league's word for one}. A fixed number of queries for any
+    number of games and leagues; an event channel's pick needs its leagues' GameIndex, read once,
+    only when some game has nothing but an event channel."""
     from . import auto_rules as ar
     held = _held_by_event(events, now, tz, h24)
     ahead = _listings_ahead([e.id for e in events], now)
@@ -1866,9 +1980,10 @@ def _record_rows(events, counts, names, league, guide_end, one, now, tz, h24) ->
     games = None
     if named_only:
         from .auto_rules_sports import GameIndex
-        games = GameIndex.load([league.id], now, lookback=ar.PICK_LOOKBACK)
+        games = GameIndex.load({e.league_id for e in named_only}, now, lookback=ar.PICK_LOOKBACK)
     out = {}
     for e in events:
+        one = ones[e.id]
         c = counts.get(e.id) or {}
         h = held.get(e.id) or {}
         row = {'held': h.get('main'), 'replay_held': h.get('replay'), 'failed': h.get('failed'),

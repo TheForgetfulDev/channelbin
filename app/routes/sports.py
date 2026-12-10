@@ -1,4 +1,4 @@
-"""The Sports Schedules pages and their actions (app/sports_data.py, DESIGN-sports-data.md 5, 11)."""
+"""The Sports pages and their actions (app/sports_data.py, DESIGN-sports-data.md 5, 11)."""
 import logging
 import threading
 import time
@@ -38,8 +38,22 @@ def _recall(store: dict, key):
 
 @sports_bp.route('/sports')
 def sports_page():
-    return render_template('sports.html', add_config=sports_view.add_dialog_config(),
-                           **sports_view.list_context())
+    from ..database import RecordingProfile, UserPref
+    from .recordings import read_section_pref
+    args = request.args
+    ctx = sports_view.all_context(games=args.get('games', sports_view.GAMES_ALL), every=bool(args.get('every')),
+                                  tab=args.get('tab', sports_view.ALL_TAB_EVENTS))
+    key = sports_view.ALL_LAYOUT_PREF_KEY
+    return render_template(
+        'sports.html', add_config=sports_view.add_dialog_config(),
+        profiles=RecordingProfile.query.order_by(RecordingProfile.name).all(),
+        layout=list(sports_view.ALL_LAYOUT), layout_cols=sports_view.ALL_LAYOUT_COLS,
+        layout_names=sports_view.ALL_LAYOUT_NAMES,
+        layout_pref=(layout_pref := read_section_pref(key)),
+        layout_at=sports_view.layout_columns(layout_pref, sports_view.ALL_LAYOUT_COLS),
+        layout_pref_phone=read_section_pref(key + '_phone'), layout_pref_key=key,
+        settings_view='advanced' if (view := db.session.get(UserPref, sports_view.ALL_SETTINGS_VIEW_PREF))
+        and view.value == '"advanced"' else 'basic', **ctx)
 
 
 @sports_bp.route('/sports/<int:league_id>')
@@ -409,7 +423,7 @@ def _game_time_changes(data: dict, league: bool) -> dict:
     out = {}
     for key, value in data.items():
         if (league or key.endswith('_format')) and value in ('', None):
-            # On Sports Schedules an empty format is "none chosen yet" (dev/changelog/1807).
+            # On Sports an empty format is "none chosen yet" (dev/changelog/1807).
             out[key] = None
         elif key in ('cover_both_minutes', 'wait_hours') and isinstance(value, str) and value.strip().isdecimal():
             out[key] = int(value.strip())

@@ -1388,7 +1388,7 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
 
 @dataclass
 class Summary:
-    """What a game's channels come to at a glance (the league page and Sports Schedules,
+    """What a game's channels come to at a glance (a league's page and the Sports page,
     dev/changelog/1838): over the provider streams carrying it (sports_match.carrying_channels()
     folded by duplicate_streams.stream_keys(), the count the page leads with, dev/changelog/1879),
     each copy's latest health check, the same check its row in the channel list shows. A stream

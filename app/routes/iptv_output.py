@@ -479,7 +479,7 @@ def set_row(feed_id):
         return jsonify({'success': True, 'name': done['name'], 'on': on, 'cut': done['cut']})
     if kind == output_feed.KIND_SPORTS:
         return jsonify({'error': 'A sports channel is turned on and off on its league\'s page '
-                                 'in Sports Schedules'}), 400
+                                 'in Sports'}), 400
     if kind in output_feed.DYNAMIC_KINDS:
         return jsonify({'error': 'A search fills its category. Leave it out on the category\'s page '
                                  'instead'}), 400

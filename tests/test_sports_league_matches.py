@@ -1,4 +1,4 @@
-"""A Sports Schedules league page with its games matched to the guide (app/sports_match.py,
+"""A Sports league page with its games matched to the guide (app/sports_match.py,
 app/sports_view.py, app/routes/sports.py, static/js/sports.js), per mockup 51 rounds 3 and 6 and
 dev/changelog/1463 and 1472. Made-up leagues and teams; throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_sports_league_matches

@@ -1,4 +1,4 @@
-"""The summary of a game's channels on the league page and Sports Schedules (app/game_check.py
+"""The summary of a game's channels on a league's page and the Sports page (app/game_check.py
 summaries(), app/sports_view.py summary_view(), templates/_game_summary.html, dev/changelog/1838).
 
 Over the channels the page counts as carrying a game (sports_match.carrying_channels(), the same set
@@ -304,10 +304,10 @@ class PagesTests(SummaryCase):
         cell = text[text.index('class="row-check ev-where"'):]
         self.assertLess(cell.index('class="gsum'), cell.index('class="row-acts"'), 'the summary is in the row\'s Where it\'s on cell')
 
-    def test_sports_schedules_draws_it_under_the_next_game(self):
+    def test_the_sports_page_draws_it_under_the_games_count(self):
         text = self.get('/sports')
-        nxt = text[text.index('rl-cell rl-next'):]
-        nxt = nxt[:nxt.index('rl-meta')]
+        nxt = text[text.index('class="row-check ev-where"'):]
+        nxt = nxt[:nxt.index('class="row-acts"')]
         self.assertIn('Live on 3 channels', nxt)
         self.assertIn('1 works, 1 failed, 1 not checked', nxt)
 

@@ -300,7 +300,7 @@ class PageAndRoutesTests(unittest.TestCase):
 
 
 class BetaMarkTests(unittest.TestCase):
-    """EPG Manager, Sports Schedules, IPTV Output and AI MCP say they are still being built, in
+    """EPG Manager, Sports, IPTV Output and AI MCP say they are still being built, in
     their titles and on their menu items (dev/changelog/1635, 1815)."""
 
     def setUp(self):
@@ -317,7 +317,7 @@ class BetaMarkTests(unittest.TestCase):
         (design/standard.md §5.1, dev/changelog/1964)."""
         mark = re.compile(r'<span class="badge b-sched tip-plain beta-mark" data-tip="([^"]+) is in beta\. Still being '
                           r'built\. Some parts do not work yet, and how it works may change often\.">Beta</span>')
-        for url, name in (('/epg-manager', 'EPG Manager'), ('/sports', 'Sports Schedules'),
+        for url, name in (('/epg-manager', 'EPG Manager'), ('/sports', 'Sports'),
                           (f'/sports/{self.league_id}', 'Sports'), ('/iptv-output', 'IPTV Output'),
                           ('/ai-mcp', 'AI MCP')):
             r = self.t.client.get(url)

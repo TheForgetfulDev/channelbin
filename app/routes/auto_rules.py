@@ -109,7 +109,7 @@ def _page_config():
         'profiles': _profiles(),
         'defaultCap': auto_rules.default_cap(load_config()),
         'phrases': verdict_phrases(),
-        # The edit dialog's About row offers only leagues already on Sports Schedules
+        # The edit dialog's About row offers only leagues already on Sports
         # (DESIGN-sports-data.md 10, dev/changelog/1490).
         'sportsLeagues': dialog_leagues(),
         'sportsUrl': url_for('sports.sports_page'),

@@ -200,7 +200,7 @@ function gcList(eventId, region, opts = {}) {
 /* A game's health check you set up (dev/changelog/1835, mockup 71): a health check profile, and
    how far it goes - check X channels, until X work at the league's recording quality, or until X
    work on at least Y accounts, at most N checks. Opened from Run a health check on a league
-   page's game rows and Sports Schedules, and from the foot of the game's channel list. The
+   page's game rows and Sports, and from the foot of the game's channel list. The
    numbers are checked again by the server (game_check.plan_from()); nothing here caps them. On
    start the game's check page opens and follows the check (dev/changelog/1888). Rule names are the server's
    game_check.RULE_*. */
@@ -558,7 +558,7 @@ async function openCheckPlan(url, saveUrl, saved) {
   paint();
 }
 
-/* Run a health check on a league page's game rows and Sports Schedules' league rows: the
+/* Run a health check on a league page's game rows and the Sports page's event rows: the
    button carries data-event, or data-why when the game cannot be checked yet. */
 function gameCheck(el, e) {
   e?.preventDefault?.();
@@ -566,7 +566,7 @@ function gameCheck(el, e) {
   openGameCheck(el.dataset.event);
 }
 
-/* Make a channel group on a league page's game rows, Sports Schedules' league rows and the foot of
+/* Make a channel group on a league page's game rows, the Sports page's event rows and the foot of
    a game's channel list (dev/changelog/1839, mockup 73): the New channel group flow
    (group-create-flow.js) opened on the channels carrying the game, with the game's name, the
    explainer and a delete date that starts when the game ends. */

@@ -9,7 +9,7 @@
 {% macro game_times_rows(t, league, one) -%}
 {%- set rule = t.rule -%}
 {%- set tsdb_link = '<a href="https://www.thesportsdb.com/" target="_blank" rel="noopener">TheSportsDB</a>' | safe -%}
-{%- set sports_link = ('<a href="' ~ url_for('sports.sports_page') ~ '">Sports Schedules</a>') | safe -%}
+{%- set sports_link = ('<a href="' ~ url_for('sports.sports_page', tab='settings') ~ '">Sports</a>') | safe -%}
 <div class="card-settings">
   <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">Go by</span></div>
     <div class="fl-desc">
@@ -70,7 +70,7 @@
     </select>
   </div></div></div>
   {#- A league's own health check profile and how far its check goes (dev/changelog/1840, mockup
-      74). Their default is Settings' channel_testing.game_check, so Sports Schedules' card has
+      74). Their default is Settings' channel_testing.game_check, so the Sports page's Defaults for every league has
       neither row. -#}
   {%- if league %}
   <div class="frow" data-tier="advanced"><div class="fl"><div class="fl-label"><span class="fl-name">Health check profile</span> <span class="tier-badge">Advanced</span></div>

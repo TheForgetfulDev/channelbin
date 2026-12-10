@@ -4838,24 +4838,11 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .rl-list .rl-k { display: inline; color: var(--text-faint); margin-right: 5px; }
 }
 
-/* == Sports Schedules (templates/sports.html, sports_league.html, mockup 50) ===============
-   The list is the Auto-record list above and the league page is its rule page. These are only
-   what those two pages add. */
+/* == Sports (templates/sports.html, sports_league.html) ===============
+   What the Sports pages add to the shared parts. */
 .sp-credit { font-size: var(--fs-sm); color: var(--text-faint); margin-top: 16px; }
-/* Sports Schedules' Game time settings card, under the list (mockup 58). */
-.sp-times-default { margin-top: 18px; }
 /* A quality row's two selects: "A format you choose" puts its format under the choice (dev/changelog/1807). */
 .fr-ctl.gt-quality { flex-direction: column; align-items: stretch; }
-.sp-sort { margin-bottom: 8px; }
-/* The Auto-record list's tracks, with room for this list's longest badge and for the next game's
-   teams, which are the point of a row. Above the width where its rows turn into cards, so this
-   cannot undo that. */
-@container rl-list (min-width: 901px) {
-  .rl-list.sp-list .list-head,
-  .rl-list.sp-list .rows .row { grid-template-columns: minmax(170px, 1.5fr) 148px minmax(300px, 2.6fr) 84px 112px 44px; }
-}
-.sp-list .rl-next .sub { white-space: normal; }
-.sp-list .rl-next .game { display: block; color: var(--text); font-size: var(--fs-md); }
 /* The summary of a game's channels under its count (templates/_game_summary.html, mockup 72): the
    group page's .stackbar drawn small, its words, and .badge for the quality and the best health. */
 .gsum { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; font-size: var(--fs-sm); color: var(--text-muted); white-space: normal; }
@@ -5510,6 +5497,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .ev-notime { color: var(--text-faint); font-size: var(--fs-sm); }
 .ev-guide-time { color: var(--warn-text); font-size: var(--fs-sm); }
 .ev-row .row-name { display: flex; align-items: center; gap: 8px; }
+.ev-league { font-weight: 600; color: var(--text); }
 .ev-row .row-note { flex-wrap: wrap; gap: 4px 10px; }
 .ev-where { gap: 4px; }
 .ev-on { align-self: flex-start; padding: 0; border: none; background: none; font: inherit; font-weight: 600; color: var(--accent-hover); cursor: pointer; text-align: left; }
@@ -5530,6 +5518,14 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .fold-go { color: var(--accent-hover); font-weight: 600; }
 .fold-row.more { justify-content: center; color: var(--accent-hover); font-weight: 600; }
 
+/* A small card's rows (the Sports page's Recording soon and Between seasons): a league's mark,
+   the name over one line, a chip on the right. The name is the row's link. */
+.band-row.side-row { grid-template-columns: 26px minmax(0, 1fr) auto; }
+.band-row.side-row > .row-acts { grid-column: 3; }
+.side-row .row-open { color: inherit; text-decoration: none; }
+.side-row .row-open:hover { text-decoration: underline; }
+.card > .side-note { padding: 0 18px 10px; }
+.card > .side-empty { padding: 0 18px 14px; }
 /* A league's Settings tab: the game time rows and the automatic health checks as one list. */
 .setlist .sp-block-note { padding: 10px 18px 0; }
 .setlist .sp-standing { margin: 0 18px 14px; }

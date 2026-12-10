@@ -337,14 +337,16 @@ now** runs one straight away. If a check could not schedule everything it found,
 ## Sports schedules: following a league or team
 
 A guide listing says a game is on. It does not always say so the same way twice, and many sports
-channels have no listings at all. **Sports Schedules** keeps the real schedule for the leagues
+channels have no listings at all. **Sports** keeps the real schedule for the leagues
 and teams you follow, from [TheSportsDB](https://www.thesportsdb.com/), and works out which of
 your channels each game is on. An auto-record rule can then record a team's games by the game,
 once each, instead of by whatever the listing happens to say.
 
-**Following.** On **Sports Schedules**, click **Add league or team** and pick a league from the
-list, or type a team's name. A league's page can follow every team in it or only the ones you
-choose. With nothing followed, ChannelBin makes no calls to TheSportsDB at all.
+**Following.** On **Sports**, click **Follow a league** and pick a league from the list, or type
+a team's name. A league's page can follow every team in it or only the ones you choose. With
+nothing followed, ChannelBin makes no calls to TheSportsDB at all. Once you follow something,
+**Sports** opens on this week's events in every league you follow, soonest first, and the list of
+leagues down the side opens each league's own page.
 
 **A new schedule takes a while.** ChannelBin makes one call to TheSportsDB at a time, spaced
 out so it stays well inside what their free service allows. The calls that find the games go
@@ -353,7 +355,7 @@ first and the matching gets better as the teams fill in. While it is working, th
 page says how many calls are left, how many are ahead of them in line and about when they will
 run.
 
-**What a league's page shows.** **Upcoming games** lists each game with where it is in your
+**What a league's page shows.** **Games**, its first tab, lists each game with where it is in your
 guide. Click that to see every listing ChannelBin matched to the game and why. A match is
 *strong* when the listing names the league and both teams, and *weak* when it had to go on less,
 such as a city. Each listing is marked live or replay. If a channel is not that game, or you
@@ -423,7 +425,7 @@ not know can go unmatched for a long time without anyone noticing. If games you 
 being found, or are matched to the wrong thing, open an issue (see
 [Feedback](../README.md#feedback-and-contributions)) with:
 
-- the league, as Sports Schedules names it
+- the league, as the Sports page names it
 - one game it missed or got wrong
 - the exact title and sub-title of a guide listing for that game, the first sentence of its
   description, and the channel and category it is on. For an event channel, the channel's name

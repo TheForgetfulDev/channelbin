@@ -1,4 +1,4 @@
-/* Drives the REAL Sports Schedules league page (static/js/sports.js over the markup the app rendered)
+/* Drives the REAL Sports league page (static/js/sports.js over the markup the app rendered)
    in jsdom and prints what it observed as JSON: the listings dialog's closed groups, event channels, their
    channel and account links, and Remove (which opens avoid-channel.js's dialog, stubbed here),
    and the Matching card's names, categories and skip words (mockups 51, 59). Called by

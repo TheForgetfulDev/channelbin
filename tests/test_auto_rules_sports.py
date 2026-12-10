@@ -1,10 +1,10 @@
-"""An auto-record rule that names a league or team from Sports Schedules (DESIGN-sports-data.md 10,
+"""An auto-record rule that names a league or team from Sports (DESIGN-sports-data.md 10,
 DESIGN-autoschedule.md §3.3's stated exception, dev/changelog/1490).
 
   - SaveTests: naming a league writes a follow the rule owns, in the rule's own commit; changing
     or clearing it, or deleting the rule, moves or removes that follow and stops the league's calls
     once nothing else follows it; a person's own follow keeps them going. What is refused.
-  - LeagueInUseTests: a league a rule names cannot be removed from Sports Schedules.
+  - LeagueInUseTests: a league a rule names cannot be removed from Sports.
   - OneRecordingPerGameTests: of a game's first airings the listing most channels carry is
     recorded, another listing it covers is `skipped_existing`, and one it does not cover - a
     12-hour wrong time - is scheduled as well. A rule that names nothing is judged as before.
@@ -184,7 +184,7 @@ class SaveTests(_Case):
         self.assertEqual((values.sports_league_id, values.sports_skip_replays), (self.league.id, True))
 
     def test_a_league_not_on_sports_schedules_or_a_team_with_no_games_is_refused(self):
-        with self.assertRaisesRegex(auto_rules.RuleError, 'no longer on Sports Schedules'):
+        with self.assertRaisesRegex(auto_rules.RuleError, 'no longer on the Sports page'):
             auto_rules.read_rule_values({'name': 'x', 'search': 'grain=airings&q=x',
                                          'sports_league_id': 99999})
         with self.assertRaisesRegex(auto_rules.RuleError, 'no games stored'):
@@ -229,13 +229,13 @@ class LeagueInUseTests(_Case):
         self.assertIn('Followed by rules', page)
         self.assertIn('Gulls games</a> (All its games)', page)
 
-    def test_both_sports_pages_tell_delete_which_rules_name_the_league(self):
-        """So Delete league says it cannot before it is pressed (static/js/sports.js del())."""
+    def test_the_league_page_tells_delete_which_rules_name_the_league(self):
+        """So Delete league says it cannot before it is pressed (static/js/sports.js del()). Delete
+        league is on the league's page alone since the Sports page lists events, not leagues."""
         import html as html_mod
         self.rule(name='Gulls games', sports_league_id=self.league.id)
-        for url in (f'/sports/{self.league.id}', '/sports'):
-            page = html_mod.unescape(self.t.client.get(url).get_data(as_text=True))
-            self.assertIn('"rules": ["Gulls games"]', page, url)
+        page = html_mod.unescape(self.t.client.get(f'/sports/{self.league.id}').get_data(as_text=True))
+        self.assertIn('"rules": ["Gulls games"]', page)
 
     def test_one_no_rule_names_is_removed(self):
         self.rule(sports_league_id=self.other.id)

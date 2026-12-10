@@ -356,7 +356,7 @@ class AboutRowTests(unittest.TestCase):
 
     def test_with_no_league_on_sports_schedules_it_says_where_to_add_one(self):
         run = self.obs['sports_no_leagues']
-        self.assertIn('No league is on Sports Schedules yet; add one there first.', run['first']['text'])
+        self.assertIn('No league is on Sports yet; add one there first.', run['first']['text'])
         self.assertTrue(run['first']['team_disabled'])
 
     def test_settings_that_leave_recordings_behind_ask_first_and_resend_the_answer(self):

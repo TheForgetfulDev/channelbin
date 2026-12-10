@@ -1,7 +1,7 @@
-/* Drives the REAL team picker (static/js/sports.js over the Sports Schedules list the app rendered)
-   in jsdom and prints what it observed as JSON: Add league or team's confirm step for a league here
-   with games, one ChannelBin has never had, and Change teams for a league followed by team before
-   its games. Called by tests/test_sports_team_picker_js.py, which owns every assertion - this file
+/* Drives the REAL team picker (static/js/sports.js over the Sports page the app rendered, then
+   a league's page) in jsdom and prints what it observed as JSON: Add league or team's confirm step
+   for a league here with games, one ChannelBin has never had, and Change teams, on its league's
+   page, for a league followed by team before its games. Called by tests/test_sports_team_picker_js.py, which owns every assertion - this file
    only reports. Faked: fetch (the answers come from `answers.json`, which the test built from the
    app's own lookup route for a league already here) and layout (jsdom_layout.mjs). Timers are real,
    so the one-call-at-a-time wait is sat out. */
@@ -11,19 +11,16 @@ import { fakeLayout } from './jsdom_layout.mjs';
 
 const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/list.html`, 'utf8');
+const LEAGUE_HTML = fs.readFileSync(`${DIR}/league.html`, 'utf8');
 const A = JSON.parse(fs.readFileSync(`${DIR}/answers.json`, 'utf8'));
-const JS = ['util.js', 'sports.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const JS = ['util.js', 'sort-menu.js', 'sports.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 const errors = [];
 const vc = new VirtualConsole();
 vc.on('jsdomError', (e) => { if (!/navigation|reload/i.test(e.message)) errors.push(e.message); });
-const dom = new JSDOM(HTML, { runScripts: 'outside-only', pretendToBeVisual: true,
-                              url: 'http://localhost:5000/sports', virtualConsole: vc });
-const w = dom.window;
-const d = w.document;
-fakeLayout(w);
-w.scrollTo = () => {};
+let w = null;
+let d = null;
 const requests = [];
 const EPL = { tsdb_id: 4328, name: 'English Premier League', sport: 'Soccer', season: '2026-2027' };
 const team = (id, name, league) => ({ team_id: id, team: name, league });
@@ -46,19 +43,27 @@ const lookup = (body) => {
   if (body.text === 'greens') return [200, { success: true, league: A.early_league, team: team(78, 'Pretendville Greens', A.early_league), best_match: true, skipped: [], here: null }];
   return [404, { error: 'TheSportsDB found no team called that.' }];
 };
-w.fetch = (url, opts = {}) => {
-  const method = (opts.method || 'GET').toUpperCase();
-  const path = String(url).replace('http://localhost:5000', '');
-  const body = opts.body ? JSON.parse(opts.body) : null;
-  requests.push({ method, path, body });
-  let answer = [200, { success: true, cut: 0 }];
-  if (method === 'POST' && path === '/api/sports/lookup') answer = lookup(body);
-  if (method === 'POST' && path === '/api/sports/leagues') answer = [200, { success: true, id: 5, cut: 0 }];
-  const [status, payload] = answer;
-  return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(payload), text: () => Promise.resolve(HTML) });
+/* A page as the app rendered it, with the page's scripts run over it and fetch faked. */
+const openPage = (html, url) => {
+  const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true, url, virtualConsole: vc });
+  w = dom.window;
+  d = w.document;
+  fakeLayout(w);
+  w.scrollTo = () => {};
+  w.fetch = (to, opts = {}) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    const path = String(to).replace('http://localhost:5000', '');
+    const body = opts.body ? JSON.parse(opts.body) : null;
+    requests.push({ method, path, body });
+    let answer = [200, { success: true, cut: 0 }];
+    if (method === 'POST' && path === '/api/sports/lookup') answer = lookup(body);
+    if (method === 'POST' && path === '/api/sports/leagues') answer = [200, { success: true, id: 5, cut: 0 }];
+    const [status, payload] = answer;
+    return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(payload), text: () => Promise.resolve(html) });
+  };
+  JS.forEach((src) => w.eval(src));
 };
-w.eval(JS[0]);
-w.eval(JS[1]);
+openPage(HTML, 'http://localhost:5000/sports');
 
 const click = async (el, ms) => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await wait(ms); };
 const press = async (el, ms) => { if (el) await click(el, ms); };
@@ -154,12 +159,13 @@ await press(footButton('Follow'), 30);
 out.fresh_post = posts().pop() || null;
 await closeAll();
 
-/* Change teams for a league followed by team before its games: chips, and a search to add. */
-const early = d.querySelector(`#sp-rows .row[data-league="${A.early_id}"]`);
-out.early_menu = early ? Boolean(early.querySelector('[data-act="teams"]')) : null;
+/* Change teams for a league followed by team before its games, on its page: chips, and a search
+   to add. */
+openPage(LEAGUE_HTML, `http://localhost:5000/sports/${A.early_id}`);
+const early = d.querySelector('#sp-head [data-act="teams"]');
+out.early_menu = Boolean(early);
 if (early) {
-  await click(early.querySelector('.c-actions button'));
-  await click(early.querySelector('[data-act="teams"]'));
+  await click(early);
   await settled();
   out.change = { title: modal().querySelector('h2').textContent, chips: chips(), now: text('#sp-now'),
     effect: effect(), save: footButton('Save') ? footButton('Save').disabled : 'missing' };
@@ -167,6 +173,12 @@ if (early) {
   out.change_added = { chips: chips(), effect: effect(), save: footButton('Save') ? footButton('Save').disabled : 'missing' };
   await press(footButton('Save'), 30);
   out.change_post = posts().pop() || null;
+  await closeAll();
+  // Stop following takes the league's own noun from the header, so a race is never a game.
+  const head = d.getElementById('sp-head');
+  head.dataset.dialog = JSON.stringify({ ...JSON.parse(head.dataset.dialog), one: 'race', many: 'races' });
+  await press(d.querySelector('#sp-head [data-act="stop"]'));
+  out.stop_confirm = modal() ? modal().querySelector('.modal-panel').textContent : null;
 }
 
 console.log(JSON.stringify(out));
