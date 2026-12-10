@@ -980,7 +980,7 @@ UNKNOWN_STATUSES = {STATUS_FAILED: True, STATUS_SLOW: True, STATUS_FILLING: True
                     STATUS_OK: False, STATUS_OFF: False}
 
 
-def _all_stats(base, in_guide, leagues, unknown, now, tz) -> list:
+def _all_stats(base, in_guide, unknown, now, tz) -> list:
     """The Events tab's big numbers (design/standard.md 4.6): today, this week, in your guide and
     the next one up, each counted from the events listed. `unknown` says some league's schedule
     could not be read, so a nought is never said as "nothing on". (icon, tile, value, label, line
@@ -1004,7 +1004,7 @@ def _all_stats(base, in_guide, leagues, unknown, now, tz) -> list:
     nxt = next(((row, e) for row, e in base if row['time'] and still_ahead(e, now, tz)), None)
     if nxt is not None:
         row, e = nxt
-        out.append(('play', 'amber', row['time'], 'Next up', f"{row['day']}, {leagues[e.league_id].name}: {row['game']}"))
+        out.append(('play', 'amber', row['time'], 'Next up', f"{row['day']}: {row['game']}"))
     return out
 
 
@@ -1125,7 +1125,7 @@ def all_context(games: str = GAMES_ALL, every: bool = False, tab: str = ALL_TAB_
                          (GAMES_IN, 'In your guide', len(in_guide), link(games=GAMES_IN, every=False)),
                          (GAMES_OUT, 'Not in your guide', len(shown) - len(in_guide), link(games=GAMES_OUT, every=False))],
         'tab': tab, 'tab_urls': {t: link(tab=t) for t in ALL_TABS},
-        'stats': _all_stats(base, in_guide, by_id, unknown, now, tz) if followed else [],
+        'stats': _all_stats(base, in_guide, unknown, now, tz) if followed else [],
         'unknown': unknown,
         'marks': marks, 'soon': _recording_soon({lg.name: marks[lg.id] for lg in leagues}, now, tz, h24),
         'quiet': quiet, 'picker': picker_context(None, cfg, now, tz),

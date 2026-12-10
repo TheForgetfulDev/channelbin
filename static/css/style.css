@@ -2360,6 +2360,8 @@ body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
 /* The Settings page's rows inside a card body, which already has the side padding: the IPTV
    Output page's Settings card and a league page's Game time settings (dev/changelog/1630). */
 .card-settings .frow { padding-left: 0; padding-right: 0; }
+/* In a Settings list the card has no body padding, so its rows keep their own (dev/changelog/1976). */
+.setlist .card-settings .frow { padding-left: 18px; padding-right: 18px; }
 .fl { min-width: 0; }
 .fl-label { font-size: var(--fs-lg); font-weight: 600; color: var(--text); display: flex;
   align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 2px; }
@@ -5496,7 +5498,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .ev-time { font-weight: 700; font-variant-numeric: tabular-nums; }
 .ev-notime { color: var(--text-faint); font-size: var(--fs-sm); }
 .ev-guide-time { color: var(--warn-text); font-size: var(--fs-sm); }
-.ev-row .row-name { display: flex; align-items: center; gap: 8px; }
+/* An event's name is what the row is for, so it wraps rather than being cut short beside the
+   where-it's-on column (dev/changelog/1976). */
+.ev-row .row-name { display: flex; align-items: center; gap: 8px; white-space: normal; overflow-wrap: anywhere; }
 .ev-league { font-weight: 600; color: var(--text); }
 .ev-row .row-note { flex-wrap: wrap; gap: 4px 10px; }
 .ev-where { gap: 4px; }
@@ -5522,6 +5526,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    the name over one line, a chip on the right. The name is the row's link. */
 .band-row.side-row { grid-template-columns: 26px minmax(0, 1fr) auto; }
 .band-row.side-row > .row-acts { grid-column: 3; }
+.side-row .row-sub { white-space: normal; }
 .side-row .row-open { color: inherit; text-decoration: none; }
 .side-row .row-open:hover { text-decoration: underline; }
 .card > .side-note { padding: 0 18px 10px; }
@@ -5582,6 +5587,10 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
     grid-template-areas: "lead acts" "main acts" "check check"; gap: 6px 12px;
   }
   .ev-row > .row-lead { grid-area: lead; flex-direction: row; gap: 10px; }
+  /* The band row's phone name is a two-line clamp, which would stack the league's mark over the
+     name; an event's name keeps its mark beside it and wraps. */
+  .band-row.ev-row .row-name { display: flex; }
+  .setlist .card-settings .frow { padding-left: 14px; padding-right: 14px; }
   .ev-row > .row-main { grid-area: main; }
   .ev-row > .row-check { grid-area: check; }
   .ev-row > .row-acts { grid-area: acts; }
