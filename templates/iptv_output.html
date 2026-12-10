@@ -1,11 +1,14 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_head, beta_mark, page_about, account_pill, preview_btn, stat_row %}
+{% from "_macros.html" import page_head, beta_mark, page_about, account_pill, preview_btn, icon_tile, logo_tile, customize_btn %}
+{% from "_macros.html" import field_shell with context %}
 {% block title %}IPTV Output - ChannelBin{% endblock %}
 
-{#  The IPTV output's own page (mockup 53, dev/docs/DESIGN-output-feed.md 8, dev/changelog/1526):
-    the league page's shell. Every value comes from output_feed_view.page_context(), a fixed
-    number of queries. static/js/iptv-output.js swaps #of-state and the cards after an action
-    and on a timer, so this template stays the one renderer.
+{#  The IPTV Output page (design/standard.md, mockup 88; first built from mockup 53,
+    dev/changelog/1526): a header, the state the output is in, then tabs - Overview, Logins,
+    Channels (its own page, /iptv-output/arrange), Picture-in-picture, Activity, Settings - each
+    its own address (?tab=). Every value comes from output_feed_view.page_context(), a fixed number
+    of queries. static/js/iptv-output.js swaps the regions with ids after an action and on a timer,
+    so this template stays the one renderer.
 
     No password is in this page's source: the Connect card and the playlist addresses carry
     `password_slot` in a data attribute, which the script fills from the login's own reveal
@@ -19,56 +22,179 @@
 {% if account %}{{ account_pill(account.name, url_for('accounts.account_detail', account_id=account.id), account.color) }}{% endif %}
 {%- endmacro %}
 
-{# One row of the Settings card: the Settings page's own row, saving the same key through
-   the same route. #}
-{% macro setting(path, label, desc) -%}
-<div class="frow" data-path="{{ path }}"><div class="fl"><div class="fl-label"><span class="fl-name">{{ label }}</span></div><div class="fl-desc">{{ desc }}</div></div><div class="fr-side"><div class="fr-ctl">{{ caller() }}</div></div></div>
+{#- What a login row carries for the script, on the Logins table and the Overview's card alike. -#}
+{% macro login_data(l) -%}
+data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" data-streams="{{ l.max_streams }}" data-playing="{{ l.playing }}" data-direct="{{ '1' if l.provider_direct else '' }}" data-whole="{{ '1' if l.full_refusals else '' }}" data-arranged="{{ '1' if l.own_arrangement else '' }}"
 {%- endmacro %}
 
-{% macro number_setting(key, label, desc) -%}
-{% call setting('integrations.output_feed.' ~ key, label, desc) %}<input type="number" min="{{ bounds[key][0] }}" max="{{ bounds[key][1] }}" value="{{ feedcfg.get(key) }}" data-setting-path="integrations.output_feed.{{ key }}" data-label="{{ label }}" aria-label="{{ label }}">{% endcall %}
+{% macro login_menu(l) -%}
+<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ l.name }}">{{ icon('more') }}</button>
+  <div class="menu pop-left">
+    <button class="menu-item" data-act="login-copy">Copy the details to send</button>
+    <button class="menu-item" data-act="login-edit">Change</button>
+    <button class="menu-item" data-act="login-channels">Choose channels</button>
+    <button class="menu-item" data-act="login-accounts">Choose accounts</button>
+    <a class="menu-item" href="{{ url_for('iptv_output.arrange_page', login=l.id) }}">Arrange for this login {{ icon('forward') }}</a>
+    <button class="menu-item danger" data-act="login-delete">Delete</button>
+  </div></span>
+{%- endmacro %}
+
+{% macro play_menu(s) -%}
+<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ s.name }}">{{ icon('more') }}</button>
+  <div class="menu pop-left">{% if s.move_offered %}<button class="menu-item" data-act="move-play" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}" data-channel="{{ s.channel_name }}">Move to another channel</button>{% elif s.move_why %}<button class="menu-item" disabled>{{ s.move_why }}</button>{% endif %}<button class="menu-item danger" data-act="stop" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}">Stop this play</button></div></span>
+{%- endmacro %}
+
+{% macro play_status(s) -%}
+{% if s.starting %}<span class="badge b-sched tip-plain" data-tip="The stream has been asked for and nothing has reached the IPTV player yet.">Connecting</span>{% elif s.showing %}<span class="badge b-running tip-plain" data-tip="An Up next channel: ChannelBin's own picture of the coming games.">Up next</span>{% elif s.on_card %}<span class="badge b-sched tip-plain" data-tip="The picture-in-picture channel has nothing to play right now, so the IPTV player is shown a card saying why.">Card</span>{% elif s.waiting %}<span class="badge b-sched tip-plain" data-tip="The sports channel has no game to play right now, so the IPTV player is shown what is on next.">Waiting screen</span>{% else %}<span class="badge b-running"><span class="pulse"></span>Watching</span>{% endif %}
+{%- endmacro %}
+
+{% macro number_setting(key, label, desc, tier) -%}
+{% call field_shell('integrations.output_feed.' ~ key, label, desc, tier=tier) %}<input type="number" min="{{ bounds[key][0] }}" max="{{ bounds[key][1] }}" value="{{ feedcfg.get(key) }}" data-setting-path="integrations.output_feed.{{ key }}" data-label="{{ label }}" aria-label="{{ label }}">{% endcall %}
 {%- endmacro %}
 
 {% block content %}
-{% set head_extra %}{{ beta_mark('IPTV Output') }}{% endset %}
-{% call page_head('IPTV Output', extra=head_extra) %}
+{% set head_extra %}{{ beta_mark('IPTV Output') }} {% if is_on %}<a class="badge b-done tip-plain of-power" href="{{ url_for('iptv_output.page', tab='settings') }}" data-tab-go="settings" data-tip="The IPTV output is on.&#10;Turn it off on the Settings tab.">On</a>{% elif is_off %}<a class="badge b-fail tip-plain of-power" href="{{ url_for('iptv_output.page', tab='settings') }}" data-tab-go="settings" data-tip="The IPTV output is off.&#10;Turn it on here or on the Settings tab.">Off</a>{% else %}<a class="badge b-warn tip-plain of-power" href="{{ url_for('iptv_output.page', tab='logins') }}" data-tab-go="logins" data-tip="The IPTV output is not set up yet.&#10;Add a login on the Logins tab, then turn it on.">Not set up</a>{% endif %}{% endset %}
+{% call page_head('IPTV Output', extra=head_extra, lede='Serve your channels to IPTV players like TiviMate, the way any IPTV provider would.') %}
+  {{ customize_btn(id='of-customize', hidden=tab != 'overview', tip='Move a card up or down, to the other column, or hide it. A desktop and a phone each keep their own layout.') }}
   {% call page_about('IPTV Output') %}
-    <p>An IPTV player (like TiviMate) can connect to ChannelBin as if it were an IPTV provider. Everything it plays still comes from your own IPTV provider. What the player gets is your TV Guide: the same channels and channel groups, with the same listings, in the order and under the names set on Channels on the IPTV output. A group plays as one channel and moves to another of its channels if the one playing dies.</p>
-    <p>This page is where you find the details you would enter into your IPTV player, see and manage what channels and categories are offered, see who is watching, and more.</p>
+    <p>An IPTV player (like TiviMate) can connect to ChannelBin as if it were an IPTV provider. Everything it plays still comes from your own IPTV provider. What the player gets is your TV Guide: the same channels and channel groups, with the same listings, ChannelBin's own sports, Up next and picture-in-picture channels, and the channels of any category a search fills, in the order and under the names set on the Channels tab. A group plays as one channel and moves to another of its channels if the one playing dies.</p>
+    <p>Every IPTV player logs in with a login from the Logins tab, yours included. Each login gets every channel on the output or only the ones you choose, and plays from the output's accounts or only the ones you pick. A play on a login goes through ChannelBin, even in redirect or mixed mode, so your IPTV provider's login is never sent to its player, unless you let that login play straight from your provider at home. Its plays count against "IPTV players at once" as well as its own limit.</p>
+    <p>While someone watches, the play uses one connection of one of your IPTV accounts. Switch an account off under Accounts it plays from to keep the output away from it: a channel on it leaves the output, and a group plays from its channels on the other accounts.</p>
+    <p>In mixed mode channel groups, sports channels, Up next channels and every play on a login that does not play straight from your provider go through ChannelBin, and Watching now lists them. Any other channel plays straight from your IPTV provider, so ChannelBin sees it tune in and never sees it stop. In redirect mode an IPTV player on a login that plays straight from your provider is sent to your provider the same way. Either way such a tune-in is under Activity, and ChannelBin cannot take that connection back when a recording needs it: tell recordings to leave a connection alone on the accounts players watch from ("None" to start, so recordings may use every connection; leaving all of them alone means nothing records from that account).</p>
+    <p>Activity lists every play that ended or was refused in the last {{ recent.days }} days, newest first, each with its reason. An IPTV player asks again about every half minute, so a play that keeps being refused is one line with a count. A play cut by a restart of ChannelBin is in the app log and not there.</p>
     <p>Note: A recording always wins. If ChannelBin needs the connection to your IPTV provider to complete a recording and someone is streaming from that account, the recording takes the connection. A group or sports channel moves to another of its channels that has a connection free, and a channel moves to a copy of its stream on another of your accounts; one with nowhere to go is cut so the recording can run.</p>
   {% endcall %}
 {% endcall %}
 
-<div class="gd-statezone" id="of-state" data-state="{{ state }}" data-watching="{{ watching | length }}">
+<div id="of-state" data-state="{{ state }}" data-watching="{{ watching | length }}">
   {% if is_off %}
   <div class="notice-banner notice-banner-warn of-banner">{{ icon('warning', 'of-banner-i') }}
     <div class="notice-banner-body"><div class="notice-banner-title">The IPTV output is off</div><div class="notice-banner-sub">No IPTV player can connect, and nothing below is offered to one. The channels, the accounts and the settings are kept as they are, and apply again when you turn it on.</div></div>
     <button class="btn btn-primary" data-act="power" data-to="on">Turn on</button></div>
   {% elif needs_login %}
-  <div class="notice-banner notice-banner-warn of-banner">{{ icon('warning', 'of-banner-i') }}
+  <div class="notice-banner notice-banner-info of-banner">{{ icon('about', 'of-banner-i') }}
     <div class="notice-banner-body"><div class="notice-banner-title">The IPTV output is not set up yet</div><div class="notice-banner-sub">Add a login: the username and password an IPTV player will log in with. After that it can be turned on.</div></div>
     <button class="btn btn-primary" data-act="login-add">Add a login</button></div>
-  {% elif is_on %}
-  {% if at_limit %}
-  <div class="notice notice-warn"><div><strong>{{ max_viewers }} IPTV player{{ ' is' if max_viewers == 1 else 's are' }} watching, which is the most allowed at once.</strong> One more is refused until one of these stops, and a sports channel shows its waiting screen until then. A player on a waiting screen or an Up next channel is not counted. The limit is "IPTV players at once" under Settings on this page.</div></div>
-  {% endif %}
-  <div class="gd-actionbar">
-    <span class="badge b-done">On</span>
-    <span class="gd-ab-msg">{{ counts.listed }} channel{{ '' if counts.listed == 1 else 's' }} on the output.
-      {% if redirect %}In redirect mode ChannelBin cannot see who is watching.
-      {%- elif watching %}{{ watching | length }} IPTV player{{ '' if watching | length == 1 else 's' }} watching{{ ' through ChannelBin' if mixed else '' }}.
-      {%- else %}Nobody is watching{{ ' through ChannelBin' if mixed else '' }}.{% endif %}</span>
-    <div class="gd-ab-actions"><button class="btn btn-sm" data-act="power" data-to="off">Turn off</button></div>
-  </div>
+  {% elif is_on and at_limit %}
+  <div class="notice notice-warn"><div><strong>{{ max_viewers }} IPTV player{{ ' is' if max_viewers == 1 else 's are' }} watching, which is the most allowed at once.</strong> One more is refused until one of these stops, and a sports channel shows its waiting screen until then. A player on a waiting screen or an Up next channel is not counted. The limit is "IPTV players at once" on the Settings tab.</div></div>
   {% endif %}
 </div>
 
-<div class="gd-sections" id="of-sections">
+<nav class="tabs" id="of-tabs" role="tablist">
+  <button type="button" class="tab{{ ' active' if tab == 'overview' }}" data-tab="overview" role="tab">Overview</button>
+  <button type="button" class="tab{{ ' active' if tab == 'logins' }}" data-tab="logins" role="tab">Logins{% if logins %} <span class="count">{{ logins | length }}</span>{% endif %}</button>
+  <a class="tab" href="{{ url_for('iptv_output.arrange_page') }}">Channels <span class="count">{{ counts.listed }}</span></a>
+  <button type="button" class="tab{{ ' active' if tab == 'pip' }}" data-tab="pip" role="tab">Picture-in-picture{% if pips %} <span class="count">{{ pips | length }}</span>{% endif %}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'activity' }}" data-tab="activity" role="tab">Activity{% if recent.total %} <span class="count">{{ recent.total }}</span>{% endif %}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab">Settings</button>
+</nav>
+
+<div id="of-customize-slot"></div>
+<div id="of-panels">
+
+{#- ---- Overview ---------------------------------------------------------------------------- -#}
+<div data-tab-panel="overview"{{ ' hidden' if tab != 'overview' }}>
+<div class="lg-cols" id="of-layout">
+  {%- set attention = counts.problem + counts.low_score %}
+  <div class="stat-row row-4" id="of-stats" data-section="stats">
+    <div class="mtile tip-plain" data-href="{{ url_for('iptv_output.arrange_page') }}" data-tip="{{ 'Players would get' if dormant else 'Players get' }} {{ counts.words.listed }}: your TV Guide, ChannelBin's own sports, Up next and picture-in-picture channels{% if counts.by_search %}, and {{ counts.words.by_search }} from a search{% endif %}.&#10;Hidden: {{ counts.words.hidden }}, off the output or in a hidden category.&#10;Cannot play right now: {{ counts.words.problem }}.">{{ icon_tile('nav-iptv-output', 'blue') }}<div class="m-k">{{ 'Channels it will offer' if dormant else 'Channels on the output' }}</div><div class="m-v">{{ counts.listed }}</div><div class="m-s">{{ counts.categories }} {{ 'category' if counts.categories == 1 else 'categories' }} · {{ counts.hidden }} hidden</div></div>
+    <div class="mtile">{{ icon_tile('play', 'green') }}<div class="m-k">Watching now</div><div class="m-v">{{ watching | length }}</div><div class="m-s">{% if redirect %}ChannelBin cannot see every player{% elif mixed %}Through ChannelBin, up to {{ max_viewers }} at once{% elif watching %}Up to {{ max_viewers }} at once{% else %}Nobody is watching{% endif %}</div></div>
+    <div class="mtile" data-href="{{ url_for('iptv_output.page', tab='activity') }}">{{ icon_tile('stats', 'violet') }}<div class="m-k">Plays in {{ recent.days }} days</div><div class="m-v">{{ recent.total }}</div><div class="m-s">{% for c in recent.chips if c.key != 'all' %}{{ ' · ' if not loop.first }}{{ c.n }} {{ c.label | lower }}{% else %}None yet{% endfor %}</div></div>
+    <div class="mtile{{ ' warn' if attention else '' }} tip-plain" data-href="{{ url_for('iptv_output.arrange_page') }}" data-tip="Channels players get that cannot play right now, or that would play from a channel whose health score is in the failing band.">{{ icon_tile('warning', 'amber') }}<div class="m-k">Needs attention</div><div class="m-v">{{ attention }}</div><div class="m-s">{% if attention %}{{ counts.problem }} can't play · {{ counts.low_score }} low score{% else %}Every channel can play{% endif %}</div></div>
+  </div>
+
+  {%- set cards = {} %}
+  {%- set card %}
+  <section class="card band-list" id="of-recent-short" data-section="plays">
+    <div class="card-head"><h2>{{ icon_tile('time', 'teal') }}Recent plays</h2></div>
+    {%- if recent.latest %}
+      {%- for p in recent.latest %}
+      <div class="band-row side-row">
+        <div class="row-lead">{{ logo_tile(p.lead.logo_url, p.lead.initials, 'sm') }}</div>
+        <div class="row-main"><div class="row-name">{{ p.name }}</div><div class="row-sub">{% if p.played %}{{ p.played.lead }} {{ p.played.channel.name }}{{ p.played.tail }}{% else %}{{ p.text or p.detail }}{% endif %}</div></div>
+        <div class="row-acts"><span class="badge {{ p.badge[0] }}">{{ p.badge[1] }}</span><span class="of-when">{{ p.when }}</span></div>
+      </div>
+      {%- endfor %}
+    {%- else %}
+    <p class="card-note side-empty">No IPTV player has played anything in the last {{ recent.days }} days.</p>
+    {%- endif %}
+    <div class="card-foot"><span>{% if recent.total %}The newest {{ recent.latest | length }} of {{ recent.total }} in {{ recent.days }} days{% else %}Plays show here as they end{% endif %}</span><a class="card-foot-link" href="{{ url_for('iptv_output.page', tab='activity') }}" data-tab-go="activity">All activity {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'plays': card}) %}
+  {%- set card %}
+  <section class="card band-list" id="of-watching" data-section="watching">
+    <div class="card-head"><h2>{{ icon_tile('play', 'green') }}Watching now{% if watching %} <span class="cnt">{{ watching | length }}</span>{% endif %}</h2></div>
+    {%- if watching %}
+      {%- for s in watching %}
+      <div class="band-row side-row">
+        <div class="row-lead">{{ logo_tile(s.lead.logo_url, s.lead.initials, 'sm') }}</div>
+        <div class="row-main"><div class="row-name">{% if s.row_url %}<a class="row-open" href="{{ s.row_url }}">{{ s.name }}</a>{% else %}{{ s.name }}{% endif %}</div>
+          <div class="row-sub">{{ s.client }}{% if s.login %} · {{ s.login }}{% endif %}{% if s.channel_name and not (s.showing or s.on_card or s.waiting) %} · {{ s.channel_name }}{% endif %} · {{ '-' if s.starting else s.elapsed }}</div></div>
+        <div class="row-acts">{{ play_status(s) }}{{ play_menu(s) }}</div>
+      </div>
+      {%- endfor %}
+    {%- else %}
+    <p class="card-note side-empty">{% if not is_on %}Nobody can watch while the IPTV output is {{ 'off' if is_off else 'not set up' }}.{% elif redirect %}In redirect mode ChannelBin cannot see who is watching a channel sent straight to your provider. Those tune-ins are under Activity.{% elif mixed %}No IPTV player is watching a channel group or a sports channel. One shows up here the moment it plays one.{% else %}No IPTV player is watching. One shows up here the moment it plays a channel.{% endif %}</p>
+    {%- endif %}
+    <div class="card-foot"><span>Each play's menu has Move and Stop</span><a class="card-foot-link" href="{{ url_for('iptv_output.page', tab='activity') }}" data-tab-go="activity">Every detail {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'watching': card}) %}
+  {%- set card %}
+  <section class="card band-list" id="of-logins-short" data-section="logins">
+    <div class="card-head"><h2>{{ icon_tile('nav-accounts', 'violet') }}Logins{% if logins %} <span class="cnt">{{ logins | length }}</span>{% endif %}</h2>
+      <div class="card-head-actions"><button class="btn btn-sm" data-act="login-add">{{ icon('add') }}Add</button></div></div>
+    {%- if logins %}
+      {%- for l in logins %}
+      <div class="band-row side-row{{ ' of-off' if not l.on else '' }}" {{ login_data(l) }}>
+        <div class="row-lead">{{ logo_tile('', l.initials, 'sm') }}</div>
+        <div class="row-main"><div class="row-name">{{ l.name }}</div><div class="row-sub">{{ l.username }} · {% if l.playing %}{{ l.playing }} of {{ l.max_streams }} playing{% else %}up to {{ l.max_streams }}{% endif %} · {{ l.last_text }}</div></div>
+        <div class="row-acts">{{ switch('login-on', l.id, l.on, 'Let ' ~ l.name ~ ' log in') }}{{ login_menu(l) }}</div>
+      </div>
+      {%- endfor %}
+    {%- else %}
+    <p class="card-note side-empty">None yet. Add one for each person who will use the IPTV output, yourself included.</p>
+    {%- endif %}
+    <div class="card-foot"><span>Setting up a new player?</span><a class="card-foot-link" href="{{ url_for('iptv_output.page', tab='logins') }}" data-tab-go="logins">Connect a player {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'logins': card}) %}
+  {%- set card %}
+  <section class="card band-list{{ ' of-inert' if dormant else '' }}" id="of-accounts" data-section="accounts"{{ ' inert' if dormant else '' }}>
+    <div class="card-head"><h2>{{ icon_tile('nav-accounts', 'amber') }}Accounts it plays from</h2></div>
+    <p class="card-note side-note">{% if redirects_some %}A play sent straight to your provider is one a recording cannot take back, so leave some connections alone for players.{% else %}Switch one off to keep the output away from it.{% endif %}</p>
+    {%- if accounts %}
+      {%- for a in accounts %}
+      <div class="band-row side-row{{ ' of-off' if not a.on else '' }}">
+        <div class="row-lead"></div>
+        <div class="row-main"><div class="row-name">{{ acct(a.account) }}</div>
+          <div class="row-sub"><span class="tip-plain" data-tip="How many channels on the output this account can play:&#10;its own channels, and every group with a channel on it.">{{ a.included }} channel{{ '' if a.included == 1 else 's' }}</span>{% if redirects_some %} · <span class="tip-plain" data-tip="How many streams your IPTV provider lets this account play at once.">{{ a.connections }} connection{{ '' if a.connections == 1 else 's' }}</span>{% endif %}{% if relays_some %} · <span class="tip-plain" data-tip="How many IPTV players are playing from this account through ChannelBin right now.">{{ a.streams }} playing</span>{% endif %}</div>
+          {%- if redirects_some %}
+          <div class="row-sub of-held-line"><label class="tip-plain" data-tip="How many of the account's connections recordings never take, so an IPTV player always finds one free.">Recordings leave alone <select class="form-control of-held" data-act="held" data-id="{{ a.account.id }}" data-name="{{ a.account.name }}" aria-label="Connections of {{ a.account.name }} that recordings leave alone"{{ '' if a.on else ' disabled' }}>{% for c in a.held %}<option value="{{ c.n }}"{{ ' selected' if c.selected else '' }}>{{ c.label }}</option>{% endfor %}</select></label>{% if a.held_all %} <span class="text-warning">Nothing records from this account</span>{% endif %}</div>
+          {%- endif %}</div>
+        <div class="row-acts">{{ switch('account', a.account.id, a.on, 'The IPTV output may play from ' ~ a.account.name, tip='Whether the IPTV output may play from this account.\nRecordings and everything else in ChannelBin use the account either way.', extra=(' data-name="' ~ (a.account.name | e) ~ '"') | safe) }}</div>
+      </div>
+      {%- endfor %}
+    {%- else %}
+    <p class="card-note side-empty">No IPTV account has been added yet.</p>
+    {%- endif %}
+  </section>
+  {%- endset %}{% set _ = cards.update({'accounts': card}) %}
+  {#- Each card in the column it sits in on a desktop, the person's own when moved (layout_at), so
+      the page never opens in one arrangement and moves to another. -#}
+  {%- for col in ('main', 'side') %}
+  <div class="lg-col" data-layout-col="{{ col }}">
+    {%- for key in layout if layout_at[key] == col %}{{ cards[key] }}{% endfor %}
+  </div>
+  {%- endfor %}
+</div>
+</div>
+
+{#- ---- Logins ------------------------------------------------------------------------------ -#}
+<div data-tab-panel="logins"{{ ' hidden' if tab != 'logins' }}>
   {% if not needs_login %}
-  <div class="card" id="of-connect">
-    <div class="card-head"><h2>Connect an IPTV player</h2></div>
+  <section class="card" id="of-connect">
+    <div class="card-head"><h2>{{ icon_tile('nav-iptv-output', 'blue') }}Connect a player</h2></div>
     <div class="card-body{{ ' of-inert' if dormant else '' }}"{{ ' inert' if dormant else '' }}>
-      <p class="card-note">Add ChannelBin to an IPTV player (like TiviMate) the way you would add any IPTV provider. You can add it as an Xtream account or a standard m3u/xml playlist.</p>
+      <p class="card-note">Add ChannelBin to an IPTV player the way you would add any IPTV provider: as an Xtream account or as an M3U playlist with its guide.</p>
       {#- One login's details at a time (dev/changelog/1781). The script keeps the pick across
           a swap; the first login is shown until then. -#}
       {% if connect.logins | length > 1 %}
@@ -80,14 +206,14 @@
           version (output_feed_view.ADDRESS_NOTICE_VERSION), and the foot line still says
           which address is used. -#}
       {% if address.state == 'unset' and not address_notice.hidden %}
-      <div class="notice notice-info notice-act of-addr"><div><strong>ChannelBin's address is not set.</strong> Until it is, these details use the address this page was opened on, <strong>{{ address.base }}</strong>.</div><div class="notice-btns"><button class="btn btn-sm" data-act="hide-address-notice" data-tip="Hide this notice. It comes back only if a later version of ChannelBin has something new to say here." data-pref="{{ address_notice.pref }}" data-version="{{ address_notice.version }}">Hide</button><a class="btn btn-sm" href="{{ url_for('settings.settings', q='flask.public_url') }}">Set ChannelBin's address {{ icon('forward') }}</a></div></div>
+      <div class="notice notice-info of-addr"><div><strong>ChannelBin's address is not set.</strong> Until it is, these details use the address this page was opened on, <strong>{{ address.base }}</strong>.<div class="notice-btns"><button class="btn btn-sm" data-act="hide-address-notice" data-tip="Hide this notice. It comes back only if a later version of ChannelBin has something new to say here." data-pref="{{ address_notice.pref }}" data-version="{{ address_notice.version }}">Hide</button><a class="btn btn-sm" href="{{ url_for('settings.settings', q='flask.public_url') }}">Set ChannelBin's address {{ icon('forward') }}</a></div></div></div>
       {% elif address.state == 'localhost' %}
-      <div class="notice notice-warn notice-act of-addr"><div><strong>ChannelBin's address is not set, and this page was opened at localhost.</strong> That address only works on this computer, so an IPTV player on a TV or a phone cannot use the details below. Set ChannelBin's address to the one this computer has on your network.</div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='flask.public_url') }}">Set ChannelBin's address {{ icon('forward') }}</a></div>
+      <div class="notice notice-warn of-addr"><div><strong>ChannelBin's address is not set, and this page was opened at localhost.</strong> That address only works on this computer, so an IPTV player on a TV or a phone cannot use the details below. Set ChannelBin's address to the one this computer has on your network.<div class="notice-btns"><a class="btn btn-sm" href="{{ url_for('settings.settings', q='flask.public_url') }}">Set ChannelBin's address {{ icon('forward') }}</a></div></div></div>
       {% endif %}
       {% if proxy == 'unseen' %}
-      <div class="notice notice-warn notice-act of-addr"><div><strong>ChannelBin is behind a reverse proxy and has not been told so.</strong> This page reached it through one, so ChannelBin sees the proxy in place of each visitor: an address below says http where yours may be https, every IPTV player is listed under the proxy's address in place of its own, and a player changing channel has to wait for the channel it is leaving to let go, since ChannelBin cannot tell it is the same player. To fix all three, turn on "The web UI is behind a reverse proxy" in Settings and restart ChannelBin.</div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='flask.behind_proxy') }}">The web UI is behind a reverse proxy {{ icon('forward') }}</a></div>
+      <div class="notice notice-warn of-addr"><div><strong>ChannelBin is behind a reverse proxy and has not been told so.</strong> This page reached it through one, so ChannelBin sees the proxy in place of each visitor: an address below says http where yours may be https, every IPTV player is listed under the proxy's address in place of its own, and a player changing channel has to wait for the channel it is leaving to let go, since ChannelBin cannot tell it is the same player. To fix all three, turn on "The web UI is behind a reverse proxy" in Settings and restart ChannelBin.<div class="notice-btns"><a class="btn btn-sm" href="{{ url_for('settings.settings', q='flask.behind_proxy') }}">The web UI is behind a reverse proxy {{ icon('forward') }}</a></div></div></div>
       {% elif proxy == 'unlisted' %}
-      <div class="notice notice-warn notice-act of-addr"><div><strong>This page came through a reverse proxy that is not in "Reverse proxy addresses".</strong> ChannelBin believes a proxy only from the addresses on that list, so it sees this proxy in place of each visitor: an address below says http where yours may be https, every IPTV player that comes through it is listed under the proxy's address, and one person's wrong passwords lock out everyone who comes through it. Add the address the proxy connects from to the list in Settings and restart ChannelBin. The Test under the switch says which address that is.</div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='flask.trusted_proxies') }}">Reverse proxy addresses {{ icon('forward') }}</a></div>
+      <div class="notice notice-warn of-addr"><div><strong>This page came through a reverse proxy that is not in "Reverse proxy addresses".</strong> ChannelBin believes a proxy only from the addresses on that list, so it sees this proxy in place of each visitor: an address below says http where yours may be https, every IPTV player that comes through it is listed under the proxy's address, and one person's wrong passwords lock out everyone who comes through it. Add the address the proxy connects from to the list in Settings and restart ChannelBin. The Test under the switch says which address that is.<div class="notice-btns"><a class="btn btn-sm" href="{{ url_for('settings.settings', q='flask.trusted_proxies') }}">Reverse proxy addresses {{ icon('forward') }}</a></div></div></div>
       {% elif proxy == 'restart' %}
       <div class="notice notice-warn of-addr"><div><strong>"The web UI is behind a reverse proxy" is turned on and waits for a restart.</strong> Until ChannelBin is restarted it still sees the proxy in place of each visitor: an address below says http where yours may be https, every IPTV player is listed under the proxy's address, and a player changing channel waits for the channel it is leaving.</div></div>
       {% endif %}
@@ -107,7 +233,6 @@
           <span class="a"><button class="btn btn-sm btn-icon" data-act="reveal" aria-label="Show the password">{{ icon('reveal') }}</button><button class="btn btn-sm" data-act="copy" data-secret="{{ password_slot }}" data-label="Password">{{ icon('copy') }}Copy</button></span></div>
         </div>
         {% endfor %}
-        <p class="card-note of-conn-foot">{% if address.state == 'set' %}The address is ChannelBin's address from Settings. {% elif address_notice.hidden %}The address is the one this page was opened on, since ChannelBin's address is not set in Settings. {% endif %}This login is only for IPTV players. It is not ChannelBin's own login, and a player is never asked for that one.</p>
       </div>
       <div class="of-conn-pane" role="tabpanel" data-pane="playlist" hidden>
         <p class="card-note">For a player that takes a playlist address instead. Paste the first as the playlist and the second as the guide (EPG). Use these or the Xtream account, not both.</p>
@@ -119,287 +244,251 @@
         {% endfor %}
         </div>
         {% endfor %}
-        <p class="card-note of-conn-foot">{% if address.state == 'set' %}The address is ChannelBin's address from Settings. {% elif address_notice.hidden %}The address is the one this page was opened on, since ChannelBin's address is not set in Settings. {% endif %}Both addresses have the password inside them, so treat a copied one like the password itself.</p>
+        <p class="card-note">Both addresses have the password inside them, so treat a copied one like the password itself.</p>
       </div>
     </div>
-  </div>
+    <div class="card-foot"><span>{% if address.state == 'set' %}The address is ChannelBin's address from Settings. {% elif address_notice.hidden %}The address is the one this page was opened on, since ChannelBin's address is not set in Settings. {% endif %}These logins are for IPTV players only, never for ChannelBin itself.</span></div>
+  </section>
   {% endif %}
 
   {#- Drawn while the output is not set up too: Add a login is how it gets set up. -#}
-  <div class="card" id="of-logins" data-server="{{ public.server }}" data-password="{{ login_password }}" data-min="{{ login_streams[0] }}" data-max="{{ login_streams[1] }}">
-    <div class="card-head"><h2>Logins{% if logins %} <span class="cnt">{{ logins | length }}</span>{% endif %}</h2>
-      <div class="card-head-actions"><button class="btn btn-sm" data-act="login-add">{{ icon('add') }}Add a login</button></div></div>
-    <div class="card-body">
-      <p class="card-note">Every IPTV player logs in with one of these, yours included. Each login gets every channel on the output, or only the ones you choose with Choose channels in its row's menu, and plays from the output's accounts, or only from the ones you pick with Choose accounts. Each can be turned off, changed or deleted without touching the others. A play on a login goes through ChannelBin, even in redirect or mixed mode, so your IPTV provider's login is never sent to its player, unless you let that login play straight from your provider at home with Change. Its plays count against "IPTV players at once" as well as its own limit.</p>
-      {#- The public port (app/public_listener.py, dev/changelog/1761). -#}
-      {% if public.say == 'open' %}
-      <p class="card-note">From outside your home network they use <strong>{{ public.url }}</strong>, which your reverse proxy sends to ChannelBin's public port, {{ public.port }}. The details you copy below name that address. The public port answers only the services switched on for it in Settings, never ChannelBin's pages, and every play on it goes through ChannelBin.</p>
-      {% elif public.say == 'open-no-url' %}
-      <div class="notice notice-warn notice-act"><div><strong>The public port, {{ public.port }}, is open, but the address people outside your network use is not set.</strong> Until it is, the details you copy below name this page's address, which only works at home.</div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='public.url') }}">Set the address {{ icon('forward') }}</a></div>
-      {% elif public.say == 'failed' %}
-      <div class="notice notice-bad"><div><strong>The public port, {{ public.port }}, could not be opened:</strong> {{ public.error }}. Nothing outside your home network can reach the IPTV output until another port is set or the one in use is freed, and ChannelBin is restarted.</div></div>
-      {% elif public.say == 'waiting' %}
-      <p class="card-note">The public port is set to {{ public.set_port }} and opens when ChannelBin is restarted.</p>
-      {% elif public.say == 'not-switched' %}
-      <div class="notice notice-info notice-act"><div><strong>The IPTV output does not answer on the public port{% if public.port %}, {{ public.port }}{% endif %}.</strong> A player outside your home network cannot reach it there until "The IPTV output answers on it" is on in Settings, Integrations, Public port.</div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='integrations.output_feed.public') }}">Open the setting {{ icon('forward') }}</a></div>
-      {% elif public.say == 'no-port' %}
-      <div class="notice notice-info notice-act"><div><strong>The IPTV output is switched to answer on the public port, but no public port is set.</strong> Set one in Settings, Integrations, Public port and restart ChannelBin.</div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='public.port') }}">Set the port {{ icon('forward') }}</a></div>
-      {% elif public.say == 'unset' %}
-      <p class="card-note">To share it with people outside your home network, set a public port in Settings, Integrations, Public port, switch the IPTV output on for it and point your reverse proxy at it. Only the services you switch on answer there, never ChannelBin's pages. README.md, "Sharing ChannelBin over the internet", has the steps.</p>
+  <section class="card band-list" id="of-logins" data-server="{{ public.server }}" data-password="{{ login_password }}" data-min="{{ login_streams[0] }}" data-max="{{ login_streams[1] }}">
+    <div class="card-head"><h2>{{ icon_tile('nav-accounts', 'violet') }}Logins{% if logins %} <span class="cnt">{{ logins | length }}</span>{% endif %}</h2>
+      <div class="card-head-actions"><button class="btn btn-sm btn-primary" data-act="login-add">{{ icon('add') }}Add a login</button></div></div>
+    <p class="card-note side-note">Every IPTV player logs in with one of these. Each gets every channel and account unless you choose.</p>
+    {#- The public port (app/public_listener.py, dev/changelog/1761) and whose word it takes for a
+        player's address (app/proxy_trust.py). -#}
+    <div class="of-notes">
+    {% if public.say == 'open' %}
+    <p class="card-note">From outside your home network they use <strong>{{ public.url }}</strong>, which your reverse proxy sends to ChannelBin's public port, {{ public.port }}. The details you copy name that address. The public port answers only the services switched on for it in Settings, never ChannelBin's pages, and every play on it goes through ChannelBin.</p>
+    {% elif public.say == 'open-no-url' %}
+    <div class="notice notice-warn"><div><strong>The public port, {{ public.port }}, is open, but the address people outside your network use is not set.</strong> Until it is, the details you copy name this page's address, which only works at home.<div class="notice-btns"><a class="btn btn-sm" href="{{ url_for('settings.settings', q='public.url') }}">Set the address {{ icon('forward') }}</a></div></div></div>
+    {% elif public.say == 'failed' %}
+    <div class="notice notice-bad"><div><strong>The public port, {{ public.port }}, could not be opened:</strong> {{ public.error }}. Nothing outside your home network can reach the IPTV output until another port is set or the one in use is freed, and ChannelBin is restarted.</div></div>
+    {% elif public.say == 'waiting' %}
+    <p class="card-note">The public port is set to {{ public.set_port }} and opens when ChannelBin is restarted.</p>
+    {% elif public.say == 'not-switched' %}
+    <div class="notice notice-info"><div><strong>The IPTV output does not answer on the public port{% if public.port %}, {{ public.port }}{% endif %}.</strong> A player outside your home network cannot reach it there until "The IPTV output answers on it" is on in Settings, Integrations, Public port.<div class="notice-btns"><a class="btn btn-sm" href="{{ url_for('settings.settings', q='integrations.output_feed.public') }}">Open the setting {{ icon('forward') }}</a></div></div></div>
+    {% elif public.say == 'no-port' %}
+    <div class="notice notice-info"><div><strong>The IPTV output is switched to answer on the public port, but no public port is set.</strong> Set one in Settings, Integrations, Public port and restart ChannelBin.<div class="notice-btns"><a class="btn btn-sm" href="{{ url_for('settings.settings', q='public.port') }}">Set the port {{ icon('forward') }}</a></div></div></div>
+    {% elif public.say == 'unset' %}
+    <p class="card-note">To share it with people outside your home network, set a public port in Settings, Integrations, Public port, switch the IPTV output on for it and point your reverse proxy at it. Only the services you switch on answer there, never ChannelBin's pages. README.md, "Sharing ChannelBin over the internet", has the steps.</p>
+    {% endif %}
+    {% if public.serving %}
+    {% if public.proxy.say == 'off' %}
+    <div class="notice notice-warn"><div><strong>The public port has not been told it is behind a reverse proxy.</strong> ChannelBin sees the proxy in place of every IPTV player that comes in on it: a few wrong passwords from anyone lock everyone out, and every play is listed under the proxy's address. Turn on "The public port is behind a reverse proxy" in Settings and restart ChannelBin. The switch for the web UI's port does not cover this one.<div class="notice-btns"><a class="btn btn-sm" href="{{ url_for('settings.settings', q='public.behind_proxy') }}">Open the setting {{ icon('forward') }}</a></div></div></div>
+    {% elif public.proxy.say == 'any' %}
+    <p class="card-note">The public port believes any caller that says it is a reverse proxy, because "Reverse proxy addresses" in Settings is empty.{% if public.proxy.direct %} It has been reached straight from {{ public.proxy.direct }}, with no proxy in between: anyone who can do that can send a different made-up address with every wrong password, so the lockout below never stops them.{% endif %}{% if public.proxy.believed %} The last caller that sent a proxy's headers connected from {{ public.proxy.believed }}. If you know that is where your proxy connects from, put it on the list and only it is believed.{% endif %}</p>
+    {% elif public.proxy.say == 'listed' %}
+    <p class="card-note">The public port believes a reverse proxy only from what is in "Reverse proxy addresses" in Settings.{% if public.proxy.believed %} It last heard from one at {{ public.proxy.believed }}.{% endif %}{% if public.proxy.ignored %} In the last hour it ignored a proxy's headers from {{ public.proxy.ignored }}, which is not on the list: if that is your proxy, everyone who comes through it counts as one address, so add it.{% endif %}</p>
+    {% endif %}
+    {% endif %}
+    {% if public.alarm.active %}
+    <div class="notice notice-warn" id="of-login-alarm"><div><strong>Someone is guessing logins: {{ public.alarm.count }} wrong logins in the last minute, from {{ public.alarm.addresses }} address{{ '' if public.alarm.addresses == 1 else 'es' }}.</strong> Nobody is refused for this alone. Each address is still locked out after {{ public.lockout_tries }} wrong logins and a right login still works, so a generated password is out of reach; your own login is only as safe as the password you typed for it. It started at {{ public.alarm.first }}.</div></div>
+    {% elif public.alarm.last %}
+    <p class="card-note" id="of-login-alarm">Wrong logins came in fast enough to look like guessing ({{ public.alarm.per_minute }} or more a minute, {{ public.alarm.peak }} at most) from {{ public.alarm.first }} to {{ public.alarm.last }}. It has stopped. Nobody was refused for it alone.</p>
+    {% endif %}
+    {% if public.lockouts %}
+    <div id="of-lockouts">
+      {% for l in public.lockouts %}
+      <div class="notice notice-warn"><div><strong>{{ l.address }} is locked out until {{ l.until }}</strong> after {{ public.lockout_tries }} wrong logins: {{ l.words }}. Every request from it is refused until then, even with the right password.<div class="notice-btns"><button class="btn btn-sm tip-plain" data-act="lockout-clear" data-address="{{ l.address }}" data-tip="Lets this address try again now and forgets how many times it has been locked out, so its next lockout is the shortest one. Nobody else's lockout changes.">Let it try now</button><span class="text-muted small tip-plain" data-tip="Each lockout of one address is longer than its last: {{ public.lockout_steps }}. An address starts again at the shortest after {{ public.lockout_forget }} with no new lockout, or when ChannelBin restarts. An address ending in /64 is one home's whole range of IPv6 addresses, counted as one. An IPTV player still holding an old password does this by itself, and keeps doing it until its password is fixed.">How lockouts grow</span></div></div></div>
+      {% endfor %}
+      {% if public.lockouts_more %}
+      <div class="notice notice-warn"><div><strong>{{ public.lockouts_more }} more address{{ '' if public.lockouts_more == 1 else 'es' }} {{ 'is' if public.lockouts_more == 1 else 'are' }} locked out</strong> and not listed here: these are the {{ public.lockouts | length }} whose lockouts end soonest. The rest take their place as these end. Restarting ChannelBin ends every lockout at once.</div></div>
       {% endif %}
-      {#- Whose word the public port takes for a player's address (app/proxy_trust.py). -#}
-      {% if public.serving %}
-      {% if public.proxy.say == 'off' %}
-      <div class="notice notice-warn notice-act"><div><strong>The public port has not been told it is behind a reverse proxy.</strong> ChannelBin sees the proxy in place of every IPTV player that comes in on it: a few wrong passwords from anyone lock everyone out, and every play is listed under the proxy's address. Turn on "The public port is behind a reverse proxy" in Settings and restart ChannelBin. The switch for the web UI's port does not cover this one.</div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='public.behind_proxy') }}">Open the setting {{ icon('forward') }}</a></div>
-      {% elif public.proxy.say == 'any' %}
-      <p class="card-note">The public port believes any caller that says it is a reverse proxy, because "Reverse proxy addresses" in Settings is empty.{% if public.proxy.direct %} It has been reached straight from {{ public.proxy.direct }}, with no proxy in between: anyone who can do that can send a different made-up address with every wrong password, so the lockout below never stops them.{% endif %}{% if public.proxy.believed %} The last caller that sent a proxy's headers connected from {{ public.proxy.believed }}. If you know that is where your proxy connects from, put it on the list and only it is believed.{% endif %}</p>
-      {% elif public.proxy.say == 'listed' %}
-      <p class="card-note">The public port believes a reverse proxy only from what is in "Reverse proxy addresses" in Settings.{% if public.proxy.believed %} It last heard from one at {{ public.proxy.believed }}.{% endif %}{% if public.proxy.ignored %} In the last hour it ignored a proxy's headers from {{ public.proxy.ignored }}, which is not on the list: if that is your proxy, everyone who comes through it counts as one address, so add it.{% endif %}</p>
-      {% endif %}
-      {% endif %}
-      {% if public.alarm.active %}
-      <div class="notice notice-warn" id="of-login-alarm"><div><strong>Someone is guessing logins: {{ public.alarm.count }} wrong logins in the last minute, from {{ public.alarm.addresses }} address{{ '' if public.alarm.addresses == 1 else 'es' }}.</strong> Nobody is refused for this alone. Each address is still locked out after {{ public.lockout_tries }} wrong logins and a right login still works, so a generated password is out of reach; your own login is only as safe as the password you typed for it. It started at {{ public.alarm.first }}.</div></div>
-      {% elif public.alarm.last %}
-      <p class="card-note" id="of-login-alarm">Wrong logins came in fast enough to look like guessing ({{ public.alarm.per_minute }} or more a minute, {{ public.alarm.peak }} at most) from {{ public.alarm.first }} to {{ public.alarm.last }}. It has stopped. Nobody was refused for it alone.</p>
-      {% endif %}
-      {% if public.lockouts %}
-      <div id="of-lockouts">
-        {% for l in public.lockouts %}
-        <div class="notice notice-warn notice-act"><div><strong>{{ l.address }} is locked out until {{ l.until }}</strong> after {{ public.lockout_tries }} wrong logins: {{ l.words }}. Every request from it is refused until then, even with the right password.</div><button class="btn btn-sm" data-act="lockout-clear" data-address="{{ l.address }}" data-tip="Lets this address try again now and forgets how many times it has been locked out, so its next lockout is the shortest one. Nobody else's lockout changes.">Let it try now</button></div>
+    </div>
+    {% endif %}
+    </div>
+    {% if logins %}
+    <div class="table-scroll"><table class="tbl pcard">
+      <thead><tr><th>Name</th><th>Username</th><th>Password</th><th class="tip-plain" data-tip="How many channels this login may play at once, and how many it is playing now.">Streams</th><th class="tip-plain" data-tip="How long this login has watched, and when it last did.">Watched</th><th class="tip-plain" data-tip="The channels its IPTV player lists. Choose them with Choose channels in the row's menu.">Channels</th><th class="tip-plain" data-tip="The IPTV accounts its plays come from. Choose them with Choose accounts in the row's menu.">Accounts</th><th>On</th><th></th></tr></thead>
+      <tbody>
+        {% for l in logins %}
+        <tr{{ ' class="of-off"' | safe if not l.on else '' }} {{ login_data(l) }}>
+          <td class="pc-main rl-prog"><span class="t row-name">{{ l.name }}</span>{% if l.provider_direct %}<span class="s tip-plain" data-tip="In redirect and mixed mode its IPTV player at home is sent straight to your IPTV provider, which hands it your provider login. On the public port it is always played through ChannelBin.">Plays straight from your provider at home</span>{% endif %}{% if l.full_refusals %}<span class="s tip-plain" data-tip="When a play is refused, its IPTV player at home is told the whole reason, which can name your pages, settings and folders. On the public port it is told only what kind of refusal it is.">Told the whole reason at home</span>{% endif %}{% if l.own_arrangement %}<span class="s tip-plain" data-tip="Some channel names, categories or orders are this login's own. See them with Arrange for this login in the row's menu.">Arranged its own way</span>{% endif %}
+            <span class="s pc-only">{{ l.username }} · <span class="of-pw"><span data-secret-text="{password}">{{ mask }}</span> <button class="btn btn-sm btn-icon" data-act="login-reveal" aria-label="Show the password">{{ icon('reveal') }}</button></span></span>
+            <span class="s pc-only">{% if l.playing %}{{ l.playing }} of {{ l.max_streams }} playing{% else %}Up to {{ l.max_streams }} at once{% endif %} · {{ l.watched_text }} · {{ l.last_text }}</span></td>
+          <td>{{ l.username }}</td>
+          <td><span class="of-pw"><span data-secret-text="{password}">{{ mask }}</span> <button class="btn btn-sm btn-icon" data-act="login-reveal" aria-label="Show the password">{{ icon('reveal') }}</button></span></td>
+          <td>{% if l.playing %}{{ l.playing }} of {{ l.max_streams }} playing{% else %}Up to {{ l.max_streams }}{% endif %}</td>
+          <td class="rl-prog"><span class="t tip-plain" data-tip="How long its plays through ChannelBin have run since {{ l.watched_since }}, waiting screens included. Two plays at once each count. A play sent straight to your IPTV provider counts only as a tune-in, since ChannelBin never sees it stop.">{{ l.watched_text }}</span><span class="s{{ ' tip-plain' if l.last_tip else '' }}"{% if l.last_tip %} data-tip="{{ l.last_tip }}"{% endif %}>{{ l.last_text }}</span></td>
+          <td class="rl-prog">{% if l.everything %}<span class="t tip-plain" data-tip="Every channel on the output, and any added to it later.">Everything</span>{% elif l.left_out %}<span class="t tip-plain" data-tip="Every channel on the output, and any added to it later, except the {{ l.left_out }} left out for this login.">Everything but {{ l.left_out }}</span>{% else %}<span class="t">{{ l.channels_text }}</span>{% if l.channels_off %}<span class="s text-warning tip-plain" data-tip="Picked for this login, but not on the output right now, so its IPTV player does not list them. They come back by themselves when the output offers them again.">{{ l.channels_off }} more picked, not on the output now</span>{% endif %}{% if l.channels_off_accounts %}<span class="s text-warning tip-plain" data-tip="Picked for this login, but on an account that is not one of its own, or a picture-in-picture channel, whose pictures come from the output's accounts. Its IPTV player does not list them.">{{ l.channels_off_accounts }} more picked, not on its accounts</span>{% endif %}{% endif %}</td>
+          <td class="rl-prog">{% if l.own_accounts %}<span class="t">{{ l.accounts_text }}</span>{% if l.accounts_gone_text %}<span class="s text-warning tip-plain" data-tip="Picked for this login, but deleted since. Choose its accounts again to tidy the list.">{{ l.accounts_gone_text }}</span>{% endif %}{% else %}<span class="t tip-plain" data-tip="The accounts switched on under Accounts it plays from, on the Overview tab, and whatever that list becomes later.">Same as the output</span>{% endif %}</td>
+          <td class="pc-chips of-sw">{{ switch('login-on', l.id, l.on, 'Let ' ~ l.name ~ ' log in') }}</td>
+          <td class="pc-menu row-menu">{{ login_menu(l) }}</td>
+        </tr>
         {% endfor %}
-        {% if public.lockouts_more %}
-        <div class="notice notice-warn"><div><strong>{{ public.lockouts_more }} more address{{ '' if public.lockouts_more == 1 else 'es' }} {{ 'is' if public.lockouts_more == 1 else 'are' }} locked out</strong> and not listed here: these are the {{ public.lockouts | length }} whose lockouts end soonest. The rest take their place as these end. Restarting ChannelBin ends every lockout at once.</div></div>
-        {% endif %}
-        <p class="card-note">Each lockout of one address is longer than its last: {{ public.lockout_steps }}. An address starts again at the shortest after {{ public.lockout_forget }} with no new lockout, or when ChannelBin restarts. An address ending in /64 is one home's whole range of IPv6 addresses, counted as one. An IPTV player still holding an old password does this by itself, and keeps doing it until its password is fixed.</p>
-      </div>
-      {% endif %}
-      {% if logins %}
-      <div class="table-scroll"><table class="tbl tbl-cards rl-tbl">
-        <thead><tr><th>Name</th><th>Username</th><th>Password</th><th class="tip-plain" data-tip="How many channels this login may play at once, and how many it is playing now.">Streams</th><th class="tip-plain" data-tip="How long this login has watched, and when it last did.">Watched</th><th class="tip-plain" data-tip="The channels its IPTV player lists. Choose them with Choose channels in the row's menu.">Channels</th><th class="tip-plain" data-tip="The IPTV accounts its plays come from. Choose them with Choose accounts in the row's menu.">Accounts</th><th>On</th><th></th></tr></thead>
-        <tbody>
-          {% for l in logins %}
-          <tr{{ ' class="of-off"' | safe if not l.on else '' }} data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" data-streams="{{ l.max_streams }}" data-playing="{{ l.playing }}" data-direct="{{ '1' if l.provider_direct else '' }}" data-whole="{{ '1' if l.full_refusals else '' }}" data-arranged="{{ '1' if l.own_arrangement else '' }}">
-            <td data-label="Name" class="rl-prog"><span class="t">{{ l.name }}</span>{% if l.provider_direct %}<span class="s tip-plain" data-tip="In redirect and mixed mode its IPTV player at home is sent straight to your IPTV provider, which hands it your provider login. On the public port it is always played through ChannelBin.">Plays straight from your provider at home</span>{% endif %}{% if l.full_refusals %}<span class="s tip-plain" data-tip="When a play is refused, its IPTV player at home is told the whole reason, which can name your pages, settings and folders. On the public port it is told only what kind of refusal it is.">Told the whole reason at home</span>{% endif %}{% if l.own_arrangement %}<span class="s tip-plain" data-tip="Some channel names, categories or orders are this login's own. See them with Arrange for this login in the row's menu.">Arranged its own way</span>{% endif %}</td>
-            <td data-label="Username">{{ l.username }}</td>
-            <td data-label="Password"><span data-secret-text="{password}">{{ mask }}</span> <button class="btn btn-sm btn-icon" data-act="login-reveal" aria-label="Show the password">{{ icon('reveal') }}</button></td>
-            <td data-label="Streams">{% if l.playing %}{{ l.playing }} of {{ l.max_streams }} playing{% else %}Up to {{ l.max_streams }}{% endif %}</td>
-            <td data-label="Watched" class="rl-prog"><span class="t tip-plain" data-tip="How long its plays through ChannelBin have run since {{ l.watched_since }}, waiting screens included. Two plays at once each count. A play sent straight to your IPTV provider counts only as a tune-in, since ChannelBin never sees it stop.">{{ l.watched_text }}</span><span class="s{{ ' tip-plain' if l.last_tip else '' }}"{% if l.last_tip %} data-tip="{{ l.last_tip }}"{% endif %}>{{ l.last_text }}</span></td>
-            <td data-label="Channels" class="rl-prog">{% if l.everything %}<span class="t tip-plain" data-tip="Every channel on the output, and any added to it later.">Everything</span>{% elif l.left_out %}<span class="t tip-plain" data-tip="Every channel on the output, and any added to it later, except the {{ l.left_out }} left out for this login.">Everything but {{ l.left_out }}</span>{% else %}<span class="t">{{ l.channels_text }}</span>{% if l.channels_off %}<span class="s text-warning tip-plain" data-tip="Picked for this login, but not on the output right now, so its IPTV player does not list them. They come back by themselves when the output offers them again.">{{ l.channels_off }} more picked, not on the output now</span>{% endif %}{% if l.channels_off_accounts %}<span class="s text-warning tip-plain" data-tip="Picked for this login, but on an account that is not one of its own, or a picture-in-picture channel, whose pictures come from the output's accounts. Its IPTV player does not list them.">{{ l.channels_off_accounts }} more picked, not on its accounts</span>{% endif %}{% endif %}</td>
-            <td data-label="Accounts" class="rl-prog">{% if l.own_accounts %}<span class="t">{{ l.accounts_text }}</span>{% if l.accounts_gone_text %}<span class="s text-warning tip-plain" data-tip="Picked for this login, but deleted since. Choose its accounts again to tidy the list.">{{ l.accounts_gone_text }}</span>{% endif %}{% else %}<span class="t tip-plain" data-tip="The accounts switched on in the Accounts card below, and whatever that list becomes later.">Same as the output</span>{% endif %}</td>
-            <td data-label="On" class="of-sw">{{ switch('login-on', l.id, l.on, 'Let ' ~ l.name ~ ' log in') }}</td>
-            <td data-label="" class="sp-kebab"><span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-              <div class="menu pop-left">
-                <button class="menu-item" data-act="login-copy">Copy the details to send</button>
-                <button class="menu-item" data-act="login-edit">Change</button>
-                <button class="menu-item" data-act="login-channels">Choose channels</button>
-                <button class="menu-item" data-act="login-accounts">Choose accounts</button>
-                <a class="menu-item" href="{{ url_for('iptv_output.arrange_page', login=l.id) }}">Arrange for this login {{ icon('forward') }}</a>
-                <button class="menu-item danger" data-act="login-delete">Delete</button>
-              </div></span></td>
-          </tr>
-          {% endfor %}
-        </tbody></table></div>
-      {% else %}
-      <p class="card-note">None yet. Add one for each person who will use the IPTV output, yourself included.</p>
-      {% endif %}
-    </div>
-  </div>
+      </tbody></table></div>
+    {% else %}
+    <div class="empty-state">{{ icon_tile('nav-accounts', 'violet') }}<p><strong>No logins yet</strong></p><p class="text-muted small">Add one for each person who will use the IPTV output, yourself included. After that the output can be turned on.</p></div>
+    {% endif %}
+  </section>
+</div>
 
+{#- ---- Picture-in-picture ------------------------------------------------------------------ -#}
+<div data-tab-panel="pip"{{ ' hidden' if tab != 'pip' }}>
+  <section class="card band-list{{ ' of-inert' if dormant else '' }}" id="of-pip"{{ ' inert' if dormant else '' }}>
+    <div class="card-head"><h2>{{ icon_tile('pip', 'violet') }}Picture-in-picture channels{% if pips %} <span class="cnt">{{ pips | length }}</span>{% endif %}</h2>
+      <div class="card-head-actions"><button class="btn btn-sm btn-primary" data-act="pip-add">{{ icon('add') }}Create a PiP channel</button></div></div>
+    <p class="card-note side-note">Each is a channel an IPTV player sees, showing two pictures at once: a game, a channel or a channel group, or a search for channels by name. Your IPTV player keeps the channels it was given, so one with nothing set up stays on it and says so on the TV.</p>
+    {% if pip_gpu_why %}<div class="of-notes"><div class="notice notice-warn"><div><strong>These channels play their big picture alone right now, with no small picture.</strong> Two pictures are combined only on a GPU, and that is not working here: {{ pip_gpu_why }} <a href="{{ url_for('system.readiness_page') }}">Readiness</a> has the check, under "The GPU can combine two pictures".</div></div></div>
+    {% endif %}
+    {% if pips %}
+    <div class="table-scroll"><table class="tbl pcard">
+      <thead><tr><th class="tip-plain" data-tip="The channel number the IPTV player shows. A swapped copy is the number after it.">#</th><th>Channel</th><th>Big picture</th><th>Small picture</th><th class="tip-plain" data-tip="A second channel, right after this one, with the two pictures the other way around.">Swapped copy</th><th></th></tr></thead>
+      <tbody>
+        {% for p in pips %}
+        <tr{{ ' class="of-off"' | safe if not p.on else '' }} data-pip="{{ p.id }}" data-name="{{ p.name }}" data-twin="{{ p.twin_name }}" data-set="{{ 1 if p.set else 0 }}" data-watching="{{ p.watching }}" data-spec="{{ p.spec | tojson | forceescape }}">
+          <td class="of-num">{{ p.num }}{% if p.swapped_copy %}<br><span class="tip-plain" data-tip="{{ p.twin_name }}">{{ p.twin_num }}</span>{% endif %}</td>
+          <td class="pc-main"><div class="pip-ch"><div class="pip-thumb">
+              <div class="pip-tv"><div class="pip-pane{{ ' pip-half' if p.side else '' }}"{% if p.main_box %} style="{{ p.main_box }}"{% endif %}><div class="pip-ph"><div class="pip-ph-t"{% if p.big %} title="{{ p.big.title }}"{% endif %}>{{ p.big.short if p.big else 'Not chosen yet' }}</div></div></div><div class="pip-pane pip-inset{{ ' pip-half' if p.side else '' }}" style="{{ p.inset_box }}"><div class="pip-ph pip-ph-small"><div class="pip-ph-t"{% if p.small %} title="{{ p.small.title }}"{% endif %}>{{ p.small.short if p.small else 'Not chosen yet' }}</div></div></div></div></div>
+            <div class="rl-prog"><span class="t row-name">{{ p.name }}</span><span class="s">{{ p.sub }}</span>{% if p.watching %}<span class="s">{{ p.watching }} IPTV player{{ ' is' if p.watching == 1 else 's are' }} watching it</span>{% endif %}
+              <span class="s pc-only">Channel {{ p.num }}{% if p.swapped_copy %} and {{ p.twin_num }}{% endif %} · {% if p.big %}{{ p.big.title }}{% if p.small %} with {{ p.small.title }}{% endif %}{% else %}Nothing set up{% endif %}</span></div></div></td>
+          {% for d in (p.big, p.small) %}
+          <td class="rl-prog">{% if d %}<span class="t{{ ' text-warning' if d.gone else '' }}">{{ d.title }}</span><span class="s">{{ d.sub }}</span>{% else %}<span class="sp-none">Nothing set up</span>{% endif %}</td>
+          {% endfor %}
+          <td class="pc-chips of-sw">{{ switch('pip-twin', p.id, p.swapped_copy, 'Also offer ' ~ p.name ~ ' swapped', not p.set, ('Also offer ' ~ p.twin_name ~ ', right after it, with the small picture big.') if p.set else 'Set it up first.') }}</td>
+          <td class="pc-menu row-menu"><span class="pip-acts">
+            {% if p.set %}{{ preview_btn(p.name, feed=p.feed_id) }}{% else %}<button class="btn btn-sm btn-primary" data-act="pip-setup">Set up</button>{% endif %}
+            <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ p.name }}">{{ icon('more') }}</button>
+            <div class="menu pop-left">
+              <button class="menu-item" data-act="pip-setup">{{ 'Change' if p.set else 'Set up' }}</button>
+              <button class="menu-item" data-act="pip-swap"{{ '' if p.set else ' disabled' }}>Swap the two pictures</button>
+              <button class="menu-item" data-act="pip-clear"{{ '' if p.set else ' disabled' }}>Clear</button>
+              <button class="menu-item danger" data-act="pip-remove">Remove from the output</button>
+            </div></span></span></td>
+        </tr>
+        {% endfor %}
+      </tbody></table></div>
+    {% else %}
+    <div class="empty-state">{{ icon_tile('pip', 'violet') }}<p><strong>None yet</strong></p><p class="text-muted small">Create a PiP channel to make the first one: a game or a channel big, and another small in a corner or side by side.</p></div>
+    {% endif %}
+  </section>
+</div>
+
+{#- ---- Activity ---------------------------------------------------------------------------- -#}
+<div data-tab-panel="activity"{{ ' hidden' if tab != 'activity' }}>
   {% if is_on %}
-  <div class="card" id="of-watching">
-    <div class="card-head"><h2>Watching now{% if watching %} <span class="cnt">{{ watching | length }}</span>{% endif %}</h2></div>
-    <div class="card-body">
-      {% if redirect %}
-      <p class="card-note">In redirect mode an IPTV player on a login that plays straight from your provider is sent to your IPTV provider, so ChannelBin sees each time it tunes in and never when it stops, and cannot say whether it is still watching. Those tune-ins are under Recent plays.{% if watching %} The plays it can see are listed here: its own pictures (a sports channel's waiting screen or an Up next channel), and plays on every other login and on the public port, which always go through ChannelBin.{% endif %}</p>
-      {% elif mixed %}
-      <p class="card-note">In mixed mode channel groups, sports channels, Up next channels and every play on a login that does not play straight from your provider go through ChannelBin, and those are listed here. Any other channel on a login that does plays straight from your IPTV provider, so ChannelBin sees it tune in and never sees it stop. Those tune-ins are under Recent plays.</p>
+  <section class="card band-list" id="of-watching-all">
+    <div class="card-head"><h2>{{ icon_tile('play', 'green') }}Watching now{% if watching %} <span class="cnt">{{ watching | length }}</span>{% endif %}</h2></div>
+    {% if redirect %}
+    <p class="card-note side-note">In redirect mode an IPTV player on a login that plays straight from your provider is sent to your IPTV provider, so ChannelBin sees each time it tunes in and never when it stops, and cannot say whether it is still watching. Those tune-ins are under Every play.{% if watching %} The plays it can see are listed here: its own pictures (a sports channel's waiting screen or an Up next channel), and plays on every other login and on the public port, which always go through ChannelBin.{% endif %}</p>
+    {% elif mixed %}
+    <p class="card-note side-note">In mixed mode only plays through ChannelBin are listed here. A channel that plays straight from your IPTV provider is a tune-in under Every play.</p>
+    {% endif %}
+    {% if watching %}
+    <div class="table-scroll"><table class="tbl pcard">
+      <thead><tr><th>Channel</th><th>IPTV player</th><th class="tip-plain" data-tip="What your TV Guide lists on that channel right now.">Program</th><th>Playing from</th><th>Status</th><th class="num">For</th><th class="num">Sent</th><th></th></tr></thead>
+      <tbody>
+        {% for s in watching %}
+        <tr>
+          <td class="pc-main rl-prog"><div class="of-ch">{{ logo_tile(s.lead.logo_url, s.lead.initials, 'sm') }}<div>{% if s.row_url %}<a class="t name-link row-name" href="{{ s.row_url }}">{{ s.name }}</a>{% else %}<span class="t row-name">{{ s.name }}</span>{% endif %}<span class="s">{{ s.kind_text }}</span>
+            <span class="s pc-only">{{ s.client }}{% if s.login %} · Login {{ s.login }}{% endif %} · {{ '-' if s.starting else s.elapsed }} · {{ s.sent }}</span></div></div></td>
+          <td class="rl-when rl-where"><span class="day">{{ s.client }}</span>{% if s.login %}<span class="via">Login {{ s.login }}</span>{% endif %}</td>
+          <td class="rl-prog">{% if s.showing %}<span class="t">The coming games</span>{% elif s.pip %}<span class="t">{{ s.pip.big }}</span><span class="s">and {{ s.pip.small }}</span>{% elif s.on_card %}<span class="t">Nothing set up</span>{% elif s.waiting %}<span class="t">{{ s.waiting_text }}</span>{% elif s.program %}<span class="t">{{ s.program }}</span>{% if s.program_times %}<span class="s">{{ s.program_times }}</span>{% endif %}{% else %}<span class="sp-none">No listing in the guide right now</span>{% endif %}</td>
+          <td class="rl-prog of-plays">{% if s.showing %}<span class="t">The Up next picture</span><span class="s tip-plain" data-tip="ChannelBin's own picture of the coming games. It uses no connection to your IPTV provider and is not counted against &quot;IPTV players at once&quot;.">Not counted against the limit</span>{% elif s.on_card %}<span class="t">Its card{% if s.card_text %}: {{ s.card_text }}{% endif %}</span><span class="s tip-plain" data-tip="ChannelBin's own picture saying why nothing is playing. It uses no connection to your IPTV provider and is not counted against &quot;IPTV players at once&quot;. When its picture can play, it comes on here by itself.">Not counted against the limit</span>{% elif s.waiting %}<span class="t">The waiting screen</span><span class="s tip-plain" data-tip="ChannelBin's own picture of what is on next. It uses no connection to your IPTV provider and is not counted against &quot;IPTV players at once&quot;.{% if redirect %} In redirect mode it stops when the game comes on, and the player tunes in again to watch it.{% else %} The game starts here by itself when it comes on.{% endif %}">Not counted against the limit</span>{% elif s.pip_live %}{% for w in s.pip_live %}<span class="s{{ ' text-warning' if w.warn else '' }}"><span class="pip-k">{{ w.label }}</span>{% if w.channel %}<a class="name-link" href="{{ w.channel.url }}">{{ w.channel.name }}</a>{{ acct(w.account) }}{% else %}{{ w.text }}{% endif %}</span>{% endfor %}{% else %}{% if s.pip %}<span class="pip-k">Big</span>{% endif %}<a class="name-link" href="{{ s.channel_url }}">{{ s.channel_name }}</a>{{ acct(s.account) }}{% if s.pip %}<span class="s text-warning"><span class="pip-k">Small</span>Off, so the big picture plays alone. {{ s.combine_off }}</span>{% endif %}{% endif %}{% if s.from_screen %}<span class="s">{{ s.from_screen }}</span>{% endif %}{% if s.moves %}<span class="s tip-plain" data-tip="{{ s.moves_tip }}">Moved to another channel {{ s.moves_text }}</span>{% endif %}{% if s.notes %}<span class="s text-warning">{{ s.notes }}</span>{% endif %}{% if s.reserve_note %}<span class="s text-warning">{{ s.reserve_note }}</span>{% endif %}</td>
+          <td class="pc-chips">{{ play_status(s) }}</td>
+          <td class="num">{{ '-' if s.starting else s.elapsed }}</td>
+          <td class="num">{{ s.sent }}</td>
+          <td class="pc-menu row-menu">{{ play_menu(s) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody></table></div>
+    {% elif not redirect %}
+    <p class="card-note side-empty">{% if mixed %}No IPTV player is watching a channel group or a sports channel. One shows up here the moment it plays one.{% else %}No IPTV player is watching. One shows up here the moment it plays a channel.{% endif %}</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <section class="card band-list" id="of-recent">
+    <div class="card-head"><h2>{{ icon_tile('time', 'teal') }}Every play in {{ recent.days }} days{% if recent.total %} <span class="cnt">{{ recent.total }}</span>{% endif %}</h2></div>
+    <p class="card-note side-note">Newest first. A play a player keeps asking for is one line with a count.</p>
+    <div class="toolbar list-bar"><div class="rl-filter">
+      {% for c in recent.chips %}<a class="chip{{ ' active' if c.key == recent.picked else '' }}" href="{{ c.url }}" data-hist="{{ c.key }}">{{ c.label }}<span class="chip-n">{{ c.n }}</span></a>{% endfor %}
+    </div></div>
+    {% if recent.lines %}
+    <div class="table-scroll"><table class="tbl pcard">
+      <thead><tr><th>Channel</th><th>Status</th><th>When</th><th>Login</th><th>Player address</th></tr></thead>
+      <tbody>
+        {% for p in recent.lines %}
+        <tr>
+          <td class="pc-main rl-prog of-plays"><div class="of-ch">{{ logo_tile(p.lead.logo_url, p.lead.initials, 'sm') }}<div><span class="t row-name">{{ p.name }}</span><span class="s">{{ p.text }}{% if p.text and (p.played or p.detail) %} · {% endif %}{% if p.played %}{{ p.played.lead }} {% if p.played.channel.url %}<a class="name-link" href="{{ p.played.channel.url }}">{{ p.played.channel.name }}</a>{% else %}<span>{{ p.played.channel.name }}</span>{% endif %}{{ acct(p.played.account) }}{{ p.played.tail }}{% else %}{{ p.detail }}{% endif %}</span>
+            <span class="s pc-only">{{ p.when }}{% if p.login %} · {{ p.login }}{% endif %} · {{ p.client }}</span></div></div></td>
+          <td class="pc-chips"><span class="badge {{ p.badge[0] }}">{{ p.badge[1] }}</span></td>
+          <td class="nowrap">{{ p.when }}</td>
+          <td>{% if p.login %}{{ p.login }}{% else %}<span class="sp-none">-</span>{% endif %}</td>
+          <td class="nowrap">{{ p.client }}</td>
+        </tr>
+        {% endfor %}
+      </tbody></table></div>
+    {% else %}
+    <div class="empty-state">{{ icon_tile('time', 'teal') }}<p><strong>Nothing yet</strong></p><p class="text-muted small">A play shows up here when it ends or is refused.</p></div>
+    {% endif %}
+    {% if recent.pager %}
+    <div class="card-foot"><span>{{ recent.pager.text }}</span><span class="of-pager">
+      {% if recent.pager.newer %}<a class="btn btn-sm" href="{{ recent.pager.newer }}" data-hist-more>{{ icon('back') }}Newer</a>{% else %}<button class="btn btn-sm" disabled>{{ icon('back') }}Newer</button>{% endif %}
+      {% if recent.pager.older %}<a class="btn btn-sm" href="{{ recent.pager.older }}" data-hist-more>Older{{ icon('forward') }}</a>{% else %}<button class="btn btn-sm" disabled>Older{{ icon('forward') }}</button>{% endif %}
+    </span></div>
+    {% endif %}
+  </section>
+</div>
+
+{#- ---- Settings ---------------------------------------------------------------------------- -#}
+<div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
+<section class="card setlist" id="of-settings" data-view="{{ settings_view }}" data-tier-pref="{{ settings_view_pref }}">
+  <div class="card-head"><h2>{{ icon_tile('nav-settings', 'blue') }}Output settings</h2></div>
+  <p class="card-note">The same settings as on the Settings page. A change made here or there is the same change, and it is saved as you make it.</p>
+  <div class="set-note" id="of-tierbar"></div>
+  <div class="set-block">
+    <div class="band"><span class="band-name">The output</span></div>
+    <div class="card-settings">
+      {% call field_shell('integrations.output_feed.enabled', 'The IPTV output', 'On, an IPTV player can log in with one of your logins and play. Off, none can connect, and the channels, the accounts and these settings are kept as they are.', tier='basic') %}{{ switch('power-switch', 0, is_on, 'The IPTV output is on', needs_login, 'Add a login first, on the Logins tab.' if needs_login else '') }}{% endcall %}
+      {% call field_shell('integrations.output_feed.mode', 'How the IPTV player gets the stream', mode_help, tier='basic') %}
+      <select data-setting-path="integrations.output_feed.mode" data-label="How the IPTV player gets the stream" aria-label="How the IPTV player gets the stream">{% for value, label in modes %}<option value="{{ value }}"{{ ' selected' if value == mode else '' }}>{{ label }}</option>{% endfor %}</select>
+      {% endcall %}
+      {% if relays_some %}
+      {{ number_setting('max_viewers', 'IPTV players at once', 'One more than this is refused, and the refusal says so. ' ~ ('In mixed mode only plays through ChannelBin count: a channel sent straight to your IPTV provider is never seen. ' if mixed else '') ~ ('In redirect mode only plays through ChannelBin count: those on a login that does not play straight from your provider, and every play on the public port. ' if redirect else '') ~ 'A player on a sports channel\'s waiting screen is not counted until its game comes on, and one on an Up next channel is not counted at all.', 'basic') }}
       {% endif %}
-      {% if watching %}
-      <div class="table-scroll"><table class="tbl tbl-cards rl-tbl">
-        <thead><tr><th>IPTV player</th><th>Channel</th><th class="tip-plain" data-tip="What your TV Guide lists on that channel right now.">Program</th><th>Playing from</th><th>Status</th><th class="num">For</th><th class="num">Sent</th><th></th></tr></thead>
-        <tbody>
-          {% for s in watching %}
-          <tr>
-            <td data-label="IPTV player" class="rl-when rl-where"><span class="day">{{ s.client }}</span>{% if s.login %}<span class="via">Login {{ s.login }}</span>{% endif %}</td>
-            <td data-label="Channel" class="rl-prog">{% if s.row_url %}<a class="t name-link" href="{{ s.row_url }}">{{ s.name }}</a>{% else %}<span class="t">{{ s.name }}</span>{% endif %}<span class="s">{{ s.kind_text }}</span></td>
-            <td data-label="Program" class="rl-prog">{% if s.showing %}<span class="t">The coming games</span>{% elif s.pip %}<span class="t">{{ s.pip.big }}</span><span class="s">and {{ s.pip.small }}</span>{% elif s.on_card %}<span class="t">Nothing set up</span>{% elif s.waiting %}<span class="t">{{ s.waiting_text }}</span>{% elif s.program %}<span class="t">{{ s.program }}</span>{% if s.program_times %}<span class="s">{{ s.program_times }}</span>{% endif %}{% else %}<span class="sp-none">No listing in the guide right now</span>{% endif %}</td>
-            <td data-label="Playing from" class="rl-prog of-plays">{% if s.showing %}<span class="t">The Up next picture</span><span class="s tip-plain" data-tip="ChannelBin's own picture of the coming games. It uses no connection to your IPTV provider and is not counted against &quot;IPTV players at once&quot;.">Not counted against the limit</span>{% elif s.on_card %}<span class="t">Its card{% if s.card_text %}: {{ s.card_text }}{% endif %}</span><span class="s tip-plain" data-tip="ChannelBin's own picture saying why nothing is playing. It uses no connection to your IPTV provider and is not counted against &quot;IPTV players at once&quot;. When its picture can play, it comes on here by itself.">Not counted against the limit</span>{% elif s.waiting %}<span class="t">The waiting screen</span><span class="s tip-plain" data-tip="ChannelBin's own picture of what is on next. It uses no connection to your IPTV provider and is not counted against &quot;IPTV players at once&quot;.{% if redirect %} In redirect mode it stops when the game comes on, and the player tunes in again to watch it.{% else %} The game starts here by itself when it comes on.{% endif %}">Not counted against the limit</span>{% elif s.pip_live %}{% for w in s.pip_live %}<span class="s{{ ' text-warning' if w.warn else '' }}"><span class="pip-k">{{ w.label }}</span>{% if w.channel %}<a class="name-link" href="{{ w.channel.url }}">{{ w.channel.name }}</a>{{ acct(w.account) }}{% else %}{{ w.text }}{% endif %}</span>{% endfor %}{% else %}{% if s.pip %}<span class="pip-k">Big</span>{% endif %}<a class="name-link" href="{{ s.channel_url }}">{{ s.channel_name }}</a>{{ acct(s.account) }}{% if s.pip %}<span class="s text-warning"><span class="pip-k">Small</span>Off, so the big picture plays alone. {{ s.combine_off }}</span>{% endif %}{% endif %}{% if s.from_screen %}<span class="s">{{ s.from_screen }}</span>{% endif %}{% if s.moves %}<span class="s tip-plain" data-tip="{{ s.moves_tip }}">Moved to another channel {{ s.moves_text }}</span>{% endif %}{% if s.notes %}<span class="s text-warning">{{ s.notes }}</span>{% endif %}{% if s.reserve_note %}<span class="s text-warning">{{ s.reserve_note }}</span>{% endif %}</td>
-            <td data-label="Status">{% if s.starting %}<span class="badge b-sched tip-plain" data-tip="The stream has been asked for and nothing has reached the IPTV player yet.">Connecting</span>{% elif s.showing %}<span class="badge b-running tip-plain" data-tip="An Up next channel: ChannelBin's own picture of the coming games.">Up next</span>{% elif s.on_card %}<span class="badge b-sched tip-plain" data-tip="The picture-in-picture channel has nothing to play right now, so the IPTV player is shown a card saying why.">Card</span>{% elif s.waiting %}<span class="badge b-sched tip-plain" data-tip="The sports channel has no game to play right now, so the IPTV player is shown what is on next.">Waiting screen</span>{% else %}<span class="badge b-running"><span class="pulse"></span>Watching</span>{% endif %}</td>
-            <td data-label="For" class="num">{{ '-' if s.starting else s.elapsed }}</td>
-            <td data-label="Sent" class="num">{{ s.sent }}</td>
-            <td data-label="" class="sp-kebab"><span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-              <div class="menu pop-left">{% if s.move_offered %}<button class="menu-item" data-act="move-play" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}" data-channel="{{ s.channel_name }}">Move to another channel</button>{% elif s.move_why %}<button class="menu-item" disabled>{{ s.move_why }}</button>{% endif %}<button class="menu-item danger" data-act="stop" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}">Stop this play</button></div></span></td>
-          </tr>
-          {% endfor %}
-        </tbody></table></div>
-      {% elif not redirect %}
-      <p class="card-note">{% if mixed %}No IPTV player is watching a channel group or a sports channel. One shows up here the moment it plays one.{% else %}No IPTV player is watching. One shows up here the moment it plays a channel.{% endif %}</p>
-      {% endif %}
+      {{ number_setting('xmltv_days', 'Days of guide it sends', 'How far ahead the guide the IPTV player downloads reaches.', 'advanced') }}
+    </div>
+  </div>
+  <div class="set-block" data-tier="advanced">
+    <div class="band"><span class="band-name">Sports channels</span></div>
+    <div class="card-settings">
+      {{ number_setting('sports_before_minutes', 'Sports channels: start early by (minutes)', 'A sports channel plays the channel listing its game this long before the listing starts, so tuning in early gets the pregame show. A game no guide lists, played from a channel whose name mentions it, starts this long before the time that name gives. 0 starts at the listing.', 'advanced') }}
+      {{ number_setting('sports_after_minutes', 'Sports channels: keep playing after (minutes)', 'And this long after the listing ends, because games run long. A game played from a channel\'s name has no listing to run past, so it stops where a recording of it would. 0 stops at the listing\'s end. A play already running is never cut, even when its channel fails and it moves to another one carrying the game.', 'advanced') }}
+      {% call field_shell('integrations.output_feed.sports_logos', 'Sports channels: team and league badges as icons', 'A team\'s sports channel shows the team\'s badge and a league\'s numbered channels the league\'s, from TheSportsDB, so an IPTV player\'s list tells them apart at a glance. Until a badge is downloaded the channel shows ChannelBin\'s icon, and the Up next and picture-in-picture channels always do. An IPTV player picks up a changed icon when it next reloads its channel list.', tier='advanced') %}<label class="switch"><input type="checkbox" data-setting-path="integrations.output_feed.sports_logos" data-label="Sports channels: team and league badges as icons" aria-label="Sports channels: team and league badges as icons"{{ ' checked' if sports_logos else '' }}><span class="knob"></span></label>{% endcall %}
+    </div>
+  </div>
+  {% if relays_some %}
+  <div class="set-block" data-tier="advanced">
+    <div class="band"><span class="band-name">Playing through ChannelBin</span></div>
+    <div class="card-settings">
+      {{ number_setting('reserve_seconds', 'Seconds behind live', 'How much of the stream ChannelBin holds before the IPTV player gets it. A short dropout plays through without the picture freezing.', 'advanced') }}
+      {{ number_setting('idle_seconds', 'Cut when the player reads nothing for (seconds)', 'A player that has stopped reading the stream has usually gone away without saying so. Its connection is freed after this long.', 'advanced') }}
+      {{ number_setting('max_session_hours', 'Longest single play (hours)', 'So a player left on a channel for a week does not hold a connection for a week. It can tune in again right away.', 'advanced') }}
+      {{ number_setting('buffer_mb', 'Memory held for each player (MB)', 'The most of the stream ChannelBin keeps in memory for each IPTV player watching. It has to hold what an IPTV provider sends at once when a play starts, which is 13 to 29 seconds of the channel.', 'advanced') }}
     </div>
   </div>
   {% endif %}
+  <div class="card-foot"><span>Every IPTV output setting is on the Settings page too</span><a class="card-foot-link" href="{{ url_for('settings.settings', q='output_feed') }}">Settings {{ icon('forward') }}</a></div>
+</section>
+</div>
 
-  <div class="card{{ ' of-inert' if dormant else '' }}" id="of-pip"{{ ' inert' if dormant else '' }}>
-    <div class="card-head"><h2>Picture-in-picture channels{% if pips %} <span class="cnt">{{ pips | length }}</span>{% endif %}</h2>
-      <div class="card-head-actions"><button class="btn btn-sm" data-act="pip-add">{{ icon('add') }}Create a PiP channel</button></div></div>
-    <div class="card-body">
-      <p class="card-note">Each of these is a channel an IPTV player sees, showing two pictures at once: a big one and a small one. Choose what each shows here: a game, a channel or a channel group, or a search for channels by name. Your IPTV player keeps the list of channels it was given, so these channels stay on it whether or not anything is set up. One with nothing set up says so on the TV.</p>
-      {% if pip_gpu_why %}<div class="notice notice-warn"><div><strong>These channels play their big picture alone right now, with no small picture.</strong> Two pictures are combined only on a GPU, and that is not working here: {{ pip_gpu_why }} <a href="{{ url_for('system.readiness_page') }}">Readiness</a> has the check, under "The GPU can combine two pictures".</div></div>
-      {% endif %}
-      {% if pips %}
-      <div class="table-scroll"><table class="tbl tbl-cards rl-tbl">
-        <thead><tr><th class="tip-plain" data-tip="The channel number the IPTV player shows. A swapped copy is the number after it.">#</th><th>Channel</th><th>Big picture</th><th>Small picture</th><th class="tip-plain" data-tip="A second channel, right after this one, with the two pictures the other way around.">Swapped copy</th><th></th></tr></thead>
-        <tbody>
-          {% for p in pips %}
-          <tr{{ ' class="of-off"' | safe if not p.on else '' }} data-pip="{{ p.id }}" data-name="{{ p.name }}" data-twin="{{ p.twin_name }}" data-set="{{ 1 if p.set else 0 }}" data-watching="{{ p.watching }}" data-spec="{{ p.spec | tojson | forceescape }}">
-            <td data-label="#" class="of-num">{{ p.num }}{% if p.swapped_copy %}<br><span class="tip-plain" data-tip="{{ p.twin_name }}">{{ p.twin_num }}</span>{% endif %}</td>
-            <td data-label="Channel"><div class="pip-ch"><div class="pip-thumb">
-                <div class="pip-tv"><div class="pip-pane{{ ' pip-half' if p.side else '' }}"{% if p.main_box %} style="{{ p.main_box }}"{% endif %}><div class="pip-ph"><div class="pip-ph-t"{% if p.big %} title="{{ p.big.title }}"{% endif %}>{{ p.big.short if p.big else 'Not chosen yet' }}</div></div></div><div class="pip-pane pip-inset{{ ' pip-half' if p.side else '' }}" style="{{ p.inset_box }}"><div class="pip-ph pip-ph-small"><div class="pip-ph-t"{% if p.small %} title="{{ p.small.title }}"{% endif %}>{{ p.small.short if p.small else 'Not chosen yet' }}</div></div></div></div></div>
-              <div class="rl-prog"><span class="t">{{ p.name }}</span><span class="s">{{ p.sub }}</span>{% if p.watching %}<span class="s">{{ p.watching }} IPTV player{{ ' is' if p.watching == 1 else 's are' }} watching it</span>{% endif %}</div></div></td>
-            {% for d in (p.big, p.small) %}
-            <td data-label="{{ 'Big picture' if loop.first else 'Small picture' }}" class="rl-prog">{% if d %}<span class="t{{ ' text-warning' if d.gone else '' }}">{{ d.title }}</span><span class="s">{{ d.sub }}</span>{% else %}<span class="sp-none">Nothing set up</span>{% endif %}</td>
-            {% endfor %}
-            <td data-label="Swapped copy" class="of-sw">{{ switch('pip-twin', p.id, p.swapped_copy, 'Also offer ' ~ p.name ~ ' swapped', not p.set, ('Also offer ' ~ p.twin_name ~ ', right after it, with the small picture big.') if p.set else 'Set it up first.') }}</td>
-            <td data-label="" class="of-prev"><span class="pip-acts">
-              {% if p.set %}{{ preview_btn(p.name, feed=p.feed_id) }}{% else %}<button class="btn btn-sm btn-primary" data-act="pip-setup">Set up</button>{% endif %}
-              <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-              <div class="menu pop-left">
-                <button class="menu-item" data-act="pip-setup">{{ 'Change' if p.set else 'Set up' }}</button>
-                <button class="menu-item" data-act="pip-swap"{{ '' if p.set else ' disabled' }}>Swap the two pictures</button>
-                <button class="menu-item" data-act="pip-clear"{{ '' if p.set else ' disabled' }}>Clear</button>
-                <button class="menu-item danger" data-act="pip-remove">Remove from the output</button>
-              </div></span></span></td>
-          </tr>
-          {% endfor %}
-        </tbody></table></div>
-      {% else %}
-      <p class="card-note">None yet. Create a PiP channel to make the first one.</p>
-      {% endif %}
-    </div>
-  </div>
-
-  <div class="card" id="of-channels">
-    <div class="card-head"><h2>{{ 'Channels it will offer' if dormant else 'Channels on the output' }} <span class="cnt">{{ counts.listed }}</span></h2>
-      <div class="card-head-actions"><a class="btn btn-sm" href="{{ url_for('iptv_output.arrange_page') }}">Channels on the IPTV output {{ icon('forward') }}</a><a class="btn btn-sm" href="{{ url_for('guide.guide') }}">TV Guide {{ icon('forward') }}</a></div></div>
-    <div class="card-body">
-      <p class="card-note">An IPTV player gets the channels in your TV Guide, ChannelBin's own sports, Up next and picture-in-picture channels, and the channels of any category a search fills. Channels on the IPTV output lists them in the order and categories a player gets them, and is where one is turned off or on, previewed, renamed or moved.{% if dormant %} It can all be set up before anything connects.{% endif %}</p>
-      <div class="statlist">
-        {{ stat_row('Players would get' if dormant else 'Players get', counts.words.listed, tip="Every channel number an IPTV player lists, in the categories it files them under. A league's numbered sports channels count one each.") }}
-        {% if counts.by_search %}{{ stat_row('From a search', counts.words.by_search, tip="Channels in a category that a saved channel search keeps filled. They are on the output whether or not they are in your TV Guide, and join and leave as the search finds them.") }}{% endif %}
-        {{ stat_row('Hidden', counts.words.hidden, tip="Channels players do not get because their switch is off, or their category is hidden.") }}
-        {{ stat_row('Cannot play', counts.words.problem, sv_cls='text-warning' if counts.problem else none, tip="Channels players get that a play could not come from right now. Channels on the IPTV output says why for each.") }}
-      </div>
-    </div>
-  </div>
-
-  {% if not needs_login %}
-  <div class="card" id="of-recent">
-    <div class="card-head"><h2>Recent plays</h2></div>
-    <div class="card-body">
-      <p class="card-note">Every play that ended or was refused in the last {{ recent.days }} days, newest first, each with its reason. An IPTV player asks again about every half minute, so a play that keeps being refused is one line with a count. A play cut by a restart of ChannelBin is in the app log and not here.</p>
-      <div class="rl-filter">
-        {% for c in recent.chips %}<a class="chip{{ ' active' if c.key == recent.picked else '' }}" href="{{ c.url }}" data-hist="{{ c.key }}">{{ c.label }}<span class="n">{{ c.n }}</span></a>{% endfor %}
-      </div>
-      {% if recent.lines %}
-      <div class="table-scroll"><table class="tbl tbl-cards rl-tbl">
-        <thead><tr><th>When</th><th>IPTV player</th><th>Asked for</th><th>What happened</th></tr></thead>
-        <tbody>
-          {% for p in recent.lines %}
-          <tr>
-            <td data-label="When" class="rl-when"><span class="day">{{ p.when }}</span></td>
-            <td data-label="IPTV player" class="rl-where">{{ p.client }}{% if p.login %}<span class="via">Login {{ p.login }}</span>{% endif %}</td>
-            <td data-label="Asked for" class="rl-prog"><span class="t">{{ p.name }}</span></td>
-            <td data-label="What happened" class="rl-prog of-plays">
-              <span class="badge {{ p.badge[0] }}">{{ p.badge[1] }}</span> {{ p.text }}<span class="s">
-              {%- if p.played %}{{ p.played.lead }} {% if p.played.channel.url %}<a class="name-link" href="{{ p.played.channel.url }}">{{ p.played.channel.name }}</a>{% else %}<span>{{ p.played.channel.name }}</span>{% endif %}{{ acct(p.played.account) }}{{ p.played.tail }}
-              {%- else %}{{ p.detail }}{% endif %}</span></td>
-          </tr>
-          {% endfor %}
-        </tbody></table></div>
-      {% if recent.pager %}
-      <div class="of-pager"><span class="of-pager-n">{{ recent.pager.text }}</span>
-        {% if recent.pager.newer %}<a class="btn btn-sm" href="{{ recent.pager.newer }}" data-hist-more>{{ icon('back') }}Newer</a>{% else %}<button class="btn btn-sm" disabled>{{ icon('back') }}Newer</button>{% endif %}
-        {% if recent.pager.older %}<a class="btn btn-sm" href="{{ recent.pager.older }}" data-hist-more>Older{{ icon('forward') }}</a>{% else %}<button class="btn btn-sm" disabled>Older{{ icon('forward') }}</button>{% endif %}
-      </div>
-      {% endif %}
-      {% else %}
-      <p class="card-note">Nothing yet.</p>
-      {% endif %}
-    </div>
-  </div>
-  {% endif %}
-
-  <div class="card{{ ' of-inert' if dormant else '' }}" id="of-accounts"{{ ' inert' if dormant else '' }}>
-    <div class="card-head"><h2>Accounts it may play from</h2></div>
-    <div class="card-body">
-      <p class="card-note">While someone watches, the play uses one connection of one of your IPTV accounts, and a recording that needs that connection takes it. Switch an account off to keep the IPTV output away from it: a channel on it leaves the output, and a group plays from its channels on the other accounts. A login can be given accounts of its own with Choose accounts in its row's menu, and those take the place of these switches for that login.</p>
-      {% if mixed %}
-      <p class="card-note">In mixed mode a channel that is not a group or a sports channel plays straight from your IPTV provider, and ChannelBin cannot see whether an IPTV player is still watching it, so it cannot take that connection back when a recording needs it. If a recording starts on an account whose connections are all in use, your IPTV provider refuses one of the two. To keep that from happening, tell recordings to leave a connection alone on the accounts players watch from. A group or sports channel playing through ChannelBin uses one of those connections first, so the same player is never counted twice. "None" is how it starts: recordings may use every connection. Leaving all of them alone means nothing records from that account. Whether the output may use an account at all is the switch, not this.</p>
-      {% elif redirect %}
-      <p class="card-note">In redirect mode ChannelBin cannot see whether an IPTV player is still watching, so it cannot take a connection back when a recording needs it. If a recording starts on an account whose connections are all in use, your IPTV provider refuses one of the two. To keep that from happening, tell recordings to leave a connection alone on the accounts players watch from. "None" is how it starts: recordings may use every connection, and the output still plays from the account. Leaving all of them alone means nothing records from that account. Whether the output may use an account at all is the switch, not this.</p>
-      {% endif %}
-      {% if accounts %}
-      <div class="table-scroll"><table class="tbl tbl-cards rl-tbl of-acct">
-        <thead><tr><th>Account</th>
-          <th><span class="tip-plain" data-tip="Whether the IPTV output may play from this account.&#10;Recordings and everything else in ChannelBin use the account either way.">Allow streaming</span></th>
-          <th><span class="tip-plain" data-tip="How many channels on the output this account can play:&#10;its own channels, and every group with a channel on it.">Included channels</span></th>
-          {% if redirects_some %}
-          <th><span class="tip-plain" data-tip="How many streams your IPTV provider lets this account play at once.">Connections</span></th>
-          <th><span class="tip-plain" data-tip="How many of the account's connections recordings never take, so an IPTV player always finds one free.">Recordings leave alone</span></th>
-          {% endif %}
-          {% if relays_some %}
-          <th><span class="tip-plain" data-tip="How many IPTV players are playing from this account through ChannelBin right now.">Current streams</span></th>
-          {% endif %}
-        </tr></thead>
-        <tbody>
-          {% for a in accounts %}
-          <tr{{ ' class="of-off"' | safe if not a.on else '' }}>
-            <td data-label="Account">{{ acct(a.account) }}</td>
-            <td data-label="Allow streaming" class="of-sw">{{ switch('account', a.account.id, a.on, 'The IPTV output may play from ' ~ a.account.name, extra=(' data-name="' ~ (a.account.name | e) ~ '"') | safe) }}</td>
-            <td data-label="Included channels">{{ a.included }}</td>
-            {% if redirects_some %}
-            <td data-label="Connections">{{ a.connections }}</td>
-            <td data-label="Recordings leave alone" class="rl-prog"><select class="form-control of-held" data-act="held" data-id="{{ a.account.id }}" data-name="{{ a.account.name }}" aria-label="Connections of {{ a.account.name }} that recordings leave alone"{{ '' if a.on else ' disabled' }}>{% for c in a.held %}<option value="{{ c.n }}"{{ ' selected' if c.selected else '' }}>{{ c.label }}</option>{% endfor %}</select>{% if a.held_all %}<span class="s text-warning">Nothing records from this account</span>{% endif %}</td>
-            {% endif %}
-            {% if relays_some %}
-            <td data-label="Current streams">{{ a.streams }}</td>
-            {% endif %}
-          </tr>
-          {% endfor %}
-        </tbody></table></div>
-      {% else %}
-      <p class="card-note">No IPTV account has been added yet.</p>
-      {% endif %}
-    </div>
-  </div>
-
-  <div class="card" id="of-settings">
-    <div class="card-head"><h2>Settings</h2>
-      <div class="card-head-actions"><a class="btn btn-sm" href="{{ url_for('settings.settings', q='output_feed') }}">Settings {{ icon('forward') }}</a></div></div>
-    <div class="card-body">
-      <p class="card-note">These are the IPTV output's settings from the Settings page. A change made here or there is the same change, and it is saved as you make it.</p>
-      <div class="card-settings">
-        {% call setting('integrations.output_feed.mode', 'How the IPTV player gets the stream', mode_help) %}
-        <select data-setting-path="integrations.output_feed.mode" data-label="How the IPTV player gets the stream" aria-label="How the IPTV player gets the stream">{% for value, label in modes %}<option value="{{ value }}"{{ ' selected' if value == mode else '' }}>{{ label }}</option>{% endfor %}</select>
-        {% endcall %}
-        {{ number_setting('xmltv_days', 'Days of guide it sends', 'How far ahead the guide the IPTV player downloads reaches.') }}
-        {{ number_setting('sports_before_minutes', 'Sports channels: start early by (minutes)', 'A sports channel plays the channel listing its game this long before the listing starts, so tuning in early gets the pregame show. A game no guide lists, played from a channel whose name mentions it, starts this long before the time that name gives. 0 starts at the listing.') }}
-        {{ number_setting('sports_after_minutes', 'Sports channels: keep playing after (minutes)', 'And this long after the listing ends, because games run long. A game played from a channel\'s name has no listing to run past, so it stops where a recording of it would. 0 stops at the listing\'s end. A play already running is never cut, even when its channel fails and it moves to another one carrying the game.') }}
-        {% call setting('integrations.output_feed.sports_logos', 'Sports channels: team and league badges as icons', 'A team\'s sports channel shows the team\'s badge and a league\'s numbered channels the league\'s, from TheSportsDB, so an IPTV player\'s list tells them apart at a glance. Until a badge is downloaded the channel shows ChannelBin\'s icon, and the Up next and picture-in-picture channels always do. An IPTV player picks up a changed icon when it next reloads its channel list.') %}<label class="switch"><input type="checkbox" data-setting-path="integrations.output_feed.sports_logos" data-label="Sports channels: team and league badges as icons" aria-label="Sports channels: team and league badges as icons"{{ ' checked' if sports_logos else '' }}><span class="knob"></span></label>{% endcall %}
-        {% if relays_some %}
-        {{ number_setting('max_viewers', 'IPTV players at once', 'One more than this is refused, and the refusal says so. ' ~ ('In mixed mode only plays through ChannelBin count: a channel sent straight to your IPTV provider is never seen. ' if mixed else '') ~ ('In redirect mode only plays through ChannelBin count: those on a login that does not play straight from your provider, and every play on the public port. ' if redirect else '') ~ 'A player on a sports channel\'s waiting screen is not counted until its game comes on, and one on an Up next channel is not counted at all.') }}
-        {{ number_setting('reserve_seconds', 'Seconds behind live', 'How much of the stream ChannelBin holds before the IPTV player gets it. A short dropout plays through without the picture freezing.') }}
-        {{ number_setting('idle_seconds', 'Cut when the player reads nothing for (seconds)', 'A player that has stopped reading the stream has usually gone away without saying so. Its connection is freed after this long.') }}
-        {{ number_setting('max_session_hours', 'Longest single play (hours)', 'So a player left on a channel for a week does not hold a connection for a week. It can tune in again right away.') }}
-        {{ number_setting('buffer_mb', 'Memory held for each player (MB)', 'The most of the stream ChannelBin keeps in memory for each IPTV player watching. It has to hold what an IPTV provider sends at once when a play starts, which is 13 to 29 seconds of the channel.') }}
-        {% endif %}
-      </div>
-    </div>
-  </div>
 </div>
 {% endblock %}
 
 {% block scripts %}
+<script>
+window.IPTV_OUTPUT = {
+  sections: {{ layout | tojson }},
+  sectionCols: {{ layout_cols | tojson }},
+  sectionNames: {{ layout_names | tojson }},
+  sectionPref: {{ layout_pref | tojson }},
+  sectionPrefPhone: {{ layout_pref_phone | tojson }},
+  sectionsPrefKey: {{ layout_pref_key | tojson }},
+};
+</script>
 <script src="{{ url_for('static', filename='js/live-preview.js') }}"
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/avoid-channel.js') }}"></script>

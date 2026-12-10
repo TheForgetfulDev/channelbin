@@ -46,10 +46,6 @@ REFLOWING_PAGES = {
     '/accounts': 1,
     # Add Account's table of what each URL normalization mode does (dev/changelog/1392).
     '/accounts/new': 1,
-    # The IPTV Output page as this fixture leaves it, with no login set (dev/changelog/1526):
-    # one table. Every table it draws once the output is on is held to the same rule by
-    # tests/test_iptv_output_page_conformance.py.
-    '/iptv-output': 1,
 }
 
 # Tables built in JavaScript, so no server render contains them. The source file is what
@@ -297,9 +293,8 @@ class OptInTests(unittest.TestCase):
                     if 'tbl-cards' in _read(os.path.relpath(path, REPO)):
                         found.add(os.path.relpath(path, REPO))
         # The Jobs tab left for the phone card of design/standard.md 4.10 (dev/changelog/1966).
-        # A league's page left for it too (dev/changelog/1977).
+        # A league's page left for it too (dev/changelog/1977), and the IPTV Output page.
         registered = {'templates/tags.html', 'templates/rule_detail.html',
-                      'templates/iptv_output.html',
                       # Both its tables; every cell's data-label is checked by
                       # tests/test_ai_mcp_page_conformance.py.
                       'templates/ai_mcp.html',

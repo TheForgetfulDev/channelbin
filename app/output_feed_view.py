@@ -20,11 +20,12 @@ from flask import current_app, url_for
 from . import connection_limits as connlim
 from . import output_feed, pip_channels, pip_engine, proxy_trust, public_listener
 from . import db
-from .config import MASK_SENTINEL, PROXY_FIX_ARGS, public_url
+from .config import MASK_SENTINEL, PROXY_FIX_ARGS, changed_from_default, public_url
+from .health_bands import failing_threshold
 from .database import (FEED_PICTURE_BACK, FEED_PICTURE_CARD, FEED_PICTURE_STOPPED, FEED_PLAY_ENDED, FEED_PLAY_PICTURE, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, Account,
                        EPGEntry, OutputFeedLogin, OutputFeedPlay, UserPref)
 from .auth import lockout_words, steps_words
-from .fmt_utils import counted, fmt_bytes, fmt_duration, join_labels, length_words
+from .fmt_utils import counted, fmt_bytes, fmt_duration, initials, join_labels, length_words
 from .tz_utils import ago, day_label, format_local, get_display_tz, is_24h
 
 log = logging.getLogger(__name__)
@@ -93,6 +94,44 @@ KIND_TEXT = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Chann
              output_feed.KIND_DYNAMIC_GROUP: 'Channel group'}
 _PLAY_CHIPS = {FEED_PLAY_ENDED: 'Ended', FEED_PLAY_REFUSED: 'Refused',
                FEED_PLAY_REDIRECTED: 'Tuned in', FEED_PLAY_PICTURE: 'Small picture'}
+
+#: The page's tabs (design/standard.md 3.2), each its own address (?tab=). Channels is a page of
+#: its own (/iptv-output/arrange), so it is a link in the strip and not one of these.
+TAB_OVERVIEW = 'overview'
+TAB_LOGINS = 'logins'
+TAB_PIP = 'pip'
+TAB_ACTIVITY = 'activity'
+TAB_SETTINGS = 'settings'
+TABS = (TAB_OVERVIEW, TAB_LOGINS, TAB_PIP, TAB_ACTIVITY, TAB_SETTINGS)
+#: The Overview tab's cards, each in its home column on a desktop (design/standard.md 4.4).
+#: In this order on a phone, where Watching now comes before Recent plays (design/standard.md 3.4).
+LAYOUT_COLS = {'stats': 'top', 'watching': 'side', 'plays': 'main', 'logins': 'side', 'accounts': 'side'}
+LAYOUT_NAMES = {'stats': 'Big numbers', 'plays': 'Recent plays', 'watching': 'Watching now',
+                'logins': 'Logins', 'accounts': 'Accounts it plays from'}
+LAYOUT_PREF_KEY = 'iptv_output_layout'
+#: Which view of the Settings tab is open, kept for this page alone (design/standard.md 4.14).
+SETTINGS_VIEW_PREF = 'iptv_output_settings_view'
+#: How many plays the Overview's Recent plays shows; the Activity tab has every one.
+LATEST_PLAYS = 5
+_OWN_LOGO = '/static/' + output_feed.OWN_LOGO_FILE
+
+
+def page_logo(row, name: str = '') -> dict:
+    """The logo tile a row of this page leads with (design/standard.md 4.22): the channel's own
+    logo through /api/channels/<id>/logo, ChannelBin's for its own channels, a league's
+    downloaded badge for a sports channel that has one, else the name's initials."""
+    label = name or (row.name if row is not None else '')
+    if row is None:
+        return {'logo_url': '', 'initials': initials(label)}
+    if row.kind == output_feed.KIND_SPORTS and row.logo_file:
+        return {'logo_url': url_for('sports.league_badge', name=row.logo_file), 'initials': initials(label)}
+    if row.kind in (output_feed.KIND_UP_NEXT, output_feed.KIND_SPORTS, output_feed.KIND_PIP):
+        return {'logo_url': _OWN_LOGO, 'initials': initials(label)}
+    if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP, *output_feed.DYNAMIC_KINDS):
+        return {'logo_url': (url_for('channels.channel_logo', channel_id=row.logo_channel_id)
+                             if row.logo_channel_id is not None else ''),
+                'initials': initials(label)}
+    raise ValueError(f'Unknown feed row kind "{row.kind}"')
 #: What the Logins card says about the public port (_public()), one per case, each drawn by its
 #: own branch in templates/iptv_output.html.
 PUBLIC_OPEN = 'open'
@@ -352,11 +391,12 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
             view['switch_tip'] = ("A search fills this category. Leave the channel out on the category's "
                                   'page to keep it from IPTV players.')
         if row.left_out:
-            view['problem'] = ('Not on the output: its account is switched off under Accounts it may '
-                               'play from, on the IPTV Output page.')
+            view['problem'] = ('Not on the output: its account is switched off under Accounts it '
+                               'plays from, on the IPTV Output page\'s Overview.')
             view['switchable'] = False
-            view['switch_tip'] = ('Its account is switched off under Accounts it may play from, on the '
-                                  'IPTV Output page. Switch the account on to put this channel back.')
+            view['switch_tip'] = ('Its account is switched off under Accounts it plays from, on the '
+                                  'IPTV Output page\'s Overview. Switch the account on to put this '
+                                  'channel back.')
         elif row.row.account_id in blocked:
             # The play itself is what refuses this (the seat is never given), so the row
             # says it before a player finds out.
@@ -629,7 +669,7 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
             view['program'] = tuned.title if tuned is not None else ''
         elif row is not None and row.kind == output_feed.KIND_PIP:
             one = row.row
-            view['row_url'] = '#of-pip'
+            view['row_url'] = url_for('iptv_output.page', tab=TAB_PIP)
             roles = (pip_channels.ROLE_INSET, pip_channels.ROLE_MAIN) if one.swapped else pip_channels.ROLES
             big, small = (described.get((one.row.id, role)) for role in roles)
             if big is not None and small is not None:
@@ -648,6 +688,7 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
                                          f'{format_local(hit[2], "clock", tz=tz, h24=h24)}')
         elif row is not None:
             raise ValueError(f'Unknown feed row kind "{row.kind}"')
+        view['lead'] = page_logo(row, view['name'])
         out.append(view)
     return out
 
@@ -741,15 +782,15 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
                                     if play.channel_id is not None else '')},
                 'account': accounts.get(play.account_id) if play.account_id is not None else None}
 
-    lines = []
-    for play in found:
+    def line_of(play):
         row = by_feed.get(play.feed_id)
         # The stored message names the row the way the log does ("group 2 (USA)"); the
         # column beside it already says which row, in the name the user knows.
         text = (play.message or '').replace(f' for {play.label}', '')
+        name = row.name if row else play.label
         line = {'kind': play.kind, 'when': f'{day_label(play.at, now, tz)}, {clock(play.at)}',
                 'client': play.client or '-', 'login': play.feed_login or '',
-                'name': row.name if row else play.label,
+                'name': name, 'lead': page_logo(row, name),
                 'text': text, 'detail': '', 'played': None}
         if play.kind == FEED_PLAY_ENDED:
             line['badge'] = ('b-abort', 'Ended')
@@ -775,10 +816,20 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
                 raise ValueError(f'Unknown small-picture line "{play.reason}"')
         else:
             raise ValueError(f'Unknown play kind "{play.kind}"')
-        lines.append(line)
+        return line
+
+    lines = [line_of(play) for play in found]
+    # The Overview's few newest, whatever the Activity tab is filtered on: the same page when it
+    # is unfiltered and on its first page, else one more query of LATEST_PLAYS rows.
+    if picked == PLAYS_ALL and page == 1:
+        latest = lines[:LATEST_PLAYS]
+    else:
+        latest = [line_of(play) for play in
+                  OutputFeedPlay.query.filter(OutputFeedPlay.at >= since)
+                  .order_by(OutputFeedPlay.at.desc(), OutputFeedPlay.id.desc()).limit(LATEST_PLAYS).all()]
 
     def link(kind, to_page=1):
-        params = {}
+        params = {'tab': TAB_ACTIVITY}
         if kind != PLAYS_ALL:
             params['plays'] = kind
         if to_page > 1:
@@ -789,7 +840,8 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
     chips += [{'key': k, 'label': _PLAY_CHIPS[k], 'n': counts.get(k, 0), 'url': link(k)}
               for k in kinds]
     first = (page - 1) * PLAYS_PER_PAGE
-    return {'lines': lines, 'chips': chips, 'picked': picked, 'days': output_feed.PLAY_LOG_DAYS,
+    return {'lines': lines, 'latest': latest, 'total': total, 'counts': counts,
+            'chips': chips, 'picked': picked, 'days': output_feed.PLAY_LOG_DAYS,
             'pager': None if pages == 1 else {
                 'text': f'{first + 1}-{first + len(lines)} of {shown}',
                 'newer': link(picked, page - 1) if page > 1 else '',
@@ -891,7 +943,8 @@ def _logins(sessions, rows, accounts: dict, now: datetime, tz, h24: bool) -> lis
         # was one choice is counted as its league.
         left_out = (len(_as_choices(output_feed.excluded_of(row, by_league, by_category), rows) & picks_there)
                     if lineup is None else 0)
-        view = {'id': row.id, 'name': row.name, 'username': row.username, 'on': row.enabled,
+        view = {'id': row.id, 'name': row.name, 'initials': initials(row.name), 'username': row.username,
+                'on': row.enabled,
                 'max_streams': row.max_streams, 'playing': playing.get(row.id, 0),
                 'everything': lineup is None and not left_out, 'left_out': left_out,
                 'own_accounts': own is not None,
@@ -1256,7 +1309,10 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'login_streams': output_feed.MAX_STREAMS_BOUNDS,
         'password_slot': PASSWORD_SLOT,
         # Counted the way Channels on the IPTV output counts them, so the two pages agree.
-        'counts': channel_counts(rows, {r.feed_id: facts.view(r) for r in rows}),
+        'counts': channel_counts(rows, {r.feed_id: facts.view(r) for r in rows},
+                                 failing_below=failing_threshold(cfg)),
+        'tab': args.get('tab') if args.get('tab') in TABS else TAB_OVERVIEW,
+        'changed_paths': {p for p in changed_from_default(cfg) if p.startswith('integrations.output_feed.')},
         'watching': _watching(sessions, by_feed, accounts, sports, now, tz, h24, window, described),
         'pips': _pip_card(rows, described, facts.watching),
         'pip_gpu_why': pip_engine.gpu_notice(cfg) if pip_rows else '',

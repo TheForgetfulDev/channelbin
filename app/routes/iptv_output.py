@@ -25,11 +25,24 @@ iptv_output_bp = Blueprint('iptv_output', __name__)
 
 @iptv_output_bp.route('/iptv-output')
 def page():
+    from ..database import UserPref
+    from ..sports_view import layout_columns
+    from .recordings import read_section_pref
     cfg = load_config()
     proxy = output_feed_view.proxy_state(cfg, request.headers,
                                          proxy_trust.wired(current_app).web,
                                          proxy_trust.is_trusted(request))
+    key = output_feed_view.LAYOUT_PREF_KEY
+    view = db.session.get(UserPref, output_feed_view.SETTINGS_VIEW_PREF)
     return render_template('iptv_output.html',
+                           layout=list(output_feed_view.LAYOUT_COLS),
+                           layout_cols=output_feed_view.LAYOUT_COLS,
+                           layout_names=output_feed_view.LAYOUT_NAMES,
+                           layout_pref=(layout_pref := read_section_pref(key)),
+                           layout_at=layout_columns(layout_pref, output_feed_view.LAYOUT_COLS),
+                           layout_pref_phone=read_section_pref(key + '_phone'), layout_pref_key=key,
+                           settings_view='advanced' if view and view.value == '"advanced"' else 'basic',
+                           settings_view_pref=output_feed_view.SETTINGS_VIEW_PREF,
                            **output_feed_view.page_context(cfg, request.host_url,
                                                            request.args, proxy))
 

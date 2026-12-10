@@ -580,7 +580,7 @@ class PageTests(_Pip):
         row = self.make(swapped_copy=True, inset=src(PIP_SOURCE_SEARCH, query='bet'))
         html = self.page()
         self.assertEqual(html.count(f'data-pip="{row.id}"'), 1)
-        card = html[html.index('id="of-pip"'):html.index('id="of-channels"')]
+        card = html[html.index('id="of-pip"'):html.index('<div data-tab-panel="activity"')]
         for said in ('PiP 1', 'Alpha', 'Channels named &#34;bet&#34;', 'A search: 1 channel matches now',
                      'Small picture bottom right, medium', 'data-act="pip-twin"', 'Swap the two pictures'):
             self.assertIn(said, card)
@@ -595,7 +595,7 @@ class PageTests(_Pip):
         self.assertIn('Small: Member', item['plays']['text'], 'a group names the channel it would start from')
 
     def test_none_yet_and_a_channel_with_nothing_set_up(self):
-        self.assertIn('None yet. Create a PiP channel', self.page())
+        self.assertIn('<p><strong>None yet</strong></p><p class="text-muted small">Create a PiP channel', self.page())
         row = self.make()
         pip.clear(row.id)
         html = self.page()
@@ -608,7 +608,7 @@ class PageTests(_Pip):
         s.pip_row_id, s.state = row.id, feed.STATE_CARD
         s.channel_id, s.account_id, s.card_text = None, None, 'no channel matches its search'
         html = self.page()
-        watching = html[html.index('id="of-watching"'):html.index('id="of-pip"')]
+        watching = html[html.index('id="of-watching-all"'):html.index('id="of-recent"')]
         self.assertIn('Its card: No channel matches its search', watching)
         self.assertIn('>Card</span>', watching)
         self.assertIn('Not counted against the limit', watching)

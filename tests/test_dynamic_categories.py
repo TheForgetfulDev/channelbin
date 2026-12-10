@@ -931,15 +931,14 @@ class LineupTests(_Case):
     def test_the_logins_card_counts_the_category_as_one_choice_and_its_channels_as_channels(self):
         self.set_login(lineup=[self.pick])
         html = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('<td data-label="Channels" class="rl-prog"><span class="t">3 channels</span>', html)
+        self.assertIn('<td class="rl-prog"><span class="t">3 channels</span>', html)
         self.set_login(lineup=None, lineup_except=[self.pick])
         html = self.client.get('/iptv-output').get_data(as_text=True)
         self.assertIn('Everything but 1', html)
 
     def test_the_iptv_output_page_counts_a_searchs_channels_apart(self):
         html = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('From a search', html)
-        self.assertRegex(html, r'From a search(?s:.{0,600})3 channels')
+        self.assertIn('and 3 channels from a search.', html)
 
 
 class WiringTests(_Case):

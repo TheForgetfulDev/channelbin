@@ -435,6 +435,12 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
   background: var(--warn-soft);
   box-shadow: inset 3px 0 0 var(--warn);
 }
+.notice-banner-info {
+  border-color: rgba(var(--info-rgb), .45);
+  background: var(--info-soft);
+  box-shadow: inset 3px 0 0 var(--info);
+}
+.notice-banner-info .of-banner-i { color: var(--info); }
 .notice-banner-ok {
   border-color: rgba(var(--ok-rgb), .45);
   background: var(--ok-soft);
@@ -4881,10 +4887,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .sp-radio { display: flex; align-items: center; gap: .5rem; min-height: var(--ctl-h); font-size: var(--fs-md); }
 .statlist .sv .sp-sub { display: block; color: var(--text-muted); font-size: var(--fs-sm); font-weight: 400; }
 
-/* A cell's words when it has nothing to show, and a table's last cell of buttons (a league's
-   IPTV output and categories, the IPTV Output page, a rule's games). */
+/* A cell's words when it has nothing to show (a league's IPTV output and categories, the IPTV
+   Output page, a rule's games). */
 .sp-none { color: var(--text-muted); }
-.sp-kebab { width: 1%; white-space: nowrap; text-align: right; }
 
 /* The listings dialog: a section per kind of listing (dev/changelog/1845), each holding one closed
    group per wording, the expand caret turned a quarter when open (the Readiness rows' pattern),
@@ -5003,7 +5008,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .tbl td.log-note { color: var(--text-muted); }
 #sp-cats .row-note { white-space: normal; }
 @media (max-width: 960px) {
-  .sp-kebab { width: auto; text-align: left; }
   .sp-chan { align-items: flex-start; }
   .sp-gline { flex-direction: column; gap: 4px; }
   .sp-ghead { flex-direction: column; gap: 2px; }
@@ -5109,13 +5113,30 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 @media (min-width: 961px) { .ai-when { width: 1%; white-space: nowrap; color: var(--text-muted); } }
 
 .of-num { width: 1%; white-space: nowrap; color: var(--text-muted); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.of-sw, .of-prev { width: 1%; white-space: nowrap; }
+.of-sw { width: 1%; white-space: nowrap; }
 /* A row that is off stays in the list, quieter, with its switch and its Preview at full strength. */
-.of-off td:not(.of-sw):not(.of-prev) { opacity: .55; }
+.of-off td:not(.of-sw):not(.row-menu) { opacity: .55; }
+/* The same row in a small card: darker, its edge dashed, its lead and words dimmed (4.9). */
+.band-row.of-off { background: var(--bg0); border-top-style: dashed; }
+.band-row.of-off > .row-lead, .band-row.of-off > .row-main { opacity: .55; }
+/* The IPTV Output page (design/standard.md, dev/changelog/1978). The header's On chip is a link
+   to the Settings tab; a small card's row ends in its chip and when it happened; a table's
+   first cell leads with the channel's logo. */
+.of-power { text-decoration: none; cursor: pointer; }
+.of-power:hover { text-decoration: none; filter: brightness(1.1); }
+.of-when { color: var(--text-muted); font-size: var(--fs-sm); white-space: nowrap; }
+.of-held-line { margin-top: 4px; }
+.of-held-line label { display: inline-flex; align-items: center; gap: 8px; }
+.band-list > .of-notes { padding: 0 18px; }
+.band-list > .of-notes > .notice { margin: 0 0 12px; }
+.band-list > .of-notes > .card-note { margin: 0 0 10px; }
+.of-ch { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.of-ch > div { min-width: 0; }
+.of-pw { white-space: nowrap; }
+
 .of-plays .ch-pill { margin-left: 6px; vertical-align: baseline; }
 .of-plays .ch-pill:first-child { margin-left: 0; }
-.of-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }
-.of-pager-n { color: var(--text-muted); font-size: var(--fs-sm); margin-right: 4px; }
+.of-pager { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
 /* Channels on the IPTV output (templates/iptv_output_arrange.html, mockup 76, dev/changelog/1867).
    A category is a row of the Channel Groups list (.grp-list-compact, .grp-item, .grp-summary,
@@ -5176,20 +5197,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .ct-card .menu-wrap .btn-icon { padding: 4px 8px; margin-top: -3px; }
 .ct-cnum { flex: 0 0 var(--cnum-w, 2ch); padding-top: 2px; font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text-faint); }
 
-/* The accounts table: every column starts at its heading's left edge, and the columns sit
-   together at the left in place of spreading across the card. */
-.of-acct th, .of-acct td { text-align: left; }
-@media (min-width: 961px) {
-  .of-acct th:not(:last-child), .of-acct td:not(:last-child) { width: 1%; padding-right: .5rem; }
-  /* A value stays on one line; a heading may take two, so redirect mode's five columns and
-     its select fit a card beside the sidebar at 1100 wide (dev/changelog/1526). */
-  .of-acct td:not(:last-child) { white-space: nowrap; }
-  .of-acct th { white-space: normal; }
-  /* A long account name is cut before the table outgrows its card. Measured in redirect mode
-     with a 188px name (dev/changelog/1526): the table fits from 1000 wide with the name at
-     160px, so the name gets what the window has to spare and is whole from about 1020. */
-  .of-acct .acct-pill { max-width: max(6rem, calc(100vw - 830px)); overflow: hidden; white-space: nowrap; }
-}
 /* Sized by its longest choice, and the choices are short (output_feed_view._held_choices). */
 .of-held { width: auto; max-width: 100%; }
 .of-login label { display: block; margin-top: 12px; }
@@ -5298,7 +5305,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 @media (max-width: 960px) {
   .of-conn { flex-wrap: wrap; gap: 4px 10px; }
   .of-conn .k { flex-basis: 100%; }
-  .of-num, .of-sw, .of-prev { width: auto; }
+  .of-num, .of-sw { width: auto; }
   /* A category's row on a phone: its switch and arrows are in its menu, which is a thumb-sized
      target, and its counts go under its name. */
   .oa-catrow .oa-arrow, .oa-catrow .oa-catsw { display: none; }
@@ -5421,6 +5428,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 }
 .logo-tile img { max-width: 84%; max-height: 80%; object-fit: contain; display: block; }
 .logo-tile.none { background: var(--bg2); border: 1px solid var(--border); color: var(--text-muted); font-weight: 700; font-size: var(--fs-xs); letter-spacing: .02em; }
+.logo-tile.sm { width: 26px; height: 26px; }
 .logo-tile.xs { width: 20px; height: 16px; border-radius: 4px; margin-right: 5px; vertical-align: -3px; }
 .logo-tile.xs.none { font-size: var(--fs-3xs); }
 /* The league mark (4.23): a league's badge on the same light tile, or its sport's icon on it.

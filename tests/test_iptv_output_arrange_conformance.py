@@ -203,26 +203,33 @@ class CategoryPageConformanceTests(_Case):
 
 
 class OutputCardTests(_Case):
-    def test_the_card_is_a_summary_with_two_buttons(self):
+    """The IPTV Output page's first big number is the summary of this list (design/standard.md
+    4.6): what players get, what is hidden and what cannot play, counted as this page counts
+    them, and it opens this page."""
+
+    def tile(self, page):
+        start = page.index('<div class="stat-row row-4" id="of-stats"')
+        return page[start:page.index('</div>\n', page.index('class="m-s"', start))]
+
+    def test_the_number_is_a_summary_that_opens_the_list(self):
         page = self.t.client.get('/iptv-output').get_data(as_text=True)
-        card = page.split('id="of-channels"')[1].split('\n  </div>\n')[0]
-        self.assertIn('href="/iptv-output/arrange">Channels on the IPTV output', card)
-        self.assertIn('href="/guide">TV Guide', card)
-        self.assertIn('<span class="sk">Players get</span>', card)
-        self.assertIn('>2 channels in 2 categories</span>', card)
-        self.assertIn('<span class="sk">Hidden</span><span class="sv tip-plain" data-tip="Channels players do not get because their switch is off, or their category is hidden.">1 channel</span>', card)
-        self.assertNotIn('<table', card)
+        tile = self.tile(page)
+        self.assertIn('data-href="/iptv-output/arrange"', tile)
+        self.assertIn('Players get 2 channels in 2 categories:', tile)
+        self.assertIn('Hidden: 1 channel, off the output', tile)
+        self.assertIn('<div class="m-v">2</div>', tile)
+        self.assertIn('<a class="tab" href="/iptv-output/arrange">Channels <span class="count">2</span></a>', page)
+        self.assertNotIn('<table', tile)
         self.assertNotIn('id="of-rows"', page)
 
     def test_with_no_login_it_says_what_it_will_offer_and_stays_usable(self):
         OutputFeedLogin.query.delete()
         db.session.commit()
         page = self.t.client.get('/iptv-output').get_data(as_text=True)
-        self.assertRegex(page, r'<div class="card" id="of-channels">')
-        card = page.split('id="of-channels"')[1].split('\n  </div>\n')[0]
-        self.assertIn('Channels it will offer', card)
-        self.assertNotIn('inert', card)
-        self.assertIn('Players would get', card)
+        tile = self.tile(page)
+        self.assertIn('Channels it will offer', tile)
+        self.assertIn('Players would get', tile)
+        self.assertNotIn('inert', page[page.index('id="of-stats"'):].split('>')[0])
 
 
 class ScriptTests(unittest.TestCase):
