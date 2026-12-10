@@ -111,7 +111,7 @@ await record('sources', async (go) => {
     gets: c.gets,
     tabs: c.$$('[data-tab]').map((t) => t.dataset.tab),
     active: c.$('.tab.active') ? c.$('.tab.active').dataset.tab : null,
-    todoCount: c.text(c.$('[data-tab="todo"] .cnt')),
+    todoCount: c.text(c.$('[data-tab="todo"] .count')),
     heads: c.$$('.em-cmp-src .em-src-name').map(c.text),
     metrics: c.$$('.em-cmp tbody tr').map((r) => r.dataset.metric),
     stars: c.$$('.em-cmp .em-star').length,

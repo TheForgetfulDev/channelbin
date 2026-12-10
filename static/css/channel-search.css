@@ -84,7 +84,7 @@
 .seg button { border: none; background: var(--bg1); color: var(--text-muted); font-size: var(--fs-sm);
   padding: 0 11px; cursor: pointer; font-family: inherit; white-space: nowrap; }
 .seg button:hover { background: var(--bg3); color: var(--text); }
-.seg button.on { background: var(--accent); color: var(--accent-contrast); font-weight: 600; }
+.seg button.on { background: var(--accent-solid); color: var(--on-solid); font-weight: 600; }
 
 /* ── Suggestions ───────────────────────────────────────────────────── */
 /* `show`, not `open`: `open` belongs to overlays that lock the page, and a
@@ -138,7 +138,7 @@
   border-right: 1px solid var(--border); padding: 2px 20px 4px 3px; }
 .sugg-scope .sgroup { padding: 1px 0 4px; display: flex; align-items: center; gap: 6px; }
 .sugg-scope .scnt {
-  background: var(--accent); color: var(--accent-contrast); border-radius: 999px; padding: 0 6px;
+  background: var(--accent-solid); color: var(--on-solid); border-radius: 999px; padding: 0 6px;
   font-size: var(--fs-2xs); font-weight: 700; font-family: var(--font-mono); letter-spacing: 0;
 }
 /* The info marker is a ring drawn here around a plain "i", never the U+24D8 character: a
@@ -359,7 +359,7 @@
 .rail.collapsed .rspine { display: block; margin-top: 9px; font-size: var(--fs-xs); color: var(--text-faint);
   writing-mode: vertical-rl; letter-spacing: .1em; text-transform: uppercase; }
 .rspine { display: none; }
-.rail.collapsed .rspine .rn { display: block; margin-bottom: 6px; background: var(--accent); color: var(--accent-contrast);
+.rail.collapsed .rspine .rn { display: block; margin-bottom: 6px; background: var(--accent-solid); color: var(--on-solid);
   border-radius: 999px; padding: 2px 0; font-weight: 700; writing-mode: horizontal-tb; }
 .fac { border-top: 1px solid var(--border-soft); padding: 7px 0; }
 .fac:first-of-type { border-top: none; }
@@ -380,10 +380,10 @@
 /* The count pill, unscoped since dev/changelog/811 so the well's "Filters N" label can
    use the one this page already had rather than a second copy of it. `margin-left: auto`
    stays on the facet header, where it is that header's layout and not the pill's. */
-.nsel { font-size: var(--fs-xs); background: var(--accent); color: var(--accent-contrast);
+.nsel { font-size: var(--fs-xs); background: var(--accent-solid); color: var(--on-solid);
   border-radius: 999px; padding: 0 6px; font-weight: 700; }
 .fac-h .nsel { margin-left: auto; }
-.nsel.hasneg { background: var(--bad); color: var(--accent-contrast); }
+.nsel.hasneg { background: var(--bad-solid); color: var(--on-solid); }
 .fac-b { display: none; padding: 5px 0 2px; }
 .fac.open .fac-b { display: block; }
 .fac-b .prow { font-size: var(--fs-md); }
@@ -675,7 +675,7 @@
   font-family: inherit; font-size: var(--fs-lg); font-weight: 600; color: var(--text-muted);
 }
 .grainpill:hover { background: var(--bg2); color: var(--text); }
-.grainpill.on { background: var(--accent); color: var(--accent-contrast); }
+.grainpill.on { background: var(--accent-solid); color: var(--on-solid); }
 /* DESIGN.md §4's glyph rule has a page-scoped exception for this page's own chrome and
    names these pills: the rule governs controls that ACT, and a grain pill performs no
    work (dev/changelog/809). */
@@ -991,9 +991,8 @@
   /* One count pill, used both inside a chip and on the Filters sheet's dimension
      rows. Unscoped on purpose - two that drift is the failure here. */
   .mn { font-size: var(--fs-xs); font-weight: 700; font-variant-numeric: tabular-nums;
-    background: var(--accent); color: var(--accent-contrast); border-radius: 999px; padding: 0 6px; flex: none; }
-  .mchip.on .mn { background: var(--accent-text); }
-  .mn.hasneg { background: var(--bad); color: var(--accent-contrast); }
+    background: var(--accent-solid); color: var(--on-solid); border-radius: 999px; padding: 0 6px; flex: none; }
+  .mn.hasneg { background: var(--bad-solid); color: var(--on-solid); }
   .chiprow .push { margin-left: auto; }
   /* Clear all is the one entry on this row that is a .btn rather than a .mchip,
      so it does not inherit the 34px floor above and measured 27.4px in a browser

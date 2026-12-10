@@ -7,7 +7,7 @@ static/js/hide-rules.js from window.HIDE_RULES_CONFIG, so what this file can che
 server-rendered response is the shell around it - each a decision a careless edit would
 quietly undo:
 
-  * The summary tiles are `.dash-pulse`/`.mtile` (style.css), the same component the
+  * The summary tiles are `.stat-row`/`.mtile` (style.css), the same component the
     dashboard uses - not a page-local lookalike.
   * The tiles are real `Channel.hidden`/`hidden_deferred` aggregates read once per request,
     not client-recomputed - CLAUDE.md's "Measurements: when a stat earns a column" already
@@ -96,7 +96,7 @@ class HideRulesPageTests(unittest.TestCase):
         self.assertEqual(self.resp.status_code, 200)
 
     def test_summary_tiles_are_the_shared_dash_pulse_component(self):
-        self.assertIn('dash-pulse', self.html)
+        self.assertIn('stat-row', self.html)
         self.assertIn('class="mtile"', self.html)
         # Not a page-local lookalike class.
         self.assertNotIn('hr-summary-tile', self.html)

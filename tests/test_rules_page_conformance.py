@@ -152,7 +152,7 @@ class EmptyPageTests(_Base):
         url = self.new_rule_url()
         self.assertIn('grain=airings', url)
         self.assertIn('rule=new', url)
-        head = self.html.split('<div class="page-head">')[1].split('</div>')[0]
+        head = self.html.split('<div class="page-head">')[1].split('data-about-open')[0]
         self.assertIn(f'<a class="btn btn-primary" href="{url}">+ New rule</a>', _unescaped(head))
 
     def test_the_empty_state_carries_the_same_action(self):

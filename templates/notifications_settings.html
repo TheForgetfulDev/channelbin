@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from '_macros.html' import field_shell, secret_reveal_btn %}
+{% from '_macros.html' import page_head, field_shell, secret_reveal_btn %}
 {% block title %}Notifications - ChannelBin{% endblock %}
 
 {% block content %}
@@ -95,12 +95,10 @@
 </style>
 
 <a class="back" href="{{ url_for('settings.settings') }}">{{ icon('back') }} Settings</a>
-<div class="page-head">
-  <h1>Notifications <span class="sub" id="notif-count"></span></h1>
-  <div class="card-head-actions">
+{% set head_extra %}<span class="sub" id="notif-count"></span>{% endset %}
+{% call page_head('Notifications', extra=head_extra) %}
     <a class="btn btn-sm" href="{{ url_for('alerts.alert_center') }}">View alerts</a>
-  </div>
-</div>
+{% endcall %}
 
 <div class="card">
   <div class="card-head"><h2>Delivery</h2></div>

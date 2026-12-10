@@ -41,10 +41,7 @@
 {%- endmacro %}
 
 {% block content %}
-<div class="page-head">
-  <h1>Auto-record rules</h1>
-  <a href="{{ url_for('auto_rules.rules_page') }}" class="btn">{{ icon('back') }} All Rules</a>
-</div>
+{{ m.page_head('Auto-record rules', back=(url_for('auto_rules.rules_page'), 'All Rules')) }}
 
 <div class="gd-head">
   <div class="gd-head-main">

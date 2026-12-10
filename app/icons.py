@@ -103,6 +103,23 @@ ICONS = {
     'nav-readiness': 'clipboard-check-outline',
     'nav-maintenance': 'wrench-outline',
     'nav-settings': 'cog-outline',
+
+    # The redesign's new meanings (dev/docs/design/standard.md 7, dev/changelog/1963): the
+    # shell's three new destinations, a league's sport when it has no badge, and the parts
+    # the rebuilt pages draw.
+    'nav-home': 'home-outline',
+    'nav-setup': 'toolbox-outline',
+    'nav-system': 'server-outline',
+    'sport-american-football': 'football',
+    'sport-ice-hockey': 'hockey-puck',
+    'sport-basketball': 'basketball',
+    'sport-motorsport': 'flag-checkered',
+    'sport-other': 'trophy-outline',
+    'move-across': 'swap-horizontal-variant',
+    'wide-mode': 'arrow-expand-horizontal',
+    'pip': 'picture-in-picture-bottom-right',
+    'swap-pictures': 'swap-vertical-variant',
+    'category': 'folder-outline',
 }
 
 

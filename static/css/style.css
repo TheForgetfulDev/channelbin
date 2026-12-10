@@ -17,55 +17,73 @@
 @font-face { font-family: 'Inter'; font-style: normal; font-weight: 600; font-display: swap; src: url('../fonts/inter-latin-600.woff2') format('woff2'); }
 @font-face { font-family: 'Inter'; font-style: normal; font-weight: 700; font-display: swap; src: url('../fonts/inter-latin-700.woff2') format('woff2'); }
 
-/* ── Design tokens (DESIGN.md section 1 - the authoritative set) ─────
-   Every color in UI code comes from a token or its -soft variant; never
-   restate these as raw hex/rgba. The pre-DESIGN.md aliases (--bg, --green,
-   --red, --yellow) existed only so unconverted pages picked up the graphite
-   palette during the #4 rollout; the rollout finished and they were deleted
-   in its sweep chunk (dev/changelog/457). Do not reintroduce one - the
-   DESIGN.md names below are the only spelling. */
+/* ── Design tokens (dev/docs/design/standard.md 2 - the authoritative set) ──
+   The navy look (dev/changelog/1963). Every color in UI code comes from a token or
+   its -soft variant; never restate one as raw hex/rgba. The whole color set below is
+   one theme: swapping all of it re-colors the app with nothing left over, which is
+   what lets a later theme replace it, so a rule that needs a color the set lacks adds
+   a token here. The pre-DESIGN.md aliases (--bg, --green, --red, --yellow) and the
+   dark ink --accent-contrast are retired (dev/changelog/457, 1963): do not bring one
+   back. */
 :root {
-  /* surfaces (graphite - layered near-black, never flat black) */
-  --bg0: #131417;          /* page background */
-  --bg1: #1a1c20;          /* cards, sidebar, rows */
-  --bg2: #22252b;          /* nested surfaces: pills, inputs, hover, menus */
-  --bg3: #2a2e35;          /* tooltips, deepest layer, hover-on-bg2 */
-  --border: #2e323a;       /* interactive/emphasized borders */
-  --border-soft: #262a31;  /* card/row/divider borders */
-  --text: #d7dae0;
-  --text-muted: #8d94a1;
-  --text-faint: #666d7a;
-  /* accent + status (each status color has a -soft background variant; the
-     -rgb triplets exist only so code needing a custom opacity can write
-     rgba(var(--ok-rgb), .08) instead of restating the color as a new hex/rgba
-     literal - always prefer -soft first, reach for -rgb only when -soft's
-     fixed opacity doesn't fit) */
-  --accent: #4f9cf7; --accent-rgb: 79,156,247;
-  --accent-soft: rgba(79,156,247,.14);
-  --accent-text: #7cb5f9;
-  /* Dark text on ANY filled control - an accent, status or band fill alike. One value on
-     purpose: a filled chip must not be near-black on one page and white on the next, and
-     the light fills (--accent, --warn, --ok, the bands) all take the same dark ink. */
-  --accent-contrast: #0c0e12;
-  /* Each status color also has a -text tint, the readable light version for prose or a
-     chip label sitting on its own -soft background (the way --accent-text pairs with
-     --accent-soft). The bare status color is for edges, fills and short badge text. */
-  --ok: #3fb659;   --ok-rgb: 63,182,89;    --ok-soft: rgba(63,182,89,.14);   --ok-text: #8fd9a1;
-  --bad: #ef5350;  --bad-rgb: 239,83,80;   --bad-soft: rgba(239,83,80,.13);  --bad-text: #f0a5a3;
-  --warn: #d9a62e; --warn-rgb: 217,166,46; --warn-soft: rgba(217,166,46,.14); --warn-text: #e8c98a;
-  --live: #ef5350;
+  /* surfaces */
+  --bg0: #0a1120;          /* the page background */
+  --bg-side: #0d1628;      /* the sidebar, the phone's bars and sheets */
+  --bg1: #121c31;          /* a card, a dialog, a popover */
+  --bg2: #172340;          /* a band, a field, a tile or row inside a card, a menu */
+  --bg3: #1b2a4b;          /* hover on a row or a button */
+  --border: #2c3d63;       /* a control's edge, a band's top edge */
+  --border-soft: #22304f;  /* a card's edge, a row's divider */
+  --text: #e8eef9;
+  --text-muted: #9aa8c3;
+  --text-faint: #6f7f9f;   /* labels and headings only, never a sentence a person must read */
+  --logo-tile: #e9eef7;    /* the light tile under a channel or league logo */
+  --tooltip-bg: #050a14;   /* a tooltip and a toast */
+  /* Accent and status. Each status has four shades: the bare color for an edge, a dot, a
+     bar or a word on a card; -soft, a tint behind a word of that color; -solid, a fill
+     under white text (--on-solid); -text, the light version for a sentence on its own
+     -soft. The -rgb triplets exist only for the rare custom opacity - -soft first, always. */
+  --accent: #3b82f6; --accent-rgb: 59,130,246;
+  --accent-soft: rgba(59,130,246,.16);
+  --accent-text: #93c5fd;
+  --accent-hover: #5194ff;   /* a link */
+  /* The accent as a fill under white text - a primary button, an active filter chip, a
+     chosen tab's count. White on --accent itself is 3.7:1, on this 5.2:1; --accent stays
+     for links, edges and switches (dev/changelog/1963). */
+  --accent-solid: #2563eb;
+  /* Text on ANY fill, one value: every -solid shade reads white at 5:1 or better. A light
+     theme is the one thing that may change it, which is why it is a token. */
+  --on-solid: #ffffff;
+  --ok: #22c55e;   --ok-rgb: 34,197,94;    --ok-solid: #15803d;   --ok-soft: rgba(34,197,94,.15);   --ok-text: #86efac;
+  --warn: #f59e0b; --warn-rgb: 245,158,11; --warn-solid: #b45309; --warn-soft: rgba(245,158,11,.15); --warn-text: #fcd34d;
+  --bad: #f05252;  --bad-rgb: 240,82,82;   --bad-solid: #c81e1e;  --bad-soft: rgba(240,82,82,.15);  --bad-text: #fca5a5;
+  --info: #60a5fa; --info-rgb: 96,165,250; --info-solid: #1d4ed8; --info-soft: rgba(96,165,250,.15); --info-text: #93c5fd;
+  --live: #f05252; --live-solid: #c81e1e;
+  /* A status with no color: scheduled, ended, off. */
+  --neutral: #9aa8c3; --neutral-solid: #34425f; --neutral-soft: rgba(154,168,195,.14);
   /* Health-score bands (app/health_bands.py). Four steps from green to red, because the
      status family above only has three and Great must not read identically to Good.
      `great` and `poor` alias the status colors rather than restating them; `good`
-     (yellow-green) and `fair` (orange) are the two the scale adds. */
+     (yellow-green) and `fair` (orange) are the two the scale adds. A score is drawn as a
+     tint, never as a fill: no white text reads on the two light bands. */
   --band-great: var(--ok);  --band-great-soft: var(--ok-soft);
   --band-good: #9fc93c;     --band-good-soft: rgba(159,201,60,.14);
   --band-fair: #e2823a;     --band-fair-soft: rgba(226,130,58,.14);
   --band-poor: var(--bad);  --band-poor-soft: var(--bad-soft);
+  /* Icon tiles (.icon-tile): a card's heading, a big number, an empty state. A tile's
+     color says what kind of thing it is about - recordings red, sports amber, the output
+     blue, health checks green, jobs violet, the box's own numbers teal - and never how it
+     is doing; that is a chip's job. */
+  --tile-blue: rgba(59,130,246,.18);    --tile-blue-fg: #7fb0ff;
+  --tile-green: rgba(34,197,94,.16);    --tile-green-fg: #5fe08f;
+  --tile-violet: rgba(167,139,250,.18); --tile-violet-fg: #c4b2ff;
+  --tile-amber: rgba(245,158,11,.16);   --tile-amber-fg: #fbbf4d;
+  --tile-teal: rgba(45,212,191,.15);    --tile-teal-fg: #5eead4;
+  --tile-rose: rgba(244,114,182,.15);   --tile-rose-fg: #f9a8d4;
   /* geometry */
-  --radius: 8px;       /* cards */
-  --radius-sm: 6px;    /* buttons, inputs, thumbs */
-  --ctl-h: 36px;       /* shared height for interactive controls sitting on a bar (DESIGN.md 3.5/3.11) */
+  --radius: 14px;      /* a card, a dialog, a menu, a big number */
+  --radius-sm: 9px;    /* a button, a field, an icon tile, a logo tile */
+  --ctl-h: 38px;       /* shared height for interactive controls sitting on a bar (DESIGN.md 3.5/3.11) */
   /* Height of the mobile top bar (.topnav). Read it rather than restating 52px:
      anything that sticks BELOW the bar has to offset by exactly this, and two
      hand-written copies of one offset is the CSS defect class in CLAUDE.md.
@@ -86,8 +104,10 @@
      DESIGN.md 3.9's click-target floor. Settings reads it a second time to keep a section
      heading from scrolling under the bar. */
   --pick-h: 44px;
-  --shadow-row: 0 1px 2px rgba(0,0,0,.25);
-  --shadow-pop: 0 8px 24px rgba(0,0,0,.45);
+  --shadow-row: 0 1px 2px rgba(0,0,0,.25);  /* the old card rows, until each page is rebuilt */
+  --shadow-card: 0 1px 2px rgba(0,0,0,.35), 0 8px 24px rgba(0,0,0,.18);  /* a card, a big number */
+  --shadow-pop: 0 12px 32px rgba(0,0,0,.45);  /* a menu, a popover, a tooltip, a toast */
+  --shadow-dialog: 0 20px 60px rgba(0,0,0,.6);
   /* A bar pinned to the bottom of a phone viewport casts upward, so it is the third
      shadow rather than --shadow-pop flipped: the two sticky action bars share it. */
   --shadow-bar: 0 -4px 16px rgba(0,0,0,.35);
@@ -115,12 +135,12 @@
   --fs-xl: 1.133rem;       /* 18.1px */
   --fs-2xl: 1.333rem;      /* 21.3px */
   --fs-3xl: 1.5rem;        /* 24px */
+  --fs-4xl: 1.85rem;       /* 29.6px - a page's title, a big number */
   --fs-display: 2.6rem;    /* 41.6px */
   --fs-display-lg: 3rem;   /* 48px */
-  /* PAUSED is the one state DESIGN.md section 1 gives no status colour to - it is
-     neither ok/warn/bad - so this sits outside the palette on purpose. It is a
-     real value, not one of the retired aliases. */
-  --purple: #bc8cff; --purple-rgb: 188,140,255; --purple-soft: rgba(188,140,255,.15);
+  /* PAUSED, and the Advanced tag: neither ok, warn nor bad, so it sits beside the status
+     family on purpose. A real value, not one of the retired aliases. */
+  --purple: #a78bfa; --purple-rgb: 167,139,250; --purple-solid: #6d28d9; --purple-soft: rgba(167,139,250,.16); --purple-text: #c4b5fd;
 }
 
 /* Base 16px (DESIGN.md 1 "Type"; the old body{zoom:1.1} hack is gone - the TV Guide
@@ -144,7 +164,7 @@
    tests/test_static_invariants.py::RootFontSizeTests. */
 html { font-size: var(--fs-base); }
 body { background: var(--bg0); color: var(--text); font-family: var(--font); font-size: var(--fs-base); line-height: 1.45; }
-a { color: var(--accent); text-decoration: none; }
+a { color: var(--accent-hover); text-decoration: none; }
 a:hover { text-decoration: underline; }
 h1 { font-size: var(--fs-3xl); font-weight: 600; }
 h2 { font-size: var(--fs-xl); font-weight: 600; margin: 1.5rem 0 0.75rem; border-bottom: 1px solid var(--border); padding-bottom: 0.4rem; }
@@ -170,17 +190,21 @@ code { font-family: var(--font-mono); background: var(--bg3); padding: 1px 5px; 
 /* ── Layout ────────────────────────────────────────────────────────── */
 
 /* ── Restart-required banner ───────────────────────────────────────── */
+/* A state the whole app is in (design/standard.md 4.17): its status's tint, a solid edge, an
+   icon, then what to do about it. */
 .restart-banner {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem;
   background: var(--warn-soft);
-  border: 1px solid rgba(var(--warn-rgb), .4);
-  color: var(--warn);
-  border-radius: var(--radius);
-  padding: 0.55rem 1rem;
+  border: 1px solid rgba(var(--warn-rgb), .45);
+  box-shadow: inset 3px 0 0 var(--warn);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px 10px 17px;
   font-size: var(--fs-md);
-  margin-bottom: 0.75rem;
+  margin-bottom: 14px;
 }
 .restart-banner-text { flex: 1 1 16rem; min-width: 0; }
+.restart-banner-text .icon { color: var(--warn); }
 
 /* Server flash messages have no CSS of their own: base.html replays them
    through showToast() (DESIGN.md 3.15), so .toast is their only styling. */
@@ -192,12 +216,12 @@ code { font-family: var(--font-mono); background: var(--bg3); padding: 1px 5px; 
 .btn {
   font: inherit; font-size: var(--fs-lg); font-weight: 600; cursor: pointer; border-radius: var(--radius-sm);
   border: 1px solid var(--border); background: var(--bg2); color: var(--text);
-  padding: 7px 14px; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
+  padding: 7px 15px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap;
   text-decoration: none;
 }
 .btn:hover { background: var(--bg3); text-decoration: none; }
-.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
-.btn-primary:hover { filter: brightness(1.1); background: var(--accent); }
+.btn-primary { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--on-solid); }
+.btn-primary:hover { background: var(--accent); border-color: var(--accent); }
 .btn-danger { color: var(--bad); }
 .btn-danger:hover { background: var(--bad-soft); border-color: var(--bad); }
 /* Outlined accent (DESIGN.md 15.6): the primary action of a REGION, on a surface
@@ -206,8 +230,9 @@ code { font-family: var(--font-mono); background: var(--bg3); padding: 1px 5px; 
 .btn-accent { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
 .btn-accent:hover { background: var(--accent-soft); filter: brightness(1.25); }
 .btn-icon { padding: 7px 10px; font-weight: 700; }
-.btn-sm { font-size: var(--fs-sm); padding: 4px 10px; }
-.btn-sm.btn-icon { padding: 4px 9px; }
+/* 32px tall (design/standard.md 2.6): fs-md's line plus 5px each way and the border. */
+.btn-sm { font-size: var(--fs-md); padding: 5px 11px; }
+.btn-sm.btn-icon { padding: 5px 9px; }
 .btn:disabled, .btn[disabled] { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
 /* Greyed but still clickable, so the click can say why (a league page's Record, the Programs
    search's rule actions on a one-game search - dev/changelog/1539): looks :disabled, keeps its
@@ -220,16 +245,20 @@ code { font-family: var(--font-mono); background: var(--bg3); padding: 1px 5px; 
    that kept adding to it were retired in dev/changelog/1212: a raw status reaches a class
    through fmt_utils.REC_STATUS_DISPLAY (Jinja `rec_status_badge`, util.js recStatusClass)
    or the `test_status_badge` filter. */
+/* A status word on a solid fill with white text (design/standard.md 4.20): readable on a dim
+   phone, which a tint behind a colored word was not. A badge with no tone is the neutral
+   fill; the tones are the .b-* set below, each on its status's -solid. */
 .badge {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: var(--fs-xs); font-weight: 600; letter-spacing: .02em; text-transform: uppercase;
-  border-radius: 999px; padding: 2px 10px;
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  font-size: var(--fs-sm); font-weight: 650; letter-spacing: .01em; line-height: 1.4;
+  border-radius: 999px; padding: 2px 9px;
+  background: var(--neutral-solid); color: var(--on-solid);
 }
 /* A badge that is also a way somewhere (a group member's "Replacement available"): the
    pill stays a pill on hover, and the pointer says it goes somewhere. */
-a.badge:hover { text-decoration: none; filter: brightness(.95); }
+a.badge:hover { text-decoration: none; filter: brightness(1.12); }
 .badge .pulse { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.6s infinite; }
-.badge.lg { font-size: var(--fs-sm); padding: 3px 13px; }
+.badge.lg { font-size: var(--fs-md); padding: 3px 13px; }
 
 /* .table was retired in dev/changelog/1212 - tables are `table.tbl` in a `.table-scroll`
    (DESIGN.md 3.2). */
@@ -285,7 +314,11 @@ input[type="datetime-local"], input[type="date"], input[type="time"] { color-sch
 textarea.form-control { resize: vertical; }
 
 /* ── Empty state ───────────────────────────────────────────────────── */
-.empty-state { text-align: center; padding: 3rem 1rem; color: var(--text-muted); }
+/* Nothing here (design/standard.md 4.27): an optional icon tile, a bold line saying there is
+   nothing, a muted line saying why or what to do. Inside the card that would hold the list. */
+.empty-state { text-align: center; padding: 28px 18px; color: var(--text-muted); }
+.empty-state > .icon-tile { margin: 0 auto 10px; }
+.empty-state > b, .empty-state > strong { display: block; color: var(--text); margin-bottom: 4px; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
 
 /* ── Loading spinner: one keyframe + ring style shared by every page's
@@ -375,15 +408,18 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
    Deliberately NOT .alert-banner - that one is the nav alert strip, which is
    single-line and ellipsizes its first span, so it can't carry wrapped copy
    plus a button. */
+/* A state the page is in (design/standard.md 4.17): a tint with a solid edge in its tone,
+   what is wrong, then what to do, the button on the right. */
 .notice-banner {
   display: flex;
   align-items: center;
   gap: 0.75rem;
   flex-wrap: wrap;
-  padding: 0.7rem 0.9rem;
-  margin-bottom: 0.75rem;
-  border-radius: var(--radius);
+  padding: 12px 16px 12px 19px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
+  box-shadow: inset 3px 0 0 var(--border);
   background: var(--bg2);
   font-size: var(--fs-md);
   color: var(--text);
@@ -394,16 +430,17 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .notice-banner-warn {
   border-color: rgba(var(--warn-rgb), .45);
   background: var(--warn-soft);
+  box-shadow: inset 3px 0 0 var(--warn);
 }
 .notice-banner-ok {
-  border-color: rgba(var(--ok-rgb), .6);
+  border-color: rgba(var(--ok-rgb), .45);
   background: var(--ok-soft);
   box-shadow: inset 3px 0 0 var(--ok);
 }
 .notice-banner-ok .notice-banner-title { color: var(--ok-text); }
 .notice-banner-ok .notice-banner-sub { color: var(--text); }
-.notice-banner-ok .btn { background: var(--ok); border-color: var(--ok); color: var(--accent-contrast); }
-.notice-banner-ok .btn:hover { background: var(--ok); filter: brightness(1.1); }
+.notice-banner-ok .btn { background: var(--ok-solid); border-color: var(--ok-solid); color: var(--on-solid); }
+.notice-banner-ok .btn:hover { background: var(--ok-solid); filter: brightness(1.12); }
 /* ── Mobile breakpoint (≤960px) ────────────────────────────────────── */
 @media (max-width: 960px) {
 /* Modals */
@@ -659,16 +696,27 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
    Settings adopted it for GUI/config.yaml (dev/changelog/439) - the page had a
    second, bespoke pill tab bar doing the same job. Works as either <a> or
    <button>, hence the button resets. */
+/* ── Tabs (design/standard.md 4.5) ───────────────────────────────────
+   A strip under the header, the chosen tab underlined in the accent, each with its count when
+   it has one. util.js::initTabs() keeps the strip's place and fades the side that has more. */
 .tabs {
   display: flex;
-  gap: 0.25rem;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 1.25rem;
+  gap: 4px;
+  border-bottom: 1px solid var(--border-soft);
+  margin-bottom: 20px;
   overflow-x: auto;
+  scrollbar-width: none;
 }
+.tabs::-webkit-scrollbar { display: none; }
+/* More tabs off to one side: that side fades, so the strip says it scrolls. */
+.tabs.fade-r { -webkit-mask-image: linear-gradient(to right, black calc(100% - 48px), transparent); mask-image: linear-gradient(to right, black calc(100% - 48px), transparent); }
+.tabs.fade-l { -webkit-mask-image: linear-gradient(to left, black calc(100% - 48px), transparent); mask-image: linear-gradient(to left, black calc(100% - 48px), transparent); }
+.tabs.fade-l.fade-r { -webkit-mask-image: linear-gradient(to right, transparent, black 48px, black calc(100% - 48px), transparent); mask-image: linear-gradient(to right, transparent, black 48px, black calc(100% - 48px), transparent); }
 .tab {
-  padding: 0.6rem 1rem;
-  font-size: var(--fs-md);
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 10px 12px 12px;
+  margin-bottom: -1px;
+  font-size: var(--fs-lg);
   font-weight: 600;
   color: var(--text-muted);
   border-bottom: 2px solid transparent;
@@ -680,8 +728,13 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 }
 .tab:hover { color: var(--text); text-decoration: none; }
 .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.tab .count {
+  display: inline-grid; place-items: center; min-width: 22px; height: 20px; padding: 0 7px; border-radius: 999px;
+  background: var(--neutral-soft); color: var(--text); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.tab.active .count { background: var(--accent-solid); color: var(--on-solid); }
 @media (max-width: 480px) {
-  .tab { padding: 0.55rem 0.7rem; font-size: var(--fs-sm); }
+  .tab { padding: 9px 10px 11px; font-size: var(--fs-md); }
 }
 .btn-danger-outline:hover { background: rgba(var(--bad-rgb),.1); border-color: var(--bad); }
 
@@ -692,10 +745,10 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
   left: 50%;
   bottom: 22px;
   transform: translateX(-50%);
-  background: var(--bg3);
+  background: var(--tooltip-bg);
   border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 9px 18px;
+  border-radius: var(--radius-sm);
+  padding: 11px 15px;
   font-size: var(--fs-md);
   color: var(--text);
   z-index: 9999;
@@ -704,29 +757,30 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
      `right` shrink-to-fits against what is left of the viewport from that edge - here
      50%, so the toast could never be wider than half the screen and max-width never
      bound. On a phone that is ~188px: any message past a few words wrapped into a
-     near-square, which `border-radius: 999px` then drew as a circle with the text
-     outside it. `max-content` opts out of shrink-to-fit so max-width decides the
-     width, which is what it was always meant to do. */
+     near-square, which the pill's `border-radius: 999px` of the time drew as a circle
+     with the text outside it. `max-content` opts out of shrink-to-fit so max-width
+     decides the width, which is what it was always meant to do. */
   width: max-content;
   max-width: min(520px, calc(100vw - 32px));
   display: flex;
-  align-items: center;
-  gap: 9px;
+  align-items: flex-start;
+  gap: 10px;
   opacity: 0;
   pointer-events: none;
   transition: opacity .2s ease;
 }
-.toast::before { content: ""; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--text-faint); }
 .toast.toast-show { opacity: 1; pointer-events: auto; }
-.toast.toast-success::before { background: var(--ok); }
-.toast.toast-error::before { background: var(--bad); }
-.toast.toast-warning::before { background: var(--warn); }
-.toast.toast-info::before { background: var(--accent); }
-/* Work still running (util.js jsonFetch following a long job): the dot turns into a spinner
-   ring, so the toast reads as busy rather than as a result. */
+/* The kind's icon (util.js::showToast), colored by what happened (design/standard.md 4.27). */
+.toast .toast-i { width: 1.15em; height: 1.15em; margin-top: 1px; color: var(--accent-hover); }
+.toast.toast-success .toast-i { color: var(--ok); }
+.toast.toast-error .toast-i { color: var(--bad); }
+.toast.toast-warning .toast-i { color: var(--warn); }
+.toast .toast-body { min-width: 0; }
+/* Work still running (util.js jsonFetch following a long job): a spinner ring in the icon's
+   place, so the toast reads as busy rather than as a result. */
 /* duplicated from .spinner - a pseudo-element cannot take the class */
 .toast.toast-busy::before {
-  width: 10px; height: 10px; background: none;
+  content: ""; flex-shrink: 0; width: 10px; height: 10px; margin-top: 4px; border-radius: 50%;
   border: 2px solid var(--border); border-top-color: var(--accent);
   animation: spin .6s linear infinite;
 }
@@ -1030,11 +1084,28 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
    a page-scoped selector - see DESIGN.md 2 - rather than this shared cap coming back. */
 .main { flex: 1; min-width: 0; padding: 26px 30px 60px; width: 100%; }
 
-/* ── Page header (DESIGN.md 3.10) ──────────────────────────────────── */
-.page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 6px; flex-wrap: wrap; }
-.page-head h1 { font-size: var(--fs-3xl); font-weight: 700; letter-spacing: -.015em; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+/* ── Page header (design/standard.md 4.1, the page_head() macro) ─────
+   The title and what sits beside it, the optional one line under it, and on the right the
+   page's actions then About. On a phone the actions go under the title. */
+.page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px; margin-bottom: 18px; flex-wrap: wrap; }
+/* A card straight under the header takes the header's gap, not both. */
+.page-head + .card { margin-top: 0; }
+.page-head .ph-main { min-width: 0; flex: 1 1 320px; }
+.page-head h1 { font-size: var(--fs-4xl); line-height: 1.15; font-weight: 700; letter-spacing: -.01em; display: flex; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; margin: 0; }
 .page-head h1 .beta-mark { align-self: center; }
-.page-head .sub { font-size: var(--fs-md); color: var(--text-muted); font-weight: 400; }
+.page-head .sub { font-size: var(--fs-md); color: var(--text-muted); font-weight: 400; letter-spacing: 0; }
+.page-lede { margin: 6px 0 0; color: var(--text-muted); }
+.ph-back { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-md); color: var(--text-muted); margin-bottom: 6px; }
+.ph-back:hover { color: var(--accent-text); text-decoration: none; }
+.page-head .ph-acts { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+@media (max-width: 960px) {
+  /* The actions go under the title, and About keeps only its icon. */
+  .page-head .ph-acts { margin-left: 0; justify-content: flex-start; flex-basis: 100%; }
+  .page-head .pa-label { display: none; }
+}
+@media (max-width: 480px) {
+  .page-head h1 { font-size: var(--fs-2xl); }
+}
 /* The sentence or two under a page or card heading saying what the surface is for. One
    class, so the pages stop hand-writing the same inline style at a size (13px) that is
    not on the type scale; margins stay the page's own. */
@@ -1056,20 +1127,13 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .pickbar .pb-caret { color: var(--text-muted); flex: none; }
 .pickbar.on { border-color: var(--accent); }
 .pickbar.on .pb-cur { color: var(--accent-text); }
-/* What a page is for (DESIGN.md 3.21, the page_about() macro): one line under the header,
-   closed by default, the text in a panel once opened. The panel spans the content column
-   like the table under it - no max-width (dev/changelog/1395). */
-.page-about { margin-bottom: 2px; }
-.page-about > summary { display: inline-flex; align-items: center; gap: 6px; padding: 5px 0;
-  font-size: var(--fs-md); color: var(--text-muted); cursor: pointer; list-style: none; user-select: none; }
-.page-about > summary::-webkit-details-marker { display: none; }
-.page-about > summary:hover { color: var(--accent-text); }
-.page-about .pa-caret { transition: transform .15s; }
-.page-about[open] .pa-caret { transform: rotate(90deg); }
-.page-about-body { font-size: var(--fs-md); color: var(--text-muted); line-height: 1.5;
-  margin: 2px 0 8px; padding: 10px 14px; background: var(--bg1); border: 1px solid var(--border);
-  border-radius: var(--radius); }
-.page-about-body p + p { margin-top: 8px; }
+/* What a page is for (design/standard.md 4.2, the page_about() macro): a button among the
+   header's actions, opening a dialog narrower than the default that stays until closed. */
+.modal-panel.modal-about { max-width: 560px; }
+.modal-about .modal-body { color: var(--text-muted); line-height: 1.55; }
+.modal-about .modal-body p + p, .modal-about .modal-body p + ul, .modal-about .modal-body ul + p { margin-top: 10px; }
+.modal-about .modal-body ul { padding-left: 18px; }
+.modal-about .modal-body li + li { margin-top: 4px; }
 .back { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-md); color: var(--text-muted); margin-bottom: 14px; }
 .back:hover { color: var(--accent-text); text-decoration: none; }
 
@@ -1078,20 +1142,21 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .search { background: var(--bg1); font: inherit; font-size: var(--fs-lg); padding: 7px 12px; width: 250px; }
 .search::placeholder { color: var(--text-faint); }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+/* A filter chip (design/standard.md 4.12): a pill, filled with the accent while it is on. */
 .chip {
-  font: inherit; font-size: var(--fs-sm); font-weight: 500; color: var(--text-muted); background: var(--bg1);
+  font: inherit; font-size: var(--fs-md); font-weight: 600; color: var(--text-muted); background: none;
   border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; cursor: pointer;
 }
 .chip:hover { color: var(--text); }
-.chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.chip.active { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--on-solid); }
 /* Severity-keyed chips (Logs' level filter, Notifications' routing filter): the active
    tint follows the tone, not the page. INFO is .chip.active's own accent look and needs
    no class; util.js::severityToneClass() maps both pages' vocabularies (WARNING and
    WARN, CRITICAL and CRIT) onto these three, so a third page with severity chips writes
    no mapping of its own. */
-.chip.active.tone-warn { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
-.chip.active.tone-bad { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
-.chip.active.tone-muted { background: var(--bg3); border-color: var(--text-faint); color: var(--text); }
+.chip.active.tone-warn { background: var(--warn-solid); border-color: var(--warn-solid); color: var(--on-solid); }
+.chip.active.tone-bad { background: var(--bad-solid); border-color: var(--bad-solid); color: var(--on-solid); }
+.chip.active.tone-muted { background: var(--neutral-solid); border-color: var(--neutral-solid); color: var(--on-solid); }
 .toolbar .right { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: var(--fs-md); color: var(--text-muted); }
 
 /* Control sizing on a bar (DESIGN.md 3.5 + 3.11, promoted from 12.8).
@@ -1102,7 +1167,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
    label inside a standard-height control.
 
    Deliberately scoped to .toolbar rather than applied to .btn app-wide (2026-07-26 -
-   see dev/changelog/343). A 36px floor is right where controls sit as peers on a bar and
+   see dev/changelog/343). A --ctl-h floor is right where controls sit as peers on a bar and
    wrong in a table action cell or card footer, which is where most of the app's ~147
    .btn-sm instances live. Do NOT hoist these declarations onto the bare .btn/.chip rules.
 
@@ -1122,8 +1187,8 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 /* ── Popover menu (kebab row actions + toolbar popovers; DESIGN.md 3.6) ── */
 .menu-wrap { position: relative; }
 .menu {
-  position: absolute; top: calc(100% + 5px); right: 0; min-width: 170px; padding: 5px;
-  background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  position: absolute; top: calc(100% + 5px); right: 0; min-width: 190px; padding: 6px;
+  background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius);
   box-shadow: var(--shadow-pop); display: none; z-index: 160; text-align: left;
   /* A kebab sits in a table's last cell, which is often `.tbl .num` (monospace, tabular
      figures); the menu inherits from it unless it says otherwise (dev/docs/BUGS.md 2026-11-27). */
@@ -1131,8 +1196,8 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 }
 .menu.open { display: block; }
 .menu a, .menu button.menu-item {
-  display: block; width: 100%; padding: 6px 11px; border-radius: var(--radius-sm); color: var(--text);
-  font: inherit; font-size: var(--fs-md); cursor: pointer; background: none; border: none; text-align: left;
+  display: block; width: 100%; padding: 8px 10px; border-radius: var(--radius-sm); color: var(--text);
+  font: inherit; font-size: var(--fs-lg); cursor: pointer; background: none; border: none; text-align: left;
   white-space: nowrap;
 }
 .menu a:hover, .menu button.menu-item:hover { background: var(--bg3); text-decoration: none; }
@@ -1142,7 +1207,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .menu button.menu-item.disabled { color: var(--text-muted); }
 .menu a.danger, .menu button.menu-item.danger { color: var(--bad); }
 .menu a.danger:hover, .menu button.menu-item.danger:hover { background: var(--bad-soft); }
-.menu .sep { height: 1px; background: var(--border-soft); margin: 4px 3px; }
+.menu .sep { height: 1px; background: var(--border-soft); margin: 5px 4px; }
 .menu.pop-left { right: auto; left: 0; }
 .menu.pop-up { top: auto; bottom: calc(100% + 5px); }
 .pop-title { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .07em; color: var(--text-faint); padding: 4px 11px 6px; }
@@ -1170,7 +1235,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 /* "is not" (dev/changelog/1207). The chip says its operator in words, the way the channel
    search's chips do, and an excluded value takes the bad tint there and here alike. */
 .fb-op { opacity: .65; font-weight: 600; }
-.chip.active-filter.neg { background: var(--bad-soft); border-color: rgba(var(--bad-rgb), .4); color: var(--bad); }
+.chip.active-filter.neg { background: var(--bad-solid); border-color: var(--bad-solid); color: var(--on-solid); }
 .fb-val-row { display: flex; align-items: center; gap: 6px; padding-right: 4px; }
 .menu .fb-val-row button.menu-item.fb-val { flex: 1 1 auto; min-width: 0; }
 .fb-val.neg { color: var(--bad); }
@@ -1181,8 +1246,8 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .tri button { border: none; background: var(--bg1); color: var(--text-faint); cursor: pointer;
   font-size: var(--fs-xs); font-weight: 700; padding: 2px 7px; font-family: inherit; min-width: 22px; }
 .tri button:hover { background: var(--bg3); color: var(--text); }
-.tri button.on-inc { background: var(--accent); color: var(--accent-contrast); }
-.tri button.on-exc { background: var(--bad); color: var(--accent-contrast); }
+.tri button.on-inc { background: var(--accent-solid); color: var(--on-solid); }
+.tri button.on-exc { background: var(--bad-solid); color: var(--on-solid); }
 /* Saved filters (filter-bar.js opts.saved, dev/changelog/1156). The chip names the saved
    filter on screen, capped so a long name cannot push the chip row off a phone. */
 .fb-saved-cur { display: inline-block; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
@@ -1246,11 +1311,11 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 
 /* The result sticks: scrolling down to the tag controls used to push the filename off the
    top, so you were changing something you could no longer see. The scroller is .modal-body,
-   which carries 16px/18px padding - hence the negative top and the full-bleed negative
+   which carries 8px/20px padding - hence the negative top and the full-bleed negative
    margins. COUPLED VALUES: `top`, the negative margins and the padding here are all read
    off .modal-body's padding. If that changes, all four change together. */
-.fd-sticky { position: sticky; top: -16px; z-index: 3; background: var(--bg1);
-  margin: -16px -18px 0; padding: 16px 18px 12px; border-bottom: 1px solid var(--border-soft); }
+.fd-sticky { position: sticky; top: -8px; z-index: 3; background: var(--bg1);
+  margin: -8px -20px 0; padding: 8px 20px 12px; border-bottom: 1px solid var(--border-soft); }
 .fd-result { background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
 .fd-result .rl { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .08em; color: var(--text-faint); font-weight: 700; }
 .fd-name { font-family: var(--font-mono); font-size: var(--fs-base); color: var(--ok); word-break: break-all; margin-top: 5px; line-height: 1.5; }
@@ -1527,30 +1592,33 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .rows .row.st-live { row-gap: 8px; }
 
 /* ── Status badge set (DESIGN.md 3.4; used with .badge base) ───────── */
-.b-live { background: var(--bad-soft); color: var(--live); }
-.b-done { background: var(--ok-soft); color: var(--ok); }
-.b-sched { background: var(--accent-soft); color: var(--accent-text); }
-.b-fail { background: var(--bad-soft); color: var(--bad); }
-.b-abort { background: var(--bg3); color: var(--text-muted); }
-.b-concat { background: var(--warn-soft); color: var(--warn); }
-.b-paused { background: var(--purple-soft); color: var(--purple); }
-.b-retry { background: var(--warn-soft); color: var(--warn); }
+/* Each tone is its status's -solid fill under the .badge base's white text. Scheduled and
+   ended need no color and take the neutral fill (design/standard.md 4.20). */
+.b-live { background: var(--live-solid); }
+.b-done { background: var(--ok-solid); }
+.b-sched { background: var(--neutral-solid); }
+.b-fail { background: var(--bad-solid); }
+.b-abort { background: var(--neutral-solid); }
+.b-concat { background: var(--warn-solid); }
+.b-paused { background: var(--purple-solid); }
+.b-retry { background: var(--warn-solid); }
 /* A health check that is simply running. Deliberately NOT .b-live, which is the recording
    red: a check doing its job is not an alarm, and four shipped surfaces read as one until
    dev/changelog/756 split them. */
-.b-running { background: var(--accent-soft); color: var(--accent-text); }
+.b-running { background: var(--info-solid); }
 /* Added for the Groups tab (DESIGN.md §14): b-warn is a generic warning pill
    (distinct from the mostly-orange b-concat, which is capture-status-specific);
    b-auto marks an automatic/system-maintained group. */
-.b-warn { background: var(--warn-soft); color: var(--warn); }
-.b-auto { background: var(--accent-soft); color: var(--accent-text); }
+.b-warn { background: var(--warn-solid); }
+.b-auto { background: var(--info-solid); }
 /* A health SCORE on a badge takes its color from the band modifier instead of a status
    variant above: the four bands are a scale, and the status set has only three colors, so
-   Great and Good would have had to share one (app/health_bands.py). */
+   Great and Good would have had to share one (app/health_bands.py). A score is a tint,
+   never a fill (design/standard.md 2.3): white does not read on the two light bands. */
 .badge.hb-great, .badge.hb-good, .badge.hb-fair, .badge.hb-poor {
   background: var(--hb-soft); color: var(--hb);
 }
-.badge.hb-none { background: var(--bg3); color: var(--text-muted); }
+.badge.hb-none { background: var(--neutral-soft); color: var(--text-muted); }
 
 /* ── Channel + account pills (DESIGN.md 3.4; click targets per 3.9) ── */
 .ch-pill {
@@ -1570,10 +1638,11 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .name-link:hover { color: var(--accent-text); }
 /* channel logo: Channel.logo_url image, or colored-initials fallback */
 .ch-pill .ch-logo {
-  min-width: 16px; height: 16px; padding: 0 3px; border-radius: var(--radius-sm); flex: 0 0 auto;
+  /* 4px, not --radius-sm: a 16px tile is too small for 9px corners (design/standard.md 2.6). */
+  min-width: 16px; height: 16px; padding: 0 3px; border-radius: 4px; flex: 0 0 auto;
   display: inline-flex; align-items: center; justify-content: center;
   /* Below the type scale's floor on purpose - initials have to fit a fixed 16px tile. */
-  font-size: .5rem; font-weight: 800; color: #fff; letter-spacing: 0;
+  font-size: .5rem; font-weight: 800; color: var(--on-solid); letter-spacing: 0;
 }
 .ch-pill img.ch-logo { width: 16px; padding: 0; object-fit: contain; background: transparent; }
 
@@ -1588,7 +1657,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
    carrying tip-plain lost its bottom border and read as cut off (dev/changelog/1340). */
 .tip.tip-plain { border-bottom: none; }
 .tip-pop {
-  position: fixed; background: var(--bg3); border: 1px solid var(--border); color: var(--text);
+  position: fixed; background: var(--tooltip-bg); border: 1px solid var(--border); color: var(--text);
   font-size: var(--fs-sm); font-weight: 400; line-height: 1.4; text-align: left; text-transform: none; letter-spacing: 0;
   font-family: var(--font);
   padding: 8px 11px; border-radius: var(--radius-sm); width: 230px; box-shadow: var(--shadow-pop);
@@ -1609,7 +1678,8 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .search-wrap.has-text .search-clear { display: inline-flex; }
 
 /* ── Inline notice / alert box (modal bodies - convert & clone flows) ── */
-.notice { border-radius: var(--radius); padding: 10px 12px; font-size: var(--fs-md); margin-bottom: 1rem; line-height: 1.5; }
+/* A smaller banner inside the card it is about (design/standard.md 4.18). */
+.notice { border-radius: var(--radius-sm); padding: 10px 12px; font-size: var(--fs-md); margin-bottom: 1rem; line-height: 1.5; }
 .notice-warn { background: var(--warn-soft); border: 1px solid rgba(var(--warn-rgb),.4); color: var(--warn-text); }
 .notice-bad { background: var(--bad-soft); border: 1px solid rgba(var(--bad-rgb),.4); color: var(--bad-text); }
 .notice-info { background: var(--accent-soft); border: 1px solid rgba(var(--accent-rgb),.35); color: var(--accent-text); }
@@ -1747,7 +1817,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .grp-item[data-health="st-warn"]::before { background: var(--warn); }
 .grp-item[data-health="st-bad"]::before  { background: var(--bad); }
 /* A health check running now, not a recording - var(--live) is the recording alarm red and
-   reads as Failed at a glance (dev/changelog/816). --accent matches .b-running's badge. */
+   reads as Failed at a glance (dev/changelog/816). --accent is the color of a check doing its job. */
 .grp-item[data-health="st-run"]::before  { background: var(--accent); }
 .grp-item[data-health="st-none"]::before { background: var(--text-faint); }
 .grp-summary { display: flex; align-items: stretch; }
@@ -1845,13 +1915,38 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 }
 
 /* ── Cards (DESIGN.md 3.3) ─────────────────────────────────────────── */
-.card { background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius); box-shadow: var(--shadow-row); margin-top: 18px; }
-.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border-soft); }
-/* explicit reset: the legacy global h2 rule adds margin + border-bottom */
-.card-head h2 { font-size: var(--fs-sm); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); display: flex; align-items: center; gap: 8px; margin: 0; border-bottom: none; padding-bottom: 0; }
-.card-head .cnt { color: var(--text-faint); font-weight: 600; }
+/* ── Card (design/standard.md 4.7) ───────────────────────────────────
+   A section of a page, never one item of a list: a heading with its optional icon tile,
+   title and count, an optional control on the right, then the body. The page
+   behind it is --bg0, clearly darker, so a card reads as a card on a dim phone. */
+.card { background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius); box-shadow: var(--shadow-card); margin-top: 20px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 16px 18px 12px; }
+/* explicit reset: the legacy global h2 rule adds margin + border-bottom. The words keep at
+   least 160px beside the tile before the control on the right takes a line of its own. */
+.card-head h2 { font-size: var(--fs-base); font-weight: 650; color: var(--text); display: flex; align-items: center; gap: 8px; margin: 0; border-bottom: none; padding-bottom: 0; flex: 1 1 160px; min-width: 0; }
+.card-head .cnt {
+  display: inline-grid; place-items: center; min-width: 22px; height: 20px; padding: 0 7px; border-radius: 999px;
+  background: var(--neutral-soft); color: var(--text); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+/* A count a script fills (Settings' search) draws nothing while it is empty. */
+.card-head .cnt:empty { display: none; }
 .card-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
-.card-body { padding: 6px 18px 14px; }
+.card-body { padding: 4px 18px 18px; }
+
+/* ── Icon tile (design/standard.md 2.4) ──────────────────────────────
+   A small icon on a colored tile, shared by a card's heading, a big number and an empty
+   state. The tone says what kind of thing it is about, never how it is doing. */
+.icon-tile { width: 36px; height: 36px; border-radius: var(--radius-sm); display: inline-grid; place-items: center; flex: none; }
+.icon-tile .icon { width: 20px; height: 20px; }
+.card-head h2 .icon-tile { width: 30px; height: 30px; }
+.card-head h2 .icon-tile .icon { width: 17px; height: 17px; }
+.icon-tile.it-blue { background: var(--tile-blue); color: var(--tile-blue-fg); }
+.icon-tile.it-green { background: var(--tile-green); color: var(--tile-green-fg); }
+.icon-tile.it-violet { background: var(--tile-violet); color: var(--tile-violet-fg); }
+.icon-tile.it-amber { background: var(--tile-amber); color: var(--tile-amber-fg); }
+.icon-tile.it-teal { background: var(--tile-teal); color: var(--tile-teal-fg); }
+.icon-tile.it-rose { background: var(--tile-rose); color: var(--tile-rose-fg); }
+.icon-tile.it-red { background: var(--bad-soft); color: var(--bad); }
 .check-label { display: flex; align-items: center; gap: 7px; font-size: var(--fs-sm); font-weight: 400; color: var(--text-muted); cursor: pointer; margin: 0; }
 .check-label input { accent-color: var(--accent); }
 
@@ -2247,7 +2342,7 @@ body.actbar-on #app-toast { bottom: 78px; }
 .bigthumb.logo-fallback img { width: auto; height: auto; max-width: 55%; max-height: 55%; object-fit: contain; }
 .bigthumb .live-tag {
   position: absolute; top: 8px; left: 8px; font-size: var(--fs-2xs); font-weight: 800; letter-spacing: .06em;
-  background: rgba(0,0,0,.55); color: #fff; border-radius: 999px; padding: 2px 8px; display: flex; align-items: center; gap: 5px;
+  background: rgba(0,0,0,.55); color: var(--on-solid); border-radius: 999px; padding: 2px 8px; display: flex; align-items: center; gap: 5px;
 }
 .bigthumb .live-tag .pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--live); animation: pulse 1.6s infinite; }
 /* Nothing written for a while: the frame shown is the last one there is, not live video. */
@@ -2417,11 +2512,13 @@ body.actbar-on #app-toast { bottom: 78px; }
 /* ── Modal anatomy (DESIGN.md 3.12; built by util.js buildModal) ───── */
 .modal-panel {
   position: relative; z-index: 1; width: 100%; max-width: 560px; max-height: 90vh;
-  background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius);
-  box-shadow: var(--shadow-pop); display: flex; flex-direction: column;
+  background: var(--bg1); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow-dialog); display: flex; flex-direction: column;
 }
-.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 18px; border-bottom: 1px solid var(--border-soft); }
-.modal-head h2 { font-size: var(--fs-base); font-weight: 600; margin: 0; border-bottom: none; padding-bottom: 0; }
+/* A dialog (design/standard.md 4.3): a title (with an icon tile for About), a body, then a
+   foot with Cancel and the action named by its verb, the action on the right. */
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 8px; }
+.modal-head h2 { font-size: var(--fs-xl); font-weight: 650; margin: 0; border-bottom: none; padding-bottom: 0; flex: 1; min-width: 0; }
 .modal-close { background: none; border: none; color: var(--text-muted); font-size: var(--fs-xl); cursor: pointer; line-height: 1; padding: 2px 4px; }
 .modal-close:hover { color: var(--text); }
 /* A step's header control: back one step, where the X would close the whole dialog. */
@@ -2436,7 +2533,7 @@ body.actbar-on #app-toast { bottom: 78px; }
    instead of scrolling, and the buttons land off screen where nothing can reach them (the
    page behind is scroll-locked while a modal is open). Worst at 375px, where the cap is
    85vh. dev/changelog/904, dev/docs/BUGS.md 2026-09-10. */
-.modal-body { padding: 16px 18px; overflow-y: auto; min-height: 0; }
+.modal-body { padding: 8px 20px 20px; overflow-y: auto; min-height: 0; }
 /* A modal whose body and foot are wrapped in a <form> puts the FORM in .modal-panel's flex
    column, not .modal-body - so the form has to be a shrinkable flex column itself or the
    chain breaks at the first non-flex link and the rule above never gets reached. Only the
@@ -2449,7 +2546,7 @@ body.actbar-on #app-toast { bottom: 78px; }
    can overflow that fixed width even on a wide desktop screen, not only on a narrow one.
    Wrapping is a no-op for the common 1-2 button footer - it only engages once content
    actually overflows a row. */
-.modal-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--border-soft); }
+.modal-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; padding: 12px 20px 18px; border-top: 1px solid var(--border-soft); }
 /* text-width-ok: a flex item wraps on its max-content width, so an uncapped note takes the
    whole footer row and pushes the buttons onto a second line (dev/changelog/1501). */
 .modal-foot-note { margin-right: auto; font-size: var(--fs-sm); color: var(--text-muted); max-width: 46ch; }
@@ -2570,23 +2667,25 @@ body.actbar-on #app-toast { bottom: 78px; }
 .pattern-row input { flex: 1; min-width: 0; font-family: var(--font-mono); }
 
 /* ── Toggle switch (DESIGN.md 3.13 - the app-wide boolean control) ─── */
-.switch { position: relative; display: inline-flex; width: 36px; height: 20px; flex-shrink: 0; cursor: pointer; margin: 0; }
+/* On or off, saved the moment it is flipped (design/standard.md 4.21): a pill that fills with
+   the accent when on, a white knob. */
+.switch { position: relative; display: inline-flex; width: 38px; height: 22px; flex-shrink: 0; cursor: pointer; margin: 0; }
 .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
 .switch .knob {
-  position: absolute; inset: 0; background: var(--bg3); border: 1px solid var(--border);
+  position: absolute; inset: 0; background: var(--border); border: 1px solid var(--border);
   border-radius: 999px; transition: background .15s, border-color .15s;
 }
 .switch .knob::after {
-  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
-  border-radius: 50%; background: var(--text-muted); transition: transform .15s, background .15s;
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+  border-radius: 50%; background: var(--on-solid); transition: transform .15s;
 }
-.switch input:checked + .knob { background: var(--accent-soft); border-color: var(--accent); }
-.switch input:checked + .knob::after { transform: translateX(16px); background: var(--accent); }
+.switch input:checked + .knob { background: var(--accent); border-color: var(--accent); }
+.switch input:checked + .knob::after { transform: translateX(16px); }
 /* Half on: a switch that stands for several things which do not agree (a channel on
    several accounts, DESIGN.md 3.13). The knob sits in the middle. It is still a live
    control, and what a click does is the page's to say in the switch's tooltip. */
-.switch.mixed .knob { border-color: var(--accent); border-style: dashed; }
-.switch.mixed .knob::after { transform: translateX(8px); background: var(--accent); }
+.switch.mixed .knob { background: var(--accent-soft); border-color: var(--accent); border-style: dashed; }
+.switch.mixed .knob::after { transform: translateX(8px); }
 /* A switch the page cannot move must not look like one it can (the dead-knob class
    DESIGN.md 11.2 names): dimmed, a not-allowed cursor, and an on-but-locked switch
    still reads as on. On the component, never per page - a page-local rule once
@@ -2595,7 +2694,7 @@ body.actbar-on #app-toast { bottom: 78px; }
 .switch:has(input:disabled) { cursor: not-allowed; }
 .switch input:disabled { cursor: not-allowed; }
 .switch input:disabled + .knob { opacity: .45; }
-.switch input:checked:disabled + .knob { background: var(--accent-soft); border-color: var(--accent); }
+.switch input:checked:disabled + .knob { background: var(--accent); border-color: var(--accent); }
 
 /* ── Design-system responsive: THE mobile breakpoint (≤960px) ────────
    960 is the app's single mobile breakpoint. The shell (sidebar -> top bar) and the
@@ -2713,9 +2812,6 @@ body.actbar-on #app-toast { bottom: 78px; }
   .modal-panel.fd-modal .modal-foot { flex-direction: column; align-items: stretch; gap: 9px; }
   .modal-panel.fd-modal .modal-foot-note { margin-right: 0; max-width: none; }
   .modal-panel.fd-modal .modal-foot .btn { width: 100%; }
-  /* COUPLED to .fd-sticky's desktop values above: both are read off .modal-body's padding,
-     which is 14px at this width rather than 16/18. Change one and change all four. */
-  .fd-sticky { top: -14px; margin: -14px -14px 0; padding: 14px 14px 11px; }
   /* Three content-width buttons were three small targets with dead space beside them. */
   .fd-srcseg { display: flex; width: 100%; }
   .fd-srcseg button { flex: 1; padding: 7px 6px; font-size: var(--fs-sm); }
@@ -3299,9 +3395,11 @@ th.gd-c-part { text-align: center; }
    control rather than as a number on the first. */
 .gm-count {
   display: inline-block; min-width: 16px; padding: 0 4px; margin-left: 4px;
-  border-radius: 999px; background: var(--accent); color: var(--accent-contrast);
+  border-radius: 999px; background: var(--accent-solid); color: var(--on-solid);
   font-size: var(--fs-2xs); text-align: center;
 }
+/* On the active chip, which is the same fill, the count turns to the chip's own white. */
+.chip.active .gm-count { background: var(--on-solid); color: var(--accent-solid); }
 /* The sort direction caret on the Sort chip. The sortable column headers go away with
    the table, so this chip is the only thing left saying how the list is ordered. */
 .gm-dir { color: var(--text-muted); }
@@ -3621,7 +3719,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .gs-banner {
   display: flex; align-items: center; gap: 18px 28px; flex-wrap: wrap;
   border-radius: var(--radius); padding: 20px 24px; margin-bottom: 18px;
-  background: var(--accent); color: var(--accent-contrast);
+  background: var(--accent-solid); color: var(--on-solid);
 }
 .gs-b-main { flex: 1 1 360px; min-width: 0; }
 .gs-b-eyebrow {
@@ -3641,14 +3739,14 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .gs-b-acts { display: flex; flex-direction: column; align-items: stretch; gap: 8px; flex: 0 0 auto; }
 .gs-b-acts .btn { justify-content: center; }
 .gs-b-acts .gs-b-go {
-  background: var(--accent-contrast); color: var(--accent); border-color: var(--accent-contrast);
+  background: var(--on-solid); color: var(--accent-solid); border-color: var(--on-solid);
   font-weight: 700;
 }
-.gs-b-acts .gs-b-go:hover { background: var(--accent-contrast); filter: brightness(1.25); }
+.gs-b-acts .gs-b-go:hover { background: var(--on-solid); filter: brightness(.92); }
 /* The lead step's own page, second to Get started: outlined, so the filled button stays the
    one that reads first. */
-.gs-b-acts .gs-b-second { background: transparent; color: var(--accent-contrast); border-color: var(--accent-contrast); }
-.gs-b-acts .gs-b-second:hover { background: transparent; color: var(--accent-contrast); text-decoration: underline; }
+.gs-b-acts .gs-b-second { background: transparent; color: var(--on-solid); border-color: var(--on-solid); }
+.gs-b-acts .gs-b-second:hover { background: transparent; color: var(--on-solid); text-decoration: underline; }
 
 /* ── The Get started page (16.7, mockup 44) ──────────────────────────
    One step per card: a status mark in a fixed column, then the step. A fixed track, so the
@@ -3729,43 +3827,42 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .nav-link.nav-gs, .nav-link.nav-gs:hover { color: var(--accent-text); font-weight: 600; }
 .nav-link.nav-gs .nav-i { color: var(--accent-text); }
 .nav-count.nav-count-setup,
-.nav-link.active .nav-count.nav-count-setup { background: var(--accent); color: var(--accent-contrast); font-weight: 600; }
+.nav-link.active .nav-count.nav-count-setup { background: var(--accent-solid); color: var(--on-solid); font-weight: 600; }
 
-/* ── The metric strip (16.1) ─────────────────────────────────────────
-   It carries facts about the SYSTEM - disk, error rate, sync freshness - rather
-   than about any one row. That is the entire reason it exists: a page you leave
-   up is answering "is it OK", and a list of records cannot. Never fill a tile
-   with a per-record number. */
-.dash-pulse {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
-  gap: 10px; margin-bottom: 18px;
+/* ── Big numbers (design/standard.md 4.6) ───────────────────────────
+   A row of numbers at the top of a page saying how things stand: the number, its label,
+   and one line under it, with an icon tile when the page gives one. On the dashboard they
+   are facts about the SYSTEM - disk, error rate, sync freshness - never a per-record number
+   (DESIGN.md 16.1). A number that needs attention gets a warn (or bad) edge and tint. The
+   markup keeps the label first for a screen reader; the number is drawn above it. */
+.stat-row {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 14px; margin-bottom: 20px;
 }
 .mtile {
-  background: var(--bg1); border: 1px solid var(--border-soft); border-left: none; border-radius: var(--radius);
-  position: relative; overflow: hidden;
-  padding: 10px 13px 10px calc(13px + var(--edge-w)); box-shadow: var(--shadow-row); min-width: 0;
+  background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius);
+  padding: 16px 18px; box-shadow: var(--shadow-card); min-width: 0;
+  display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 14px; align-content: start;
 }
-/* Status colour is this inset bar, clipped by the tile's own overflow:hidden so it
-   follows the rounded corner instead of fading out partway around it like a real
-   border-left of mismatched width does (measured, dev/changelog/878). */
-.mtile::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--edge-w); background: var(--border); }
+.mtile:has(> .icon-tile) { grid-template-columns: auto minmax(0, 1fr); }
+.mtile > .icon-tile { grid-row: span 3; align-self: start; }
 .mtile[data-href] { cursor: pointer; }
 .mtile[data-href]:hover { background: var(--bg2); }
-.mtile.ok::before   { background: var(--ok); }
-.mtile.warn::before { background: var(--warn); }
-.mtile.bad::before  { background: var(--bad); }
-.mtile .m-k {
-  font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .07em; color: var(--text-faint);
+.mtile.warn { border-color: rgba(var(--warn-rgb), .45); background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg1); }
+.mtile.bad { border-color: rgba(var(--bad-rgb), .45); background: linear-gradient(var(--bad-soft), var(--bad-soft)), var(--bg1); }
+.mtile .m-v {
+  order: 1; font-size: var(--fs-4xl); font-weight: 700; letter-spacing: -.01em;
+  font-variant-numeric: tabular-nums; line-height: 1.1; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.mtile .m-v {
-  font-size: var(--fs-2xl); font-weight: 700; letter-spacing: -.025em; font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums; margin-top: 3px; line-height: 1.15;
+.mtile .m-k {
+  order: 2; font-size: var(--fs-lg); font-weight: 600; color: var(--text); margin-top: 2px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .mtile.warn .m-v { color: var(--warn); }
 .mtile.bad  .m-v { color: var(--bad); }
 .mtile .m-s {
-  font-size: var(--fs-sm); color: var(--text-muted); margin-top: 2px;
+  order: 3; font-size: var(--fs-sm); color: var(--text-muted); margin-top: 2px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
@@ -4025,7 +4122,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 @media (max-width: 960px) {
   /* Two up. Only the first two tiles are above the fold, so the ORDER of
      _metric_tiles() is doing more work here than it does on desktop. */
-  .dash-pulse { grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
+  .stat-row { grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px; }
   .gs-banner { padding: 16px; margin-bottom: 16px; }
   .gs-b-title { font-size: var(--fs-xl); }
   .gs-b-acts { flex: 1 1 100%; }
@@ -4034,7 +4131,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .gs-activity { scroll-margin-top: calc(var(--topnav-h) + 12px); }
   .gs-run-step { grid-template-columns: 24px minmax(0, 1fr); }
   .gs-run-step .btn { grid-column: 2; justify-self: start; margin-top: 6px; }
-  .mtile { padding: 9px 11px 9px calc(11px + var(--edge-w)); }
+  .mtile { padding: 12px 14px; }
   .mtile .m-v { font-size: var(--fs-2xl); }
 
   .dash-head { display: none; }
@@ -4594,7 +4691,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 /* The forward-jump arrow inside a section head's action, same treatment as the dashboard's
    (16.6): size + stroke, never font-weight - U+2192 comes from a fallback font with no
    bold face for the browser to synthesize from. */
-.card-head-actions .btn .arw {
+.card-head-actions .btn .arw, .page-head .ph-acts .btn .arw {
   margin-left: 2px; font-size: 1.25em; line-height: 1;
   -webkit-text-stroke: .6px currentColor; position: relative; top: .5px;
 }
@@ -5265,11 +5362,10 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 /* Channels on the IPTV output (templates/iptv_output_arrange.html, mockup 76, dev/changelog/1867).
    A category is a row of the Channel Groups list (.grp-list-compact, .grp-item, .grp-summary,
    .grp-expand, .grp-row, .grp-kind, .grp-name, .grp-meta, .grp-actions, .grp-detail, .grp-mnote,
-   .grp-mtable, .sec-head). What these add: the head's two buttons side by side, the search taking
+   .grp-mtable, .sec-head). What these add: the search taking
    the room its words need with the login picker at the toolbar's right edge, and the chips on a
    row of their own under the toolbar (in it they pushed Arranging for onto a second line at
    1440). */
-.oa-headbtns { display: flex; gap: 8px; flex-wrap: wrap; }
 .oa-tools .search-wrap { flex: 1 1 20rem; max-width: 20rem; }
 .oa-tools .search-wrap .search { width: 100%; }
 .oa-tools > .oa-for { margin-left: auto; }

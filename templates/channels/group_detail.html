@@ -32,10 +32,7 @@
     health-check page kept a Jinja copy of every row alongside the JS one). #}
 
 {% block content %}
-<div class="page-head">
-  <h1>Channel Groups</h1>
-  <a href="{{ url_for('channel_groups.groups_page') }}" class="btn">{{ icon('back') }} All Groups</a>
-</div>
+{{ m.page_head('Channel Groups', back=(url_for('channel_groups.groups_page'), 'All Groups')) }}
 
 {# ── Header ─────────────────────────────────────────────────────────────── #}
 <div class="gd-head">

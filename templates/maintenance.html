@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_about %}
+{% from "_macros.html" import page_head, page_about %}
 {% block title %}Maintenance - ChannelBin{% endblock %}
 
 {% block content %}
@@ -11,7 +11,7 @@
    + 30-ops-mobile.html; rollout dev/changelog/444.
 
    Everything generic (.card, .btn, .statlist, .h-mini, .badge, .back,
-   .page-head, .page-about) comes from style.css. What lives here is what only
+   .page-head) comes from style.css. What lives here is what only
    this page has: the panel row, the index rows, the disk meter and the diff
    body rendered into a shared buildModal().
    ══════════════════════════════════════════════════════════════════════════ */
@@ -119,11 +119,10 @@
 
 {# No back link: Maintenance is a sidebar destination of its own, so "<- Settings" pointed
    sideways rather than back the way you came (DESIGN.md 4 / 16.1, dev/changelog/1277). #}
-<div class="page-head">
-  <h1>Maintenance</h1>
-</div>
-{% call page_about() %}Backups, the support bundle, service control, the search indexes and
-  disk usage.{% endcall %}
+{% call page_head('Maintenance') %}
+  {% call page_about('Maintenance') %}Backups, the support bundle, service control, the search indexes and
+    disk usage.{% endcall %}
+{% endcall %}
 
 {# Card order is DESIGN.md 16.1, settled at desktop round 2: Storage, Index,
    Backup, Service - the two you read first, then the two you act on. The

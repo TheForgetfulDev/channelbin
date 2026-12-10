@@ -67,11 +67,10 @@ class ListPageConformanceTests(_Case):
         h = self.html
         self.assertIn('<title>Channels on the IPTV output - ChannelBin</title>', h)
         self.assertRegex(h, r'<h1>Channels on the IPTV output <span class="badge')
-        head = h.split('<div class="page-head">')[1].split('</div>\n</div>')[0]
-        self.assertRegex(head, r'<a class="btn" href="/iptv-output">\s*<svg class="icon" data-icon="back"[^>]*>.*?</svg>\s*IPTV Output</a>')
+        head = h.split('<div class="page-head">')[1].split('<template data-about-text')[0]
+        self.assertRegex(head, r'<a class="ph-back" href="/iptv-output">\s*<svg class="icon" data-icon="back"[^>]*>.*?</svg>\s*IPTV Output</a>')
         self.assertRegex(head, r'<button class="btn btn-primary" data-act="cat-new">\s*<svg class="icon" data-icon="add"')
-        self.assertIn('<details class="page-about">', h)
-        about = h.split('<details class="page-about">')[1].split('</details>')[0]
+        about = h.split('<template data-about-text')[1].split('</template>')[0]
         self.assertIn('href="/guide">TV Guide</a>', about)
         self.assertIn('class="gd-statezone" id="oa-bar"', h)
         tools = h.split('id="oa-tools"')[1].split('id="oa-chips"')[0]
@@ -161,7 +160,7 @@ class CategoryPageConformanceTests(_Case):
     def test_the_group_pages_channels_card(self):
         h = self.page('Sports').get_data(as_text=True)
         self.assertIn('<title>Sports - Channels on the IPTV output - ChannelBin</title>', h)
-        self.assertRegex(h, r'<a class="btn" href="/iptv-output/arrange">\s*<svg class="icon" data-icon="back"[^>]*>.*?</svg>\s*Channels on the IPTV output</a>')
+        self.assertRegex(h, r'<a class="ph-back" href="/iptv-output/arrange">\s*<svg class="icon" data-icon="back"[^>]*>.*?</svg>\s*Channels on the IPTV output</a>')
         self.assertIn('<div class="gd-title"><h2>Sports</h2>', h)
         self.assertIn('<div class="card" data-section="channels" id="ct-card">', h)
         self.assertIn('<table class="gd-table" id="ct-table">', h)

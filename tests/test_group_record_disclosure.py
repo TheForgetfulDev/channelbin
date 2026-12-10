@@ -275,7 +275,8 @@ class ModalWiringTests(unittest.TestCase):
         screen, while the page behind is scroll-locked. Every modal in the app shares this
         rule, so the guard is on the rule and not on the one note that surfaced it."""
         css = self._read('static', 'css', 'style.css')
-        start = css.index('.modal-body {')
+        # The base rule, at the start of a line: `.modal-about .modal-body {` is a modifier.
+        start = css.index('\n.modal-body {') + 1
         rule = css[start:css.index('}', start)]
         self.assertIn('overflow-y: auto', rule)
         self.assertIn('min-height: 0', rule)

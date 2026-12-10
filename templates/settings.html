@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from '_macros.html' import csrf_field, secret_reveal_btn,
+{% from '_macros.html' import page_head, csrf_field, secret_reveal_btn,
    field_shell, field_text, field_number, field_time, field_bool, field_select, field_list, field_readonly with context %}
 {% block title %}Settings - ChannelBin{% endblock %}
 
@@ -82,7 +82,6 @@
    the first 50-100px of every section. */
 .sec-card { scroll-margin-top: 88px; }
 .sec-card .card-head { padding: 11px 18px; }
-.sec-card .card-head h2 { font-size: var(--fs-md); letter-spacing: .06em; }
 .sec-card .card-body { padding: 0 0 2px; }
 /* A section the query does not touch collapses to its own head rather than
    hiding: the rail lists eleven sections and a page that shows four contradicts
@@ -253,12 +252,10 @@
 </section>
 {% endmacro %}
 
-<div class="page-head">
-  <h1>Settings <span class="sub">ChannelBin v{{ app_version }}</span></h1>
-  <div class="card-head-actions">
+{% set head_extra %}<span class="sub">ChannelBin v{{ app_version }}</span>{% endset %}
+{% call page_head('Settings', extra=head_extra) %}
     <a class="btn btn-sm" href="{{ url_for('settings.notifications_settings') }}">Notification settings</a>
-  </div>
-</div>
+{% endcall %}
 
 <div class="tabs" role="tablist">
   <button class="tab{{ '' if yaml_open else ' active' }}" type="button" data-tab="gui" role="tab" aria-selected="{{ 'false' if yaml_open else 'true' }}">Settings</button>

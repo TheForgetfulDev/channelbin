@@ -485,6 +485,14 @@ function icon(name, cls = '') {
     + `<use href="${escHtml(_iconMeta.url)}#i-${name}"></use></svg>`;
 }
 
+// duplicated from templates/_macros.html::icon_tile - a part drawn in JS has no Jinja. An icon
+// on a colored tile (design/standard.md 2.4); `tone` says what kind of thing it is about.
+const ICON_TILE_TONES = new Set(['blue', 'green', 'violet', 'amber', 'teal', 'rose', 'red']);
+function iconTile(name, tone) {
+  if (!ICON_TILE_TONES.has(tone)) console.error(`no icon tile tone "${tone}"`);
+  return `<span class="icon-tile it-${escHtml(tone)}" aria-hidden="true">${icon(name)}</span>`;
+}
+
 // duplicated from templates/_macros.html::account_pill - a dialog drawn in JS has no Jinja.
 // `a` is {name, color, url}: a link to the account page when `url` is given, and a plain pill
 // when it is not (a pill inside a radio label, where a link would steal the click).
@@ -694,6 +702,8 @@ function showToastAfterLoad(message, opts = {}) {
 })();
 
 let _toastTimer = null;
+// Each kind of toast leads with its icon (design/standard.md 4.27); busy draws a spinner instead.
+const _TOAST_ICONS = { success: 'ok', error: 'failed', warning: 'warning', info: 'about' };
 function showToast(message, { type = 'success', html = false, durationMs = 5000 } = {}) {
   let t = document.getElementById('app-toast');
   if (!t) {
@@ -701,7 +711,11 @@ function showToast(message, { type = 'success', html = false, durationMs = 5000 
     t.id = 'app-toast';
     document.body.appendChild(t);
   }
-  if (html) t.innerHTML = message; else t.textContent = message;
+  t.innerHTML = _TOAST_ICONS[type] ? icon(_TOAST_ICONS[type], 'toast-i') : '';
+  const body = document.createElement('span');
+  body.className = 'toast-body';
+  if (html) body.innerHTML = message; else body.textContent = message;
+  t.appendChild(body);
   t.className = `toast toast-${type} toast-show`;
   clearTimeout(_toastTimer);
   _toastTimer = setTimeout(() => { t.className = 'toast'; }, durationMs);
@@ -1338,8 +1352,9 @@ function wireModal(overlay, { dismissable = true, onClose = null, persistent = f
 // body: Node or HTML string. footer onClick(closeFn); returning false keeps
 // the modal open (e.g. validation failure). dismissable=false disables the
 // Esc/backdrop/close-button paths for destructive-confirm flows.
+// tile: optional [iconName, tone] drawn before the title (design/standard.md 4.2, About).
 function buildModal({ title = '', body = '', footer = [], dismissable = true, onClose = null,
-                      panelClass = '', footNote = '' } = {}) {
+                      panelClass = '', footNote = '', tile = null } = {}) {
   const overlay = document.createElement('div');
   overlay.className = 'modal';
   const backdrop = document.createElement('div');
@@ -1349,6 +1364,7 @@ function buildModal({ title = '', body = '', footer = [], dismissable = true, on
 
   const head = document.createElement('div');
   head.className = 'modal-head';
+  if (tile) head.insertAdjacentHTML('beforeend', iconTile(tile[0], tile[1]));
   const h = document.createElement('h2');
   h.textContent = title;
   head.appendChild(h);
@@ -2199,6 +2215,88 @@ function initLocalReveal(root = document) {
     });
 }
 document.addEventListener('DOMContentLoaded', () => { initSecretReveal(); initLocalReveal(); });
+
+// A strip of tabs (design/standard.md 4.5). Always: the strip keeps its place - choosing a tab
+// never jumps it back to its start, the chosen tab is scrolled into view when the page opens
+// and when it is chosen, and the side with more tabs off it fades (.fade-l / .fade-r). Every
+// `.tabs` on a page gets that from the DOMContentLoaded call below; a strip a script draws
+// later calls initTabs() itself.
+// With `onSelect(id, { fromHistory })`, initTabs also does the choosing: a click on a tab
+// carrying data-tab marks it active and calls onSelect. With `param` as well, each tab has its
+// own address (`?<param>=<id>`), so a link and a reload land on it and the browser's back
+// button goes to the previous tab. Safe to call twice on one strip.
+function initTabs(strip, { param = null, onSelect = null } = {}) {
+  if (!strip) return;
+  if (!strip.tabsWired) {
+    strip.tabsWired = true;
+    const fade = () => {
+      const max = strip.scrollWidth - strip.clientWidth;
+      strip.classList.toggle('fade-l', strip.scrollLeft > 1);
+      strip.classList.toggle('fade-r', max - strip.scrollLeft > 1);
+    };
+    strip.revealTab = (tab) => {
+      if (tab) {
+        const s = strip.getBoundingClientRect();
+        const t = tab.getBoundingClientRect();
+        if (t.left < s.left) strip.scrollLeft -= s.left - t.left + 24;
+        else if (t.right > s.right) strip.scrollLeft += t.right - s.right + 24;
+      }
+      fade();
+    };
+    strip.addEventListener('scroll', fade, { passive: true });
+    window.addEventListener('resize', fade);
+    strip.addEventListener('click', (e) => {
+      const tab = e.target.closest('.tab');
+      if (!tab || !strip.contains(tab)) return;
+      if (strip.tabsSelect && tab.dataset.tab) strip.tabsSelect(tab.dataset.tab, false);
+      requestAnimationFrame(() => strip.revealTab(strip.querySelector('.tab.active') || tab));
+    });
+  }
+  if (onSelect) {
+    const mark = (id) => strip.querySelectorAll('.tab[data-tab]').forEach((t) => {
+      const on = t.dataset.tab === id;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    const fromAddress = () => (param ? new URLSearchParams(location.search).get(param) : null);
+    strip.tabsSelect = (id, fromHistory) => {
+      if (!Array.from(strip.querySelectorAll('.tab[data-tab]')).some((t) => t.dataset.tab === id)) return;
+      mark(id);
+      if (param && !fromHistory && fromAddress() !== id) {
+        const url = new URL(location.href);
+        url.searchParams.set(param, id);
+        history.pushState({ tab: id }, '', url);
+      }
+      onSelect(id, { fromHistory });
+    };
+    if (param && !strip.tabsPopWired) {
+      strip.tabsPopWired = true;
+      window.addEventListener('popstate', () => {
+        const first = strip.querySelector('.tab[data-tab]');
+        const id = fromAddress() || (first && first.dataset.tab);
+        if (id) strip.tabsSelect(id, true);
+      });
+    }
+  }
+  strip.revealTab(strip.querySelector('.tab.active'));
+}
+document.addEventListener('DOMContentLoaded', () => {
+  document.querySelectorAll('.tabs').forEach((strip) => initTabs(strip));
+});
+
+// The About button (design/standard.md 4.2, templates/_macros.html::page_about): its text
+// waits in the <template> beside it and opens in a dialog that stays until closed. Delegated,
+// so a page that swaps its header for a fresh render (rules.js, sports.js) keeps it working.
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest && e.target.closest('[data-about-open]');
+  if (!btn) return;
+  const tpl = btn.nextElementSibling;
+  if (!tpl || !tpl.matches('template[data-about-text]')) return;
+  buildModal({
+    title: tpl.dataset.title, body: tpl.content.cloneNode(true), panelClass: 'modal-about',
+    tile: ['about', 'violet'], footer: [{ label: 'Close', class: 'btn btn-primary' }],
+  });
+});
 
 // PASS/WARN/FAIL/CANCELLED/WAITING for a ChannelTest-shaped object ({status, error_detail}),
 // or WAITING for null. Mirrors app/routes/channel_tests.py::_test_status_label - the two must

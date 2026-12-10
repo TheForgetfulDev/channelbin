@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import beta_mark, page_about %}
+{% from "_macros.html" import page_head, beta_mark, page_about %}
 {% block title %}EPG Manager - ChannelBin{% endblock %}
 
 {#  EPG Manager (dev/changelog/1822; mockup 64, dev/changelog/1727): compare the EPG sources an
@@ -135,14 +135,14 @@
   }
 </style>
 
-<div class="page-head">
-  <h1>EPG Manager {{ beta_mark('EPG Manager') }}</h1>
-</div>
-{% call page_about() %}
-  Compare the EPG sources an account reads, or every account on an IPTV provider, and act on
-  what they show: which source each channel's guide should start with, what the EPG check
-  found, how far ahead each guide runs, and which EPG ids carry the same schedule. Nothing
-  changes a guide until you confirm it.
+{% set head_extra %}{{ beta_mark('EPG Manager') }}{% endset %}
+{% call page_head('EPG Manager', extra=head_extra) %}
+  {% call page_about('EPG Manager') %}
+    Compare the EPG sources an account reads, or every account on an IPTV provider, and act on
+    what they show: which source each channel's guide should start with, what the EPG check
+    found, how far ahead each guide runs, and which EPG ids carry the same schedule. Nothing
+    changes a guide until you confirm it.
+  {% endcall %}
 {% endcall %}
 
 <div id="em-main" data-running="{{ '1' if running else '0' }}">

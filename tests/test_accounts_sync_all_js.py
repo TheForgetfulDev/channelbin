@@ -183,7 +183,7 @@ class SyncAllMarkupTests(unittest.TestCase):
         seed.make_account(name='Feed')
         db.session.commit()
         html = self.t.client.get('/accounts').get_data(as_text=True)
-        head = html[html.index('class="page-head"'):html.index('class="page-about"')]
+        head = html[html.index('class="page-head"'):html.index('data-about-open')]
         self.assertLess(head.index('Sync All'), head.index('+ Add Account'))
         self.assertIn('data-url="/api/accounts/sync-queue"', head)
         self.assertLess(html.index('js/sync-queue.js'), html.index('js/accounts.js'))

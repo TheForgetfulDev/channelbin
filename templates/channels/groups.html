@@ -1,28 +1,26 @@
 {% extends "base.html" %}
 {% block title %}Channel Groups - ChannelBin{% endblock %}
 
-{% from "_macros.html" import channel_pill, account_pill, status_badge, page_about %}
+{% from "_macros.html" import page_head, channel_pill, account_pill, status_badge, page_about %}
 
 {% block content %}
-<div class="page-head">
-  <h1>Channel Groups</h1>
+{% call page_head('Channel Groups') %}
   {# No back link and no Browse/Groups tab strip: this is a sidebar destination, and both
      only repeated links the sidebar carries (the same call dev/changelog/811 made for
      Channel Search, applied here in dev/changelog/1277). #}
   <button class="btn btn-primary" id="btn-new-group">+ New Group</button>
-</div>
-
-{% call page_about() %}
-  A channel group holds one or more channels (from one provider or several). The group can then
-  be used to run health checks on any channel(s) in it. If you add multiple matching channels
-  and enable recording on them, you can add the group as one channel to your TV Guide. You can
-  then record on that channel and it will record from the healthiest channel in the group, then
-  fail over to the next-best if it dies, and will continue for as many channels as you have in
-  the group. A channel that another of your accounts on the same IPTV provider also carries is
-  recorded through that account when its own cannot carry it, so you do not need to add every
-  account's copy. The group health check tests the channels to confirm they work and to identify the
-  highest quality channels. A group with no channels enabled for recording is simply a health
-  check.
+  {% call page_about('Channel Groups') %}
+    A channel group holds one or more channels (from one provider or several). The group can then
+    be used to run health checks on any channel(s) in it. If you add multiple matching channels
+    and enable recording on them, you can add the group as one channel to your TV Guide. You can
+    then record on that channel and it will record from the healthiest channel in the group, then
+    fail over to the next-best if it dies, and will continue for as many channels as you have in
+    the group. A channel that another of your accounts on the same IPTV provider also carries is
+    recorded through that account when its own cannot carry it, so you do not need to add every
+    account's copy. The group health check tests the channels to confirm they work and to identify the
+    highest quality channels. A group with no channels enabled for recording is simply a health
+    check.
+  {% endcall %}
 {% endcall %}
 
 <div class="toolbar">

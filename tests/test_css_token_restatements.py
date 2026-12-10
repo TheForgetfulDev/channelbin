@@ -110,7 +110,7 @@ class StatusTokenRestatementTests(unittest.TestCase):
                 if re.search(r'background:\s*var\(--(accent|ok|warn|bad|live)\)', line) and \
                         re.search(r'color:\s*#(fff|000)\b', line):
                     offenders.append(f'{_rel(path)}:{i}')
-        self.assertEqual(offenders, [], 'ink on a filled control is var(--accent-contrast)')
+        self.assertEqual(offenders, [], 'ink on a filled control is var(--on-solid)')
 
 
 class StatusEdgeTokenTests(unittest.TestCase):
@@ -122,7 +122,9 @@ class StatusEdgeTokenTests(unittest.TestCase):
     def test_every_inset_status_bar_reads_the_token(self):
         text = _read(STYLE)
         widths = self._BAR_RE.findall(text)
-        self.assertGreaterEqual(len(widths), 7, 'the seven status-edge hosts should still be here')
+        # Seven until dev/changelog/1963, when a big number (.mtile) took the redesign's
+        # attention tint and border in place of its edge (design/standard.md 4.6).
+        self.assertGreaterEqual(len(widths), 6, 'the six status-edge hosts should still be here')
         self.assertEqual(set(widths), {'var(--edge-w)'}, widths)
 
     def test_no_reservation_hand_sums_the_edge_back_in(self):
@@ -131,7 +133,7 @@ class StatusEdgeTokenTests(unittest.TestCase):
         will stop matching the bar the moment the token moves."""
         text = re.sub(r'/\*.*?\*/', '', _read(STYLE), flags=re.S)
         hosts = ('.rows .row', '.dash-rows .drow', '.acct-rows .arow', '.grp-item',
-                 '.gm-card', '.live-strip', '.mtile')
+                 '.gm-card', '.live-strip')
         offenders = []
         for m in re.finditer(r'([^{}]+)\{([^{}]*)\}', text):
             prelude, body = m.group(1).strip(), m.group(2)

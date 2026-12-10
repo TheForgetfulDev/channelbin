@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import page_head %}
 {% block title %}Readiness check - ChannelBin{% endblock %}
 
 {#  The Readiness check (dev/changelog/950, its own page since dev/changelog/1366; built from
@@ -117,16 +118,14 @@
 {# One root for the head and the list: readiness.js delegates every click on it, and the
    Copy report and Run buttons live in the head. #}
 <div id="readiness">
-  <div class="page-head">
-    <h1>Readiness check <span class="badge b-abort" id="rd-head-pill">Checking</span></h1>
-    <div class="card-head-actions">
+  {% set head_extra %}<span class="badge b-abort" id="rd-head-pill">Checking</span>{% endset %}
+  {% call page_head('Readiness check', extra=head_extra) %}
       {#- Always here: once the four setup steps are done the dashboard banner and the menu
           link are both gone, and this is the way back to the steps (DESIGN.md 16.7). -#}
       <a class="btn btn-sm" href="{{ url_for('setup.get_started') }}">Get started <span class="arw">{{ icon('forward') }}</span></a>
       <button class="btn btn-sm" id="rd-copy">Copy report</button>
       <button class="btn btn-sm btn-primary" id="rd-runall">Run the remaining checks</button>
-    </div>
-  </div>
+  {% endcall %}
   <div class="rd-page" id="rd-content"><p class="rd-intro">Loading...</p></div>
 </div>
 {% endblock %}

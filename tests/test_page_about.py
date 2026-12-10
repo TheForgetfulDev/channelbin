@@ -1,93 +1,115 @@
-"""The "About this page" panel (DESIGN.md 3.21, dev/changelog/1377).
+"""The page header and its About dialog (design/standard.md 4.1 and 4.2, dev/changelog/1963).
 
-A page's what-it-is-for paragraph used to sit open under its header on every visit - half a
-portrait phone's screen on Channel Groups, for a user who read it months ago. It is now the
-`page_about()` macro: one visible line, a native <details> rendered closed. Two things a
-careless edit would undo:
+What a page is for used to sit open under its header on every visit, then in a closed <details>
+panel under it (dev/changelog/1377). It is now an About button among the header's actions,
+opening a dialog that stays until the person closes it, and every page's header is the one
+`page_head()` macro. Things a careless edit would undo:
 
-  * a new page putting its intro straight under the header again as a bare paragraph;
-  * the panel being rendered open, which is the old page with extra markup.
+  * a page writing its own `.page-head` markup again, so headers drift apart;
+  * a new page putting its intro straight under the header as a bare paragraph;
+  * the About text leaving its button, or the button stopping working once a page swaps its
+    header for a fresh render.
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_page_about
 """
+import json
 import os
 import re
+import shutil
+import subprocess
 import unittest
 
 from tests.support.app import make_test_app
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TPL_DIR = os.path.join(REPO, 'templates')
+HARNESS = os.path.join(REPO, 'tests', 'support', 'page_about.mjs')
+JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 
-_DIV_RE = re.compile(r'<div\b|</div>')
 _COMMENT_RE = re.compile(r'\A\s*\{#.*?#\}', re.S)
 _BARE_INTRO_RE = re.compile(r'\A\s*<(p|div)\b[^>]*class="[^"]*\bpage-(intro|sub)\b')
+_HEAD_CALL_RE = re.compile(r'\{%\s*call\s+(?:m\.)?page_head\(.*?%\}.*?\{%\s*endcall\s*%\}\s*'
+                           r'|\{\{\s*(?:m\.)?page_head\(.*?\)\s*\}\}\s*', re.S)
+
+
+def _templates():
+    for root, _dirs, files in os.walk(TPL_DIR):
+        for name in files:
+            if name.endswith('.html'):
+                path = os.path.join(root, name)
+                with open(path, encoding='utf-8') as fh:
+                    yield os.path.relpath(path, REPO), fh.read()
 
 
 def _after_page_head(text):
-    """The markup that follows the `.page-head` block, Jinja comments stripped, or None."""
-    start = text.find('class="page-head"')
-    if start < 0:
-        return None
-    start = text.rfind('<div', 0, start)
-    depth = 0
-    for m in _DIV_RE.finditer(text, start):
-        depth += 1 if m.group(0) == '<div' else -1
-        if depth == 0:
-            rest = text[m.end():]
-            while _COMMENT_RE.match(rest):
-                rest = rest[_COMMENT_RE.match(rest).end():]
-            return rest
-    return None
+    """The markup that follows a page_head() call, Jinja comments stripped, or None.
+
+    A nested `{% call page_about() %}` inside the head's block ends with its own endcall, so
+    the outer endcall is found by counting calls, not by the first endcall."""
+    m = re.search(r'\{\{\s*(?:m\.)?page_head\(.*?\)\s*\}\}', text, re.S)
+    if m:
+        rest = text[m.end():]
+    else:
+        start = re.search(r'\{%\s*call\s+(?:m\.)?page_head\(', text)
+        if not start:
+            return None
+        depth = 0
+        for t in re.finditer(r'\{%\s*(call|endcall)\b', text[start.start():]):
+            depth += 1 if t.group(1) == 'call' else -1
+            if depth == 0:
+                rest = text[start.start() + t.end():]
+                rest = rest[rest.index('%}') + 2:]
+                break
+        else:
+            return None
+    while _COMMENT_RE.match(rest):
+        rest = rest[_COMMENT_RE.match(rest).end():]
+    return rest
+
+
+class PageHeadIsTheMacroTests(unittest.TestCase):
+    def test_no_template_writes_its_own_page_head(self):
+        """Every page header is `page_head()`, so they are one markup (design/standard.md
+        4.1). 36 pages wrote their own before dev/changelog/1963, each a little different."""
+        offenders = [path for path, text in _templates()
+                     if not path.endswith('_macros.html') and 'class="page-head' in text]
+        self.assertEqual(offenders, [],
+                         'Use page_head() from _macros.html for the page header:\n  '
+                         + '\n  '.join(sorted(offenders)))
+
+    def test_about_is_called_inside_a_page_head(self):
+        """About is a button among the header's actions, so its call sits in page_head()'s
+        block. A call outside it would draw the button loose on the page."""
+        offenders = []
+        for path, text in _templates():
+            if path.endswith('_macros.html') or 'page_about(' not in text:
+                continue
+            outside = _HEAD_CALL_RE.sub('', text)
+            if re.search(r'\{%\s*call\s+(?:m\.)?page_about\(', outside):
+                offenders.append(path)
+        self.assertEqual(offenders, [])
 
 
 class NoBareIntroUnderAPageHeadTests(unittest.TestCase):
     def test_no_page_opens_with_a_bare_intro_paragraph(self):
         """What a page is for goes in `{% call page_about() %}`, never a paragraph left open
-        under the header (DESIGN.md 3.21)."""
-        offenders = []
-        for root, _dirs, files in os.walk(TPL_DIR):
-            for name in files:
-                if not name.endswith('.html'):
-                    continue
-                path = os.path.join(root, name)
-                with open(path, encoding='utf-8') as fh:
-                    rest = _after_page_head(fh.read())
-                if rest is not None and _BARE_INTRO_RE.match(rest):
-                    offenders.append(os.path.relpath(path, REPO))
+        under the header (design/standard.md 4.2)."""
+        offenders = [path for path, text in _templates()
+                     if (rest := _after_page_head(text)) is not None and _BARE_INTRO_RE.match(rest)]
         self.assertEqual(offenders, [],
                          'Put the page intro in {% call page_about() %} (_macros.html):\n  '
                          + '\n  '.join(sorted(offenders)))
 
     def test_the_check_sees_the_old_shape(self):
-        old = ('<div class="page-head">\n  <h1>Tags</h1>\n</div>\n{# why #}\n'
-               '<p class="page-sub">Tags find...</p>')
+        old = ("{% call page_head('Tags') %}{% call page_about('Tags') %}x{% endcall %}{% endcall %}\n"
+               '{# why #}\n<p class="page-intro">Tags find...</p>')
         self.assertRegex(_after_page_head(old), _BARE_INTRO_RE)
-        new = ('<div class="page-head"><h1>Tags</h1><div class="x"></div></div>\n'
-               '{% call page_about() %}Tags find...{% endcall %}')
+        new = ("{{ page_head('Tags') }}\n<div class=\"card\"></div>")
         self.assertNotRegex(_after_page_head(new), _BARE_INTRO_RE)
 
 
-class PanelWidthTests(unittest.TestCase):
-    def test_no_rule_narrows_the_panel(self):
-        """The open panel spans the content column like the table under it. It shipped
-        capped at 76ch, about a third of a desktop page beside a full-width table
-        (dev/changelog/1395)."""
-        rule_re = re.compile(r'\.page-about[^{]*\{[^}]*\}', re.S)
-        sources = [os.path.join(REPO, 'static', 'css', 'style.css')]
-        for root, _dirs, files in os.walk(TPL_DIR):
-            sources += [os.path.join(root, n) for n in files if n.endswith('.html')]
-        offenders = []
-        for path in sources:
-            with open(path, encoding='utf-8') as fh:
-                for m in rule_re.finditer(fh.read()):
-                    if 'max-width' in m.group(0):
-                        offenders.append(f'{os.path.relpath(path, REPO)}: {m.group(0)[:60]}')
-        self.assertEqual(offenders, [])
-
-
-class RenderedPanelTests(unittest.TestCase):
+class RenderedAboutTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.t = make_test_app()
@@ -99,31 +121,81 @@ class RenderedPanelTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.t.cleanup()
 
-    def _panel(self, url):
-        m = re.search(r'<details class="page-about"[^>]*>.*?</details>', self.pages[url], re.S)
-        self.assertIsNotNone(m, f'{url} has no About this page panel')
-        return m.group(0)
+    def _head(self, url):
+        html = self.pages[url]
+        start = html.index('<div class="page-head">')
+        return html[start:html.index('<template', start)
+                    + len(html[html.index('<template', start):].split('</template>')[0])]
 
-    def test_the_panel_is_rendered_closed(self):
-        """Server-rendered state is the nothing-open state; nothing may open it by default."""
+    def test_the_button_is_in_the_header_actions(self):
         for url in self.pages:
             with self.subTest(url=url):
-                self.assertRegex(self._panel(url), r'\A<details class="page-about">')
+                head = self._head(url)
+                acts = head[head.index('<div class="ph-acts">'):]
+                self.assertRegex(acts, r'<button type="button" class="btn" data-about-open '
+                                       r'aria-label="About [^"]+">.*data-icon="about".*About</span></button>')
 
-    def test_the_closed_panel_still_names_itself(self):
-        for url in self.pages:
-            with self.subTest(url=url):
-                self.assertRegex(self._panel(url),
-                                 r'<summary>.*data-icon="about".*About this page.*</summary>')
+    def test_the_text_waits_in_a_template_named_for_the_page(self):
+        head = self._head('/channel-groups')
+        self.assertIn('<template data-about-text data-title="About Channel Groups">', head)
+        self.assertIn('A channel group holds one or more channels', head)
+        self.assertIn('Tags can be used to match items', self._head('/tags'))
 
-    def test_the_intro_text_is_inside_the_panel(self):
-        self.assertIn('A channel group holds one or more channels', self._panel('/channel-groups'))
-        self.assertIn('Tags can be used to match items', self._panel('/tags'))
-
-    def test_one_panel_per_page(self):
+    def test_one_about_per_page_and_no_old_panel(self):
         for url, html in self.pages.items():
             with self.subTest(url=url):
-                self.assertEqual(html.count('class="page-about"'), 1)
+                self.assertEqual(html.count('data-about-open'), 1)
+                self.assertNotIn('class="page-about"', html)
+
+
+_RESULT = None
+
+
+def _observe():
+    global _RESULT
+    if _RESULT is None:
+        proc = subprocess.run([shutil.which('node'), HARNESS, REPO],
+                              capture_output=True, text=True, cwd=REPO, timeout=120)
+        if proc.returncode != 0:
+            raise AssertionError(f'harness failed:\n{proc.stdout}\n{proc.stderr}')
+        _RESULT = json.loads(proc.stdout)
+    return _RESULT
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class AboutDialogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.obs = _observe()
+
+    def test_no_script_error(self):
+        self.assertEqual(self.obs['errors'], [])
+
+    def test_the_button_opens_the_text_in_a_dialog(self):
+        first = self.obs['first']
+        self.assertIsNotNone(first)
+        self.assertEqual(self.obs['openAfterOpen'], 1)
+        self.assertEqual(first['title'], 'About Tags')
+        self.assertEqual(first['paras'], ['Tags can be used to match items.', 'Second paragraph.'])
+        self.assertIn('modal-about', first['panelClass'])
+        self.assertIn('it-violet', first['tile'])
+        self.assertTrue(first['hasClose'])
+        self.assertEqual(first['buttons'], [['Close', 'btn btn-primary']])
+
+    def test_it_closes_and_the_text_stays_for_the_next_time(self):
+        self.assertEqual(self.obs['afterEscape'], 0)
+        self.assertTrue(self.obs['templateKept'])
+        self.assertEqual(self.obs['afterClose'], 0)
+
+    def test_a_swapped_header_still_opens(self):
+        """rules.js and sports.js swap `.page-head` for a fresh render; the handler is
+        delegated, so the new button works."""
+        self.assertIsNotNone(self.obs['second'])
+        self.assertEqual(self.obs['second']['title'], 'About Tags')
+
+    def test_another_button_opens_nothing(self):
+        self.assertEqual(self.obs['afterOtherClick'], 0)
 
 
 if __name__ == '__main__':

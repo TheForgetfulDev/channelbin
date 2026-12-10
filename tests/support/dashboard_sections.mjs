@@ -159,11 +159,11 @@ function boot(start, { serve = start } = {}) {
       stream.onmessage({ data: JSON.stringify(frame) });
       await c.settle();
     },
-    recSig: () => ($('.dash-pulse') || { dataset: {} }).dataset.recSig,
+    recSig: () => ($('.stat-row') || { dataset: {} }).dataset.recSig,
     rowIds: (key) => Array.from(document.querySelectorAll(`.dash-sec[data-sec="${key}"] .drow`))
       .map((r) => Number(r.dataset.id)),
     tile: (label) => {
-      const t = Array.from(document.querySelectorAll('.dash-pulse .mtile'))
+      const t = Array.from(document.querySelectorAll('.stat-row .mtile'))
         .find((el) => el.querySelector('.m-k').textContent.trim() === label);
       return t ? t.querySelector('.m-v').textContent.trim() : null;
     },
@@ -557,17 +557,17 @@ await record('rec_reorder', async (start) => {
 await record('rec_minute_tick', async (start) => {
   const c = start('scheduled');
   await c.settle();
-  const pulse = c.$('.dash-pulse');
+  const pulse = c.$('.stat-row');
   const acct = c.sec('accounts');
   const realNow = c.window.Date.now.bind(c.window.Date);
   c.window.Date.now = () => realNow() + 61 * 1000;
   Object.defineProperty(c.document, 'hidden', { configurable: true, get: () => true });
   await c.poll();
-  const hiddenTab = { pageFetches: c.pageFetches(), replaced: c.$('.dash-pulse') !== pulse };
+  const hiddenTab = { pageFetches: c.pageFetches(), replaced: c.$('.stat-row') !== pulse };
   Object.defineProperty(c.document, 'hidden', { configurable: true, get: () => false });
   await c.poll();
   // One fetch carries both minute ticks - the accounts section's and this one.
-  const visibleTab = { pageFetches: c.pageFetches(), replaced: c.$('.dash-pulse') !== pulse,
+  const visibleTab = { pageFetches: c.pageFetches(), replaced: c.$('.stat-row') !== pulse,
                        accountsReplaced: c.sec('accounts') !== acct };
   return { errors: c.errors, hiddenTab, visibleTab };
 });

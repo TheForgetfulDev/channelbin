@@ -880,6 +880,8 @@ class CssDeadClassTests(unittest.TestCase):
         'sched-k-':          'guide-schedules.js::schedDecorateCell `sched-k-${prog.agreement}` '
                              '(epg_sources.AGREE_*, dev/changelog/1324)',
         'sched-gap-':        'guide-schedules.js `sched-gap-${prog.gap}` (epg_sources.GAP_*)',
+        'it-':               "the icon tile's tone: _macros.html::icon_tile `it-{{ tone }}`, "
+                             'util.js::iconTile `it-${tone}` (design/standard.md 2.4)',
     }
 
     # `.org` / `.w3` come from URLs inside the CSS (w3.org, fonts), not selectors.

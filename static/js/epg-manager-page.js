@@ -930,7 +930,7 @@
     }
     const todoN = D && !D.error ? todoList(parts).length : null;
     const label = (long, short) => (short ? `<span class="em-tab-long">${long}</span><span class="em-tab-short">${short}</span>` : long);
-    const tabs = `<div class="tabs em-tabs">${TABS.map(([k, long, short]) => `<a href="?tab=${k}" class="tab${k === STATE.tab ? ' active' : ''}" data-tab="${k}">${label(long, short)}${k === 'todo' && todoN != null ? ` <span class="cnt">${todoN}</span>` : ''}</a>`).join('')}</div>`;
+    const tabs = `<div class="tabs em-tabs">${TABS.map(([k, long, short]) => `<a href="?tab=${k}" class="tab${k === STATE.tab ? ' active' : ''}" data-tab="${k}">${label(long, short)}${k === 'todo' && todoN != null ? ` <span class="count">${todoN}</span>` : ''}</a>`).join('')}</div>`;
     root.innerHTML = renderScope() + tabs + cards;
     const selPage = root.querySelector('[data-act="sel-page"]');
     if (selPage) {

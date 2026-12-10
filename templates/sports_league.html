@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {# _record_modal.html calls csrf_field() unqualified, so it has to be in this template's namespace. #}
-{% from '_macros.html' import beta_mark, csrf_field, preview_btn, record_dialog_config %}
+{% from '_macros.html' import page_head, beta_mark, csrf_field, preview_btn, record_dialog_config %}
 {% from '_game_times.html' import game_times_rows %}
 {% from '_game_summary.html' import game_summary with context %}
 {% from '_game_record.html' import game_record_controls %}
@@ -21,10 +21,8 @@
   {% if p.next %}<a class="btn btn-sm sp-next" href="{{ p.next }}" data-pager="{{ kind }}">Next {{ icon('forward') }}</a>{% else %}<button class="btn btn-sm sp-next" type="button" disabled>Next {{ icon('forward') }}</button>{% endif %}
 </div>
 {% endif %}{% endmacro %}
-<div class="page-head">
-  <h1>Sports Schedules {{ beta_mark('Sports Schedules') }}</h1>
-  <a href="{{ url_for('sports.sports_page') }}" class="btn">{{ icon('back') }} All Leagues</a>
-</div>
+{% set head_extra %}{{ beta_mark('Sports Schedules') }}{% endset %}
+{{ page_head('Sports Schedules', extra=head_extra, back=(url_for('sports.sports_page'), 'All Leagues')) }}
 
 <div class="gd-head">
   <div class="gd-head-main">

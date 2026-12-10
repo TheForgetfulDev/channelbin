@@ -1,0 +1,80 @@
+"""Tier 0 - util.js::initTabs(), the one helper behind every strip of tabs (design/standard.md
+4.5, dev/changelog/1963), driven in a real DOM.
+
+A strip that jumped back to its first tab after a choice was a finding of the first mockup
+round (dev/changelog/1952). So a strip keeps its place, shows its chosen tab on open, fades the side that has
+more, and - for a page whose tabs are views - gives each tab its own address and a working
+back button. jsdom computes no layout, so the harness gives the strip its widths by hand; how
+the fade looks is browser work.
+
+  python3 -m unittest tests.test_init_tabs_js
+"""
+import json
+import os
+import shutil
+import subprocess
+import unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HARNESS = os.path.join(REPO, 'tests', 'support', 'init_tabs.mjs')
+JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
+
+_RESULT = None
+
+
+def _observe():
+    global _RESULT
+    if _RESULT is None:
+        proc = subprocess.run([shutil.which('node'), HARNESS, REPO],
+                              capture_output=True, text=True, cwd=REPO, timeout=120)
+        if proc.returncode != 0:
+            raise AssertionError(f'harness failed:\n{proc.stdout}\n{proc.stderr}')
+        _RESULT = json.loads(proc.stdout)
+    return _RESULT
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class InitTabsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.obs = _observe()
+
+    def test_no_script_error(self):
+        self.assertEqual(self.obs['errors'], [])
+
+    def test_the_chosen_tab_is_scrolled_into_view_on_open(self):
+        """The fourth of five 100px tabs in a 300px strip: 124px of scroll shows all of it."""
+        self.assertEqual(self.obs['plainOpen']['scrollLeft'], 124)
+        self.assertTrue(self.obs['plainOpen']['fadeL'])
+        self.assertTrue(self.obs['plainOpen']['fadeR'])
+
+    def test_choosing_a_tab_does_not_jump_the_strip_back(self):
+        after = self.obs['plainAfterClick']
+        self.assertEqual(after['active'], ['c'])
+        self.assertEqual(after['scrollLeft'], 124)
+
+    def test_a_strip_with_no_onselect_chooses_nothing_itself(self):
+        """Pages that switch their own tabs keep doing so; initTabs only keeps the place."""
+        self.assertTrue(self.obs['plainChoseNothing'])
+
+    def test_each_tab_has_its_own_address(self):
+        self.assertEqual(self.obs['addrAfterE']['active'], ['e'])
+        self.assertEqual(self.obs['addrAfterE']['search'], '?x=1&tab=e')
+        self.assertEqual(self.obs['addrAfterB']['search'], '?x=1&tab=b')
+        self.assertEqual(self.obs['addrAfterB']['length'], self.obs['addrAfterE']['length'] + 1)
+        # Read after the back button below, which chose tab e again.
+        self.assertEqual(self.obs['ariaSelected'], ['false', 'false', 'false', 'false', 'true'])
+
+    def test_back_goes_to_the_previous_tab(self):
+        self.assertEqual(self.obs['addrAfterBack']['search'], '?x=1&tab=e')
+        self.assertEqual(self.obs['addrAfterBack']['active'], ['e'])
+        self.assertEqual(self.obs['picked'], [['e', False], ['b', False], ['e', True]])
+
+    def test_a_second_call_wires_nothing_twice(self):
+        """Two initTabs() calls on one strip still give one onSelect per click."""
+        self.assertEqual(len(self.obs['picked']), 3)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -3,7 +3,7 @@ dev/docs/DESIGN.md 3 and 11, dev/changelog/1526). Each case is a decision a care
 would quietly undo:
 
   * The page is the league page's shell and the shared components, not page-local lookalikes:
-    `.page-head`, the closed About, `.gd-statezone`, `.gd-sections` of `.card`s, and every
+    `.page-head` with its About, `.gd-statezone`, `.gd-sections` of `.card`s, and every
     table a `table.tbl.tbl-cards` inside `.table-scroll` whose cells carry `data-label`, so a
     phone gets cards.
   * The cards come in the approved order.
@@ -67,7 +67,7 @@ class IptvOutputPageConformanceTests(FeedCase):
 
     def test_the_shell_is_the_shared_one(self):
         html = self.render()
-        for needle in ('<div class="page-head">', '<details class="page-about">',
+        for needle in ('<div class="page-head">', 'data-about-open',
                        'class="gd-statezone" id="of-state"', 'class="gd-sections" id="of-sections"',
                        'class="gd-actionbar"'):
             self.assertIn(needle, html)

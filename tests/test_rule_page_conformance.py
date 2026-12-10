@@ -193,8 +193,8 @@ class ShellTests(_Ledger):
         h1s = re.findall(r'<h1[^>]*>(.*?)</h1>', self.html, re.S)
         self.assertEqual([_text(h) for h in h1s], ['Auto-record rules'])
         head = self.html.split('<div class="page-head">')[1].split('</div>')[0]
-        self.assertIn('<a href="/rules" class="btn"><svg class="icon" data-icon="back"', head)
-        self.assertIn('#i-back"></use></svg> All Rules</a>', head)
+        self.assertIn('<a class="ph-back" href="/rules"><svg class="icon" data-icon="back"', head)
+        self.assertIn('#i-back"></use></svg>All Rules</a>', head)
 
     def test_the_header_names_the_rule_and_its_state(self):
         head = self.html.split('<div class="gd-head">')[1].split('<div class="gd-statezone">')[0]

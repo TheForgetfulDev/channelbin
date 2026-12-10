@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_about %}
+{% from "_macros.html" import page_head, page_about %}
 {% block title %}Get started - ChannelBin{% endblock %}
 
 {#  Get started (dev/mockups/44-first-run-setup.html, approved at round 3, dev/changelog/1278;
@@ -93,14 +93,12 @@
   </div>
 {%- endmacro %}
 
-<div class="page-head">
-  <h1>Get started
-    {% if setup %}<span class="sub" id="gs-sub">{% if setup.finished %}all {{ setup.total }} steps done{% else %}{{ setup.done }} of {{ setup.total }} steps done{% endif %}</span>{% endif %}
-  </h1>
-</div>
-{% call page_about() %}The four steps that take a new install to its first recording, in order,
-  and a few more worth doing after. Each one is checked against what is actually set up every
-  time this page loads.{% endcall %}
+{% set head_extra %}{% if setup %}<span class="sub" id="gs-sub">{% if setup.finished %}all {{ setup.total }} steps done{% else %}{{ setup.done }} of {{ setup.total }} steps done{% endif %}</span>{% endif %}{% endset %}
+{% call page_head('Get started', extra=head_extra) %}
+  {% call page_about('Get started') %}The four steps that take a new install to its first recording, in order,
+    and a few more worth doing after. Each one is checked against what is actually set up every
+    time this page loads.{% endcall %}
+{% endcall %}
 
 {#- Outside #gs-live: get-started.js updates it from its own cheap poll while a load runs. -#}
 {% include "_examples_progress.html" %}

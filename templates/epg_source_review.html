@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_about %}
+{% from "_macros.html" import page_head, page_about %}
 {% block title %}Name matches - {{ source.name }} - ChannelBin{% endblock %}
 
 {#  Name-match review (DESIGN-epg-sources.md §7.5, dev/changelog/1105).
@@ -36,17 +36,15 @@
 {%- endmacro %}
 
 {% block content %}
-<div class="page-head">
-  <h1>Name matches <span class="sub">{{ source.name }}</span></h1>
-  {% if owner %}<a href="{{ url_for('accounts.account_detail', account_id=owner.id) }}" class="btn">{{ icon('back') }} {{ owner.name }}</a>
-  {% else %}<a href="{{ url_for('accounts.accounts_list') }}" class="btn">{{ icon('back') }} Accounts</a>{% endif %}
-</div>
-{% call page_about() %}
-  Channels whose name matches exactly one channel in this source's file. Nothing changes until
-  you accept a match, and every channel you don't accept keeps matching on the EPG id its
-  provider gives it. Check the programs coming up before accepting: a name can point at the
-  wrong channel. Shared ids lists the ids the provider gives to several differently named
-  channels at once.
+{% set head_extra %}<span class="sub">{{ source.name }}</span>{% endset %}
+{% call page_head('Name matches', extra=head_extra, back=(url_for('accounts.account_detail', account_id=owner.id), owner.name) if owner else (url_for('accounts.accounts_list'), 'Accounts')) %}
+  {% call page_about('Name matches') %}
+    Channels whose name matches exactly one channel in this source's file. Nothing changes until
+    you accept a match, and every channel you don't accept keeps matching on the EPG id its
+    provider gives it. Check the programs coming up before accepting: a name can point at the
+    wrong channel. Shared ids lists the ids the provider gives to several differently named
+    channels at once.
+  {% endcall %}
 {% endcall %}
 
 <div id="nm-main" data-source-id="{{ source.id }}" data-owner-id="{{ owner.id if owner else '' }}" data-source-name="{{ source.name }}">

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_about %}
+{% from "_macros.html" import page_head, page_about %}
 {% block title %}Hide Channels - ChannelBin{% endblock %}
 
 {#  Hide Channels, named Hide Rules until dev/changelog/1363 (dev/changelog/780).
@@ -22,7 +22,7 @@
 <style>
 /* ══════════════════════════════════════════════════════════════════════════
    Hide Rules. Generic components (.page-head, .card, .tbl, .table-scroll, .btn, .menu,
-   .switch, .badge, .dash-pulse/.mtile, .clone-type-choice/.clone-type-opt, .modal-wide)
+   .switch, .badge, .stat-row/.mtile, .clone-type-choice/.clone-type-opt, .modal-wide)
    come from style.css; what lives here is specific to this page only, per DESIGN.md
    ("a class styled only in one page's <style> block must never be reused elsewhere").
    ══════════════════════════════════════════════════════════════════════════ */
@@ -138,23 +138,20 @@
 }
 </style>
 
-<div class="page-head">
-  <h1>Hide Channels
-    <span class="sub">{{ rules | length }} rule{{ 's' if rules | length != 1 else '' }}</span>
-  </h1>
+{% set head_extra %}<span class="sub">{{ rules | length }} rule{{ 's' if rules | length != 1 else '' }}</span>{% endset %}
+{% call page_head('Hide Channels', extra=head_extra) %}
   <button class="btn btn-primary" id="hr-add-btn" type="button">+ Add Rule</button>
-</div>
-
-{% call page_about() %}
-  Hide channels or entire categories from appearing anywhere. Hide specific categories, or
-  match them with a pattern. For channels you can hide them using a pattern here, or you can
-  go to a channel's page to hide a specific channel. Hide rules can apply to all accounts or
-  only select ones. Hiding channels will speed up your searches and reduce the size of the
-  EPG database. If you hide a channel that already exists in your TV Guide or a channel
-  group, it will stay visible until you remove it from there. Some commonly used filters
-  (ones that hide the divider rows providers list between sections, such as
-  <code>#### US CLASSIC ####</code>) are included out of the box. You can edit, disable, or
-  delete them if you wish.
+  {% call page_about('Hide Channels') %}
+    Hide channels or entire categories from appearing anywhere. Hide specific categories, or
+    match them with a pattern. For channels you can hide them using a pattern here, or you can
+    go to a channel's page to hide a specific channel. Hide rules can apply to all accounts or
+    only select ones. Hiding channels will speed up your searches and reduce the size of the
+    EPG database. If you hide a channel that already exists in your TV Guide or a channel
+    group, it will stay visible until you remove it from there. Some commonly used filters
+    (ones that hide the divider rows providers list between sections, such as
+    <code>#### US CLASSIC ####</code>) are included out of the box. You can edit, disable, or
+    delete them if you wish.
+  {% endcall %}
 {% endcall %}
 
 {# Saved-but-not-applied. A refused pass leaves the rules committed and `Channel.hidden`
@@ -172,7 +169,7 @@
 {# The tiles open on every account. Picking Account pills below rescopes them in
    hide-rules.js::renderTiles(), from the per-account counts in HIDE_RULES_CONFIG - the one
    updater after first paint, and it writes these same numbers back when the pills clear. #}
-<div class="dash-pulse" id="hr-tiles">
+<div class="stat-row" id="hr-tiles">
   <div class="mtile"><div class="m-k">Hidden now</div><div class="m-v" id="hr-t-hidden">{{ '{:,}'.format(hidden_count) }}</div><div class="m-s" id="hr-t-hidden-s">channels</div></div>
   <div class="mtile"><div class="m-k">Rules active</div><div class="m-v"><span id="hr-t-rules-on">{{ enabled_rules }}</span> <span style="font-size:var(--fs-lg);color:var(--text-faint);font-weight:400;">/ <span id="hr-t-rules">{{ rules | length }}</span></span></div><div class="m-s">enabled / total</div></div>
   <div class="mtile{{ ' warn' if deferred_count else '' }}" id="hr-t-deferred-tile" data-tip="Matched by a rule, but kept visible because they're in your TV Guide or a channel group."><div class="m-k">Kept visible</div><div class="m-v" id="hr-t-deferred">{{ '{:,}'.format(deferred_count) }}</div><div class="m-s">in guide or a group</div></div>

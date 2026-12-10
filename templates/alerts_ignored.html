@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_about %}
+{% from "_macros.html" import page_head, page_about %}
 {% block title %}Ignored Alerts - ChannelBin{% endblock %}
 
 {#  Ignored-alert-pattern management (dev/changelog/539).
@@ -9,15 +9,13 @@
 
 {% block content %}
 <a class="back" href="{{ url_for('alerts.alert_center') }}">{{ icon('back') }} Alerts</a>
-<div class="page-head">
-  <h1>Ignored Alerts
-    <span class="sub">{{ patterns | length }} pattern{{ 's' if patterns | length != 1 else '' }}</span>
-  </h1>
-</div>
-{% call page_about() %}Alerts matching one of these patterns are suppressed before they ever
-  reach the Alerts page - the underlying condition still gets logged normally, it just
-  stops being surfaced here or pushed. Removing a pattern lets matching alerts start
-  appearing again.{% endcall %}
+{% set head_extra %}<span class="sub">{{ patterns | length }} pattern{{ 's' if patterns | length != 1 else '' }}</span>{% endset %}
+{% call page_head('Ignored Alerts', extra=head_extra) %}
+  {% call page_about('Ignored Alerts') %}Alerts matching one of these patterns are suppressed before they ever
+    reach the Alerts page - the underlying condition still gets logged normally, it just
+    stops being surfaced here or pushed. Removing a pattern lets matching alerts start
+    appearing again.{% endcall %}
+{% endcall %}
 
 {% if not patterns %}
 <div class="empty-state">
