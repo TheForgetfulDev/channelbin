@@ -613,7 +613,7 @@ def league_has_sessions(league_id) -> bool:
 
 
 def dialog_leagues() -> list:
-    """What the rule dialog offers: every league on Sports Schedules and the teams its stored games
+    """What the rule dialog offers: every league on Sports and the teams its stored games
     name, read from the games since lookup_all_teams is unusable on the free key (design 2), and
     whether its events include sessions (league_has_sessions). Three queries."""
     leagues = SportsLeague.query.order_by(SportsLeague.name).all()

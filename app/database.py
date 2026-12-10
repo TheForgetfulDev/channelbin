@@ -1790,7 +1790,8 @@ RECORDING_SOURCES = {
     'channel': "a channel's page",
     'group': "a channel group's page",
     'recording': "another recording's page",
-    'league': "a league's page in Sports Schedules",
+    'league': "a league's page in Sports",
+    'sports': 'the Sports page',
     'url': 'Record from URL, with a typed stream address',
     RECORDING_SOURCE_BULK: "Search, with several showings scheduled at once",
     RECORDING_SOURCE_UNKNOWN: 'a request that named no page of ChannelBin',
@@ -4927,7 +4928,7 @@ class AutoRule(db.Model):
     # opposite things - the Rules page calls one rule "Not running" and the other a rule
     # that is running with a problem (dev/changelog/1189).
     last_problems      = db.Column(db.Text)
-    # What the rule is about, from Sports Schedules (DESIGN-sports-data.md 10, dev/changelog/1490):
+    # What the rule is about, from Sports (DESIGN-sports-data.md 10, dev/changelog/1490):
     # a league, and optionally one team in it. Naming one makes a follow owned by the rule, written
     # with it by app/sports_data.py::set_rule_follow(). Not part of search_params - the search is
     # still the rule - and every change bumps `revision` like any other edit. sports_leagues.id,

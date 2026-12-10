@@ -1,4 +1,4 @@
-"""Record and Search programs on a Sports Schedules league page's game (mockup 54 round 2,
+"""Record and Search programs on a Sports league page's game (mockup 54 round 2,
 dev/changelog/1539): the pick (app/auto_rules.py::game_pick, in an auto-record rule's own order),
 the record endpoint, saving a game only an event channel names, the `event` Programs filter, the
 rule refusal, and what the row shows - Record, a greyed Record and why, a recording's pill and

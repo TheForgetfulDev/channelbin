@@ -389,7 +389,7 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
         # A sports channel's switch is its league's own, and one that is off is not a feed row
         # at all, so this page could never offer to turn it back on.
         view['switchable'] = False
-        view['switch_tip'] = 'Turned on and off on its league\'s page in Sports Schedules.'
+        view['switch_tip'] = 'Turned on and off on its league\'s page in Sports.'
         from . import sports_words
         from .sports_feed import PHASE_AFTER, PHASE_BEFORE, PHASE_LIVE_NOW, PHASE_ON, event_word
         entry = sports.get(served.row.id, _NO_SPORTS)
@@ -433,7 +433,7 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
                         'uses no connection to your IPTV provider.')
         if row.left_out:
             view['problem'] = f'Not on the output: {row.left_out}.'
-            view['switch_tip'] = 'Follow something in its league again in Sports Schedules to bring it back.'
+            view['switch_tip'] = 'Follow something in its league again in Sports to bring it back.'
     elif row.kind == output_feed.KIND_PIP:
         one = row.row
         view['url'] = '#of-pip'

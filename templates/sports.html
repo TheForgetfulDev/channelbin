@@ -1,33 +1,44 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_head, beta_mark, page_about %}
+{# _record_modal.html calls csrf_field() unqualified, so it has to be in this template's namespace. #}
+{% from "_macros.html" import page_head, page_about, beta_mark, csrf_field, record_dialog_config, icon_tile, customize_btn, league_mark %}
 {% from '_game_times.html' import game_times_rows %}
-{% from '_game_summary.html' import game_summary with context %}
-{% block title %}Sports Schedules - ChannelBin{% endblock %}
+{% from '_sports_parts.html' import league_picker, event_days %}
+{% block title %}Sports - ChannelBin{% endblock %}
 
-{#  Sports Schedules (dev/docs/DESIGN-sports-data.md 11, mockup 50). The Auto-record list's own
-    anatomy: a row opens its league's page, and its status is a badge and an edge, with the reason
-    on that page. Every value comes from sports_view.list_context(), a fixed number of queries.
-
-    `.page-head` and #sports-body are the regions static/js/sports.js swaps after an action. #}
+{#  The Sports page (design/standard.md, the Sports rebuild): the league picker on the left, then
+    two tabs, Events (every followed league's events this week, a band a day, with the big
+    numbers, Recording soon and Between seasons) and Settings (Defaults for every league). Every
+    value comes from sports_view.all_context(), a fixed number of queries however many leagues
+    there are. static/js/sports.js swaps the regions it lists after an action and on a timer,
+    card by card, so a card moved to the other column stays there. #}
 
 {% block content %}
-{% set head_extra %}{{ beta_mark('Sports Schedules') }}
-    {% if rows %}<span class="sub">{{ followed }} followed{% if not_followed %}, {{ not_followed }} not followed{% endif %} &middot; {{ upcoming_total }} upcoming</span>{% endif %}{% endset %}
-{% call page_head('Sports Schedules', extra=head_extra) %}
-  <button type="button" class="btn btn-primary" id="sp-add">{{ icon('add') }} Add league or team</button>
-  {% call page_about('Sports Schedules') %}
+<div id="sp-head">
+{% call page_head('Sports', extra=beta_mark('Sports'), lede='What is on this week in every league you follow, soonest first.') %}
+  <button type="button" class="btn btn-primary" id="sp-add">{{ icon('add') }} Follow a league</button>
+  {{ customize_btn(id='sp-customize', hidden=tab != 'events', tip='Move a card up or down, to the other column, or hide it. A desktop and a phone each keep their own layout.') }}
+  {% call page_about('Sports') %}
     <p>Finding a live game, match, or race on a sports channel can often be harder than it should be.
     The same event is listed again and again with nothing to say which airing is live, a guide's time
     can be wrong, and many event channels have no real listings at all, only a name such as
-    "NFL | 1pm Cowboys at Colts". Sports Schedules gets the real schedule of the leagues and teams you
+    "NFL | 1pm Cowboys at Colts". Sports gets the real schedule of the leagues and teams you
     follow from TheSportsDB (who is playing, where, and when) and checks each event against your
     guide. You can then see which channel an event is actually on, and which listing is the live one
     and which is a replay.</p>
-    <p>Add a whole league, or a specific team you follow, and that league's page lists its events with
-    every channel carrying each one, whether it is the live airing or a replay, and why each listing
-    matched. If one is wrong, Remove it, say why and how far, and it stops counting. An event channel with no
-    listings is read by its name.</p>
-    <p>Once you've added a league or team, an <a href="{{ url_for('auto_rules.rules_page') }}">auto-record
+    <p>This page lists every event this week in the leagues you follow, soonest first, with where each
+    one is on in your guide. Record an event from its row, or open its menu for its listings, the
+    channel a recording would use, a health check of its channels and a channel group made from them.
+    Follow a league, or a specific team in it, and the list of leagues opens each league's own page:
+    its settings, how your guide is matched, and what ChannelBin last asked TheSportsDB for. A
+    listing that is wrong can be removed from its event, saying why and how far, and it stops
+    counting. An event channel with no listings is read by its name.</p>
+    <ul>
+      <li><strong>Events</strong>: this week's events, how many your guide lists, what is recording soon,
+      and the leagues with nothing this week.</li>
+      <li><strong>Settings</strong>: which time an event goes by, which channels are checked before it, and
+      the quality it is recorded and played at, for every league that does not choose its own.</li>
+    </ul>
+    <p>Once you follow a league or team, an <a href="{{ url_for('auto_rules.rules_page') }}">auto-record
     rule</a> can use it to record that league's or team's events automatically. You can also include
     TheSportsDB fields in filename templates: fields such as {sports:league} and {sports:event} are
     filled in when the file is written.</p>
@@ -36,118 +47,167 @@
     <a href="{{ url_for('settings.settings', q='sports_data') }}">Settings</a>.</p>
   {% endcall %}
 {% endcall %}
+</div>
 
-<div id="sports-body">
-{% if banner %}
-  {% if banner.tone == 'bad' %}
+{#- What the one worker is doing, when it is anything but up to date (sports_view._banner()), under
+    the header and above the tabs (design/standard.md 3.1). -#}
+<div id="sp-notices">
+{%- if banner %}
+  {%- if banner.tone == 'bad' %}
   <div class="notice notice-bad"><div><strong>{{ banner.title }}</strong> {{ banner.sub }}</div></div>
-  {% else %}
-  <div class="notice-banner{% if banner.tone == 'warn' %} notice-banner-warn{% elif banner.tone == 'ok' %} notice-banner-ok{% endif %}">
+  {%- else %}
+  <div class="notice-banner{% if banner.tone == 'warn' %} notice-banner-warn{% endif %}">
     <div class="notice-banner-body">
       <div class="notice-banner-title">{{ banner.title }}</div>
       <div class="notice-banner-sub">{{ banner.sub }}</div>
     </div>
-    {% if banner.settings %}
+    {%- if banner.settings %}
     <a class="btn btn-sm" href="{{ url_for('settings.settings', q='sports_data') }}"
        data-tip="How far apart calls are, how far ahead a schedule reaches and how long past games are kept.">Settings {{ icon('forward') }}</a>
-    {% endif %}
+    {%- endif %}
   </div>
-  {% endif %}
-{% endif %}
+  {%- endif %}
+{%- endif %}
+</div>
 
-{% if not rows %}
-<div class="empty-state">
-  <p><strong>No leagues followed</strong></p>
-  <p class="text-muted small">Add a league or a team to see who is playing, where, and when, and where each event is in your guide.</p>
-</div>
-{% else %}
-<div class="menu-wrap sort-chip-wrap sp-sort">
-  <button class="chip" id="sp-sort-chip" data-menu>Sort: Next event {{ icon('dropdown') }}</button>
-  <div class="menu" id="sp-sort-menu">
-    <div class="pop-title">Sort by</div>
-    <button class="menu-item" data-sortfield="name">League</button>
-    <button class="menu-item" data-sortfield="status">Status</button>
-    <button class="menu-item" data-sortfield="next">Next event</button>
-    <button class="menu-item" data-sortfield="count">Upcoming</button>
-    <button class="menu-item" data-sortfield="updated">Updated</button>
+<div class="lp-wrap">
+{{ league_picker(picker) }}
+<div class="lp-main">
+<nav class="tabs" id="sp-tabs" role="tablist">
+  <button type="button" class="tab{{ ' active' if tab == 'events' }}" data-tab="events" role="tab">Events{% if events_total %} <span class="count">{{ events_total }}</span>{% endif %}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab">Settings</button>
+</nav>
+
+<div data-tab-panel="events"{{ ' hidden' if tab != 'events' }}>
+{#- The cards a person arranges with Customize this page (design/standard.md 4.4): the big numbers
+    across the top, the events in the main column, two small cards beside them. -#}
+<div class="lg-cols" id="sp-layout">
+  <div class="stat-row row-4" id="sp-stats" data-section="stats">
+    {%- for ic, tone, v, k, s in stats %}
+    <div class="mtile">{{ icon_tile(ic, tone) }}<div class="m-k">{{ k }}</div><div class="m-v">{{ v }}</div><div class="m-s">{{ s }}</div></div>
+    {%- endfor %}
   </div>
-</div>
-<div class="rl-list sp-list">
-  <div class="list-head" id="sp-head">
-    <span class="sortable" data-sort="name">League<span class="sort-ind"></span></span>
-    <span class="sortable" data-sort="status">Status<span class="sort-ind"></span></span>
-    <span class="sortable" data-sort="next">Next event<span class="sort-ind"></span></span>
-    <span class="sortable num" data-sort="count">Upcoming<span class="sort-ind"></span></span>
-    <span class="sortable" data-sort="updated">Updated<span class="sort-ind"></span></span>
-    <span></span>
-  </div>
-  <div class="rows" id="sp-rows">
-    {% for r in rows %}
-    <div class="row {{ r.edge }}" data-league="{{ r.id }}" data-href="{{ url_for('sports.league_page', league_id=r.id) }}"
-         data-name="{{ r.name | lower }}" data-status="{{ r.rank }}" data-next="{{ r.next_sort }}"
-         data-count="{{ r.count }}" data-updated="{{ r.updated_sort }}"
-         data-dialog="{{ r.dialog | tojson | forceescape }}">
-      <span class="rl-title">
-        <a class="rl-name" href="{{ url_for('sports.league_page', league_id=r.id) }}">{{ r.name }}</a>
-        <span class="rl-sum">{{ r.summary }}</span>
-      </span>
-      <span class="rl-status"><span class="badge {{ r.badge }} tip-plain" data-tip="{{ r.tip }}">{{ r.label }}</span></span>
-      <span class="rl-cell rl-next">
-        {% if r.followed and r.next %}
-        <span class="day">{{ r.next.day }}</span> {{ r.next.time or 'time not listed' }}
-        <span class="game">{{ r.next.game }}</span>
-        {% if r.next.where %}<span class="sub">{{ r.next.where }}</span>{% endif %}
-        {% if r.next_guide %}<span class="sub">{{ r.next_guide.text }}{% if r.next_guide.sub %}. {% if r.next_guide.sub_tip %}<span class="tip-plain" data-tip="{{ r.next_guide.sub_tip }}">{{ r.next_guide.sub }}</span>{% else %}{{ r.next_guide.sub }}{% endif %}{% endif %}</span>{% endif %}
-        {{ game_summary(r.next_summary) }}
-        {% else %}
-        {{ r.no_game[0] }}<span class="sub">{{ r.no_game[1] }}</span>
-        {% endif %}
-      </span>
-      <span class="rl-meta">
-        <span class="rl-num"><span class="rl-k">Upcoming</span>{% if r.count %}{{ r.count }}{% else %}<span class="zero">0</span>{% endif %}</span>
-        <span class="rl-cell"{% if r.updated_at %} data-tip="Last updated {{ r.updated_at }}."{% endif %}><span class="rl-k">Updated</span>{{ r.updated }}</span>
-      </span>
-      <span class="c-actions">
-        <span class="menu-wrap">
-          <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for {{ r.name }}">{{ icon('more') }}</button>
-          <div class="menu pop-left">
-            {% if r.followed %}
-            {#- A health check of the next game's channels (dev/changelog/1835, mockup 71); its dialog
-                says when the guide does not list the game yet. -#}
-            {% if r.next_id %}<button class="menu-item" data-act="game-check" data-event="{{ r.next_id }}">Run a health check on the next {{ r.one }}&hellip;</button>
-            <a class="menu-item" href="{{ url_for('sports.game_check_page', event_id=r.next_id) }}">Health check results for the next {{ r.one }} {{ icon('forward') }}</a>
-            {#- A channel group from the channels carrying it (dev/changelog/1839). -#}
-            {%- set mg_why = '' if (r.next_guide and r.next_guide.carrying) else 'Nothing carries the next ' ~ r.one ~ ' live yet, so there are no channels to put in a group.' %}
-            <button class="menu-item{{ ' disabled' if mg_why else '' }}" data-act="make-group" data-event="{{ r.next_id }}"{% if mg_why %} aria-disabled="true" data-why="{{ mg_why }}"{% endif %}>Make a channel group from the next {{ r.one }}&hellip;</button>{% endif %}
-            {% if r.has_teams %}<button class="menu-item" data-act="teams">Change teams&hellip;</button>{% endif %}
-            <button class="menu-item" data-act="stop">Stop following</button>
-            {% else %}
-            <button class="menu-item" data-act="refollow">Follow again</button>
-            {% endif %}
-            <div class="sep"></div>
-            <button class="menu-item danger" data-act="delete">Delete league</button>
-          </div>
-        </span>
-      </span>
+
+  {%- set cards = {} %}
+  {%- set card %}
+  <section class="card band-list ev-card" id="sp-games" data-section="events">
+    <div class="card-head"><h2>{{ icon_tile('airings', 'blue') }}Events this week{% if events_total %} <span class="cnt">{{ events_total }}</span>{% endif %}</h2></div>
+    {%- if events_total %}
+    <div class="toolbar list-bar">
+      <div class="rl-filter">
+        {%- for k, label, n, url in filter_chips %}
+        <a class="chip{{ ' active' if games_filter == k else '' }}" href="{{ url }}" data-games-link>{{ label }}<span class="chip-n">{{ n }}</span></a>
+        {%- endfor %}
+      </div>
     </div>
-    {% endfor %}
+    {%- endif %}
+    {%- if days %}
+    <div class="ev-list">
+      {{ event_days(days, 'event', 'events', marks) }}
+      {%- if events_rest %}
+      <a class="fold-row more" href="{{ every_url }}" data-games-link>Show the remaining {{ events_rest }} {{ 'event' if events_rest == 1 else 'events' }}</a>
+      {%- endif %}
+    </div>
+    {%- elif events_total %}
+    <div class="empty-state">{{ icon_tile('airings', 'blue') }}<p><strong>Nothing matches this filter</strong></p><p class="text-muted small">Pick All to see every event.</p></div>
+    {%- elif followed_count and unknown %}
+    <div class="empty-state">{{ icon_tile('airings', 'blue') }}<p><strong>No events to show yet</strong></p><p class="text-muted small">A league's schedule has not been read whole, so this is not known yet. The list of leagues marks the one to look at.</p></div>
+    {%- elif followed_count %}
+    <div class="empty-state">{{ icon_tile('airings', 'blue') }}<p><strong>No events this week</strong></p><p class="text-muted small">None of the leagues you follow has anything on in the next 7 days. Between seasons says when each one is next.</p></div>
+    {%- else %}
+    <div class="empty-state">{{ icon_tile('nav-sports', 'amber') }}<p><strong>No leagues followed</strong></p><p class="text-muted small">Follow a league or a team to see who is playing, where, and when, and where each event is in your guide.</p>
+      <button type="button" class="btn btn-primary btn-sm" data-act="add-league">{{ icon('add') }} Follow a league</button></div>
+    {%- endif %}
+    {%- if up_to_date %}<div class="card-foot"><span>{{ up_to_date }}</span></div>{% endif %}
+  </section>
+  {%- endset %}{% set _ = cards.update({'events': card}) %}
+  {%- set card %}
+  <section class="card band-list" id="sp-soon" data-section="soon">
+    <div class="card-head"><h2>{{ icon_tile('record', 'red') }}Recording soon{% if soon.total %} <span class="cnt">{{ soon.total }}</span>{% endif %}</h2></div>
+    {%- if soon.rows %}
+      {%- for r in soon.rows %}
+      <div class="band-row side-row" data-href="{{ r.url }}">
+        <div class="row-lead">{% if r.mark %}{{ league_mark(r.mark, 'sm') }}{% else %}<span class="logo-tile league sm ic" aria-hidden="true">{{ icon('nav-sports') }}</span>{% endif %}</div>
+        <div class="row-main"><div class="row-name"><a class="row-open" href="{{ r.url }}">{{ r.name }}</a></div><div class="row-sub">{{ r.sub }}</div></div>
+        <div class="row-acts">{% if r.now %}<span class="badge {{ r.badge }}">{% if r.pulse %}<span class="pulse"></span>{% endif %}{{ r.label }}</span>{% endif %}</div>
+      </div>
+      {%- endfor %}
+    {%- else %}
+    <p class="card-note side-empty">Nothing is set to record yet. Record an event from its row, or let an <a href="{{ url_for('auto_rules.rules_page') }}">auto-record rule</a> pick them.</p>
+    {%- endif %}
+    <div class="card-foot"><span>{% if soon.total > soon.rows | length %}The next {{ soon.rows | length }} of {{ soon.total }}{% else %}Recordings of these events, soonest first{% endif %}</span><a class="card-foot-link" href="{{ url_for('recordings.index') }}">Recordings {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'soon': card}) %}
+  {%- set card %}
+  <section class="card band-list" id="sp-quiet" data-section="quiet">
+    <div class="card-head"><h2>{{ icon_tile('time', 'violet') }}Between seasons{% if quiet %} <span class="cnt">{{ quiet | length }}</span>{% endif %}</h2></div>
+    <p class="card-note side-note">The leagues you follow with nothing this week, and any whose schedule is not known yet.</p>
+    {%- if quiet %}
+      {%- for q in quiet %}
+      <div class="band-row side-row" data-href="{{ q.url }}">
+        <div class="row-lead">{{ league_mark(q.mark, 'sm') }}</div>
+        <div class="row-main"><div class="row-name"><a class="row-open" href="{{ q.url }}">{{ q.name }}</a></div><div class="row-sub">{{ q.when }}</div></div>
+      </div>
+      {%- endfor %}
+    {%- else %}
+    <p class="card-note side-empty">{{ 'Every league you follow has something on this week.' if followed_count else 'None yet: follow a league to see it here when it has nothing on.' }}</p>
+    {%- endif %}
+  </section>
+  {%- endset %}{% set _ = cards.update({'quiet': card}) %}
+  {#- Each card in the column it sits in on a desktop, the person's own when moved (layout_at), so
+      the page never opens in one arrangement and moves to another. -#}
+  {%- for col in ('main', 'side') %}
+  <div class="lg-col" data-layout-col="{{ col }}">
+    {%- for key in layout if layout_at[key] == col %}{{ cards[key] }}{% endfor %}
   </div>
+  {%- endfor %}
 </div>
-{% endif %}
-<div class="card sp-times-default" id="sp-times" data-gt-url="{{ url_for('sports.set_default_game_times') }}">
-  <div class="card-head"><h2>Game time settings</h2></div>
-  <div class="card-body">
-    <p class="card-note">When TheSportsDB and your guide list a game at different times, this is what every league goes by unless its own page says otherwise. The sports channels on your IPTV output and Record on a league page follow it. A recording you schedule from the TV Guide or by hand keeps the times you give it.</p>
+</div>
+
+<div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
+{#- Defaults for every league (design/standard.md 4.14): one list, Basic and Advanced at its top.
+    The rows are _game_times.html's, each saving on its own change. -#}
+<section class="card setlist" id="sp-settings" data-view="{{ settings_view }}" data-tier-pref="sports_settings_view">
+  <div class="card-head"><h2>{{ icon_tile('nav-settings', 'blue') }}Defaults for every league</h2></div>
+  <p class="card-note">A league uses these until its own Settings tab changes one.</p>
+  <div class="set-note" id="sp-tierbar"></div>
+  <div class="set-block" id="sp-times" data-gt-url="{{ url_for('sports.set_default_game_times') }}">
+    <div class="band"><span class="band-name">Game time settings</span></div>
+    <p class="card-note sp-block-note">When TheSportsDB and your guide list a game at different times, this is what every league goes by unless its own page says otherwise. The sports channels on your IPTV output and Record on the Sports pages follow it. A recording you schedule from the TV Guide or by hand keeps the times you give it.</p>
     {{ game_times_rows(times, false, 'game') }}
-    <p class="card-note">{{ times.overrides }}</p>
+    <p class="card-note sp-block-note">{{ times.overrides }}</p>
   </div>
+  <div class="card-foot"><span>Schedule data from TheSportsDB</span><a class="card-foot-link" href="https://www.thesportsdb.com/" target="_blank" rel="noopener">TheSportsDB {{ icon('forward') }}</a></div>
+</section>
 </div>
 </div>
-<div class="sp-credit">Schedule data from <a href="https://www.thesportsdb.com/" target="_blank" rel="noopener">TheSportsDB</a>.</div>
+</div>
+{# Record and Edit recording open the SAME schedule dialog the TV Guide opens, through
+   guide.js::openModal, as the league page does (dev/changelog/1539). #}
+{% include "_record_modal.html" %}
 {% endblock %}
 
 {% block scripts %}
 <script type="application/json" id="sports-boot">{{ add_config | tojson }}</script>
+<script>
+window.SPORTS_ALL = {
+  sections: {{ layout | tojson }},
+  sectionCols: {{ layout_cols | tojson }},
+  sectionNames: {{ layout_names | tojson }},
+  sectionPref: {{ layout_pref | tojson }},
+  sectionPrefPhone: {{ layout_pref_phone | tojson }},
+  sectionsPrefKey: {{ layout_pref_key | tojson }},
+};
+{# No epgUrl, because this page has no guide grid. `const`, not window.X: guide.js reads a bare
+   GUIDE_CONFIG. #}
+const GUIDE_CONFIG = {
+  {{ record_dialog_config(profiles, 'sports') }}
+};
+</script>
+<script src="{{ url_for('static', filename='js/guide.js') }}"></script>
+<script src="{{ url_for('static', filename='js/live-preview.js') }}"
+        data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
+<script src="{{ url_for('static', filename='js/live-now.js') }}"></script>
 <script src="{{ url_for('static', filename='js/check-modal.js') }}"></script>
 {# Make a channel group from a game's channels opens the New channel group flow (dev/changelog/1839). #}
 <script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>
@@ -155,5 +215,6 @@
 <script src="{{ url_for('static', filename='js/group-create-flow.js') }}"></script>
 <script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/avoid-channel.js') }}"></script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sports.js') }}"></script>
 {% endblock %}

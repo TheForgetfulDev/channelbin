@@ -138,7 +138,7 @@ def clean_search(raw_params: str):
                         'a channel has no start time.')
     if (state.filter_for('event') or DimensionFilter('event')).values:
         raise RuleError('A rule cannot be about one game - it would end with it. Use Record on the '
-                        'league\'s page in Sports Schedules to record one game, or make the rule about '
+                        'league\'s page in Sports to record one game, or make the rule about '
                         'the league or a team.')
     when = state.filter_for('when')
     if when is not None and WHEN_NOW in when.values:
@@ -1303,7 +1303,7 @@ class _RuleSettings:
     limit_window: timedelta | None
     cap: int
     profile_id: int | None
-    # What the rule is about from Sports Schedules (auto_rules_sports.Scope), or None.
+    # What the rule is about from Sports (auto_rules_sports.Scope), or None.
     scope: object = None
 
     @classmethod
@@ -3129,7 +3129,7 @@ class RuleValues:
     limit_count: int | None
     limit_window_hours: int | None
     max_upcoming: int | None
-    # What it is about from Sports Schedules (DESIGN-sports-data.md 10): both None for nothing,
+    # What it is about from Sports (DESIGN-sports-data.md 10): both None for nothing,
     # and the two options are False whenever nothing is named.
     sports_league_id: int | None = None
     sports_team_tsdb_id: int | None = None
@@ -3147,7 +3147,7 @@ def _flag(raw) -> bool:
 def _read_sports(data: dict, existing) -> tuple:
     """(league id, team id, skip replays, event channels, sessions) from a create or edit body. A body that
     says nothing about them keeps what the rule has - the Programs search's Save to rule sends only
-    the search. A league must be on Sports Schedules; a team must play in it, as its stored games
+    the search. A league must be on Sports; a team must play in it, as its stored games
     say, since that is the only team list the free key gives (DESIGN-sports-data.md 2)."""
     from .database import SportsEvent, SportsLeague
 
@@ -3169,7 +3169,7 @@ def _read_sports(data: dict, existing) -> tuple:
     if league_id is None:
         return None, None, False, False, False
     if db.session.get(SportsLeague, league_id) is None:
-        raise RuleError('That league is no longer on Sports Schedules.')
+        raise RuleError('That league is no longer on the Sports page.')
     # Only a team being chosen now is checked against the stored games: off-season, retention
     # prunes a team's games, and a rule naming it must still save a rename or a new search.
     unchanged = (existing is not None and team_id == existing.sports_team_tsdb_id

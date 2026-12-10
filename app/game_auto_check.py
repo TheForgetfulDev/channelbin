@@ -567,6 +567,41 @@ def game_line(answer, team_name: str, prog: Progress, started: bool, look: Optio
     return f'Automatic health check: {checked} of {of} checked so far, {worked} worked{by}.{rest}'
 
 
+def _any_on(rule) -> bool:
+    return is_on(rule.auto_check) or any(is_on(a) for a in (rule.team_checks or {}).values())
+
+
+def _game_state(e, rule, team_names: dict, have: dict, now: datetime, one: str, many: str, any_on: bool):
+    """(answer, team, progress, started, line) for one game: what its row says and what the
+    league card counts, read the one way for a league's page and for every league's."""
+    answer, team = resolve(e, rule)
+    prog = have.get(e.id, Progress())
+    start = gc.game_start(e)
+    started = start is not None and start <= now
+    line = game_line(answer, team_names.get(team) or (f'Team {team}' if team else ''), prog, started,
+                     look_of(e.id), one, many, any_on)
+    return answer, team, prog, started, line
+
+
+def lines_for(groups, team_names: dict, cfg: dict, now: datetime) -> dict:
+    """{event id: words} for the games of several leagues at once, as each league's card gives its
+    `lines`: `groups` is [(rule, follows, events, one, many)], one per league. The progress of every
+    league with a check on is read together, so the count of leagues adds no queries."""
+    from .sports_data import is_followed
+    tracked = []
+    for rule, follows, events, one, many in groups:
+        teams = {f.team_tsdb_id for f in follows}
+        tracked.append((rule, [e for e in events if is_followed(e, teams)], one, many, _any_on(rule)))
+    have = progress([e for _r, evs, _o, _m, on in tracked if on for e in evs], cfg, now)
+    lines = {}
+    for rule, evs, one, many, on in tracked:
+        for e in evs:
+            line = _game_state(e, rule, team_names, have, now, one, many, on)[4]
+            if line:
+                lines[e.id] = line
+    return lines
+
+
 def card(league, rule, follows, team_names: dict, events, cfg: dict, now: datetime, one: str,
          many: str) -> dict:
     """What the league page's Automatic health checks card draws, and each game's line
@@ -592,18 +627,13 @@ def card(league, rule, follows, team_names: dict, events, cfg: dict, now: dateti
         if not whole and team not in followed_teams:
             words += f' You do not follow {name} now, so this applies only if you follow them again.'
         teams.append({'id': team, 'name': name, 'words': words})
-    any_on = is_on(rule.auto_check) or any(is_on(a) for a in (rule.team_checks or {}).values())
+    any_on = _any_on(rule)
     tracked = [e for e in events if is_followed(e, {f.team_tsdb_id for f in follows})]
     have = progress(tracked, cfg, now) if any_on else {}
     lines, on, off_by_team = {}, [], 0
     counts = {'done': 0, 'going': 0, 'waiting': 0, 'started': 0, 'checks': 0}
     for e in tracked:
-        answer, team = resolve(e, rule)
-        prog = have.get(e.id, Progress())
-        start = gc.game_start(e)
-        started = start is not None and start <= now
-        line = game_line(answer, team_names.get(team) or (f'Team {team}' if team else ''), prog, started,
-                         look_of(e.id), one, many, any_on)
+        answer, team, prog, started, line = _game_state(e, rule, team_names, have, now, one, many, any_on)
         if line:
             lines[e.id] = line
         if not is_on(answer):

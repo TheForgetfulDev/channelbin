@@ -819,18 +819,27 @@ def _seed_auto_rule_history(n):
 
 def _seed_sports_leagues(n):
     """n followed leagues, each with its queue rows and upcoming games, half of them team follows:
-    the Sports Schedules list (dev/changelog/1444). Each next game is carried on n channels, each
-    with a health check, so the summary of its channels is read (dev/changelog/1838)."""
-    from app.database import SportsEvent, SportsFetch, SportsFollow, SportsLeague, SportsMatch
+    the Sports page of every league (dev/changelog/1444, the Sports rebuild). Each game is carried
+    on n channels, each with a health check, so the summary of its channels is read
+    (dev/changelog/1838); every fifth is named only by event channels, so Record reads every
+    league's GameIndex; every third has a rule's scheduled recording, for its row and Recording
+    soon; every fourth is three weeks out, so its league is under Between seasons."""
+    from app.database import (AutoRule, RecordingSports, SportsEvent, SportsFetch, SportsFollow, SportsLeague,
+                              SportsMatch)
     now = datetime.utcnow()
     acc = seed.make_account(name='Scaling sports list')
     channels = []
+    slots = []
     for i in range(n):
         ch = seed.make_channel(acc, name=f'List sports {i}')
         ch.health_score = 60 + i % 40
         seed.make_channel_test(ch, all_null=False, status='COMPLETED' if i % 3 else 'FAILED',
                                resolution='1920x1080', fps=60)
         channels.append(ch)
+        slots.append(seed.make_channel(acc, name=f'NEXT | League slot {i}', category_name='Slots'))
+    rule = AutoRule(name='Scaling sports games', search_params='grain=airings', enabled=True)
+    db.session.add(rule)
+    db.session.flush()
     for i in range(n):
         league = SportsLeague(tsdb_id=9000 + i, name=f'League {i}', sport='Pretend Ball', current_season='2099')
         db.session.add(league)
@@ -838,17 +847,37 @@ def _seed_sports_leagues(n):
         db.session.add(SportsFollow(league_id=league.id, team_tsdb_id=(100 if i % 2 else 0), rule_id=0))
         db.session.add(SportsFetch(target=f'next:{league.tsdb_id}', kind='next', league_id=league.id,
                                    last_at=now, next_due_at=now + timedelta(hours=9), outcome='ok'))
-        start = now + timedelta(hours=i + 1)
+        start = now + timedelta(days=21 if i % 4 == 3 else 0, hours=i + 1)
         event = SportsEvent(tsdb_id=500000 + i, league_id=league.id, name=f'Game {i}', season='2099', round=1,
                             home_team_id=100, away_team_id=200 + i, home_name='Reds', away_name=f'Team {i}',
                             start_at=start, local_date=start.date(), guide_start=start)
         db.session.add(event)
         db.session.flush()
-        for ch in channels:
-            db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind='guide', program_start_time=start,
-                                       program_stop_time=start + timedelta(hours=3), title_key='game',
-                                       program_title='Game', strength='strong', airing='first', reason='Matched.'))
+        if i % 5 == 0:
+            for slot in slots:
+                db.session.add(SportsMatch(event_id=event.id, channel_id=slot.id, kind='channel_name',
+                                           program_start_time=start, title_key=slot.name.lower(), episode_key='',
+                                           program_title=slot.name, strength='strong', airing='unknown', reason='Read.'))
+        else:
+            for ch in channels:
+                db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind='guide', program_start_time=start,
+                                           program_stop_time=start + timedelta(hours=3), title_key='game',
+                                           program_title='Game', strength='strong', airing='first', reason='Matched.'))
+        if i % 3 == 0:
+            rec = seed.make_recording(status='SCHEDULED', name=f'Game {i}', channel_id=channels[i].id,
+                                      start_time=start, stop_time=start + timedelta(hours=3), rule_id=rule.id)
+            db.session.flush()
+            db.session.add(RecordingSports(recording_id=rec.id, tsdb_event_id=event.tsdb_id, league_name=league.name,
+                                           event_name=event.name, strength='strong', airing='first', reason='x',
+                                           linked_at=now, updated_at=now))
     db.session.commit()
+
+
+def _every_leagues_automatic_checks_on(t):
+    """Every scaling league's automatic health check on, so the Sports page reads each event's
+    progress across leagues (game_auto_check.lines_for())."""
+    t.sandbox_config({'sports_data': {'game_times': {'leagues': {
+        str(9000 + i): {'auto_check': {'rule': 'checks', 'count': 6, 'skip': 24}} for i in range(100)}}}})
 
 
 def _seed_sports_league_page(n):
@@ -1618,6 +1647,15 @@ class PageScalingTests(unittest.TestCase):
 
     def test_sports_page(self):
         self._assert_row_independent(_seed_sports_leagues, '/sports')
+
+    def test_sports_page_every_event(self):
+        """Show the remaining: every event of every league at once."""
+        self._assert_row_independent(_seed_sports_leagues, '/sports?every=1')
+
+    def test_sports_page_with_automatic_checks(self):
+        """Each event's automatic check line, across leagues, in a fixed handful of queries
+        (game_auto_check.lines_for())."""
+        self._assert_row_independent(_seed_sports_leagues, '/sports', configure=_every_leagues_automatic_checks_on)
 
     def test_sports_league_page(self):
         self._assert_row_independent(_seed_sports_league_page, lambda: f'/sports/{_scaling_sports_league_id()}')

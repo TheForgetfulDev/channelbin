@@ -1,7 +1,7 @@
 /* The stop-using dialog (app/channel_avoids.py, mockup 78, dev/changelog/1889): one dialog for a
    game's Remove... (the listings dialog, the game page) and Watching now's Move, asking why, how
    far or how long, and which copies of the provider stream. Loaded by the pages that use it:
-   Sports Schedules, a game's page, the dashboard and the IPTV Output page.
+   Sports, a game's page, the dashboard and the IPTV Output page.
 
    removeFromGame({ eventId, channelIds, wording, onDone }) and moveOffPlay({ id, client, name,
    onDone }) ask the server for the dialog's facts (the game, the channels as streams with every

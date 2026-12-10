@@ -126,7 +126,7 @@
           <span><span class="t">${escHtml(g.title)}</span><span class="s">${escHtml(g.sub)}${taken ? '. Already the other picture' : ''}</span></span></label>`;
       }).join('');
       const none = games.length ? 'No game matches. Clear the search or pick another day or league.'
-        : 'No coming game is in a league you follow. Follow a league or a team in Sports Schedules and its games show up here.';
+        : 'No coming game is in a league you follow. Follow a league or a team in Sports and its games show up here.';
       return `<div class="toolbar pip-gtools">
           <input class="search" type="search" placeholder="Search teams, races, leagues" data-gq="${which}" value="${escHtml(d.gq[which])}" aria-label="Search games">
           <select class="form-control" data-league="${which}" aria-label="League"><option value="">Every league you follow</option>${leagues.map((x) => `<option${d.league[which] === x ? ' selected' : ''}>${escHtml(x)}</option>`).join('')}</select>

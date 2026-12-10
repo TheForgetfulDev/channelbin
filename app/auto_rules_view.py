@@ -563,7 +563,7 @@ def _lead(rule, profile, about=None):
         if rule.sports_sessions:
             clauses.append(f'counts practice, qualifying and shootouts among its {many}')
         joined = clauses[0] if len(clauses) == 1 else ', '.join(clauses[:-1]) + ' and ' + clauses[-1]
-        out += f'It is about {about}, from Sports Schedules, and {joined}. '
+        out += f'It is about {about}, from the Sports page, and {joined}. '
     return out + ('Recordings it makes are ordinary recordings: they fail over, wait for a '
                   'connection and show up in Recordings like any other.')
 
@@ -585,7 +585,7 @@ def settings_items(rule, profile, default_cap, about=None, sessions=False) -> li
     from .auto_rules_sports import rule_words
     one, many = rule_words(rule)
     about_chip = {'focus': 'sports', 'label': 'About', 'value': about or 'Nothing',
-                  'tip': f'A league or team from Sports Schedules. Lets this rule show the {many} it '
+                  'tip': f'A league or team from Sports. Lets this rule show the {many} it '
                          f'expects, record each {one} once, and skip replays.'}
     repeats_chip = {'focus': 'repeats', 'label': 'Skip repeats', 'value': 'On' if rule.skip_repeats else 'Off',
                     'tip': 'A showing whose title AND episode title both match an earlier airing that was '
@@ -729,7 +729,7 @@ def _game_when(game, now, tz, h24) -> dict:
         out['was'] = f'was {was}'
         out['was_tip'] = (f'Moved.\nTheSportsDB moved it{moved}, from {was} to {clock}.\n'
                           'A recording this rule made follows the time its league goes by, which is set on '
-                          'Sports Schedules.')
+                          'Sports.')
     return out
 
 

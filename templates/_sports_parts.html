@@ -44,7 +44,8 @@
   </div>
   <div class="row-main">
     <div class="row-name">{% if lg %}{{ league_mark(lg, 'sm') }}{% endif %}{{ g.game }}</div>
-    {%- if g.where %}<div class="row-sub">{{ g.where }}</div>{% endif %}
+    {%- if lg %}<div class="row-sub"><b class="ev-league">{{ lg.name }}</b>{% if g.where %} &middot; {{ g.where }}{% endif %}</div>
+    {%- elif g.where %}<div class="row-sub">{{ g.where }}</div>{% endif %}
     {%- for n in g.notes %}<div class="row-note warn">{{ n }}</div>{% endfor %}
     {%- set h = g.held or g.replay_held or g.failed %}
     {%- if h %}<div class="row-note"><span class="badge {{ h.badge }}">{% if h.pulse %}<span class="pulse"></span>{% elif h.mark %}{{ icon('record') }}{% endif %}{{ h.text }}</span><span>{{ h.sub }}</span></div>{% endif %}
@@ -81,12 +82,13 @@
 {%- endmacro %}
 
 {#- A list of events as a band a day (4.8). `days` is sports_view._day_bands(); a day with games in
-    your guide folds the rest into one line, which sports.js opens. -#}
+    your guide folds the rest into one line, which sports.js opens. With `lg_marks` ({league id:
+    mark}) it is several leagues' events: each row says its own league and its league's word. -#}
 {% macro event_days(days, one, many, lg_marks=none) -%}
 {%- for d in days %}
 <div class="ev-day{{ ' folded' if d.folded else '' }}" data-day="{{ d.day }}">
-  <div class="band"><span class="band-name">{{ d.day }}</span><span class="band-n">{{ d.rows | length }} {{ one if d.rows | length == 1 else many }} &middot; {{ d.listed }} in your guide</span></div>
-  {%- for g in d.rows %}{{ event_row(g, one, lg_marks[g.league_id] if lg_marks else none) }}{% endfor %}
+  <div class="band"><span class="band-name">{{ d.day }}</span><span class="band-n">{{ d.rows | length }} {{ one if d.rows | length == 1 else many }} &middot; {{ d.listed }} in your guide{% if lg_marks and d.leagues > 1 %} &middot; {{ d.leagues }} leagues{% endif %}</span></div>
+  {%- for g in d.rows %}{{ event_row(g, g.one if lg_marks else one, lg_marks[g.league_id] if lg_marks else none) }}{% endfor %}
   {%- if d.folded %}
   <button type="button" class="fold-row" data-openday="{{ d.day }}">{{ icon('expand') }}<b>{{ d.folded | length }} more {{ one if d.folded | length == 1 else many }} not in your guide yet</b><span class="fold-names">{{ d.folded | join(', ') }}</span><span class="fold-go">Show</span></button>
   {%- endif %}

@@ -1,6 +1,7 @@
-"""The Sports Schedules list's script (static/js/sports.js), driven in jsdom over the page as the app
-rendered it (tests/support/sports_page.mjs), per mockup 50, dev/changelog/1444. Throwaway temp SQLite
-DB - never the live dvr.db.
+"""The Sports page's script (static/js/sports.js), driven in jsdom over the page as the app
+rendered it (tests/support/sports_page.mjs): every followed league's events, the league picker and
+the page keeping itself current (dev/changelog/1444, 1495, the Sports rebuild). Throwaway temp
+SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_sports_page_js
 """
 import json
@@ -28,7 +29,8 @@ def _observe() -> dict:
     t = make_test_app(csrf=False)
     try:
         now = datetime.utcnow()
-        for tsdb_id, name, hours, games in ((1, 'Zebra League', 9, 1), (2, 'Alpha League', 2, 3), (3, 'Middle League', 5, 2)):
+        for tsdb_id, name, hours, games in ((1, 'Zebra League', 9, 1), (2, 'Alpha League', 2, 3), (3, 'Middle League', 5, 2),
+                                            (4, 'Quiet League', 24 * 20, 1)):
             league = SportsLeague(tsdb_id=tsdb_id, name=name, sport='Pretend Ball', current_season='2099')
             db.session.add(league)
             db.session.flush()
@@ -55,7 +57,7 @@ def _observe() -> dict:
 
 
 @unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
-class SportsListScriptTests(unittest.TestCase):
+class SportsPageScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.obs = _observe()
@@ -63,21 +65,26 @@ class SportsListScriptTests(unittest.TestCase):
     def test_no_script_errors(self):
         self.assertEqual(self.obs['errors'], [])
 
-    def test_soonest_game_first_by_default(self):
-        self.assertEqual(self.obs['default_order'], ['alpha league', 'middle league', 'zebra league'])
+    def test_the_leagues_are_soonest_event_first_by_default(self):
+        self.assertEqual(self.obs['default_order'], ['alpha league', 'middle league', 'zebra league', 'quiet league'])
 
-    def test_a_header_sorts_marks_and_flips(self):
-        self.assertEqual(self.obs['by_name'][0], 'alpha league')
-        self.assertTrue(self.obs['sorted_marked'])
-        self.assertEqual(self.obs['by_name_flipped'][0], 'zebra league')
+    def test_every_leagues_events_are_listed_soonest_first(self):
+        self.assertEqual(self.obs['events'], ['Alpha League'] * 3 + ['Middle League'] * 2 + ['Zebra League'])
 
-    def test_a_number_sorts_largest_first(self):
-        self.assertEqual(self.obs['by_count'][0], 'alpha league')
-        self.assertIn('Upcoming', self.obs['chip'])
+    def test_customize_arranges_the_events_tab_in_two_columns(self):
+        self.assertTrue(self.obs['configured'])
+        self.assertTrue(self.obs['customize']['bar'])
+        self.assertEqual(sorted(self.obs['customize']['across']), ['events', 'quiet', 'soon'])
 
-    def test_a_row_opens_its_league_and_the_kebab_does_not(self):
+    def test_the_picker_sorts_by_name_and_keeps_it(self):
+        self.assertEqual(self.obs['by_name'], ['alpha league', 'middle league', 'quiet league', 'zebra league'])
+        self.assertIn('League, A to Z', self.obs['sort_words'])
+        self.assertEqual(self.obs['sort_saved'], [{'k': 'name', 'dir': 1}])
+
+    def test_a_between_seasons_row_opens_its_league_and_an_event_row_opens_nothing(self):
         self.assertEqual(len(self.obs['opened']), 1)
         self.assertRegex(self.obs['opened'][0], r'^/sports/\d+$')
+        self.assertEqual(self.obs['event_opened_page'], 0)
         self.assertEqual(self.obs['kebab_opened_page'], 0)
 
     def test_the_page_refreshes_itself_on_a_timer(self):
@@ -89,7 +96,7 @@ class SportsListScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['live_idle']['mark'], 'idle')
 
     def test_a_refresh_keeps_the_chosen_sort(self):
-        self.assertEqual(self.obs['live_sorted'][0], 'zebra league')
+        self.assertEqual(self.obs['live_sorted'][0], 'zebra league', 'League again reverses it')
         self.assertEqual(self.obs['live_idle']['order'], self.obs['live_sorted'])
 
     def test_a_hidden_tab_waits_and_catches_up_when_shown(self):
@@ -104,17 +111,10 @@ class SportsListScriptTests(unittest.TestCase):
 
     def test_a_failed_refresh_leaves_the_page_alone(self):
         self.assertEqual(self.obs['live_fail_gets'], 1)
-        self.assertEqual(self.obs['live_fail'], {'navigations': 0, 'rows': 3})
+        self.assertEqual(self.obs['live_fail'], {'navigations': 0, 'rows': 6})
 
     def test_an_action_refresh_lands_after_a_timed_one_already_in_flight(self):
-        self.assertEqual(self.obs['live_race'], {'mark': 'action', 'deletes': 1})
-
-    def test_stop_following_asks_in_the_leagues_own_noun(self):
-        """The confirm said "games" of a racing league (dev/changelog/1568)."""
-        text = self.obs['stop_confirm']
-        self.assertIn("stops checking TheSportsDB for", text)
-        self.assertIn('races', text)
-        self.assertNotIn('game', text)
+        self.assertEqual(self.obs['live_race'], {'mark': 'action', 'saves': 1})
 
     def test_thesportsdb_is_a_link_in_a_new_tab_in_the_dialog(self):
         self.assertEqual(self.obs['hint_link']['text'], 'TheSportsDB')
@@ -137,9 +137,10 @@ class SportsListScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['follow_body'], [{'tsdb_id': 9001, 'team_ids': [11]}])
 
     def test_the_dialog_is_named_for_leagues_and_teams(self):
-        """dev/changelog/1497."""
+        """dev/changelog/1497. The header's button is Follow a league, the page's one main action
+        (design/standard.md 4.1); the dialog it opens follows a league or a team in it."""
         self.assertEqual(self.obs['add_title'], 'Add league or team')
-        self.assertEqual(self.obs['add_button'], 'Add league or team')
+        self.assertEqual(self.obs['add_button'], 'Follow a league')
 
     def test_search_is_the_footer_primary_and_nothing_in_the_body(self):
         """dev/changelog/1497: the search sat in the body, where it looked like a link out to TheSportsDB."""

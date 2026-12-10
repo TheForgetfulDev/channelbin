@@ -3,7 +3,7 @@ dev/changelog/1663).
 
   - NounTests: the word comes from TheSportsDB's sport and the event's shape, for every motorsport
     and every sport that says match, never from a named league.
-  - MotorsportPageTests: a motorsport league's page, its row on Sports Schedules and a rule about
+  - MotorsportPageTests: a motorsport league's page, its events on Sports and a rule about
     it never call a race a game (dev/docs/BUGS.md 2026-11-20).
   - MatchPageTests: a soccer league's page, rule page and waiting screen say match.
 
@@ -118,12 +118,15 @@ class MotorsportPageTests(_PageCase):
         self.assertEqual(stray_games(page), [])
         self.assertIn('"many": "races"', page)
 
-    def test_the_list_sorts_by_next_event_and_its_row_says_races(self):
+    def test_the_sports_page_sorts_by_next_event_and_its_rows_say_races(self):
+        """Among every league's events a band counts events, and a race's own row says race."""
         page = self.page('/sports')
         self.assertIn('Next event', page)
         self.assertNotIn('Next game', page)
-        row = page[page.index('Pretend Series'):]
-        self.assertIn('<span class="rl-sum">All races</span>', row[:3000])
+        events = page[page.index('id="sp-games"') + len('id="sp-games"'):page.index('id="sp-soon"')]
+        self.assertRegex(events, r'class="band-n">\d+ events? &middot;')
+        self.assertRegex(events, r'\bthis race\b')
+        self.assertEqual(stray_games(events), [])
 
     def test_a_rule_about_it_expects_races_and_its_alert_names_a_race(self):
         ch = seed.make_channel(seed.make_account(), name='Somewhere')

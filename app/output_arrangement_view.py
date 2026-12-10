@@ -308,11 +308,11 @@ def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
     own_cat = item.category_id if lg is not None and item is not None and arr.moved_for_login(item) else None
     own_place = bool(item is not None and item.id in moved_here)
     # The switch is the row's own (set_on_output() for every login); a league's numbers are
-    # turned on from its page in Sports Schedules, and a login's view cannot change everyone's.
+    # turned on from its page in Sports, and a login's view cannot change everyone's.
     switch = {'feed': lead.feed_id, 'on': bool(lead.on_output), 'can': views[0]['switchable'] and not numbered,
               'tip': views[0]['switch_tip']}
     if numbered:
-        switch['tip'] = "Turned on and off from the league's page in Sports Schedules."
+        switch['tip'] = "Turned on and off from the league's page in Sports."
     elif lg is not None and switch['can']:
         switch['can'] = False
         switch['tip'] = (f'On the output is for every login. To leave it out for {lg.name or lg.username} '

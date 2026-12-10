@@ -1,4 +1,4 @@
-"""The local schedule from TheSportsDB (app/sports_data.py, app/sports_view.py, the Sports Schedules
+"""The local schedule from TheSportsDB (app/sports_data.py, app/sports_view.py, the Sports
 pages), per dev/docs/DESIGN-sports-data.md and mockup 50, dev/changelog/1444.
 
 The client runs over real HTTP against tests/support/fake_sportsdb.py: TheSportsDB's field names and
@@ -101,7 +101,7 @@ class NothingFollowedTests(SportsCase):
         """The About panel said the schedule was "not matched to your guide listings yet" long
         after matching shipped (dev/changelog/1500)."""
         text = self.client.get('/sports').get_data(as_text=True)
-        about = text[text.index('<template data-about-text'):text.index('id="sports-body"')]
+        about = text[text.index('<template data-about-text'):text.index('id="sp-notices"')]
         self.assertNotIn('not matched', about)
         self.assertIn('checks each event against your', about)
         self.assertIn('{sports:league}', about)
@@ -635,13 +635,12 @@ class SeveralTeamsTests(SportsCase):
 
     def test_change_teams_shows_for_a_league_followed_by_team_before_its_games(self):
         league_id = self.add_league(team={'team_id': 77, 'team': 'Early Team'})
-        rows = {r['id']: r for r in sports_view.list_context()['rows']}
-        self.assertTrue(rows[league_id]['has_teams'])
         self.assertIn('data-act="teams"', self.client.get(f'/sports/{league_id}').get_data(as_text=True))
-        self.assertEqual(rows[league_id]['dialog']['chosen_names'], {77: 'Early Team'})
+        league = db.session.get(SportsLeague, league_id)
+        self.assertEqual(sports_view.follow_state(league)['chosen_names'], {77: 'Early Team'})
         sports_data.set_following(league_id, [])
-        rows = {r['id']: r for r in sports_view.list_context()['rows']}
-        self.assertFalse(rows[league_id]['has_teams'], 'a league followed whole with no games has no teams to pick')
+        self.assertNotIn('data-act="teams"', self.client.get(f'/sports/{league_id}').get_data(as_text=True),
+                         'a league followed whole with no games has no teams to pick')
 
 class CadenceTests(unittest.TestCase):
     NOW = datetime(2099, 3, 2, 12, 0)
@@ -1115,7 +1114,7 @@ class PaceSettingTests(SportsCase):
 
 
 class PageTests(SportsCase):
-    """The list is the Auto-record list's anatomy and the league page its rule page's (mockup 50)."""
+    """The Sports page lists every followed league's events, and a league's page its own."""
 
     def seed(self):
         now = datetime.utcnow().replace(microsecond=0)
@@ -1157,20 +1156,19 @@ class PageTests(SportsCase):
         self.seed()
         text = self.list_html()
         self.assertIn('Blues at Reds', text)
-        self.assertIn('Reds Arena, Pretendville', text)
-        self.assertIn('class="rl-list sp-list"', text)
-        self.assertIn('rs-on', text)
+        self.assertIn('<b class="ev-league">Pretend League</b> &middot; Reds Arena, Pretendville', text)
+        self.assertIn('class="band-row ev-row', text)
 
     def test_the_list_never_says_round(self):
         self.seed()
         main = self.list_html().split('<main', 1)[1]
         self.assertNotRegex(main.split('sports-boot')[0], r'(?i)\bround\b')
 
-    def test_the_list_sorts_on_its_column_headers(self):
+    def test_the_list_of_leagues_sorts_by_each_key(self):
         self.seed()
-        text = self.list_html()
-        for key in ('name', 'status', 'next', 'count', 'updated'):
-            self.assertIn(f'data-sort="{key}"', text)
+        keys = re.search(r'data-sort-keys="([^"]*)"', self.list_html()).group(1)
+        self.assertEqual([k['k'] for k in json.loads(html_lib.unescape(keys))],
+                         ['next', 'name', 'count', 'status', 'updated'])
 
     def test_the_list_has_no_reason_text_on_a_failed_row(self):
         """A status is a badge and an edge, with the reason on the league's page (DESIGN.md 17.1)."""
@@ -1242,7 +1240,8 @@ class PageTests(SportsCase):
         self.assertIn('says nothing about what is coming up', text)
         listing = self.list_html()
         self.assertNotIn('Nothing listed', listing)
-        self.assertIn('Not known', listing)
+        quiet = listing[listing.index('id="sp-quiet"'):listing.index('</section>', listing.index('id="sp-quiet"'))]
+        self.assertIn('The last update failed', quiet)
 
     def test_up_to_date_is_only_said_when_every_league_is(self):
         self.seed()
@@ -1317,7 +1316,7 @@ class PageTests(SportsCase):
         self.assertIn('Not followed.', text)
         self.assertIn('Follow again', text)
         self.assertIn('It still has 2 games', text)
-        self.assertIn('Not checking for games', self.list_html())
+        self.assertRegex(self.list_html(), r'<span class="lp-n">Pretend League</span><small>Not followed</small>')
 
     def test_a_league_not_followed_with_nothing_stored_mentions_no_games(self):
         """dev/docs/BUGS.md 2026-11-07 10:31: a league with nothing stored read "Its 0 games stay until..."."""
@@ -1346,15 +1345,19 @@ class PageTests(SportsCase):
 
     def test_a_racing_league_is_never_called_games_in_its_dialogs(self):
         """Stop following and Delete league read the league's own noun from the row
-        (dev/changelog/1568): they said "games" of a race."""
+        (dev/changelog/1568): they said "games" of a race. On the Sports page, among every
+        league's events, a race's row still says race."""
         when = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=3)
         self.fake.next_event[FIELD_LEAGUE_ID] = [race(7, 'Pretend 500', iso(when))]
         self.fake.rounds[(FIELD_LEAGUE_ID, '2099', 30)] = [race(7, 'Pretend 500', iso(when))]
         league_id = self.add_league(FIELD_LEAGUE_ID, name='Pretend Racing', sport='Motorsport')
         self.drain(start=datetime.utcnow())
-        for text in (self.league_html(league_id), self.list_html()):
-            dialog = json.loads(html_lib.unescape(re.search(r'data-dialog="([^"]*)"', text).group(1)))
-            self.assertEqual((dialog['one'], dialog['many']), ('race', 'races'))
+        text = self.league_html(league_id)
+        dialog = json.loads(html_lib.unescape(re.search(r'data-dialog="([^"]*)"', text).group(1)))
+        self.assertEqual((dialog['one'], dialog['many']), ('race', 'races'))
+        listing = self.list_html()
+        self.assertIn('Nothing carries this race live', listing)
+        self.assertNotIn('this game', listing)
 
     def test_a_league_gone_is_a_404(self):
         self.assertEqual(self.client.get('/sports/999').status_code, 404)

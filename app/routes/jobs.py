@@ -97,7 +97,7 @@ RECURRING_META = {
     'output_categories_refresh': ('IPTV Output Categories refresh', '/iptv-output/arrange',
                                   'Runs the search of each IPTV output category that a search '
                                   'fills, after a sync or a guide import.'),
-    'sports_worker': ('Sports Schedules', '/sports',
+    'sports_worker': ('Sports schedules', '/sports',
                       'Keeps the schedules of the leagues you follow up to date, one call at a '
                       'time. Only here while something is followed.'),
     'game_check_sweep': ('Game Channel Check', '/sports',
@@ -107,7 +107,7 @@ RECURRING_META = {
                            'Deletes a channel group and its health check when its delete date comes, '
                            'once nothing running or scheduled needs it. Only here while a group has one.'),
     # The one-shot a sync, a guide import or a schedule update queues (app/scheduler.py::queue_sports_match).
-    'sports_match': ('Sports Schedules match', '/sports',
+    'sports_match': ('Sports schedules match', '/sports',
                      'Finds the games you follow in the new listings and channel names.'),
     # The one-shot a guide import (or a refused run) queues (app/scheduler.py::queue_epg_check).
     'epg_check': ('EPG Source Check', '/accounts',

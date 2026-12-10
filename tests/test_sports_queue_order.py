@@ -155,7 +155,8 @@ class InLineTests(_Case):
     def test_the_banner_says_when_the_last_call_runs(self):
         for n in range(4):
             self.queue(f'round:{LEAGUE_ID}:2099:{n}', SPORTS_KIND_ROUND, datetime.utcnow() - timedelta(minutes=1))
-        banner = sports_view.list_context()['banner']
+        with self.t.app.test_request_context():
+            banner = sports_view.all_context()['banner']
         self.assertEqual(banner['title'], 'Getting schedules: at least 4 more calls.')
         self.assertIn('The last of them runs in about 3 minutes.', banner['sub'])
 

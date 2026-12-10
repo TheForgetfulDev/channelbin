@@ -1,27 +1,38 @@
 /* The Sports pages (templates/sports.html, sports_league.html, dev/docs/DESIGN-sports-data.md 5
-   and 11; a league's page rebuilt to design/standard.md, dev/changelog/1971).
+   and 11), rebuilt to design/standard.md: a league's page (dev/changelog/1971) and the Sports page
+   of every league.
 
    Add league or team, Change teams, Stop following and Delete league, the listings dialog's Remove,
    and a league's names and categories (mockup 51), then a fresh server render
-   (swapFromServer), so the templates stay the one renderer. A row and the league's action bar carry
-   what the dialogs need as data attributes, which come back with that render. Clicks are delegated,
-   since a swap rebuilds the nodes. The list sorts on its own column headers (DESIGN.md 10.3).
-   The same swap also runs on a timer, so the page keeps up while it is open (see liveTick). */
+   (swapFromServer), so the templates stay the one renderer. The league's header carries what the
+   dialogs need as data attributes, which come back with that render. Clicks are delegated, since a
+   swap rebuilds the nodes. The same swap also runs on a timer, so the page keeps up while it is
+   open (see liveTick). */
 (() => {
   const BOOT = readBootJson('sports-boot', { shipped: [], site: '' });
   // The league's own words (app/sports_words.py), on a league's page only.
   const WORDS = readBootJson('sports-words', { many: 'events', teamed: 'game' });
+  // A league's page, or the Sports page of every league: its layout config, and which of the two
+  // this is, read from the page itself (a league's header names its league).
   const PAGE = window.SPORTS_LEAGUE || null;
+  const VIEW = PAGE || window.SPORTS_ALL || null;
+  const ON_LEAGUE = Boolean(document.querySelector('#sp-head[data-league]'));
+  // The tab Customize arranges, and whose count a swap brings back.
+  const FIRST_TAB = ON_LEAGUE ? 'games' : 'events';
 
   const siteLink = (text = 'TheSportsDB', path = '') =>
     `<a href="${escHtml(BOOT.site + path)}" target="_blank" rel="noopener">${escHtml(text)}</a>`;
 
-  // A league's page swaps card by card, never a column whole, so a card Customize moved to the
+  // A Sports view swaps card by card, never a column whole, so a card Customize moved to the
   // other column keeps its place (outerHTML replaces a node where it stands).
-  const REGIONS = PAGE
+  const REGIONS = ON_LEAGUE
     ? ['#sp-head', '#sp-notices', '#lp-all', '#lp-tiles', '#sp-stats', '#sp-games', '#sp-setsum', '#sp-autosum',
        '#sp-guidecheck', '#sp-about', '#sp-settings', '#sp-feed', '#sp-matching', '#sp-updates']
-    : ['.page-head', '#sports-body'];
+    : ['#sp-head', '#sp-notices', '#lp-all', '#lp-tiles', '#sp-stats', '#sp-games', '#sp-soon', '#sp-quiet',
+       '#sp-settings'];
+  // The cards that read a games link's address (?games=, ?every=, ?scope=): the games, and what
+  // counts them.
+  const GAMES_REGIONS = ON_LEAGUE ? ['#sp-stats', '#sp-games', '#sp-autosum'] : ['#sp-stats', '#sp-games'];
 
   // Swaps run one after another. A timed swap fetched before an action's must never land after
   // it and put back what the action just changed.
@@ -29,45 +40,18 @@
   let swapsPending = 0;
   const swap = (regions = REGIONS) => {
     swapsPending += 1;
-    // A swap redraws the rows, so what the page holds about them is put back on (the sort, a new category's mark).
-    const run = swapQueue.then(() => swapFromServer(regions)).then(afterSwap).then(applySort).then(markNewCategories);
+    // A swap redraws the rows, so what the page holds about them is put back on (a new category's mark).
+    const run = swapQueue.then(() => swapFromServer(regions)).then(afterSwap).then(markNewCategories);
     swapQueue = run.catch(() => {}).finally(() => { swapsPending -= 1; });
     return run;
   };
   const refresh = () => swap().catch(() => window.location.reload());
 
+  // What a league's dialogs act on: the league page's header carries it; the Sports page has none.
   const dialogOf = (el) => {
-    const holder = el.closest('[data-dialog]') || document.getElementById('sp-head');
-    return holder ? JSON.parse(holder.dataset.dialog) : null;
+    const holder = el.closest('[data-dialog]') || (ON_LEAGUE ? document.getElementById('sp-head') : null);
+    return holder && holder.dataset.dialog ? JSON.parse(holder.dataset.dialog) : null;
   };
-
-  /* ---- Sorting --------------------------------------------------------------------------- */
-  const SORT_LABELS = { name: 'League', status: 'Status', next: 'Next event', count: 'Upcoming', updated: 'Updated' };
-  const SORT_NUMERIC = new Set(['status', 'count', 'updated']);
-  const SORT_FIRST = { name: 'asc', status: 'asc', next: 'asc', count: 'desc', updated: 'asc' };
-  const sort = { key: 'next', dir: 'asc' };
-
-  function applySort() {
-    const rows = document.getElementById('sp-rows');
-    if (!rows) return;
-    sortChildren(rows, '.row', (el) => {
-      const raw = el.dataset[sort.key];
-      return SORT_NUMERIC.has(sort.key) ? Number(raw) : raw;
-    }, sort.dir);
-    document.querySelectorAll('#sp-head [data-sort]').forEach((cell) => {
-      const on = cell.dataset.sort === sort.key;
-      cell.classList.toggle('sorted', on);
-      cell.querySelector('.sort-ind').innerHTML = on ? icon(sort.dir === 'asc' ? 'sort-asc' : 'sort-desc') : '';
-    });
-    const chip = document.getElementById('sp-sort-chip');
-    if (chip) chip.innerHTML = `Sort: ${escHtml(SORT_LABELS[sort.key])} ${icon('dropdown')}`;
-  }
-
-  function sortBy(key) {
-    sort.dir = sort.key === key ? (sort.dir === 'asc' ? 'desc' : 'asc') : SORT_FIRST[key];
-    sort.key = key;
-    applySort();
-  }
 
   /* ---- The team picker (mockup 60, dev/changelog/1641) ---------------------------------------
      The confirm step of Add league or team, and the body of Change teams. `here` is what ChannelBin
@@ -1072,7 +1056,7 @@
     if (link && !wantsNewTab(e)) {
       e.preventDefault();
       window.history.replaceState(null, '', link.href);
-      swap(['#sp-stats', '#sp-games', '#sp-autosum'])
+      swap(GAMES_REGIONS)
         .then(() => toCardTop('#sp-games .ev-list, #sp-games .empty-state')).catch(() => window.location.reload());
       return;
     }
@@ -1131,24 +1115,24 @@
   // switch, the Customize strip on each card, and the Games tab's count (the strip is never
   // swapped, so its click handling stays wired).
   function afterSwap(doc) {
-    if (!PAGE) return;
     sortTiles();
     reopenDays();
     drawTierBar();
     if (sectionLayout) sectionLayout.redraw();
-    const fresh = doc && doc.querySelector('#sp-tabs [data-tab="games"]');
-    const tab = document.querySelector('#sp-tabs [data-tab="games"]');
+    const fresh = doc && doc.querySelector(`#sp-tabs [data-tab="${FIRST_TAB}"]`);
+    const tab = document.querySelector(`#sp-tabs [data-tab="${FIRST_TAB}"]`);
     if (fresh && tab) tab.innerHTML = fresh.innerHTML;
   }
 
   /* ---- Wiring ---------------------------------------------------------------------------- */
-  // Customize this page arranges the Games tab's cards, a desktop and a phone each their own, and
-  // a desktop's in two columns (design/standard.md 4.4).
-  const sectionLayout = PAGE ? initSectionLayout({
-    config: { sections: PAGE.sections, sectionCols: PAGE.sectionCols, sectionPref: PAGE.sectionPref,
-      sectionPrefPhone: PAGE.sectionPrefPhone },
-    saveUrl: `/api/user-prefs/${PAGE.sectionsPrefKey}`,
-    names: PAGE.sectionNames,
+  // Customize this page arranges the first tab's cards (a league's Games, the Sports page's
+  // Events), a desktop and a phone each their own, and a desktop's in two columns
+  // (design/standard.md 4.4).
+  const sectionLayout = VIEW ? initSectionLayout({
+    config: { sections: VIEW.sections, sectionCols: VIEW.sectionCols, sectionPref: VIEW.sectionPref,
+      sectionPrefPhone: VIEW.sectionPrefPhone },
+    saveUrl: `/api/user-prefs/${VIEW.sectionsPrefKey}`,
+    names: VIEW.sectionNames,
     perDevice: true,
     barBefore: document.getElementById('sp-layout'),
   }) : null;
@@ -1161,10 +1145,10 @@
       param: 'tab',
       onSelect: (id) => {
         document.querySelectorAll('[data-tab-panel]').forEach((p) => { p.hidden = p.dataset.tabPanel !== id; });
-        // Customize arranges the Games tab's cards, so it shows on that tab alone.
+        // Customize arranges the first tab's cards, so it shows on that tab alone.
         const cust = document.getElementById('sp-customize');
-        if (cust) cust.hidden = id !== 'games';
-        if (id !== 'games' && sectionLayout) sectionLayout.close();
+        if (cust) cust.hidden = id !== FIRST_TAB;
+        if (id !== FIRST_TAB && sectionLayout) sectionLayout.close();
       },
     });
   }
@@ -1189,17 +1173,14 @@
   });
   drawTierBar();
 
+  // A small card's row (Recording soon, Between seasons) opens what it names; its name is a link.
   bindNavClicks(document, (e) => {
-    const row = e.target.closest('.sp-list .row[data-href]');
-    return row && !e.target.closest('.c-actions, .menu, a, [data-tip]') ? row.dataset.href : null;
+    const row = e.target.closest('.side-row[data-href]');
+    return row && !e.target.closest('a, button') ? row.dataset.href : null;
   });
 
   document.addEventListener('click', (e) => {
     if (e.target.closest('#sp-add, [data-act="add-league"]')) { openAdd(); return; }
-    const cell = e.target.closest('#sp-head [data-sort]');
-    if (cell) { sortBy(cell.dataset.sort); return; }
-    const field = e.target.closest('[data-sortfield]');
-    if (field) { closeMenus(); sortBy(field.dataset.sortfield); return; }
     // A league's own plan for its check before a game (dev/changelog/1840): saved in one PUT to
     // the card's game-times address, then the card redrawn like any of its rows.
     const plan = e.target.closest('[data-gt-url] [data-check-plan]');
@@ -1284,6 +1265,4 @@
   setInterval(liveTick, LIVE_MS);
   // A hidden tab skips its turns, so it catches up the moment it is looked at again.
   document.addEventListener('visibilitychange', liveTick);
-
-  applySort();
 })();

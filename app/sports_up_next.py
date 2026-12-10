@@ -304,7 +304,7 @@ def _nothing(ch: UpNext, followed: list):
     from .sports_screen import ACCENT, MODE_PROXY, STATE_NONE, Screen, Words, league_color
     from .sports_view import _noun
     if ch.everything:
-        note = ('Follow a league or a team in Sports Schedules and its games show here.' if not followed
+        note = ('Follow a league or a team in Sports and its games show here.' if not followed
                 else f'None of the leagues you follow has a game in the next {UP_NEXT_DAYS} days on '
                      'TheSportsDB.')
         return Screen(ch.name, ACCENT, STATE_NONE, MODE_PROXY,

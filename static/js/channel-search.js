@@ -2392,7 +2392,7 @@
   // would end with the game, so the rule actions are greyed and say so (dev/changelog/1539).
   const oneEvent = () => state.filters.some((f) => f.key === 'event' && f.values.length);
   const ONE_EVENT_WHY = 'A rule cannot be about one game - it would end with it. Use Record on the '
-    + "league's page in Sports Schedules to record one game, or make the rule about the league or a team.";
+    + "league's page in Sports to record one game, or make the rule about the league or a team.";
 
   function renderRuleBar() {
     const mode = ruleMode();

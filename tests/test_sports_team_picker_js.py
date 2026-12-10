@@ -1,6 +1,6 @@
 """The team picker of Add league or team and Change teams (static/js/sports.js, mockup 60,
-dev/changelog/1641), driven in jsdom over the Sports Schedules list as the app rendered it
-(tests/support/sports_team_picker.mjs). A league already here is answered by the app's own lookup
+dev/changelog/1641), driven in jsdom over the Sports page and a league's page as the app rendered
+them (tests/support/sports_team_picker.mjs). A league already here is answered by the app's own lookup
 route, so the picker reads what the server really sends. Throwaway temp SQLite DB - never the live
 dvr.db.
   python3 -m unittest tests.test_sports_team_picker_js
@@ -44,6 +44,7 @@ def _observe() -> dict:
                                    away_name='Pretendville Blues', start_at=start, local_date=start.date()))
         db.session.commit()
         html = t.client.get('/sports').get_data(as_text=True)
+        league_html = t.client.get(f'/sports/{early.id}').get_data(as_text=True)
         # The lookup of a league already here makes no call, so the route answers it in the test.
         nfl_answer = t.client.post('/api/sports/lookup', json={'tsdb_id': NFL}).get_json()
         reds = {**nfl_answer, 'team': {'team_id': 11, 'team': 'Pretendville Reds', 'league': nfl_answer['league']},
@@ -53,7 +54,7 @@ def _observe() -> dict:
     finally:
         t.cleanup()
     with tempfile.TemporaryDirectory() as tmp:
-        for name, body in (('list.html', html), ('answers.json', json.dumps(answers))):
+        for name, body in (('list.html', html), ('league.html', league_html), ('answers.json', json.dumps(answers))):
             with open(os.path.join(tmp, name), 'w', encoding='utf-8') as fh:
                 fh.write(body)
         proc = subprocess.run([shutil.which('node'), HARNESS, tmp, REPO], capture_output=True, text=True,
@@ -151,6 +152,13 @@ class TeamPickerTests(unittest.TestCase):
         self.assertIs(a['save'], False)
         self.assertEqual(self.obs['change_post']['method'], 'PUT')
         self.assertEqual(self.obs['change_post']['body'], {'team_ids': [77, 78]})
+
+    def test_stop_following_asks_in_the_leagues_own_noun(self):
+        """The confirm said "games" of a racing league (dev/changelog/1568)."""
+        text = self.obs['stop_confirm']
+        self.assertIn('stops checking TheSportsDB for', text)
+        self.assertIn('races', text)
+        self.assertNotIn('game', text)
 
 
 if __name__ == '__main__':
