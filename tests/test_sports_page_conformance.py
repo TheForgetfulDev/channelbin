@@ -434,5 +434,39 @@ class GamesCardContainerTests(unittest.TestCase):
         self.assertIn('display: none', self._phone_rule(css, '.fold-names'))
 
 
+class SportsRowTextTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-10 @ 03:04:40 PM (dev/changelog/1976): beside the where-it's-on
+    column an event's name was cut off mid-word with no ellipsis at every desktop width, a
+    Settings list's rows sat flush against both edges of their card, and on a phone the league's
+    mark touched the event's name. jsdom computes no layout, so these read the stylesheet."""
+
+    _enclosing = GamesCardContainerTests._enclosing
+
+    def _css(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, 'static', 'css', 'style.css')) as f:
+            return f.read()
+
+    def _rule(self, css, selector, *media):
+        for m in re.finditer(r'(?m)^\s*' + re.escape(selector) + r'\s*\{([^}]*)\}', css):
+            if self._enclosing(css, m.end(1)) == [selector, *media]:
+                return ' '.join(m.group(1).split())
+        self.fail(f'no {selector} rule in {media or "the top level"}')
+
+    def test_an_events_name_wraps_rather_than_being_cut(self):
+        self.assertIn('white-space: normal', self._rule(self._css(), '.ev-row .row-name'))
+
+    def test_on_a_phone_an_events_name_keeps_its_mark_beside_it(self):
+        self.assertIn('display: flex', self._rule(self._css(), '.band-row.ev-row .row-name', '@media (max-width: 960px)'))
+
+    def test_a_settings_lists_rows_keep_their_side_padding(self):
+        css = self._css()
+        self.assertIn('padding-left: 18px', self._rule(css, '.setlist .card-settings .frow'))
+        self.assertIn('padding-left: 14px', self._rule(css, '.setlist .card-settings .frow', '@media (max-width: 960px)'))
+
+    def test_a_small_cards_line_wraps(self):
+        self.assertIn('white-space: normal', self._rule(self._css(), '.side-row .row-sub'))
+
+
 if __name__ == '__main__':
     unittest.main()
