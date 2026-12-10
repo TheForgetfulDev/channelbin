@@ -1649,5 +1649,101 @@ class SettingsTabAndCustomizeTests(unittest.TestCase):
             t.cleanup()
 
 
+class WhatsOnAndActivityTabTests(unittest.TestCase):
+    """What's on and Activity in the redesign's look (design/standard.md 4.7 to 4.12, mockup
+    88, dev/changelog/1970). What's on keeps the TV Guide's grid (driven in jsdom by
+    tests/test_group_whats_on.py) inside the new card; Activity is rows in one card, its chips
+    and pages keeping the tab."""
+
+    def setUp(self):
+        self.tpl = _read('templates/channels/group_detail.html')
+        self.wo = _read('templates/channels/_group_whats_on.html')
+        self.rows = _read('templates/channels/_activity_list.html')
+        self.old = _read('templates/channels/_timeline.html')
+        self.js = _read('static/js/guide-schedules.js')
+
+    def _activity(self):
+        panel = self.tpl.index('data-tab-panel="activity"')
+        return self.tpl[panel:self.tpl.index('data-tab-panel="settings"', panel)]
+
+    def test_whats_on_is_a_card_with_its_tile_its_note_and_a_foot(self):
+        self.assertIn('<section class="card band-list" data-section="whatson" id="sched-card">', self.wo)
+        self.assertIn("{{ icon_tile('airings', 'blue') }}What's on", self.wo)
+        self.assertIn('<p class="card-note">Every schedule', self.wo)
+        foot = self.wo[self.wo.index('class="card-foot sched-foot"'):]
+        for part in ('id="sched-counts"', 'id="sched-legend"', 'id="sched-more"'):
+            self.assertIn(part, foot, part)
+        # The chips name themselves, so the clusters carry no labels on this card.
+        self.assertNotIn('guide-cluster-label', self.wo)
+        self.assertNotIn('sched-short', self.wo)
+        self.assertNotIn('guide-statusbar', self.wo)
+
+    def test_a_long_list_of_schedules_opens_past_its_first_twelve(self):
+        self.assertIn('const SCHED_FIRST = 12;', self.js)
+        self.assertIn('if (!SCHED.showAll) rows = rows.slice(0, SCHED_FIRST);', self.js)
+        self.assertIn("e.target.closest('#sched-more')", self.js)
+
+    def test_activity_is_rows_in_one_card(self):
+        part = self._activity()
+        self.assertIn('<section class="card band-list" id="gd-activity">', part)
+        self.assertIn('<div class="toolbar list-bar">', part)
+        self.assertIn("{% include 'channels/_activity_list.html' with context %}", part)
+        self.assertNotIn("_timeline.html", part)
+        self.assertIn('<div class="card-foot">', part)
+        self.assertIn('Newer</a>', part)
+        self.assertIn('Older {{ icon', part)
+        self.assertIn('class="empty-state"', part)
+
+    def test_both_timelines_read_one_tone_table_and_one_breakdown(self):
+        for name, src in (('rows', self.rows), ('old', self.old)):
+            self.assertIn("{% from 'channels/_timeline_kinds.html' import ch_dot %}", src, name)
+            self.assertIn("{% include 'channels/_timeline_breakdown.html' %}", src, name)
+            self.assertNotIn('{% set ch_dot = {', src, name)
+
+    def test_a_row_is_its_chip_what_happened_and_when(self):
+        self.assertIn('<li class="act-row">', self.rows)
+        for part in ('class="act-lead"', 'class="row-main"', 'class="row-name"', 'class="row-sub"',
+                     'class="act-when"'):
+            self.assertIn(part, self.rows, part)
+        # An event's label is its name and never cut inside a chip; the chip says its kind.
+        self.assertIn("am.status_badge('b-warn', 'Problem')", self.rows)
+        self.assertIn("am.status_badge('b-neutral', 'Change')", self.rows)
+        self.assertIn('{{ entry.obj.event_type | event_label }}', self.rows)
+
+
+class ActivityKeepsItsTabTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-10 11:16: the Activity tab's filter chips linked to the group page
+    with no `tab=`, so a reload or a new tab after picking one opened the Channels tab, and
+    after a plain click the address bar held that same tab-less link."""
+
+    def setUp(self):
+        from datetime import datetime, timedelta
+        from tests.support.seed import make_recording
+        from app.database import GROUP_GUIDE_ADDED
+        self.t = make_test_app()
+        acc = make_account()
+        ch = make_channel(acc, name='Member')
+        self.group = make_group(name='Busy group', members=[ch])
+        make_recording(status='COMPLETED', group_id=self.group.id, channel_id=ch.id)
+        db.session.add(ChannelGroupEvent(group_id=self.group.id, event_type=GROUP_GUIDE_ADDED,
+                                         detail='added', timestamp=datetime.utcnow() - timedelta(minutes=5)))
+        db.session.commit()
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def test_every_chip_links_back_to_the_activity_tab(self):
+        html = self.t.client.get(f'/channel-groups/{self.group.id}?tab=activity').get_data(as_text=True)
+        card = html[html.index('id="gd-activity"'):html.index('data-tab-panel="settings"')]
+        hrefs = re.findall(r'data-hist="\w+" href="([^"]+)"', card)
+        self.assertGreaterEqual(len(hrefs), 3, card)
+        for href in hrefs:
+            self.assertIn('tab=activity', href, href)
+        # And the rows are drawn: the recording carries its status chip, the event a Change.
+        self.assertEqual(card.count('class="act-row"'), 2, card)
+        self.assertIn('Added to the TV Guide', card)
+        self.assertIn('>Change</span>', card)
+
+
 if __name__ == '__main__':
     unittest.main()

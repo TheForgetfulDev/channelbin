@@ -558,9 +558,9 @@ class VocabularyMirrorTests(unittest.TestCase):
 _OBS = {}
 
 
-def _observe(width):
-    if width in _OBS:
-        return _OBS[width]
+def _observe(width, many=False):
+    if (width, many) in _OBS:
+        return _OBS[(width, many)]
     t = make_test_app()
     tmp = tempfile.mkdtemp(prefix='group_whats_on_js_')
     try:
@@ -571,12 +571,12 @@ def _observe(width):
             fh.write(page)
         with open(os.path.join(tmp, 'epg.json'), 'w', encoding='utf-8') as fh:
             json.dump(epg, fh)
-        proc = subprocess.run(['node', HARNESS, tmp, REPO, str(width)],
+        proc = subprocess.run(['node', HARNESS, tmp, REPO, str(width)] + (['many'] if many else []),
                               capture_output=True, text=True, timeout=120, cwd=REPO)
         if proc.returncode != 0:
             raise AssertionError(f'harness failed:\n{proc.stderr[-4000:]}')
-        _OBS[width] = json.loads(proc.stdout)
-        return _OBS[width]
+        _OBS[(width, many)] = json.loads(proc.stdout)
+        return _OBS[(width, many)]
     finally:
         t.cleanup()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -614,7 +614,7 @@ class CardDesktopJsTests(unittest.TestCase):
     def test_recording_on_drops_a_schedule_carried_only_by_channels_with_it_off(self):
         self.assertEqual(len(self.obs['rec']['row_ids']), len(self.obs['boot']['row_ids']) - 1)
         self.assertNotIn('Shifted', self.obs['rec']['col_badges'])
-        self.assertEqual(self.obs['rec']['chips'][0], 'Recording onRec on')
+        self.assertEqual(self.obs['rec']['chips'][0], 'Recording on')
 
     def test_same_and_different_split_the_schedules(self):
         same, diff = self.obs['same']['col_badges'][2:], self.obs['different']['col_badges'][1:]
@@ -640,6 +640,31 @@ class CardDesktopJsTests(unittest.TestCase):
 
     def test_descriptions_are_drawn_on_desktop(self):
         self.assertGreater(self.obs['boot']['descriptions'], 0)
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class CardLongListJsTests(unittest.TestCase):
+    """Past 12 schedules the card shows the first 12 and a Show all button (mockup 88,
+    dev/changelog/1970); the button opens the rest and closes them again."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.obs = _observe(1440, many=True)
+
+    def test_boots_clean(self):
+        self.assertEqual(self.obs['errors'], [])
+
+    def test_the_first_twelve_and_a_button_for_the_rest(self):
+        self.assertEqual(len(self.obs['boot']['row_ids']), 13)        # the group's row + 12
+        self.assertEqual(self.obs['more'], 'Show all 15 schedules')
+        self.assertEqual(self.obs['boot']['counts'], '12 of 15 schedules shown · 16 channels')
+
+    def test_the_button_opens_the_rest_and_closes_them(self):
+        self.assertEqual(self.obs['opened']['rows'], 16)
+        self.assertEqual(self.obs['opened']['counts'], '15 schedules · 16 channels')
+        self.assertEqual(self.obs['opened']['more'], 'Show the first 12')
+        self.assertEqual(self.obs['closed'], {'rows': 13, 'more': 'Show all 15 schedules'})
 
 
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')

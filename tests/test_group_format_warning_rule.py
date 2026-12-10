@@ -205,7 +205,8 @@ class ClientGatingTests(unittest.TestCase):
         self.assertNotIn('plays back wrong', _read('static/js/format-plan.js'))
 
     def test_a_format_change_is_a_neutral_log_line(self):
-        tl = _read('templates/channels/_timeline.html')
+        # The tone table both timeline renderers read (dev/changelog/1970).
+        tl = _read('templates/channels/_timeline_kinds.html')
         self.assertIn("'CHANNEL_GROUP_FORMAT_MISMATCH': 'neutral'", tl)
         self.assertIn("'CHANNEL_GROUP_FORMAT_RESOLVED': 'neutral'", tl)
 

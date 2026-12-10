@@ -57,7 +57,11 @@ const SCHED_CHAN_H = CELL_LINE.title + 2 + CELL_LINE.subtitle + 2 + CELL_LINE.me
 
 // The last payload, and the card's two controls. Neither control is saved: the card opens
 // on All / All every time. The fold is Layout state and lives in guide.js's LAYOUT.
-const SCHED = { data: null, guideRow: null, chan: 'all', show: 'all', folded: [], all: [] };
+// `showAll` opens a list longer than SCHED_FIRST past its first rows (mockup 88), and `total`
+// is how many the controls left before that cut.
+const SCHED = { data: null, guideRow: null, chan: 'all', show: 'all', folded: [], all: [],
+  total: 0, showAll: false };
+const SCHED_FIRST = 12;
 
 function schedPayload() {
   return (SCHED.data && SCHED.data.schedules) || { rows: [], no_epg_id: [], records: false };
@@ -77,7 +81,7 @@ function schedLoad(data) {
 // group's own, so the program chooser and the record dialog treat a cell on it exactly as
 // a cell on the group's row: the recording is the group's.
 function schedVisibleRows() {
-  if (!SCHED.guideRow) { SCHED.all = []; SCHED.folded = []; return []; }
+  if (!SCHED.guideRow) { SCHED.all = []; SCHED.folded = []; SCHED.total = 0; return []; }
   const rec = SCHED.chan === 'rec';
   const all = schedPayload().rows.map((s, i) => ({
     s, i, shown: rec ? s.members.filter(m => m.recording_enabled) : s.members,
@@ -91,6 +95,8 @@ function schedVisibleRows() {
     case 'different': rows = rows.filter(x => !SCHED_SAME.has(x.s.verdict)); break;
     default: console.error(`guide-schedules: unknown Show state ${SCHED.show}`);
   }
+  SCHED.total = rows.length;
+  if (!SCHED.showAll) rows = rows.slice(0, SCHED_FIRST);
   SCHED.all = all;
   SCHED.folded = folded;
   const g = SCHED.guideRow;
@@ -368,23 +374,31 @@ function schedRowExtras(row, ch, totalMin) {
 
 // ── The status bar, summary and notes (guide.js asks, once per render) ───────
 
+// How the schedules compare, one chip per verdict with its count (mockup 88); each chip's
+// tooltip says what the verdict means.
 function schedSummaryHtml(all) {
   const channels = all.reduce((sum, x) => sum + x.shown.length, 0);
   const by = (v) => all.filter(x => x.s.verdict === v);
-  const same = all.filter(x => SCHED_SAME.has(x.s.verdict)).length;
-  const parts = [];
-  if (same) parts.push(`<strong>${same}</strong> carry the guide's programs`);
-  if (by(SCHED_VERDICTS.MOSTLY).length) parts.push(`<strong>${by(SCHED_VERDICTS.MOSTLY).length}</strong> mostly the same`);
+  const chip = (n, cls, words, tip) => (n
+    ? `<span class="badge ${cls}" data-tip="${escHtml(tip)}">${n} ${escHtml(words)}</span>` : '');
   const shifted = by(SCHED_VERDICTS.SHIFTED);
-  if (shifted.length) {
-    const most = Math.max(...shifted.map(x => Math.abs(x.s.counts.largest_move_min || 0)));
-    parts.push(`<strong>${shifted.length}</strong> shifted by up to ${escHtml(schedHm(most))}`);
-  }
-  if (by(SCHED_VERDICTS.UNRELATED).length) parts.push(`<strong>${by(SCHED_VERDICTS.UNRELATED).length}</strong> unrelated`);
-  if (by(SCHED_VERDICTS.NO_OVERLAP).length) parts.push(`<strong>${by(SCHED_VERDICTS.NO_OVERLAP).length}</strong> with no listings`);
-  const tail = joinLabels(parts);
-  return `<strong>${escHtml(counted(all.length, 'schedule'))}</strong> across ` +
-    `${escHtml(counted(channels, 'channel'))}${tail ? `: ${tail}` : ''}.`;
+  const most = shifted.length
+    ? Math.max(...shifted.map(x => Math.abs(x.s.counts.largest_move_min || 0))) : 0;
+  const V = SCHED_VERDICT;
+  const chips = [
+    chip(all.filter(x => SCHED_SAME.has(x.s.verdict)).length, V[SCHED_VERDICTS.IDENTICAL].cls,
+      'the same', "The same as the guide\nCarry the guide's programs: identical, or identical apart from descriptions."),
+    chip(by(SCHED_VERDICTS.MOSTLY).length, V[SCHED_VERDICTS.MOSTLY].cls, 'mostly the same',
+      `Mostly the same\n${V[SCHED_VERDICTS.MOSTLY].says}`),
+    chip(shifted.length, V[SCHED_VERDICTS.SHIFTED].cls, 'shifted',
+      `Shifted by up to ${schedHm(most)}\n${V[SCHED_VERDICTS.SHIFTED].says}`),
+    chip(by(SCHED_VERDICTS.UNRELATED).length, V[SCHED_VERDICTS.UNRELATED].cls, 'unrelated',
+      `Unrelated\n${V[SCHED_VERDICTS.UNRELATED].says}`),
+    chip(by(SCHED_VERDICTS.NO_OVERLAP).length, V[SCHED_VERDICTS.NO_OVERLAP].cls, 'with no listings',
+      `No listings\n${V[SCHED_VERDICTS.NO_OVERLAP].says}`),
+  ].filter(Boolean);
+  return `<span><strong>${escHtml(counted(all.length, 'schedule'))}</strong> across ` +
+    `${escHtml(counted(channels, 'channel'))}${chips.length ? ':' : ''}</span>${chips.join('')}`;
 }
 
 function schedLegendHtml() {
@@ -435,7 +449,11 @@ function schedStatusBar() {
   if (SCHED.folded.length) line += ` · ${SCHED.folded.length} folded into the guide row`;
   const set = (id, fn) => { const el = document.getElementById(id); if (el) fn(el); };
   set('sched-counts', el => { el.textContent = line; });
-  set('sched-head-count', el => { el.textContent = counted(p.rows.length, 'schedule'); });
+  set('sched-head-count', el => { el.textContent = p.rows.length ? String(p.rows.length) : ''; });
+  set('sched-more', el => {
+    el.hidden = SCHED.total <= SCHED_FIRST;
+    el.textContent = SCHED.showAll ? `Show the first ${SCHED_FIRST}` : `Show all ${SCHED.total} schedules`;
+  });
   set('sched-legend', el => { el.innerHTML = schedLegendHtml(); });
   set('sched-summary', el => { el.innerHTML = all.length ? schedSummaryHtml(all) : ''; });
   set('sched-empty', el => {
@@ -517,6 +535,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const chan = e.target.closest('[data-chan]');
     if (chan) { SCHED.chan = chan.dataset.chan; renderGuide(); return; }
     const show = e.target.closest('[data-show]');
-    if (show) { SCHED.show = show.dataset.show; renderGuide(); }
+    if (show) { SCHED.show = show.dataset.show; renderGuide(); return; }
+    if (e.target.closest('#sched-more')) { SCHED.showAll = !SCHED.showAll; renderGuide(); }
   });
 });

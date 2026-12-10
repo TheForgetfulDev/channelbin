@@ -1705,15 +1705,27 @@
    against style.css and this file - the card's toolbar and grid box are the shared
    .guide-card-toolbar / .guide-card-grid above, not copies. */
 
-.sched-intro { margin-bottom: 4px; }
-.sched-summary { font-size: var(--fs-sm); color: var(--text-muted); margin: 0 0 6px; line-height: 1.5; }
+/* The card in the redesign's look (design/standard.md 4.7, 4.12, dev/changelog/1970): the
+   list bar, the summary and the grid run to the card's edges, as a band list's do, and the
+   counts and legend sit in its .card-foot. */
+#sched-card .sched-toolbar { margin: 0; padding: 14px 18px; border-bottom: 0; }
+.sched-summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 18px 12px;
+  font-size: var(--fs-md); color: var(--text-muted);
+}
 .sched-summary strong { color: var(--text); font-weight: 600; }
+.sched-summary:empty { display: none; }
+#sched-card .guide-card-grid .guide-body {
+  border: 0; border-top: 1px solid var(--border-soft); border-radius: 0;
+}
+#sched-card .guide-empty { margin: 12px 18px 0; }
+.sched-noid { padding: 10px 18px 0; }
+.sched-foot .guide-sb-legend { font-size: var(--fs-sm); gap: 6px 14px; margin-left: 0; }
 
 .sched-chips .chip { white-space: nowrap; }
 /* The card has no Find cluster, which is what pushes the guide's Layout to the right. */
 .sched-cluster-layout { margin-left: auto; }
 .sched-layout-btn { display: inline-flex; align-items: center; gap: 4px; }
-.sched-short { display: none; }
 
 /* The corner ends exactly where the two header tracks do, so the column's cells line up
    with the program rows beside them. */
@@ -1833,12 +1845,8 @@
 .sched-detail-h { font-size: var(--fs-2xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); margin-top: 12px; }
 
 @media (max-width: 960px) {
-  /* Full words on desktop, short ones on a phone beside a visible label: the guide hides
-     its cluster labels here because its chips name themselves, and "All" or "Same" alone
-     would not. */
-  .sched-long { display: none; }
-  .sched-short { display: inline; }
-  .sched-toolbar .sched-cluster .guide-cluster-label { display: inline; }
+  #sched-card .sched-toolbar { padding: 12px 14px; }
+  .sched-summary { padding: 0 14px 12px; }
   .sched-toolbar .sched-cluster { flex-wrap: wrap; }
   .sched-cluster-layout { margin-left: 0; }
   .sched-count { display: inline; }

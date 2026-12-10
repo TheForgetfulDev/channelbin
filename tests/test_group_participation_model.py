@@ -376,7 +376,7 @@ class GroupEventTimelineTests(unittest.TestCase):
         # The block is only rendered when the group has activity at all, so its absence is
         # itself the failure this class guards - return empty rather than raising, or the
         # test reports a ValueError instead of the missing entry.
-        start = html.find('ch-timeline-log')
+        start = html.find('class="act-list"')
         return html[start:] if start != -1 else ''
 
     def test_a_participation_change_appears_in_the_activity_timeline(self):
@@ -463,7 +463,7 @@ class FormatStrategyEventTests(unittest.TestCase):
 
     def _timeline_html(self):
         html = self.client.get(f'/channel-groups/{self.grp.id}').get_data(as_text=True)
-        start = html.find('ch-timeline-log')
+        start = html.find('class="act-list"')
         return html[start:] if start != -1 else ''
 
     def _rationale(self, strategy='most_channels'):
@@ -599,7 +599,7 @@ class JobChannelToggleLoggingTests(unittest.TestCase):
         html = self.client.get(f'/channel-groups/{self.grp_id}').get_data(as_text=True)
         # The block only renders when the group has activity at all, so its absence is
         # itself the failure - return empty rather than raising on the missing marker.
-        start = html.find('ch-timeline-log')
+        start = html.find('class="act-list"')
         timeline = html[start:] if start != -1 else ''
         self.assertIn(str(escape(detail)), timeline)
         self.assertIn('Participation changed', timeline)

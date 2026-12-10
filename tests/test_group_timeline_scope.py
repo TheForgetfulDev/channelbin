@@ -93,7 +93,7 @@ class GroupTimelineScopeTests(unittest.TestCase):
         page (a member row, a tooltip, the checks section) would not prove the timeline
         lists it."""
         html = self.client.get(path).get_data(as_text=True)
-        start = html.find('ch-timeline-log')
+        start = html.find('class="act-list"')
         self.assertNotEqual(start, -1, f'{path} rendered no timeline at all')
         # Bounded at the Settings tab, which follows Activity's: the modals and the
         # Channels table's JSON blob below it name every member, so an unbounded slice
@@ -131,9 +131,9 @@ class GroupTimelineScopeTests(unittest.TestCase):
         html = self._group_page()
         # One label per test entry, so a reader can tell a check's result from a
         # pre-check's without inferring it from the numbers.
-        self.assertEqual(html.count('Health Test'), 4, html.count('Health Test'))
+        self.assertEqual(html.count('Health test'), 4, html.count('Health test'))
         for label in ('Nightly check', 'Pre-recording check'):
-            self.assertIn(f'· {label}', html)
+            self.assertIn(f'<span>{label}</span>', html)
 
     # ── Entered by check ────────────────────────────────────────────────────
     def test_the_check_url_is_the_groups_page(self):
@@ -178,11 +178,11 @@ class GroupTimelineWithoutChecksTests(unittest.TestCase):
 
     def test_no_health_tests_are_claimed(self):
         html = self.client.get(f'/channel-groups/{self.grp.id}').get_data(as_text=True)
-        start = html.find('ch-timeline-log')
+        start = html.find('class="act-list"')
         self.assertNotEqual(start, -1, 'the group has a recording, so it has a timeline')
         timeline = html[start:html.find('data-tab-panel="settings"', start)]
         self.assertIn('own rec', timeline)
-        self.assertNotIn('Health Test', timeline)
+        self.assertNotIn('Health test', timeline)
 
 
 if __name__ == '__main__':
