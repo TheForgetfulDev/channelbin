@@ -318,7 +318,7 @@ class BetaMarkTests(unittest.TestCase):
         mark = re.compile(r'<span class="badge b-sched tip-plain beta-mark" data-tip="([^"]+) is in beta\. Still being '
                           r'built\. Some parts do not work yet, and how it works may change often\.">Beta</span>')
         for url, name in (('/epg-manager', 'EPG Manager'), ('/sports', 'Sports Schedules'),
-                          (f'/sports/{self.league_id}', 'Sports Schedules'), ('/iptv-output', 'IPTV Output'),
+                          (f'/sports/{self.league_id}', 'Sports'), ('/iptv-output', 'IPTV Output'),
                           ('/ai-mcp', 'AI MCP')):
             r = self.t.client.get(url)
             self.assertEqual(r.status_code, 200, url)

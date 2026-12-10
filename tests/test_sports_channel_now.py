@@ -306,8 +306,8 @@ class ChannelNowButtonTests(_GameCase):
         return re.findall(rf'<button[^>]*data-act="{act}"[^>]*>', html)
 
     def test_league_page_offers_it_for_a_listed_game_in_the_menu(self):
-        """In the game's menu only since dev/changelog/1835; Run a health check has the row's
-        button and a menu item."""
+        """In the game's menu only since dev/changelog/1835; Run a health check is a menu item of
+        the row and of the page's header, the next game's, never a row button (dev/changelog/1971)."""
         self.event.start_at = self.event.guide_start = self.now + timedelta(hours=2)
         self.listed(self.channel(80), start=self.now + timedelta(hours=2))
         html = self.page(f'/sports/{self.league_id}')
@@ -316,7 +316,7 @@ class ChannelNowButtonTests(_GameCase):
         self.assertIn('class="menu-item"', found[0])
         checks = self.buttons(html, 'game-check')
         self.assertEqual(len(checks), 2, checks)
-        self.assertTrue(any('class="btn btn-sm"' in b for b in checks), 'the row has a Run a health check button')
+        self.assertTrue(all('class="menu-item' in b for b in checks), checks)
         for b in found + checks:
             self.assertIn(f'data-event="{self.event_id}"', b)
             self.assertNotIn('data-why', b)
@@ -329,8 +329,9 @@ class ChannelNowButtonTests(_GameCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn('aria-disabled="true"', found[0])
         self.assertIn('Not checked yet, so there is no channel to show.', found[0])
-        checks = self.buttons(html, 'game-check')
-        self.assertEqual(len(checks), 2, checks)
+        # The row's own; the header's next-game item is left on, its dialog saying why.
+        checks = self.buttons(html[html.index('id="sp-games"'):], 'game-check')
+        self.assertEqual(len(checks), 1, checks)
         for b in checks:
             self.assertIn('aria-disabled="true"', b)
             self.assertIn('Not checked yet, so there are no channels to check yet.', b)

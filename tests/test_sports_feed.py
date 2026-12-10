@@ -1464,7 +1464,7 @@ class PageTests(_Case):
         db.session.commit()
         self.team_on(BEARS)
         html = self.client.get(f'/sports/{self.league.id}').get_data(as_text=True)
-        self.assertIn('data-section="feed"', html)
+        self.assertIn('id="sp-feed"', html)
         self.assertIn('data-act="feed-channel" data-team="0" aria-label="Pretend League league channels on the IPTV output">', html)
         self.assertIn(f'data-team="{BEARS}" aria-label="Ironvale Bears on the IPTV output" checked>', html)
         self.assertIn(f'data-team="{GULLS}" aria-label="Harborview Gulls on the IPTV output">', html)

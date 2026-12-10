@@ -157,9 +157,13 @@ class SwitchedOffTests(_Case):
             self.assertTrue(icons[name].endswith(feed.OWN_LOGO_PATH), name)
         self.assertNotIn('/sports/', self.m3u())
 
-    def test_the_worker_wants_no_badge_for_an_icon(self):
-        # The Bears' badge is still wanted for the waiting screen, whose coming game has them in it.
-        self.assertNotIn(LEAGUE_BADGE, sports_images._badge_urls(load_config(), datetime.utcnow()))
+    def test_the_league_badge_is_still_wanted_as_its_mark_on_the_sports_pages(self):
+        # Not for an icon: every stored league's badge is its mark on the Sports pages, so it is
+        # downloaded whatever the switch says (dev/changelog/1971). The Bears' badge is wanted
+        # for the waiting screen, whose coming game has them in it.
+        urls = sports_images._badge_urls(load_config(), datetime.utcnow())
+        self.assertIn(LEAGUE_BADGE, urls)
+        self.assertEqual(urls[-1], LEAGUE_BADGE, 'a mark comes after every badge a player can see')
 
 
 class RouteTests(_Case):

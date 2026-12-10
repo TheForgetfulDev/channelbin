@@ -116,8 +116,8 @@
    buildModal(), wired by delegation so a page that swaps its header keeps the button working. #}
 {# Customize this page beside About (design/standard.md 4.1, 4.4): an icon button on a phone,
    as About is. `act` is the data-act the page's script opens its layout on. #}
-{% macro customize_btn(act='sections', id='gd-customize', hidden=false) -%}
-<button type="button" class="btn" id="{{ id }}" data-act="{{ act }}" aria-label="Customize this page" data-tip="Customize this page.&#10;Move a card up or down, or hide it. A desktop and a phone each keep their own layout."{{ ' hidden' if hidden }}>{{ icon('layout') }}<span class="pa-label">Customize</span></button>
+{% macro customize_btn(act='sections', id='gd-customize', hidden=false, tip='Move a card up or down, or hide it. A desktop and a phone each keep their own layout.') -%}
+<button type="button" class="btn" id="{{ id }}" data-act="{{ act }}" aria-label="Customize this page" data-tip="Customize this page.&#10;{{ tip }}"{{ ' hidden' if hidden }}>{{ icon('layout') }}<span class="pa-label">Customize</span></button>
 {%- endmacro %}
 
 {% macro page_about(title) -%}
@@ -141,6 +141,16 @@
 {%- else -%}
 <span class="logo-tile none{% if size %} {{ size }}{% endif %}" aria-hidden="true">{{ initials or '' }}</span>
 {%- endif -%}
+{%- endmacro %}
+
+{# A league's mark (design/standard.md 4.23): its badge on the light tile, or its sport's icon on
+   it when TheSportsDB has none, the badge is not downloaded yet, or it fails to load. `m` is
+   sports_view.league_marks()'s entry; `size` is '' (34px, leading a row), 'sm' (26px, in a line)
+   or 'xl' (52px, beside a league's name in its header). #}
+{% macro league_mark(m, size='') -%}
+<span class="logo-tile league{% if not m.src %} ic{% endif %}{% if size %} {{ size }}{% endif %}" aria-hidden="true">
+  {%- if m.src %}<img src="{{ m.src }}" alt="" loading="lazy" onerror="this.parentElement.classList.add('ic'); this.remove();">{% endif %}{{ icon(m.icon) -}}
+</span>
 {%- endmacro %}
 
 {# Status badge (3.4): cls = b-live/b-done/b-sched/b-fail/b-abort/b-concat/b-paused/

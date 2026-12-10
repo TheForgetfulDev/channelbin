@@ -301,8 +301,8 @@ class PagesTests(SummaryCase):
         self.assertIn('<span class="gsum-text">1 works, 1 failed, 1 not checked</span>', text)
         self.assertIn('class="stackbar-seg pass" style="flex:1"', text)
         self.assertIn('hb-good', text)
-        cell = text[text.index('data-label="Where it&rsquo;s on"'):]
-        self.assertLess(cell.index('class="gsum'), cell.index('</td>'), 'the summary is inside the Where it\'s on cell')
+        cell = text[text.index('class="row-check ev-where"'):]
+        self.assertLess(cell.index('class="gsum'), cell.index('class="row-acts"'), 'the summary is in the row\'s Where it\'s on cell')
 
     def test_sports_schedules_draws_it_under_the_next_game(self):
         text = self.get('/sports')

@@ -33,6 +33,8 @@ w.fetch = (url, opts = {}) => {
   return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload), text: () => Promise.resolve(HTML) });
 };
 w.eval(JS[0]);
+// sort-menu.js: the league picker's Sort button (dev/changelog/1971).
+w.eval(fs.readFileSync(`${REPO}/static/js/sort-menu.js`, 'utf8'));
 w.eval(`window.SWAPS = 0; swapFromServer = function () { SWAPS += 1; return Promise.resolve(); };
   window.TOASTS = []; showToast = function (m) { TOASTS.push(m); };
   window.OPENED = []; window.openModal = function (prog, ch, opts) { OPENED.push({ prog, ch, opts: opts || {} }); };`);

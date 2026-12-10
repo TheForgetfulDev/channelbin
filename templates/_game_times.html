@@ -2,7 +2,9 @@
     Schedules' default (app/sports_times.py, mockup 58, dev/changelog/1630). `t` is
     sports_view.times_card() or default_times_card(). Each control saves on change through the
     card's data-gt-url; static/js/sports.js then swaps the page, so these rows are the one
-    renderer of which rows show under which answer. `t.go` is sports_times.GO; Rules only ever
+    renderer of which rows show under which answer. A row's tier (design/standard.md 4.14) is
+    read where a Settings list shows it: Go by, Check channels before and Recording quality are
+    basic, the rest advanced (mockup 88, dev/changelog/1971). `t.go` is sports_times.GO; Rules only ever
     holds one of its three answers, so the chain names every state. -#}
 {% macro game_times_rows(t, league, one) -%}
 {%- set rule = t.rule -%}
@@ -25,7 +27,7 @@
     </select>
   </div></div></div>
   {%- if rule.go_by == t.go.BOTH %}
-  <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">Cover both up to (minutes apart)</span></div>
+  <div class="frow" data-tier="advanced"><div class="fl"><div class="fl-label"><span class="fl-name">Cover both up to (minutes apart)</span> <span class="tier-badge">Advanced</span></div>
     <div class="fl-desc">Two starts this far apart or closer are covered by one recording, from the earlier start to the later end.</div>
     {%- if league %}<div class="fl-default">Default: <code>{{ t.default.cover_both_minutes }} minutes</code>, set on {{ sports_link }}. Leave it empty to use it.</div>{% endif %}
   </div><div class="fr-side"><div class="fr-ctl">
@@ -34,7 +36,7 @@
   </div></div></div>
   {%- endif %}
   {%- if rule.go_by != t.go.GUIDE %}
-  <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">Use TheSportsDB's time from (hours before the {{ one }})</span></div>
+  <div class="frow" data-tier="advanced"><div class="fl"><div class="fl-label"><span class="fl-name">Use TheSportsDB's time from (hours before the {{ one }})</span> <span class="tier-badge">Advanced</span></div>
     <div class="fl-desc">For some leagues {{ tsdb_link }} adds the {{ one }} without the correct start time, and the actual start time is updated later. This setting is how many hours before the scheduled start ChannelBin begins going by TheSportsDB's time. Further out than that it goes by your guide's listing, because TheSportsDB's time may still change. With {{ rule.wait_hours }}, a {{ one }} at {{ t.sunday }} goes by the listing until {{ t.example }}. It matters most for Record on a league page: a {{ one }} recorded further out than this keeps the listing's times. The sports channels on your IPTV output play a {{ one }} only near its start, so they are rarely affected. Raise it for a league whose times in TheSportsDB are right from the day a {{ one }} is added.</div>
     {%- if league %}<div class="fl-default">Default: <code>{{ t.default.wait_hours }} hours</code>, set on {{ sports_link }}. Leave it empty to use it.</div>{% endif %}
   </div><div class="fr-side"><div class="fr-ctl">
@@ -71,7 +73,7 @@
       74). Their default is Settings' channel_testing.game_check, so Sports Schedules' card has
       neither row. -#}
   {%- if league %}
-  <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">Health check profile</span></div>
+  <div class="frow" data-tier="advanced"><div class="fl"><div class="fl-label"><span class="fl-name">Health check profile</span> <span class="tier-badge">Advanced</span></div>
     <div class="fl-desc">What each check before a {{ one }} runs on: how long a channel is watched, how long an account rests between checks, and how hard a check tries to connect.
       {%- if hc.profile_gone %} <span class="text-warning">The profile chosen for it was deleted, so its checks run on the global health check settings.</span>{% endif %} {{ hc.profile_words }}</div>
     <div class="fl-default">
@@ -85,7 +87,7 @@
       {%- endfor %}
     </select>
   </div></div></div>
-  <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">How far the check goes</span></div>
+  <div class="frow" data-tier="advanced"><div class="fl"><div class="fl-label"><span class="fl-name">How far the check goes</span> <span class="tier-badge">Advanced</span></div>
     <div class="fl-desc">{{ hc.how | capitalize }}.
       {%- if hc.own_plan %} A recording's check still ends in time for the start, and a long one gives the tester up to another recording's check or a health check that is due.{% endif %}</div>
     <div class="fl-default">
@@ -105,7 +107,7 @@
   {%- set own_choice = t.own.get(side ~ '_quality') %}
   {%- set name = 'Recording quality' if side == 'record' else 'IPTV output quality' %}
   {%- set ck = t.check %}
-  <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">{{ name }}</span></div>
+  <div class="frow"{% if side != 'record' %} data-tier="advanced"{% endif %}><div class="fl"><div class="fl-label"><span class="fl-name">{{ name }}</span>{% if side != 'record' %} <span class="tier-badge">Advanced</span>{% endif %}</div>
     <div class="fl-desc">
       {%- if choice == q.HEALTHIEST %}No format preference: {{ 'a recording' if side == 'record' else 'a sports channel on your IPTV output' }} goes by health alone, whatever the picture.
       {%- else %}

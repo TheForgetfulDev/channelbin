@@ -1,20 +1,21 @@
 {% extends "base.html" %}
 {# _record_modal.html calls csrf_field() unqualified, so it has to be in this template's namespace. #}
-{% from '_macros.html' import page_head, beta_mark, csrf_field, preview_btn, record_dialog_config %}
+{% from '_macros.html' import page_head, page_about, beta_mark, csrf_field, preview_btn, record_dialog_config, icon_tile, customize_btn, league_mark %}
 {% from '_game_times.html' import game_times_rows %}
-{% from '_game_summary.html' import game_summary with context %}
-{% from '_game_record.html' import game_record_controls %}
-{% block title %}{{ league.name }} - Sports Schedules - ChannelBin{% endblock %}
+{% from '_sports_parts.html' import league_picker, event_days %}
+{% block title %}{{ league.name }} - Sports - ChannelBin{% endblock %}
 {% block trail_name %}{{ league.name }}{% endblock %}
 
-{#  One league (dev/docs/DESIGN-sports-data.md 11, mockup 50): the rule page's shell. Everything in
-    .gd-sections is a card Customize sections can reorder or hide. Every value comes from
-    sports_view.page_context(), a fixed number of queries. static/js/sports.js swaps .gd-head,
-    .gd-statezone and .gd-sections after an action, so the template stays the one renderer. #}
+{#  One league (design/standard.md, the Sports rebuild, dev/changelog/1971): the league picker on
+    the left, then the page's tabs - Games, Teams on the output, Settings, Guide matching and
+    Update log - each its own address (?tab=). Every value comes from sports_view.page_context(),
+    a fixed number of queries. static/js/sports.js swaps the regions it lists after an action and
+    on a timer, card by card, so a card moved to the other column stays there, and the template
+    stays the one renderer. #}
 
 {% block content %}
-{#- A page of Upcoming games or of On your IPTV output (mockup 57): Prev and Next are links, so a new
-    tab opens that page, and stay in place greyed at either end. sports.js swaps only the card. -#}
+{#- A page of On your IPTV output (mockup 57): Prev and Next are links, so a new tab opens that
+    page, and stay in place greyed at either end. sports.js swaps only the card. -#}
 {% macro pager(p, kind) %}{% if p %}
 <div class="test-history-pagination sp-pager">
   {% if p.prev %}<a class="btn btn-sm sp-prev" href="{{ p.prev }}" data-pager="{{ kind }}">{{ icon('back') }} Prev</a>{% else %}<button class="btn btn-sm sp-prev" type="button" disabled>{{ icon('back') }} Prev</button>{% endif %}
@@ -22,54 +23,157 @@
   {% if p.next %}<a class="btn btn-sm sp-next" href="{{ p.next }}" data-pager="{{ kind }}">Next {{ icon('forward') }}</a>{% else %}<button class="btn btn-sm sp-next" type="button" disabled>Next {{ icon('forward') }}</button>{% endif %}
 </div>
 {% endif %}{% endmacro %}
-{% set head_extra %}{{ beta_mark('Sports Schedules') }}{% endset %}
-{{ page_head('Sports Schedules', extra=head_extra, back=(url_for('sports.sports_page'), 'All Leagues')) }}
 
-<div class="gd-head">
-  <div class="gd-head-main">
-    <div class="gd-title">
-      <h2>{{ league.name }}</h2>
-      <span class="badge {{ badge }} tip-plain" data-tip="{{ tip }}">{{ label }}</span>
+<div id="sp-head" data-league="{{ league.id }}" data-dialog="{{ dialog | tojson | forceescape }}">
+{% set head_title %}{{ league_mark(mark, 'xl') }}<span>{{ league.name }}</span>{% endset %}
+{% set head_extra %}{{ beta_mark('Sports') }} <span class="badge {{ badge }} tip-plain" data-tip="{{ tip }}">{{ label }}</span>{% endset %}
+{% call page_head(head_title, extra=head_extra, lede=lede, back=(url_for('sports.sports_page'), 'Sports')) %}
+  {%- if followed %}
+  {% if can_change_teams %}<button type="button" class="btn" data-act="teams">Change teams</button>{% endif %}
+  {%- else %}
+  <button type="button" class="btn btn-primary" data-act="refollow">{{ 'Follow' if rule_follows else 'Follow again' }}</button>
+  {%- endif %}
+  <span class="menu-wrap">
+    <button type="button" class="btn btn-icon" data-menu aria-label="More for {{ league.name }}">{{ icon('more') }}</button>
+    <div class="menu pop-left">
+      {%- if next_game %}
+      {#- The next game's own actions, which the All Leagues list's menu carried (dev/changelog/1835,
+          1839); its row's menu has them too. -#}
+      <button class="menu-item" data-act="game-check" data-event="{{ next_game.id }}">Run a health check on the next {{ one }}&hellip;</button>
+      <a class="menu-item" href="{{ url_for('sports.game_check_page', event_id=next_game.id) }}">Health check results for the next {{ one }} {{ icon('forward') }}</a>
+      {%- set mg_why = '' if next_carrying else 'Nothing carries the next ' ~ one ~ ' live yet, so there are no channels to put in a group.' %}
+      <button class="menu-item{{ ' disabled' if mg_why else '' }}" data-act="make-group" data-event="{{ next_game.id }}"{% if mg_why %} aria-disabled="true" data-why="{{ mg_why }}"{% endif %}>Make a channel group from the next {{ one }}&hellip;</button>
+      <div class="sep"></div>
+      {%- endif %}
+      <a class="menu-item" href="{{ league_url }}" target="_blank" rel="noopener">On TheSportsDB {{ icon('forward') }}</a>
+      {%- if followed %}<button class="menu-item" data-act="stop">Stop following</button>{% endif %}
+      <div class="sep"></div>
+      <button class="menu-item danger" data-act="delete">Delete league</button>
     </div>
-    <p class="gd-sub-lead">{{ lead }}</p>
-  </div>
-  <div class="gd-dates">Added {{ added }}</div>
+  </span>
+  {{ customize_btn(id='sp-customize', hidden=tab != 'games', tip='Move a card up or down, to the other column, or hide it. The same layout applies to every league, and a desktop and a phone each keep their own.') }}
+  {% call page_about(league.name) %}
+    <p>A league's page lists its {{ many }} from TheSportsDB, soonest first, with where each one is on in
+    your guide: the channels carrying it live, the ones carrying it at another time, and how they did on
+    their last health check. Record a {{ one }} from its row, or open its menu for its listings, the
+    channel a recording would use, a health check of its channels and a channel group made from them.</p>
+    <ul>
+      <li><strong>Teams on the output</strong>: the sports channels this league gets on your IPTV output.</li>
+      <li><strong>Settings</strong>: which time a {{ one }} goes by, which channels are checked before it, and the quality it is recorded and played at.</li>
+      <li><strong>Guide matching</strong>: the names, categories and words ChannelBin reads your guide's listings by.</li>
+      <li><strong>Update log</strong>: what ChannelBin last asked TheSportsDB for, and what came back.</li>
+    </ul>
+    <p>The list of leagues goes to another league, or to every league at once, and keeps the order you sort it in.
+    Customize this page arranges the {{ many }} tab's cards, the same for every league.</p>
+  {% endcall %}
+{% endcall %}
 </div>
 
-<div class="gd-statezone">
-  {% for tone, strong, text in notices %}
+{#- The league's own state, under its header and above its tabs (design/standard.md 3.1). -#}
+<div id="sp-notices">
+  {%- for tone, strong, text in notices %}
   <div class="notice notice-{{ tone }}"><div><strong>{{ strong }}</strong> {{ text }}</div></div>
-  {% endfor %}
-  <div class="gd-actionbar" id="sp-actionbar" data-league="{{ league.id }}" data-dialog="{{ dialog | tojson | forceescape }}">
-    <span class="badge {{ badge }} tip-plain" data-tip="{{ tip }}">{{ label }}</span>
-    <span class="gd-ab-msg">{{ message }}</span>
-    <div class="gd-ab-actions">
-      {% if followed %}
-      {% if can_change_teams %}<button class="btn btn-primary btn-sm" data-act="teams">Change teams</button>{% endif %}
-      <button class="btn btn-sm" data-act="stop">Stop following</button>
-      {% else %}
-      <button class="btn btn-primary btn-sm" data-act="refollow">{{ 'Follow' if rule_follows else 'Follow again' }}</button>
-      {% endif %}
-      <span class="menu-wrap">
-        <button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-        <div class="menu pop-left">
-          <button class="menu-item" data-act="sections">Customize sections&hellip;</button>
-          <div class="sep"></div>
-          <button class="menu-item danger" data-act="delete">Delete league</button>
-        </div>
-      </span>
-    </div>
-  </div>
+  {%- endfor %}
 </div>
 
-<div class="gd-sections" id="sp-sections">
-  <div class="card" data-section="about">
-    <div class="card-head">
-      <h2>This league</h2>
-      <div class="card-head-actions">
-        <a class="btn btn-sm" href="{{ league_url }}" target="_blank" rel="noopener">On TheSportsDB {{ icon('forward') }}</a>
+<div class="lp-wrap">
+{{ league_picker(picker) }}
+<div class="lp-main">
+<nav class="tabs" id="sp-tabs" role="tablist">
+  <button type="button" class="tab{{ ' active' if tab == 'games' }}" data-tab="games" role="tab">{{ many | capitalize }}{% if games_total %} <span class="count">{{ games_total }}</span>{% endif %}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'teams' }}" data-tab="teams" role="tab">Teams on the output</button>
+  <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab">Settings</button>
+  <button type="button" class="tab{{ ' active' if tab == 'matching' }}" data-tab="matching" role="tab">Guide matching</button>
+  <button type="button" class="tab{{ ' active' if tab == 'log' }}" data-tab="log" role="tab">Update log</button>
+</nav>
+
+<div data-tab-panel="games"{{ ' hidden' if tab != 'games' }}>
+{#- The cards a person arranges with Customize this page (design/standard.md 4.4): the big numbers
+    across the top, the games in the main column, four small cards beside them. -#}
+<div class="lg-cols" id="sp-layout">
+  <div class="stat-row row-4" id="sp-stats" data-section="stats">
+    {%- for ic, tone, v, small, k, s in stats %}
+    <div class="mtile">{{ icon_tile(ic, tone) }}<div class="m-k">{{ k }}</div><div class="m-v">{{ v }}{% if small %} <small class="m-small">{{ small }}</small>{% endif %}</div><div class="m-s">{{ s }}</div></div>
+    {%- endfor %}
+  </div>
+
+  {%- set cards = {} %}
+  {%- set card %}
+  <section class="card band-list ev-card" id="sp-games" data-section="games">
+    <div class="card-head"><h2>{{ icon_tile('airings', 'blue') }}{{ many | capitalize }}{% if games_total %} <span class="cnt">{{ games_total }}</span>{% endif %}</h2></div>
+    <p class="card-note ev-note">{{ upcoming_note }}</p>
+    <div class="toolbar list-bar">
+      {%- if picked_teams %}
+      {# duplicated from _macros.html::history_chips - a scope toggle between two lists of games, not
+         a filter with counts over one list, so it keeps its own two links. #}
+      <div class="rl-filter">
+        <a class="chip{{ ' active' if scope == 'followed' else '' }}" href="{{ scope_urls.followed }}" data-games-link>Your teams<span class="chip-n">{{ mine_total }}</span></a>
+        <a class="chip{{ ' active' if scope == 'all' else '' }}" href="{{ scope_urls.all }}" data-games-link>All {{ many }}<span class="chip-n">{{ all_total }}</span></a>
+      </div>
+      {%- endif %}
+      <div class="rl-filter">
+        {%- for k, label, n, url in filter_chips %}
+        <a class="chip{{ ' active' if games_filter == k else '' }}" href="{{ url }}" data-games-link>{{ label }}<span class="chip-n">{{ n }}</span></a>
+        {%- endfor %}
       </div>
     </div>
+    {%- if days %}
+    <div class="ev-list">
+      {{ event_days(days, one, many) }}
+      {%- if games_rest %}
+      <a class="fold-row more" href="{{ every_url }}" data-games-link>Show the remaining {{ games_rest }} {{ one if games_rest == 1 else many }}</a>
+      {%- endif %}
+    </div>
+    {%- elif games_total %}
+    <div class="empty-state">{{ icon_tile('airings', 'blue') }}<p><strong>Nothing matches this filter</strong></p><p class="text-muted small">Pick All to see every {{ one }}.</p></div>
+    {%- else %}
+    <div class="empty-state">{{ icon_tile('airings', 'blue') }}<p><strong>No {{ many }} here</strong></p><p class="text-muted small">{{ no_games_note }}</p></div>
+    {%- endif %}
+  </section>
+  {%- endset %}{% set _ = cards.update({'games': card}) %}
+  {%- set card %}
+  <section class="card" id="sp-setsum" data-section="setsum">
+    <div class="card-head"><h2>{{ icon_tile('nav-settings', 'blue') }}Settings</h2></div>
+    <div class="card-body">
+      {%- if trust[0] != 'Not measured yet' %}
+      <div class="notice notice-{{ 'warn' if trust[1] else 'ok' }}"><div><strong>{{ 'Start times often differ.' if trust[1] else 'Start times are reliable.' }}</strong> {{ trust[0] }}.{% if trust[1] %} {{ trust[1] }}.{% endif %}</div></div>
+      {%- endif %}
+      <div class="statlist">
+        {%- for k, v in basic_rules %}<div class="srow"><span class="sk">{{ k }}</span><span class="sv">{{ v }}</span></div>{% endfor %}
+      </div>
+    </div>
+    <div class="card-foot"><span>The rest are on the Settings tab</span><a class="card-foot-link" href="{{ tab_urls.settings }}" data-tab-go="settings">Settings {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'setsum': card}) %}
+  {%- set card %}
+
+  <section class="card" id="sp-autosum" data-section="autocheck">
+    <div class="card-head"><h2>{{ icon_tile('health-check', 'green') }}Automatic health checks</h2></div>
+    <div class="card-body">
+      <p class="card-note">{{ auto.league_words }}</p>
+      {%- if auto.standing %}
+      <div class="statlist">
+        {%- for k, v in auto.standing %}<div class="srow"><span class="sk">{{ k }}</span><span class="sv sp-plain">{{ v }}</span></div>{% endfor %}
+      </div>
+      {%- endif %}
+    </div>
+    <div class="card-foot"><span>{% if auto.teams %}{{ auto.teams | length }} {{ 'team has' if auto.teams | length == 1 else 'teams have' }} its own{% else %}Set on the Settings tab{% endif %}</span><a class="card-foot-link" href="{{ tab_urls.settings }}" data-tab-go="settings" data-set-focus="sp-autocheck">Change {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'autocheck': card}) %}
+  {%- set card %}
+
+  <section class="card" id="sp-guidecheck" data-section="guidecheck">
+    <div class="card-head"><h2>{{ icon_tile('refresh', 'violet') }}Last guide check</h2></div>
+    <div class="card-body">
+      <p class="card-note{{ ' text-warning' if match_waiting else '' }}">{{ match_note }}</p>
+    </div>
+    <div class="card-foot"><a class="card-foot-link" href="{{ tab_urls.matching }}" data-tab-go="matching">Guide matching {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'guidecheck': card}) %}
+  {%- set card %}
+
+  <section class="card" id="sp-about" data-section="about">
+    <div class="card-head"><h2>{{ icon_tile('about', 'blue') }}This league</h2></div>
     <div class="card-body">
       <div class="statlist">
         <div class="srow"><span class="sk">Sport</span><span class="sv sp-plain">{{ league.sport or '-' }}</span></div>
@@ -80,112 +184,70 @@
           {%- for r in rule_follows %}{% if not loop.first %}, {% endif %}<a href="{{ r.url }}">{{ r.name }}</a> ({{ r.what }}){% endfor -%}
         </span></div>
         {% endif %}
-        <div class="srow"><span class="sk">Next update</span><span class="sv sp-plain">{{ next_update }}</span></div>
+        <div class="srow"><span class="sk">Schedule</span><span class="sv sp-plain">{{ message }}</span></div>
         <div class="srow"><span class="sk">Start times</span><span class="sv sp-plain">{{ trust[0] }}{% if trust[1] %}<span class="sp-sub">{{ trust[1] }}</span>{% endif %}</span></div>
-        <div class="srow"><span class="sk">Checked against your guide</span><span class="sv sp-plain{{ ' text-warning' if match_waiting else '' }}">{{ match_note }}</span></div>
+        <div class="srow"><span class="sk">Added</span><span class="sv">{{ added }}</span></div>
       </div>
     </div>
+    <div class="card-foot"><a class="card-foot-link" href="{{ tab_urls.log }}" data-tab-go="log">Update log {{ icon('forward') }}</a><a class="card-foot-link" href="{{ league_url }}" target="_blank" rel="noopener">On TheSportsDB {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'about': card}) %}
+  {#- Each card in the column it sits in on a desktop, the person's own when moved (layout_at), so
+      the page never opens in one arrangement and moves to another. -#}
+  {%- for col in ('main', 'side') %}
+  <div class="lg-col" data-layout-col="{{ col }}">
+    {%- for key in layout if layout_at[key] == col %}{{ cards[key] }}{% endfor %}
   </div>
+  {%- endfor %}
+</div>
+</div>
 
-  <div class="card" data-section="times" id="sp-times" data-gt-url="{{ url_for('sports.set_league_game_times', league_id=league.id) }}">
-    <div class="card-head"><h2>{{ times.heading }}</h2></div>
-    <div class="card-body">
-      <p class="card-note">When TheSportsDB and your guide list a {{ one }} at different times, this decides which one ChannelBin goes by. The sports channels on your IPTV output and Record on this page follow it. A recording you schedule from the TV Guide or by hand keeps the times you give it.</p>
-      {% if times.show_record %}<div class="notice notice-{{ times.record.tone }}" id="sp-times-record"><div><strong>Start times.</strong> {{ times.record.text }}</div></div>{% endif %}
-      {{ game_times_rows(times, true, one) }}
-    </div>
+<div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
+{#- The league's settings (design/standard.md 4.14): one list, a band per subject, Basic and
+    Advanced at its top. The rows are _game_times.html's, each saving on its own change. -#}
+<section class="card setlist" id="sp-settings" data-view="{{ settings_view }}" data-tier-pref="sports_league_settings_view">
+  <div class="card-head"><h2>{{ icon_tile('nav-settings', 'blue') }}Settings for {{ league.name }}</h2></div>
+  <p class="card-note">A setting left at its default follows Defaults for every league, on the <a href="{{ url_for('sports.sports_page') }}">Sports</a> page.</p>
+  <div class="set-note" id="sp-tierbar"></div>
+  <div class="set-block" id="sp-times" data-gt-url="{{ url_for('sports.set_league_game_times', league_id=league.id) }}">
+    <div class="band"><span class="band-name">{{ times.heading }}</span></div>
+    <p class="card-note sp-block-note">When TheSportsDB and your guide list a {{ one }} at different times, this decides which one ChannelBin goes by. The sports channels on your IPTV output and Record on this page follow it. A recording you schedule from the TV Guide or by hand keeps the times you give it.</p>
+    {% if times.show_record %}<div class="notice notice-{{ times.record.tone }}" id="sp-times-record"><div><strong>Start times.</strong> {{ times.record.text }}</div></div>{% endif %}
+    {{ game_times_rows(times, true, one) }}
   </div>
-
   {#- Automatic health checks (app/game_auto_check.py, mockup 80): every row is server-rendered from
       game_auto_check.card(); static/js/league-auto-check.js opens the dialog and sports.js swaps the
       page after a save. -#}
-  <div class="card" data-section="autocheck" id="sp-autocheck" data-ac-url="{{ url_for('sports.league_auto_check', league_id=league.id) }}" data-league="{{ league.name }}" data-many="{{ many }}" data-events="{{ auto.events | join(',') }}">
-    <div class="card-head"><h2>Automatic health checks</h2></div>
-    <div class="card-body">
-      <p class="card-note">ChannelBin can check the channels carrying a {{ one }} as soon as your guide lists it, often days ahead, and check each channel that starts carrying it later, until the {{ one }} has what you set. Each channel is checked once for a {{ one }}, and every check counts toward its health score, so a recording starts on, and moves along, channels that were checked. These checks come last on the tester: a recording's own check, a scheduled health check, the check before a {{ one }} (under {{ one | capitalize }} time settings) and any check waiting in line go first, and a pass gives the tester up between its checks when one of them wants it. Each takes a free connection on one account, never one a recording or an IPTV player is using.</p>
-      <div class="card-settings">
-        <div class="frow" data-ac-league><div class="fl"><div class="fl-label"><span class="fl-name">{{ league.name }} {{ many }}</span></div>
-          <div class="fl-desc">{{ auto.league_words }}</div></div>
-          <div class="fr-side"><div class="fr-ctl"><button type="button" class="btn btn-sm" data-ac="edit" data-team="">Change...</button></div></div></div>
-        {% if auto.has_teams %}
-        <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">Teams with their own setting</span></div>
-          <div class="fl-desc">{{ auto.team_note }}</div></div>
-          <div class="fr-side"><div class="fr-ctl"><button type="button" class="btn btn-sm" data-ac="add">{{ icon('add') }}Add a team</button></div></div></div>
-        {% for t in auto.teams %}
-        <div class="frow" data-ac-team="{{ t.id }}"><div class="fl"><div class="fl-label"><span class="fl-name">{{ t.name }}</span></div>
-          <div class="fl-desc">{{ t.words }}</div></div>
-          <div class="fr-side"><div class="fr-ctl"><button type="button" class="btn btn-sm" data-ac="edit" data-team="{{ t.id }}">Change...</button><button type="button" class="btn btn-sm" data-ac="remove" data-team="{{ t.id }}" data-name="{{ t.name }}">Remove</button></div></div></div>
-        {% endfor %}
-        {% endif %}
-      </div>
-      {% if auto.standing %}
-      <h3 class="sp-h3">Where it stands</h3>
-      <div class="statlist" id="ac-standing">
-        {% for k, v in auto.standing %}<div class="srow"><span class="sk">{{ k }}</span><span class="sv sp-plain">{{ v }}</span></div>{% endfor %}
-      </div>
+  <div class="set-block" data-tier="advanced" id="sp-autocheck" data-ac-url="{{ url_for('sports.league_auto_check', league_id=league.id) }}" data-league="{{ league.name }}" data-many="{{ many }}" data-events="{{ auto.events | join(',') }}">
+    <div class="band"><span class="band-name">Automatic health checks</span></div>
+    <p class="card-note sp-block-note">ChannelBin can check the channels carrying a {{ one }} as soon as your guide lists it, often days ahead, and check each channel that starts carrying it later, until the {{ one }} has what you set. Each channel is checked once for a {{ one }}, and every check counts toward its health score, so a recording starts on, and moves along, channels that were checked. These checks come last on the tester: a recording's own check, a scheduled health check, the check before a {{ one }} (under {{ one | capitalize }} time settings) and any check waiting in line go first, and a pass gives the tester up between its checks when one of them wants it. Each takes a free connection on one account, never one a recording or an IPTV player is using.</p>
+    <div class="card-settings">
+      <div class="frow" data-tier="advanced" data-ac-league><div class="fl"><div class="fl-label"><span class="fl-name">{{ league.name }} {{ many }}</span> <span class="tier-badge">Advanced</span></div>
+        <div class="fl-desc">{{ auto.league_words }}</div></div>
+        <div class="fr-side"><div class="fr-ctl"><button type="button" class="btn btn-sm" data-ac="edit" data-team="">Change...</button></div></div></div>
+      {% if auto.has_teams %}
+      <div class="frow" data-tier="advanced"><div class="fl"><div class="fl-label"><span class="fl-name">Teams with their own setting</span> <span class="tier-badge">Advanced</span></div>
+        <div class="fl-desc">{{ auto.team_note }}</div></div>
+        <div class="fr-side"><div class="fr-ctl"><button type="button" class="btn btn-sm" data-ac="add">{{ icon('add') }}Add a team</button></div></div></div>
+      {% for t in auto.teams %}
+      <div class="frow" data-tier="advanced" data-ac-team="{{ t.id }}"><div class="fl"><div class="fl-label"><span class="fl-name">{{ t.name }}</span> <span class="tier-badge">Advanced</span></div>
+        <div class="fl-desc">{{ t.words }}</div></div>
+        <div class="fr-side"><div class="fr-ctl"><button type="button" class="btn btn-sm" data-ac="edit" data-team="{{ t.id }}">Change...</button><button type="button" class="btn btn-sm" data-ac="remove" data-team="{{ t.id }}" data-name="{{ t.name }}">Remove</button></div></div></div>
+      {% endfor %}
       {% endif %}
     </div>
-  </div>
-
-  <div class="card" data-section="upcoming" id="sp-upcoming">
-    <div class="card-head"><h2>Upcoming {{ many }}{% if games_total %} <span class="cnt">{{ games_total }}</span>{% endif %}</h2></div>
-    <div class="card-body">
-      <p class="card-note">{{ upcoming_note }}</p>
-      {% if picked_teams %}
-      {# duplicated from _macros.html::history_chips - a scope toggle between two pages of
-         games, not a filter with counts over one list, so it keeps its own two links. #}
-      <div class="rl-filter">
-        <a class="chip{{ ' active' if scope == 'followed' else '' }}" href="{{ scope_urls.followed }}">Your teams<span class="n">{{ mine_total }}</span></a>
-        <a class="chip{{ ' active' if scope == 'all' else '' }}" href="{{ scope_urls.all }}">All {{ many }}<span class="n">{{ all_total }}</span></a>
-      </div>
-      {% endif %}
-      {% if games %}
-      <div class="table-scroll">
-        <table class="tbl tbl-cards rl-tbl">
-          <thead><tr><th>When</th><th>{{ one | capitalize }}</th><th>Venue</th><th>Where it&rsquo;s on</th><th></th></tr></thead>
-          <tbody>
-            {% for g in games %}
-            <tr>
-              <td data-label="When" class="rl-when"><span class="day">{{ g.day }}</span>{% if g.guide_time %}<span class="sp-two">{{ g.guide_time }} <span class="sp-src">your guide</span></span><span class="sp-two text-warning">{{ g.time or 'Time not listed' }} <span class="sp-src">TheSportsDB</span></span>{% else %}{{ g.time or 'Time not listed' }}{% endif %}</td>
-              <td data-label="{{ one | capitalize }}" class="rl-prog"><span class="t">{{ g.game }}</span>{% for n in g.notes %}<span class="sp-note">{{ n }}</span>{% endfor %}{% set h = g.held or g.replay_held or g.failed %}{% if h %}<span class="sp-held"><span class="badge {{ h.badge }}">{% if h.pulse %}<span class="pulse"></span>{% elif h.mark %}{{ icon('record') }}{% endif %}{{ h.text }}</span></span><span class="s">{{ h.sub }}</span>{% endif %}{% if g.checking %}<span class="sp-held"><a class="badge b-running tip-plain" href="{{ url_for('sports.game_check_page', event_id=g.id) }}" data-tip="Checking channels.&#10;A health check of this {{ one }}'s channels is running. Open its page to follow it or stop it."><span class="pulse"></span>Checking channels</a></span><span class="s">{{ g.checking.done }} of up to {{ g.checking.total }} checked</span>{% endif %}{% if g.live and g.live.on %}<span class="s">Broadcasting early until {{ g.live.until }}, on {{ g.live.channels | join(', ') }}</span>{% endif %}{% if g.auto %}<span class="s" data-ac-line="{{ g.id }}">{{ g.auto }}</span>{% endif %}</td>
-              <td data-label="Venue" class="rl-where">{{ g.where or '-' }}</td>
-              <td data-label="Where it&rsquo;s on" class="rl-prog">{% if g.guide.open %}<button class="sp-onguide" data-act="listings" data-event="{{ g.id }}" data-name="{{ g.game }}" data-names-only="{{ 1 if g.guide.names_only else 0 }}">{{ g.guide.text }}</button>{% else %}<span class="sp-none">{{ g.guide.text }}</span>{% endif %}{% if g.guide_time %}<span class="s text-warning">At {{ g.guide_time }} in your guide, not TheSportsDB's {{ g.time }}</span>{% elif g.guide.sub %}<span class="s{{ ' tip-plain' if g.guide.sub_tip else '' }}"{% if g.guide.sub_tip %} data-tip="{{ g.guide.sub_tip }}"{% endif %}>{{ g.guide.sub }}</span>{% endif %}{% if g.guide.also %}<span class="s{{ ' tip-plain' if g.guide.also_tip else '' }}"{% if g.guide.also_tip %} data-tip="{{ g.guide.also_tip }}"{% endif %}>{{ g.guide.also }}</span>{% endif %}{{ game_summary(g.summary) }}</td>
-              <td data-label="" class="sp-kebab"><span class="sp-acts">
-                {{- game_record_controls(g, one) -}}
-                {#- What it would record and play from if it started now (dev/changelog/1639), in the
-                    menu, and a health check of its channels you set up (dev/changelog/1835, mockup 71):
-                    asked on click, never per row, and only once the guide has found the game. -#}
-                {%- set cn_why = '' if g.guide.open else g.guide.text ~ ', so there is no channel to show.' %}
-                {%- set gk_why = '' if g.guide.open else g.guide.text ~ ', so there are no channels to check yet.' %}
-                <button class="btn btn-sm{{ ' disabled' if gk_why else '' }}" data-act="game-check" data-event="{{ g.id }}"{% if gk_why %} aria-disabled="true" data-why="{{ gk_why }}"{% endif %}>Run a health check</button>
-                <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-                <div class="menu pop-left">
-                  {% if g.search and g.search.url %}<a class="menu-item" href="{{ g.search.url }}">Search programs {{ icon('forward') }}</a>{% elif g.search %}<button class="menu-item disabled" data-act="search-why" data-why="{{ g.search.why }}" aria-disabled="true">Search programs</button>{% endif %}
-                  {% if g.replay_held %}<a class="menu-item" href="{{ g.replay_held.url }}">Replay recording {{ icon('forward') }}</a>{% endif %}
-                  {% if g.failed %}<a class="menu-item" href="{{ g.failed.url }}">{{ g.failed.link }} {{ icon('forward') }}</a>{% endif %}
-                  {% if g.search %}<div class="sep"></div>{% endif %}
-                  <button class="menu-item" data-act="listings" data-event="{{ g.id }}" data-name="{{ g.game }}" data-names-only="{{ 1 if g.guide.names_only else 0 }}"{{ ' disabled' if not g.guide.open else '' }}>{{ 'Event channels naming it' if g.guide.names_only else 'Listings on your guide' }}</button>
-                  <button class="menu-item{{ ' disabled' if cn_why else '' }}" data-act="channel-now" data-event="{{ g.id }}"{% if cn_why %} aria-disabled="true" data-why="{{ cn_why }}"{% endif %}>Channel it would use</button>
-                  <button class="menu-item{{ ' disabled' if gk_why else '' }}" data-act="game-check" data-event="{{ g.id }}"{% if gk_why %} aria-disabled="true" data-why="{{ gk_why }}"{% endif %}>Run a health check&hellip;</button>
-                  <a class="menu-item" href="{{ url_for('sports.game_check_page', event_id=g.id) }}">Health check results {{ icon('forward') }}</a>
-                  {%- set mg_why = '' if g.guide.carrying else 'Nothing carries this ' ~ one ~ ' live, so there are no channels to put in a group.' %}
-                  <button class="menu-item{{ ' disabled' if mg_why else '' }}" data-act="make-group" data-event="{{ g.id }}"{% if mg_why %} aria-disabled="true" data-why="{{ mg_why }}"{% endif %}>Make a channel group&hellip;</button>
-                  {% if g.live %}{% set lv = g.live %}<button class="menu-item tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="{{ 1 if lv.on else 0 }}" data-message="{{ lv.message }}" data-channels="{{ lv.channels | tojson | forceescape }}"{% if lv.why %} data-why="{{ lv.why }}"{% endif %} data-tip="{{ lv.tip }}">{{ 'Stop broadcast' if lv.on else 'Start broadcast' }}</button>{% endif %}
-                  <a class="menu-item" href="{{ g.tsdb_url }}" target="_blank" rel="noopener">View on TheSportsDB {{ icon('forward') }}</a>
-                </div></span></span></td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {{ pager(games_pager, 'games') }}
-      {% else %}
-      <p class="card-note">{{ no_games_note }}</p>
-      {% endif %}
+    {% if auto.standing %}
+    <h3 class="sp-h3">Where it stands</h3>
+    <div class="statlist sp-standing" id="ac-standing">
+      {% for k, v in auto.standing %}<div class="srow"><span class="sk">{{ k }}</span><span class="sv sp-plain">{{ v }}</span></div>{% endfor %}
     </div>
+    {% endif %}
   </div>
+</section>
+</div>
 
-  <div class="card" data-section="feed" id="sp-feed">
+<div data-tab-panel="teams"{{ ' hidden' if tab != 'teams' }}>
+  <div class="card" id="sp-feed">
     <div class="card-head"><h2>On your IPTV output</h2></div>
     <div class="card-body">
       <p class="card-note">ChannelBin can serve its own sports channels to your IPTV player through the IPTV output: one for a team, or numbered channels that carry every {{ one }} in the league. Each has a guide of its {{ many }} from TheSportsDB and plays the {{ one }} from the same one of your channels a recording of it would use, from a little before its listing starts to a while after it ends, so tuning in early or to a {{ one }} running long still finds it on. How long before and after is in the IPTV output's settings. They are for watching: they are not in the TV Guide and nothing records from them. Its Up next channel is ChannelBin's own picture of the coming {{ many }} and where each is on. There is one for everything you follow too, on the <a href="{{ url_for('iptv_output.page') }}">IPTV Output</a> page.</p>
@@ -253,8 +315,10 @@
       {% endif %}
     </div>
   </div>
+</div>
 
-  <div class="card sp-wide" data-section="matching" id="sp-matching" data-terms="{{ matching.terms | tojson | forceescape }}" data-teams="{{ matching.teams | tojson | forceescape }}">
+<div data-tab-panel="matching"{{ ' hidden' if tab != 'matching' }}>
+  <div class="card sp-wide" id="sp-matching" data-terms="{{ matching.terms | tojson | forceescape }}" data-teams="{{ matching.teams | tojson | forceescape }}">
     <div class="card-head"><h2>Matching your guide</h2></div>
     <div class="card-body">
       <p class="card-note">ChannelBin finds this league's {{ many }} in your guide by reading each listing's title for two things: a name for the league (one of the names below) and, for a {{ teamed }}, the names of both teams. When a listing has both, it counts as that {{ one }}.</p>
@@ -330,8 +394,10 @@
       </div>
     </div>
   </div>
+</div>
 
-  <div class="card" data-section="updates">
+<div data-tab-panel="log"{{ ' hidden' if tab != 'log' }}>
+  <div class="card" id="sp-updates">
     <div class="card-head"><h2>Schedule updates</h2></div>
     <div class="card-body">
       <p class="card-note">ChannelBin keeps this schedule current with a few calls to TheSportsDB a day, each one asking for about a week of {{ many }}, which TheSportsDB calls a round. {{ a_one | capitalize }} a rule or Record is recording, or a sports channel is playing, is also asked for every 30 minutes from 2 hours before it until it ends, so a change made during it is seen. These are the latest, so you can see what it asked for and what came back.</p>
@@ -358,6 +424,8 @@
   </div>
 </div>
 <div class="sp-credit">Schedule data from <a href="https://www.thesportsdb.com/" target="_blank" rel="noopener">TheSportsDB</a>.</div>
+</div>
+</div>
 {# Record and Edit recording open the SAME schedule dialog the TV Guide opens, through
    guide.js::openModal, as the Programs search does (dev/changelog/1539). #}
 {% include "_record_modal.html" %}
@@ -369,10 +437,12 @@
 <script>
 window.SPORTS_LEAGUE = {
   listUrl: {{ url_for('sports.sports_page') | tojson }},
-  sections: {{ sections | tojson }},
-  sectionNames: {{ section_names | tojson }},
-  sectionPref: {{ section_pref | tojson }},
-  sectionsPrefKey: {{ sections_pref_key | tojson }},
+  sections: {{ layout | tojson }},
+  sectionCols: {{ layout_cols | tojson }},
+  sectionNames: {{ layout_names | tojson }},
+  sectionPref: {{ layout_pref | tojson }},
+  sectionPrefPhone: {{ layout_pref_phone | tojson }},
+  sectionsPrefKey: {{ layout_pref_key | tojson }},
 };
 {# No epgUrl, because this page has no guide grid. `const`, not window.X: guide.js reads a bare
    GUIDE_CONFIG. #}
@@ -392,5 +462,6 @@ const GUIDE_CONFIG = {
 <script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/league-auto-check.js') }}"></script>
 <script src="{{ url_for('static', filename='js/avoid-channel.js') }}"></script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sports.js') }}"></script>
 {% endblock %}

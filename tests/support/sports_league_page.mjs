@@ -41,6 +41,8 @@ w.fetch = (url, opts = {}) => {
   return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload), text: () => Promise.resolve(HTML) });
 };
 w.eval(JS[0]);
+// sort-menu.js: the league picker's Sort button (dev/changelog/1971).
+w.eval(fs.readFileSync(`${REPO}/static/js/sort-menu.js`, 'utf8'));
 w.eval('window.SWAPS = 0; swapFromServer = function () { SWAPS += 1; return Promise.resolve(); };');
 w.eval(JS[1]);   // live-preview.js: the dialogs' Preview buttons (dev/changelog/1645)
 // game-channels.js's opener, which the league page loads: the carrying section's Channel list.
@@ -54,7 +56,7 @@ const out = { errors };
 const groups = () => Array.from(d.querySelectorAll('.modal:not([id]) .sp-group'));
 const sent = (fn) => requests.filter(fn).map((r) => ({ method: r.method, path: r.path, body: r.body }));
 
-await click(d.querySelector('.sp-onguide'));
+await click(d.querySelector('.ev-on'));
 await wait(30);
 out.dialog_title = d.querySelector('.modal:not([id]) h2').textContent;
 out.groups = groups().length;

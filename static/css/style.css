@@ -38,6 +38,7 @@
   --text-muted: #9aa8c3;
   --text-faint: #6f7f9f;   /* labels and headings only, never a sentence a person must read */
   --logo-tile: #e9eef7;    /* the light tile under a channel or league logo */
+  --on-logo-tile: #23304a; /* a sport's icon on that tile, in a league mark with no badge */
   --tooltip-bg: #050a14;   /* a tooltip and a toast */
   /* Accent and status. Each status has four shades: the bare color for an edge, a dot, a
      bar or a word on a card; -soft, a tint behind a word of that color; -solid, a fill
@@ -98,6 +99,7 @@
   --shell-bottom: 0px;
   --sidebar-w: 236px;
   --page-max: 1680px;
+  --side-col: 360px;       /* a page's side column (design/standard.md 3.4); 420px from 2000px wide */
   /* Width of the status-colored left edge drawn as an inset ::before bar on rows, cards,
      tiles and the live strip (dev/changelog/878). Every host reserves it in its padding as
      calc(<breathing room> + var(--edge-w)), so widening the edge is one edit here rather
@@ -4891,22 +4893,10 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .sp-radio { display: flex; align-items: center; gap: .5rem; min-height: var(--ctl-h); font-size: var(--fs-md); }
 .statlist .sv .sp-sub { display: block; color: var(--text-muted); font-size: var(--fs-sm); font-weight: 400; }
 
-/* A league page's games matched to the guide (app/sports_match.py, mockup 51): the Where it's on
-   column, both times when TheSportsDB and the guide disagree, and the row's menu. */
-.rl-when .sp-two { display: block; }
-.rl-when .sp-src { color: var(--text-faint); font-size: var(--fs-xs); margin-left: 4px; }
-.sp-onguide {
-  background: none; border: none; padding: 0; font: inherit; color: var(--accent-text);
-  cursor: pointer; text-align: left;
-}
-.sp-onguide:hover { text-decoration: underline; }
+/* A cell's words when it has nothing to show, and a table's last cell of buttons (a league's
+   IPTV output and categories, the IPTV Output page, a rule's games). */
 .sp-none { color: var(--text-muted); }
 .sp-kebab { width: 1%; white-space: nowrap; text-align: right; }
-/* A game's Record or Manage recording, then its kebab (mockup 54, dev/changelog/1539). A
-   recording the game already has is a .badge under its name, with its channel and rule on the
-   row's .s line under that. */
-.sp-acts { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
-.sp-held { display: block; margin-top: 4px; }
 
 /* The listings dialog: a section per kind of listing (dev/changelog/1845), each holding one closed
    group per wording, the expand caret turned a quarter when open (the Readiness rows' pattern),
@@ -5031,7 +5021,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .sp-pager .sp-next { margin-left: auto; }
   .sp-feed-tools .search-wrap, .sp-feed-tools .search { width: 100%; }
   .sp-kebab { width: auto; text-align: left; }
-  .sp-acts { display: flex; flex-wrap: wrap; row-gap: 6px; }
   .sp-addterm { width: 100%; }
   .sp-addterm .form-control { flex: 1; width: auto; }
   .sp-chan { align-items: flex-start; }
@@ -5453,6 +5442,142 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .logo-tile.none { background: var(--bg2); border: 1px solid var(--border); color: var(--text-muted); font-weight: 700; font-size: var(--fs-xs); letter-spacing: .02em; }
 .logo-tile.xs { width: 20px; height: 16px; border-radius: 4px; margin-right: 5px; vertical-align: -3px; }
 .logo-tile.xs.none { font-size: var(--fs-3xs); }
+/* The league mark (4.23): a league's badge on the same light tile, or its sport's icon on it.
+   The icon stays in the markup under a badge and shows when the badge has none or fails. */
+.logo-tile.league { color: var(--on-logo-tile); }
+.logo-tile.league > .icon { display: none; width: 20px; height: 20px; }
+.logo-tile.league.ic > .icon { display: block; }
+.logo-tile.league.sm { width: 26px; height: 26px; }
+.logo-tile.league.sm > .icon { width: 16px; height: 16px; }
+.logo-tile.league.xl { width: 52px; height: 52px; border-radius: var(--radius); }
+.logo-tile.league.xl > .icon { width: 30px; height: 30px; }
+.page-head h1 .logo-tile.league.xl { align-self: center; }
+
+/* The league picker (4.24): every followed league by its mark, a list down the left of every
+   Sports view on a desktop, floating under the top bar, and a grid of tiles on a phone. */
+.lp-wrap { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 24px; align-items: start; }
+.lp-main { min-width: 0; }
+.league-picker {
+  position: sticky; top: calc(var(--sticky-top) + 16px); display: flex; flex-direction: column; gap: 4px;
+  max-height: calc(100vh - var(--sticky-top) - 32px); overflow-y: auto;
+  background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 10px;
+  box-shadow: var(--shadow-card);
+}
+.lp-head { display: flex; flex-direction: column; gap: 6px; padding: 2px 2px 6px 8px; }
+.lp-title { font-size: var(--fs-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-faint); }
+.lp-head .lp-sort { justify-content: flex-start; width: 100%; white-space: normal; text-align: left; height: auto; min-height: 32px; }
+.lp-head .lp-sort .icon:last-child { margin-left: auto; }
+.lp-tiles { display: flex; flex-direction: column; gap: 4px; }
+.lp-tile {
+  display: flex; align-items: center; gap: 10px; min-width: 0; padding: 7px 8px; border: 1px solid transparent;
+  border-radius: var(--radius-sm); background: none; color: var(--text); font: inherit; text-align: left;
+  text-decoration: none; cursor: pointer;
+}
+.lp-tile:hover { background: var(--bg3); color: var(--text); }
+.lp-tile.on { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.lp-tile.off { opacity: .6; }
+.lp-t { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.lp-n { font-weight: 650; font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-t small { color: var(--text-muted); font-size: var(--fs-sm); }
+.logo-tile.league.lp-every { background: var(--accent-solid); color: var(--on-solid); }
+.logo-tile.league.lp-every > .icon { display: block; }
+.lp-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.lp-dot.bad { background: var(--bad); }
+.lp-dot.warn { background: var(--warn); }
+.lp-add { border: 1px dashed var(--border); color: var(--text-muted); margin-top: 4px; }
+.lp-add > .icon { width: 20px; height: 20px; margin: 0 7px; }
+
+/* A Sports view's cards (3.4): the big numbers across the top, then a main column and a side
+   column; a phone is one column, its two column elements set aside so `order` places every card
+   (util.js::initSectionLayout). Beside the picker under 1280 wide the side column goes under. */
+.lg-cols { display: grid; grid-template-columns: minmax(0, 1fr) var(--side-col); gap: 20px; align-items: start; }
+.lg-cols > .stat-row { grid-column: 1 / -1; grid-row: 1; margin: 0; }
+.lg-col { display: flex; flex-direction: column; gap: 20px; min-width: 0; grid-row: 2; }
+.lg-col > .card { margin: 0; }
+.mtile .m-v .m-small { font-size: var(--fs-md); font-weight: 600; color: var(--text-muted); }
+
+/* An event's row (4.9) in a band list of days: when, the event over where it is played, where it
+   is on with the score and check bar, then Record and the menu. A game has no page of its own,
+   so the row itself opens nothing; its count opens its listings. */
+.ev-card > .ev-note { padding: 0 18px 4px; }
+.ev-card > .list-bar { padding-top: 6px; }
+.ev-list { border-top: 1px solid var(--border-soft); }
+.ev-list > .ev-day:first-child > .band { border-top: none; }
+.band-row.ev-row { grid-template-columns: 84px minmax(0, 1fr) 300px auto; align-items: start; cursor: default; }
+.band-row.ev-row:hover { background: none; }
+.ev-day.folded > .ev-out, .ev-day:not(.folded) > .fold-row { display: none; }
+.ev-when { display: flex; flex-direction: column; gap: 2px; padding-top: 1px; }
+.ev-time { font-weight: 700; font-variant-numeric: tabular-nums; }
+.ev-notime { color: var(--text-faint); font-size: var(--fs-sm); }
+.ev-guide-time { color: var(--warn-text); font-size: var(--fs-sm); }
+.ev-row .row-name { display: flex; align-items: center; gap: 8px; }
+.ev-row .row-note { flex-wrap: wrap; gap: 4px 10px; }
+.ev-where { gap: 4px; }
+.ev-on { align-self: flex-start; padding: 0; border: none; background: none; font: inherit; font-weight: 600; color: var(--accent-hover); cursor: pointer; text-align: left; }
+.ev-on:hover { text-decoration: underline; }
+.ev-none { color: var(--text-muted); }
+.ev-line { font-size: var(--fs-sm); color: var(--text-muted); }
+.ev-line.warn { color: var(--warn-text); }
+.ev-row .row-acts { align-self: start; }
+/* A run of rows folded into one line (4.8), and the row that shows the rest of a long list. */
+.fold-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 18px; border: none;
+  border-top: 1px solid var(--border-soft); background: none; color: var(--text-muted); font: inherit;
+  font-size: var(--fs-md); text-align: left; cursor: pointer; text-decoration: none;
+}
+.fold-row:hover { color: var(--text); background: var(--bg3); }
+.fold-row b { white-space: nowrap; font-weight: 600; }
+.fold-names { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fold-go { color: var(--accent-hover); font-weight: 600; }
+.fold-row.more { justify-content: center; color: var(--accent-hover); font-weight: 600; }
+
+/* A league's Settings tab: the game time rows and the automatic health checks as one list. */
+.setlist .sp-block-note { padding: 10px 18px 0; }
+.setlist .sp-standing { margin: 0 18px 14px; }
+.setlist > .card-head + .card-note { padding: 0 18px 4px; }
+
+@media (max-width: 1279px) and (min-width: 961px) {
+  .lp-wrap .lg-cols { grid-template-columns: minmax(0, 1fr); }
+  .lp-wrap .lg-col { grid-row: auto; }
+  .band-row.ev-row { grid-template-columns: 70px minmax(0, 1fr) 230px auto; }
+}
+@media (min-width: 2000px) {
+  :root { --side-col: 420px; }
+  .lp-wrap { grid-template-columns: 280px minmax(0, 1fr); }
+}
+@media (max-width: 960px) {
+  .lp-wrap { display: block; }
+  .league-picker {
+    position: static; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+    max-height: none; overflow: visible; margin: 0 0 14px; padding: 0; background: none; border: none; box-shadow: none;
+  }
+  .lp-head { grid-column: 1 / -1; padding: 0; }
+  .lp-title { display: none; }
+  .lp-tiles { display: contents; }
+  .lp-tile {
+    flex-direction: column; text-align: center; gap: 6px; padding: 10px 6px; border: 1px solid var(--border-soft);
+    background: var(--bg1); position: relative;
+  }
+  .lp-tile.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--bg2); }
+  .lp-t { align-items: center; width: 100%; }
+  .lp-n { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: var(--fs-sm); }
+  .lp-dot { position: absolute; top: 8px; right: 8px; }
+  .lp-add { margin-top: 0; }
+  .lg-cols { display: flex; flex-direction: column; gap: 14px; }
+  .lg-col { display: contents; }
+  /* The event row as the phone card (4.10): when on top, the event under it with Record on the
+     right, then where it is on across the card. */
+  .band-row.ev-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "lead acts" "main acts" "check check"; gap: 6px 12px;
+  }
+  .ev-row > .row-lead { grid-area: lead; flex-direction: row; gap: 10px; }
+  .ev-row > .row-main { grid-area: main; }
+  .ev-row > .row-check { grid-area: check; }
+  .ev-row > .row-acts { grid-area: acts; }
+  .ev-card > .ev-note { padding: 0 14px 4px; }
+  .fold-row { padding: 11px 14px; }
+}
 
 /* The list bar (4.12): search, filter chips with counts, + Filter, then sort and Columns. */
 .toolbar.list-bar { margin: 0; padding: 14px 18px; }
