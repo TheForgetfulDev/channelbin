@@ -547,11 +547,6 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .suggest-table .st-ch { min-width: 160px; }
 .suggest-table .st-meta { color: var(--text-muted); font-size: var(--fs-xs); margin-top: 1px; }
 
-/* Compact reference-format pill shown on the group list-view summary rows (Part G). */
-.group-list-fmt {
-  font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--text);
-  border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; white-space: nowrap;
-}
 /* Severity badge (used in alerts.html and notifications_settings.html) */
 .alert-severity {
   display: inline-block;
@@ -1420,6 +1415,8 @@ html.wide { --page-max: none; }
    b-auto marks an automatic/system-maintained group. */
 .b-warn { background: var(--warn-solid); }
 .b-auto { background: var(--info-solid); }
+/* A word that needs no status color (a group's locked format on its phone card). */
+.b-neutral { background: var(--neutral-solid); }
 /* A health SCORE on a badge takes its color from the band modifier instead of a status
    variant above: the four bands are a scale, and the status set has only three colors, so
    Great and Good would have had to share one (app/health_bands.py). A score is a tint,
@@ -1599,14 +1596,9 @@ html.wide { --page-max: none; }
 .sw-q { margin: 14px 0 4px; font-weight: 600; }
 .sw-from { color: var(--text-muted); margin: 0 0 8px; }
 
-/* ── Groups tab (DESIGN.md §14) - sectioned channel-group / health-check list ──
-   Prefixed `grp-` throughout: `.group-members-table`/`.group-member-row`/etc. are
-   already load-bearing for group_detail.html + the Browse "In Guide" expander
-   (templates/_macros.html::group_member_stats_table) with a DIFFERENT row anatomy
-   (a rank "#" column, 0.5 opacity) - this is a deliberately separate component,
-   not a restyle of that one. */
-/* The list the rows sit in: the Groups page's sections and the IPTV output's categories
-   (templates/iptv_output_arrange.html). */
+/* ── The expanding row (`grp-`): the IPTV output's categories (templates/iptv_output_arrange.html)
+   and Readiness's capabilities. The Groups list it was first drawn for is a band list since
+   dev/changelog/1967. */
 .grp-list-compact { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.5rem; }
 .grp-item {
   border: 1px solid var(--border-soft); border-left: none; border-radius: var(--radius); background: var(--bg1);
@@ -1656,22 +1648,11 @@ html.wide { --page-max: none; }
 .grp-meta { font-size: var(--fs-sm); color: var(--text-muted); }
 .grp-detail { padding: 0.35rem 0.85rem 0.7rem; border-top: 1px solid var(--border-soft); background: var(--bg0); }
 .grp-kind { font-size: var(--fs-lg); flex-shrink: 0; }
-.grp-check-chip {
-  display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm);
-  background: var(--bg2); border: 1px solid var(--border-soft); border-radius: 999px;
-  padding: 1px 9px; color: var(--text-muted); cursor: pointer;
-}
-.grp-item:hover .grp-check-chip { background: var(--bg3); }
-.grp-check-chip:hover { border-color: var(--accent); color: var(--text); }
-.grp-check-chip.grp-chip-none { border-style: dashed; opacity: .8; }
-.grp-check-results { font-family: var(--font-mono); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .grp-actions { margin-left: auto; display: flex; align-items: center; gap: .4rem; position: relative; }
 
 .sec-note { font-size: var(--fs-sm); color: var(--text-faint); font-weight: 400; text-transform: none; letter-spacing: 0; }
 
-/* Member table - deliberately a NEW class, not .group-members-table (see comment
-   above): no rank column, sortable headers, disabled dimming differs (0.4, per-part
-   opacity so the status pill stays legible, name struck through). */
+/* The table inside an opened row (the IPTV output's category preview). */
 .grp-mtable { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .grp-mtable th {
   text-align: left; font-size: var(--fs-xs); font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
@@ -1682,21 +1663,6 @@ html.wide { --page-max: none; }
 .grp-mtable tr:last-child td { border-bottom: none; }
 .grp-mnote { font-size: var(--fs-md); color: var(--text-muted); line-height: 1.5; padding: .45rem .25rem .6rem; }
 .grp-mnote a { cursor: pointer; }
-/* The accounts of a channel the list folds to one line (dev/changelog/1939). */
-.grp-maccts { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; vertical-align: middle; }
-/* Nested opacity multiplies - a badge inside a .4-opacity parent could never clear
-   .4, so the row itself carries no opacity and each dimmable part fades on its own;
-   the status pill is deliberately left out so it stays legible (§14.4). */
-.grp-mrow.is-disabled td:not(:first-child),
-.grp-mrow.is-disabled .ch-pill { opacity: .4; }
-.grp-mrow.is-disabled .badge { opacity: 1; }
-.grp-mrow.is-disabled .ch-pill { text-decoration: line-through; text-decoration-thickness: 1px; }
-/* Equal specificity to ch-pill's own hover, declared after it, so hovering a
-   disabled row cannot erase its strikethrough - both decorations show at once. */
-.grp-mrow.is-disabled:hover .ch-pill { text-decoration: underline line-through; text-underline-offset: 2px; }
-.grp-mrow { cursor: default; }
-/* Glyph-only best marker (round 7 settled the star; a crown drew as tofu headless). */
-.grp-best { font-size: var(--fs-base); line-height: 1; color: var(--warn); vertical-align: -1px; cursor: default; margin-left: 4px; }
 
 /* ── Secret field with in-field reveal (eyeball) ──────────────
    A masked secret <input> (renders MASK_SENTINEL) plus an overlaid eyeball button that
@@ -5428,6 +5394,37 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    (design/standard.md 4.11, dev/changelog/1958). */
 .tbl td.row-menu { width: 1%; padding-left: 20px; text-align: right; white-space: nowrap; }
 .pc-only { display: none; }
+/* The list row of a list that is not a table (4.9, first built by the Groups list,
+   dev/changelog/1967): one grid per row, its tracks fixed lengths and fr so every row's
+   columns line up (ui.md, the hybrid list's rule). Its cells are the table row's
+   (.row-lead, .row-main), plus .row-check (the score and check bar's words, 4.25) and
+   .row-acts (the score, one button at most and .row-menu). A band list's section is an
+   element carrying data-section, holding its .band and its rows. */
+.band-row {
+  display: grid; grid-template-columns: 34px minmax(0, 1fr) 300px auto; align-items: center;
+  gap: 4px 16px; padding: 11px 18px; border-top: 1px solid var(--border-soft); cursor: pointer;
+}
+.band-row:hover { background: var(--bg3); }
+.band + .band-row { border-top: none; }
+.band-row > .row-lead { grid-column: 1; align-self: start; }
+.band-row > .row-main { grid-column: 2; min-width: 0; }
+.band-row > .row-check { grid-column: 3; min-width: 0; }
+.band-row > .row-acts { grid-column: 4; display: flex; align-items: center; gap: 10px; justify-content: flex-end; }
+.band-row .row-note { flex-wrap: wrap; gap: 4px 12px; }
+.band-row .row-note > span, .band-row .row-sub > span { white-space: nowrap; }
+.row-check { display: flex; flex-direction: column; gap: 5px; font-size: var(--fs-md); color: var(--text-muted); }
+.row-check-line, .row-check-when { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.row-check-when > * { min-width: 0; }
+.row-check-n { white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* The score's place in a row keeps its width, so the buttons beside it line up row to row. */
+.row-acts > .h-mini { min-width: 38px; justify-content: center; font-variant-numeric: tabular-nums; }
+.row-chips .row-chip-n { font-size: var(--fs-sm); color: var(--text-muted); }
+/* The check bar (4.25): the last check's works, failed and not checked on one small bar. */
+.stackbar.sm { width: 120px; height: 6px; flex: none; gap: 0; }
+@media (max-width: 1279px) and (min-width: 961px) {
+  .band-row { grid-template-columns: 34px minmax(0, 1fr) 230px auto; }
+  .stackbar.sm { width: 80px; }
+}
 
 /* The logo tile (4.22): a channel's logo on a light tile, or its initials on a dark one. The
    20 by 16 tile inside a line of text keeps a 4px corner: --radius-sm is too round for it. */
@@ -5484,6 +5481,20 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   table.pcard .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   table.pcard .row-sub { white-space: normal; }
   .band { padding: 10px 14px 8px; }
+  /* The band row as the phone card (4.10): lead, the name over its line, the chips under
+     them, and the row's actions on the right. */
+  .band-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "lead main acts" "lead chips acts"; gap: 6px 12px; padding: 12px 14px;
+  }
+  .band-row > .row-lead { grid-area: lead; }
+  .band-row > .row-main { grid-area: main; }
+  .band-row > .row-acts { grid-area: acts; align-self: start; gap: 8px; }
+  .band-row > .row-chips { grid-area: chips; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .band-row > .row-chips:empty { display: none; }
+  .band-row .pc-desk { display: none; }
+  .band-row .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  .band-row .row-note { margin-top: 4px; }
   /* A big number's label and line wrap rather than end in "..." two to a row (mockup 88). */
   .mtile .m-k, .mtile .m-s { white-space: normal; overflow-wrap: anywhere; }
 }
@@ -5553,3 +5564,12 @@ button.rec-thumb { cursor: zoom-in; font: inherit; }
   .rec-thumb { width: 64px; height: 36px; }
   table.pcard td.pc-lead .rec-thumb:not(.has-img) { width: 36px; height: 36px; background: none; border: none; }
 }
+
+/* ── Channel groups (templates/channels/groups.html, dev/changelog/1967) ── */
+.grp-dots { display: inline-flex; gap: 3px; vertical-align: middle; }
+.grp-dots .acct-dot { display: block; width: 9px; height: 9px; border-radius: 50%; }
+.grp-when { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.grp-when > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grp-when .icon { flex: none; }
+.grp-cover { white-space: nowrap; font-size: var(--fs-sm); color: var(--text-muted); }
+.grp-cover:hover { color: var(--accent-hover); }

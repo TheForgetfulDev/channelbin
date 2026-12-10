@@ -966,48 +966,37 @@ class ChannelCountTests(_Case):
         self.assertEqual(len(guide[0]['members']), 4, 'the tooltip still lists every account\'s copy')
 
 
-class GroupsListTableTests(_Case):
-    """dev/changelog/1939: the Groups list's opened table has one line per channel, the
-    count its row prints, never one per account's copy."""
+class GroupsListRowTests(_Case):
+    """dev/changelog/1939, 1967: a Groups list row counts its channels by provider stream,
+    never one per account's copy, and draws each account once."""
 
-    def _table(self, grp):
+    def _list_row(self, grp):
         html = self.t.client.get('/channel-groups').get_data(as_text=True)
-        table = html.split(f'data-mtable="{grp.id}"', 1)[1].split('</table>', 1)[0]
-        return html, table.split('<tr class="grp-mrow')[1:]
+        start = html.index(f'class="band-row" data-group="{grp.id}"')
+        end = html.find('class="band-row"', start + 1)
+        return html[start:end if end != -1 else len(html)]
 
-    def test_the_table_has_as_many_lines_as_the_count(self):
+    def test_the_row_counts_channels_not_copies(self):
         grp = self.group(self.a1, self.a2, self.a3, self.c)
-        html, lines = self._table(grp)
-        self.assertIn('data-members-count="2"', html)
-        self.assertEqual(len(lines), 2)
+        row = self._list_row(grp)
+        self.assertIn('data-members-count="2"', row)
+        self.assertIn('<span>2 channels</span>', row)
+        self.assertIn('0 worked, 0 failed, 2 not checked, of 2 channels', row,
+                      'the check bar counts one per stream')
 
-    def test_a_folded_line_names_the_first_copy_and_every_account(self):
+    def test_each_account_is_one_dot(self):
         grp = self.group(self.a2, self.a1, self.a3, self.c)
-        html, lines = self._table(grp)
-        news = next(line for line in lines if 'harbor news' in line.split('data-name="', 1)[1])
-        self.assertIn('data-name="harbor news hd"', news, 'the copy that joined first names the line')
-        self.assertIn('data-score="90"', news, 'the facts are the row a recording starts on')
-        self.assertEqual([news.count(f'>{name}<') for name in ('harbor-one', 'harbor-two', 'harbor-three')],
-                         [1, 1, 1])
-        self.assertLess(news.index('>harbor-one<'), news.index('>harbor-two<'),
-                        'the account whose facts are shown is first')
-        self.assertRegex(html, r'Best channel\.[^<]*<span class="acct-dot"[^>]*></span>Harbor News HD</span>',
-                         'the summary names the best channel as its line does')
-        weather = next(line for line in lines if 'data-name="harbor weather"' in line)
-        self.assertNotIn('grp-maccts', weather, 'a channel on one account gets no account pills')
+        row = self._list_row(grp)
+        dots = row.split('class="grp-dots', 1)[1].split('</span></span>', 1)[0]
+        self.assertEqual(dots.count('class="acct-dot"'), 3)
+        self.assertIn('Channels from harbor-one, harbor-three, harbor-two.', row)
 
-    def test_a_line_is_off_only_when_every_copy_is(self):
+    def test_the_lead_is_the_channel_a_recording_starts_on(self):
         grp = self.group(self.a1, self.a2, self.c, off=[self.a1])
-        _, lines = self._table(grp)
-        news = next(line for line in lines if 'harbor news' in line.split('data-name="', 1)[1])
-        self.assertFalse(news.startswith(' is-disabled'))
-        self.assertIn('data-score="70"', news, 'the copy with Recording on is the one shown')
-        db.session.delete(grp)
-        db.session.commit()
-        grp = self.group(self.a1, self.a2, self.c, off=[self.a1, self.a2])
-        _, lines = self._table(grp)
-        news = next(line for line in lines if 'harbor news' in line.split('data-name="', 1)[1])
-        self.assertTrue(news.startswith(' is-disabled'))
+        row = self._list_row(grp)
+        lead = row.split('class="row-lead"', 1)[1].split('>', 1)[0]
+        self.assertIn('The channel a recording of this group starts on.', lead)
+        self.assertNotIn('Harbor Weather', lead)
 
     def test_the_search_box_still_finds_a_copy_by_its_own_name(self):
         self.group(self.a1, self.a2, self.c)

@@ -8,6 +8,12 @@
    destination) and sits rightmost; Add manual recording is secondary and carries no + glyph. #}
 {% set head_extra %}<span class="sub">{{ guide_window_days }}-day program grid</span>{% endset %}
 {% call page_head('TV Guide', extra=head_extra) %}
+  {# The guide's own health check lives here, not on the Channel groups list
+     (dev/changelog/1967): it tests one channel per guide row. #}
+  {% if guide_check_url %}
+  <a href="{{ guide_check_url }}" class="btn tip-plain" id="btn-guide-check"
+     data-tip="The TV Guide's health check.&#10;It tests one channel of every guide row, so you know each one plays. Open it for its last run and its schedule.">{{ icon('health-check') }} Health check</a>
+  {% endif %}
   <a href="#" id="btn-manual-record" class="btn"
      title="Schedule a one-off recording for something not yet in your TV Guide - e.g. a program with no EPG data, or a stream from an account you haven't added to ChannelBin yet.">
     Add manual recording

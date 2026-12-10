@@ -33,7 +33,8 @@
     health-check page kept a Jinja copy of every row alongside the JS one). #}
 
 {% block content %}
-{{ m.page_head('Channel Groups', back=(url_for('channel_groups.groups_page'), 'All Groups')) }}
+{#- The TV Guide's own check is reached from the TV Guide, not the groups list (dev/changelog/1967). -#}
+{{ m.page_head('Channel Groups', back=((url_for('guide.guide'), 'TV Guide') if is_system else (url_for('channel_groups.groups_page'), 'Channel groups'))) }}
 
 {# ── Header ─────────────────────────────────────────────────────────────── #}
 <div class="gd-head">

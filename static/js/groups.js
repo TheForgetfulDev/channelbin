@@ -1,37 +1,40 @@
-// Groups tab (DESIGN.md §14): sectioned channel-group / health-check list.
-// Rows are server-rendered (channels/groups.html); this file adds search, the
-// 6-dimension OR-within/AND-across filter, per-section sort, per-group member-table
-// sort, and the kebab actions (some navigate/POST directly, others open a modal).
+// The Channel groups list (design/standard.md 3.3, 4.8 to 4.15; dev/changelog/1967): one
+// card, a band per section (in the TV Guide or not), a row per group. Rows are
+// server-rendered (channels/groups.html); this file adds the search, the quick chips, the
+// shared filter bar, the sort, the row's link and its menu's actions, and the live refresh.
 (() => {
   'use strict';
   const CFG = window.GROUPS_CONFIG;
   let creatingGroup = false;
 
-  // ── Search + filter (§14.6) ──────────────────────────────────────────
   // Re-collected after a live refresh swaps the list (refreshList below).
-  let allItems = Array.from(document.querySelectorAll('.grp-item'));
+  let allItems = Array.from(document.querySelectorAll('.band-row[data-group]'));
   const searchInput = document.getElementById('grp-search');
   const searchWrap = document.getElementById('search-wrap');
   const searchClear = document.getElementById('search-clear');
   const noResults = document.getElementById('grp-no-results');
-  const filterCountEl = document.getElementById('filter-count');
   const chipsWrap = document.getElementById('filter-chips');
   const filterMenu = document.getElementById('filter-menu');
-  // One noun, one section. A group used only for health checking is a group no member of
-  // which has Recording on - the row's data-records attribute, which the Purpose filter
-  // below reads (dev/changelog/1077).
-  const SECTIONS = ['groups'];
-  // Every list the filter counts. The automatic check has its own section above the user's
-  // groups and no sort of its own - it is one row (dev/changelog/1289).
-  const LIST_SECTIONS = ['auto', 'groups'];
 
-  // A row carries its own health class plus its schedule's (data-healths), so one row
+  // A row carries its own health class plus its check's (data-healths), so one row
   // matches if EITHER does.
   const hasToken = (row, attr, v) => (row.dataset[attr] || '').split(' ').includes(v);
 
+  // The quick chips (4.12) and the big numbers that open them. Each ANDs with the + Filter
+  // chips. Both flags are the route's (`attention`, `check_only`), so a chip's count and what
+  // it shows are one answer: Needs attention is the row's health class or a failure in its
+  // last check, Health check only a group with channels and none recording.
+  const QUICK = {
+    all: () => true,
+    guide: (row) => row.dataset.guide === 'in',
+    attn: (row) => row.dataset.attn === '1',
+    check: (row) => row.dataset.checkOnly === '1',
+  };
+  let quick = 'all';
+
   // The dimension registry for the shared filter bar (static/js/filter-bar.js,
-  // DESIGN.md 3.11). `row` here is the server-rendered .grp-item node, so every match
-  // reads its data attributes.
+  // DESIGN.md 3.11). `row` is the server-rendered .band-row, so every match reads its
+  // data attributes.
   const FILTER_DIMS = [
     { k: 'purpose', label: 'Purpose', values: [
       { v: 'recording', label: 'Records' },
@@ -83,7 +86,6 @@
 
   const setSearchTerm = (v, writeInput) => {
     if (writeInput) searchInput.value = v;
-    searchWrap.classList.toggle('has-text', searchInput.value.length > 0);
     applyFilter();
   };
   searchInput.addEventListener('input', () => applyFilter());
@@ -92,75 +94,82 @@
     if (e.key === 'Escape' && e.target.value) { setSearchTerm('', true); e.stopPropagation(); }
   });
 
+  function setQuick(key) {
+    quick = QUICK[key] ? key : 'all';
+    document.querySelectorAll('#grp-quick [data-quick]').forEach((c) => {
+      const on = c.dataset.quick === quick;
+      c.classList.toggle('active', on);
+      c.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    applyFilter();
+  }
+  // The chips and the big numbers both say which quick filter they are; the list bar is
+  // swapped by a live refresh, so the click is delegated.
+  document.body.addEventListener('click', (e) => {
+    const q = e.target.closest('#grp-quick [data-quick], #grp-stats [data-quick]');
+    if (q) setQuick(q.dataset.quick);
+  });
+
   function applyFilter() {
     const q = searchInput.value.trim().toLowerCase();
     searchWrap.classList.toggle('has-text', searchInput.value.length > 0);
     let visible = 0;
     allItems.forEach(row => {
-      const show = (!q || (row.dataset.search || '').includes(q)) && filterBar.matches(row);
-      row.style.display = show ? '' : 'none';
+      const show = (!q || (row.dataset.search || '').includes(q)) && QUICK[quick](row)
+        && filterBar.matches(row);
+      row.hidden = !show;
       if (show) visible++;
     });
-    LIST_SECTIONS.forEach(section => {
-      const list = document.getElementById(`grp-list-${section}`);
-      if (!list) return;
-      const shown = Array.from(list.children).filter(r => r.style.display !== 'none').length;
-      const head = document.querySelector(`.sec-head[data-section="${section}"]`);
-      list.style.display = shown ? '' : 'none';
-      document.querySelectorAll(`[data-section-note="${section}"]`).forEach(n => {
-        n.style.display = shown ? '' : 'none';
-      });
-      if (head) {
-        head.style.display = shown ? '' : 'none';
-        const cnt = head.querySelector('.cnt');
-        if (cnt) cnt.textContent = shown;
-      }
+    document.querySelectorAll('#grp-lists [data-section]').forEach((sec) => {
+      const shown = sec.querySelectorAll('.band-row[data-group]:not([hidden])').length;
+      sec.hidden = !shown;
+      const n = sec.querySelector('.band-n');
+      if (n) n.textContent = `${shown} ${shown === 1 ? 'group' : 'groups'}`;
     });
-    // "You have no channel groups yet" answers an empty list, never a filtered one.
-    const groupsList = document.getElementById('grp-list-groups');
+    // "No channel groups yet" answers an empty list, never a filtered one.
     const emptyEl = document.getElementById('grp-empty');
-    if (groupsList && emptyEl) emptyEl.style.display = groupsList.children.length ? 'none' : '';
-    noResults.style.display = visible === 0 ? '' : 'none';
-    filterCountEl.textContent = `${visible} of ${allItems.length} shown`;
+    if (emptyEl) emptyEl.hidden = allItems.length > 0;
+    noResults.hidden = !(allItems.length && visible === 0);
+    const count = document.getElementById('grp-count');
+    if (count) count.textContent = allItems.length ? String(visible) : '';
     syncUrl();
   }
 
   document.getElementById('grp-clear-filters')?.addEventListener('click', () => {
     filterBar.clear();
     filterBar.render();
-    setSearchTerm('', true);
+    searchInput.value = '';
+    setQuick('all');
   });
 
-  // ── Per-section sort (§14.1/§10.3) ───────────────────────────────────
-  const SORT_SPECS = {
-    name: { desc: false, get: (r) => r.dataset.name },
-    members: { desc: true, get: (r) => parseInt(r.dataset.membersCount || '0', 10) },
-    health: { desc: false, get: (r) => ({ 'st-bad': 0, 'st-run': 1, 'st-warn': 2, 'st-ok': 3, 'st-none': 4 }[r.dataset.health]) },
-    activity: { desc: true, get: (r) => r.dataset.activity || null },
-    guide: { desc: false, get: (r) => (r.dataset.guide === 'in' ? 0 : 1) },
-  };
-  // No "Health checks attached" sort: every group carries exactly one, so it sorted
-  // nothing (dev/changelog/1077). The Health check FILTER above is what answers a
-  // question about schedules.
-  const SORT_LABELS = { name: 'Group name', members: 'Number of channels', health: 'Health (worst first)',
-    activity: 'Last tested', guide: 'In the TV Guide' };
-  const sectionSort = { groups: { k: 'name', dir: 1 } };
+  // ── Sort (design/standard.md 4.15) ───────────────────────────────────
+  // Inside each band: the bands are the list's sections, never an order.
+  const HEALTH_RANK = { 'st-bad': 0, 'st-run': 1, 'st-warn': 2, 'st-ok': 3, 'st-none': 4 };
+  const SORT_KEYS = [
+    { k: 'name', label: 'Group name', start: 1, up: 'A to Z', down: 'Z to A', get: (r) => r.dataset.name },
+    { k: 'members', label: 'Channels', start: -1, up: 'fewest first', down: 'most first',
+      get: (r) => parseInt(r.dataset.membersCount || '0', 10) },
+    { k: 'health', label: 'Health', start: 1, up: 'worst first', down: 'best first',
+      get: (r) => HEALTH_RANK[r.dataset.health] },
+    { k: 'activity', label: 'Last tested', start: -1, up: 'oldest first', down: 'newest first',
+      get: (r) => r.dataset.activity || null },
+  ];
+  const keyOf = (k) => SORT_KEYS.find((x) => x.k === k);
+  const DEFAULT_SORT = { k: 'name', dir: 1 };
 
-  // ── URL-persisted state (search/filter/sort) ──────────────────────────
-  // Purely client-side (query string only, never a server round-trip): restores what a
-  // reload would otherwise reset, and makes the current view bookmarkable/shareable.
-  // Member-table sort (below) is intentionally left out - it's a per-group detail sort,
-  // not the section-level state a reload resets.
+  // ── URL-persisted state (search, quick chip, filter, sort) ─────────────
+  // Purely client-side (query string only): restores what a reload would otherwise reset,
+  // and makes the current view bookmarkable.
+  let sorter = null;
   function syncUrl() {
     const params = new URLSearchParams();
     const q = searchInput.value.trim();
     if (q) params.set('q', q);
+    if (quick !== 'all') params.set('quick', quick);
     // `x` carries the "is not" ones, the channel search's own f./x. split (dev/changelog/1207).
     filterBar.entries().forEach(([k, v, op]) => params.append(op === 'not' ? 'x' : 'f', `${k}:${v}`));
-    SECTIONS.forEach(section => {
-      const st = sectionSort[section];
-      if (st.k !== 'name' || st.dir !== 1) params.append('sort', `${section}:${st.k}:${st.dir}`);
-    });
+    const st = sorter ? sorter.get() : DEFAULT_SORT;
+    if (st.k !== DEFAULT_SORT.k || st.dir !== DEFAULT_SORT.dir) params.set('sort', `${st.k}:${st.dir}`);
     const qs = params.toString();
     history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
   }
@@ -175,157 +184,106 @@
       return op ? pair.concat(op) : pair;
     }).filter(Boolean);
     filterBar.setFrom(pairsOf('f').concat(pairsOf('x', 'not')));
-    params.getAll('sort').forEach(entry => {
-      const [section, key, dir] = entry.split(':');
-      if (SECTIONS.includes(section) && SORT_SPECS[key]) {
-        sectionSort[section] = { k: key, dir: dir === '-1' ? -1 : 1 };
-      }
-    });
-  }
-  initFromUrl();
-  filterBar.render();
-  applyFilter();
-
-  // sortChildren's single-key model can't express "pinned row always first, then a
-  // mixed string/number field, with nulls always last regardless of direction" -
-  // Infinity sentinels compare as NaN against strings (name sort), so they silently
-  // no-op instead of pinning anything. A real comparator does all three correctly.
-  function applySort(section) {
-    const list = document.getElementById(`grp-list-${section}`);
-    if (!list) return;
-    const st = sectionSort[section];
-    const spec = SORT_SPECS[st.k];
-    const mult = (spec.desc ? -1 : 1) * st.dir;
-    const items = Array.from(list.querySelectorAll(':scope > .grp-item'));
-    items.sort((a, b) => {
-      if (a.dataset.system !== b.dataset.system) return a.dataset.system === '1' ? -1 : 1;
-      const av = spec.get(a), bv = spec.get(b);
-      const aNull = av === null || av === undefined || av === '';
-      const bNull = bv === null || bv === undefined || bv === '';
-      if (aNull && bNull) return a.dataset.name.localeCompare(b.dataset.name);
-      if (aNull) return 1;
-      if (bNull) return -1;
-      const c = typeof av === 'string' ? av.localeCompare(bv) : (av < bv ? -1 : (av > bv ? 1 : 0));
-      if (c) return c * mult;
-      return a.dataset.name.localeCompare(b.dataset.name);
-    });
-    items.forEach(el => list.appendChild(el));
-    const chip = document.getElementById(`sort-chip-${section}`);
-    if (chip) {
-      const descNow = (spec.desc ? 1 : -1) * st.dir > 0;
-      chip.innerHTML = `Sort: ${escHtml(SORT_LABELS[st.k])} ${icon(descNow ? 'sort-desc' : 'sort-asc')}`;
+    // `sort=<key>:<dir>`, or the old list's `sort=groups:<key>:<dir>`, which a saved link
+    // may still carry. Its Number of channels and Last tested started most and newest
+    // first, so its 1 is this list's -1 for those two.
+    const raw = (params.get('sort') || '').split(':');
+    const old = raw[0] === 'groups';
+    const parts = old ? raw.slice(1) : raw;
+    let sort = { ...DEFAULT_SORT };
+    if (keyOf(parts[0])) {
+      const dir = parts[1] === '-1' ? -1 : 1;
+      sort = { k: parts[0], dir: old && ['members', 'activity'].includes(parts[0]) ? -dir : dir };
     }
+    return { quick: params.get('quick') || 'all', sort };
+  }
+
+  // Nulls stay last whichever way round, and ties fall back to the name.
+  function applySort() {
+    const st = sorter.get();
+    const key = keyOf(st.k);
+    document.querySelectorAll('#grp-lists [data-section]').forEach((sec) => {
+      const rows = Array.from(sec.querySelectorAll(':scope > .band-row[data-group]'));
+      rows.sort((a, b) => {
+        const av = key.get(a), bv = key.get(b);
+        const aNull = av === null || av === undefined || av === '';
+        const bNull = bv === null || bv === undefined || bv === '';
+        if (aNull && bNull) return a.dataset.name.localeCompare(b.dataset.name);
+        if (aNull) return 1;
+        if (bNull) return -1;
+        const c = typeof av === 'string' ? av.localeCompare(bv) : (av < bv ? -1 : (av > bv ? 1 : 0));
+        if (c) return c * st.dir;
+        return a.dataset.name.localeCompare(b.dataset.name);
+      });
+      rows.forEach((el) => sec.appendChild(el));
+    });
     syncUrl();
   }
-  SECTIONS.forEach(section => {
-    const menu = document.getElementById(`sort-menu-${section}`);
-    if (!menu) return;
-    menu.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-gsort]');
-      if (!btn) return;
-      const key = btn.dataset.gsort;
-      const st = sectionSort[section];
-      if (st.k === key) st.dir = -st.dir; else { st.k = key; st.dir = 1; }
-      applySort(section);
-    });
-    applySort(section);
-  });
 
-  // ── Per-group member-table sort ──────────────────────────────────────
-  const MEMBER_STATUS_RANK = { FAIL: 0, WARN: 1, PASS: 2, WAITING: 3 };
-  const memberSort = {};  // groupId -> {k, dir}
-  document.body.addEventListener('click', (e) => {
-    const th = e.target.closest('[data-msort]');
-    if (!th) return;
-    const table = th.closest('table.grp-mtable');
-    const gid = table.dataset.mtable;
-    const key = th.dataset.msort;
-    const cur = memberSort[gid];
-    const dir = (cur && cur.k === key) ? -cur.dir : 1;
-    memberSort[gid] = { k: key, dir };
-    sortMembers(table);
+  const start = initFromUrl();
+  sorter = createSortMenu({
+    btnEl: document.getElementById('grp-sort-btn'),
+    menuEl: document.getElementById('grp-sort-menu'),
+    keys: SORT_KEYS.map(({ k, label, start: s, up, down }) => ({ k, label, start: s, up, down })),
+    state: start.sort,
+    onChange: applySort,
   });
-  function sortMembers(table) {
-    const st = memberSort[table.dataset.mtable];
-    if (!st) return;
-    const { k: key, dir } = st;
-    const th = table.querySelector(`th[data-msort="${key}"]`);
-    table.querySelectorAll('th.sortable').forEach(h => {
-      h.classList.toggle('sorted', h === th);
-      h.querySelector('.arr').innerHTML = h === th ? ' ' + icon(dir === 1 ? 'sort-asc' : 'sort-desc') : '';
-    });
-    const tbody = table.querySelector('tbody');
-    sortChildren(tbody, 'tr', (row) => {
-      if (key === 'status') {
-        const v = MEMBER_STATUS_RANK[row.dataset.status];
-        return v === undefined ? Infinity : v;
-      }
-      if (key === 'name') return row.dataset.name;
-      if (key === 'tested') {
-        const raw = row.dataset.tested;
-        // Date.parse, not the raw ISO string - a string compared against the
-        // Infinity sentinel below coerces to NaN and silently stops sorting.
-        return raw ? Date.parse(raw) : (dir === 1 ? Infinity : -Infinity);
-      }
-      const raw = row.dataset[key];
-      return raw === '' || raw === undefined ? (dir === 1 ? Infinity : -Infinity) : parseFloat(raw);
-    }, dir === 1 ? 'asc' : 'desc');
-  }
+  filterBar.render();
+  applySort();
+  setQuick(start.quick);
 
-  // ── Row navigates to detail; disclosure triangle expands the members ──
-  // The triangle (.grp-expand) and the row body ([data-expand]) do different things.
-  // The triangle is checked first: it sits beside .grp-row in .grp-summary, not inside
-  // it, so a click on it never matches the row branch.
-  document.body.addEventListener('click', (e) => {
-    const caret = e.target.closest('.grp-expand');
-    if (caret) {
-      if (caret.disabled) return;
-      const item = caret.closest('.grp-item');
-      const detail = item.querySelector('.grp-detail');
-      const open = detail.hidden;
-      detail.hidden = !open;
-      caret.setAttribute('aria-expanded', open ? 'true' : 'false');
-    }
-  });
+  // ── A row opens its group (4.9) ──────────────────────────────────────
+  // A control inside the row (its menu, its Test button, a link) does its own thing.
   bindNavClicks(document.body, (e) => {
-    if (e.target.closest('.grp-expand')) return null;
-    // Only the inherited-coverage chip carries this: it names the AUTOMATIC check, which
-    // belongs to a different group, so it goes somewhere the row click does not. A
-    // group's own chip is not a link - a check's URL redirects to its group's page
-    // (dev/changelog/1077), which is exactly where the row already goes.
-    const chip = e.target.closest('[data-menu-check]');
-    if (chip) return `/channels/health-checks/${chip.dataset.menuCheck.split(':')[1]}`;
-    const row = e.target.closest('[data-expand]');
+    const row = e.target.closest('.band-row[data-href]');
     if (!row) return null;
-    // Real action elements (kebab, attach chip, channel links) inside the row swallow the
-    // click and must not trigger navigation.
-    if (e.target.closest('.menu, [data-menu], [data-act], .ch-pill')) return null;
-    return row.dataset.detailUrl || null;
+    if (e.target.closest('.menu, [data-menu], [data-act], a, button')) return null;
+    return row.dataset.href;
   });
 
-  // ── Kebab actions ─────────────────────────────────────────────────────
+  // ── The row's actions ────────────────────────────────────────────────
   function payloadFor(groupId) {
-    const item = document.querySelector(`.grp-item[data-group="${groupId}"]`);
+    const item = document.querySelector(`.band-row[data-group="${groupId}"]`);
     return item ? JSON.parse(item.dataset.payload) : null;
   }
 
   function reload() { window.location.reload(); }
 
-  // Deleting a group used to reload() the whole page, which reset search/filter/sort and
-  // scroll position along with it (dev/changelog/570). Removing just the row keeps all of
-  // that untouched; applyFilter() re-derives section counts and the empty-state note.
+  // Deleting a group takes its row out at once, then swaps in a fresh render of the list,
+  // the big numbers and the quick chips' counts, so no number still counts the group. Search,
+  // filter, sort and scroll position stay as they were (dev/changelog/570).
   function removeGroupRow(groupId) {
-    const item = document.querySelector(`.grp-item[data-group="${groupId}"]`);
+    const item = document.querySelector(`.band-row[data-group="${groupId}"]`);
     if (!item) return;
     const idx = allItems.indexOf(item);
     if (idx !== -1) allItems.splice(idx, 1);
     item.remove();
     applyFilter();
+    refreshList().catch((err) => console.warn('Groups list refresh failed; the next poll retries.', err));
   }
+
+  // A row's menu on a phone is the bottom sheet (design/standard.md 4.26), copied from the
+  // row's own .menu so the two can never offer different actions. Capture phase: stopping
+  // here means util.js's document-level handler never opens the dropdown as well.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.band-row .row-menu [data-menu]');
+    if (!btn || !isPhone()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeMenus();
+    const row = btn.closest('.band-row');
+    openMenuSheet(btn.parentElement.querySelector('.menu'), {
+      title: row.querySelector('.row-name').textContent.trim(),
+      onAct: (act, copy, original) => runAct(original || copy),
+    });
+  }, true);
 
   document.body.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-act]');
-    if (!btn) return;
+    if (btn) runAct(btn);
+  });
+
+  function runAct(btn) {
     const act = btn.dataset.act;
     const gid = parseInt(btn.dataset.group, 10);
 
@@ -336,23 +294,23 @@
     }
     if (act === 'run-check') {
       const jobId = btn.dataset.job;
-      const start = (body) => jsonFetch(CFG.startJobUrlBase + jobId + '/start',
-                                        { method: 'POST', body: JSON.stringify(body) })
+      const startRun = (body) => jsonFetch(CFG.startJobUrlBase + jobId + '/start',
+                                           { method: 'POST', body: JSON.stringify(body) })
         .then(() => { showToast('Health check started.'); reload(); })
         .catch(err => showToast(err.message, { type: 'error' }));
       // A check scheduled once for later asks, as its own page does: starting it by hand
       // would use that schedule up (the route drops it unless told to keep it).
       if (btn.dataset.once === '1') {
         // Named for the group: this list never names a check (DESIGN.md 14.5).
-        const grpName = document.querySelector(`.grp-item[data-group="${gid}"] .grp-name`);
+        const grpName = document.querySelector(`.band-row[data-group="${gid}"] .row-name`);
         runCheckNowPrompt({
           name: grpName ? `the health check of "${grpName.textContent.trim()}"` : null,
           nextRun: btn.dataset.nextRun,
-          onRun: (keep) => start({ keep_schedule: keep }),
+          onRun: (keep) => startRun({ keep_schedule: keep }),
         });
         return;
       }
-      start({});
+      startRun({});
       return;
     }
     if (act === 'clone') {
@@ -364,27 +322,27 @@
       });
       return;
     }
-    if (act === 'delete') { openDeleteModal(gid); return; }
-  });
+    if (act === 'delete') { openDeleteModal(gid); }
+  }
 
-  // ── + New Group modal ────────────────────────────────────────────────
+  // ── New group ────────────────────────────────────────────────────────
   document.getElementById('btn-new-group').addEventListener('click', openNewGroupModal);
 
   function openNewGroupModal() {
     const body = document.createElement('div');
     body.innerHTML =
       `<div class="form-group"><label>Name</label><input class="form-control" id="ng-name" placeholder="e.g. Fox Sports 2"></div>` +
-      `<div class="notice notice-info">You will add channels next, from Browse or from this
-        group's page. Every member starts with <strong>Health check on</strong> and
-        <strong>Recording off</strong> &mdash; run a check first, then turn Recording on for the
-        feeds you want to record from.</div>`;
+      `<div class="notice notice-info">You will add channels next, from Search or from this
+        group's page. Every channel starts with <strong>Health check on</strong> and
+        <strong>Recording off</strong>: run a check first, then turn Recording on for the
+        channels you want to record from.</div>`;
 
-    const modal = buildModal({
+    return buildModal({
       title: 'New group',
       body,
       footer: [
         { label: 'Cancel', class: 'btn', onClick: (close) => close() },
-        { label: 'Create', class: 'btn btn-primary', onClick: (close) => {
+        { label: 'Create', class: 'btn btn-primary', onClick: () => {
           const name = body.querySelector('#ng-name').value.trim();
           if (!name) { showToast('Give the group a name first.', { type: 'error' }); return false; }
           if (creatingGroup) return false;   // one request per click
@@ -401,58 +359,34 @@
         } },
       ],
     });
-    return modal;
   }
 
-  // No entry point here creates a health check, and none promotes one into a group: a
-  // group is minted with its one check and there is nothing to create or promote
-  // (DESIGN-channel-groups-model.md DECIDED 2, dev/changelog/752, `1077`). Scheduling a
-  // check is the kebab's `Schedule health check`, a link into the group's own Settings.
+  // No entry point here creates a health check: a group is minted with its one check
+  // (DESIGN-channel-groups-model.md DECIDED 2, dev/changelog/1077). Scheduling it is the
+  // menu's `Schedule health check`, a link into the group's own Settings.
 
-  // The dialog itself is group-delete.js, shared with the group detail page: the same
-  // action, the same copy, and the same handling of a delete the server refuses because
-  // the group is recording or has recordings scheduled.
   // ── Live refresh (dev/changelog/1158) ────────────────────────────────
   // Driven by base.html's /api/nav-status poll, which hands over
   // channel_tester.health_check_signature(). When it differs from the one the list was
-  // rendered at - a check started or finished, a channel's result landed, a one-off test
-  // ran - the list is swapped for a fresh server render, so the Running chip, the member
-  // verdicts and the best-member star never outlive the run that set them. Nothing here is
-  // a relative time, so there is no minute tick.
-  //
-  // The swap throws away every piece of state held on the old nodes, so each is put back:
-  // search and filter (applyFilter, through the filter bar so a value that no longer
-  // occurs drops its chip), the section sort, each group's member sort, and which groups
-  // were open. It waits while a menu or a dialog is open - swapping a row out from under
-  // an open kebab closes it mid-choice, and a dialog was opened against the old row - and
-  // the next poll asks again.
+  // rendered at - a check started or finished, a channel's result landed - the list, the
+  // big numbers and the quick chips' counts are swapped for a fresh server render, so the
+  // Running chip and the check bars never outlive the run that set them. The swap throws
+  // away the state held on the old nodes, so the sort, the quick chip and the filter are
+  // put back. It waits while a menu or a dialog is open, and the next poll asks again.
   let hcInFlight = false;
-  const refreshBusy = overlayOpen;
 
   function refreshList() {
-    const open = allItems.filter(r => {
-      const d = r.querySelector('.grp-detail');
-      return d && !d.hidden;
-    }).map(r => r.dataset.group);
-    return swapFromServer(['#grp-lists']).then(() => {
-      allItems = Array.from(document.querySelectorAll('.grp-item'));
-      open.forEach(gid => {
-        const item = document.querySelector(`.grp-item[data-group="${gid}"]`);
-        const detail = item && item.querySelector('.grp-detail');
-        const caret = item && item.querySelector('.grp-expand');
-        if (!detail || !caret || caret.disabled) return;
-        detail.hidden = false;
-        caret.setAttribute('aria-expanded', 'true');
-      });
-      document.querySelectorAll('table.grp-mtable').forEach(sortMembers);
-      SECTIONS.forEach(applySort);
+    return swapFromServer(['#grp-lists', '#grp-stats', '#grp-quick']).then(() => {
+      allItems = Array.from(document.querySelectorAll('.band-row[data-group]'));
+      applySort();
+      setQuick(quick);
       filterBar.apply();
     });
   }
 
   window.__applyHealthCheck = (hc) => {
     const list = document.getElementById('grp-lists');
-    if (!list || !hc || typeof hc.sig !== 'string' || hcInFlight || refreshBusy()) return;
+    if (!list || !hc || typeof hc.sig !== 'string' || hcInFlight || overlayOpen()) return;
     if (hc.sig === list.dataset.hcSig) return;
     hcInFlight = true;
     refreshList()
@@ -460,6 +394,9 @@
       .finally(() => { hcInFlight = false; });
   };
 
+  // The dialog itself is group-delete.js, shared with the group's page: the same action,
+  // the same copy, and the same handling of a delete the server refuses because the group
+  // is recording or has recordings scheduled.
   function openDeleteModal(groupId) {
     const g = payloadFor(groupId);
     openDeleteGroupModal({
@@ -471,5 +408,4 @@
       onError: (msg) => showToast(msg, { type: 'error' }),
     });
   }
-
 })();

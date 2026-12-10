@@ -69,7 +69,7 @@ const out = {};
 try {
   const PAGE = fs.readFileSync(`${DIR}/groups.html`, 'utf8');
   const LIST = ['util.js', 'format-plan.js', 'create-group-modal.js', 'clone-modal.js',
-    'group-delete.js', 'filter-bar.js', 'groups.js'];
+    'group-delete.js', 'filter-bar.js', 'sort-menu.js', 'groups.js'];
   const testNow = async (jobId, label) => {
     const p = boot(PAGE, LIST);
     const btn = p.d.querySelector(`[data-act="run-check"][data-job="${jobId}"]`);

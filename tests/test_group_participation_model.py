@@ -307,7 +307,11 @@ class ParticipationDisplayGateTests(unittest.TestCase):
     """dev/docs/BUGS.md 2026-08-19 08:32 - the Groups list page dimmed every member of
     every freshly created group, because it read participation through the Recording
     switch that §14 says is off on a new group by design. The detail page had the
-    format_strategy gate; the list page and the clone payload did not."""
+    format_strategy gate; the list page and the clone payload did not.
+
+    The list draws no member rows since dev/changelog/1967 (a row opens its group's page),
+    so its three cases about dimmed member rows went with them; what is left holds the list,
+    the group's page and the clone payload to one answer."""
 
     def setUp(self):
         self.t = make_test_app()
@@ -327,34 +331,6 @@ class ParticipationDisplayGateTests(unittest.TestCase):
         grp = make_group(name='Brand New', members=chans, in_guide=False, recording=False)
         db.session.commit()
         return grp, chans
-
-    def test_a_fresh_group_dims_nobody_on_the_groups_list_page(self):
-        self._fresh_group()
-        html = self.client.get('/channel-groups').get_data(as_text=True)
-        self.assertNotIn('grp-mrow is-disabled', html,
-                         'a member nobody has turned off is not disabled')
-        self.assertNotIn('&#10005; disabled', html)
-
-    def test_a_promoted_group_still_dims_a_member_with_recording_off(self):
-        chans = [make_channel(self.acct, name='Feed A'), make_channel(self.acct, name='Feed B')]
-        grp = make_group(name='Promoted', members=chans, in_guide=False,
-                         disabled=[chans[1].id])
-        grp.format_strategy = GROUP_FORMAT_HIGHEST_SCORE
-        db.session.commit()
-        html = self.client.get('/channel-groups').get_data(as_text=True)
-        self.assertIn('grp-mrow is-disabled', html,
-                      'once the group records, the Recording switch is the one that dims')
-        self.assertIn('Recording is off for this member', html)
-
-    def test_a_fresh_group_dims_a_member_whose_health_check_is_off(self):
-        chans = [make_channel(self.acct, name='Feed A'), make_channel(self.acct, name='Feed B')]
-        make_group(name='Brand New', members=chans, in_guide=False, recording=False,
-                   test_disabled=[chans[1].id])
-        db.session.commit()
-        html = self.client.get('/channel-groups').get_data(as_text=True)
-        self.assertIn('grp-mrow is-disabled', html)
-        self.assertIn('the automatic health check skips it', html,
-                      'the tooltip must name the switch that is actually off')
 
     def test_the_list_page_and_the_detail_page_agree(self):
         grp, _ = self._fresh_group()

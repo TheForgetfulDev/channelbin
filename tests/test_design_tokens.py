@@ -85,7 +85,7 @@ class RetiredInkTests(unittest.TestCase):
         css = _read(STYLE)
         tones = dict(re.findall(r'^\.(b-[a-z]+) \{ background: var\((--[\w-]+)\); \}', css, re.M))
         self.assertEqual(set(tones), {'b-live', 'b-done', 'b-sched', 'b-fail', 'b-abort', 'b-concat',
-                                      'b-paused', 'b-retry', 'b-running', 'b-warn', 'b-auto'})
+                                      'b-paused', 'b-retry', 'b-running', 'b-warn', 'b-auto', 'b-neutral'})
         for cls, token in tones.items():
             with self.subTest(cls=cls):
                 self.assertTrue(token.endswith('-solid'), token)

@@ -1,27 +1,20 @@
-"""The Groups list page (/channel-groups) against the design that produced it.
+"""The Channel groups list (/channel-groups) against the redesign that rebuilt it.
 
-DESIGN.md §14 governs this page; §14.5 is its kebab and §14.6 its toolbar and filters.
-The page was the last surface still describing the pre-one-check model
-(dev/changelog/1078), so each case here is one of the claims that move made:
+`dev/docs/design/standard.md` governs this page since dev/changelog/1967 (DESIGN.md §14 for
+the model it shows). Each case is one of the calls that rebuild made or kept:
 
-  * A group carries exactly one health check, so the row draws exactly one chip for it
-    and nothing on the page creates another. Both controls that used to
-    (`+ Add health check` / `+ Add another health check`, and the kebab's
-    `Schedule health check` when it was a create) posted a shape the route answers with
-    a 409 (dev/changelog/1077).
-  * That chip names every state it can be in. A check has six, enumerated once in
-    `routes/channel_groups.py::_check_state`, and the template's last branch is an
-    unknown status rather than the rendering of a real state (CLAUDE.md "states are
-    enumerated").
-  * The automatic TV Guide check's incidental coverage is a SECOND, different fact and
-    keeps its own chip - including when it is not scheduled and therefore covers nothing
-    (dev/changelog/1068).
-  * The kebab offers one `Test now` with no check name in it, and `Schedule health check`
-    is a link into the group's own Settings rather than a second schedule dialog. No
-    trailing `...` on any item (§14.5), sentence case throughout (§6).
-  * The Health check filter's buckets read the group's OWN check's schedule. Folding the
-    inherited one in filed a group with no schedule of its own under "On a schedule".
-  * The "Health checks attached" sort is gone: it sorted a number that is always 1.
+  * One card, a band a section ("In the TV Guide", "Not in the guide"), a row a group
+    (3.3, 4.8). No row is a card of its own and none opens in place (round 5 of
+    mockup 88): a row opens its group's page.
+  * A row is the band row (4.9): the logo of the channel a recording starts on, the name
+    over one line of words, the last check as a bar with its counts and the schedule in
+    words (4.25), then the score, Test and the menu. No pills on a desktop row.
+  * A group carries exactly one health check, so the row names its one schedule, every
+    state `_check_state` enumerates has a branch, and nothing on the page creates a check
+    (dev/changelog/1077, 1078).
+  * The TV Guide's own check is not a row here (it lives on the TV Guide); what it covers
+    of a group is said on that group's row only while it will run (dev/changelog/1068).
+  * The phone card carries the format lock and the menu (mockup 88, round 5).
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_groups_page_conformance
@@ -36,18 +29,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from app import db  # noqa: E402
-from app.database import OnDemandTestJob  # noqa: E402
+from app.database import ChannelGroup, OnDemandTestJob  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(REPO, 'templates', 'channels', 'groups.html')
+STYLE = os.path.join(REPO, 'static', 'css', 'style.css')
 
 
-def _row(html, group_name):
-    """Just one group's row markup - the page renders several and a whole-page `in`
-    answers about the wrong one."""
-    start = html.find(f'{group_name}</span>')
-    assert start != -1, f'{group_name} row not found'
-    return html[start:start + 6000]
+def _read(path):
+    with open(path, encoding='utf-8') as fh:
+        return fh.read()
 
 
 class _Base(unittest.TestCase):
@@ -61,7 +52,7 @@ class _Base(unittest.TestCase):
 
     def _group(self, name='Group A', **kw):
         ch = seed.make_channel(self.acc, name=f'{name} feed')
-        grp = seed.make_group(name=name, members=[ch], in_guide=False, **kw)
+        grp = seed.make_group(name=name, members=[ch], in_guide=kw.pop('in_guide', False), **kw)
         db.session.commit()
         return grp
 
@@ -70,51 +61,182 @@ class _Base(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         return resp.get_data(as_text=True)
 
+    def _row(self, html, grp):
+        start = html.index(f'class="band-row" data-group="{grp.id}"')
+        end = html.find('class="band-row"', start + 1)
+        if end == -1:
+            end = html.index('id="grp-empty"', start)
+        return html[start:end]
 
-class CheckChipTests(_Base):
-    """One chip for the group's one check, and it names the state it is in."""
 
-    def _chip_label(self, html, group_name):
-        chunk = _row(html, group_name)
-        m = re.search(r'<span class="(?:badge b-running|grp-check-chip)[^"]*"(?![^>]*data-menu-check)'
-                      r'[^>]*>(.*?)</span>\s*$', chunk[:chunk.find('<div class="grp-actions">')],
-                      re.S | re.M)
-        self.assertIsNotNone(m, f'{group_name} has no chip for its own check')
-        return re.sub(r'<[^>]+>', '', m.group(1)).strip()
+class LayoutTests(_Base):
+    """One card, a band a section, a row a group."""
 
-    def test_a_check_with_no_schedule_says_so(self):
+    def test_the_page_header_and_its_one_action(self):
+        html = self._html()
+        head = html[html.index('class="page-head"'):html.index('id="grp-stats"')]
+        self.assertIn('<h1>Channel groups</h1>', head)
+        self.assertIn('class="page-lede">Record from several channels as one', head)
+        self.assertEqual(1, head.count('btn-primary'))
+        self.assertIn('New group</button>', head)
+
+    def test_four_big_numbers(self):
+        self._group(name='Checker')
+        self._group(name='Guide group', in_guide=True)
+        html = self._html()
+        stats = html[html.index('id="grp-stats"'):html.index('id="grp-card"')]
+        self.assertEqual(4, stats.count('class="mtile'))
+        self.assertIn('<div class="m-k">Groups</div><div class="m-v">2</div>', stats)
+        self.assertIn('<div class="m-k">In the TV Guide</div><div class="m-v">1</div>', stats)
+        self.assertIn('<div class="m-k">Channels in groups</div><div class="m-v">2</div>', stats)
+
+    def test_one_card_with_its_list_bar_and_bands(self):
+        self._group(name='Out one')
+        self._group(name='In one', in_guide=True)
+        html = self._html()
+        card = html[html.index('id="grp-card"'):html.index('window.GROUPS_CONFIG')]
+        self.assertIn('class="card band-list"', html)
+        self.assertIn('class="toolbar list-bar"', card)
+        self.assertIn('placeholder="Find a group or channel"', card)
+        for quick in ('all', 'guide', 'attn', 'check'):
+            self.assertIn(f'data-quick="{quick}"', card)
+        self.assertIn('class="chip chip-add" data-menu', card)
+        self.assertIn('id="grp-sort-btn"', card)
+        self.assertLess(card.index('data-section="in"'), card.index('data-section="out"'))
+        self.assertIn('<b class="band-name">In the TV Guide</b>', card)
+        self.assertIn('<b class="band-name">Not in the guide</b>', card)
+
+    def test_a_band_with_no_groups_is_not_drawn(self):
+        self._group(name='Only out')
+        html = self._html()
+        self.assertNotIn('data-section="in"', html)
+        self.assertIn('data-section="out"', html)
+
+    def test_no_row_is_a_card_and_none_opens_in_place(self):
+        grp = self._group(name='Flat')
+        html = self._html()
+        for gone in ('grp-item', 'grp-expand', 'grp-detail', 'grp-mtable', 'sec-head',
+                     'grp-list-compact', 'data-expand'):
+            self.assertNotIn(gone, html)
+        self.assertIn(f'data-href="/channel-groups/{grp.id}"', self._row(html, grp))
+
+    def test_the_automatic_check_is_not_a_row(self):
+        html = self._html()
+        sys_grp = ChannelGroup.query.filter_by(is_system=True).one()
+        self.assertNotIn(f'data-group="{sys_grp.id}"', html)
+
+    def test_the_old_lists_css_is_gone(self):
+        css = _read(STYLE)
+        for gone in ('.grp-check-chip', '.grp-maccts', '.grp-mrow', '.grp-best',
+                     '.group-list-fmt', '.grp-check-results'):
+            self.assertNotIn(gone, css)
+
+
+class RowTests(_Base):
+    """The band row: words, not pills."""
+
+    def test_the_row_reads_lead_name_words_check_and_actions(self):
+        grp = self._group(name='Shape')
+        row = self._row(self._html(), grp)
+        order = [row.index(c) for c in ('class="row-lead"', 'class="row-main"',
+                                        'class="row-check', 'class="row-acts"')]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('class="logo-tile', row)
+        self.assertIn('<span>1 channel</span>', row)
+        self.assertIn('class="stackbar sm"', row)
+
+    def test_no_pill_on_the_desktop_row(self):
+        """Round 1 of mockup 88: too many pills. Chips belong to the phone card alone."""
+        grp = self._group(name='Pill free', format_strategy='manual',
+                          format_resolution='1920x1080', format_fps=60)
+        row = self._row(self._html(), grp)
+        desk = row[:row.index('class="row-chips')]
+        self.assertNotIn('class="badge', desk.replace('class="badge b-running', ''))
+
+    def test_a_health_check_only_group_says_so(self):
+        ch = seed.make_channel(self.acc, name='Quiet feed')
+        grp = seed.make_group(name='Quiet', members=[ch], in_guide=False, disabled=[ch.id])
+        db.session.commit()
+        row = self._row(self._html(), grp)
+        self.assertIn('<span>Health check only</span>', row)
+        self.assertIn('data-records="0"', row)
+
+    def test_a_locked_format_shows_on_the_row_and_the_phone_card(self):
+        grp = self._group(name='Locked', format_strategy='manual',
+                          format_resolution='1280x720', format_fps=60)
+        row = self._row(self._html(), grp)
+        chips = row[row.index('class="row-chips'):row.index('class="row-acts"')]
+        self.assertIn('data-icon="locked"', chips)
+        self.assertIn('class="badge b-neutral"', chips)
+
+    def test_the_score_is_a_band_tint(self):
+        grp = self._group(name='Scored')
+        g = db.session.get(ChannelGroup, grp.id)
+        g.health_score = 93
+        g.health_score_sample_count = 5
+        db.session.commit()
+        acts = self._row(self._html(), grp)
+        acts = acts[acts.index('class="row-acts"'):]
+        self.assertRegex(acts, r'<span class="h-mini hb-great tip-plain"[^>]*>93</span>')
+
+    def test_a_score_from_too_few_recordings_is_faded(self):
+        grp = self._group(name='Early')
+        g = db.session.get(ChannelGroup, grp.id)
+        g.health_score = 70
+        g.health_score_sample_count = 1
+        db.session.commit()
+        self.assertIn('hs-early', self._row(self._html(), grp))
+
+    def test_the_menu_opens_first_and_never_ends_in_an_ellipsis(self):
+        grp = self._group(name='Menu group')
+        row = self._row(self._html(), grp)
+        menu = row[row.index('<div class="menu">'):]
+        labels = [x.strip() for x in re.findall(r'>([^<>]+)</(?:button|a)>', menu) if x.strip()]
+        self.assertEqual(labels[0], 'Open')
+        for label in labels:
+            self.assertFalse(label.endswith(('...', '…')), label)
+
+
+class CheckWordsTests(_Base):
+    """One schedule for the group's one check, named in words."""
+
+    def _when(self, grp):
+        row = self._row(self._html(), grp)
+        when = row[row.index('class="row-check-when"'):row.index('class="row-chips')]
+        m = re.search(r'data-check-state="([a-z]+)"[^>]*>(.*?)</span>\s*(?:<a|</div>)', when, re.S)
+        self.assertIsNotNone(m, f'{grp.name} names no schedule')
+        return m.group(1), re.sub(r'<[^>]+>', '', m.group(2)).strip()
+
+    def test_no_schedule(self):
         grp = self._group(name='Unscheduled')
         seed.set_check(grp, status='QUEUED')
         db.session.commit()
-        self.assertEqual('No schedule', self._chip_label(self._html(), grp.name))
+        self.assertEqual(('none', 'No schedule'), self._when(grp))
 
-    def test_a_completed_one_off_also_reads_as_no_schedule(self):
-        """COMPLETED is not a schedule - the run is over and nothing will fire again.
-        The chip used to read "ran <date>", which describes the past where every other
-        state on this row describes what happens next."""
+    def test_a_completed_one_off_reads_as_no_schedule(self):
         grp = self._group(name='Finished')
         seed.set_check(grp, status='COMPLETED')
         db.session.commit()
-        self.assertEqual('No schedule', self._chip_label(self._html(), grp.name))
+        self.assertEqual(('none', 'No schedule'), self._when(grp))
 
     def test_a_recurrence_reads_as_its_cadence(self):
         grp = self._group(name='Nightly group')
         seed.set_check(grp, status='SCHEDULED', recurring=True, recur_day=0,
                        recur_hour=3, recur_minute=0)
         db.session.commit()
-        label = self._chip_label(self._html(), grp.name)
-        self.assertIn('Every day at 3:00', label)
+        state, words = self._when(grp)
+        self.assertEqual('recur', state)
+        self.assertIn('Every day at 3:00', words)
 
-    def test_a_paused_recurrence_is_still_named_as_one(self):
+    def test_a_paused_recurrence_names_paused_once(self):
         grp = self._group(name='Paused group')
         seed.set_check(grp, status='SCHEDULED', recurring=True, recur_day=0,
                        recur_hour=3, recur_minute=0, recur_paused=True)
         db.session.commit()
-        label = self._chip_label(self._html(), grp.name)
-        self.assertIn('Paused', label)
-        # _recur_label() already appends it; the chip must not add a second
-        # (dev/docs/BUGS.md 2026-09-21 @ 08:04:00 AM ET).
-        self.assertEqual(1, label.lower().count('paused'), label)
+        state, words = self._when(grp)
+        self.assertEqual('paused', state)
+        # _recur_label() already appends it (dev/docs/BUGS.md 2026-09-21 @ 08:04:00 AM ET).
+        self.assertEqual(1, words.lower().count('paused'), words)
 
     def test_a_one_off_still_ahead_names_when(self):
         from datetime import datetime, timedelta
@@ -122,93 +244,126 @@ class CheckChipTests(_Base):
         seed.set_check(grp, status='SCHEDULED', recurring=False,
                        scheduled_start_time=datetime.utcnow() + timedelta(days=1))
         db.session.commit()
-        self.assertTrue(self._chip_label(self._html(), grp.name).startswith('One time,'))
+        state, words = self._when(grp)
+        self.assertEqual('once', state)
+        self.assertTrue(words.startswith('One time,'), words)
 
-    def test_a_cancelled_check_says_cancelled_rather_than_naming_a_schedule(self):
+    def test_a_cancelled_check(self):
         grp = self._group(name='Cancelled group')
         seed.set_check(grp, status='CANCELLED')
         db.session.commit()
-        self.assertEqual('Cancelled', self._chip_label(self._html(), grp.name))
+        self.assertEqual(('cancelled', 'Cancelled'), self._when(grp))
 
-    def test_a_running_check_says_running(self):
+    def test_a_running_check(self):
         grp = self._group(name='Running group')
         seed.set_check(grp, status='RUNNING')
         db.session.commit()
-        self.assertEqual('Running', self._chip_label(self._html(), grp.name))
+        self.assertEqual(('running', 'Running'), self._when(grp))
 
     def test_every_state_the_route_names_has_a_branch_in_the_template(self):
-        """The enumeration lives in one place; the template renders it. A state added
-        there without a branch here falls into the unknown-status chip, which is loud -
-        this case is what makes that a deliberate choice rather than an oversight."""
+        """The enumeration lives in one place; the template renders it. A state added there
+        without a branch here falls into the unknown state, which is loud - this case is what
+        makes that a deliberate choice rather than an oversight."""
         from app.routes.channel_groups import _check_state
         import inspect
         src_fn = inspect.getsource(_check_state)
         body = src_fn[src_fn.index('"""', src_fn.index('"""') + 3):]
         states = set(re.findall(r"'([a-z]+)'", body))
-        with open(TEMPLATE, encoding='utf-8') as fh:
-            src = fh.read()
-        rendered = set(re.findall(r"c\.state == '([a-z]+)'", src))
+        rendered = set(re.findall(r"c\.state == '([a-z]+)'", _read(TEMPLATE)))
         self.assertEqual(states, rendered,
-                         'the chip and _check_state() disagree about what states exist')
+                         'the words and _check_state() disagree about what states exist')
 
-    def test_the_chip_is_not_a_link_to_the_check(self):
-        """A check's own URL redirects to its group's page (dev/changelog/1077), which is
-        where clicking the row already goes - so a second navigation target on the row
-        does nothing but swallow the click."""
-        grp = self._group(name='Linkless')
-        chunk = _row(self._html(), grp.name)
-        self.assertNotIn(f'data-menu-check="{grp.id}:{grp.check.id}"', chunk)
+    def test_the_check_bar_counts_the_groups_last_check(self):
+        grp = self._group(name='Barred')
+        row = self._row(self._html(), grp)
+        self.assertIn('0 worked, 0 failed, 1 not checked.', row)
+        self.assertIn('<span class="row-check-n">0 work · 1 not checked</span>', row)
+
+
+class NumbersTests(_Base):
+    """Every number on the page is one its filter can show (CLAUDE.md principle 1)."""
+
+    def _checked(self, name, check_status, results):
+        """A group whose own check is `check_status` and whose last run gave `results`, a
+        ChannelTest status per channel."""
+        chans = [seed.make_channel(self.acc, name=f'{name} {i}') for i in range(len(results))]
+        grp = seed.make_group(name=name, members=chans, in_guide=False)
+        db.session.flush()
+        seed.set_check(grp, status=check_status)
+        for ch, status in zip(chans, results):
+            seed.make_channel_test(ch, all_null=False, status=status, job_id=grp.check.id)
+        db.session.commit()
+        return grp
+
+    def _stat(self, html, label):
+        m = re.search(r'<div class="m-k">%s</div><div class="m-v">(\d+)</div>' % re.escape(label), html)
+        return int(m.group(1))
+
+    def test_the_bar_counts_works_and_failures(self):
+        grp = self._checked('Mixed bag', 'COMPLETED', ['COMPLETED', 'FAILED', 'COMPLETED'])
+        row = self._row(self._html(), grp)
+        self.assertIn('<span class="row-check-n">2 work · <b class="text-danger">1 failed</b></span>', row)
+        self.assertIn('2 worked, 1 failed, 0 not checked, of 3 channels.', row)
+
+    def test_a_cancelled_check_with_failures_still_needs_attention(self):
+        """The Failed number opens Needs attention, so every group it counts is one that
+        filter shows, whatever state the check is in now."""
+        grp = self._checked('Stopped', 'CANCELLED', ['FAILED', 'COMPLETED'])
+        html = self._html()
+        self.assertEqual(1, self._stat(html, 'Failed their last check'))
+        self.assertIn('data-attn="1"', self._row(html, grp))
+        bar = html[html.index('id="grp-quick"'):html.index('id="filter-chips"')]
+        self.assertRegex(bar, r'data-quick="attn"[^>]*>Needs attention <span class="chip-n">1</span>')
+
+    def test_an_empty_group_is_not_health_check_only(self):
+        grp = seed.make_group(name='Empty', members=[], in_guide=False)
+        db.session.commit()
+        html = self._html()
+        self.assertIn('data-check-only="0"', self._row(html, grp))
+        self.assertIn('<div class="m-s">0 only check their channels</div>', html)
+
+    def test_two_accounts_of_one_name_are_two_accounts(self):
+        other = seed.make_account(name=self.acc.name)
+        a = seed.make_channel(self.acc, name='Twin one')
+        b = seed.make_channel(other, name='Twin two')
+        seed.make_group(name='Twins', members=[a, b], in_guide=False)
+        db.session.commit()
+        self.assertIn('<div class="m-s">On 2 accounts</div>', self._html())
 
 
 class NoCreateCheckControlTests(_Base):
     """Nothing on this page creates a health check."""
 
-    def test_no_pill_adds_a_check(self):
+    def test_no_control_adds_a_check(self):
         self._group(name='Pill free')
         html = self._html()
         self.assertNotIn('+ Add health check', html)
-        self.assertNotIn('+ Add another health check', html)
         self.assertNotIn('data-act="create-check"', html)
 
-    def test_the_kebab_schedules_through_the_groups_own_settings(self):
-        grp = self._group(name='Kebab group')
-        chunk = _row(self._html(), grp.name)
-        self.assertIn(f'/channel-groups/{grp.id}?settings=check', chunk)
-        self.assertIn('Schedule health check', chunk)
+    def test_the_menu_schedules_through_the_groups_own_settings(self):
+        grp = self._group(name='Menu group')
+        row = self._row(self._html(), grp)
+        self.assertIn(f'/channel-groups/{grp.id}?settings=check', row)
+        self.assertIn('>Schedule health check<', row)
 
-    def test_test_now_appears_once_and_never_names_the_check(self):
+    def test_test_now_is_one_verb_and_never_names_the_check(self):
         grp = self._group(name='Verb group')
         seed.set_check(grp, name='Some Check Name')
         db.session.commit()
-        chunk = _row(self._html(), grp.name)
-        self.assertEqual(1, chunk.count('>Test now<'))
-        self.assertNotIn('Some Check Name', chunk)
-        self.assertNotIn('Run now', chunk)
-        self.assertNotIn('Test again', chunk)
-
-    def test_no_kebab_item_carries_a_trailing_ellipsis(self):
-        """DESIGN.md §14.5: nearly every item opens a modal or a gate, so the ellipsis
-        distinguished nothing."""
-        self._group(name='Ellipsis group')
-        html = self._html()
-        menus = re.findall(r'<div class="menu">(.*?)</div>', html, re.S)
-        self.assertTrue(menus)
-        for menu in menus:
-            for label in re.findall(r'>([^<>]+)</(?:button|a)>', menu):
-                self.assertFalse(label.strip().endswith(('...', '…')), label)
+        row = self._row(self._html(), grp)
+        self.assertEqual(1, row.count('>Test now<'))
+        self.assertEqual(2, row.count(f'data-act="run-check" data-group="{grp.id}"'),
+                         'the row\'s Test button and its menu item, one action')
+        drawn = re.sub(r'data-payload="[^"]*"', '', row)
+        self.assertNotIn('Some Check Name', drawn)
+        self.assertNotIn('Run now', drawn)
 
 
-class InheritedCoverageChipTests(_Base):
-    """The automatic check's coverage is a different fact and keeps its own chip."""
-
-    def _system_job(self):
-        db.session.expire_all()
-        return OnDemandTestJob.query.filter_by(is_system=True).one()
+class CoverageWordsTests(_Base):
+    """The TV Guide's check reaches the channel serving a group; said while it will run."""
 
     def _covered(self):
-        """A stored group holding a guide channel, so the app's own seeded automatic
-        check covers the member serving it."""
-        job = self._system_job()
+        job = OnDemandTestJob.query.filter_by(is_system=True).one()
         job.status = 'SCHEDULED'
         job.recurring = True
         job.recur_day = 0
@@ -221,70 +376,53 @@ class InheritedCoverageChipTests(_Base):
         db.session.commit()
         return grp
 
-    def test_a_live_automatic_check_claims_inherited_coverage(self):
+    def test_a_live_automatic_check_is_named_and_linked(self):
         grp = self._covered()
-        chunk = _row(self._html(), grp.name)
-        self.assertIn('Inherited coverage', chunk)
+        sys_grp = ChannelGroup.query.filter_by(is_system=True).one()
+        row = self._row(self._html(), grp)
+        self.assertRegex(row, r'<a class="grp-cover[^"]*" href="/channel-groups/%d"[^>]*>'
+                              r'\+ TV Guide check</a>' % sys_grp.id)
 
-    def test_an_unscheduled_automatic_check_says_it_adds_nothing(self):
-        """dev/changelog/1068: a claim of coverage must never outlive the schedule behind
-        it. The wording names the automatic check specifically, because beside a group
-        chip reading "Every day at 3:00" a bare "No coverage" reads as a contradiction."""
+    def test_an_unscheduled_automatic_check_claims_nothing(self):
         grp = self._covered()
-        job = self._system_job()
+        job = OnDemandTestJob.query.filter_by(is_system=True).one()
         job.status = 'QUEUED'
         job.recurring = False
         db.session.commit()
-        chunk = _row(self._html(), grp.name)
-        self.assertIn('No inherited coverage', chunk)
-
-    def test_the_inherited_chip_is_a_link_because_it_names_another_group(self):
-        grp = self._covered()
-        job = self._system_job()
-        chunk = _row(self._html(), grp.name)
-        self.assertIn(f'data-menu-check="{grp.id}:{job.id}"', chunk)
+        self.assertNotIn('grp-cover', self._row(self._html(), grp))
 
 
-class FilterAndSortTests(_Base):
-    """§14.6. The Health check dimension answers a question about the group's own
-    schedule; the checks-attached sort answers nothing."""
+class FilterTests(_Base):
+    """§14.6: the Health check dimension reads the group's own schedule."""
 
-    def _dim(self, html, group_name):
-        chunk = html[:html.find(f'{group_name}</span>')]
-        return re.findall(r'data-check="([a-z]+)"', chunk)[-1]
-
-    def test_a_recurring_check_files_under_recur(self):
-        grp = self._group(name='Recur group')
-        seed.set_check(grp, status='SCHEDULED', recurring=True, recur_day=0,
-                       recur_hour=3, recur_minute=0)
-        db.session.commit()
-        self.assertEqual('recur', self._dim(self._html(), grp.name))
+    def _dim(self, grp):
+        return re.search(r'data-check="([a-z]+)"', self._row(self._html(), grp)).group(1)
 
     def test_a_running_recurrence_still_files_under_recur(self):
-        """status carries the run state as well as the schedule state, so reading it
-        alone files a recurring check as unscheduled for as long as it is running - the
-        same conflation dev/changelog/1077 fixed in the monitored predicate."""
         grp = self._group(name='Busy recur group')
         seed.set_check(grp, status='RUNNING', recurring=True, recur_day=0,
                        recur_hour=3, recur_minute=0)
         db.session.commit()
-        self.assertEqual('recur', self._dim(self._html(), grp.name))
+        self.assertEqual('recur', self._dim(grp))
 
     def test_a_group_with_no_schedule_of_its_own_files_under_none(self):
-        """Even when the automatic check covers a member on its behalf: the filter is how
-        somebody finds the holes in their own monitoring, and inherited coverage reaches
-        one member, not the group."""
+        """Even when the automatic check covers a member on its behalf."""
         guide_ch = seed.make_channel(self.acc, name='Covered feed', in_guide=True,
                                      test_enabled=True)
         grp = seed.make_group(name='Uncovered group', members=[guide_ch], in_guide=False)
         db.session.commit()
-        self.assertEqual('none', self._dim(self._html(), grp.name))
+        self.assertEqual('none', self._dim(grp))
 
-    def test_the_checks_attached_sort_is_gone(self):
-        self._group(name='Sort group')
+    def test_the_quick_chips_count_what_they_show(self):
+        self._group(name='Guide one', in_guide=True)
+        ch = seed.make_channel(self.acc, name='Quiet feed')
+        seed.make_group(name='Quiet', members=[ch], in_guide=False, disabled=[ch.id])
+        db.session.commit()
         html = self._html()
-        self.assertNotIn('data-gsort="checks"', html)
-        self.assertNotIn('data-checks-count', html)
+        bar = html[html.index('id="grp-quick"'):html.index('id="filter-chips"')]
+        self.assertRegex(bar, r'data-quick="all"[^>]*>All <span class="chip-n">2</span>')
+        self.assertRegex(bar, r'data-quick="guide"[^>]*>In the guide <span class="chip-n">1</span>')
+        self.assertRegex(bar, r'data-quick="check"[^>]*>Health check only <span class="chip-n">1</span>')
 
 
 if __name__ == '__main__':

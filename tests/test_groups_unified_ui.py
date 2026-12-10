@@ -146,12 +146,12 @@ class GroupsPageRenderTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         body = resp.get_data(as_text=True)
         self.assertIn('A Channel Group', body)
-        # One section for the user's groups: a health check is a schedule a group carries,
-        # not a second kind of object with a list of its own (DESIGN-channel-groups-model.md
-        # DECIDED 2). The automatic check sits apart above it (dev/changelog/1289).
-        self.assertIn('id="grp-list-groups"', body)
-        self.assertIn('id="grp-list-auto"', body)
-        self.assertIn('TV Guide health check', body)
+        # One list of the user's groups, banded by whether each is in the TV Guide: a health
+        # check is a schedule a group carries, not a second kind of object with a list of its
+        # own (DESIGN-channel-groups-model.md DECIDED 2). The automatic check lives on the TV
+        # Guide page (dev/changelog/1967).
+        self.assertIn('data-section="in"', body)
+        self.assertNotIn('data-section="auto"', body)
 
     def test_empty_group_renders_without_error(self):
         make_group(name='Empty', members=[])
@@ -174,27 +174,21 @@ class GroupsPageRenderTests(unittest.TestCase):
         db.session.commit()
 
         body = self.t.client.get('/channel-groups').get_data(as_text=True)
-        row_idx = body.find('FS3 Group</span>')
-        self.assertNotEqual(row_idx, -1, 'FS3 Group row not found')
-        chunk = body[row_idx:row_idx + 4000]
-        # The inherited chip names the SYSTEM job; the group's own check has a chip of its
-        # own beside it now that every group carries one (dev/changelog/1077).
-        sys_job = OnDemandTestJob.query.filter_by(is_system=True).one()
         grp = ChannelGroup.query.filter_by(name='FS3 Group').one()
-        chip_attr = chunk.find(f'data-menu-check="{grp.id}:{sys_job.id}"')
-        self.assertNotEqual(chip_attr, -1, 'FS3 Group has no inherited-coverage chip')
-        tag_start = chunk.rfind('<span', 0, chip_attr)
-        tag_close = chunk.find('>', chip_attr)
-        label_end = chunk.find('</span>', tag_close)
-        full_chip = chunk[tag_start:label_end + len('</span>')]
-        visible_label = chunk[tag_close + 1:label_end]
-
-        # The tooltip (kept in the full chip) may still explain the inherited job's own
-        # time - only the *visible* label must stop looking like a schedule.
-        self.assertIn('Inherited coverage', full_chip)
-        self.assertEqual('Inherited coverage', visible_label)
-        self.assertNotIn('data-icon="health-check"', visible_label)  # the recurring-schedule icon
-        self.assertNotIn('2:00', visible_label)  # the system job's own run time
+        sys_grp = ChannelGroup.query.filter_by(is_system=True).one()
+        row = body[body.index(f'class="band-row" data-group="{grp.id}"'):]
+        when = row[row.index('class="row-check-when"'):row.index('class="row-chips')]
+        # The coverage words link to the automatic check's own page, a different group's.
+        link = re.search(r'<a class="grp-cover[^"]*" href="/channel-groups/%d"[^>]*>([^<]*)</a>'
+                         % sys_grp.id, when)
+        self.assertIsNotNone(link, 'FS3 Group has no coverage words')
+        visible_label = link.group(1)
+        # The tooltip may still explain the inherited job's own time - only the *visible*
+        # words must not look like a schedule.
+        self.assertEqual('+ TV Guide check', visible_label)
+        self.assertNotIn('2:00', visible_label)
+        sys_job = OnDemandTestJob.query.filter_by(is_system=True).one()
+        self.assertNotIn(f'data-job="{sys_job.id}"', row.split('class="band-row"', 2)[0])
 
 
 # The `is_stored - ... / has_check - ...` lines of group_detail.html's file-level comment:

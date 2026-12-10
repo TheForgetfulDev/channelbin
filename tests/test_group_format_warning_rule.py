@@ -102,8 +102,8 @@ class GroupsListBadgeTests(_GroupFixture):
 
     def _row(self, gid):
         html = self.client.get('/channel-groups').get_data(as_text=True)
-        start = html.index(f'class="grp-item" data-group="{gid}"')
-        end = html.find('class="grp-item"', start + 1)
+        start = html.index(f'class="band-row" data-group="{gid}"')
+        end = html.find('class="band-row"', start + 1)
         return html[start:end if end != -1 else len(html)]
 
     def test_a_hand_pinned_format_with_a_recording_member_off_it_shows_the_badge(self):
