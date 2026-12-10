@@ -63,7 +63,7 @@ def league_page(league_id):
     args = request.args
     ctx = sports_view.page_context(league_id, scope=args.get('scope', sports_view.SCOPE_FOLLOWED),
                                    games=args.get('games', sports_view.GAMES_ALL), every=bool(args.get('every')),
-                                   feed_page=args.get('feed_page', 1, type=int), feed_q=args.get('feed_q', ''),
+                                   feed_every=bool(args.get('feed_every')), feed_q=args.get('feed_q', ''),
                                    tab=args.get('tab', sports_view.TAB_GAMES))
     if ctx is None:
         abort(404)

@@ -252,7 +252,7 @@ class PageAndRoutesTests(unittest.TestCase):
                                    start_at=datetime.utcnow() + timedelta(days=2), local_date=date.today()))
         db.session.commit()
         html = self.page(golf)
-        self.assertIn('Listings that are never an event</h3>', html)
+        self.assertIn('Listings that are never an event</h2>', html)
         self.assertIn('Shortest event listing (minutes)', html)
         self.assertIn('data-skip-kind="race"', html)
         self.assertIn('a highlights show or a preview names the event too', html)

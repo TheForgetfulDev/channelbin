@@ -375,8 +375,8 @@ true when your account last synced, and the provider can rename the channel befo
 rule records from an event channel only when you turn on **Record from event channels**, and
 only for a game that no guide listing carries.
 
-**When a game is not matched: add the name your guide uses.** The **Matching your guide** card
-is where to look. ChannelBin finds a game by reading a listing for a name of the league and the
+**When a game is not matched: add the name your guide uses.** The league page's **Guide matching**
+tab is where to look. ChannelBin finds a game by reading a listing for a name of the league and the
 names of both teams, and both sets of names come from TheSportsDB. Your provider may spell them
 differently.
 
@@ -429,7 +429,7 @@ being found, or are matched to the wrong thing, open an issue (see
 - one game it missed or got wrong
 - the exact title and sub-title of a guide listing for that game, the first sentence of its
   description, and the channel and category it is on. For an event channel, the channel's name
-- what the league page's **Matching your guide** card shows, and what the game's row says
+- what the league page's **Guide matching** tab shows, and what the game's row says
 
 Adding the name on the league's page fixes it for you in the meantime.
 
@@ -636,7 +636,7 @@ stop a play, and **Recent plays** keeps 30 days of plays that ended or were refu
 its reason.
 
 To see what a player would get without opening one, press **Preview** on a channel's row on a
-category's page, on a sports channel in a league's **On your IPTV output** card, or on a channel group's own
+category's page, on a sports channel on a league's **Teams on the output** tab, or on a channel group's own
 page. It plays the IPTV output's own stream right in the page, waiting screen and Up next picture
 included, and moves over by itself when the game comes on or the play switches channel. A preview is
 a real play: it is listed in Watching now as "ChannelBin preview", it counts toward "IPTV players at

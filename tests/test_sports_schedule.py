@@ -1196,11 +1196,19 @@ class PageTests(SportsCase):
         self.assertIn('id="sp-tabs"', text)
         self.assertEqual(text.count('<h1'), 1)
 
-    def test_every_table_cell_is_labeled_for_the_phone_card(self):
+    def test_every_table_is_the_phone_card(self):
+        """Every table on a league's page becomes the phone card under 960px (design/standard.md
+        4.10, dev/changelog/1977), each row naming its card's main cell, rather than .tbl-cards'
+        "label: value" form."""
         league_id = self.seed()
-        text = self.league_html(league_id)
-        self.assertIn('tbl-cards', text)
-        self.assertNotRegex(text.split('<main', 1)[1].split('</main>')[0], r'<td(?![^>]*data-label)')
+        main = self.league_html(league_id).split('<main', 1)[1].split('</main>')[0]
+        self.assertNotIn('tbl-cards', main)
+        tables = re.findall(r'<table class="([^"]+)">(.*?)</table>', main, re.S)
+        self.assertTrue(tables)
+        for cls, body in tables:
+            self.assertIn('pcard', cls.split())
+            for row in re.findall(r'<tbody>(.*?)</tbody>', body, re.S)[0].split('</tr>')[:-1]:
+                self.assertIn('<td class="pc-main">', row)
 
     def test_schedule_updates_says_what_dates_it_asked_for_and_explains_round(self):
         league_id = self.seed()

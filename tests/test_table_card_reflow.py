@@ -297,8 +297,8 @@ class OptInTests(unittest.TestCase):
                     if 'tbl-cards' in _read(os.path.relpath(path, REPO)):
                         found.add(os.path.relpath(path, REPO))
         # The Jobs tab left for the phone card of design/standard.md 4.10 (dev/changelog/1966).
+        # A league's page left for it too (dev/changelog/1977).
         registered = {'templates/tags.html', 'templates/rule_detail.html',
-                      'templates/sports_league.html',
                       'templates/iptv_output.html',
                       # Both its tables; every cell's data-label is checked by
                       # tests/test_ai_mcp_page_conformance.py.

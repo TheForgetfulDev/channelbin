@@ -4875,7 +4875,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 /* The team picker (mockup 60, dev/changelog/1641): the chips sit where the ticked list sits for a
    league with games, and why its button is disabled is a .notice-warn, whose bottom margin is a page's. */
 .sp-chosen { margin-top: 8px; }
-.sp-chosen + .sp-addterm { margin-top: 8px; }
 .sp-msg.notice { margin-bottom: 0; }
 .sp-team-filter { margin-top: 6px; }
 .sp-teams { max-height: 260px; overflow-y: auto; margin-top: 8px; padding-right: 4px; }
@@ -4969,49 +4968,38 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .gc-tbl .gc-act { grid-column: 3; grid-row: 2; }
 }
 
-/* Matching your guide: the league's names and its categories (design 5.1, 5.2). Its explainer runs
-   the card's width, not the 78ch a short note gets. */
-.sp-wide .card-note { max-width: none; }
+/* A heading inside a dialog's or a settings block's body (the listings dialog's kinds, Where it
+   stands). */
 .sp-h3 { font-size: var(--fs-md); font-weight: 600; margin: 16px 0 8px; }
 .sp-h3 .cnt { color: var(--text-faint); }
-.sp-terms { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.sp-term { cursor: default; }
-.sp-term .chip-x { background: none; border: none; padding: 0; color: inherit; cursor: pointer; display: inline-flex; }
-.sp-teamnames { margin-top: 6px; }
-.sp-teamnames-team { font-weight: 600; font-size: var(--fs-md); margin-right: 2px; }
-.sp-addterm { display: inline-flex; gap: 6px; align-items: center; }
-.sp-addterm .form-control { width: 180px; height: var(--ctl-h); }
-.sp-hint { color: var(--text-muted); font-size: var(--fs-md); margin: 8px 0 0; }
-.sp-hint-top { margin: 0 0 10px; }
-.sp-suggest {
-  display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px;
-  padding: 8px 10px; background: var(--accent-soft); border-radius: var(--radius-sm); font-size: var(--fs-md);
-}
-.sp-catbar { margin-top: 10px; }
-/* The words and lengths that keep a listing out, and the listings dialog's Skipped rows (mockup 59,
-   dev/changelog/1634). The chips are the league names' own; a skipped row is a group with no toggle. */
-.sp-skipbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 10px; }
-.sp-skipbar .sp-hint { margin: 0; }
+/* A league's Guide matching tab (design/standard.md 4.19, dev/changelog/1977): an example or a rule
+   under a card's word chips, a team with names of its own, a suggested name as a note. The listings
+   dialog's Skipped rows (mockup 59, dev/changelog/1634) are a group with no toggle. */
+.card-note.sp-hint { margin-top: 14px; }
+.sp-team + .sp-team { border-top: 1px solid var(--border-soft); margin-top: 12px; padding-top: 12px; }
+.sp-team > .word-chips { margin-top: 8px; }
+#sp-terms .notice { margin: 0 0 12px; }
+/* Guide matching has no big numbers over its two columns, so they start on the grid's first row. */
+#sp-matching > .lg-col { grid-row: 1; }
 .sp-skipped .sp-gtitle { font-weight: 600; overflow-wrap: anywhere; }
 .sp-skipped .sp-why { margin: 2px 0 0; }
 .sp-skip-show { margin: 6px 0 2px; }
 .sp-cat-new { background: var(--accent-soft); }
 .sp-offer { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
 .sp-offer-row { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; padding: 4px 0; cursor: pointer; }
-/* A page of Upcoming games or On your IPTV output (mockup 57): the channel page's pager, under the
-   table and to its right, where a page ends. On a phone the words take their own line and Prev and
-   Next sit at the two edges below them. */
-.sp-pager { margin-top: 12px; justify-content: flex-end; flex-wrap: wrap; row-gap: 6px; }
-.sp-pager-n { margin-right: 4px; }
-.sp-feed-tools { margin-bottom: 10px; }
+/* A league's IPTV output channels and its Update log (design/standard.md 4.11): the channel's name
+   wraps in a quarter of the row ("NCAA Division 1 Football 1 to NCAA Division 1 Football 12"), what
+   it carries takes the rest, and the switch and Preview keep their width. */
+.feed-tbl td.pc-main { width: 26%; }
+.feed-tbl .row-name { white-space: normal; }
+.feed-tbl td.feed-what { color: var(--text-muted); }
+.feed-tbl td.feed-what .row-sub { white-space: normal; color: var(--text-faint); }
+.feed-tbl td.feed-prev, .tbl td.cat-n, .tbl td.log-when { width: 1%; white-space: nowrap; }
+.tbl td.cat-n { font-variant-numeric: tabular-nums; }
+.tbl td.log-note { color: var(--text-muted); }
+#sp-cats .row-note { white-space: normal; }
 @media (max-width: 960px) {
-  .sp-pager-n { order: -1; flex-basis: 100%; text-align: center; margin-right: 0; }
-  .sp-pager .sp-prev { margin-right: auto; }
-  .sp-pager .sp-next { margin-left: auto; }
-  .sp-feed-tools .search-wrap, .sp-feed-tools .search { width: 100%; }
   .sp-kebab { width: auto; text-align: left; }
-  .sp-addterm { width: 100%; }
-  .sp-addterm .form-control { flex: 1; width: auto; }
   .sp-chan { align-items: flex-start; }
   .sp-gline { flex-direction: column; gap: 4px; }
   .sp-ghead { flex-direction: column; gap: 2px; }
@@ -5608,6 +5596,25 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .chip-n { margin-left: 4px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .chip.active .chip-n { color: var(--on-solid); }
 .chip.chip-add { border-style: dashed; }
+/* Word chips (4.19, first used by a league's Guide matching tab, dev/changelog/1977): words a
+   person adds and removes, each a pill with its X, and the Add row under them. A word that cannot
+   be removed has no button and no room kept for one. Not a filter: that is the .chip above. */
+.word-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.word-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border-radius: 999px;
+  background: var(--bg2); border: 1px solid var(--border); color: var(--text); font-size: var(--fs-md);
+}
+.word-chip:not(:has(> button)) { padding-right: 10px; }
+.word-chip > button {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: none;
+  border-radius: 999px; background: none; color: var(--text-muted); cursor: pointer;
+}
+.word-chip > button:hover { background: var(--bg3); color: var(--text); }
+.word-chip > button .icon { width: 14px; height: 14px; }
+.word-add { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.word-add .form-control { width: 220px; height: var(--ctl-h); }
+/* A note in a card (4.18) that holds a list: inside the card's gutter, above its rows. */
+.band-list > .notice { margin: 0 18px 14px; }
 /* Sort (4.15): the button names the order in use; the menu marks the key in use and its way. */
 .sort-btn .icon:first-child { color: var(--accent-hover); }
 .menu button.menu-item.sort-key { display: flex; align-items: center; gap: 8px; }
@@ -5621,6 +5628,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .list-bar .search { width: 100%; }
   .list-bar-r { margin-left: 0; }
   .list-bar-cols { display: none; }
+  .word-add .form-control { flex: 1; width: auto; min-width: 0; }
+  .band-list > .notice { margin: 0 14px 12px; }
   /* The phone card (4.10), from a table's own rows. */
   table.pcard, table.pcard tbody { display: block; }
   table.pcard thead { display: none; }
@@ -5637,7 +5646,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   table.pcard td { display: none; padding: 0; border: none; }
   table.pcard td.pc-lead { display: block; grid-area: lead; align-self: start; width: auto; padding: 0; }
   table.pcard td.pc-main { display: block; grid-area: main; width: auto; max-width: none; padding: 0; }
-  table.pcard td.pc-chips { display: flex; grid-area: chips; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0; }
+  table.pcard td.pc-chips { display: flex; grid-area: chips; flex-wrap: wrap; align-items: center; gap: 6px; width: auto; padding: 0; }
   table.pcard td.pc-menu { display: block; grid-area: menu; align-self: start; width: auto; padding: 0; }
   table.pcard .pc-only { display: block; }
   table.pcard .pc-chips .pc-only { display: inline-flex; }
@@ -5689,7 +5698,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   table.pcard.cards-under-900 td { display: none; padding: 0; border: none; }
   table.pcard.cards-under-900 td.pc-lead { display: block; grid-area: lead; align-self: start; width: auto; padding: 0; }
   table.pcard.cards-under-900 td.pc-main { display: block; grid-area: main; width: auto; max-width: none; padding: 0; }
-  table.pcard.cards-under-900 td.pc-chips { display: flex; grid-area: chips; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0; }
+  table.pcard.cards-under-900 td.pc-chips { display: flex; grid-area: chips; flex-wrap: wrap; align-items: center; gap: 6px; width: auto; padding: 0; }
   table.pcard.cards-under-900 td.pc-menu { display: block; grid-area: menu; align-self: start; width: auto; padding: 0; }
   table.pcard.cards-under-900 .pc-only { display: block; }
   table.pcard.cards-under-900 .pc-chips .pc-only { display: inline-flex; }
