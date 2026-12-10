@@ -306,4 +306,8 @@ if (hideBtn) await click(hideBtn);
 await wait(40);
 out.hide_requests = requests.slice(mark).map((r) => ({ method: r.method, path: r.path, body: r.body }));
 
+/* Customize this page opens its bar over the Overview's cards (design/standard.md 4.4). */
+await click(d.querySelector('#of-customize'));
+out.customize_bar = !!d.querySelector('.customize-bar');
+
 console.log(JSON.stringify(out));

@@ -120,8 +120,10 @@ class IptvOutputPageConformanceTests(FeedCase):
         self.assertEqual(re.findall(r'data-section="(\w+)"', html), ['stats', 'plays', 'watching', 'logins', 'accounts'])
         self.assertRegex(html, r'data-layout-col="main">\s*<section class="card band-list" id="of-recent-short"')
         # A phone's order with nothing saved: Watching now before Recent plays (design/standard.md 3.4).
-        boot = self.render().split('window.IPTV_OUTPUT = {')[1]
-        self.assertIn('sections: ["stats", "watching", "plays", "logins", "accounts"]', boot)
+        import json
+        html = self.render()
+        boot = json.loads(html.split('id="of-layout-boot">')[1].split('</script>')[0])
+        self.assertEqual(boot['sections'], ['stats', 'watching', 'plays', 'logins', 'accounts'])
 
     def test_a_card_moved_to_the_other_column_is_drawn_there(self):
         import json
@@ -251,6 +253,19 @@ class WarningSubLineTests(unittest.TestCase):
         with open(os.path.join(REPO, 'static', 'css', 'style.css'), encoding='utf-8') as f:
             css = f.read()
         self.assertRegex(css, r'(^|[,}\s])\.rl-prog \.s\.text-warning\s*(,[^{]*)?\{[^}]*color:\s*var\(--warn\)')
+
+
+class PhoneLineTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-10 @ 05:36:12 PM: a phone card's `.pc-only` line inside an
+    `.rl-prog` cell showed on a desktop too, since `.rl-prog .s` outranks `.pc-only`, so the
+    Logins and Activity tables repeated their columns under each name."""
+
+    def test_a_phone_line_in_a_program_cell_hides_on_a_desktop_and_shows_on_a_phone(self):
+        with open(os.path.join(REPO, 'static', 'css', 'style.css'), encoding='utf-8') as f:
+            css = f.read()
+        self.assertRegex(css, r'(^|\n)\.rl-prog \.s\.pc-only \{ display: none; \}')
+        phone = css[css.index('table.pcard .pc-only { display: block; }'):]
+        self.assertIn('table.pcard .rl-prog .s.pc-only { display: block; }', phone[:200])
 
 
 if __name__ == '__main__':
