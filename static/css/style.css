@@ -5499,12 +5499,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    is on with the score and check bar, then Record and the menu. A game has no page of its own,
    so the row itself opens nothing; its count opens its listings. */
 .ev-card > .ev-note { padding: 0 18px 4px; }
-/* The games card's own width picks the row's shape: beside the picker and a side column it is
-   about 490px at 1440 wide, where four tracks left the event's name no room at all
-   (dev/changelog/1972). Under 760px the row is the time, the event with Record and the menu on
-   its right, and where it is on under the event. No descendant is sticky, so the container
-   costs nothing. */
-.ev-card { container: ev-card / inline-size; }
 .ev-card > .list-bar { padding-top: 6px; }
 .ev-list { border-top: 1px solid var(--border-soft); }
 .ev-list > .ev-day:first-child > .band { border-top: none; }
@@ -5541,7 +5535,14 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .setlist .sp-standing { margin: 0 18px 14px; }
 .setlist > .card-head + .card-note { padding: 0 18px 4px; }
 
+/* The games card's own width picks the row's shape: beside the picker and a side column it is
+   about 490px at 1440 wide, where four tracks left the event's name no room at all
+   (dev/changelog/1972). Under 760px the row is the time, the event with Record and the menu on
+   its right, and where it is on under the event. No descendant is sticky, so the container
+   costs nothing. A container on desktop only: on a phone the card is a flex item that sizes to
+   its content, which a size container does not have, and it drew 2px wide (dev/changelog/1973). */
 @media (min-width: 961px) {
+  .ev-card { container: ev-card / inline-size; }
   @container ev-card (max-width: 760px) {
     .band-row.ev-row { grid-template-columns: 70px minmax(0, 1fr) auto; }
     .ev-row > .row-acts { grid-column: 3; grid-row: 1; }

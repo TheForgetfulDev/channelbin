@@ -171,5 +171,36 @@ class SettingsTabTests(_Case):
         self.assertIn('id="sp-settings" data-view="advanced"', self.page())
 
 
+class GamesCardContainerTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-10 @ 01:14:34 PM and its phone follow-up (dev/changelog/1973).
+
+    The games card is a size container so its rows take their shape from its own width, and only
+    above 960px: on a phone it is a flex item of a column that sizes items to their content, and a
+    size container has none, so the card drew 2px wide. jsdom computes no layout, so this reads
+    the stylesheet: the declaration's enclosing blocks are the desktop media query alone.
+    """
+
+    def _enclosing(self, css, at):
+        preludes, depth = [], 0
+        for i in range(at - 1, -1, -1):
+            if css[i] == '}':
+                depth += 1
+            elif css[i] == '{':
+                if depth:
+                    depth -= 1
+                    continue
+                start = max(css.rfind('}', 0, i), css.rfind('{', 0, i), css.rfind('*/', 0, i) + 1) + 1
+                preludes.append(' '.join(css[start:i].split()))
+        return preludes
+
+    def test_the_games_card_is_a_container_on_desktop_only(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, 'static', 'css', 'style.css')) as f:
+            css = f.read()
+        found = [m.start() for m in re.finditer(r'container:\s*ev-card\b', css)]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(self._enclosing(css, found[0]), ['.ev-card', '@media (min-width: 961px)'])
+
+
 if __name__ == '__main__':
     unittest.main()
