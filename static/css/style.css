@@ -618,6 +618,10 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
   background: var(--neutral-soft); color: var(--text); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
 }
 .tab.active .count { background: var(--accent-solid); color: var(--on-solid); }
+/* A count that needs attention keeps its status fill on the chosen tab too: the System page's
+   Readiness tab, blocked in red and degraded in amber, as on the sidebar's link. */
+.tab .count.nav-count-ready-bad { background: var(--bad-solid); color: var(--on-solid); }
+.tab .count.nav-count-ready-warn { background: var(--warn-solid); color: var(--on-solid); }
 @media (max-width: 480px) {
   .tab { padding: 9px 10px 11px; font-size: var(--fs-md); }
 }
@@ -3705,6 +3709,21 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .stat-row {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
   gap: 14px; margin-bottom: 20px;
+}
+/* A row of four numbers (design/standard.md §4.6): four across on a desktop, two by two under
+   1280 and on an upright phone, four across on a phone held sideways. Five visible tiles (the
+   System page with a second disk) sit five across where four would. Home's six keep the
+   auto-fit row above. The five-tile test is inside :where() so it weighs no more than
+   .stat-row.row-4 and the two width rules after it still win. */
+.stat-row.row-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.stat-row.row-4:where(:has(> .mtile:not([hidden]) ~ .mtile:not([hidden]) ~ .mtile:not([hidden]) ~ .mtile:not([hidden]) ~ .mtile:not([hidden]))) {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+@media (max-width: 1279px) {
+  .stat-row.row-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 960px) and (max-height: 500px) {
+  .stat-row.row-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 .mtile {
   background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius);

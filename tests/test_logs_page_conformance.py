@@ -140,7 +140,8 @@ class LogsPageConformanceTests(unittest.TestCase):
         # The heading alone: everything above it includes the CSRF meta tag, whose random
         # token can contain 'None' (dev/changelog/1097).
         h1 = re.findall(r'<h1>(.*?)</h1>', resp.get_data(as_text=True), re.S)
-        self.assertEqual([text_of(h) for h in h1], ['Logs'])
+        # The System page's Logs tab (dev/changelog/1965): the heading is the page's.
+        self.assertEqual([text_of(h) for h in h1], ['System'])
 
     def test_no_log_file_configured_says_so_rather_than_showing_an_empty_page(self):
         """`logging.file` has no default, so an install that never set one renders a page

@@ -83,10 +83,12 @@ class JobsPageConformanceTests(unittest.TestCase):
         self.assertEqual(self.client.get('/jobs').status_code, 200)
 
     def test_page_has_exactly_one_h1(self):
-        """DESIGN.md 3.10."""
+        """DESIGN.md 3.10. The page is the System page's Jobs tab (dev/changelog/1965): the
+        heading is System and the chosen tab names Jobs."""
         h1s = re.findall(r'<h1[^>]*>(.*?)</h1>', self.html, re.S)
         self.assertEqual(len(h1s), 1)
-        self.assertIn('Scheduled Jobs', h1s[0])
+        self.assertTrue(h1s[0].startswith('System '), h1s[0])
+        self.assertRegex(self.html, r'<a class="tab active" href="/jobs" aria-current="page">Jobs</a>')
 
     def test_the_table_is_the_shared_component_in_a_card(self):
         """DESIGN.md 3.2 - the bespoke .jobs-table and .jobs-table-wrap are gone, and the

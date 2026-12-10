@@ -1992,6 +1992,7 @@ NOT_ROW_SCALING = {
     'guide.channel_browser': _REDIRECT + 'old URL, now the Channels hub.',
     'guide.epg_status': _REDIRECT + 'old URL, the EPG Browser is retired (changelog/631).',
     'recordings.new_recording': _REDIRECT + 'manual scheduling is a modal on the TV Guide.',
+    'system.system_page': _REDIRECT + 'the System page opens on its Readiness tab.',
 
     'accounts.new_account': (
         'A blank account form. Renders no collection at all - the only variable-length thing '
@@ -2008,10 +2009,12 @@ NOT_ROW_SCALING = {
         'arrive from /api/logs/history, which is a file tail hard-capped at 5000 lines and '
         'touches no database row.'),
     'system.maintenance': (
-        'Seven cards whose contents all arrive by fetch. The only server-rendered values are '
-        'the backup schedule and the Docker flag, which are config, not measurement.'),
+        'Seven cards whose contents all arrive by fetch, under the System tabs and number row '
+        '(filled by script from the nav-status poll). The only server-rendered values are the '
+        'backup schedule, the Docker flag and the version, which are config, not measurement.'),
     'system.readiness_page': (
-        'The page shell only: the head, its buttons and an empty #rd-content. Every check '
+        'The page shell only: the head, its buttons, the System tabs and number row (both '
+        'filled by script from the nav-status poll) and an empty #rd-content. Every check '
         'and capability arrives from /api/readiness, which counts rows and carries its own '
         'case above (test_readiness_report).'),
     'settings.settings': (

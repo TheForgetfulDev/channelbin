@@ -1,8 +1,9 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_head %}
-{% block title %}Readiness check - ChannelBin{% endblock %}
+{% from "_system_tabs.html" import system_head with context %}
+{% block title %}Readiness - ChannelBin{% endblock %}
 
-{#  The Readiness check (dev/changelog/950, its own page since dev/changelog/1366; built from
+{#  The Readiness check (dev/changelog/950, its own page since dev/changelog/1366, the System
+    page's first tab since dev/changelog/1965; built from
     dev/mockups/40-readiness.html). Everything below the head arrives from /api/readiness,
     drawn by static/js/readiness.js; the three checks that cost a process, a provider
     connection or a real message wait to be asked. #}
@@ -17,8 +18,6 @@
    pill is a `.badge` + `.b-done`/`.b-warn`/`.b-fail`/`.b-abort`/`.b-running`.
    What is left is this page's own arrangement, which no other page has.
    ══════════════════════════════════════════════════════════════════════════ */
-
-.rd-page { margin-top: 0.9rem; }
 
 /* The list container. `.grp-list-compact` (style.css) carries a page-level bottom
    margin this page does not want - deliberately not shared. */
@@ -119,14 +118,14 @@
    Copy report and Run buttons live in the head. #}
 <div id="readiness">
   {% set head_extra %}<span class="badge b-abort" id="rd-head-pill">Checking</span>{% endset %}
-  {% call page_head('Readiness check', extra=head_extra) %}
+  {% call system_head('readiness', extra=head_extra) %}
       {#- Always here: once the four setup steps are done the dashboard banner and the menu
           link are both gone, and this is the way back to the steps (DESIGN.md 16.7). -#}
       <a class="btn btn-sm" href="{{ url_for('setup.get_started') }}">Get started <span class="arw">{{ icon('forward') }}</span></a>
       <button class="btn btn-sm" id="rd-copy">Copy report</button>
       <button class="btn btn-sm btn-primary" id="rd-runall">Run the remaining checks</button>
   {% endcall %}
-  <div class="rd-page" id="rd-content"><p class="rd-intro">Loading...</p></div>
+  <div id="rd-content"><p class="rd-intro">Loading...</p></div>
 </div>
 {% endblock %}
 
