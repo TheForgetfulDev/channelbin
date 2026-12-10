@@ -298,9 +298,6 @@ class OptInTests(unittest.TestCase):
                       # Both its tables; every cell's data-label is checked by
                       # tests/test_ai_mcp_page_conformance.py.
                       'templates/ai_mcp.html',
-                      # One table per category with something in it; every cell's data-label
-                      # is checked by tests/test_iptv_output_arrange_conformance.py.
-                      'templates/iptv_output_arrange.html',
                       'templates/recording_detail.html',
                       'templates/channels/detail.html', 'templates/_account_stats.html',
                       'templates/account_detail.html', 'templates/account_form.html',

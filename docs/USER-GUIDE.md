@@ -568,15 +568,17 @@ included, and each person can have their own. The page's **Connect an IPTV playe
 what to type into the player, each with a Copy button: the server address, username and
 password for an Xtream Codes account, or the M3U playlist and XMLTV guide addresses for a
 player that takes those, for the login picked at its top. Put a channel in the TV Guide and it is in the player at its next
-refresh. The page's **Channels on the output** card counts what players get, what is hidden and
-what cannot play right now.
+refresh. The page's numbers at the top count what players get, what is hidden, and what needs
+attention: channels that cannot play right now or would play from a channel with a low health
+score.
 
-**Channels on the IPTV output**, the card's button, is the list as a player gets it: one row per
-category, in order, each with how many channels it sends and their numbers. Open a row with its
-arrow to see what is in it, or click it to go to the category's own page, where each channel has
-its **On the output** switch (off keeps it from players while it stays in your TV Guide; on again
-and the player gets the same channel it had before), **Preview**, and a menu. The **All**, **Hidden**
-and **Cannot play** chips and the search find channels across every category, sent or not.
+The page's **Channels** tab is the list as a player gets it: one row per category, in order, each
+saying what it is, how many channels it sends and their numbers, and how many cannot play. Click a
+row to go to the category's own page, where each channel has its **On the output** switch (off
+keeps it from players while it stays in your TV Guide; on again and the player gets the same
+channel it had before), **Preview**, and a menu. The search, and the **All**, **Hidden**, **Cannot
+play** and **Low score** chips, find channels across every category, sent or not, and list them
+under their category's row.
 
 **Rename** in a channel's, a channel group's or a category's menu gives it a name for the IPTV
 output only: every player shows that name at its next refresh, while your TV Guide, recordings and
@@ -584,8 +586,9 @@ the rest of ChannelBin keep the real one. ChannelBin's own channels (sports, Up 
 picture-in-picture) keep their names, but their categories can be renamed.
 
 The arrows on a category's row move it one place up or down the list, and **Move to the top** and
-**Move to the bottom** are in its menu; on a phone the arrows are in the menu too. **Sort categories
-by** keeps them in order by name, date added or date changed instead of by hand. On a category's
+**Move to the bottom** are in its menu; on a phone the arrows are in the menu too. **Sort** keeps
+them in order by name, date added or date changed instead of by hand (Manual); pick the one in use
+again to reverse it. On a category's
 page, a channel's arrows move it one place inside its category while the table is sorted by #, and
 **Players get them by** sorts that category's channels for every player: in your IPTV provider's
 order, by name, date added or health score, or by hand. An arrow on a sorted list keeps the order it

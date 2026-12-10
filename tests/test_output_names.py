@@ -278,7 +278,7 @@ class ArrangePageTests(_NamesCase):
         self.assertEqual(status['Yankee'], 'unlisted')
         self.assertIn(f'Not on the output right now: {feed.LEFT_OUT_ACCOUNT}.', page.split('data-name="Yankee"')[1].split('</tr>')[0])
         chip = page.split('data-show="hidden"')[1].split('</button>')[0]
-        self.assertIn('<span class="n">1</span>', chip, 'the Hidden chip counts only what was switched off')
+        self.assertIn('<span class="chip-n">1</span>', chip, 'the Hidden chip counts only what was switched off')
 
     def test_a_unicode_line_break_is_refused(self):
         item_id = self.item(feed.feed_id_for_channel(self.alpha.id)).id

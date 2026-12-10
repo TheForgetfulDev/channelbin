@@ -1,7 +1,7 @@
-"""Channels on the IPTV output's list page script (static/js/iptv-output-arrange.js), driven in
-jsdom over the page as the app rendered it, for Everyone and for one login
-(tests/support/iptv_output_arrange_page.mjs), per mockup 76, dev/changelog/1867. Throwaway temp
-SQLite DB - never the live dvr.db. No dev/docs/BUGS.md entry: a feature.
+"""The IPTV Output page's Channels tab script (static/js/iptv-output-arrange.js, with
+static/js/sort-menu.js), driven in jsdom over the page as the app rendered it, for Everyone and for
+one login (tests/support/iptv_output_arrange_page.mjs), per dev/changelog/1867 and 1980. Throwaway
+temp SQLite DB - never the live dvr.db. No dev/docs/BUGS.md entry: a feature.
 
   python3 -m unittest tests.test_iptv_output_arrange_js
 """
@@ -33,7 +33,7 @@ API = '/api/iptv-output/arrange'
 @unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
 class ArrangeScriptTests(unittest.TestCase):
     """News (Alpha, renamed from "ALPHA | HD"; the category renamed from "US| NEWS"), Sports
-    (Bravo, Charlie off, Echo), ChannelBin (a picture-in-picture channel, off), Locals (made,
+    (Bravo, Charlie off, Echo; Bravo and Echo scoring in the failing band), ChannelBin (a picture-in-picture channel, off), Locals (made,
     empty) and Movies (Delta, which a write path did not record)."""
 
     def setUp(self):
@@ -52,6 +52,7 @@ class ArrangeScriptTests(unittest.TestCase):
                 ch = make_channel(account, name=name, in_guide=True, category_name='Sports')
                 ch.guide_sort_order = n
                 ch.on_output = name != 'Charlie'
+                ch.health_score = None if name == 'Charlie' else 20
             db.session.add(PipChannel(name='Two games', on_output=False))
             db.session.commit()
             output_arrangement.reconcile()
@@ -92,15 +93,20 @@ class ArrangeScriptTests(unittest.TestCase):
     def test_no_script_errors(self):
         self.assertEqual(self.obs['errors'], [])
 
-    def test_a_row_opens_on_what_a_player_is_sent(self):
-        """The server renders every row closed; opened, a row lists what a player is sent, and
-        its headers sort that list (16.10)."""
+    def test_a_chip_lists_what_it_finds_under_its_row(self):
+        """Nothing is listed to start and a row has no expander; Low score lists the channels in
+        the failing band under their category's row, and the list's headers sort it
+        (dev/changelog/1980)."""
         self.assertEqual(self.obs['open_at_start'], [])
-        self.assertEqual(self.obs['open_after_toggle'], ['Sports'])
-        self.assertEqual(self.obs['toggle_expanded'], 'true')
-        self.assertEqual(self.obs['sports_shown'], ['Bravo', 'Echo'], 'Charlie is off, so not sent')
+        self.assertEqual(self.obs['low_rows'], ['Sports'])
+        self.assertEqual(self.obs['open_after_low'], ['Sports'])
+        self.assertEqual(self.obs['sports_shown'], ['Bravo', 'Echo'], 'Charlie has no score, so is not low')
+        self.assertEqual(self.obs['low_found'], '2 channels have a low score.')
         self.assertEqual(self.obs['sports_by_name_desc'], ['Echo', 'Bravo'])
         self.assertEqual(self.obs['sorted_header'], 'name')
+
+    def test_show_in_the_address_opens_the_page_on_its_chip(self):
+        self.assertEqual(self.obs['show_param'], {'active': ['hidden'], 'rows': ['Sports', 'ChannelBin']})
 
     def test_search_and_chips_find_channels_sent_or_not(self):
         self.assertEqual(self.obs['searched_rows'], ['News'], 'the real name finds the renamed channel')
@@ -113,7 +119,8 @@ class ArrangeScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['hidden_items'], ['Charlie'])
         self.assertEqual(self.obs['hidden_found'], '1 channel is hidden.', 'a chip is not a word searched for')
         self.assertTrue(self.obs['cannot_play_disabled'])
-        self.assertEqual(self.obs['open_after_filters'], ['Sports'], 'clearing a filter puts back what was open')
+        self.assertEqual(self.obs['open_after_filters'], [], 'with no search and no chip, nothing is listed')
+        self.assertEqual(self.obs['pressed'], ['true', 'false', 'false', 'false'])
 
     def test_the_arrows_wait_while_rows_are_hidden(self):
         self.assertTrue(self.obs['arrow_waits'])
@@ -129,7 +136,7 @@ class ArrangeScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['up_locals'], [self.post(f"/categories/{i['locals']}/move", {'place': 'after', 'after': i['sports']})])
         self.assertEqual(self.obs['bottom_news'], [self.post(f"/categories/{i['news']}/move", {'place': 'bottom'})])
         self.assertEqual(self.obs['down_sports'], [self.post(f"/categories/{i['sports']}/move", {'place': 'after', 'after': i['channelbin']})])
-        self.assertIn('Sort categories by is Manual now', self.obs['manual_toast'])
+        self.assertIn('Sort is Manual now', self.obs['manual_toast'])
 
     def test_hiding_a_category_asks_first_when_watched(self):
         i = self.obs['ids']
@@ -138,9 +145,22 @@ class ArrangeScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['hide_cancel_posts'], [])
         self.assertTrue(self.obs['hide_cancel_checked'])
 
-    def test_leaving_manual_asks_first(self):
+    def test_sort_is_the_shared_part_with_manual(self):
+        """Manual has no direction and picking it again does nothing; leaving it asks first, and
+        backing out posts nothing (design/standard.md 4.15)."""
+        self.assertEqual(self.obs['sort_words'], 'Manual')
+        self.assertEqual(self.obs['sort_keys'], ['manual', 'name', 'added', 'changed'])
+        self.assertEqual(self.obs['sort_manual_again'], {'posts': [], 'modal': False})
         self.assertTrue(self.obs['sort_confirm'])
+        self.assertEqual(self.obs['sort_cancel_posts'], [])
         self.assertEqual(self.obs['sort_posts'], [self.post('/sort', {'sort': 'changed', 'dir': -1})])
+
+    def test_a_refused_sort_is_drawn_again_once(self):
+        """A refusal draws Sort again from the server's order on a fresh node, so the next pick
+        asks once and posts once, never twice from a second menu on the same node."""
+        self.assertEqual(self.obs['sort_refused'], {'posts': 1, 'toast': 'Refused by the server.'})
+        self.assertEqual(self.obs['sort_again_dialogs'], 1)
+        self.assertEqual(self.obs['sort_after_refusal'], [self.post('/sort', {'sort': 'name', 'dir': 1})])
 
     def test_renaming_a_category_and_a_refusal(self):
         self.assertEqual(self.obs['cat_dialog_title'], 'Rename Sports')

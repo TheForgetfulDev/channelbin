@@ -23,7 +23,7 @@ from . import db
 from .config import MASK_SENTINEL, PROXY_FIX_ARGS, changed_from_default, public_url
 from .health_bands import failing_threshold
 from .database import (FEED_PICTURE_BACK, FEED_PICTURE_CARD, FEED_PICTURE_STOPPED, FEED_PLAY_ENDED, FEED_PLAY_PICTURE, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, Account,
-                       EPGEntry, OutputFeedLogin, OutputFeedPlay, UserPref)
+                       EPGEntry, OutputFeedLogin, OutputFeedPlay, PipChannel, UserPref)
 from .auth import lockout_words, steps_words
 from .fmt_utils import counted, fmt_bytes, fmt_duration, initials, join_labels, length_words
 from .tz_utils import ago, day_label, format_local, get_display_tz, is_24h
@@ -1328,3 +1328,17 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'mode_help': (MODE_HELP[mode] + (LOGIN_MODE_NOTE if output_feed.redirects_some(fcfg) else '')
                       + (PUBLIC_MODE_NOTE if public_relays else '')),
     }
+
+
+def head_context(cfg: dict, listed: int) -> dict:
+    """What the page's header and tab strip draw on a tab that is a page of its own (Channels,
+    templates/iptv_output_arrange.html, design/standard.md 4.5): the output's state for the On
+    chip, and each tab's count as page_context() gives it, in three counting queries rather
+    than the whole page's build. `listed` is the Channels tab's count, which the caller has."""
+    fcfg = output_feed.feed_config(cfg)
+    state = feed_state(fcfg, output_feed.has_login())
+    since = datetime.utcnow() - timedelta(days=output_feed.PLAY_LOG_DAYS)
+    return {'is_on': state == STATE_ON, 'is_off': state == STATE_OFF, 'play_days': output_feed.PLAY_LOG_DAYS,
+            'tab_n': {'logins': OutputFeedLogin.query.count(), 'listed': listed,
+                      'pips': PipChannel.query.count(),
+                      'plays': OutputFeedPlay.query.filter(OutputFeedPlay.at >= since).count()}}

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import page_head, beta_mark, page_about, account_pill, preview_btn, icon_tile, logo_tile, customize_btn %}
+{% from "_iptv_output_parts.html" import output_power, output_lede, output_about, output_tabs %}
 {% from "_macros.html" import field_shell with context %}
 {% block title %}IPTV Output - ChannelBin{% endblock %}
 
@@ -53,17 +54,10 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
 {%- endmacro %}
 
 {% block content %}
-{% set head_extra %}{{ beta_mark('IPTV Output') }} {% if is_on %}<a class="badge b-done tip-plain of-power" href="{{ url_for('iptv_output.page', tab='settings') }}" data-tab-go="settings" data-tip="The IPTV output is on.&#10;Turn it off on the Settings tab.">On</a>{% elif is_off %}<a class="badge b-fail tip-plain of-power" href="{{ url_for('iptv_output.page', tab='settings') }}" data-tab-go="settings" data-tip="The IPTV output is off.&#10;Turn it on here or on the Settings tab.">Off</a>{% else %}<a class="badge b-warn tip-plain of-power" href="{{ url_for('iptv_output.page', tab='logins') }}" data-tab-go="logins" data-tip="The IPTV output is not set up yet.&#10;Add a login on the Logins tab, then turn it on.">Not set up</a>{% endif %}{% endset %}
-{% call page_head('IPTV Output', extra=head_extra, lede='Serve your channels to IPTV players like TiviMate, the way any IPTV provider would.') %}
+{% set head_extra %}{{ beta_mark('IPTV Output') }} {{ output_power(is_on, is_off) }}{% endset %}
+{% call page_head('IPTV Output', extra=head_extra, lede=output_lede()) %}
   {{ customize_btn(id='of-customize', hidden=tab != 'overview', tip='Move a card up or down, to the other column, or hide it. A desktop and a phone each keep their own layout.') }}
-  {% call page_about('IPTV Output') %}
-    <p>An IPTV player (like TiviMate) can connect to ChannelBin as if it were an IPTV provider. Everything it plays still comes from your own IPTV provider. What the player gets is your TV Guide: the same channels and channel groups, with the same listings, ChannelBin's own sports, Up next and picture-in-picture channels, and the channels of any category a search fills, in the order and under the names set on the Channels tab. A group plays as one channel and moves to another of its channels if the one playing dies.</p>
-    <p>Every IPTV player logs in with a login from the Logins tab, yours included. Each login gets every channel on the output or only the ones you choose, and plays from the output's accounts or only the ones you pick. A play on a login goes through ChannelBin, even in redirect or mixed mode, so your IPTV provider's login is never sent to its player, unless you let that login play straight from your provider at home. Its plays count against "IPTV players at once" as well as its own limit.</p>
-    <p>While someone watches, the play uses one connection of one of your IPTV accounts. Switch an account off under Accounts it plays from to keep the output away from it: a channel on it leaves the output, and a group plays from its channels on the other accounts.</p>
-    <p>In mixed mode channel groups, sports channels, Up next channels and every play on a login that does not play straight from your provider go through ChannelBin, and Watching now lists them. Any other channel plays straight from your IPTV provider, so ChannelBin sees it tune in and never sees it stop. In redirect mode an IPTV player on a login that plays straight from your provider is sent to your provider the same way. Either way such a tune-in is under Activity, and ChannelBin cannot take that connection back when a recording needs it: tell recordings to leave a connection alone on the accounts players watch from ("None" to start, so recordings may use every connection; leaving all of them alone means nothing records from that account).</p>
-    <p>Activity lists every play that ended or was refused in the last {{ recent.days }} days, newest first, each with its reason. An IPTV player asks again about every half minute, so a play that keeps being refused is one line with a count. A play cut by a restart of ChannelBin is in the app log and not there.</p>
-    <p>Note: A recording always wins. If ChannelBin needs the connection to your IPTV provider to complete a recording and someone is streaming from that account, the recording takes the connection. A group or sports channel moves to another of its channels that has a connection free, and a channel moves to a copy of its stream on another of your accounts; one with nowhere to go is cut so the recording can run.</p>
-  {% endcall %}
+  {% call page_about('IPTV Output') %}{{ output_about(recent.days) }}{% endcall %}
 {% endcall %}
 
 <div id="of-state" data-state="{{ state }}" data-watching="{{ watching | length }}">
@@ -80,14 +74,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
   {% endif %}
 </div>
 
-<nav class="tabs" id="of-tabs" role="tablist">
-  <button type="button" class="tab{{ ' active' if tab == 'overview' }}" data-tab="overview" role="tab">Overview</button>
-  <button type="button" class="tab{{ ' active' if tab == 'logins' }}" data-tab="logins" role="tab">Logins{% if logins %} <span class="count">{{ logins | length }}</span>{% endif %}</button>
-  <a class="tab" href="{{ url_for('iptv_output.arrange_page') }}">Channels <span class="count">{{ counts.listed }}</span></a>
-  <button type="button" class="tab{{ ' active' if tab == 'pip' }}" data-tab="pip" role="tab">Picture-in-picture{% if pips %} <span class="count">{{ pips | length }}</span>{% endif %}</button>
-  <button type="button" class="tab{{ ' active' if tab == 'activity' }}" data-tab="activity" role="tab">Activity{% if recent.total %} <span class="count">{{ recent.total }}</span>{% endif %}</button>
-  <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab">Settings</button>
-</nav>
+{{ output_tabs(tab, {'logins': logins | length, 'listed': counts.listed, 'pips': pips | length, 'plays': recent.total}, true) }}
 
 <div id="of-customize-slot"></div>
 <div id="of-panels">
@@ -100,7 +87,8 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
     <div class="mtile tip-plain" data-href="{{ url_for('iptv_output.arrange_page') }}" data-tip="{{ 'Players would get' if dormant else 'Players get' }} {{ counts.words.listed }}: your TV Guide, ChannelBin's own sports, Up next and picture-in-picture channels{% if counts.by_search %}, and {{ counts.words.by_search }} from a search{% endif %}.&#10;Hidden: {{ counts.words.hidden }}, off the output or in a hidden category.&#10;Cannot play right now: {{ counts.words.problem }}.">{{ icon_tile('nav-iptv-output', 'blue') }}<div class="m-k">{{ 'Channels it will offer' if dormant else 'Channels on the output' }}</div><div class="m-v">{{ counts.listed }}</div><div class="m-s">{{ counts.categories }} {{ 'category' if counts.categories == 1 else 'categories' }} · {{ counts.hidden }} hidden</div></div>
     <div class="mtile">{{ icon_tile('play', 'green') }}<div class="m-k">Watching now</div><div class="m-v">{{ watching | length }}</div><div class="m-s">{% if redirect %}ChannelBin cannot see every player{% elif mixed %}Through ChannelBin, up to {{ max_viewers }} at once{% elif watching %}Up to {{ max_viewers }} at once{% else %}Nobody is watching{% endif %}</div></div>
     <div class="mtile tip-plain" data-href="{{ url_for('iptv_output.page', tab='activity') }}" data-tip="{% for c in recent.chips if c.key != 'all' %}{{ c.label }}: {{ c.n }}{{ '&#10;' | safe if not loop.last }}{% else %}Nothing yet{% endfor %}">{{ icon_tile('stats', 'violet') }}<div class="m-k">Plays in {{ recent.days }} days</div><div class="m-v">{{ recent.total }}</div>{%- set kinds = recent.chips | rejectattr('key', 'equalto', 'all') | list %}<div class="m-s">{% for c in kinds[:2] %}{{ ' · ' if not loop.first }}{{ c.n }} {{ c.label | lower }}{% else %}None yet{% endfor %}{% if kinds | length > 2 %} · {{ kinds[2:] | sum(attribute='n') }} more{% endif %}</div></div>
-    <div class="mtile{{ ' warn' if attention else '' }} tip-plain" data-href="{{ url_for('iptv_output.arrange_page') }}" data-tip="Channels players get that cannot play right now, or that would play from a channel whose health score is in the failing band.">{{ icon_tile('warning', 'amber') }}<div class="m-k">Needs attention</div><div class="m-v">{{ attention }}</div><div class="m-s">{% if attention %}{{ counts.problem }} can't play · {{ counts.low_score }} low score{% else %}Every channel can play{% endif %}</div></div>
+    {#- It opens the Channels tab on the chip that finds what it counts, Cannot play first. #}
+    <div class="mtile{{ ' warn' if attention else '' }} tip-plain" data-href="{{ url_for('iptv_output.arrange_page', show='problem' if counts.problem else 'low' if counts.low_score else none) }}" data-tip="Channels players get that cannot play right now, or that would play from a channel whose health score is in the failing band.">{{ icon_tile('warning', 'amber') }}<div class="m-k">Needs attention</div><div class="m-v">{{ attention }}</div><div class="m-s">{% if attention %}{{ counts.problem }} can't play · {{ counts.low_score }} low score{% else %}Every channel can play{% endif %}</div></div>
   </div>
 
   {%- set cards = {} %}

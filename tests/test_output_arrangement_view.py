@@ -80,6 +80,14 @@ class StatusTests(_Case):
         self.assertEqual(items['Alpha']['status'], 'problem')
         self.assertTrue(items['Alpha']['plays']['warn'])
         self.assertEqual(cats[self.news]['health'], 'st-warn')
+        # The row says how many, where the old row's amber edge only said that some cannot play.
+        self.assertEqual(cats[self.news]['problems'], 1)
+        self.assertEqual(self.cats()[self.news]['problems'], 0, 'unblocked, it plays')
+        with mock.patch('app.channel_groups.blocked_account_ids_now', return_value=frozenset({self.account.id})):
+            db.session.remove()
+            page = self.t.client.get('/iptv-output/arrange').get_data(as_text=True)
+        row = page.split(f'data-cat="{self.news}"')[1].split('<div class="oa-catrow"')[0]
+        self.assertRegex(row, r'<div class="row-note warn"><span class="tip-plain"[^>]*>.*?1 can\'t play</span></div>')
 
     def test_a_channel_the_output_does_not_play_from(self):
         other = make_account('Other')
@@ -115,8 +123,9 @@ class CategoryRowTests(_Case):
 
     def test_the_line_over_the_list_and_the_chips(self):
         ctx = self.ctx()
-        self.assertEqual(ctx['line'], '2 categories and 2 channels, in the order a player gets them')
-        self.assertEqual({k: ctx['counts'][k] for k in ('all', 'hidden', 'problem')}, {'all': 3, 'hidden': 1, 'problem': 0})
+        self.assertEqual(ctx['band'], {'name': 'In the order a player gets them', 'n': '2 categories · 2 channels'})
+        self.assertEqual({k: ctx['counts'][k] for k in ('all', 'hidden', 'problem', 'low_score')},
+                         {'all': 3, 'hidden': 1, 'problem': 0, 'low_score': 0})
 
 
 class OutputCardTests(_Case):

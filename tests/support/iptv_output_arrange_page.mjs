@@ -11,7 +11,7 @@ import { fakeLayout } from './jsdom_layout.mjs';
 const [, , DIR, REPO] = process.argv;
 const EVERYONE = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const LOGIN = fs.readFileSync(`${DIR}/login.html`, 'utf8');
-const JS = ['util.js', 'iptv-output-arrange.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const JS = ['util.js', 'sort-menu.js', 'iptv-output-arrange.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 const errors = [];
@@ -38,15 +38,14 @@ w.fetch = (url, opts = {}) => {
   return json(200, { success: true, name: body && body.name ? body.name : 'Real', renamed: !!(body && body.name),
                      category: 'News', manual: false, cut: 0, ...ANSWER });
 };
-w.eval(JS[0]);
-w.eval(JS[1]);
+JS.forEach((js) => w.eval(js));
 
 const click = async (el) => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await wait(); };
 const change = async (el) => { el.dispatchEvent(new w.Event('change', { bubbles: true })); await wait(40); };
 const type = (el, value) => { el.value = value; el.dispatchEvent(new w.Event('input', { bubbles: true })); };
 const rows = () => Array.from(d.querySelectorAll('#oa-list .oa-catrow'));
 const row = (name) => d.querySelector(`#oa-list .oa-catrow[data-name="${name}"]`);
-const openRows = () => rows().filter((r) => !r.querySelector('.grp-detail')?.hidden && r.querySelector('.grp-detail')).map((r) => r.dataset.name);
+const openRows = () => rows().filter((r) => r.querySelector('.oa-hits') && !r.querySelector('.oa-hits').hidden).map((r) => r.dataset.name);
 const shownRows = () => rows().filter((r) => !r.hidden).map((r) => r.dataset.name);
 const shownItems = (name) => Array.from(row(name).querySelectorAll('tbody tr')).filter((tr) => !tr.hidden).map((tr) => tr.dataset.name);
 const modal = () => d.querySelector('.modal');
@@ -57,17 +56,19 @@ const toast = () => (d.getElementById('app-toast') || { textContent: '' }).textC
 const clearToast = () => { if (d.getElementById('app-toast')) d.getElementById('app-toast').textContent = ''; };
 const out = { errors };
 
-/* Closed to start; the arrow opens a row on what a player is sent, the first of them. */
+/* Nothing listed to start; Low score lists what it finds under each row, and its headers sort
+   that list, again reversing. */
 out.open_at_start = openRows();
-await click(row('Sports').querySelector('[data-act="toggle"]'));
-out.open_after_toggle = openRows();
-out.toggle_expanded = row('Sports').querySelector('.grp-expand').getAttribute('aria-expanded');
+await click(d.querySelector('[data-show="low"]'));
+out.low_rows = shownRows();
+out.open_after_low = openRows();
 out.sports_shown = shownItems('Sports');
-/* Its headers sort it; again reverses. */
+out.low_found = row('Sports').querySelector('.oa-found').textContent.trim();
 await click(row('Sports').querySelector('th[data-k="name"]'));
 await click(row('Sports').querySelector('th[data-k="name"]'));
 out.sports_by_name_desc = shownItems('Sports');
 out.sorted_header = row('Sports').querySelector('th.sorted').dataset.k;
+await click(d.querySelector('[data-show="all"]'));
 
 /* A search finds channels across every row, sent or not, and opens the rows they are in. */
 const q = d.getElementById('oa-q');
@@ -93,12 +94,13 @@ out.arrow_waits = row('Sports').querySelector('[data-act="cat-up"]').disabled;
 out.arrow_wait_tip = row('Sports').querySelector('[data-act="cat-up"]').dataset.tip;
 await click(d.querySelector('[data-show="all"]'));
 out.open_after_filters = openRows();
+out.pressed = Array.from(d.querySelectorAll('#oa-chips .chip')).map((c) => c.getAttribute('aria-pressed'));
 out.arrow_back = row('Sports').querySelector('[data-act="cat-up"]').disabled;
 
 /* An arrow moves a category exactly one place, sent or not. */
 const arrow = async (name, act) => {
   const m = requests.length;
-  await click(row(name).querySelector(`.grp-actions > [data-act="${act}"], .menu [data-act="${act}"]`));
+  await click(row(name).querySelector(`.row-acts > [data-act="${act}"], .menu [data-act="${act}"]`));
   await wait(40);
   return posts(m);
 };
@@ -130,15 +132,37 @@ await wait(40);
 out.hide_cancel_posts = posts(mark);
 out.hide_cancel_checked = row('News').querySelector('[data-act="cat-shown"]').checked;
 
-/* Sort categories by: leaving Manual asks first, then posts the key and its direction. */
+/* Sort: the shared part with Manual. Manual again changes nothing; leaving it asks first, and
+   backing out posts nothing; then it posts the key and the way it starts. */
+out.sort_words = d.getElementById('oa-sort-btn').textContent.replace(/\s+/g, ' ').trim();
+out.sort_keys = Array.from(d.querySelectorAll('#oa-sort-menu [data-sort-key]')).map((b) => b.dataset.sortKey);
 mark = requests.length;
-const sort = d.getElementById('oa-sort');
-sort.value = 'changed';
-await change(sort);
+await click(d.querySelector('#oa-sort-menu [data-sort-key="manual"]'));
+out.sort_manual_again = { posts: posts(mark), modal: Boolean(modal()) };
+await click(d.querySelector('#oa-sort-menu [data-sort-key="changed"]'));
 out.sort_confirm = Boolean(modal());
+await click(modalButton('Cancel'));
+await wait(40);
+out.sort_cancel_posts = posts(mark);
+await click(d.querySelector('#oa-sort-menu [data-sort-key="changed"]'));
 await click(modalButton('Sort them'));
 await wait(40);
 out.sort_posts = posts(mark);
+/* A refused sort draws Sort again from the server, once: the next pick asks once and posts once. */
+REFUSE.add('/api/iptv-output/arrange/sort');
+clearToast();
+mark = requests.length;
+await click(d.querySelector('#oa-sort-menu [data-sort-key="name"]'));
+await click(modalButton('Sort them'));
+await wait(40);
+out.sort_refused = { posts: posts(mark).length, toast: toast() };
+REFUSE.clear();
+mark = requests.length;
+await click(d.querySelector('#oa-sort-menu [data-sort-key="name"]'));
+out.sort_again_dialogs = d.querySelectorAll('.modal').length;
+await click(modalButton('Sort them'));
+await wait(40);
+out.sort_after_refusal = posts(mark);
 
 /* Renaming a category, and a refusal keeps the dialog open with the server's words. */
 mark = requests.length;
@@ -196,7 +220,7 @@ await click(row('Games').querySelector('[data-act="cat-hide"]'));
 await click(row('Locals').querySelector('[data-act="cat-delete"]'));
 out.login_blocked = { posts: posts(mark), toast: toast(), modal: Boolean(modal()) };
 mark = requests.length;
-await click(row('News').querySelector('.grp-actions > [data-act="cat-down"]'));
+await click(row('News').querySelector('.row-acts > [data-act="cat-down"]'));
 await wait(40);
 out.login_move = posts(mark);
 mark = requests.length;
@@ -205,5 +229,19 @@ out.back_all_confirm = Boolean(modal());
 await click(modalButton('Put everything back'));
 await wait(40);
 out.back_all = posts(mark);
+
+/* ?show= opens the page on that chip: the IPTV Output page's Needs attention number links so. */
+const dom2 = new JSDOM(EVERYONE, { runScripts: 'outside-only', pretendToBeVisual: true,
+                                   url: 'http://localhost:5000/iptv-output/arrange?show=hidden', virtualConsole: vc });
+fakeLayout(dom2.window);
+dom2.window.scrollTo = () => {};
+dom2.window.fetch = w.fetch;
+JS.forEach((js) => dom2.window.eval(js));
+await wait();
+const d2 = dom2.window.document;
+out.show_param = {
+  active: Array.from(d2.querySelectorAll('#oa-chips .chip.active')).map((c) => c.dataset.show),
+  rows: Array.from(d2.querySelectorAll('#oa-list .oa-catrow')).filter((r) => !r.hidden).map((r) => r.dataset.name),
+};
 
 console.log(JSON.stringify(out));

@@ -60,6 +60,38 @@ s.set('date');
 out.afterSetDate = { state: s.get(), btn: btnText() };
 out.changes = changes;
 
+/* Manual: a key with no direction, and a list that asks before leaving it. A button and menu of
+   its own, so the first sorter's listener hears none of it. */
+d.getElementById('tiles').insertAdjacentHTML('beforebegin',
+  '<div class="menu-wrap"><button id="btn2" data-menu>Sort</button><div class="menu" id="menu2"></div></div>');
+w.__asked = [];
+w.__answer = false;
+w.__manualChanges = [];
+run(`window.__manual = createSortMenu({
+  btnEl: document.getElementById('btn2'), menuEl: document.getElementById('menu2'),
+  keys: [{ k: 'manual', label: 'Manual', fixed: true },
+         { k: 'name', label: 'Name', start: 1, up: 'A to Z', down: 'Z to A' }],
+  state: { k: 'manual', dir: 1 },
+  beforeChange: (next, was) => { window.__asked.push([next, was]); return Promise.resolve(window.__answer); },
+  onChange: (st) => window.__manualChanges.push(st),
+});`);
+const m = w.__manual;
+const settle = () => new Promise((r) => setTimeout(r, 5));
+const btn2 = () => d.getElementById('btn2').textContent.replace(/\s+/g, ' ').trim();
+out.manual = { btn: btn2(), icon: d.getElementById('btn2').querySelector('[data-icon]').dataset.icon,
+               dirs: Array.from(d.querySelectorAll('#menu2 [data-sort-key]')).map((b) => (b.querySelector('.sort-dir') || { textContent: '' }).textContent),
+               note: !!d.querySelector('#menu2 .pop-note') };
+m.set('manual');
+await settle();
+out.manualAgain = { asked: w.__asked.length, changes: w.__manualChanges.length };
+click(d.querySelector('#menu2 [data-sort-key="name"]'));
+await settle();
+out.refused = { state: m.get(), btn: btn2(), asked: JSON.parse(JSON.stringify(w.__asked)) };
+w.__answer = true;
+click(d.querySelector('#menu2 [data-sort-key="name"]'));
+await settle();
+out.agreed = { state: m.get(), btn: btn2(), changes: w.__manualChanges };
+
 run(`document.getElementById('tiles').innerHTML =
   logoTile('/api/channels/1/logo?v=1', 'FOX') + logoTile('', 'NBC', 'xs') + logoTile(null, '<b>');`);
 const tiles = Array.from(d.querySelectorAll('#tiles .logo-tile'));

@@ -1652,25 +1652,10 @@ html.wide { --page-max: none; }
   padding: 0.7rem 0.85rem; text-decoration: none; color: inherit; cursor: pointer;
 }
 .grp-row:hover { text-decoration: none; }
-.grp-name { font-weight: 600; font-size: var(--fs-base); letter-spacing: -.01em; }
-.grp-meta { font-size: var(--fs-sm); color: var(--text-muted); }
 .grp-detail { padding: 0.35rem 0.85rem 0.7rem; border-top: 1px solid var(--border-soft); background: var(--bg0); }
-.grp-kind { font-size: var(--fs-lg); flex-shrink: 0; }
-.grp-actions { margin-left: auto; display: flex; align-items: center; gap: .4rem; position: relative; }
 
 .sec-note { font-size: var(--fs-sm); color: var(--text-faint); font-weight: 400; text-transform: none; letter-spacing: 0; }
 
-/* The table inside an opened row (the IPTV output's category preview). */
-.grp-mtable { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
-.grp-mtable th {
-  text-align: left; font-size: var(--fs-xs); font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
-  color: var(--text-faint); padding: 9px 12px 7px; border-bottom: 1px solid var(--border-soft); white-space: nowrap;
-}
-.grp-mtable td { padding: 8px 12px; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
-.grp-mtable tr:hover td { background: var(--bg2); }
-.grp-mtable tr:last-child td { border-bottom: none; }
-.grp-mnote { font-size: var(--fs-md); color: var(--text-muted); line-height: 1.5; padding: .45rem .25rem .6rem; }
-.grp-mnote a { cursor: pointer; }
 
 /* ── Secret field with in-field reveal (eyeball) ──────────────
    A masked secret <input> (renders MASK_SENTINEL) plus an overlaid eyeball button that
@@ -1754,10 +1739,10 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .tbl th.num { text-align: right; }
 /* A sortable column header, on every table that has one - `.tbl`, and the group page's two
    tables that predate it. One rule set rather than a copy per table (dev/changelog/1029). */
-.tbl th.sortable, .gd-table th.sortable, .grp-mtable th.sortable { cursor: pointer; user-select: none; }
-.tbl th.sortable:hover, .gd-table th.sortable:hover, .grp-mtable th.sortable:hover { color: var(--text-muted); }
-.tbl th.sorted, .gd-table th.sorted, .grp-mtable th.sorted { color: var(--accent-text); }
-.tbl th .arr, .gd-table th .arr, .grp-mtable th .arr { font-size: var(--fs-xs); }
+.tbl th.sortable, .gd-table th.sortable { cursor: pointer; user-select: none; }
+.tbl th.sortable:hover, .gd-table th.sortable:hover { color: var(--text-muted); }
+.tbl th.sorted, .gd-table th.sorted { color: var(--accent-text); }
+.tbl th .arr, .gd-table th .arr { font-size: var(--fs-xs); }
 /* format-plan.js::formatPlanTable - the winning bucket for the active auto-select strategy. */
 .fp-winner td { background: var(--accent-soft); }
 /* A bucket no strategy can pick, because the group records from none of its channels.
@@ -5145,37 +5130,27 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .of-plays .ch-pill:first-child { margin-left: 0; }
 .of-pager { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
-/* Channels on the IPTV output (templates/iptv_output_arrange.html, mockup 76, dev/changelog/1867).
-   A category is a row of the Channel Groups list (.grp-list-compact, .grp-item, .grp-summary,
-   .grp-expand, .grp-row, .grp-kind, .grp-name, .grp-meta, .grp-actions, .grp-detail, .grp-mnote,
-   .grp-mtable, .sec-head). What these add: the search taking
-   the room its words need with the login picker at the toolbar's right edge, and the chips on a
-   row of their own under the toolbar (in it they pushed Arranging for onto a second line at
-   1440). */
-.oa-tools .search-wrap { flex: 1 1 20rem; max-width: 20rem; }
-.oa-tools .search-wrap .search { width: 100%; }
-.oa-tools > .oa-for { margin-left: auto; }
-.oa-chips { margin: -4px 0 12px; }
-/* A sort setting: its key and the button that names and flips its direction, kept together. */
+/* The IPTV Output page's Channels tab (templates/iptv_output_arrange.html, dev/changelog/1980): a
+   category is a band row (4.9) whose lead is its kind's icon tile, with its one badge in a column
+   of its own on a desktop and under its words on a phone. A category no player is sent is the
+   quieter .of-off row. What a search or a chip finds in a category is listed under its row, a
+   table that is the phone card on a phone (4.10), set in under the category's words. */
+@media (min-width: 961px) {
+  .oa-catrow > .band-row { grid-template-columns: 36px minmax(0, 1fr) 180px auto; }
+  .oa-catrow > .band-row > .row-chips { grid-column: 3; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; min-width: 0; }
+}
+.band + .oa-catrow > .band-row { border-top: none; }
+/* Set in by the lead and its gap, so with a cell's own 18px the numbers line up under the name. */
+.oa-hits { padding: 2px 0 14px 52px; }
+.oa-hits > .card-note { margin: 0 0 8px; padding: 0 18px; }
+.oa-prev td.oa-num { width: 1%; white-space: nowrap; font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.oa-prev td.oa-kind { color: var(--text-muted); }
+.oa-real { color: var(--text-faint); font-size: var(--fs-sm); }
+/* A category page's "Players get them by" (iptv_output_category.html, until its rebuild): its key
+   and the button that names and flips its direction, kept together. */
 .oa-order { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .oa-order select.form-control { min-width: 9rem; }
 .oa-dir { height: var(--ctl-h); white-space: nowrap; }
-/* A category no player is sent (hidden, or nothing in it on the output) sits back from the rest:
-   the page's own darker background, a dashed edge, no lift, and its icon, name and counts dimmed
-   the way an off row is. Its switch, arrows and menu stay at full strength. */
-.oa-catrow[data-sent="0"] { background: var(--bg0); border-style: dashed; border-color: var(--border); box-shadow: none; }
-.oa-catrow[data-sent="0"]:hover { background: var(--bg1); }
-.oa-catrow[data-sent="0"] :is(.grp-kind, .grp-name) { opacity: .45; }
-.oa-catrow[data-sent="0"] .oa-rowsub { opacity: .7; }
-/* The counts and the one badge: in line on a desktop, a line of their own under the name on a
-   phone, so every row there is the same two lines whatever its name's length. */
-.oa-rowsub { display: contents; }
-.oa-catsw { margin-right: 6px; }
-/* An opened category's view-only table: the number mono and narrow, a renamed channel's real
-   name under the name a player gets. */
-.oa-prev .oa-num { width: 1%; white-space: nowrap; font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-muted); }
-.oa-prev .oa-real { display: block; font-size: var(--fs-sm); color: var(--text-faint); margin-top: 2px; }
-.oa-none { padding: .2rem .25rem .4rem; }
 /* "Arranging for": Everyone or one login (16.6, dev/changelog/1804). */
 .oa-for { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--fs-md); }
 .oa-for select.form-control { width: auto; min-width: 11rem; height: var(--ctl-h); }
@@ -5313,17 +5288,12 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .of-conn { flex-wrap: wrap; gap: 4px 10px; }
   .of-conn .k { flex-basis: 100%; }
   .of-num, .of-sw { width: auto; }
-  /* A category's row on a phone: its switch and arrows are in its menu, which is a thumb-sized
-     target, and its counts go under its name. */
-  .oa-catrow .oa-arrow, .oa-catrow .oa-catsw { display: none; }
-  .oa-catrow .grp-row { flex-wrap: wrap; row-gap: 2px; }
-  .oa-catrow .grp-name { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .oa-catrow .oa-rowsub { order: 5; flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-left: 24px; }
-  .oa-catrow .grp-actions .btn-icon { padding: 8px 10px; }
+  /* A category's found channels on a phone: the cards take the card's width. */
+  .oa-hits { padding: 0 0 10px; }
+  .oa-hits > .card-note { padding: 0 14px; }
   /* The login picker takes the bar's width, so a long login name is not cut. */
   .oa-for { width: 100%; }
   .oa-for select.form-control { flex: 1 1 auto; min-width: 0; }
-  .oa-tools .search-wrap { max-width: none; }
   /* The notice's button goes under its sentence, which had a word or two to a line beside it. */
   .of-addr { flex-direction: column; }
 }

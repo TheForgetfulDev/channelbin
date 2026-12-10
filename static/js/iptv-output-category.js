@@ -886,7 +886,7 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
     }
   }
 
-  const catMoved = (done, end) => `${done.manual ? 'Sort categories by is Manual now, starting from the order it showed. ' : ''}`
+  const catMoved = (done, end) => `${done.manual ? "The categories' Sort is Manual now, starting from the order it showed. " : ''}`
     + `${cat().name} is at the ${end} of the list.${onlyFor()}`;
 
   const putBack = (what, id, said) => saved(`/api/iptv-output/arrange/logins/${loginId()}/back`, { what, id }, said);
