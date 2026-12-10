@@ -14,16 +14,6 @@
     stays the one renderer. #}
 
 {% block content %}
-{#- A page of On your IPTV output (mockup 57): Prev and Next are links, so a new tab opens that
-    page, and stay in place greyed at either end. sports.js swaps only the card. -#}
-{% macro pager(p, kind) %}{% if p %}
-<div class="test-history-pagination sp-pager">
-  {% if p.prev %}<a class="btn btn-sm sp-prev" href="{{ p.prev }}" data-pager="{{ kind }}">{{ icon('back') }} Prev</a>{% else %}<button class="btn btn-sm sp-prev" type="button" disabled>{{ icon('back') }} Prev</button>{% endif %}
-  <span class="text-muted small sp-pager-n">{{ p.text }}</span>
-  {% if p.next %}<a class="btn btn-sm sp-next" href="{{ p.next }}" data-pager="{{ kind }}">Next {{ icon('forward') }}</a>{% else %}<button class="btn btn-sm sp-next" type="button" disabled>Next {{ icon('forward') }}</button>{% endif %}
-</div>
-{% endif %}{% endmacro %}
-
 <div id="sp-head" data-league="{{ league.id }}" data-dialog="{{ dialog | tojson | forceescape }}">
 {% set head_title %}{{ league_mark(mark, 'xl') }}<span>{{ league.name }}</span>{% endset %}
 {% set head_extra %}{{ beta_mark('Sports') }} <span class="badge {{ badge }} tip-plain" data-tip="{{ tip }}">{{ label }}</span>{% endset %}
@@ -58,10 +48,21 @@
     their last health check. Record a {{ one }} from its row, or open its menu for its listings, the
     channel a recording would use, a health check of its channels and a channel group made from them.</p>
     <ul>
-      <li><strong>Teams on the output</strong>: the sports channels this league gets on your IPTV output.</li>
+      <li><strong>Teams on the output</strong>: the sports channels this league gets on your IPTV output, one for a team
+      or numbered channels that carry every {{ one }} in the league. Each has a guide of its {{ many }} from TheSportsDB
+      and plays the {{ one }} from the same one of your channels a recording of it would use, from a little before its
+      listing starts to a while after it ends, so tuning in early or to a {{ one }} running long still finds it on (how
+      long is in the IPTV output's settings). They are for watching: they are not in the TV Guide and nothing records
+      from them. Up next is ChannelBin's own picture of the coming {{ many }} and where each is on.</li>
       <li><strong>Settings</strong>: which time a {{ one }} goes by, which channels are checked before it, and the quality it is recorded and played at.</li>
-      <li><strong>Guide matching</strong>: the names, categories and words ChannelBin reads your guide's listings by.</li>
-      <li><strong>Update log</strong>: what ChannelBin last asked TheSportsDB for, and what came back.</li>
+      <li><strong>Guide matching</strong>: ChannelBin finds this league's {{ many }} in your guide by reading each
+      listing's title for a name for the league and, for {{ a_teamed }}, the names of both teams. When a listing has
+      both, it counts as that {{ one }}. Here are those names, the categories that count as the league, and the words
+      and lengths that keep a listing out.</li>
+      <li><strong>Update log</strong>: ChannelBin keeps the schedule current with a few calls to TheSportsDB a day, each
+      asking for about a week of {{ many }}, which TheSportsDB calls a round. {{ a_one | capitalize }} a rule or Record
+      is recording, or a sports channel is playing, is also asked for every 30 minutes from 2 hours before it until it
+      ends, so a change made during it is seen. The log shows what it asked for and what came back.</li>
     </ul>
     <p>The list of leagues goes to another league, or to every league at once, and keeps the order you sort it in.
     Customize this page arranges the {{ many }} tab's cards, the same for every league.</p>
@@ -247,181 +248,232 @@
 </div>
 
 <div data-tab-panel="teams"{{ ' hidden' if tab != 'teams' }}>
-  <div class="card" id="sp-feed">
-    <div class="card-head"><h2>On your IPTV output</h2></div>
-    <div class="card-body">
-      <p class="card-note">ChannelBin can serve its own sports channels to your IPTV player through the IPTV output: one for a team, or numbered channels that carry every {{ one }} in the league. Each has a guide of its {{ many }} from TheSportsDB and plays the {{ one }} from the same one of your channels a recording of it would use, from a little before its listing starts to a while after it ends, so tuning in early or to a {{ one }} running long still finds it on. How long before and after is in the IPTV output's settings. They are for watching: they are not in the TV Guide and nothing records from them. Its Up next channel is ChannelBin's own picture of the coming {{ many }} and where each is on. There is one for everything you follow too, on the <a href="{{ url_for('iptv_output.page') }}">IPTV Output</a> page.</p>
-      {% if not feed.feed_on %}
-      <div class="notice notice-info"><div><strong>The IPTV output is off.</strong> What you switch on here is saved, and appears in your IPTV player once the output is turned on, on the <a href="{{ url_for('iptv_output.page') }}">IPTV Output</a> page.</div></div>
-      {% endif %}
-      {% if not feed.followed %}
-      <p class="card-note">Follow this league, or a team in it, to give it a channel.</p>
-      {% elif not feed.whole and not feed.teams %}
-      <p class="card-note">Nothing here to give a channel yet.</p>
-      {% else %}
-      {% for sentence in feed.moved %}
-      <div class="notice notice-warn"><div><strong>Changed channel.</strong> {{ sentence }}</div></div>
-      {% endfor %}
-      {% if feed.filterable %}
-      <div class="sp-feed-tools">
-        <div class="search-wrap{{ ' has-text' if feed.q else '' }}" id="sp-feed-wrap">
-          <input type="search" class="search" id="sp-feed-q" value="{{ feed.q }}" maxlength="120" placeholder="Filter by team" aria-label="Filter the channels by team" autocomplete="off">
-          <button class="search-clear" id="sp-feed-clear" type="button" aria-label="Clear the filter">{{ icon('close') }}</button>
-        </div>
-      </div>
-      {% endif %}
-      <div id="sp-feed-list">
-      {% if feed.show_up_next or feed.show_league or feed.page_teams %}
-      <div class="table-scroll">
-        <table class="tbl tbl-cards rl-tbl">
-          <thead><tr><th>Channel</th><th>What it carries</th><th>On the output</th><th></th></tr></thead>
-          <tbody>
-            {% if feed.show_up_next %}
-            <tr>
-              <td data-label="Channel" class="rl-prog"><span class="t">{{ feed.up_next_name }}</span></td>
-              <td data-label="What it carries" class="rl-prog">ChannelBin's own picture of the coming {{ many }}: when each one is and where it is on, a new page every 10 seconds.<span class="s">It plays no stream from your IPTV provider.</span></td>
-              <td data-label="On the output"><label class="switch"><input type="checkbox" data-act="up-next" data-league="{{ league.id }}" aria-label="{{ feed.up_next_name }} on the IPTV output"{{ ' checked' if feed.up_next_on else '' }}><span class="knob"></span></label></td>
-              <td data-label="" class="sp-kebab">{{ preview_btn(feed.up_next_name, feed=feed.up_next_feed_id, why='' if feed.up_next_feed_id is not none else 'Switch it on once to preview it.') }}</td>
-            </tr>
-            {% endif %}
-            {% if feed.show_league %}
-            <tr>
-              <td data-label="Channel" class="rl-prog"><span class="t">{{ league.name }} 1{% if feed.numbered > 1 %} to {{ league.name }} {{ feed.numbered }}{% endif %}</span></td>
-              <td data-label="What it carries" class="rl-prog">Every {{ one }} in the league, one per channel per day, so tuning in late or early never gets the {{ one }} before or after it.<span class="s">A {{ one }} keeps its channel once your IPTV player's guide lists it.</span></td>
-              <td data-label="On the output"><label class="switch"><input type="checkbox" data-act="feed-channel" data-team="0" aria-label="{{ league.name }} league channels on the IPTV output"{{ ' checked' if feed.league_on else '' }}><span class="knob"></span></label></td>
-              <td data-label="" class="sp-kebab">
-                {%- if feed.numbered_feeds | length > 1 %}<span class="menu-wrap"><button class="btn btn-sm" data-menu>{{ icon('preview') }}Preview {{ icon('dropdown') }}</button>
-                <div class="menu pop-left">{% for n in feed.numbered_feeds %}{{ preview_btn(n.name, feed=n.feed_id, menu=true, label=n.name) }}{% endfor %}</div></span>
-                {%- elif feed.numbered_feeds %}{{ preview_btn(feed.numbered_feeds[0].name, feed=feed.numbered_feeds[0].feed_id) }}
-                {%- else %}{{ preview_btn(league.name, feed=0, why=('No ' ~ one ~ ' has been given a numbered channel yet, so there is nothing to preview.') if feed.league_on else 'Switch the league channels on to preview them.') }}{% endif %}</td>
-            </tr>
-            {% endif %}
-            {% for t in feed.page_teams %}
-            <tr>
-              <td data-label="Channel" class="rl-prog"><span class="t">{{ t.name }}</span></td>
-              <td data-label="What it carries" class="rl-prog">Every {{ t.name }} {{ one }}.</td>
-              <td data-label="On the output"><label class="switch"><input type="checkbox" data-act="feed-channel" data-team="{{ t.id }}" aria-label="{{ t.name }} on the IPTV output"{{ ' checked' if t.on else '' }}><span class="knob"></span></label></td>
-              <td data-label="" class="sp-kebab">{{ preview_btn(t.name, feed=t.feed_id or 0, why='' if t.feed_id else 'Switch it on to preview it.') }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {{ pager(feed.pager, 'feed') }}
-      {% else %}
-      <p class="card-note">Nothing here for that filter.</p>
-      {% endif %}
-      </div>
-      {% endif %}
+{#- The channels this league gets on the IPTV output (design/standard.md 4.8, 4.11): one card, its
+    rows a table that is the phone card under 960px. A long list shows its first PAGE_SIZE teams,
+    then a row that shows the rest (?feed_every=), and a filter by team once there are that many. -#}
+<section class="card band-list" id="sp-feed">
+  <div class="card-head">
+    <h2>{{ icon_tile('nav-iptv-output', 'blue') }}On your IPTV output{% if feed.followed and (feed.whole or feed.teams) %} <span class="cnt">{{ (1 if feed.followed else 0) + (1 if feed.whole else 0) + feed.teams | length }}</span>{% endif %}</h2>
+    {%- if picked_teams and can_change_teams %}
+    <div class="card-head-actions"><button type="button" class="btn btn-sm" data-act="teams">{{ icon('add') }}Add a team</button></div>
+    {%- endif %}
+    <p class="card-note">The channels this league gets on the output. A team's channel plays its {{ one }} whichever of your channels carries it.</p>
+  </div>
+  {%- if not feed.feed_on %}
+  <div class="notice notice-info"><div><strong>The IPTV output is off.</strong> What you switch on here is saved, and appears in your IPTV player once the output is turned on, on the <a href="{{ url_for('iptv_output.page') }}">IPTV Output</a> page.</div></div>
+  {%- endif %}
+  {%- if not feed.followed %}
+  <div class="empty-state">{{ icon_tile('nav-iptv-output', 'blue') }}<p><strong>Nothing on the output yet</strong></p><p class="text-muted small">Follow this league, or a team in it, to give it a channel.</p></div>
+  {%- elif not feed.whole and not feed.teams %}
+  <div class="empty-state">{{ icon_tile('nav-iptv-output', 'blue') }}<p><strong>Nothing here to give a channel yet</strong></p><p class="text-muted small">A team you follow gets a channel here.</p></div>
+  {%- else %}
+  {%- for sentence in feed.moved %}
+  <div class="notice notice-warn"><div><strong>Changed channel.</strong> {{ sentence }}</div></div>
+  {%- endfor %}
+  {%- if feed.filterable %}
+  <div class="toolbar list-bar">
+    <div class="search-wrap{{ ' has-text' if feed.q else '' }}" id="sp-feed-wrap">
+      <input type="search" class="search" id="sp-feed-q" value="{{ feed.q }}" maxlength="120" placeholder="Find a team" aria-label="Find a team's channel" autocomplete="off">
+      <button class="search-clear" id="sp-feed-clear" type="button" aria-label="Clear the search">{{ icon('close') }}</button>
     </div>
   </div>
+  {%- endif %}
+  <div id="sp-feed-list">
+  {%- if feed.show_up_next or feed.show_league or feed.page_teams %}
+  <div class="table-scroll">
+    <table class="tbl pcard feed-tbl">
+      <thead><tr><th>Channel</th><th>What it carries</th><th>On the output</th><th>Preview</th></tr></thead>
+      <tbody>
+        {%- if feed.show_up_next %}
+        {%- set carries %}ChannelBin's own picture of the coming {{ many }}: when each one is and where it is on, a new page every 10 seconds.{% endset %}
+        <tr>
+          {%- set also = 'It plays no stream from your IPTV provider.' %}
+          <td class="pc-main"><div class="row-name">{{ feed.up_next_name }}</div><div class="row-sub pc-only">{{ carries }} {{ also }}</div></td>
+          <td class="feed-what">{{ carries }}<div class="row-sub">{{ also }}</div></td>
+          <td class="pc-menu"><label class="switch"><input type="checkbox" data-act="up-next" data-league="{{ league.id }}" aria-label="{{ feed.up_next_name }} on the IPTV output"{{ ' checked' if feed.up_next_on else '' }}><span class="knob"></span></label></td>
+          <td class="pc-chips feed-prev">{{ preview_btn(feed.up_next_name, feed=feed.up_next_feed_id, why='' if feed.up_next_feed_id is not none else 'Switch it on once to preview it.') }}</td>
+        </tr>
+        {%- endif %}
+        {%- if feed.show_league %}
+        {%- set carries %}Every {{ one }} in the league, one per channel per day, so tuning in late or early never gets the {{ one }} before or after it.{% endset %}
+        <tr>
+          {%- set also %}A {{ one }} keeps its channel once your IPTV player's guide lists it.{% endset %}
+          <td class="pc-main"><div class="row-name">{{ league.name }} 1{% if feed.numbered > 1 %} to {{ league.name }} {{ feed.numbered }}{% endif %}</div><div class="row-sub pc-only">{{ carries }} {{ also }}</div></td>
+          <td class="feed-what">{{ carries }}<div class="row-sub">{{ also }}</div></td>
+          <td class="pc-menu"><label class="switch"><input type="checkbox" data-act="feed-channel" data-team="0" aria-label="{{ league.name }} league channels on the IPTV output"{{ ' checked' if feed.league_on else '' }}><span class="knob"></span></label></td>
+          <td class="pc-chips feed-prev">
+            {%- if feed.numbered_feeds | length > 1 %}<span class="menu-wrap"><button class="btn btn-sm" data-menu>{{ icon('preview') }}Preview {{ icon('dropdown') }}</button>
+            <div class="menu pop-left">{% for n in feed.numbered_feeds %}{{ preview_btn(n.name, feed=n.feed_id, menu=true, label=n.name) }}{% endfor %}</div></span>
+            {%- elif feed.numbered_feeds %}{{ preview_btn(feed.numbered_feeds[0].name, feed=feed.numbered_feeds[0].feed_id) }}
+            {%- else %}{{ preview_btn(league.name, feed=0, why=('No ' ~ one ~ ' has been given a numbered channel yet, so there is nothing to preview.') if feed.league_on else 'Switch the league channels on to preview them.') }}{% endif %}</td>
+        </tr>
+        {%- endif %}
+        {%- for t in feed.page_teams %}
+        <tr>
+          <td class="pc-main"><div class="row-name">{{ t.name }}</div><div class="row-sub pc-only">Every {{ t.name }} {{ one }}.</div></td>
+          <td class="feed-what">Every {{ t.name }} {{ one }}.</td>
+          <td class="pc-menu"><label class="switch"><input type="checkbox" data-act="feed-channel" data-team="{{ t.id }}" aria-label="{{ t.name }} on the IPTV output"{{ ' checked' if t.on else '' }}><span class="knob"></span></label></td>
+          <td class="pc-chips feed-prev">{{ preview_btn(t.name, feed=t.feed_id or 0, why='' if t.feed_id else 'Switch it on to preview it.') }}</td>
+        </tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+  {%- if feed.rest %}
+  <a class="fold-row more" href="{{ feed.rest_url }}" data-rest="feed">Show the remaining {{ feed.rest }} {{ 'channel' if feed.rest == 1 else 'channels' }}</a>
+  {%- endif %}
+  {%- else %}
+  <div class="empty-state">{{ icon_tile('search', 'blue') }}<p><strong>No team by that name</strong></p><p class="text-muted small">Nothing here for that search. Clear it to see every channel.</p></div>
+  {%- endif %}
+  </div>
+  {%- endif %}
+  <div class="card-foot"><span>One more Up next channel covers everything you follow, on the IPTV Output page.</span><a class="card-foot-link" href="{{ url_for('iptv_output.page') }}">IPTV Output {{ icon('forward') }}</a></div>
+</section>
 </div>
 
 <div data-tab-panel="matching"{{ ' hidden' if tab != 'matching' }}>
-  <div class="card sp-wide" id="sp-matching" data-terms="{{ matching.terms | tojson | forceescape }}" data-teams="{{ matching.teams | tojson | forceescape }}">
-    <div class="card-head"><h2>Matching your guide</h2></div>
-    <div class="card-body">
-      <p class="card-note">ChannelBin finds this league's {{ many }} in your guide by reading each listing's title for two things: a name for the league (one of the names below) and, for a {{ teamed }}, the names of both teams. When a listing has both, it counts as that {{ one }}.</p>
-      <h3 class="sp-h3">Names for this league</h3>
-      <div class="sp-terms">
-        {% for t in matching.terms %}<span class="chip sp-term">{{ t }}<button class="chip-x" data-act="remove-term" data-term="{{ t }}" aria-label="Remove {{ t }}">{{ icon('close') }}</button></span>{% endfor %}
-        <form class="sp-addterm" data-act="add-term"><input class="form-control" name="term" maxlength="120" placeholder="Add a name" aria-label="Add a name for this league"><button class="btn btn-sm" type="submit">{{ icon('add') }}Add</button></form>
+{#- How ChannelBin reads this league's listings in your guide: its names, its teams' other names
+    and its categories in the main column, the words and lengths that keep a listing out (mockup 59,
+    app/sports_skips.py, dev/changelog/1634) beside them. A word is a word chip (design/standard.md
+    4.19). Every control saves at once and sports.js then swaps #sp-matching, its one renderer. -#}
+{%- set sk = matching.skips %}
+<div class="lg-cols" id="sp-matching" data-terms="{{ matching.terms | tojson | forceescape }}" data-teams="{{ matching.teams | tojson | forceescape }}">
+  <div class="lg-col">
+    <section class="card" id="sp-terms">
+      <div class="card-head">
+        <h2>{{ icon_tile('nav-guide', 'blue') }}Names for this league <span class="cnt">{{ matching.terms | length }}</span></h2>
+        <p class="card-note">A listing counts as one of this league's {{ many }} when its title says one of these, and, for {{ a_teamed }}, the names of both teams.</p>
       </div>
-      <p class="sp-hint">These came from TheSportsDB. Add one when your provider calls the league something else. For example, TheSportsDB says "NASCAR Truck Series" but guides say "NASCAR Craftsman Truck Series", so those races are missed until that name is added.</p>
-      {% for t in matching.suggested %}
-      <div class="sp-suggest"><span>Guides often call this league <strong>{{ t }}</strong>, and TheSportsDB does not list that name. Add it?</span>
-        <button class="btn btn-sm" data-act="accept-term" data-term="{{ t }}">Add</button></div>
-      {% endfor %}
-      {% if matching.teams %}
-      <h3 class="sp-h3">Other names for a team</h3>
-      <p class="sp-hint sp-hint-top">A team's names come from TheSportsDB too, and ChannelBin reads them again about once a week. Add one when your guide spells a team differently. For example, a guide says "Texas-El Paso" where TheSportsDB says "UTEP", so that team's {{ many }} are missed until the guide's spelling is added.</p>
-      {% for t in matching.teams if t.own %}
-      <div class="sp-terms sp-teamnames"><span class="sp-teamnames-team">{{ t.name }}</span>
-        {% for n in t.own %}<span class="chip sp-term">{{ n }}<button class="chip-x" data-act="remove-team-name" data-team="{{ t.id }}" data-term="{{ n }}" aria-label="Remove {{ n }} from {{ t.name }}">{{ icon('close') }}</button></span>{% endfor %}
+      <div class="card-body">
+        {%- for t in matching.suggested %}
+        <div class="notice notice-info"><div>Guides often call this league <strong>{{ t }}</strong>, and TheSportsDB does not list that name. Add it? <button class="btn btn-sm" data-act="accept-term" data-term="{{ t }}">Add</button></div></div>
+        {%- endfor %}
+        <div class="word-chips">
+          {%- for t in matching.terms %}<span class="word-chip">{{ t }}<button type="button" data-act="remove-term" data-term="{{ t }}" aria-label="Remove {{ t }}">{{ icon('close') }}</button></span>{% endfor %}
+        </div>
+        <form class="word-add" data-act="add-term"><input class="form-control" name="term" maxlength="120" placeholder="Add a name" aria-label="Add a name for this league"><button class="btn btn-sm" type="submit">{{ icon('add') }}Add</button></form>
+        <p class="card-note sp-hint">These came from TheSportsDB. Add one when your provider calls the league something else. For example, TheSportsDB says "NASCAR Truck Series" but guides say "NASCAR Craftsman Truck Series", so those races are missed until that name is added.</p>
       </div>
-      {% else %}
-      <p class="sp-hint">None added.</p>
-      {% endfor %}
-      <div class="sp-catbar"><button class="btn btn-sm" data-act="team-name">{{ icon('add') }}Add a name for a team</button></div>
-      {% endif %}
-      <h3 class="sp-h3">Categories (optional)</h3>
-      <p class="sp-hint sp-hint-top">If your provider has a category just for this league, such as "NFL Sunday Ticket", add it. A listing on a channel in that category counts as this league even when its title does not name it. {{ a_teamed | capitalize }} still has to name both teams. Turn on Replays only for a category that only shows old {{ many }}.</p>
-      {% if matching.categories %}
+    </section>
+    {%- if matching.teams %}
+    <section class="card" id="sp-teamnames">
+      <div class="card-head">
+        <h2>{{ icon_tile('nav-guide', 'blue') }}Other names for a team</h2>
+        <p class="card-note">TheSportsDB's names for a team are always used. Add the ones your guide uses.</p>
+      </div>
+      <div class="card-body">
+        {%- for t in matching.teams if t.own %}
+        <div class="sp-team">
+          <div class="row-name">{{ t.name }}</div>
+          <div class="row-sub">TheSportsDB: {{ t.theirs | join(', ') }}</div>
+          <div class="word-chips">
+            {%- for n in t.own %}<span class="word-chip">{{ n }}<button type="button" data-act="remove-team-name" data-team="{{ t.id }}" data-term="{{ n }}" aria-label="Remove {{ n }} from {{ t.name }}">{{ icon('close') }}</button></span>{% endfor %}
+          </div>
+        </div>
+        {%- else %}
+        <p class="sp-none">None added.</p>
+        {%- endfor %}
+        <p class="card-note sp-hint">ChannelBin reads a team's names from TheSportsDB again about once a week, and keeps the ones you add. For example, a guide says "Texas-El Paso" where TheSportsDB says "UTEP", so that team's {{ many }} are missed until the guide's spelling is added.</p>
+      </div>
+      <div class="card-foot"><button type="button" class="btn btn-sm" data-act="team-name">{{ icon('add') }}Add a name for a team</button></div>
+    </section>
+    {%- endif %}
+    <section class="card band-list" id="sp-cats">
+      <div class="card-head">
+        <h2>{{ icon_tile('category', 'violet') }}Categories <span class="cnt">{{ matching.categories | length }}</span></h2>
+        <p class="card-note">Optional. If your provider has a category just for this league, such as "NFL Sunday Ticket", add it: a listing on a channel in it counts as this league even when its title does not name it. {{ a_teamed | capitalize }} still has to name both teams. Turn on Replays only for a category that only shows old {{ many }}.</p>
+      </div>
+      {%- if matching.categories %}
       <div class="table-scroll">
-        <table class="tbl tbl-cards rl-tbl">
+        <table class="tbl pcard">
           <thead><tr><th>Category</th><th>Channels</th><th>Replays only</th><th></th></tr></thead>
           <tbody>
-            {% for c in matching.categories %}
+            {%- for c in matching.categories %}
             <tr data-cat="{{ c.name }}">
-              <td data-label="Category" class="rl-prog"><span class="t">{{ c.name }}</span>{% if not c.channels %}<span class="s text-warning">Not on any of your accounts right now. Kept, since providers often bring a name back.</span>{% endif %}{% if c.live_games %}<span class="s text-warning">Lists {{ c.live_games }} coming {{ one if c.live_games == 1 else many }} at {{ 'its' if c.live_games == 1 else 'their' }} own start time, which looks live. With Replays only on, {{ 'it counts as a replay' if c.live_games == 1 else 'they count as replays' }}, so auto-record rules and sports channels skip {{ 'it' if c.live_games == 1 else 'them' }} here. Turn Replays only off if this category shows live {{ many }}.</span>{% endif %}</td>
-              <td data-label="Channels">{{ c.channels }}</td>
-              <td data-label="Replays only"><label class="switch"><input type="checkbox" data-act="replay" data-name="{{ c.name }}"{{ ' checked' if c.replay else '' }}><span class="knob"></span></label></td>
-              <td data-label="" class="sp-kebab"><button class="btn btn-sm" data-act="untie" data-name="{{ c.name }}">Remove</button></td>
+              <td class="pc-main"><div class="row-name">{{ c.name }}</div>
+                <div class="row-sub pc-only">{{ c.channels }} {{ 'channel' if c.channels == 1 else 'channels' }}</div>
+                {%- if not c.channels %}<div class="row-note warn">Not on any of your accounts right now. Kept, since providers often bring a name back.</div>{% endif %}
+                {%- if c.live_games %}<div class="row-note warn">Lists {{ c.live_games }} coming {{ one if c.live_games == 1 else many }} at {{ 'its' if c.live_games == 1 else 'their' }} own start time, which looks live. With Replays only on, {{ 'it counts as a replay' if c.live_games == 1 else 'they count as replays' }}, so auto-record rules and sports channels skip {{ 'it' if c.live_games == 1 else 'them' }} here. Turn Replays only off if this category shows live {{ many }}.</div>{% endif %}</td>
+              <td class="cat-n">{{ c.channels }}</td>
+              <td class="pc-chips"><label class="switch"><input type="checkbox" data-act="replay" data-name="{{ c.name }}" aria-label="{{ c.name }} shows replays only"{{ ' checked' if c.replay else '' }}><span class="knob"></span></label><span class="pc-only">Replays only</span></td>
+              <td class="pc-menu row-menu"><button class="btn btn-sm" data-act="untie" data-name="{{ c.name }}">Remove</button></td>
             </tr>
-            {% endfor %}
+            {%- endfor %}
           </tbody>
         </table>
       </div>
-      {% else %}
-      <p class="sp-hint">None added.</p>
-      {% endif %}
-      <div class="sp-catbar"><button class="btn btn-sm" data-act="tie">{{ icon('add') }}Add a category</button></div>
-      {#- The words and lengths that keep a listing out (app/sports_skips.py, mockup 59, dev/changelog/1634).
-          Every control saves at once; sports.js then swaps the page, so this is their one renderer. -#}
-      {% set sk = matching.skips %}
-      <div id="sp-skips" data-skip-kind="{{ sk.kind }}">
-        <h3 class="sp-h3">Listings that are never {{ sk.a_one }}</h3>
-        <p class="sp-hint sp-hint-top">A listing whose title says one of these is never counted as {{ sk.a_one }}{% if sk.lengths | length > 1 %} or a practice, qualifying or sprint{% endif %}, even when it names {{ 'the league and both teams' if sk.game else 'the series on the ' ~ sk.one ~ "'s day" }}: {{ sk.shows }} names {{ 'both teams' if sk.game else 'the ' ~ sk.one }} too. The same words keep an event channel's name from counting. Each is read as whole words, ignoring case, accents and punctuation, and a space also matches none, so "{{ sk.space[0] }}" catches "{{ sk.space[1] }}" too.{% if sk.own_note %} {{ sk.own_note }}{% endif %}</p>
-        <div class="sp-terms" id="sp-skipwords">
-          {% for w in sk.words %}<span class="chip sp-term">{{ w }}<button class="chip-x" data-act="remove-skip" data-word="{{ w }}" aria-label="Remove {{ w }}">{{ icon('close') }}</button></span>{% endfor %}
-          <form class="sp-addterm" data-act="add-skip"><input class="form-control" name="word" maxlength="{{ sk.max_word }}" placeholder="Add a word" aria-label="Add a word that keeps a listing from counting as {{ sk.a_one }}"><button class="btn btn-sm" type="submit">{{ icon('add') }}Add</button></form>
-        </div>
-        <h3 class="sp-h3">Shortest listing</h3>
-        <div class="card-settings">
-          {% for l in sk.lengths %}
-          <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">{{ l.label }}</span></div>
-            <div class="fl-desc">{{ l.desc }}</div>
-            <div class="fl-default">Default: <code>{{ l.default }} minutes</code>{% if l.own_note %}, {{ l.own_note }}{% else %}.{% endif %} Leave it empty to use it.</div>
-          </div><div class="fr-side"><div class="fr-ctl">
-            <input type="number" min="0" max="{{ sk.max_minutes }}" data-skip-length="{{ l.key }}" aria-label="{{ l.label }}" value="{{ l.value }}" placeholder="{{ l.default }}">
-          </div></div></div>
-          {% endfor %}
-        </div>
-        <div class="sp-skipbar">
-          <span class="sp-hint">{% if sk.changed %}Changed from ChannelBin's defaults: {{ sk.changes }}.{% else %}These are ChannelBin's defaults for {{ league.name }}.{% endif %} The listings dialog of each {{ sk.one }} names the listings these kept out.</span>
-          {% if sk.changed %}<button class="btn btn-sm" data-act="restore-skips">Restore defaults</button>{% endif %}
-        </div>
-      </div>
-    </div>
+      {%- else %}
+      <div class="empty-state">{{ icon_tile('category', 'violet') }}<p><strong>No categories</strong></p><p class="text-muted small">Listings are read by their titles alone, which is enough for most leagues.</p></div>
+      {%- endif %}
+      <div class="card-foot"><button type="button" class="btn btn-sm" data-act="tie">{{ icon('add') }}Add a category</button></div>
+    </section>
   </div>
+  <div class="lg-col">
+    <section class="card" id="sp-skips" data-skip-kind="{{ sk.kind }}">
+      <div class="card-head">
+        <h2>{{ icon_tile('nav-guide', 'blue') }}Listings that are never {{ sk.a_one }}</h2>
+        <p class="card-note">A listing whose title says one of these is skipped.</p>
+      </div>
+      <div class="card-body">
+        <div class="word-chips" id="sp-skipwords">
+          {%- for w in sk.words %}<span class="word-chip">{{ w }}<button type="button" data-act="remove-skip" data-word="{{ w }}" aria-label="Remove {{ w }}">{{ icon('close') }}</button></span>{% endfor %}
+        </div>
+        <form class="word-add" data-act="add-skip"><input class="form-control" name="word" maxlength="{{ sk.max_word }}" placeholder="Add a word" aria-label="Add a word that keeps a listing from counting as {{ sk.a_one }}"><button class="btn btn-sm" type="submit">{{ icon('add') }}Add</button></form>
+        <p class="card-note sp-hint">Such a listing is never counted as {{ sk.a_one }}{% if sk.lengths | length > 1 %} or a practice, qualifying or sprint{% endif %}, even when it names {{ 'the league and both teams' if sk.game else 'the series on the ' ~ sk.one ~ "'s day" }}: {{ sk.shows }} names {{ 'both teams' if sk.game else 'the ' ~ sk.one }} too. The same words keep an event channel's name from counting. Each is read as whole words, ignoring case, accents and punctuation, and a space also matches none, so "{{ sk.space[0] }}" catches "{{ sk.space[1] }}" too.{% if sk.own_note %} {{ sk.own_note }}{% endif %}</p>
+      </div>
+    </section>
+    <section class="card" id="sp-lengths">
+      <div class="card-head">
+        <h2>{{ icon_tile('time', 'blue') }}Shortest listing</h2>
+        <p class="card-note">A listing shorter than this is a show about the {{ sk.one }}, not the {{ sk.one }}.</p>
+      </div>
+      <div class="card-body card-settings">
+        {%- for l in sk.lengths %}
+        <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">{{ l.label }}</span></div>
+          <div class="fl-desc">{{ l.desc }}</div>
+          <div class="fl-default">Default: <code>{{ l.default }} minutes</code>{% if l.own_note %}, {{ l.own_note }}{% else %}.{% endif %} Leave it empty to use it.</div>
+        </div><div class="fr-side"><div class="fr-ctl">
+          <input type="number" min="0" max="{{ sk.max_minutes }}" data-skip-length="{{ l.key }}" aria-label="{{ l.label }}" value="{{ l.value }}" placeholder="{{ l.default }}">
+        </div></div></div>
+        {%- endfor %}
+      </div>
+      <div class="card-foot"><span>{% if sk.changed %}Changed from ChannelBin's defaults: {{ sk.changes }}.{% else %}These are ChannelBin's defaults for {{ league.name }}.{% endif %} The listings dialog of each {{ sk.one }} names the listings these kept out.</span>
+        {%- if sk.changed %}<button type="button" class="btn btn-sm" data-act="restore-skips">Restore defaults</button>{% endif %}</div>
+    </section>
+  </div>
+</div>
 </div>
 
 <div data-tab-panel="log"{{ ' hidden' if tab != 'log' }}>
-  <div class="card" id="sp-updates">
-    <div class="card-head"><h2>Schedule updates</h2></div>
-    <div class="card-body">
-      <p class="card-note">ChannelBin keeps this schedule current with a few calls to TheSportsDB a day, each one asking for about a week of {{ many }}, which TheSportsDB calls a round. {{ a_one | capitalize }} a rule or Record is recording, or a sports channel is playing, is also asked for every 30 minutes from 2 hours before it until it ends, so a change made during it is seen. These are the latest, so you can see what it asked for and what came back.</p>
-      {% if updates %}
-      <div class="table-scroll">
-        <table class="tbl tbl-cards rl-tbl">
-          <thead><tr><th>When</th><th>What it asked for</th><th>Result</th><th>Note</th></tr></thead>
-          <tbody>
-            {% for u in updates %}
-            <tr>
-              <td data-label="When" class="rl-when">{{ u.when }}</td>
-              <td data-label="What it asked for" class="rl-prog"><span class="t">{{ u.what }}</span>{% if u.sub %}<span class="s">{{ u.sub }}</span>{% endif %}</td>
-              <td data-label="Result">{% if u.badge %}<span class="badge {{ u.badge[0] }}">{{ u.badge[1] }}</span>{% else %}-{% endif %}</td>
-              <td data-label="Note" class="rl-why">{{ u.note }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% else %}
-      <p class="card-note">ChannelBin isn't checking TheSportsDB for this league.</p>
-      {% endif %}
-    </div>
+{#- What ChannelBin last asked TheSportsDB for this league, newest first (design/standard.md 4.11):
+    a table that is the phone card under 960px. -#}
+<section class="card band-list" id="sp-updates">
+  <div class="card-head">
+    <h2>{{ icon_tile('refresh', 'violet') }}Schedule updates{% if updates %} <span class="cnt">{{ updates | length }}</span>{% endif %}</h2>
+    <p class="card-note">The latest calls ChannelBin made to TheSportsDB for this league, newest first: what it asked for and what came back.</p>
   </div>
+  {%- if updates %}
+  <div class="table-scroll">
+    <table class="tbl pcard">
+      <thead><tr><th>When</th><th>What it asked for</th><th>Result</th><th>Note</th></tr></thead>
+      <tbody>
+        {%- for u in updates %}
+        <tr>
+          <td class="log-when">{{ u.when }}</td>
+          <td class="pc-main"><div class="row-name">{{ u.what }}</div>{% if u.sub %}<div class="row-sub">{{ u.sub }}</div>{% endif %}
+            <div class="row-sub pc-only">{{ u.when }}{% if u.note %} · {{ u.note }}{% endif %}</div></td>
+          <td class="pc-chips">{% if u.badge %}<span class="badge {{ u.badge[0] }}">{{ u.badge[1] }}</span>{% else %}<span class="text-faint pc-desk">-</span>{% endif %}</td>
+          <td class="log-note">{{ u.note }}</td>
+        </tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+  {%- else %}
+  <div class="empty-state">{{ icon_tile('refresh', 'violet') }}<p><strong>Not checking TheSportsDB</strong></p><p class="text-muted small">ChannelBin isn't checking TheSportsDB for this league. Follow it, or a team in it, to keep its schedule current.</p></div>
+  {%- endif %}
+  <div class="card-foot"><span>{{ message }}</span><a class="card-foot-link" href="{{ league_url }}" target="_blank" rel="noopener">On TheSportsDB {{ icon('forward') }}</a></div>
+</section>
 </div>
 <div class="sp-credit">Schedule data from <a href="https://www.thesportsdb.com/" target="_blank" rel="noopener">TheSportsDB</a>.</div>
 </div>

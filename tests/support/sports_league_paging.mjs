@@ -1,4 +1,4 @@
-/* Drives the REAL league page's Show the remaining, its feed pager and team filter (static/js/sports.js over the
+/* Drives the REAL league page's two Show the remaining rows and its feed's team search (static/js/sports.js over the
    markup the app rendered) in jsdom and prints what it observed as JSON (mockup 57). Called by
    tests/test_sports_league_paging.py, which owns every assertion - this file only reports. Faked:
    fetch and swapFromServer, which records the regions it was asked for and the address it would read. */
@@ -52,11 +52,11 @@ out.games_next_prevented = await click(d.querySelector('#sp-games a.fold-row.mor
 out.games_next = { url: here(), swaps: swapsSince(n) };
 
 n = w.SWAPS.length;
-out.feed_next_prevented = await click(d.querySelector('#sp-feed-list a.sp-next'));
-out.feed_next = { url: here(), swaps: swapsSince(n) };
+out.feed_rest_prevented = await click(d.querySelector('#sp-feed-list a.fold-row.more'));
+out.feed_rest = { url: here(), swaps: swapsSince(n) };
 
 n = w.SWAPS.length;
-out.ctrl_click_prevented = await click(d.querySelector('#sp-feed-list a.sp-next'), { ctrlKey: true });
+out.ctrl_click_prevented = await click(d.querySelector('#sp-feed-list a.fold-row.more'), { ctrlKey: true });
 out.ctrl_click_swaps = swapsSince(n).length;
 
 const input = d.getElementById('sp-feed-q');

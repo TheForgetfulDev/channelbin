@@ -149,7 +149,7 @@
       || '<div class="sp-msg">No team by that name in these games.</div>';
 
     const chipsHtml = () => (chosen.size
-      ? [...chosen].sort((a, b) => nameOf(a).localeCompare(nameOf(b))).map((id) => `<span class="chip sp-term">${escHtml(nameOf(id))}<button type="button" class="chip-x" data-remove="${id}" aria-label="Remove ${escHtml(nameOf(id))}">${icon('close')}</button></span>`).join('')
+      ? [...chosen].sort((a, b) => nameOf(a).localeCompare(nameOf(b))).map((id) => `<span class="word-chip">${escHtml(nameOf(id))}<button type="button" data-remove="${id}" aria-label="Remove ${escHtml(nameOf(id))}">${icon('close')}</button></span>`).join('')
       : '<span class="form-hint">No teams yet. Search for one below.</span>');
 
     function teamsArea() {
@@ -161,8 +161,8 @@
       const why = here
         ? `There are no upcoming ${escHtml(league.name)} ${escHtml(many)} here to list teams from yet`
         : `ChannelBin does not have the ${escHtml(league.name)} schedule yet`;
-      return `<div class="sp-terms sp-chosen" id="sp-chips">${chipsHtml()}</div>
-        <form class="sp-addterm" id="sp-search"><input class="form-control" name="team" type="text" autocomplete="off" placeholder="Add another team" aria-label="Add another team of ${escHtml(league.name)}"><button class="btn btn-sm" type="submit">Search</button></form>
+      return `<div class="word-chips sp-chosen" id="sp-chips">${chipsHtml()}</div>
+        <form class="word-add" id="sp-search"><input class="form-control" name="team" type="text" autocomplete="off" placeholder="Add another team" aria-label="Add another team of ${escHtml(league.name)}"><button class="btn btn-sm" type="submit">Search</button></form>
         <div id="sp-search-msg"></div>
         <span class="form-hint">${why}, so each team is found with a search on TheSportsDB, one name at a time. Once there are games, Change teams lists every team playing.</span>`;
     }
@@ -823,7 +823,7 @@
       row.classList.toggle('sp-cat-new', fresh);
       if (!fresh) row.querySelectorAll('.sp-cat-newbadge').forEach((b) => b.remove());
       if (fresh && !row.querySelector('.sp-cat-newbadge')) {
-        row.querySelector('.t').insertAdjacentHTML('beforeend', ' <span class="badge b-sched sp-cat-newbadge">New</span>');
+        row.querySelector('.row-name').insertAdjacentHTML('beforeend', ' <span class="badge b-sched sp-cat-newbadge">New</span>');
       }
     });
   }
@@ -968,17 +968,17 @@
     if (upNext) saveUpNext(upNext.checked);
   });
 
-  /* ---- A page at a time (mockup 57) --------------------------------------------------------
-     Upcoming games and On your IPTV output are paged on the server (?page=, ?feed_page=), and the
-     channels filtered by team first (?feed_q=). Prev and Next are links, so a new tab opens that
-     page. A plain click, or the filter, puts the address in the bar and swaps only that card's
-     list through the one queue: the timed swap fetches the address, so it keeps the page. */
-  const PAGED = { feed: '#sp-feed-list' };
-  const PAGE_PARAM = { feed: 'feed_page' };
+  /* ---- The rest of On your IPTV output (design/standard.md 4.8) ----------------------------
+     The card shows its first team channels and a row that shows the rest (?feed_every=), found by
+     team first (?feed_q=). The row is a link, so a new tab opens that list. A plain click, or the
+     search, puts the address in the bar and swaps only that card's list through the one queue: the
+     timed swap fetches the address, so it keeps the list. */
+  const RESTS = { feed: '#sp-feed-list' };
+  const REST_PARAM = { feed: 'feed_every' };
   const FILTER_MS = 250;
   let filterTimer = null;
 
-  // After a page change, bring the card's heading back when it has scrolled off the top, below the
+  // After the list grows, bring the card's heading back when it has scrolled off the top, below the
   // phone's top bar.
   function toCardTop(sel) {
     const region = document.querySelector(sel);
@@ -990,16 +990,16 @@
   }
 
   document.addEventListener('click', (e) => {
-    const link = e.target.closest('a[data-pager]');
+    const link = e.target.closest('a[data-rest]');
     if (!link || wantsNewTab(e)) return;
     e.preventDefault();
-    const kind = link.dataset.pager;
-    const sel = PAGED[kind];
-    // Only this card's page moves. The link was drawn with the other card as it was then, and
-    // that card may have paged or filtered since without this one being redrawn.
+    const kind = link.dataset.rest;
+    const sel = RESTS[kind];
+    // Only this card's list moves. The link was drawn with the other card as it was then, and
+    // that card may have moved since without this one being redrawn.
     const url = new URL(window.location.href);
-    const to = new URL(link.href).searchParams.get(PAGE_PARAM[kind]);
-    if (to) url.searchParams.set(PAGE_PARAM[kind], to); else url.searchParams.delete(PAGE_PARAM[kind]);
+    const to = new URL(link.href).searchParams.get(REST_PARAM[kind]);
+    if (to) url.searchParams.set(REST_PARAM[kind], to); else url.searchParams.delete(REST_PARAM[kind]);
     window.history.replaceState(null, '', url);
     swap([sel]).then(() => toCardTop(sel)).catch(() => window.location.reload());
   });
@@ -1011,11 +1011,11 @@
     const url = new URL(window.location.href);
     const q = input.value.trim();
     if (q) url.searchParams.set('feed_q', q); else url.searchParams.delete('feed_q');
-    url.searchParams.delete('feed_page');
+    url.searchParams.delete('feed_every');
     window.history.replaceState(null, '', url);
     // The field now says what the address says, so it no longer holds the timed swap off (inUse).
     input.defaultValue = input.value;
-    swap([PAGED.feed]).catch(() => window.location.reload());
+    swap([RESTS.feed]).catch(() => window.location.reload());
   }
 
   const markFilter = (input) => {

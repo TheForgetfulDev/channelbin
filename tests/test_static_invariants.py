@@ -1006,6 +1006,13 @@ class RetiredUiClassTests(unittest.TestCase):
         'page-sub': "a page's what-it-is-for text is `{% call page_about() %}` "
                     "(_macros.html, DESIGN.md 3.21), closed by default; a short muted "
                     "sentence elsewhere is `.page-intro`",
+        # A league's names, words and team picks were chips of their own until the word chips
+        # part replaced them (design/standard.md 4.19, dev/changelog/1977).
+        'sp-term': "a word a person adds and removes is a `.word-chip` in `.word-chips` "
+                   "(design/standard.md 4.19)",
+        'sp-addterm': "the Add row under word chips is `.word-add` (design/standard.md 4.19)",
+        'sp-pager': "a long list ends with a row that shows the rest, `.fold-row.more` "
+                    "(design/standard.md 4.8), never numbered pages",
     }
 
     # Two retirements the name scan above cannot express. `.table` shares its name with the

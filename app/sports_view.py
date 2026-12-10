@@ -747,8 +747,8 @@ def _no_games_note(status: str, horizon_days: int) -> str:
     }[status]
 
 
-#: How many rows a page of the league page's Upcoming games or On your IPTV output holds (mockup 57).
-#: A page of games runs on to the end of the day it reaches this on, so no day is split.
+#: How many rows the league page's games or On your IPTV output show before the row that shows the
+#: rest. The games run on to the end of the day they reach this on, so no day is split.
 PAGE_SIZE = 25
 #: The longest team filter the IPTV output card takes, as the route reads it.
 FEED_FILTER_MAX = 120
@@ -769,42 +769,27 @@ def day_pages(items: list, day_of, size: int = PAGE_SIZE) -> list:
     return pages or [[]]
 
 
-def _pager(page: int, pages: int, first: str, last: str, link) -> dict:
-    """The pager under a paged card, None when everything fits on one page. `first` and `last` name
-    what the page runs from and to; `link(n)` is page n's address."""
-    if pages <= 1:
-        return None
-    span = first if first == last else f'{first} to {last}'
-    return {'text': f'Page {page} of {pages}: {span}',
-            'prev': link(page - 1) if page > 1 else '', 'next': link(page + 1) if page < pages else ''}
-
-
-def _clamp(page: int, pages: int) -> int:
-    return min(max(1, page or 1), pages)
-
-
-def _feed_page(feed: dict, league, q: str, page: int, link) -> dict:
-    """One page of the IPTV output card's team channels, filtered first by `q` (a piece of the
-    team's name, any case) and then paged. The league's own row is not a team: it is on every page,
-    unless a filter is in and the league's name does not have it."""
+def _feed_page(feed: dict, league, q: str, every: bool, link) -> dict:
+    """The IPTV output card's team channels, filtered by `q` (a piece of the team's name, any case),
+    then the first PAGE_SIZE of them and a row that shows the rest, or every one with `every`
+    (design/standard.md 4.8: never numbered pages). The league's own rows are not teams: they lead
+    the list, unless a search is in and the league's name does not have it."""
     teams = feed['teams']
     needle = q.casefold()
     shown = [t for t in teams if needle in t['name'].casefold()] if needle else teams
-    pages = [shown[i:i + PAGE_SIZE] for i in range(0, len(shown), PAGE_SIZE)] or [[]]
-    page = _clamp(page, len(pages))
-    here = pages[page - 1]
-    return {'q': q, 'page': page, 'filterable': len(teams) > PAGE_SIZE or bool(needle),
+    here = shown if every else shown[:PAGE_SIZE]
+    rest = len(shown) - len(here)
+    return {'q': q, 'filterable': len(teams) > PAGE_SIZE or bool(needle),
             'show_league': feed['whole'] and (not needle or needle in league.name.casefold()),
             'show_up_next': feed['followed'] and (not needle or needle in feed['up_next_name'].casefold()),
-            'page_teams': here,
-            'pager': _pager(page, len(pages), here[0]['name'], here[-1]['name'], lambda n: link(feed_page=n)) if here else None}
+            'page_teams': here, 'rest': rest, 'rest_url': link(feed_every=True) if rest else ''}
 
 
 def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES_ALL, every: bool = False,
-                 feed_page: int = 1, feed_q: str = '', tab: str = TAB_GAMES):
+                 feed_every: bool = False, feed_q: str = '', tab: str = TAB_GAMES):
     """The league page. `games` filters its games (all, in your guide, not in it), `every` shows the
     rest of them past the first page's worth of days (design/standard.md 4.8: never numbered
-    pages), `feed_page` picks the page of On your IPTV output and `feed_q` filters it by team;
+    pages), `feed_every` shows every team channel of On your IPTV output and `feed_q` finds a team's;
     every link the page draws keeps the others'."""
     from flask import url_for
     from . import sports_feed
@@ -845,7 +830,7 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES
     picked = [e for e in shown if games == GAMES_ALL or (e.id in in_guide) == (games == GAMES_IN)]
     paged = day_pages([(_game_row(e, rule, now, tz, h24), e) for e in picked], lambda pair: pair[0]['day'])
     here = [pair for pg in paged for pair in pg] if every else paged[0]
-    where = {'scope': scope, 'games': games, 'every': every, 'feed_page': feed_page or 1, 'feed_q': feed_q}
+    where = {'scope': scope, 'games': games, 'every': every, 'feed_every': feed_every, 'feed_q': feed_q}
 
     def link(**over):
         s = {**where, **over}
@@ -854,8 +839,8 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES
             args['games'] = s['games']
         if s['every']:
             args['every'] = 1
-        if s['feed_page'] > 1:
-            args['feed_page'] = s['feed_page']
+        if s['feed_every']:
+            args['feed_every'] = 1
         if s['feed_q']:
             args['feed_q'] = s['feed_q']
         if s.get('tab', TAB_GAMES) != TAB_GAMES:
@@ -892,8 +877,7 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES
     else:
         message = f'Last updated {ago(updated, now)}.' if updated else f'Not checking for {many}.'
     feed = sports_feed.card_context(league, follows, teams, all_events, cfg)
-    feed.update(_feed_page(feed, league, feed_q, feed_page, lambda **over: link(tab=TAB_TEAMS, **over)))
-    where['feed_page'] = feed['page']
+    feed.update(_feed_page(feed, league, feed_q, feed_every, lambda **over: link(tab=TAB_TEAMS, **over)))
     from .game_auto_check import card as auto_card
     auto = auto_card(league, rule, follows, teams, [e for _row, e in here], cfg, now, one, many)
     rows = _enrich_games([row for row, _e in here], [e for _row, e in here], counts, named, checked_at,

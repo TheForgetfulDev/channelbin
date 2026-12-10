@@ -28,7 +28,8 @@ from tests.support.app import make_test_app  # noqa: E402
 
 from app import db, sports_view  # noqa: E402
 from app.database import (  # noqa: E402
-    AutoRule, Recording, RecordingSports, SportsEvent, SportsFetch, SportsFollow, SportsLeague, UserPref,
+    AutoRule, Recording, RecordingSports, SportsEvent, SportsFetch, SportsFollow, SportsLeague, SportsLeagueCategory,
+    UserPref,
 )
 
 TABS = ['games', 'teams', 'settings', 'matching', 'log']
@@ -178,6 +179,81 @@ class SettingsTabTests(_Case):
         db.session.add(UserPref(key=sports_view.SETTINGS_VIEW_PREF, value=json.dumps('advanced')))
         db.session.commit()
         self.assertIn('id="sp-settings" data-view="advanced"', self.page())
+
+
+class OtherTabsTests(_Case):
+    """A league's Teams on the output, Guide matching and Update log (dev/changelog/1977): each a
+    card with its icon tile, a list in a card is a table that is the phone card, a word is a word
+    chip (design/standard.md 4.19), and the old chips, headings and pages are gone."""
+
+    def panel(self, html, name):
+        at = html.index(f'<div data-tab-panel="{name}"')
+        end = html.find('<div data-tab-panel', at + 1)
+        return html[at:end if end > 0 else html.index('class="sp-credit"')]
+
+    def test_teams_on_the_output_is_one_card_whose_table_is_the_phone_card(self):
+        teams = self.panel(self.page(), 'teams')
+        self.assertIn('<section class="card band-list" id="sp-feed">', teams)
+        self.assertIn('icon-tile it-blue', teams)
+        self.assertIn('<table class="tbl pcard feed-tbl">', teams)
+        self.assertEqual(re.findall(r'<th>([^<]*)</th>', teams), ['Channel', 'What it carries', 'On the output', 'Preview'])
+        rows = re.findall(r'<tr>(.*?)</tr>', teams, re.S)[1:]
+        self.assertEqual(len(rows), 4, 'Up next, the league channels and the two teams')
+        for row in rows:
+            self.assertEqual(re.findall(r'<td class="(pc-\w+)', row), ['pc-main', 'pc-menu', 'pc-chips'])
+            self.assertIn('class="row-sub pc-only"', row, 'the phone card keeps what the channel carries')
+        self.assertRegex(teams, r'<a class="card-foot-link" href="/iptv-output">IPTV Output')
+        for old in ('tbl-cards', 'rl-tbl', 'sp-pager', 'sp-kebab'):
+            self.assertNotIn(old, teams, old)
+        self.assertNotIn('data-act="teams"', teams, 'a league followed whole lists every team already')
+
+    def test_a_team_follow_offers_add_a_team_on_its_card(self):
+        SportsFollow.query.delete()
+        db.session.add(SportsFollow(league_id=self.league.id, team_tsdb_id=101, rule_id=0))
+        db.session.commit()
+        head = self.region(self.panel(self.page(), 'teams'), 'class="card-head"', '</div>\n')
+        self.assertIn('data-act="teams">', head)
+        self.assertIn('Add a team</button>', head)
+
+    def test_guide_matching_is_two_columns_of_cards_with_word_chips(self):
+        db.session.add(SportsLeagueCategory(league_id=self.league.id, category_name='PFL Pass'))
+        db.session.commit()
+        html = self.page()
+        matching = self.panel(html, 'matching')
+        self.assertIn('<div class="lg-cols" id="sp-matching"', matching)
+        main, side = re.split(r'<div class="lg-col">', matching)[1:]
+        self.assertEqual(re.findall(r'<section class="card[^"]*" id="(sp-\w+)"', main), ['sp-terms', 'sp-cats'])
+        self.assertEqual(re.findall(r'<section class="card[^"]*" id="(sp-\w+)"', side), ['sp-skips', 'sp-lengths'])
+        self.assertIn('<span class="word-chip">PFL<button type="button" data-act="remove-term" data-term="PFL"', main)
+        self.assertEqual(matching.count('<form class="word-add"'), 2)
+        self.assertIn('<table class="tbl pcard">', main)
+        self.assertIn('<tr data-cat="PFL Pass">', main)
+        self.assertIn('data-act="tie"', main[main.index('class="card-foot"'):])
+        self.assertIn("These are ChannelBin's defaults for Pretend League.", side[side.index('class="card-foot"'):])
+        self.assertIn('Not on any of your accounts right now', main, "a category's note is its row's")
+        for old in ('sp-term"', 'chip-x', 'sp-addterm', 'sp-h3', 'tbl-cards', 'sp-skipbar', 'sp-catbar'):
+            self.assertNotIn(old, matching, old)
+
+    def test_update_log_is_a_table_that_is_the_phone_card(self):
+        db.session.add(SportsFetch(target=f'round:{self.league.tsdb_id}:2099:1', kind='round', league_id=self.league.id,
+                                   last_at=datetime.utcnow(), outcome='refused', reason='HTTP 503.'))
+        db.session.commit()
+        log = self.panel(self.page(), 'log')
+        self.assertIn('<section class="card band-list" id="sp-updates">', log)
+        self.assertIn('Schedule updates <span class="cnt">1</span>', log)
+        self.assertIn('<table class="tbl pcard">', log)
+        row = re.findall(r'<tr>(.*?)</tr>', log, re.S)[1]
+        self.assertIn('<td class="pc-chips"><span class="badge b-fail">', row)
+        self.assertRegex(row, r'class="row-sub pc-only">[^<]+ · HTTP 503\.</div>')
+        self.assertIn('class="card-foot"', log)
+        self.assertNotIn('rl-tbl', log)
+
+    def test_update_log_with_nothing_asked_says_so(self):
+        SportsFollow.query.delete()
+        db.session.commit()
+        log = self.panel(self.page(), 'log')
+        self.assertIn('class="empty-state"', log)
+        self.assertIn('Not checking TheSportsDB', log)
 
 
 class _AllCase(unittest.TestCase):

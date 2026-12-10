@@ -82,7 +82,7 @@ const tick = async (name) => {
   box.dispatchEvent(new w.Event('change', { bubbles: true }));
   await wait();
 };
-const chips = () => Array.from(modal().querySelectorAll('#sp-chips .sp-term')).map((c) => c.textContent.trim());
+const chips = () => Array.from(modal().querySelectorAll('#sp-chips .word-chip')).map((c) => c.textContent.trim());
 const addTeam = async (name, ms) => {
   const form = q('#sp-search');
   if (!form) return;
@@ -152,7 +152,7 @@ out.waiting = { msg: text('#sp-search-msg'), held: q('#sp-search input') ? q('#s
 for (let i = 0; i < 100 && !chips().includes('Liverpool'); i++) await wait(50);
 await wait(30);
 out.waited = { chips: chips(), held: q('#sp-search input') ? q('#sp-search input').disabled : null };
-const x = Array.from(modal().querySelectorAll('#sp-chips .chip-x')).find((b) => /Chelsea/.test(b.getAttribute('aria-label')));
+const x = Array.from(modal().querySelectorAll('#sp-chips .word-chip > button')).find((b) => /Chelsea/.test(b.getAttribute('aria-label')));
 await press(x);
 out.removed = chips();
 await press(footButton('Follow'), 30);
