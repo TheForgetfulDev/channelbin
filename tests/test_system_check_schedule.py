@@ -18,6 +18,7 @@ Guards, in order:
     already appends "(Paused)" and the chip used to append a second one.
 """
 import os
+import re
 import sys
 import unittest
 
@@ -143,17 +144,17 @@ class ScheduleIsLiveTests(_Base):
 
 class InheritedCoverageHonestyTests(_Base):
 
-    def _chip_label(self, html, group_name):
-        """The visible label of the INHERITED-coverage chip on `group_name`'s row - the
-        one naming the system job, since every group also carries a chip for its own
-        check (dev/changelog/1077)."""
-        row = html.find(f'{group_name}</span>')
-        self.assertNotEqual(row, -1, f'{group_name} row not found')
-        chunk = html[row:row + 4000]
-        attr = chunk.find(f'data-menu-check="{self._group_id(group_name)}:{self._system_job().id}"')
-        self.assertNotEqual(attr, -1, f'{group_name} has no inherited-coverage chip')
-        close = chunk.find('>', attr)
-        return chunk[close + 1:chunk.find('</span>', close)]
+    def _coverage(self, html, group_name):
+        """The coverage words on `group_name`'s row of the Groups list: the link naming the
+        automatic check's page, or None when the row claims no coverage. Said only while
+        the check will run (dev/changelog/1967)."""
+        gid = self._group_id(group_name)
+        row = html[html.index(f'class="band-row" data-group="{gid}"'):]
+        row = row[:row.index('class="row-chips')]
+        sys_gid = ChannelGroup.query.filter_by(is_system=True).one().id
+        m = re.search(r'<a class="grp-cover[^"]*" href="/channel-groups/%d"[^>]*>([^<]*)</a>'
+                      % sys_gid, row)
+        return m.group(1) if m else None
 
     def _group_id(self, group_name):
         return ChannelGroup.query.filter_by(name=group_name).one().id
@@ -161,14 +162,14 @@ class InheritedCoverageHonestyTests(_Base):
     def test_inherited_coverage_is_claimed_while_the_check_runs(self):
         grp = self._covered_group()
         html = self.client.get('/channel-groups').data.decode()
-        self.assertEqual('Inherited coverage', self._chip_label(html, grp.name))
+        self.assertEqual('+ TV Guide check', self._coverage(html, grp.name))
 
     def test_inherited_coverage_is_withdrawn_once_the_check_is_unscheduled(self):
         grp = self._covered_group()
         job_id = self._system_job().id
         self.client.post(f'/api/channel-tests/on-demand/{job_id}/unschedule')
         html = self.client.get('/channel-groups').data.decode()
-        self.assertEqual('No inherited coverage', self._chip_label(html, grp.name))
+        self.assertIsNone(self._coverage(html, grp.name))
 
     def _inherited_blob(self, grp):
         """The `inheritedCheck` object the group page ships to group-detail.js, which is

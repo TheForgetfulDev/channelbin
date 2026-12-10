@@ -984,8 +984,8 @@ def _check_guide_content(ctx):
 def _check_guide_groups(ctx):
     tested = 'Checked each group in the guide for at least one channel with Recording on'
     if not ctx.guide_groups:
-        # Not "none of your channel groups": the guide's own health check is listed on
-        # Channel Groups too, and read as a group this sentence denied (dev/changelog/1289).
+        # Not "none of your channel groups": the guide's own health check is a group too,
+        # and read as one this sentence denied (dev/changelog/1289).
         return Result(NOTHING, tested, 'No channel group of yours is a guide row yet. You '
                       'only need one to fail over between copies of a channel')
     broken = ctx.broken_guide_groups

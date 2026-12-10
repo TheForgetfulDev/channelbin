@@ -30,7 +30,7 @@ const PAGES = {
   groups: {
     path: '/channel-groups',
     js: ['util.js', 'format-plan.js', 'create-group-modal.js', 'clone-modal.js',
-      'group-delete.js', 'filter-bar.js', 'groups.js'],
+      'group-delete.js', 'filter-bar.js', 'sort-menu.js', 'groups.js'],
   },
   channel: {
     path: META.channelPath,
@@ -143,9 +143,11 @@ const record = async (name, fn) => {
 };
 
 /* ── Groups list ─────────────────────────────────────────────────────── */
-const item = (c, name) => c.$(`.grp-item[data-name="${name}"]`);
-const memberOrder = (c, name) => Array.from(item(c, name).querySelectorAll('tr.grp-mrow'))
-  .map((r) => r.dataset.name);
+const item = (c, name) => c.$(`.band-row[data-name="${name}"]`);
+// The desktop's check words: the phone card draws the same chip a second time.
+const runningRows = (c) => c.$$('#grp-lists .row-check .badge.b-running').length;
+const checkWords = (c, name) => item(c, name).querySelector('.row-check-n').textContent
+  .replace(/\s+/g, ' ').trim();
 
 await record('groups_boot', async (start) => {
   const c = start('groups', 'running');
@@ -155,27 +157,23 @@ await record('groups_boot', async (start) => {
     hook: typeof c.window.__applyHealthCheck,
     listSig: c.$('#grp-lists').dataset.hcSig,
     navSig: STATES.running.nav.health_check.sig,
-    running: c.$$('#grp-list-groups .badge.b-running').length,
+    running: runningRows(c),
     pageFetches: c.pageFetches(),
   };
 });
 
 await record('groups_finished', async (start) => {
-  // A search and a filter chip that each hide "other", a non-default section sort, one
-  // group open, and its member table sorted by name descending - all state a swap drops.
-  const c = start('groups', 'running', { query: '?q=feed&f=guide:in&sort=groups:members:-1' });
+  // A search and a filter chip that each hide "other", a quick chip, and a sort that is not
+  // the default - all state a swap drops.
+  const c = start('groups', 'running', { query: '?q=feed&f=guide:in&sort=members:-1&quick=guide' });
   await c.settle();
   const pair = item(c, 'pair');
   const other = item(c, 'other');
-  c.click(pair.querySelector('.grp-expand'));
-  const nameTh = pair.querySelector('th[data-msort="name"]');
-  c.click(nameTh);
-  c.click(nameTh);
   const before = {
-    order: memberOrder(c, 'pair'),
-    running: c.$$('#grp-list-groups .badge.b-running').length,
-    count: c.text('#filter-count'),
-    sortChip: c.text('#sort-chip-groups'),
+    running: runningRows(c),
+    words: checkWords(c, 'pair'),
+    count: c.text('#grp-count'),
+    sortWords: c.$('#grp-sort-btn').getAttribute('aria-label'),
   };
   c.server.state = 'done';
   await c.poll();
@@ -187,40 +185,39 @@ await record('groups_finished', async (start) => {
     swapped: pairAfter !== pair && item(c, 'other') !== other,
     listSig: c.$('#grp-lists').dataset.hcSig,
     navSig: STATES.done.nav.health_check.sig,
-    running: c.$$('#grp-list-groups .badge.b-running').length,
-    statuses: Array.from(pairAfter.querySelectorAll('tr.grp-mrow')).map((r) => r.dataset.status),
-    expanded: !pairAfter.querySelector('.grp-detail').hidden
-      && pairAfter.querySelector('.grp-expand').getAttribute('aria-expanded') === 'true',
-    order: memberOrder(c, 'pair'),
-    nameThSorted: pairAfter.querySelector('th[data-msort="name"]').classList.contains('sorted'),
-    otherHidden: item(c, 'other').style.display === 'none',
-    pairShown: pairAfter.style.display !== 'none',
-    count: c.text('#filter-count'),
+    running: runningRows(c),
+    words: checkWords(c, 'pair'),
+    otherHidden: item(c, 'other').hidden,
+    pairShown: !pairAfter.hidden,
+    count: c.text('#grp-count'),
     chips: c.$$('#filter-chips .chip.active-filter').length,
+    quick: c.$$('#grp-quick .chip.active').map((q) => q.dataset.quick),
     search: c.$('#grp-search').value,
-    sortChip: c.text('#sort-chip-groups'),
+    sortWords: c.$('#grp-sort-btn').getAttribute('aria-label'),
+    order: c.$$('#grp-lists .band-row').map((r) => r.dataset.name),
   };
   await c.poll();
   after.pageFetchesAfterNextPoll = c.pageFetches();
-  // Handlers are delegated, so the swapped-in rows still expand and collapse.
-  c.click(pairAfter.querySelector('.grp-expand'));
-  after.collapsesAfterSwap = pairAfter.querySelector('.grp-detail').hidden;
+  // Handlers are delegated, so the swapped-in rows still answer: its menu opens.
+  c.click(pairAfter.querySelector('.row-menu [data-menu]'));
+  after.menuOpensAfterSwap = Boolean(c.$('.menu.open'));
+  c.window.closeMenus();
   return after;
 });
 
 await record('groups_menu_open', async (start) => {
   const c = start('groups', 'running');
   await c.settle();
-  c.click(item(c, 'pair').querySelector('.grp-actions [data-menu]'));
+  c.click(item(c, 'pair').querySelector('.row-menu [data-menu]'));
   const menuOpen = Boolean(c.$('.menu.open'));
   c.server.state = 'done';
   await c.poll();
-  const whileOpen = { pageFetches: c.pageFetches(), running: c.$$('.badge.b-running').length };
+  const whileOpen = { pageFetches: c.pageFetches(), running: runningRows(c) };
   c.window.closeMenus();
   await c.poll();
   return {
     errors: c.errors, menuOpen, whileOpen,
-    afterClose: { pageFetches: c.pageFetches(), running: c.$$('.badge.b-running').length },
+    afterClose: { pageFetches: c.pageFetches(), running: runningRows(c) },
   };
 });
 

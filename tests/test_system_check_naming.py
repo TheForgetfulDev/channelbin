@@ -78,50 +78,42 @@ class MigrationTests(unittest.TestCase):
 
 
 class GroupsListTests(unittest.TestCase):
+    """The Channel groups list draws the user's groups only. The automatic check lives on the
+    TV Guide page since dev/changelog/1967, which links to its page; it is never counted or
+    described as one of the user's groups (dev/changelog/1289)."""
+
     def setUp(self):
         self.t = make_test_app()
 
     def tearDown(self):
         self.t.cleanup()
 
-    def _body(self):
-        resp = self.t.client.get('/channel-groups')
+    def _body(self, path='/channel-groups'):
+        resp = self.t.client.get(path)
         self.assertEqual(resp.status_code, 200)
         return resp.get_data(as_text=True)
 
-    def _system_row(self, body):
-        gid = _system_group().id
-        start = body.index(f'class="grp-item" data-group="{gid}"')
-        return body[start:body.index('class="grp-detail"', start)]
-
-    def test_the_automatic_check_has_its_own_section_and_the_one_sentence(self):
+    def test_the_automatic_check_is_not_a_row_of_the_list(self):
         body = self._body()
-        auto = body.index('data-section="auto"')
-        mine = body.index('class="sec-head" data-section="groups"')
-        self.assertLess(auto, body.index(f'data-group="{_system_group().id}"'))
-        self.assertLess(body.index(f'data-group="{_system_group().id}"'), mine)
-        self.assertIn(f'data-section-note="auto">{SYSTEM_CHECK_SENTENCE}</p>', body)
+        self.assertNotIn(f'data-group="{_system_group().id}"', body)
+        card = body[body.index('id="grp-card"'):body.index('window.GROUPS_CONFIG')]
+        self.assertNotIn(SYSTEM_CHECK_NAME, card)
 
-    def test_the_automatic_row_is_described_as_a_health_check_not_a_group(self):
-        """dev/docs/BUGS.md 2026-10-26: its kind glyph said "Channel group. Duplicate feeds of
-        one channel" over a list of unrelated guide channels."""
-        row = self._system_row(self._body())
-        self.assertNotIn('Duplicate feeds', row)
-        self.assertNotIn('&#9939;', row)
-        self.assertIn('data-tip="Health check.&#10;' + SYSTEM_CHECK_SENTENCE, row)
+    def test_the_tv_guide_links_to_the_automatic_checks_page(self):
+        seed.make_channel(seed.make_account(), name='Fox One', in_guide=True)
+        db.session.commit()
+        body = self._body('/guide')
+        self.assertRegex(body, r'href="/channel-groups/%d" class="btn[^"]*" id="btn-guide-check"'
+                         % _system_group().id)
 
-    def test_an_empty_automatic_check_says_it_fills_itself(self):
-        row = self._system_row(self._body())
-        self.assertIn('Nothing to test yet', row)
-        self.assertNotIn('0 channels', row)
-
-    def test_clone_is_offered_only_where_the_server_allows_it(self):
-        row = self._system_row(self._body())
-        self.assertRegex(row, r'data-act="clone"[^>]*disabled')
+    def test_the_automatic_checks_page_leads_back_to_the_tv_guide(self):
+        body = self._body(f'/channel-groups/{_system_group().id}')
+        head = body[body.index('class="page-head"'):]
+        self.assertRegex(head[:600], r'class="ph-back" href="/guide">.*TV Guide</a>')
 
     def test_no_groups_of_your_own_shows_the_empty_state_and_counts_zero(self):
         body = self._body()
-        self.assertIn('Your groups <span class="cnt">0</span>', body)
+        self.assertIn('<div class="m-k">Groups</div><div class="m-v">0</div>', body)
         self.assertRegex(body, r'id="grp-empty">')
 
     def test_one_group_of_your_own_hides_the_empty_state(self):
@@ -129,8 +121,8 @@ class GroupsListTests(unittest.TestCase):
         seed.make_group(name='Fox', members=[ch])
         db.session.commit()
         body = self._body()
-        self.assertIn('Your groups <span class="cnt">1</span>', body)
-        self.assertRegex(body, r'id="grp-empty" style="display:none"')
+        self.assertIn('<div class="m-k">Groups</div><div class="m-v">1</div>', body)
+        self.assertRegex(body, r'id="grp-empty" hidden>')
 
 
 class OtherSurfacesTests(unittest.TestCase):

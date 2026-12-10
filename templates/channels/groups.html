@@ -1,277 +1,220 @@
 {% extends "base.html" %}
-{% block title %}Channel Groups - ChannelBin{% endblock %}
+{% block title %}Channel groups - ChannelBin{% endblock %}
 
-{% from "_macros.html" import page_head, channel_pill, account_pill, status_badge, page_about %}
+{% from "_macros.html" import page_head, page_about, icon_tile, logo_tile %}
 
 {% block content %}
-{% call page_head('Channel Groups') %}
-  {# No back link and no Browse/Groups tab strip: this is a sidebar destination, and both
-     only repeated links the sidebar carries (the same call dev/changelog/811 made for
-     Channel Search, applied here in dev/changelog/1277). #}
-  <button class="btn btn-primary" id="btn-new-group">+ New Group</button>
-  {% call page_about('Channel Groups') %}
-    A channel group holds one or more channels (from one provider or several). The group can then
-    be used to run health checks on any channel(s) in it. If you add multiple matching channels
-    and enable recording on them, you can add the group as one channel to your TV Guide. You can
-    then record on that channel and it will record from the healthiest channel in the group, then
-    fail over to the next-best if it dies, and will continue for as many channels as you have in
-    the group. A channel that another of your accounts on the same IPTV provider also carries is
-    recorded through that account when its own cannot carry it, so you do not need to add every
-    account's copy. The group health check tests the channels to confirm they work and to identify the
-    highest quality channels. A group with no channels enabled for recording is simply a health
-    check.
+{% call page_head('Channel groups', lede='Record from several channels as one, and check them together.') %}
+  <button class="btn btn-primary" id="btn-new-group">{{ icon('add') }} New group</button>
+  {% call page_about('Channel groups') %}
+  <p>A channel group holds one or more channels, from one provider or several. Its health check
+    tests them all, to confirm they work and to find the best ones.</p>
+  <ul>
+    <li>Turn Recording on for the channels you would record from, and add the group to your TV
+      Guide as one channel. A recording starts on the healthiest of them and fails over to the
+      next best if it dies, for as many channels as the group has.</li>
+    <li>A channel that another of your accounts on the same IPTV provider also carries is recorded
+      through that account when its own cannot carry it, so you do not need to add every
+      account's copy.</li>
+    <li>A group with no channels enabled for recording is simply a health check.</li>
+    <li>Each row shows how its channels did in the group's last check, and when the check runs
+      next. Click a row to open the group.</li>
+    <li>The TV Guide's own health check, which tests every channel in your guide, lives on the TV
+      Guide page.</li>
+  </ul>
   {% endcall %}
 {% endcall %}
 
-<div class="toolbar">
-  <span class="search-wrap" id="search-wrap">
-    <input class="search" id="grp-search" placeholder="Search groups and channels...">
-    <button class="search-clear" id="search-clear" type="button" aria-label="Clear search"
-            data-tip="Clear search.&#10;Empties the box and shows every group again. Escape does the same while the box is focused.">{{ icon('close') }}</button>
-  </span>
-  <div class="chips" id="filter-chips">
-    <div class="menu-wrap">
-      <button class="chip" data-menu>+ Filter</button>
-      <div class="menu pop-left" id="filter-menu"></div>
-    </div>
-  </div>
-  <span class="text-muted small" id="filter-count" style="margin-left:auto;"></span>
+{# The four big numbers (design/standard.md 4.6). A number that needs attention opens what it
+   is about: each tile is the list bar's chip of the same name. #}
+<div class="stat-row row-4" id="grp-stats">
+  <div class="mtile" data-quick="all" data-tip="Every channel group you have made.&#10;Click to show them all.">{{ icon_tile('group', 'blue') }}<div class="m-k">Groups</div><div class="m-v">{{ stats.groups }}</div><div class="m-s">{{ stats.check_only }} only check their channels</div></div>
+  <div class="mtile" data-quick="guide" data-tip="Groups that are a channel of their own in the TV Guide.&#10;Click to show them.">{{ icon_tile('nav-guide', 'green') }}<div class="m-k">In the TV Guide</div><div class="m-v">{{ stats.in_guide }}</div><div class="m-s">Each is one row you can record from</div></div>
+  <div class="mtile" data-tip="Every channel in your groups, counted once however many groups or accounts it is in.">{{ icon_tile('channel', 'violet') }}<div class="m-k">Channels in groups</div><div class="m-v">{{ stats.channels }}</div><div class="m-s">On {{ stats.accounts }} account{{ '' if stats.accounts == 1 else 's' }}</div></div>
+  <div class="mtile{% if stats.failed %} warn{% endif %}" data-quick="attn" data-tip="Channels that failed their group's last health check.&#10;Click to show the groups that need attention.">{{ icon_tile('failed', 'amber') }}<div class="m-k">Failed their last check</div><div class="m-v">{{ stats.failed }}</div><div class="m-s">{% if stats.failed %}In {{ stats.failed_groups }} group{{ '' if stats.failed_groups == 1 else 's' }}{% else %}Nothing failed{% endif %}</div></div>
 </div>
 
-<div id="grp-no-results" class="empty-state" style="display:none">
-  <p>No groups match your filters.</p>
-  <button class="btn btn-primary" id="grp-clear-filters">Clear filters</button>
-</div>
-
-{% macro member_table(g) %}
-{% if not g.members and g.system %}
-<p class="text-muted small" style="padding:.5rem .25rem;">Nothing to test yet: it fills itself as you add channels to your TV Guide.</p>
-{% elif not g.members %}
-<p class="text-muted small" style="padding:.5rem .25rem;">No channels yet.</p>
-{% else %}
-<p class="grp-mnote" data-mnote="{{ g.id }}">
-  {% if g.system %}
-  This list is built automatically from your TV Guide: every guide channel with testing enabled
-  ({{ g.member_count }} right now). Add or remove a guide channel and it updates itself &mdash;
-  there is nothing to edit here. Sorted by score, best first. Click any column to sort.
-  {% else %}
-  Sorted by score, best first. A recording starts on the channel marked {{ icon('best') }} and fails over
-  downward &mdash; that is the best member with Recording on, so it is not always the top row.
-  Click any column to sort.
-  {% endif %}
-</p>
-<div class="table-scroll">
-<table class="grp-mtable" data-mtable="{{ g.id }}">
-  <thead>
-    <tr>
-      <th class="sortable" data-msort="name" data-tip="Sort by channel.&#10;Click again to reverse. Untested channels stay at the bottom either way.">Channel<span class="arr"></span></th>
-      <th class="sortable" data-msort="status" data-tip="Sort by status.&#10;Click again to reverse. Untested channels stay at the bottom either way.">Status<span class="arr"></span></th>
-      <th class="sortable" data-msort="score" data-tip="Sort by score.&#10;Click again to reverse. Untested channels stay at the bottom either way.">Score<span class="arr"></span></th>
-      <th class="sortable" data-msort="res" data-tip="Sort by resolution.&#10;Click again to reverse. Untested channels stay at the bottom either way.">Resolution<span class="arr"></span></th>
-      <th class="sortable" data-msort="fps" data-tip="Sort by FPS.&#10;Click again to reverse. Untested channels stay at the bottom either way.">FPS<span class="arr"></span></th>
-      <th class="sortable" data-msort="bitrate" data-tip="Sort by bitrate.&#10;Click again to reverse. Untested channels stay at the bottom either way.">Bitrate<span class="arr"></span></th>
-      <th class="sortable" data-msort="tested" data-tip="Sort by last tested.&#10;Click again to reverse. Untested channels stay at the bottom either way.">Last tested<span class="arr"></span></th>
-    </tr>
-  </thead>
-  <tbody>
-    {% for m in g.members %}
-    <tr class="grp-mrow{% if m.disabled %} is-disabled{% endif %}"
-        data-name="{{ m.name | lower }}" data-status="{{ m.status }}"
-        data-score="{{ m.score if m.score is not none else '' }}"
-        data-res="{{ (m.resolution.split('x')[1] | int) if m.resolution else '' }}"
-        data-fps="{{ m.fps if m.fps is not none else '' }}"
-        data-bitrate="{{ m.bitrate_kbps if m.bitrate_kbps is not none else '' }}"
-        data-tested="{{ m.tested_iso }}">
-      <td>
-        {{ channel_pill(m.name, m.url, logo_url=m.logo_url, initials=m.initials, acct_color=m.account_color) }}
-        {% if m.accounts | length > 1 %}<span class="grp-maccts">{% for a in m.accounts %}{{ account_pill(a.name, a.url, a.color, tip=(a.name ~ ".\nThe status, score and format on this line are from this account's copy.") if loop.first else ("Also on " ~ a.name ~ ".\nThe same channel through another account. Open the group for each account's own result.")) }}{% endfor %}</span>{% endif %}
-        {% if m.is_best %}<span class="grp-best" data-tip="Best active channel.&#10;Highest effective score of the channels that are not disabled, so a recording from this group starts here and fails over downward. A higher-scored feed above it means that one is disabled.">{{ icon('best') }}</span>{% endif %}
-        {% if m.disabled %}<span class="badge b-fail tip-plain" data-tip="Disabled.&#10;{{ m.disabled }}">{{ icon('failed') }} disabled</span>{% endif %}
-      </td>
-      <td>
-        {% if m.status == 'PASS' %}<span class="badge b-done tip-plain" data-tip="Pass.&#10;The last health check connected to this feed and it played cleanly for the whole test.">Pass</span>
-        {% elif m.status == 'WARN' %}<span class="badge b-warn tip-plain" data-tip="Warn.&#10;It played, but not cleanly - a slow connect, a stall, or a low bitrate. Usable, but the first thing failover should skip.">Warn</span>
-        {% elif m.status == 'FAIL' %}<span class="badge b-fail tip-plain" data-tip="Fail.&#10;The last health check could not play this feed at all.">Fail</span>
-        {% else %}<span class="badge b-abort tip-plain" data-tip="Untested.&#10;No health check has reached this channel yet, so nothing is known about it.">Untested</span>{% endif %}
-      </td>
-      <td>{% if m.score is not none %}<span class="tip-plain" data-tip="Score {{ m.score }}.&#10;Health score 0-100 from this feed's own check history: connect time, stalls, and whether the stream held its declared format.">{{ m.score }}</span>{% else %}<span class="text-muted">&#8212;</span>{% endif %}</td>
-      <td class="text-muted">{{ m.resolution or '-' }}</td>
-      <td class="text-muted">{{ m.fps or '-' }}</td>
-      <td class="text-muted">{{ (m.bitrate_kbps / 1000) | round(1) ~ ' Mbps' if m.bitrate_kbps else '-' }}</td>
-      <td class="text-muted">{{ m.tested_et or 'never tested' }}</td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
-</div>
-{% endif %}
-{% endmacro %}
-
-{# The group's own health check - every group carries exactly one (dev/changelog/1077), so
-   this chip is always drawn and always describes the same object. The state comes from the
-   route (`_check_state`), which is where the enumeration lives; the last branch is an
-   unknown status, never the rendering of a real state (CLAUDE.md "states are enumerated").
-   It is not a link: a check's own URL now redirects to its group's page, which is exactly
-   where clicking the row already goes. #}
-{% macro check_chip(c) %}
+{# The group's own health check, as words on the row's check line. The state comes from the
+   route (`_check_state`), which is where the enumeration lives; the last branch is an unknown
+   status, never the rendering of a real state (CLAUDE.md "states are enumerated"). #}
+{% macro check_words(c) %}
 {% set profile = '. Profile: ' ~ c.profile_name if c.profile_name else '' %}
 {% set ran = 'Last run ' ~ c.completed_et if c.completed_et else 'It has never run' %}
 {% if c.state == 'running' %}
-<span class="badge b-running tip-plain" data-tip="Health check running now.&#10;Testing {{ c.channel_count }} channel{{ 's' if c.channel_count != 1 else '' }}{{ profile }}. Open the group for live results."><span class="pulse"></span>Running</span>
+<span class="badge b-running grp-when tip-plain" data-check-state="running" data-tip="Health check running now.&#10;Testing {{ c.channel_count }} channel{{ 's' if c.channel_count != 1 else '' }}{{ profile }}. Open the group for live results."><span class="pulse"></span>Running</span>
 {% elif c.state == 'cancelled' %}
-<span class="grp-check-chip tip-plain" data-tip="Health check cancelled.&#10;The last run was stopped before it finished, and nothing is scheduled. {{ ran }}{{ profile }}.">Cancelled</span>
+<span class="grp-when tip-plain" data-check-state="cancelled" data-tip="Health check cancelled.&#10;The last run was stopped before it finished, and nothing is scheduled. {{ ran }}{{ profile }}.">{{ icon('time') }}<span>Cancelled</span></span>
 {% elif c.state == 'recur' %}
-<span class="grp-check-chip tip-plain" data-tip="Health check schedule.&#10;{{ c.recur_description }}. Next run {{ c.scheduled_et or 'unknown' }}{{ profile }}.">{{ icon('health-check') }} {{ c.recur_description }}</span>
+<span class="grp-when tip-plain" data-check-state="recur" data-tip="Health check schedule.&#10;{{ c.recur_description }}. Next run {{ c.scheduled_et or 'unknown' }}{{ profile }}.">{{ icon('time') }}<span>{{ c.recur_description }}</span></span>
 {% elif c.state == 'paused' %}
 {# The label carries "(Paused)" already - _recur_label() appends it - so nothing here
    adds a second one (dev/docs/BUGS.md 2026-09-21 @ 08:04:00 AM ET). #}
-<span class="grp-check-chip grp-chip-none tip-plain" data-tip="Health check paused.&#10;{{ c.recur_description }}. The recurrence is switched off, so it will not fire until you resume it{{ profile }}.">{{ icon('health-check') }} {{ c.recur_description }}</span>
+<span class="grp-when tip-plain" data-check-state="paused" data-tip="Health check paused.&#10;{{ c.recur_description }}. The recurrence is switched off, so it will not fire until you resume it{{ profile }}.">{{ icon('time') }}<span>{{ c.recur_description }}</span></span>
 {% elif c.state == 'once' %}
-<span class="grp-check-chip tip-plain" data-tip="One-time health check.&#10;It runs once, at {{ c.scheduled_et or 'an unknown time' }}, and then has no schedule{{ profile }}.">One time, {{ c.scheduled_et or 'unknown' }}</span>
+<span class="grp-when tip-plain" data-check-state="once" data-tip="One-time health check.&#10;It runs once, at {{ c.scheduled_et or 'an unknown time' }}, and then has no schedule{{ profile }}.">{{ icon('time') }}<span>One time, {{ c.scheduled_et or 'unknown' }}</span></span>
 {% elif c.state == 'none' %}
-<span class="grp-check-chip grp-chip-none tip-plain" data-tip="No health check schedule.&#10;This group carries a health check, but nothing is set to run it. {{ ran }}{{ profile }}. Schedule it from the group's Settings.">No schedule</span>
+<span class="grp-when tip-plain" data-check-state="none" data-tip="No health check schedule.&#10;This group carries a health check, but nothing is set to run it. {{ ran }}{{ profile }}. Schedule it from the group's Settings.">{{ icon('time') }}<span>No schedule</span></span>
 {% else %}
 {# Not the rendering of any real state - every one is named above. Reachable only if a
    status is added to OD_JOB_STATUSES without a branch in _check_state(). #}
-<span class="grp-check-chip grp-chip-none tip-plain" data-tip="ChannelBin does not recognise this health check's state, so it cannot say what will happen next. Please report it.">Unknown state: {{ c.status }}</span>
+<span class="grp-when tip-plain" data-check-state="unknown" data-tip="ChannelBin does not recognize this health check's state, so it cannot say what will happen next. Please report it.">{{ icon('warning') }}<span>Unknown state: {{ c.status }}</span></span>
 {% endif %}
 {% endmacro %}
 
-{# A second, separate fact about the row: what the automatic TV Guide check covers here.
-   It tests one channel per guide row, so it reaches the member serving this group and no
-   other - never a substitute for the group's own check, and it belongs to a different
-   group, which is why this one IS a link (changelog 1068, dev/changelog/1078). #}
-{% macro inherited_chip(g, c) %}
-{% if c.schedule_live %}
-<span class="grp-check-chip grp-chip-none" data-menu-check="{{ g.id }}:{{ c.job_id }}" data-tip="Inherited coverage.&#10;{% if c.recurring %}{{ c.recur_description }}{% else %}Next run {{ c.scheduled_et or 'unknown' }}{% endif %}. The automatic TV Guide check tests one channel per guide row, so it covers the member serving this group - not its other members. Click to open it.">Inherited coverage</span>
-{% else %}
-<span class="grp-check-chip grp-chip-none" data-menu-check="{{ g.id }}:{{ c.job_id }}" data-tip="No inherited coverage.&#10;The automatic TV Guide check is not scheduled{% if c.recur_paused %} - its recurrence is paused{% endif %}, so it adds nothing to this group. This group's own health check is what covers its members. Click to open the automatic check.">No inherited coverage</span>
-{% endif %}
-{% endmacro %}
-
-{% macro results_span(c) %}
-{% if not c or (c.pass_count + c.warn_count + c.fail_count) == 0 %}
-<span class="text-muted small">&#8212;</span>
-{% else %}
-<span class="grp-check-results tip-plain" data-tip="Results of the last run over {{ c.pass_count + c.warn_count + c.fail_count }} channel(s): {{ c.pass_count }} passed, {{ c.warn_count }} had warnings, {{ c.fail_count }} failed. Open the row to see which.">
-  <span style="color:var(--ok)">{{ c.pass_count }}P</span>
-  {% if c.warn_count %}<span style="color:var(--warn)">{{ c.warn_count }}W</span>{% endif %}
-  {% if c.fail_count %}<span style="color:var(--bad)">{{ c.fail_count }}F</span>{% endif %}
-</span>
+{# A second, separate fact about the row: the TV Guide's own check tests one channel per
+   guide row, so it reaches the member serving this group and no other - never a substitute
+   for the group's own check (dev/changelog/1068, 1078). Said only while it will run: a claim
+   of coverage never outlives the schedule behind it, and a negative on every guide group
+   said nothing the group's own schedule did not (dev/changelog/1967). A link, because it
+   names another group. #}
+{% macro coverage_words(c) %}
+{% if c.schedule_live and guide_check_url %}
+<a class="grp-cover tip-plain" href="{{ guide_check_url }}" data-tip="Also covered by the TV Guide's health check.&#10;{% if c.recurring %}{{ c.recur_description }}{% else %}Next run {{ c.scheduled_et or 'unknown' }}{% endif %}. It tests one channel per guide row, so it covers the channel serving this group - not its other channels. Click to open it.">+ TV Guide check</a>
 {% endif %}
 {% endmacro %}
 
 {% macro group_row(g) %}
-<div class="grp-item" data-group="{{ g.id }}" data-system="{{ '1' if g.system else '0' }}"
+{% set bar = g.check_bar %}
+<div class="band-row" data-group="{{ g.id }}" data-href="{{ g.detail_url }}"
      data-strategy="{{ g.format_strategy }}" data-records="{{ '1' if g.recording_count else '0' }}"
+     data-check-only="{{ '1' if g.check_only else '0' }}" data-attn="{{ '1' if g.attention else '0' }}"
      data-health="st-{{ g.health_cls }}" data-healths="{{ g.health_set | join(' ') }}"
      data-guide="{{ 'in' if g.in_guide else 'out' }}"
      data-check="{{ g.check_dim }}" data-issues="{{ g.issues | join(' ') }}"
      data-accounts="{{ g.accounts | join('|') }}" data-name="{{ g.name | lower }}"
-     data-search="{{ (g.name ~ ' ' ~ (g.members | map(attribute='names') | join(' '))) | lower }}"
+     data-search="{{ (g.name ~ ' ' ~ g.search_names) | lower }}"
      data-members-count="{{ g.member_count }}"
      data-activity="{{ g.last_activity }}"
-     data-payload="{{ g | tojson | forceescape }}">
-  <div class="grp-summary">
-    <button type="button" class="grp-expand" aria-expanded="false" aria-label="Toggle channels"
-            {% if not g.members %}disabled{% endif %}><span class="grp-caret"></span></button>
-    <div class="grp-row" data-expand="{{ g.id }}"{% if g.detail_url %} data-detail-url="{{ g.detail_url }}"{% endif %}>
-      {% if g.system %}
-      <span class="grp-kind tip-plain" data-tip="Health check.&#10;{{ system_check_sentence }} It never appears in the guide and never records.">{{ icon('health-check') }}</span>
-      {% else %}
-      <span class="grp-kind tip-plain" data-tip="Channel group.&#10;Copies of one channel. Turn Recording on for the members you would record from; whichever is healthiest serves the guide row and starts a recording.">{{ icon('group') }}</span>
-      {% endif %}
-      <span class="grp-name">{{ g.name }}</span>
-      {#- A delete date (dev/changelog/1839): when it comes, or that it came and the group waits; its page says on what. -#}
-      {% if g.delete %}<span class="badge hb-none tip-plain" data-tip="{% if g.delete.due %}Waiting to be deleted.&#10;It was due {{ g.delete.at }}. It is being deleted, or is waiting on a health check or recording from it; its page says which.{% else %}Deletes {{ g.delete.at }}.&#10;This group and its health check are deleted then. Its channels stay as they are.{% endif %}">{{ icon('time') }} {{ 'Waiting to delete' if g.delete.due else 'Deletes ' ~ g.delete.day }}</span>{% endif %}
-      {% if g.system %}<span class="badge b-auto tip-plain" data-tip="Automatic.&#10;{{ system_check_sentence }} ChannelBin keeps its list up to date by itself, so there is nothing to edit, and it cannot be deleted.">Automatic</span>{% endif %}
-      {% if g.health_score is not none %}<span class="badge {{ g.health_score | health_css(health_bands) }}{{ ' tip-plain' if g.health_n < 3 else '' }}"{% if g.health_n < 3 %} data-tip="Group health {{ g.health_score }}.&#10;Built from only {{ g.health_n }} recording(s) - dimmed because under 3 is not yet a trend." style="opacity:.55;"{% endif %}>{{ icon('health-score') }}{{ g.health_score }}</span>{% endif %}
-      <span class="grp-meta">{% if g.system and not g.member_count %}Nothing to test yet{% else %}{{ g.member_count }} channel{{ 's' if g.member_count != 1 else '' }}{% endif %}{% if g.recording_count %} &middot; {{ g.recording_count }} recording{% endif %}</span>
-      {% if g.reference_label %}<span class="group-list-fmt tip-plain" data-tip="Group reference format.&#10;{{ 'Locked. Channels that do not match are not used for a recording.' if g.locked else 'Auto - taken from the healthiest member.' }}">{{ g.reference_label }}{% if g.locked %} {{ icon('locked') }}{% endif %}</span>{% endif %}
-      {% if g.best_active %}<span class="grp-meta tip-plain" data-tip="Best channel.&#10;Recordings start on this feed and fail over from here.">
-        <span class="acct-dot" style="background:{{ g.best_active.account_color }}"></span>{{ g.best_active.name }}</span>{% endif %}
-      {% if g.format_warning %}{% set fw = g.format_warning %}{% set one = fw.offenders | length == 1 %}<span class="badge b-fail tip-plain" data-tip="Mixed format.&#10;This group's format is pinned by hand to {{ fw.lock_label }}, and {{ fw.offenders | length }} member{{ '' if one else 's' }} with Recording on {{ 'measures' if one else 'measure' }} something else. {% if fw.override %}No member matches, so a recording runs from the highest-ranked one anyway{% else %}A recording skips {{ 'it' if one else 'them' }} until {{ 'it matches' if one else 'they match' }} again{% endif %}:{% for o in fw.offenders %}&#10;{{ o.name }} ({{ o.format }}){% endfor %}">Mixed format</span>{% endif %}
-      {% if g.stranded %}{% set sn = g.stranded.count %}{% set sr = g.stranded.ready %}<span class="badge b-warn tip-plain" data-tip="{{ sn }} channel{{ '' if sn == 1 else 's' }} not in the last sync.&#10;{{ "Its account's" if sn == 1 else "Their accounts'" }} last sync did not list {{ 'it' if sn == 1 else 'them' }}. {% if sr %}{{ sr }} {{ 'has' if sr == 1 else 'have' }} a replacement waiting. Open Replacements to review.{% else %}No replacement found yet.{% endif %}">{{ icon('warning') }} {{ sn }} not in last sync</span>{% endif %}
-      {% if g.unmonitored_count %}<span class="badge b-warn tip-plain" data-tip="{{ g.unmonitored_count }} not monitored.&#10;No recurring health check covers these channels, so format drift will not be re-checked automatically.">{{ icon('warning') }} {{ g.unmonitored_count }} not monitored</span>{% endif %}
-      {% if g.in_guide %}<span class="badge b-done tip-plain" data-tip="In Guide.&#10;This group renders as a single TV Guide row, filled by whichever member is serving it. A member that also has its own guide row keeps it.">In Guide</span>{% endif %}
-      {# No pill adds a health check: every group already carries one, minted with it
-         (dev/changelog/1077). Scheduling it is the kebab's `Schedule health check`,
-         which opens the group's own Settings. #}
-      {% if g.check %}{{ check_chip(g.check) }}{% endif %}
-      {% if g.inherited_check %}{{ inherited_chip(g, g.inherited_check) }}{% endif %}
-      {% if g.system and g.check %}{{ results_span(g.check) }}{% endif %}
-      <div class="grp-actions">
-        <button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-        <div class="menu">
-          <a href="{{ g.detail_url }}">Details</a>
-          {% if not g.system %}
-          <button class="menu-item" data-act="guide-toggle" data-group="{{ g.id }}">{{ 'Remove from TV Guide' if g.in_guide else 'Add to TV Guide' }}</button>
-          {% endif %}
-          <div class="sep"></div>
-          {# One entry, unnamed: the group has one check, so naming it would name the
-             group again. It opens the group's Settings on its schedule rather than a
-             second schedule dialog, and no item here creates a check (DESIGN.md 14.5,
-             dev/changelog/1078). #}
-          <a href="{{ g.detail_url }}?settings=check">Schedule health check</a>
-          {% if g.check %}
-          {# "Test now" here and on the group page, same verb for the same action - this
-             one read "Run <name> now" while the detail page's read "Test again", for one
-             POST to one route (dev/changelog/1076). #}
-          <button class="menu-item" data-act="run-check" data-group="{{ g.id }}" data-job="{{ g.check.job_id }}"{% if g.check.state == 'once' %} data-once="1"{% if g.check.scheduled_et and g.check.scheduled_et != '-' %} data-next-run="{{ g.check.scheduled_et }}"{% endif %}{% endif %}>Test now</button>
-          {% endif %}
-          <div class="sep"></div>
-          <button class="menu-item" data-act="clone" data-group="{{ g.id }}"{% if g.system %} disabled{% endif %}>Clone</button>
-          <div class="sep"></div>
-          <button class="menu-item danger" data-act="delete" data-group="{{ g.id }}"{% if g.system %} disabled{% endif %}>Delete group</button>
-        </div>
-      </div>
+     data-payload="{{ {'name': g.name, 'attached_checks': g.attached_checks, 'auto_rules': g.auto_rules} | tojson | forceescape }}">
+  <div class="row-lead"{% if g.lead.tip %} data-tip="{{ g.lead.tip }}"{% endif %}>{{ logo_tile(g.lead.logo_url, g.lead.initials) }}</div>
+  <div class="row-main">
+    <div class="row-name">{{ g.name }}</div>
+    <div class="row-sub">
+      <span>{% if g.member_count %}{{ g.member_count }} channel{{ 's' if g.member_count != 1 else '' }}{% else %}No channels yet{% endif %}</span>
+      {%- if g.member_count %} · <span>{% if g.recording_count %}{{ g.recording_count }} record{% else %}Health check only{% endif %}</span>{% endif %}
+      {%- if g.account_list %}<span class="pc-desk"> · <span class="grp-dots tip-plain" data-tip="On {{ g.account_list | length }} account{{ '' if g.account_list | length == 1 else 's' }}.&#10;Channels from {{ g.account_list | map(attribute='name') | join(', ') }}. A channel's copies on other accounts are on the group's page.">{% for a in g.account_list %}<span class="acct-dot" style="background:{{ a.color or 'var(--text-faint)' }}"></span>{% endfor %}</span></span>{% endif %}
+      {%- if g.reference_label %}<span class="pc-desk"> · {% if g.locked %}<span class="tip-plain" data-tip="Format locked.&#10;Records only in {{ g.reference_label }}. A channel in another format is passed over.">{{ icon('locked') }} {{ g.reference_label }}</span>{% else %}<span class="tip-plain" data-tip="Format {{ g.reference_label }}.&#10;Taken from the healthiest channel. Nothing is locked.">{{ g.reference_label }}</span>{% endif %}</span>
+      {%- elif g.member_count %}<span class="pc-desk text-muted"> · Format not measured</span>{% endif %}
+      {%- if g.format_warning %}{% set fw = g.format_warning %}{% set one = fw.offenders | length == 1 %} · <b class="text-danger tip-plain" data-tip="Mixed format.&#10;This group's format is pinned by hand to {{ fw.lock_label }}, and {{ fw.offenders | length }} channel{{ '' if one else 's' }} with Recording on {{ 'measures' if one else 'measure' }} something else. {% if fw.override %}No channel matches, so a recording runs from the highest-ranked one anyway{% else %}A recording skips {{ 'it' if one else 'them' }} until {{ 'it matches' if one else 'they match' }} again{% endif %}:{% for o in fw.offenders %}&#10;{{ o.name }} ({{ o.format }}){% endfor %}">Mixed format</b>{% endif %}
     </div>
+    {%- if g.delete or g.stranded or g.unmonitored_count %}
+    <div class="row-note warn pc-desk">
+      {%- if g.delete %}<span class="tip-plain" data-tip="{% if g.delete.due %}Waiting to be deleted.&#10;It was due {{ g.delete.at }}. It is being deleted, or is waiting on a health check or recording from it; its page says which.{% else %}Deletes {{ g.delete.at }}.&#10;This group and its health check are deleted then. Its channels stay as they are.{% endif %}">{{ icon('time') }} {{ 'Waiting to delete' if g.delete.due else 'Deletes ' ~ g.delete.day }}</span>{% endif %}
+      {%- if g.stranded %}{% set sn = g.stranded.count %}{% set sr = g.stranded.ready %}<span class="tip-plain" data-tip="{{ sn }} channel{{ '' if sn == 1 else 's' }} not in the last sync.&#10;{{ "Its account's" if sn == 1 else "Their accounts'" }} last sync did not list {{ 'it' if sn == 1 else 'them' }}. {% if sr %}{{ sr }} {{ 'has' if sr == 1 else 'have' }} a replacement waiting. Open Replacements to review.{% else %}No replacement found yet.{% endif %}">{{ icon('warning') }} {{ sn }} not in last sync</span>{% endif %}
+      {%- if g.unmonitored_count %}<span class="tip-plain" data-tip="{{ g.unmonitored_count }} not monitored.&#10;No recurring health check covers these channels, so format drift will not be re-checked automatically.">{{ icon('warning') }} {{ g.unmonitored_count }} not monitored</span>{% endif %}
+    </div>
+    {%- endif %}
   </div>
-  <div class="grp-detail" hidden>
-    {{ member_table(g) }}
+  {# Its last check and when it runs next (design/standard.md 4.25); the phone card carries
+     the counts as chips instead. #}
+  <div class="row-check pc-desk">
+    <div class="row-check-line tip-plain" data-tip="The group's last health check.&#10;{{ bar.works }} worked, {{ bar.failed }} failed, {{ bar.unchecked }} not checked{% if bar.total != 1 %}, of {{ bar.total }} channels{% endif %}.">
+      <span class="stackbar sm">{% if bar.works %}<span class="stackbar-seg pass" style="flex: {{ bar.works }}"></span>{% endif %}{% if bar.failed %}<span class="stackbar-seg fail" style="flex: {{ bar.failed }}"></span>{% endif %}{% if bar.unchecked %}<span class="stackbar-seg untested" style="flex: {{ bar.unchecked }}"></span>{% endif %}</span>
+      <span class="row-check-n">{{ bar.works }} work{% if bar.failed %} · <b class="text-danger">{{ bar.failed }} failed</b>{% endif %}{% if bar.unchecked %} · {{ bar.unchecked }} not checked{% endif %}</span>
+    </div>
+    <div class="row-check-when">{% if g.check %}{{ check_words(g.check) }}{% endif %}{% if g.inherited_check %}{{ coverage_words(g.inherited_check) }}{% endif %}</div>
+  </div>
+  <div class="row-chips pc-only">
+    {%- if g.locked and g.reference_label %}<span class="badge b-neutral">{{ icon('locked') }} {{ g.reference_label }}</span>{% endif %}
+    {%- if g.format_warning %}<span class="badge b-fail">Mixed format</span>{% endif %}
+    {%- if g.check and g.check.state == 'running' %}<span class="badge b-running"><span class="pulse"></span>Running</span>{% elif g.check %}<span class="row-chip-n">{{ icon('time') }} {% if g.check.state in ('recur', 'paused') %}{{ g.check.recur_description }}{% elif g.check.state == 'once' %}One time, {{ g.check.scheduled_et or 'unknown' }}{% elif g.check.state == 'cancelled' %}Cancelled{% elif g.check.state == 'none' %}No schedule{% else %}Unknown state{% endif %}</span>{% endif %}
+    {%- if g.delete %}<span class="badge b-warn">{{ 'Waiting to delete' if g.delete.due else 'Deletes ' ~ g.delete.day }}</span>{% endif %}
+    {%- if g.stranded %}<span class="badge b-warn">{{ g.stranded.count }} not in last sync</span>{% endif %}
+    {%- if g.unmonitored_count %}<span class="badge b-warn">{{ g.unmonitored_count }} not monitored</span>{% endif %}
+    {%- if bar.works or bar.failed %}<span class="row-chip-n">{{ bar.works }} work{% if bar.failed %}, <b class="text-danger">{{ bar.failed }} failed</b>{% endif %}</span>{% elif bar.total %}<span class="row-chip-n">Not checked yet</span>{% endif -%}
+  </div>
+  <div class="row-acts">
+    {%- if g.health_score is not none %}
+    <span class="h-mini {{ g.health_score | health_css(health_bands) }}{{ ' hs-early' if g.health_n < 3 else '' }} tip-plain" data-tip="Group health {{ g.health_score }}.&#10;How cleanly this group's recordings came out, every channel combined.{% if g.health_n < 3 %} Built from only {{ g.health_n }} recording{{ '' if g.health_n == 1 else 's' }}, so faded: under 3 is not yet a trend.{% endif %}">{{ g.health_score }}</span>
+    {%- else %}
+    <span class="h-mini hb-none tip-plain" data-tip="No group health yet.&#10;It comes from this group's recordings, and none has finished.">-</span>
+    {%- endif %}
+    {%- if g.check %}
+    <button type="button" class="btn btn-sm pc-desk" data-act="run-check" data-group="{{ g.id }}" data-job="{{ g.check.job_id }}"{% if g.check.state == 'once' %} data-once="1"{% if g.check.scheduled_et and g.check.scheduled_et != '-' %} data-next-run="{{ g.check.scheduled_et }}"{% endif %}{% endif %} aria-label="Test {{ g.name }} now">{{ icon('test') }} Test</button>
+    {%- endif %}
+    <span class="row-menu">
+      <button class="btn btn-sm btn-icon" data-menu aria-label="More for {{ g.name }}">{{ icon('more') }}</button>
+      <div class="menu">
+        <a href="{{ g.detail_url }}">Open</a>
+        <button class="menu-item" data-act="guide-toggle" data-group="{{ g.id }}">{{ 'Remove from TV Guide' if g.in_guide else 'Add to TV Guide' }}</button>
+        <div class="sep"></div>
+        {# One entry, unnamed: the group has one check, so naming it would name the group
+           again. It opens the group's Settings on its schedule rather than a second schedule
+           dialog, and no item here creates a check (DESIGN.md 14.5, dev/changelog/1078). #}
+        <a href="{{ g.detail_url }}?settings=check">Schedule health check</a>
+        {% if g.check %}
+        {# The same verb as the group page's, for one POST to one route (dev/changelog/1076). #}
+        <button class="menu-item" data-act="run-check" data-group="{{ g.id }}" data-job="{{ g.check.job_id }}"{% if g.check.state == 'once' %} data-once="1"{% if g.check.scheduled_et and g.check.scheduled_et != '-' %} data-next-run="{{ g.check.scheduled_et }}"{% endif %}{% endif %}>Test now</button>
+        {% endif %}
+        <div class="sep"></div>
+        <button class="menu-item" data-act="clone" data-group="{{ g.id }}">Clone</button>
+        <div class="sep"></div>
+        <button class="menu-item danger" data-act="delete" data-group="{{ g.id }}">Delete group</button>
+      </div>
+    </span>
   </div>
 </div>
 {% endmacro %}
 
-{# data-hc-sig: the health-check signature this list was read at. groups.js swaps both lists
-   for a fresh render when nav-status carries a different one (dev/changelog/1158). The
-   automatic check has a section of its own so it is never counted or described as one of
-   the user's groups (dev/changelog/1289). #}
-<div id="grp-lists" data-hc-sig="{{ hc_sig }}">
-{% if system_row %}
-<div class="sec-head" data-section="auto">Automatic <span class="cnt">1</span><span class="line"></span></div>
-<p class="page-intro" data-section-note="auto">{{ system_check_sentence }}</p>
-<div class="grp-list-compact" id="grp-list-auto" data-section="auto">
-  {{ group_row(system_row) }}
-</div>
-{% endif %}
+{% set in_guide = group_rows | selectattr('in_guide') | list %}
+{% set out_guide = group_rows | rejectattr('in_guide') | list %}
 
-<div class="sec-head" data-section="groups">Your groups <span class="cnt">{{ group_rows | length }}</span><span class="line"></span>
-  <span class="menu-wrap">
-    <button class="chip" id="sort-chip-groups" data-menu>Sort: Group name {{ icon('dropdown') }}</button>
-    <div class="menu" id="sort-menu-groups">
-      <div class="pop-title">Sort by</div>
-      <button class="menu-item" data-gsort="name">Group name</button>
-      <button class="menu-item" data-gsort="members">Number of channels</button>
-      <button class="menu-item" data-gsort="health">Health (worst first)</button>
-      <button class="menu-item" data-gsort="activity">Last tested</button>
-      <button class="menu-item" data-gsort="guide">In the TV Guide</button>
+{# One card, a band a section, a row a group (design/standard.md 3.3). #}
+<section class="card band-list" id="grp-card">
+  <div class="card-head"><h2>{{ icon_tile('group', 'blue') }}Channel groups <span class="cnt" id="grp-count">{{ group_rows | length }}</span></h2></div>
+  <div class="toolbar list-bar">
+    <span class="search-wrap" id="search-wrap">
+      <input class="search" id="grp-search" placeholder="Find a group or channel" aria-label="Find a group, or a group by a channel in it">
+      <button class="search-clear" id="search-clear" type="button" aria-label="Clear search"
+              data-tip="Clear search.&#10;Empties the box and shows every group again. Escape does the same while the box is focused.">{{ icon('close') }}</button>
+    </span>
+    <div class="chips" id="grp-quick">
+      {%- for key, label, n in (('all', 'All', stats.groups), ('guide', 'In the guide', stats.in_guide), ('attn', 'Needs attention', stats.attention), ('check', 'Health check only', stats.check_only)) %}
+      <button type="button" class="chip{% if key == 'all' %} active{% endif %}" data-quick="{{ key }}" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">{{ label }} <span class="chip-n">{{ n }}</span></button>
+      {%- endfor %}
     </div>
-  </span>
-</div>
-<div class="grp-list-compact" id="grp-list-groups" data-section="groups">
-  {% for g in group_rows %}{{ group_row(g) }}{% endfor %}
-</div>
-{# Shown by groups.js whenever the list above is empty, so deleting the last group brings it
-   back without a reload. #}
-<div class="empty-state" id="grp-empty"{% if group_rows %} style="display:none"{% endif %}>
-  <p>You have no channel groups yet.</p>
-  <p class="page-intro">
-    Create one from <a href="{{ url_for('channels.channel_browser') }}">Search</a>
-    (select channels, then &ldquo;{{ icon('group') }} Group Selected&rdquo;), or with the button above.
-  </p>
-</div>
-</div>
+    <div class="chips" id="filter-chips">
+      <div class="menu-wrap">
+        <button class="chip chip-add" data-menu>{{ icon('add') }} Filter</button>
+        {# Filled by static/js/filter-bar.js from the dimension registry in groups.js. #}
+        <div class="menu pop-left" id="filter-menu"></div>
+      </div>
+    </div>
+    <div class="list-bar-r">
+      <div class="menu-wrap">
+        <button type="button" class="btn btn-sm sort-btn" id="grp-sort-btn" data-menu>Sort</button>
+        <div class="menu" id="grp-sort-menu"></div>
+      </div>
+    </div>
+  </div>
+
+  {# data-hc-sig: the health-check signature this list was read at. groups.js swaps the list
+     for a fresh render when nav-status carries a different one (dev/changelog/1158). #}
+  <div id="grp-lists" data-hc-sig="{{ hc_sig }}">
+    {%- for key, label, rows in (('in', 'In the TV Guide', in_guide), ('out', 'Not in the guide', out_guide)) %}
+    {%- if rows %}
+    <div data-section="{{ key }}">
+      <div class="band"><b class="band-name">{{ label }}</b><span class="band-n">{{ rows | length }} group{{ '' if rows | length == 1 else 's' }}</span></div>
+      {% for g in rows %}{{ group_row(g) }}{% endfor %}
+    </div>
+    {%- endif %}
+    {%- endfor %}
+    {# Shown by groups.js whenever the list is empty, so deleting the last group brings it
+       back without a reload. #}
+    <div class="empty-state" id="grp-empty"{% if group_rows %} hidden{% endif %}>
+      {{ icon_tile('group', 'blue') }}
+      <b>No channel groups yet</b>
+      <span>Make one with New group, or from <a href="{{ url_for('channels.channel_browser') }}">Search</a>: select channels, then {{ icon('group') }} Group selected.</span>
+    </div>
+  </div>
+
+  <div id="grp-no-results" class="empty-state" hidden>
+    {{ icon_tile('search', 'blue') }}
+    <b>No groups match</b>
+    <span>Clear the search or the filter to see every group.</span>
+    <button class="btn" id="grp-clear-filters">Clear filters</button>
+  </div>
+</section>
 
 <script>
 window.GROUPS_CONFIG = {
@@ -288,7 +231,9 @@ window.GROUPS_CONFIG = {
 <script src="{{ url_for('static', filename='js/create-group-modal.js') }}"></script>
 <script src="{{ url_for('static', filename='js/clone-modal.js') }}"></script>
 <script src="{{ url_for('static', filename='js/group-delete.js') }}"></script>
-{# Ahead of groups.js, which builds its filter bar at load (DESIGN.md 3.11). #}
+{# Ahead of groups.js, which builds its filter bar and its sort at load (DESIGN.md 3.11,
+   design/standard.md 4.15). #}
 <script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/groups.js') }}"></script>
 {% endblock %}

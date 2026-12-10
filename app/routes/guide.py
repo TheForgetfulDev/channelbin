@@ -525,7 +525,15 @@ def guide():
                            airing_search_url=airing_search_url(),
                            # The program chooser's Other airings: "where else is THIS
                            # program on", so program titles only.
-                           program_airings_url=airing_search_url(fields=('epg-title',)))
+                           program_airings_url=airing_search_url(fields=('epg-title',)),
+                           guide_check_url=_guide_check_url())
+
+
+def _guide_check_url():
+    """The TV Guide's own health check's page: the automatic group's, which the Channel
+    groups list no longer draws (dev/changelog/1967). None before the group exists."""
+    group = ChannelGroup.query.filter_by(is_system=True).first()
+    return url_for('channel_groups.group_detail', group_id=group.id) if group else None
 
 
 @guide_bp.route('/guide/channels')

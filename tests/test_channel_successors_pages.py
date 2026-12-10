@@ -357,8 +357,10 @@ class GroupPageTests(_Base):
         seed.make_group(name='Clean', members=[self.ok])
         db.session.commit()
         html = self.client.get('/channel-groups').get_data(as_text=True)
-        self.assertEqual(html.count('not in last sync</span>'), 1)
-        self.assertIn('2 not in last sync', html)
+        # Once on the desktop's warning line and once as the phone card's chip, and only on
+        # the group that has them (dev/changelog/1967).
+        self.assertEqual(html.count('not in last sync</span>'), 2)
+        self.assertIn('class="badge b-warn">2 not in last sync</span>', html)
         self.assertIn('1 has a replacement waiting', html)
 
 

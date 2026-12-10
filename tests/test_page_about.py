@@ -137,7 +137,7 @@ class RenderedAboutTests(unittest.TestCase):
 
     def test_the_text_waits_in_a_template_named_for_the_page(self):
         head = self._head('/channel-groups')
-        self.assertIn('<template data-about-text data-title="About Channel Groups">', head)
+        self.assertIn('<template data-about-text data-title="About Channel groups">', head)
         self.assertIn('A channel group holds one or more channels', head)
         self.assertIn('Tags can be used to match items', self._head('/tags'))
 

@@ -63,6 +63,9 @@ def _observe():
             gamma = seed.make_channel(acct, name='Gamma')
             pair = seed.make_group(name='Pair', members=[alpha, beta], in_guide=True)
             seed.make_group(name='Other', members=[gamma], in_guide=False)
+            # Two channels: under "most first" it comes before Other, under the name after it.
+            seed.make_group(name='Third', in_guide=False, members=[
+                seed.make_channel(acct, name='Delta'), seed.make_channel(acct, name='Epsilon')])
             seed.make_channel_test(alpha, all_null=False, status=TEST_STATUS_COMPLETED,
                                    test_started_at=now - timedelta(hours=2),
                                    test_ended_at=now - timedelta(hours=2),
@@ -183,26 +186,23 @@ class GroupsListRunFinishesTests(_Base, unittest.TestCase):
     def test_running_goes_and_the_new_verdict_lands(self):
         self.assertEqual(self.obs['before']['running'], 1)
         self.assertEqual(self.obs['running'], 0)
-        self.assertIn('PASS', self.obs['statuses'])
+        self.assertEqual(self.obs['before']['words'], '0 work · 2 not checked')
+        self.assertEqual(self.obs['words'], '1 work · 1 not checked')
 
-    def test_an_open_group_stays_open(self):
-        self.assertTrue(self.obs['expanded'])
-
-    def test_the_member_sort_is_put_back(self):
-        self.assertEqual(self.obs['order'], self.obs['before']['order'])
-        self.assertEqual(self.obs['order'], ['beta feed', 'alpha feed'])
-        self.assertTrue(self.obs['nameThSorted'])
-
-    def test_search_filter_and_section_sort_are_put_back(self):
+    def test_search_filter_quick_chip_and_sort_are_put_back(self):
         self.assertTrue(self.obs['otherHidden'], 'the swapped-in row escaped the filter')
         self.assertTrue(self.obs['pairShown'])
         self.assertEqual(self.obs['count'], self.obs['before']['count'])
         self.assertEqual(self.obs['chips'], 1)
+        self.assertEqual(self.obs['quick'], ['guide'])
         self.assertEqual(self.obs['search'], 'feed')
-        self.assertEqual(self.obs['sortChip'], self.obs['before']['sortChip'])
+        self.assertEqual(self.obs['sortWords'], self.obs['before']['sortWords'])
+        self.assertEqual(self.obs['sortWords'], 'Sort: Channels, most first')
+        self.assertEqual(self.obs['order'], ['pair', 'third', 'other'],
+                         "the swapped-in rows are put back in the sort, not the server's name order")
 
     def test_the_swapped_in_rows_still_respond(self):
-        self.assertTrue(self.obs['collapsesAfterSwap'])
+        self.assertTrue(self.obs['menuOpensAfterSwap'])
 
 
 class GroupsListMenuOpenTests(_Base, unittest.TestCase):

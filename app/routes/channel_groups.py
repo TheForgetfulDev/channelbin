@@ -346,9 +346,9 @@ def _member_ctx(ch, latest_by_channel, disabled_tooltip, is_best):
 
 
 def _fold_members(rows, channels, position_by_channel=None):
-    """The Groups list's opened table: one row per provider stream from `_member_ctx()`
-    rows and the channels they were built from, in the order given, so the table has as
-    many lines as the row's count says (`stream_count()`).
+    """A Groups list row's channels, one per provider stream from `_member_ctx()` rows and
+    the channels they were built from, in the order given: what its logo and its search
+    read, as many as the row's count says (`stream_count()`).
 
     Folded the way the group's own page folds (static/js/group-detail.js::allStreams): the
     status, score and format are the row a recording of the stream starts on (its first row
@@ -505,6 +505,18 @@ def _worst_health(states):
     return min(states, key=lambda s: _HEALTH_RANK[s[0]])
 
 
+def _check_bar(check, member_count):
+    """The groups list's bar of the group's own last check (design/standard.md 4.25): how
+    many of its channels worked, failed and were not checked, one count per provider
+    stream as the tally counts them. A warning played, so it is one that worked."""
+    if check is None:
+        return {'works': 0, 'failed': 0, 'unchecked': member_count, 'total': member_count}
+    works = check['pass_count'] + check['warn_count']
+    failed = check['fail_count']
+    return {'works': works, 'failed': failed,
+            'unchecked': max(0, member_count - works - failed), 'total': member_count}
+
+
 def _last_activity(members, checks):
     stamps = [m['tested_iso'] for m in members if m['tested_iso']]
     stamps += [c['completed_iso'] for c in checks if c['completed_iso']]
@@ -600,17 +612,39 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
 
     table = _fold_members(members, view['members'],
                           {m.channel_id: m.position for m in memberships or ()})
+    member_count = stream_count(view['members'])
+    check_bar = _check_bar(check, member_count)
+    recording_count = stream_count(ch for ch in view['members'] if ch.id in view['recording_ids'])
+    # The row leads with the logo of the channel a recording would start on, or of the
+    # group's top-ranked channel when nothing records (design/standard.md 4.9).
+    best = next((m for m in table if m['is_best']), None)
+    lead_row = best or (table[0] if table else None)
+    lead = ({'logo_url': lead_row['logo_url'], 'initials': lead_row['initials'],
+             'tip': (f"{lead_row['name']}.\nThe channel a recording of this group starts on."
+                     if best else f"{lead_row['name']}.\nThe group's best-scoring channel.")}
+            if lead_row else {'logo_url': None, 'initials': initials(g.name), 'tip': None})
+    accounts = {}
+    for m in members:
+        accounts.setdefault(m['account_id'], {'id': m['account_id'], 'name': m['account_name'],
+                                              'color': m['account_color']})
     return {
-        'id': g.id, 'name': g.name, 'system': False,
+        'id': g.id, 'name': g.name,
         'in_guide': g.in_guide, 'format_strategy': g.format_strategy,
         'health_score': hscore, 'health_cls': health_cls, 'health_label': health_label,
         'health_set': health_set, 'health_n': g.health_score_sample_count,
         'attached_checks': [check] if check is not None else [],
         # Counted in channels, as the group's own page counts them: a provider stream once,
         # however many accounts' rows of it are members (dev/changelog/1893).
-        'members': table, 'member_count': stream_count(view['members']),
-        'recording_count': stream_count(ch for ch in view['members']
-                                        if ch.id in view['recording_ids']),
+        'member_count': member_count,
+        'search_names': ' '.join(m['names'] for m in table),
+        'stream_keys': {member_stream_key(ch) for ch in view['members']},
+        'lead': lead,
+        'account_list': sorted(accounts.values(), key=lambda a: a['name'].lower()),
+        'check_bar': check_bar,
+        'recording_count': recording_count,
+        # "Health check only" is a group with channels, none of which records: an empty
+        # group checks nothing (its row says "No channels yet").
+        'check_only': bool(member_count) and not recording_count,
         'disabled_count': view['disabled_count'],
         # What the Mixed format badge's tooltip names: the pin, and each member off it.
         'format_warning': {
@@ -623,64 +657,17 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
         'unmonitored_count': unmon,
         'reference_label': view['reference_label'] if view['reference_key'] else None,
         'locked': view['locked'],
-        # The starred line of the opened table, so the two name the channel alike.
-        'best_active': next((m for m in table if m['is_best']), None),
         'check': check, 'inherited_check': inherited_check,
         'check_dim': _check_dimension(check),
         'recordings': recordings,
         'accounts': sorted({m['account_name'] for m in members}),
         'issues': issues,
+        # Needs attention: the row's health class (a mixed format, a poor or fair score,
+        # channels nothing monitors, a failing or warning check), or a failure in its last
+        # check whatever state the check is in now, so a group the "Failed their last check"
+        # number counts is always one its filter shows.
+        'attention': health_cls in ('bad', 'warn') or bool(check_bar['failed']),
         'last_activity': _last_activity(members, checks),
-        'detail_url': url_for('channel_groups.group_detail', group_id=g.id),
-    }
-
-
-def _system_group_row(g, latest_by_channel, channels, disabled_ids, job, tests_by_job,
-                      ct_cfg=None):
-    """The pinned "TV Guide health check" row. Its membership is computed rather than stored
-    (channel_groups.check_target_channels), so it cannot go through _channel_group_row's
-    membership path; `channels`/`disabled_ids` are that already-resolved target set,
-    built once in groups_page() rather than per-row."""
-    ranked = sorted(channels, key=lambda ch: (
-        0 if ch.health_score is not None else 1,
-        -(effective_score(ch) if ch.health_score is not None else 0),
-        ch.name.lower(),
-    ))
-    tooltip = _TEST_DISABLED_TOOLTIP
-    members = [
-        _member_ctx(ch, latest_by_channel, tooltip if ch.id in disabled_ids else None, is_best=False)
-        for ch in ranked
-    ]
-    channel_ids = [ch.id for ch in channels]
-    check = (_check_ctx(job, channel_ids, inherited=False, tests_by_job=tests_by_job,
-                        ct_cfg=ct_cfg) if job is not None else None)
-
-    health_cls, health_label = _check_health(check)
-
-    issues = []
-    if not members:
-        issues.append('empty')
-    if any(m['status'] == 'WAITING' for m in members):
-        issues.append('untested')
-
-    return {
-        'id': g.id, 'name': g.name, 'system': True,
-        'in_guide': False, 'format_strategy': g.format_strategy,
-        'health_score': None, 'health_cls': health_cls, 'health_label': health_label,
-        'health_set': [f'st-{health_cls}'], 'health_n': 0,
-        'attached_checks': [check] if check is not None else [],
-        'members': _fold_members(members, ranked), 'member_count': stream_count(ranked),
-        'recording_count': 0, 'disabled_count': len(disabled_ids),
-        'format_warning': None, 'unmonitored_count': 0,
-        'reference_label': None, 'locked': False, 'best_active': None,
-        'check': check, 'inherited_check': None,
-        'check_dim': _check_dimension(check),
-        'recordings': [],
-        'accounts': sorted({m['account_name'] for m in members}),
-        'issues': issues,
-        'last_activity': _last_activity(members, [check] if check is not None else []),
-        # The automatic group's page, like every other group's. It used to link at its
-        # check's own URL, which is now a redirect to exactly this (dev/changelog/1077).
         'detail_url': url_for('channel_groups.group_detail', group_id=g.id),
     }
 
@@ -732,11 +719,11 @@ def groups_page():
     all_member_ids = set()
     for gid, memberships in memberships_by_group.items():
         all_member_ids.update(m.channel_id for m in memberships)
+    # The TV Guide's own check is not drawn here (it lives on the TV Guide, dev/changelog/1967);
+    # only what it covers of each group's channels is (the row's "+ TV Guide check").
     system_channels = []
-    system_disabled_ids = set()
     if system_group is not None:
-        system_channels, system_disabled_ids = check_target_channels(system_group)
-        all_member_ids.update(ch.id for ch in system_channels)
+        system_channels, _ = check_target_channels(system_group)
     latest = _latest_tests_by_channel(list(all_member_ids))
     monitored_ids = monitored_channel_ids()
     # Every check's per-channel results in ONE query. Per-check is an N+1 across the page
@@ -756,18 +743,11 @@ def groups_page():
         for r in recs:
             blocking_by_group.setdefault(r.group_id, []).append(r)
 
-    group_rows = []
-    for g in groups:
-        job = job_by_group.get(g.id)
-        if g.is_system:
-            group_rows.append(_system_group_row(g, latest, system_channels,
-                                                system_disabled_ids, job, tests_by_job, ct_cfg))
-        else:
-            group_rows.append(_channel_group_row(g, latest, monitored_ids,
-                                                 system_job, system_channel_ids,
-                                                 memberships_by_group.get(g.id, []), job,
-                                                 blocking_by_group.get(g.id, []),
-                                                 tests_by_job, streak_threshold, ct_cfg, cfg))
+    group_rows = [_channel_group_row(g, latest, monitored_ids, system_job, system_channel_ids,
+                                     memberships_by_group.get(g.id, []), job_by_group.get(g.id),
+                                     blocking_by_group.get(g.id, []),
+                                     tests_by_job, streak_threshold, ct_cfg, cfg)
+                  for g in groups if not g.is_system]
     # A group's delete date (dev/changelog/1839), from the column alone: what a due one waits
     # on is its own page's question, so the list asks nothing per row.
     from ..tz_utils import get_display_tz, is_24h, to_local
@@ -778,11 +758,7 @@ def groups_page():
         local = to_local(at, tz) if at else None
         r['delete'] = ({'due': at <= now, 'day': f"{local.strftime('%b ')}{local.day}",
                         'at': format_local(at, 'day_datetime', tz=tz, h24=h24)} if at else None)
-    # The automatic one is drawn in a section of its own above the user's groups, so it is
-    # never counted or described as one of them (dev/changelog/1289).
-    system_row = next((r for r in group_rows if r['system']), None)
-    group_rows = sorted((r for r in group_rows if not r['system']),
-                        key=lambda r: r['name'].lower())
+    group_rows.sort(key=lambda r: r['name'].lower())
     # Auto-record rules that name each group, for the delete confirm: deleting the group
     # stops them (DESIGN-autoschedule.md §3.2). One query for the page.
     rules_by_group = _rules_by_group()
@@ -804,10 +780,33 @@ def groups_page():
     resolution_options, fps_options = _format_option_sets({'resolution': '', 'fps': None})
     return render_template('channels/groups.html',
         group_rows=group_rows,
-        system_row=system_row,
+        stats=_groups_stats(group_rows),
+        guide_check_url=(url_for('channel_groups.group_detail', group_id=system_group.id)
+                         if system_group is not None else None),
         group_names=[g.name for g in groups],
         resolution_options=resolution_options, fps_options=fps_options,
         hc_sig=hc_sig)
+
+
+def _groups_stats(rows) -> dict:
+    """The groups list's four big numbers (design/standard.md 4.6), from the rows already
+    built. A channel in two groups is one channel in "Channels in groups", counted by
+    provider stream as every count of a group's channels is (dev/changelog/1893)."""
+    streams = set()
+    for r in rows:
+        streams |= r.pop('stream_keys')
+    accounts = {a['id'] for r in rows for a in r['account_list']}
+    failing = [r for r in rows if r['check_bar']['failed']]
+    return {
+        'groups': len(rows),
+        'check_only': sum(1 for r in rows if r['check_only']),
+        'in_guide': sum(1 for r in rows if r['in_guide']),
+        'channels': len(streams),
+        'accounts': len(accounts),
+        'failed': sum(r['check_bar']['failed'] for r in failing),
+        'failed_groups': len(failing),
+        'attention': sum(1 for r in rows if r['attention']),
+    }
 
 
 def _rules_by_group() -> dict:

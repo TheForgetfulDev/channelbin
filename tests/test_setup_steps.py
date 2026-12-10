@@ -312,7 +312,7 @@ class OptionalStepTests(_Case):
         db.session.commit()
         steps = self.by_id(self.page())
         self.assertIn('Test now', steps['test']['body'])
-        self.assertIn('+ New Group', steps['group']['body'])
+        self.assertIn('New group on Channel Groups', steps['group']['body'])
         self.assertIn('Create rule from this search', steps['rule']['body'])
         self.assertEqual(steps['group']['link']['url'], '/channel-groups')
 

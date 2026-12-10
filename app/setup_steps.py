@@ -269,8 +269,8 @@ def _test_step(latest, latest_example, account_done, now):
                       'sends: whether it plays, its resolution and frame rate, and whether it '
                       'stalls. Channels in your guide get one on a schedule anyway. To check one '
                       'now, find it with Search Channels, open it, and use Test now at the top of '
-                      'its page. Channel Groups lists the health checks that run on a schedule, '
-                      'with Test now on each.')
+                      'its page. Each channel group carries a health check of its own, and the '
+                      'TV Guide\'s is on the TV Guide page; each has Test now.')
 
 
 def _group_step(groups, example_groups, account_done):
@@ -295,7 +295,7 @@ def _group_step(groups, example_groups, account_done):
                       'in one channel group and the TV Guide shows them as one row. A recording '
                       'from the group starts on the channel with the best health score and '
                       'moves to another channel in the group if that feed dies partway through. '
-                      'Use + New Group on Channel Groups, then + Add channels on the group.')
+                      'Use New group on Channel Groups, then Add channels on the group.')
 
 
 def _rule_step(rules, account_done):
