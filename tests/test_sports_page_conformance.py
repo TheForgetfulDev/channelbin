@@ -543,6 +543,14 @@ class SportsRowTextTests(unittest.TestCase):
     def test_a_small_cards_line_wraps(self):
         self.assertIn('white-space: normal', self._rule(self._css(), '.side-row .row-sub'))
 
+    def test_guide_matchings_settings_row_fits_the_side_column(self):
+        """dev/docs/BUGS.md 2026-12-10 @ 04:02:53 PM (dev/changelog/1977): a settings row is its words
+        beside a 340px control, 9px wider than the 360px side column, so Shortest listing scrolled the
+        page sideways at 1440. Its control goes under its words there."""
+        css = self._css()
+        self.assertIn('display: block', self._rule(css, '#sp-lengths .frow'))
+        self.assertIn('justify-content: flex-start', self._rule(css, '#sp-lengths .fr-ctl'))
+
 
 if __name__ == '__main__':
     unittest.main()

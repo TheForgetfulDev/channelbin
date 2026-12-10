@@ -4981,6 +4981,10 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 #sp-terms .notice { margin: 0 0 12px; }
 /* Guide matching has no big numbers over its two columns, so they start on the grid's first row. */
 #sp-matching > .lg-col { grid-row: 1; }
+/* A settings row's words and its 340px control do not fit side by side in the side column, so the
+   control goes under its words there, as on a phone (design/standard.md 4.14). */
+#sp-lengths .frow { display: block; }
+#sp-lengths .fr-ctl { justify-content: flex-start; margin-top: 9px; }
 .sp-skipped .sp-gtitle { font-weight: 600; overflow-wrap: anywhere; }
 .sp-skipped .sp-why { margin: 2px 0 0; }
 .sp-skip-show { margin: 6px 0 2px; }
