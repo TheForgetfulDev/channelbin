@@ -1,14 +1,19 @@
-"""Channels on the IPTV output against the design that produced it (mockup 76, dev/docs/DESIGN.md
-3 and 11, dev/docs/DESIGN-output-feed.md 16.10, dev/changelog/1867). Each case is a decision a
-careless edit would quietly undo:
+"""Channels on the IPTV output against the design that produced it (design/standard.md, mockup 88,
+dev/docs/DESIGN-output-feed.md 16.10, dev/changelog/1867, 1980). Each case is a decision a careless
+edit would quietly undo:
 
-  * The list page is the Channel Groups list: `.grp-list-compact` of `.grp-item` rows, each with
-    an expand arrow, its kind icon, its name, one line of counts, its switch, its arrows and its
-    menu, and a view-only table that turns into cards on a phone.
-  * Its head has the back link and New category as the primary button; the About links the TV
-    Guide; the toolbar has the search, Sort categories by and Arranging for, and the All /
-    Hidden / Cannot play chips sit under it.
-  * The server renders the resting state: every row closed, nothing filtered.
+  * The list page is the IPTV Output page's Channels tab: the page's own header (its title, the On
+    chip, its one line and About) and tab strip, Channels chosen and every other tab a link back to
+    its panel, then one card holding the categories as a band list (design/standard.md 3.3).
+  * The card's list bar has the search, the All / Hidden / Cannot play / Low score chips, Arranging
+    for and the shared Sort with Manual; New category is in the card's head.
+  * A category is a band row: its kind's icon tile, its name over its kind and counts, its one
+    badge, its switch, its arrows and its menu, with no arrow at its end and no expander (a search
+    or a chip lists what it finds under the row), and a category no player is sent is the quieter
+    row.
+  * The server renders the resting state: nothing found, nothing filtered.
+  * Low score counts what players get from a channel scoring in the failing band, and the IPTV
+    Output page's Needs attention number opens the tab on the chip that finds what it counts.
   * A category's page is the channel group page's Channels card: a `.gd-table`, the + Filter bar,
     the Columns popover, the phone's Sort and Filters chips, and a boot block its script draws
     from.
@@ -19,6 +24,7 @@ careless edit would quietly undo:
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_iptv_output_arrange_conformance
 """
+import html
 import json
 import os
 import re
@@ -32,7 +38,7 @@ from tests.support.output_feed import add_login  # noqa: E402
 from tests.support.seed import make_account, make_channel  # noqa: E402
 
 from app import db, output_arrangement  # noqa: E402
-from app.database import OutputCategory, OutputFeedLogin  # noqa: E402
+from app.database import Channel, OutputCategory, OutputFeedLogin  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -63,78 +69,114 @@ class _Case(unittest.TestCase):
 
 
 class ListPageConformanceTests(_Case):
-    def test_shared_shell(self):
+    def card(self, h=None):
+        h = h or self.html
+        return h.split('<section class="card band-list" id="oa-card">')[1].split('</section>')[0]
+
+    def rows(self, h=None):
+        return re.findall(r'<div class="oa-catrow" (data-cat="\d+".*?)\n    </div>\n', self.card(h), re.S)
+
+    def test_the_output_pages_header_and_tabs(self):
         h = self.html
         self.assertIn('<title>Channels on the IPTV output - ChannelBin</title>', h)
-        self.assertRegex(h, r'<h1>Channels on the IPTV output <span class="badge')
         head = h.split('<div class="page-head">')[1].split('<template data-about-text')[0]
-        self.assertRegex(head, r'<a class="ph-back" href="/iptv-output">\s*<svg class="icon" data-icon="back"[^>]*>.*?</svg>\s*IPTV Output</a>')
-        self.assertRegex(head, r'<button class="btn btn-primary" data-act="cat-new">\s*<svg class="icon" data-icon="add"')
+        self.assertRegex(head, r'<h1>IPTV Output <span class="badge b-sched[^>]*>Beta</span> <a class="badge b-done tip-plain of-power" href="/iptv-output\?tab=settings"')
+        self.assertIn('<p class="page-lede">Serve your channels to IPTV players like TiviMate', head)
+        self.assertNotIn('ph-back', head, 'a tab of the page, not a page under it')
         about = h.split('<template data-about-text')[1].split('</template>')[0]
+        self.assertIn('data-title="About IPTV Output"', h)
         self.assertIn('href="/guide">TV Guide</a>', about)
-        self.assertIn('class="gd-statezone" id="oa-bar"', h)
-        tools = h.split('id="oa-tools"')[1].split('id="oa-chips"')[0]
-        self.assertIn('class="search" id="oa-q"', tools)
-        self.assertIn('id="oa-sort"', tools)
-        self.assertIn('id="oa-who"', tools)
-        self.assertIn('class="sec-head" id="oa-sec"', h)
-        self.assertIn('class="grp-list-compact" id="oa-list"', h)
+        self.assertIn('An IPTV player (like TiviMate) can connect to ChannelBin', about, "the page's own About")
+        tabs = h.split('<nav class="tabs" id="of-tabs" role="tablist">')[1].split('</nav>')[0]
+        self.assertEqual(re.findall(r'<a class="tab( active)?" href="([^"]+)"', tabs),
+                         [('', '/iptv-output'), ('', '/iptv-output?tab=logins'), (' active', '/iptv-output/arrange'),
+                          ('', '/iptv-output?tab=pip'), ('', '/iptv-output?tab=activity'), ('', '/iptv-output?tab=settings')])
+        self.assertIn('<a class="tab active" href="/iptv-output/arrange" aria-current="page">Channels <span class="count">2</span></a>', tabs)
+        self.assertIn('Logins <span class="count">1</span>', tabs)
+        page = self.t.client.get('/iptv-output').get_data(as_text=True)
+        page_tabs = page.split('<nav class="tabs" id="of-tabs" role="tablist">')[1].split('</nav>')[0]
+        self.assertEqual(re.findall(r'>([A-Z][\w-]+(?: <span class="count">\d+</span>)?)</', page_tabs),
+                         re.findall(r'>([A-Z][\w-]+(?: <span class="count">\d+</span>)?)</', tabs),
+                         'both pages draw one strip, with the same counts')
 
-    def test_the_chips_are_the_channels_cards(self):
-        chips = re.findall(r'data-show="(\w+)"[^>]*>([^<]+)<span class="n">(\d+)</span>', self.html)
-        self.assertEqual(chips, [('all', 'All', '3'), ('hidden', 'Hidden', '1'), ('problem', 'Cannot play', '0')])
+    def test_one_card_with_its_list_bar(self):
+        card = self.card()
+        head = card.split('<div class="card-head">')[1].split('<div class="of-notes" id="oa-bar">')[0]
+        self.assertRegex(head, r'<h2><span class="icon-tile it-blue"[^>]*><svg class="icon" data-icon="category"')
+        self.assertIn('Categories <span class="cnt" id="oa-count">3</span>', head)
+        self.assertRegex(head, r'<div class="card-head-actions"><button class="btn btn-sm btn-primary" data-act="cat-new">')
+        tools = card.split('<div class="toolbar list-bar" id="oa-tools">')[1].split('<div id="oa-list"')[0]
+        self.assertIn('class="search" id="oa-q" type="search" placeholder="Find a category or channel"', tools)
+        self.assertIn('<div class="chips" id="oa-chips">', tools)
+        self.assertIn('id="oa-who"', tools.split('<div class="list-bar-r">')[1])
+        self.assertIn('<button type="button" class="btn btn-sm sort-btn" id="oa-sort-btn" data-menu>', tools)
+        self.assertIn('<div class="band"><b class="band-name">In the order a player gets them</b><span class="band-n">2 categories · 2 channels</span></div>', card)
+        for retired in ('grp-list-compact', 'grp-item', 'grp-expand', 'sec-head', 'oa-sort"', 'oa-dir'):
+            self.assertNotIn(retired, self.html)
+
+    def test_the_chips(self):
+        chips = re.findall(r'data-show="(\w+)"[^>]*>([^<]+) <span class="chip-n">(\d+)</span>', self.html)
+        self.assertEqual(chips, [('all', 'All', '3'), ('hidden', 'Hidden', '1'), ('problem', 'Cannot play', '0'),
+                                 ('low', 'Low score', '0')])
         self.assertRegex(self.html, r'data-show="problem"[^>]* disabled>')
+        self.assertRegex(self.html, r'data-show="low"[^>]* disabled>')
 
-    def test_a_category_is_a_group_list_row(self):
-        rows = re.findall(r'<div class="grp-item oa-catrow"(.*?)\n  </div>\n', self.html, re.S)
+    def test_a_category_is_a_band_row(self):
+        rows = self.rows()
         self.assertEqual(len(rows), 3)
         for row in rows:
-            self.assertIn('<button type="button" class="grp-expand" data-act="toggle"', row)
-            self.assertIn('<span class="grp-kind tip-plain"', row)
-            self.assertIn('<span class="grp-name">', row)
-            self.assertIn('<span class="grp-meta">', row)
-            self.assertRegex(row, r'<label class="switch oa-catsw tip-plain"[^>]*><input type="checkbox" data-act="cat-shown"')
-            self.assertRegex(row, r'<button class="btn btn-sm btn-icon oa-arrow" data-act="cat-up"[^>]*>\s*<svg class="icon" data-icon="move-up"')
-            self.assertRegex(row, r'<button class="btn btn-sm btn-icon oa-arrow" data-act="cat-down"[^>]*>\s*<svg class="icon" data-icon="move-down"')
-            self.assertRegex(row, r'<a class="menu-item" href="/iptv-output/arrange/\d+">Open')
-        news = self.html.split(f'data-cat="{self.cat_id("News")}"')[1]
-        self.assertIn('<span class="grp-meta">1 channel · #1</span>', news)
-        self.assertIn('data-health="st-ok"', self.html.split('class="grp-item oa-catrow" data-cat="')[1][:60])
-        # A category with nothing sent says why, and is drawn back from the rest.
-        locals_row = self.html.split(f'data-cat="{self.made}" data-health="st-none" data-sent="0"')[1]
-        self.assertIn('<span class="grp-meta">Not sent: nothing in it</span>', locals_row)
+            self.assertRegex(row, r'<div class="band-row( of-off)?" data-href="/iptv-output/arrange/\d+">')
+            self.assertRegex(row, r'<div class="row-lead tip-plain" data-tip="[^"]+"><span class="icon-tile it-\w+"')
+            self.assertIn('<div class="row-name">', row)
+            self.assertIn('<div class="row-sub">', row)
+            self.assertRegex(row, r'<label class="switch tip-plain"[^>]*><input type="checkbox" data-act="cat-shown"')
+            self.assertRegex(row, r'<button class="btn btn-sm btn-icon pc-desk" data-act="cat-up"[^>]*>\s*<svg class="icon" data-icon="move-up"')
+            self.assertRegex(row, r'<button class="btn btn-sm btn-icon pc-desk" data-act="cat-down"[^>]*>\s*<svg class="icon" data-icon="move-down"')
+            self.assertRegex(row, r'<a class="menu-item" href="/iptv-output/arrange/\d+">Open</a>')
+            # No arrow at a row's end and nothing to expand (design/standard.md 4.9).
+            self.assertNotIn('data-icon="forward"', row)
+            self.assertNotIn('data-act="toggle"', row)
+        news = self.card().split(f'data-cat="{self.cat_id("News")}"')[1]
+        self.assertIn('<div class="row-sub"><span>From your IPTV provider</span> · <span class="oa-meta">1 channel · #1</span></div>', news)
+        self.assertIn('data-health="st-ok"', self.rows()[0][:60])
+        # A category with nothing sent says why, and is the quieter row.
+        locals_row = self.card().split(f'data-cat="{self.made}" data-health="st-none" data-sent="0"')[1]
+        self.assertIn('<div class="band-row of-off"', locals_row)
+        self.assertIn('<span>Made by you</span> · <span class="oa-meta">Not sent: nothing in it</span>', locals_row)
 
-    def test_every_table_turns_into_cards_on_a_phone(self):
-        tables = re.findall(r'<div class="table-scroll"><table class="([^"]+)">(.*?)</table>', self.html, re.S)
+    def test_what_is_found_is_the_phone_card(self):
+        tables = re.findall(r'<div class="table-scroll"><table class="([^"]+)">(.*?)</table></div>', self.html, re.S)
         self.assertEqual(len(tables), 2)
         for cls, body in tables:
-            self.assertEqual(cls, 'grp-mtable tbl-cards oa-prev')
-            for td in re.findall(r'<td\b[^>]*>', body.split('<tbody>')[1]):
-                self.assertIn('data-label=', td)
+            self.assertEqual(cls, 'tbl pcard oa-prev')
+            for tr in re.findall(r'<tr data-item.*?</tr>', body, re.S):
+                cells = re.findall(r'<td class="([^"]+)"', tr)
+                self.assertEqual(cells, ['pc-lead oa-num', 'pc-main row-main', 'oa-kind', 'pc-chips'])
 
     def test_the_resting_state_is_rendered(self):
-        self.assertEqual(len(re.findall(r'<div class="grp-detail">', self.html)), 0)
-        self.assertEqual(len(re.findall(r'<div class="grp-detail" hidden>', self.html)), 2)
+        self.assertEqual(len(re.findall(r'<div class="oa-hits">', self.html)), 0)
+        self.assertEqual(len(re.findall(r'<div class="oa-hits" hidden>', self.html)), 2)
         self.assertEqual(re.findall(r'class="chip tip-plain active"[^>]*data-show="(\w+)"', self.html), ['all'])
         self.assertIn('<div class="empty-state" id="oa-none" hidden>', self.html)
-        self.assertNotIn('aria-expanded="true"', self.html)
 
     def test_the_sort_setting(self):
-        """Manual has no direction; a keyed sort names its direction on a button beside it."""
-        order = self.html.split('<span id="oa-order">')[1].split('</span></span>')[0]
-        self.assertIn('<option value="manual" selected>Manual</option>', order)
-        self.assertNotIn('oa-dir', order)
+        """Sort is the shared part with Manual, drawn by sort-menu.js from the order stored."""
+        order = self.html.split('<span class="menu-wrap" id="oa-order"')[1].split('>')[0]
+        self.assertIn('data-key="manual" data-dir="1"', order)
+        keys = json.loads(html.unescape(re.search(r'data-keys="([^"]+)"', order).group(1)))
+        self.assertEqual([(k['k'], k.get('fixed', False)) for k in keys],
+                         [('manual', True), ('name', False), ('added', False), ('changed', False)])
         output_arrangement.set_category_sort('changed', -1)
         db.session.remove()
         h = self.t.client.get('/iptv-output/arrange').get_data(as_text=True)
-        order = h.split('<span id="oa-order">')[1].split('</span></span>')[0]
-        self.assertIn('<option value="changed" selected>Date changed</option>', order)
-        self.assertRegex(order, r'<button type="button" class="btn oa-dir" data-act="oa-sort-dir" data-dir="-1"[^>]*>Newest first')
+        self.assertIn('data-key="changed" data-dir="-1"', h)
+        self.assertIn('/static/js/sort-menu.js', h)
 
     def test_arranging_for_a_login(self):
-        """"Arranging for" is a select in the toolbar, with Everyone first; a login's own marks
-        are the paused badge, and its way back is a button on its notice; each login on the IPTV
-        Output page links to its version from its menu (16.10, dev/changelog/1804)."""
+        """"Arranging for" is a select in the list bar, with Everyone first; a login's own marks
+        are the paused badge, and its way back is a button on its notice; Sort is Everyone's and
+        waits; each login on the IPTV Output page links to its version from its menu (16.10,
+        dev/changelog/1804)."""
         self.assertRegex(self.html, r'<label class="oa-for" id="oa-pick">Arranging for <select class="form-control" id="oa-who"')
         self.assertRegex(self.html, r'<option value="" selected>Everyone</option>')
         login = OutputFeedLogin.query.one().id
@@ -145,10 +187,27 @@ class ListPageConformanceTests(_Case):
         h = self.t.client.get(f'/iptv-output/arrange?login={login}').get_data(as_text=True)
         self.assertRegex(h, r'<span class="badge b-paused tip-plain" data-tip="[^"]*">Own for Main login</span>')
         self.assertRegex(h, r'<div class="notice-btns"><button class="btn btn-sm" data-act="back-cats">')
-        self.assertIn('id="oa-sort" data-was="manual" aria-label="Sort categories by" disabled', h)
+        self.assertIn('In the order Main login&#39;s player gets them', h)
+        self.assertRegex(h, r'id="oa-sort-btn" data-menu disabled data-tip="Sort is set for Everyone.')
         self.assertIn(f'href="/iptv-output/arrange/{cat}?login={login}"', h)
         page = self.t.client.get('/iptv-output').get_data(as_text=True)
         self.assertRegex(page, rf'<a class="menu-item" href="/iptv-output/arrange\?login={login}">Arrange for this login')
+
+    def test_low_score_and_needs_attention(self):
+        """Low score finds what players get from a channel in the failing band, and the IPTV
+        Output page's Needs attention number opens this tab on it (dev/changelog/1980)."""
+        page = self.t.client.get('/iptv-output').get_data(as_text=True)
+        self.assertIn('data-href="/iptv-output/arrange" data-tip="Channels players get that cannot play', page)
+        Channel.query.filter_by(name='Bravo').one().health_score = 20
+        db.session.commit()
+        db.session.remove()
+        h = self.t.client.get('/iptv-output/arrange').get_data(as_text=True)
+        self.assertRegex(h, r'data-show="low"[^>]*>Low score <span class="chip-n">1</span>')
+        bravo = h.split('data-name="Bravo"')[0].rsplit('<tr ', 1)[1]
+        self.assertIn('data-status="in" data-low="1"', bravo)
+        self.assertIn('>Low score</span>', h.split('data-name="Bravo"')[1].split('</tr>')[0])
+        page = self.t.client.get('/iptv-output').get_data(as_text=True)
+        self.assertIn('data-href="/iptv-output/arrange?show=low"', page)
 
 
 class CategoryPageConformanceTests(_Case):

@@ -72,6 +72,17 @@ class SortMenuTests(unittest.TestCase):
         self.assertEqual(self.obs['changes'], [{'k': 'name', 'dir': 1}, {'k': 'name', 'dir': -1},
                                                {'k': 'date', 'dir': -1}])
 
+    def test_manual_has_no_direction_and_is_left_only_when_the_list_agrees(self):
+        """A `fixed` key (Manual, design/standard.md 4.15, dev/changelog/1980) is named alone,
+        picking it again does nothing, and beforeChange can keep the order."""
+        self.assertEqual(self.obs['manual'], {'btn': 'Manual', 'icon': 'drag', 'dirs': ['', ''], 'note': True})
+        self.assertEqual(self.obs['manualAgain'], {'asked': 0, 'changes': 0})
+        refused = self.obs['refused']
+        self.assertEqual((refused['state'], refused['btn']), ({'k': 'manual', 'dir': 1}, 'Manual'))
+        self.assertEqual(refused['asked'], [[{'k': 'name', 'dir': 1}, {'k': 'manual', 'dir': 1}]])
+        self.assertEqual(self.obs['agreed'], {'state': {'k': 'name', 'dir': 1}, 'btn': 'Name, A to Z',
+                                              'changes': [{'k': 'name', 'dir': 1}]})
+
 
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')
 @unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')

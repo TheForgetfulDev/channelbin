@@ -28,6 +28,7 @@ from .database import (DYNAMIC_IN, DYNAMIC_NO_MATCH, DYNAMIC_SORTS, DYNAMIC_TRIG
                        OUTPUT_SORT_SCORE, Channel, OutputDynamicCategory, OutputDynamicMember,
                        OutputFeedLogin, OutputLoginItem)
 from .fmt_utils import counted, join_labels
+from .health_bands import failing_threshold
 from .output_arrangement import (NAME_MAX, Arrangement, category_name, item_sorts_of, logins_with_own,
                                  renamable, sent_names_now, source_key)
 from .output_feed_view import (KIND_TEXT, RowFacts, channel_url_maker, feed_state, numbered_summary,
@@ -100,6 +101,10 @@ _ORIGIN_TEXT = {
     ORIGIN_LEAGUE: "A league's own category: its sports channels.",
     ORIGIN_PROVIDER: "Your IPTV provider's category.",
 }
+#: What a category's row says it is, in a few words, ahead of its counts (design/standard.md 4.9).
+_ORIGIN_WORDS = {ORIGIN_SEARCH: 'Filled by a search', ORIGIN_MADE: 'Made by you', ORIGIN_CHANNELBIN: "ChannelBin's own",
+                 ORIGIN_UNCATEGORIZED: 'Arrived with no category', ORIGIN_LEAGUE: "A league's channels",
+                 ORIGIN_PROVIDER: "From your IPTV provider", ORIGIN_NOBODY: 'No longer sent'}
 _ORIGIN_ICON = {ORIGIN_SEARCH: 'search', ORIGIN_MADE: 'layout', ORIGIN_CHANNELBIN: 'nav-iptv-output', ORIGIN_UNCATEGORIZED: 'channel',
                 ORIGIN_LEAGUE: 'nav-sports', ORIGIN_PROVIDER: 'channel', ORIGIN_NOBODY: 'channel'}
 
@@ -113,6 +118,17 @@ DIRECTION_WORDS = {OUTPUT_SORT_NAME: {'1': 'A to Z', '-1': 'Z to A'},
                    OUTPUT_SORT_ADDED: {'1': 'Oldest first', '-1': 'Newest first'},
                    OUTPUT_SORT_CHANGED: {'1': 'Oldest first', '-1': 'Newest first'},
                    OUTPUT_SORT_SCORE: {'1': 'Worst first', '-1': 'Best first'}}
+#: The categories' Sort as static/js/sort-menu.js draws it (design/standard.md 4.15): each key,
+#: the way it starts and the words for each way, Manual with none, as it has no direction.
+_CATEGORY_SORT_MENU = [
+    {'k': OUTPUT_SORT_MANUAL, 'label': CATEGORY_SORT_WORDS[OUTPUT_SORT_MANUAL], 'fixed': True},
+    {'k': OUTPUT_SORT_NAME, 'label': CATEGORY_SORT_WORDS[OUTPUT_SORT_NAME], 'start': 1, 'up': 'A to Z', 'down': 'Z to A'},
+    {'k': OUTPUT_SORT_ADDED, 'label': CATEGORY_SORT_WORDS[OUTPUT_SORT_ADDED], 'start': -1,
+     'up': 'oldest first', 'down': 'newest first'},
+    {'k': OUTPUT_SORT_CHANGED, 'label': CATEGORY_SORT_WORDS[OUTPUT_SORT_CHANGED], 'start': -1,
+     'up': 'oldest first', 'down': 'newest first'},
+]
+assert [m['k'] for m in _CATEGORY_SORT_MENU] == list(CATEGORY_SORT_WORDS)
 
 #: The short name of what a row is, for the category page's What it is filter.
 _KIND_LABEL = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Channel group',
@@ -355,6 +371,7 @@ def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
         'kind_text': kind_text, 'url': views[0].get('url', '') if not lead.kind == output_feed.KIND_PIP else '',
         'num': _span(nums), 'num_sort': nums[0] if nums else None, 'sent': len(nums),
         'status': status, 'why': why, 'score': score,
+        'low': status == STATUS_IN and _low_score(rows, ctx['failing_below']),
         'plays': _plays(lead, views, status),
         'switch': switch, 'watching': sum(v['watching'] for v in views), 'previews': previews,
         'home_id': home.id if moved else 0, 'home_name': category_name(home) if moved else '',
@@ -524,6 +541,7 @@ def _sent_item(row, ctx: dict) -> dict:
         why = f'Not sent: {row.left_out}.' if row.left_out else STATUS_WORDS[STATUS_UNLISTED][2]
     num = row.num if row.offered else 0
     return {'id': 0, 'feed_id': row.feed_id, 'name': row.name, 'real': row.name, 'renamed': False,
+            'low': status == STATUS_IN and _low_score([row], ctx['failing_below']),
             'kind': row.kind, 'kind_label': _KIND_LABEL[row.kind], 'kind_text': _KIND_LABEL[row.kind],
             'url': view['url'],
             'num': str(num) if num else '', 'num_sort': num or None, 'sent': 1 if num else 0,
@@ -815,6 +833,7 @@ def _build(cfg: dict, login_id=None) -> dict:
             else:
                 row.num = 0
     fcfg = output_feed.feed_config(cfg)
+    failing_below = failing_threshold(cfg)
     row_facts = RowFacts(cfg, rows, seen_sessions(fcfg, feed_state(fcfg, output_feed.has_login())))
     facts = {r.feed_id: row_facts.view(r) for r in rows}
     cats_by_id = arr.cats
@@ -861,7 +880,8 @@ def _build(cfg: dict, login_id=None) -> dict:
     ctx = {'arr': arr, 'login': login, 'provider': provider, 'leagues': leagues, 'tz': row_facts.tz,
            'h24': row_facts.h24, 'accounts': row_facts.accounts, 'dyn_rows': dyn_rows, 'dyn_counts': dyn_counts,
            'account_views': {}, 'channel_url': channel_url_maker(),
-           'held': held, 'login_held': login_held, 'moved_cats': moved_cats, 'facts': facts}
+           'held': held, 'login_held': login_held, 'moved_cats': moved_cats, 'facts': facts,
+           'failing_below': failing_below}
     views = [_category_view(cats_by_id[cat_id], by_cat.get(cat_id, []), ctx) for cat_id in cat_ids]
     # A category this answer made up for an unrecorded row (arrange()) is shown last, as it sends.
     for cat_id, groups in by_cat.items():
@@ -885,11 +905,12 @@ def _build(cfg: dict, login_id=None) -> dict:
     # The list page's chips find channels among the rows it draws, so they count those rows:
     # every row but the ones past LIST_ROWS in a dynamic category.
     past = {r.feed_id for mine in dyn_rows.values() for r in mine[LIST_ROWS:]}
-    drawn = channel_counts([r for r in rows if r.feed_id not in past], facts) if past else None
+    drawn = (channel_counts([r for r in rows if r.feed_id not in past], facts, failing_below=failing_below)
+             if past else None)
     return {'arr': arr, 'login_row': login, 'who': who, 'login_missing': login_missing, 'ctx': ctx,
             'drawn_counts': drawn,
             'categories': views, 'unrecorded': unrecorded, 'sent_everyone': sent_everyone,
-            'counts': channel_counts(rows, facts)}
+            'counts': channel_counts(rows, facts, failing_below=failing_below)}
 
 
 def _login_notice(build: dict) -> dict:
@@ -934,18 +955,21 @@ def arrange_context(cfg: dict, login_id=None) -> dict:
     views = build['categories']
     counts = build['counts']
     if build['drawn_counts'] is not None:
-        counts = dict(counts, all=build['drawn_counts']['all'], hidden=build['drawn_counts']['hidden'],
-                      problem=build['drawn_counts']['problem'])
+        counts = dict(counts, **{k: build['drawn_counts'][k] for k in ('all', 'hidden', 'problem', 'low_score')})
     sent = sum(c['sent'] for c in views)
     sent_categories = sum(1 for c in views if c['sent'])
     whose = f"{build['who']}'s" if build['login_row'] is not None else 'a'
-    line = (f"{counted(sent_categories, 'category', 'categories')} and {counted(sent, 'channel')}, "
-            f'in the order {whose} player gets them') if sent else 'Nothing is sent'
+    # The list's one band (design/standard.md 4.8): the order is the one players get, whatever
+    # Sort is set to, since Sort is a setting of that order, not a view of it.
+    band = {'name': f'In the order {whose} player gets them',
+            'n': (f"{counted(sent_categories, 'category', 'categories')} · {counted(sent, 'channel')}"
+                  if sent else 'Nothing is sent')}
     sort, direction = build['arr'].cat_sort
     return dict(_page_common(build), categories=views, counts=counts, unrecorded=build['unrecorded'],
                 gone=[v for v in views if v['gone']] if build['login_row'] is None else [],
-                sent=sent, sent_categories=sent_categories, line=line,
-                cat_sort=_sort_view(CATEGORY_SORT_WORDS, sort, direction),
+                sent=sent, sent_categories=sent_categories, band=band,
+                sent_everyone=build['sent_everyone'],
+                cat_sort=_sort_view(CATEGORY_SORT_WORDS, sort, direction), cat_sort_menu=_CATEGORY_SORT_MENU,
                 status_words=STATUS_WORDS)
 
 
@@ -1099,7 +1123,7 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
                 'made': False, 'recorded': False, 'origin_text': 'Not recorded yet.', 'hidden': False,
                 'gone': '', 'gone_text': '', 'forgettable': False, 'held': 0, 'login_held': 0,
                 'own_name': False, 'own_order': False, 'own_place': False, 'renamed_all': False,
-                'icon': 'channel', 'dynamic': False}
+                'icon': 'channel', 'kind_words': 'Not recorded yet', 'dynamic': False}
     else:
         renamed_all = cat.origin == OUTPUT_CATEGORY_ARRIVED and cat.name is not None
         own_name = lg is not None and bool(arr.own_cat_name(cat.id))
@@ -1142,7 +1166,7 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
                 'gone_text': gone_text, 'forgettable': bool(gone) and not held and not login_held,
                 'held': held, 'login_held': login_held,
                 'own_name': own_name, 'own_order': own_order, 'own_place': own_place,
-                'icon': _ORIGIN_ICON[origin]}
+                'icon': _ORIGIN_ICON[origin], 'kind_words': _ORIGIN_WORDS[origin]}
     differs = []
     if view['own_name']:
         differs.append('its own name')
@@ -1174,9 +1198,10 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
         if len(items) < len(groups):
             meta += f' · first {len(items)} listed here'
     # Over every row for a dynamic category, whose `items` may be only the first LIST_ROWS.
-    problem = (any(r.offered and ctx['facts'][r.feed_id]['problem'] for r in all_rows) if dynamic
-               else any(it['status'] == STATUS_PROBLEM for it in items))
-    health = 'st-none' if not nums else 'st-warn' if view['gone'] or problem else 'st-ok'
+    problems = (sum(1 for r in all_rows if r.offered and ctx['facts'][r.feed_id]['problem']) if dynamic
+                else sum(1 for it in items if it['status'] == STATUS_PROBLEM))
+    health = 'st-none' if not nums else 'st-warn' if view['gone'] or problems else 'st-ok'
+    view['problems'] = problems
     view['listed_all'] = not dynamic or len(items) == len(groups)
     view['total_rows'] = len(groups)
     # Over every row, not only the ones listed: hiding the category cuts them all.

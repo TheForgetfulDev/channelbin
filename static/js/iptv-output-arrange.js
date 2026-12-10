@@ -1,21 +1,23 @@
-/* Channels on the IPTV output (templates/iptv_output_arrange.html, mockup 76,
-   dev/docs/DESIGN-output-feed.md 16.10, dev/changelog/1867): every category as a row, in the
-   order a player gets them. A category's channels are changed on its own page
+/* The IPTV Output page's Channels tab (templates/iptv_output_arrange.html,
+   dev/docs/DESIGN-output-feed.md 16.10, dev/changelog/1867, 1980): every category as a row of a
+   band list, in the order a player gets them. A category's channels are changed on its own page
    (iptv-output-category.js); this one moves, names, hides, sorts and makes categories.
 
    A change is saved by a POST and the page's regions are swapped for the server's fresh render
    (swapFromServer), so the template stays the one renderer. What a swap would lose is held here
-   and put back after it: which rows are open, the search, the chip and each opened table's sort.
-   Clicks are delegated, since a swap rebuilds the nodes.
+   and put back after it: the search, the chip and each found list's sort. A search or a chip
+   lists what it finds under each category's row; with neither, every row is closed. Clicks are
+   delegated, since a swap rebuilds the nodes. `?show=<chip>` opens the page on that chip (the
+   IPTV Output page's Needs attention number links here so).
 
    "Arranging for" picks Everyone or one login (16.6, dev/changelog/1804). The login is in the
    address (?login=<id>), so a reload and every swap keep it, and #oa-list carries its id, which
    every write sends as `login`. */
 (() => {
-  const REGIONS = ['#oa-bar', '#oa-order', '#oa-pick', '#oa-chips', '#oa-sec', '#oa-list'];
-  // Rows an opened category shows before "Open it for all of them".
+  const REGIONS = ['#oa-count', '#oa-bar', '#oa-order', '#oa-pick', '#oa-chips', '#oa-list'];
+  // Rows a found list shows before "Open it for all of them".
   const PREVIEW = 25;
-  const view = { q: '', show: 'all', open: new Set(), psort: {} };
+  const view = { q: '', show: new URLSearchParams(location.search).get('show') || 'all', psort: {} };
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const norm = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -37,6 +39,7 @@
   const SHOW = {
     hidden: (tr) => ['off', 'cathid'].includes(tr.dataset.status),
     problem: (tr) => tr.dataset.status === 'problem',
+    low: (tr) => tr.dataset.low === '1',
   };
 
   /* ---- Held state, re-applied after every swap ------------------------------------------- */
@@ -53,13 +56,13 @@
     });
   }
 
-  // An opened category's view-only table: what a player is sent, or what a search or a chip
-  // found in it, sent or not, sorted by its headers, the first PREVIEW of them.
+  // What a search or a chip found in a category, sent or not, sorted by its headers, the first
+  // PREVIEW of them.
   function fillPreview(row, hits) {
-    const detail = $('.grp-detail', row);
+    const detail = $('.oa-hits', row);
     if (!detail) return;
     const all = $$('tbody tr', detail);
-    const list = hits || all.filter((tr) => Number(tr.dataset.sent) > 0);
+    const list = hits;
     const ps = view.psort[row.dataset.cat] || { k: 'num', dir: 1 };
     const sorted = sortRows(list, ps);
     const shown = new Set(sorted.slice(0, PREVIEW));
@@ -74,25 +77,20 @@
     const found = $('.oa-found', detail);
     // What a chip found is said as what those channels are, never as a word searched for.
     const one = hits && hits.length === 1;
-    const chipWords = { hidden: one ? 'is hidden' : 'are hidden', problem: 'cannot play' };
+    const chipWords = { hidden: one ? 'is hidden' : 'are hidden', problem: 'cannot play',
+                        low: one ? 'has a low score' : 'have a low score' };
     const searched = norm(view.q) ? `${one ? ' matches' : ' match'} the search` : '';
     let said = `${one ? ' matches' : 's match'} the search`;
     if (view.show !== 'all') said = `${one ? '' : 's'} ${chipWords[view.show]}${searched ? ` and${searched}` : ''}`;
-    found.textContent = hits ? `${hits.length} channel${said}. ` : '';
+    found.textContent = `${hits.length} channel${said}. `;
     const more = $('.oa-more', detail);
-    const open = $('.grp-mnote a', detail);
+    const open = $('.card-note a', detail);
     if (sorted.length > PREVIEW) {
       more.hidden = false;
-      // A category drawn only in part says its whole count, which its row holds.
-      const total = row.dataset.capped === '1' && !hits ? Number(row.dataset.sent) : sorted.length;
-      more.innerHTML = `Showing ${PREVIEW} of ${total}.${open ? ` <a href="${escHtml(open.getAttribute('href'))}">Open ${escHtml(row.dataset.name)}</a> for all of them.` : ''}`;
-    } else if (!sorted.length) {
-      more.hidden = false;
-      more.textContent = 'Nothing in it is on the output right now.';
+      more.innerHTML = `Showing ${PREVIEW} of ${sorted.length}.${open ? ` <a href="${escHtml(open.getAttribute('href'))}">Open ${escHtml(row.dataset.name)}</a> for all of them.` : ''}`;
     } else {
       more.hidden = true;
     }
-    $('.table-scroll', detail).hidden = !sorted.length;
   }
 
   function apply() {
@@ -105,6 +103,7 @@
     const busy = filtering();
     let shownCats = 0;
     catRows().forEach((row) => {
+      // A category's own name finds it whole; any other search or a chip finds its channels.
       const catHit = !!q && !pred && row.dataset.hay.includes(q);
       let hits = null;
       if (busy && !catHit) {
@@ -113,11 +112,9 @@
       const shown = !hits || hits.length > 0;
       row.hidden = !shown;
       if (shown) shownCats++;
-      const open = shown && (!!hits || view.open.has(row.dataset.cat));
-      const detail = $('.grp-detail', row);
+      const open = shown && !!hits;
+      const detail = $('.oa-hits', row);
       if (detail) detail.hidden = !open;
-      const caret = $('.grp-expand', row);
-      if (caret) caret.setAttribute('aria-expanded', open ? 'true' : 'false');
       if (open) fillPreview(row, hits);
       // The arrows wait while a search or a chip hides rows: an arrow moves one place in the
       // whole list, which the person cannot see then.
@@ -140,17 +137,48 @@
     chips.forEach((c) => {
       const on = c.dataset.show === view.show;
       c.classList.toggle('active', on);
-      c.classList.toggle('tone-warn', on && c.dataset.show === 'problem');
+      c.classList.toggle('tone-warn', on && ['problem', 'low'].includes(c.dataset.show));
+      c.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  /* ---- Sort -------------------------------------------------------------------------------- */
+  // Drawn again after every swap, from what the server says the order is now: a move can switch
+  // it to Manual, and a refused change leaves it as it was.
+  function initSort() {
+    const wrap = $('#oa-order');
+    if (!wrap) return;
+    createSortMenu({
+      btnEl: $('#oa-sort-btn', wrap),
+      menuEl: $('#oa-sort-menu', wrap),
+      keys: JSON.parse(wrap.dataset.keys),
+      state: { k: wrap.dataset.key, dir: Number(wrap.dataset.dir) || 1 },
+      // Leaving Manual asks first: the next return to Manual starts from the sorted order, not
+      // the one made by hand.
+      beforeChange: (next, was) => (was.k !== 'manual' || next.k === 'manual' ? true : confirmModal({
+        title: 'Sort the categories?',
+        message: 'Players get the categories in the new order. Picking Manual again later starts from the sorted order, not the order you made by hand.',
+        confirmLabel: 'Sort them',
+      })),
+      onChange: (s) => setCatSort(s.k, s.dir),
     });
   }
 
   async function refresh() {
+    let doc;
     try {
-      await swapFromServer(REGIONS);
+      doc = await swapFromServer(REGIONS);
     } catch (err) {
       showToast('Saved. Reload the page to see it.', { type: 'info' });
       return;
     }
+    // The tab strip keeps its node (initTabs() wired it and the window once); its counts are
+    // copied in from the fresh render.
+    $$('#of-tabs .tab').forEach((tab, i) => {
+      const fresh = doc ? $$('#of-tabs .tab', doc)[i] : null;
+      if (fresh) tab.innerHTML = fresh.innerHTML;
+    });
+    initSort();
     apply();
   }
 
@@ -224,7 +252,7 @@ ${real ? `<p class="card-note">It arrives as: <strong>${escHtml(real)}</strong><
   // `where` is { place: 'top' | 'bottom' } or { place: 'after', after: id }. On a sorted list the
   // server saves the sorted order first and switches it to Manual, and says so.
   const moveCatTo = (row, where) => saved(`/api/iptv-output/arrange/categories/${row.dataset.cat}/move`, where,
-    (done) => (done.manual ? `Sort categories by is Manual now, starting from the order it showed. ${row.dataset.name} moved.` : ''));
+    (done) => (done.manual ? `Sort is Manual now, starting from the order it showed. ${row.dataset.name} moved.` : ''));
 
   // One press of an arrow moves a category exactly one place, sent or not.
   function stepCat(row, dir) {
@@ -338,25 +366,12 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
   }
 
   /* ---- Sorting ----------------------------------------------------------------------------- */
-  // A key whose first direction is the high end: the newest, the best.
-  const DESC_FIRST = new Set(['added', 'changed']);
   async function setCatSort(key, dir) {
-    const sel = $('#oa-sort');
-    const was = sel ? sel.dataset.was : '';
-    // Leaving Manual asks first: the next return to Manual starts from the sorted order, not
-    // the one made by hand.
-    if (was === 'manual' && key !== 'manual') {
-      const ok = await confirmModal({
-        title: 'Sort the categories?',
-        message: 'Players get the categories in the new order. Picking Manual again later starts from the sorted order, not the order you made by hand.',
-        confirmLabel: 'Sort them',
-      });
-      if (!ok) { sel.value = 'manual'; return; }
-    }
     const ok = await saved('/api/iptv-output/arrange/sort', { sort: key, dir },
       key === 'manual' ? 'The categories keep the order they had, and the arrows move them by hand.' : 'Players get the categories in the new order.');
-    // A refused save leaves the stored order: the select says that one again.
-    if (!ok && sel && sel.isConnected && was) sel.value = was;
+    // A refused save leaves the stored order: Sort is drawn again from the server's, on a fresh
+    // node (createSortMenu() a second time on the same menu would answer every pick twice).
+    if (!ok) await refresh();
   }
 
   // Put one of the login's differences back to Everyone's (output_arrangement.BACKS).
@@ -389,10 +404,6 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
 
   /* ---- Events ------------------------------------------------------------------------------ */
   const ACTS = {
-    toggle: (t) => {
-      const id = rowOf(t).dataset.cat;
-      if (view.open.has(id)) view.open.delete(id); else view.open.add(id);
-    },
     show: (t) => { view.show = t.dataset.show; },
     'prev-sort': (t) => {
       const id = rowOf(t).dataset.cat;
@@ -413,7 +424,6 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
       `${loginName()} follows Everyone's order in ${rowOf(t).dataset.name} again.`),
     'back-cats': () => putBack('categories', null, `${loginName()} follows Everyone's category order again.`),
     'back-all': () => backAll(),
-    'oa-sort-dir': (t) => setCatSort($('#oa-sort').value, -Number(t.dataset.dir)),
     record: async () => {
       try {
         const done = await post('/api/iptv-output/arrange/record', {});
@@ -434,8 +444,8 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
   });
   // A click on a category's row outside its own controls opens its page, as a link would.
   bindNavClicks(document, (e) => {
-    const row = e.target.closest('.oa-catrow .grp-row[data-href]');
-    if (!row || e.target.closest('.grp-actions, a, button, input, label, .menu')) return null;
+    const row = e.target.closest('.oa-catrow .band-row[data-href]');
+    if (!row || e.target.closest('.row-acts, a, button, input, label, .menu')) return null;
     return row.dataset.href;
   });
   const q = $('#oa-q');
@@ -444,8 +454,9 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
   document.addEventListener('change', (e) => {
     const t = e.target;
     if (t.id === 'oa-who') pickLogin(t.value);
-    else if (t.id === 'oa-sort') setCatSort(t.value, DESC_FIRST.has(t.value) ? -1 : 1);
     else if (t.dataset.act === 'cat-shown') setShown(rowOf(t), t.checked, t);
   });
+  initSort();
+  initTabs($('#of-tabs'));
   apply();
 })();

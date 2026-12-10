@@ -54,7 +54,10 @@ def arrange_page():
     (16.6, dev/changelog/1804). A login that is gone shows everyone's, and the page says so."""
     from ..output_arrangement_view import arrange_context
     login_id = request.args.get('login', type=int)
-    return render_template('iptv_output_arrange.html', **arrange_context(load_config(), login_id))
+    cfg = load_config()
+    ctx = arrange_context(cfg, login_id)
+    return render_template('iptv_output_arrange.html', **ctx,
+                           **output_feed_view.head_context(cfg, ctx['sent_everyone']))
 
 
 #: Where a category page keeps its Columns choice (static/js/column-picker.js): one for the
