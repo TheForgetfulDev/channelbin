@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
 {% block title %}{{ rule.name }} - Auto-record rules - ChannelBin{% endblock %}
+{% block trail_name %}{{ rule.name }}{% endblock %}
 
 {#  One auto-record rule (DESIGN-autoschedule.md §8, mockup 42, dev/changelog/1189). The group
     page's shell: the header, the banners and the status bar say what the rule is doing and

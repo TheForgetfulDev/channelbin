@@ -62,7 +62,6 @@ class AiMcpPageConformanceTests(unittest.TestCase):
     def test_the_menu_entry_sits_under_setup(self):
         setup = self.body[self.body.index('data-fold="setup"'):self.body.index('data-fold="system"')]
         self.assertIn('href="/ai-mcp"', setup)
-        self.assertIn('<span class="nav-hn">AI MCP</span>', setup)
         self.assertRegex(setup, r'nav-link active" href="/ai-mcp"')
 
 

@@ -84,16 +84,20 @@
   --radius: 14px;      /* a card, a dialog, a menu, a big number */
   --radius-sm: 9px;    /* a button, a field, an icon tile, a logo tile */
   --ctl-h: 38px;       /* shared height for interactive controls sitting on a bar (DESIGN.md 3.5/3.11) */
-  /* Height of the mobile top bar (.topnav). Read it rather than restating 52px:
-     anything that sticks BELOW the bar has to offset by exactly this, and two
-     hand-written copies of one offset is the CSS defect class in CLAUDE.md.
-     Settings' mobile section picker is the first such consumer. */
-  --topnav-h: 52px;
-  /* Width of the expanded desktop sidebar (.sidebar). A token because the number is
-     cited in prose beside three list layouts that reflow off the room it leaves, and
-     because the rule itself needs it twice (width and flex-basis). Measured, not
-     picked: see the fit note above .sidebar. */
-  --sidebar-w: 244px;
+  /* The shell's sizes (design/standard.md §2.7). Read them rather than restating a number:
+     anything that sticks below a bar offsets by exactly its height, and two hand-written
+     copies of one offset is the CSS defect class in CLAUDE.md. --sticky-top is the bar on
+     screen at this width: the desktop top bar's, or the phone's (set in the ≤960 block). */
+  --topnav-h: 56px;
+  --topbar-h: 60px;
+  --tabbar-h: 64px;
+  --sticky-top: var(--topbar-h);
+  /* The room the phone's tab bar takes at the bottom of the screen, safe area included: 0 on
+     a desktop. A bar fixed to the bottom of a page sits on it, and a page that reserves room
+     for such a bar adds it. */
+  --shell-bottom: 0px;
+  --sidebar-w: 236px;
+  --page-max: 1680px;
   /* Width of the status-colored left edge drawn as an inset ::before bar on rows, cards,
      tiles and the live strip (dev/changelog/878). Every host reserves it in its padding as
      calc(<breathing room> + var(--edge-w)), so widening the edge is one edit here rather
@@ -405,10 +409,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .dup-row-meta { color: var(--text-muted); font-size: var(--fs-xs); margin-top: 2px; }
 
 /* ── Notice banner (in-page, multi-line, with actions) ───────────────
-   Deliberately NOT .alert-banner - that one is the nav alert strip, which is
-   single-line and ellipsizes its first span, so it can't carry wrapped copy
-   plus a button. */
-/* A state the page is in (design/standard.md 4.17): a tint with a solid edge in its tone,
+   A state the page is in (design/standard.md 4.17): a tint with a solid edge in its tone,
    what is wrong, then what to do, the button on the right. */
 .notice-banner {
   display: flex;
@@ -503,13 +504,6 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
   .hero-stats-row { gap: 1rem; }
 }
 
-/* ── Activity indicator group (the top bars' chips) ──────────────────── */
-.nav-indicators {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 /* ── Dot tooltip popup ──────────────────────────────────────────────── */
 .dot-tooltip {
   position: absolute;
@@ -531,28 +525,6 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .dot-tooltip strong { color: var(--text); display: block; margin-bottom: 0.2rem; }
 .tt-name   { color: var(--text); }
 .tt-detail { color: var(--text-muted); font-size: var(--fs-sm); }
-/* One task per row, each a link to what it names (dev/changelog/949). The rows are
-   padded blocks with a left rule rather than a flat run of spans: at two tasks the
-   old uniform 0.1rem gap between every line left nothing to say where one task ended
-   and the next began, and a wrapped recording name made four lines read as one. */
-.tt-item {
-  display: block; color: inherit; text-decoration: none;
-  padding: 0.25rem 0.1rem 0.25rem 0.45rem;
-  border-left: 2px solid var(--border);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-}
-.tt-item:hover, .tt-item:focus-visible {
-  background: var(--bg3); border-left-color: var(--text-muted); text-decoration: none;
-}
-.tt-item .tt-name, .tt-item .tt-detail { display: block; }
-/* The destination the chip itself used to be, now that tapping a chip only opens
-   this tip. Arrow = navigation, per DESIGN.md 4. */
-.tt-more {
-  display: block; text-align: right; margin-top: 0.3rem; padding-top: 0.35rem;
-  border-top: 1px solid var(--border-soft);
-  color: var(--text-muted); font-size: var(--fs-sm); text-decoration: none;
-}
-.tt-more:hover, .tt-more:focus-visible { color: var(--text); text-decoration: none; }
 .rec-empty { opacity: 0.55; }
 /* actions */
 .rc-actions { flex-shrink: 0; display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
@@ -580,84 +552,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
   font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--text);
   border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; white-space: nowrap;
 }
-/* ── Alert banner (below nav) ────────────────────────────────── */
-.alert-banner {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  padding: 0.55rem 0.9rem;
-  margin-bottom: 0.6rem;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--bg2);
-  font-size: var(--fs-md);
-  color: var(--text);
-}
-.alert-banner-sev-ERROR {
-  border-color: var(--bad);
-  background: var(--bad-soft);
-}
-.alert-banner-sev-WARN {
-  border-color: var(--warn);
-  background: var(--warn-soft);
-}
-.alert-banner-sev-INFO {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.alert-banner-sev-CRIT {
-  border-color: var(--bad);
-  background: var(--bad-soft);
-}
-.alert-banner-link {
-  font-size: var(--fs-sm);
-  color: var(--accent);
-  text-decoration: none;
-  white-space: nowrap;
-}
-/* When the alert was raised. Outside the truncating span (see the title comment below) and
-   never shrunk: it is the one thing in the row that says whether this is happening now or
-   is weeks old, so it keeps its full width and the title gives way instead. */
-.alert-banner-time {
-  font-size: var(--fs-sm);
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.alert-banner-link:hover { text-decoration: underline; }
-/* The title opens the details view. It is an <a role="button">, never a <button>: the span
-   around it truncates with text-overflow: ellipsis, and Chromium elides an inline-block
-   <button> WHOLE once it does not fit, so a long title rendered as nothing (measured on
-   mockup 39). Anything that follows the title - a repeat count, say - goes outside that
-   span: ellipsis clips paint and not layout, so a sibling inside it is laid out past the
-   clip and never seen. */
-.alert-banner-title { color: inherit; text-decoration: none; cursor: pointer; }
-.alert-banner-title:hover { color: inherit; text-decoration: underline; }
-.alert-banner-dismiss {
-  margin-left: auto;
-  background: none;
-  border: none;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: var(--fs-lg);
-  padding: 0 0.2rem;
-  line-height: 1;
-  flex-shrink: 0;
-}
-.alert-banner-dismiss:hover { color: var(--text); }
-.alert-banner > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 480px) {
-  /* The title is the one thing in this row that must never be squeezed to nothing -
-     a fourth action (the new deep link) made that happen on a real 375px measurement.
-     Give the title its own full-width line instead of shrinking it further. */
-  .alert-banner { flex-wrap: wrap; row-gap: 0.3rem; }
-  .alert-banner > span:first-child {
-    flex-basis: 100%; white-space: normal; overflow: visible; text-overflow: clip;
-  }
-}
-
-/* Severity badge (used in alerts.html, the alert banner, and notifications_settings.html) */
+/* Severity badge (used in alerts.html and notifications_settings.html) */
 .alert-severity {
   display: inline-block;
   flex-shrink: 0;
@@ -673,16 +568,6 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .sev-CRIT  { background: var(--bad-soft);    color: var(--bad); }
 .sev-WARN  { background: var(--warn-soft);   color: var(--warn); }
 .sev-INFO  { background: var(--accent-soft); color: var(--accent-text); }
-
-/* The banner's details view (static/js/nav-alerts.js): a severity-and-time line over the
-   body, and the kebab pinned left so the two real buttons keep the right-hand side. */
-.alert-detail-meta {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px;
-  font-size: var(--fs-sm); color: var(--text-muted); margin-bottom: 10px;
-}
-.alert-detail-meta .alert-severity { margin-right: 0; }
-.alert-detail-body { white-space: pre-wrap; word-break: break-word; }
-.modal-foot .alert-detail-more { margin-right: auto; }
 
 /* Danger-outline btn */
 .btn-danger-outline {
@@ -743,7 +628,8 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 22px;
+  /* Above the phone's tab bar; on a desktop --shell-bottom is 0. */
+  bottom: calc(22px + var(--shell-bottom));
   transform: translateX(-50%);
   background: var(--tooltip-bg);
   border: 1px solid var(--border);
@@ -786,14 +672,6 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 }
 .toast a { color: var(--accent-text); text-decoration: underline; }
 
-/* ── App footer (version stamp; app_version injected app-wide) ───────── */
-.app-footer {
-  text-align: center;
-  color: var(--text-muted);
-  font-size: var(--fs-xs);
-  padding: 0.75rem 1rem 1.25rem;
-}
-
 /* ── Activity timeline log (shared by channels/detail.html + group_detail.html
       via channels/_timeline.html). recording_detail.html defines its own .tl-dot
       base for the horizontal bar and overrides these page-locally. ───────── */
@@ -821,268 +699,248 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
    visual spec). Colors ONLY via tokens.
    ═══════════════════════════════════════════════════════════════════ */
 
-/* ── App shell: left sidebar + main (DESIGN.md section 2) ──────────── */
-/* Padding fitted 2026-07-29 (mockup 09 round 5, dev/changelog/379) until the
-   destinations and headings clear a laptop window without scrolling - 15 and 3 of
-   them as of dev/changelog/900. Changing any of these values, or adding a
-   destination, means re-checking that fit. */
+/* ── App shell (design/standard.md §5, dev/changelog/1964) ──────────────
+   A desktop: the sidebar, then the main column with its sticky top bar. A phone (≤960px):
+   the sticky top bar (.topnav), the page, and the tab bar fixed to the bottom. */
 .shell { display: flex; min-height: 100vh; }
-/* --sidebar-w is 244px because the labels have to fit without an ellipsis, measured in
-   a browser rather than eyeballed (dev/changelog/1045): "Health Check Profiles" wanted 222px,
-   and "Maintenance" 231px in the synthetic case where both its Readiness badges carry two
-   digits - which app/readiness.py caps at 12 capabilities, so only one of the pair can ever
-   reach two. Since dev/changelog/1635 "Sports Schedules" with its Beta pill is the binding
-   label and wants 240px; 244 clears it by 4px. A longer destination name, or a badge on a
-   row that has none today, means re-measuring. */
+/* The sidebar fits a 1440 x 900 laptop with Setup and System folded (design/standard.md
+   §5.1). Where it still scrolls (a fold open, a shorter window), its scrollbar is thin and
+   shows only while the pointer is over it. */
 .sidebar {
-  width: var(--sidebar-w); flex: 0 0 var(--sidebar-w); background: var(--bg1); border-right: 1px solid var(--border-soft);
-  padding: 14px 12px; position: sticky; top: 0; height: 100vh; overflow-y: auto;
-  /* The browser's default scrollbar is the light one against this dark menu. Scoped to
-     the two menus rather than color-scheme on :root, which would restyle every native form
-     control in the app as well. Same recipe and fallback note as .tl-scroll. */
-  scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+  width: var(--sidebar-w); flex: 0 0 var(--sidebar-w); background: var(--bg-side); border-right: 1px solid var(--border-soft);
+  padding: 12px 10px 10px; position: sticky; top: 0; height: 100vh; overflow-y: auto;
+  scrollbar-width: thin; scrollbar-color: transparent transparent; scrollbar-gutter: stable;
   display: flex; flex-direction: column;
-  /* z-index required: sticky creates a stacking context, so a popover anchored
-     inside (the collapsed rail's tooltips) can only paint above the main column
-     if the sidebar itself outranks the position:relative recording rows. */
+  /* z-index required: sticky creates a stacking context, so a popover anchored inside (the
+     folded sidebar's tooltips) can only paint above the main column if the sidebar itself
+     outranks the position:relative rows there. */
   z-index: 50;
 }
-/* The brand's own padding lives on .brand-row, so the row can centre the logo and
-   the collapse button against each other. */
-.brand { font-weight: 700; font-size: var(--fs-xl); letter-spacing: -.01em; display: flex; align-items: center; gap: 8px; color: var(--text); min-width: 0; }
+.sidebar:hover { scrollbar-color: var(--border) transparent; }
+.sidebar::-webkit-scrollbar { width: 8px; }
+.sidebar::-webkit-scrollbar-thumb { background: transparent; border-radius: 8px; }
+.sidebar:hover::-webkit-scrollbar-thumb { background: var(--border); }
+.brand { font-weight: 700; font-size: var(--fs-xl); letter-spacing: -.01em; display: flex; align-items: center; gap: 10px; color: var(--text); min-width: 0; }
 .brand:hover { text-decoration: none; color: var(--text); }
-.brand img { width: 22px; height: 22px; display: block; flex-shrink: 0; }
+.brand img { width: 26px; height: 26px; display: block; flex-shrink: 0; }
 .brand .nav-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A menu section (DESIGN.md 2, amended 2026-10-31, mockup 48). Each one starts with a
-   hairline, so its heading reads as the start of a new group and never as a row of the
-   section above. The heading is the button that folds it: the rows' size, brighter and
-   bolder than a row. While folded it shows a second line naming the pages inside (each
-   name unbreakable, so a wrapped line breaks between pages) and .nav-sum, the copies of
-   any red or amber count inside, which base.html's applyNavFolds() fills. */
-.nav-sec { border-top: 1px solid var(--border-soft); margin-top: 8px; padding-top: 4px; }
-.nav-section {
-  display: block; width: 100%; background: none; border: none; border-radius: var(--radius-sm);
-  font: inherit; font-size: var(--fs-lg); font-weight: 600; color: var(--text);
-  text-align: left; padding: 6px 8px;
-}
-/* Only a folding heading is a button; Channels & guide's plain heading is the same text
-   without the pointer or the hover (dev/changelog/1372). */
-.nav-fold { cursor: pointer; }
-.nav-fold:hover { background: var(--bg2); }
-.nav-fh { display: flex; align-items: center; gap: 6px; }
-.nav-fh .nav-t { flex: 1; min-width: 0; }
-.nav-car { width: 15px; height: 15px; transition: transform .12s ease; }
-.nav-sec:not(.is-folded) .nav-car { transform: rotate(90deg); }
-.nav-sum { display: inline-flex; gap: 4px; align-items: center; }
-.nav-sum .nav-count-bad + .nav-count-warn,
-.nav-sum .nav-count-ready-bad + .nav-count-ready-warn { margin-left: -1px; }
-.nav-hint { display: block; margin-top: 3px; font-size: var(--fs-sm); font-weight: 400; color: var(--text-faint); line-height: 1.35; }
-.nav-hn { white-space: nowrap; }
-.nav-sec:not(.is-folded) .nav-hint,
-.nav-sec:not(.is-folded) .nav-sum,
-.nav-sec.is-folded .nav-sec-body { display: none; }
-.nav-sec.is-folded .nav-section { padding-bottom: 7px; }
+.brand-row { display: flex; align-items: center; padding: 4px 8px 4px; min-height: 38px; }
+/* A group of links under its faint uppercase name (Watch, Library, Output, Admin). */
+.nav-grp { margin-top: 10px; }
+.nav-h { font-size: var(--fs-xs); font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--text-faint); padding: 0 10px 4px; }
 /* The icon joins the row, so the label takes the slack and the count stays pinned
-   right - what justify-content: space-between did on its own with two children. */
+   right. */
 .nav-link {
-  display: flex; align-items: center; gap: 9px; padding: 4px 8px; border-radius: var(--radius-sm);
+  display: flex; align-items: center; gap: 11px; padding: 6px 10px; border-radius: var(--radius-sm);
   color: var(--text-muted); font-size: var(--fs-lg); font-weight: 500; position: relative;
+  width: 100%; background: none; border: 0; font-family: inherit; text-align: left; cursor: pointer;
 }
 .nav-link .nav-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nav-link:hover { background: var(--bg2); color: var(--text); text-decoration: none; }
-.nav-link.active { background: var(--accent-soft); color: var(--accent-text); }
-/* A page still being built (templates/_macros.html::beta_mark, mockup 59, dev/changelog/1635): the
-   blue badge after its name in the menu, small enough that the label beside it keeps its full width. */
-.nav-link .beta-mark { margin-left: auto; padding: 1px 5px; font-size: var(--fs-2xs); letter-spacing: 0; }
-.nav-count { font-size: var(--fs-xs); background: var(--bg3); color: var(--text-muted); border-radius: 999px; padding: 1px 7px; }
-.nav-link.active .nav-count { background: transparent; color: var(--accent-text); }
-/* The Alerts link's unread counts, split by severity (dev/changelog/923). They keep their
-   colors on the active link, because the Alerts page is where the split is still being
-   read. The pair reads as one figure, so the second pulls in against .nav-link's gap. */
-.nav-count.nav-count-bad,
-.nav-link.active .nav-count.nav-count-bad { background: var(--bad-soft); color: var(--bad); font-weight: 600; }
-.nav-count.nav-count-warn,
-.nav-link.active .nav-count.nav-count-warn { background: var(--warn-soft); color: var(--warn); font-weight: 600; }
-.nav-count-bad + .nav-count-warn { margin-left: -5px; }
-/* The Readiness link's pair: blocked in red, degraded in amber. Distinct names from the
-   Alerts pair so nav-alerts.js never writes alert numbers here (dev/changelog/950); the
-   rules themselves were missing until dev/changelog/1038. */
-.nav-count.nav-count-ready-bad,
-.nav-link.active .nav-count.nav-count-ready-bad { background: var(--bad-soft); color: var(--bad); font-weight: 600; }
-.nav-count.nav-count-ready-warn,
-.nav-link.active .nav-count.nav-count-ready-warn { background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+.nav-link:hover { background: var(--bg1); color: var(--text); text-decoration: none; }
+.nav-link.active { background: var(--accent-soft); color: var(--text); }
+.nav-link.active .nav-i { color: var(--accent-hover); }
+.nav-i { width: 20px; height: 20px; flex: none; }
+/* A fold (Setup, System): a link-shaped button whose links sit indented under it. While
+   folded it shows .nav-sum, the copies of any red or amber count inside, which base.html's
+   applyNavFolds() fills. */
+.nav-car { width: 16px; height: 16px; flex: none; transition: transform .15s; }
+.nav-sec:not(.is-folded) .nav-car { transform: rotate(180deg); }
+.nav-sum { display: inline-flex; gap: 4px; align-items: center; }
+.nav-sum .nav-count-ready-bad + .nav-count-ready-warn { margin-left: -1px; }
+.nav-sec:not(.is-folded) .nav-sum,
+.nav-sec.is-folded .nav-sec-body { display: none; }
+.nav-sec-body { margin: 2px 0 4px 31px; border-left: 1px solid var(--border-soft); padding-left: 6px; }
+.nav-sec-body .nav-link { padding: 5px 10px; font-size: var(--fs-md); }
+.nav-sec-body .nav-i { display: none; }
+.nav-link:not(.nav-gs) .nav-count:first-of-type { margin-left: auto; }
+/* Readiness's pair: blocked in red, degraded in amber, under names of their own
+   (dev/changelog/950). The pair reads as one figure, so the second pulls in. */
+.nav-count.nav-count-ready-bad { background: var(--bad-solid); color: var(--on-solid); }
+.nav-count.nav-count-ready-warn { background: var(--warn-solid); color: var(--on-solid); }
 .nav-count-ready-bad + .nav-count-ready-warn { margin-left: -5px; }
 /* The Replacements link's count of channels waiting (DESIGN-channel-successors.md section 9),
-   amber like the pairs above under its own name, so neither of their appliers writes it. */
-.nav-count.nav-count-replacements,
-.nav-link.active .nav-count.nav-count-replacements { background: var(--warn-soft); color: var(--warn); font-weight: 600; }
-/* Log out is a POST (state-changing), so it's a <button> in its own <form>, not an <a> -
-   reset to match every .nav-link <a> around it. */
-.nav-logout-form { margin: 0; }
-.nav-logout-btn { width: 100%; background: none; border: none; cursor: pointer; font: inherit; text-align: left; }
-/* Nav icons are the registry's (app/icons.py) on currentColor, so they inherit the
-   hover/active colour the label already had and never become a second source of truth for
-   "which page am I on". One definition in base.html serves both shells. */
-.nav-i { width: 18px; height: 18px; }
-.sys-mini { margin-top: auto; border-top: 1px solid var(--border-soft); padding: 8px 8px 0; font-size: var(--fs-xs); color: var(--text-faint); font-family: var(--font-mono); line-height: 1.45; }
-.sys-mini .sm-val { color: var(--text-muted); }
-.sys-mini .sm-row { padding: 1px 0; overflow-wrap: anywhere; }
-
-/* ── Collapse control + the collapsed rail (DESIGN.md 2, amended 2026-07-29) ──
-   A 32px bordered button at the top right of the brand row; collapsed, CSS
-   `order` lifts it above the logo and reveals the hairline between them, while
-   the DOM order stays brand -> rule -> button in both states. */
-/* The margin is the offset above the menu's first row. On the row itself it went missing
-   whenever that row is Get started, hidden once setup is done. */
-.brand-row { display: flex; align-items: center; gap: 8px; padding: 0 2px 4px; min-height: 34px; margin-bottom: 5px; }
-.brand-row .brand { flex: 1; }
-.navcollapse {
-  flex: none; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;
-  background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius-sm);
-  color: var(--text-muted); cursor: pointer; font: inherit; line-height: 1;
-}
-.navcollapse:hover { color: var(--text); background: var(--bg3); border-color: var(--accent); }
-.navcollapse .ncx { width: 17px; height: 17px; }
-/* The divider exists only in the collapsed rail; expanded, the brand row is one
-   line and there is nothing to divide. */
-.brand-rule { display: none; border: 0; height: 1px; background: var(--border-soft); margin: 0; }
-/* A count that had a badge keeps a mark on the rail, where the badge no longer
-   fits, so the rail never silently drops the fact that something is live or
-   unread; the number itself is in the tooltip. The two dynamic pips are hidden
-   with their badge by the /api/nav-status updaters. */
-.nav-pip { display: none; position: absolute; top: 5px; right: 9px; width: 7px; height: 7px;
-  border-radius: 50%; background: var(--text-muted); border: 1.5px solid var(--bg1); }
-.nav-pip.pip-live { background: var(--live); }
-/* The alert pip only shows while an error or warning is unread, so it is yellow unless
-   nav-alerts.js marks an error with pip-bad - the worst color present. */
-.nav-pip.pip-alert { background: var(--warn); }
-.nav-pip.pip-alert.pip-bad { background: var(--bad); }
-/* Same shape for Maintenance: amber while anything is degraded, red once base.html's
-   applyReadiness() marks a blocked capability with pip-bad. */
+   amber under its own name, so no other applier writes it. */
+.nav-count.nav-count-replacements { background: var(--warn-solid); color: var(--on-solid); }
+/* Log out is a POST (state-changing), so it is a <button> in its own <form>. */
+.nav-logout-form { margin: 0; display: contents; }
+/* The foot: the version, Log out and the fold button. */
+.side-foot { margin-top: auto; padding: 10px 2px 0 10px; border-top: 1px solid var(--border-soft); font-size: var(--fs-sm); color: var(--text-faint); display: flex; align-items: center; gap: 6px; }
+.side-ver { margin-right: auto; font-variant-numeric: tabular-nums; }
+.side-foot .btn-icon .nav-t { display: none; }
+/* The fold button carries both icons; the folded sidebar's rules below show the one
+   pointing the way the bar will move, so folding draws nothing at runtime. */
+.navcollapse .ncx-open { display: none; }
+/* A count that has a badge keeps a mark on the folded sidebar, where the badge no longer
+   fits; the number itself is in the tooltip. Hidden with its badge by the updaters. */
+.nav-pip { display: none; position: absolute; top: 5px; right: 14px; width: 7px; height: 7px;
+  border-radius: 50%; border: 1.5px solid var(--bg-side); }
 .nav-pip.pip-ready { background: var(--warn); }
 .nav-pip.pip-ready.pip-bad { background: var(--bad); }
 
-/* The rail is a DESKTOP-only concept: at ≤960px the sidebar is display:none and
-   the drawer is already the collapsed state. Gating the whole block means a
-   persisted nav_collapsed can never reach the mobile shell and blank the
-   drawer's labels, which share .nav-t with the sidebar. */
+/* The folded sidebar is a desktop's only: at ≤960px there is no sidebar. Gating the
+   block means a saved nav_collapsed never reaches the More sheet's labels, which share
+   .nav-t with it. */
 @media (min-width: 961px) {
-  body.nav-min .sidebar { width: 56px; flex: 0 0 56px; padding: 14px 8px; }
-  body.nav-min .brand-row { flex-direction: column; align-items: stretch; gap: 8px; padding: 0 0 6px; }
-  body.nav-min .navcollapse { order: 1; width: 100%; }
-  body.nav-min .brand-rule { order: 2; display: block; }
-  body.nav-min .brand { order: 3; justify-content: center; }
-  body.nav-min .nav-t { display: none; }
-  body.nav-min .nav-link { justify-content: center; gap: 0; padding: 8px 0; }
-  body.nav-min .nav-count { display: none; }
-  body.nav-min .nav-link .beta-mark { display: none; }
+  body.nav-min { --sidebar-w: 72px; }
+  body.nav-min .sidebar { padding: 12px 8px 10px; }
+  body.nav-min .brand-row { justify-content: center; padding: 4px 0; }
+  body.nav-min .nav-t, body.nav-min .nav-h, body.nav-min .nav-count,
+  body.nav-min .nav-car, body.nav-min .nav-sum { display: none; }
+  body.nav-min .nav-grp { border-top: 1px solid var(--border-soft); padding-top: 10px; }
+  body.nav-min .nav-link { justify-content: center; padding: 8px 0; }
   body.nav-min .nav-pip { display: block; }
-  /* A section heading with no room for its word becomes the hairline it was
-     already drawing in the reader's head. Nothing folds on the rail: it is icons only,
-     so every destination stays one click away. */
-  body.nav-min .nav-section { padding: 9px 6px 8px; pointer-events: none; }
-  body.nav-min .nav-section::after { content: ''; display: block; height: 1px; background: var(--border-soft); }
-  body.nav-min .nav-sec { border-top: none; margin-top: 0; padding-top: 0; }
-  body.nav-min .nav-sec.is-folded .nav-sec-body { display: block; }
-  body.nav-min .nav-hint, body.nav-min .nav-sum, body.nav-min .nav-car { display: none; }
-  /* Hidden outright, not squeezed into the rail: the numbers did not go anywhere,
-     the top bar's stats chip carries them in both states. Without that chip this
-     rule would be exactly the silent drop the app never does. */
-  body.nav-min .sys-mini { display: none; }
+  /* Nothing folds while the sidebar is folded: it is icons only, so every page stays one
+     click away. */
+  body.nav-min .nav-fold { display: none; }
+  body.nav-min .nav-sec.is-folded .nav-sec-body,
+  body.nav-min .nav-sec-body { display: block; margin: 0; border: 0; padding: 0; }
+  body.nav-min .nav-sec-body .nav-i { display: block; }
+  body.nav-min .side-foot { flex-direction: column; padding: 10px 0 0; }
+  body.nav-min .navcollapse .ncx-fold { display: none; }
+  body.nav-min .navcollapse .ncx-open { display: inline-block; }
 }
 
-/* mobile top bar (shell collapses at ≤960px; menu panel reuses nav-link/nav-section) */
+/* The main column and its top bar (design/standard.md §5.2). The bar is the first row of
+   the main column, so the sidebar keeps starting at the top of the page. */
+.colmain { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.topbar {
+  flex: none; height: var(--topbar-h); display: flex; align-items: center; gap: 16px;
+  padding: 0 28px; border-bottom: 1px solid var(--border-soft);
+  position: sticky; top: 0; z-index: 150;
+  background: color-mix(in srgb, var(--bg0) 88%, transparent); backdrop-filter: blur(8px);
+}
+.topbar .spacer, .topnav .spacer { flex: 1; }
+/* Where the person is: the group, a fold, the page (a link on its detail pages). */
+.trail { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-muted); font-size: var(--fs-lg); white-space: nowrap; overflow: hidden; }
+.trail b { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.trail a { color: var(--text-muted); }
+.trail a:hover { color: var(--accent-text); }
+.trail-sep { width: 14px; height: 14px; flex: none; color: var(--text-faint); }
+.top-r { display: flex; align-items: center; gap: 8px; flex: none; }
+/* The chips: each opens its list in place (design/standard.md §4.16). A fixed height, so
+   every state lines up (dev/docs/BUGS.md 2026-08-05 @ 05:55:21 AM ET). */
+.topchip {
+  display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px; border-radius: 999px;
+  border: 1px solid var(--border-soft); background: var(--bg1); color: var(--text); cursor: pointer;
+  font: inherit; font-size: var(--fs-md); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.topchip:hover, .topchip.on { background: var(--bg3); }
+.topchip.on { box-shadow: 0 0 0 2px var(--accent); }
+.topchip .icon { width: 18px; height: 18px; }
+.chip-rec { background: var(--bad-soft); border-color: transparent; }
+.chip-rec .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 3px var(--bad-soft); animation: pulse 1.6s infinite; }
+.chip-job .icon { color: var(--tile-violet-fg); }
+.chip-stats .icon { color: var(--tile-teal-fg); }
+.chip-stats.v-warn { color: var(--warn-text); }
+.chip-stats.v-bad { color: var(--bad-text); }
+.top-wide { width: 38px; padding: 0; justify-content: center; border-radius: var(--radius-sm); color: var(--text-muted); }
+.top-wide.on { color: var(--accent-hover); background: var(--accent-soft); }
+.bell { position: relative; width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: var(--radius-sm); }
+.bell .icon { width: 20px; height: 20px; }
+.bell-n {
+  position: absolute; top: -5px; right: -6px; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px;
+  display: inline-grid; place-items: center; font-size: var(--fs-xs); font-weight: 650; color: var(--on-solid);
+}
+.bell-n.bell-bad { background: var(--bad-solid); }
+.bell-n.bell-warn { background: var(--warn-solid); }
+/* Under 1280 wide the chips keep their numbers and drop their words. */
+@media (max-width: 1279px) {
+  .topbar .tc-w { display: none; }
+  .topbar { gap: 12px; padding: 0 20px; }
+}
+
+/* A chip's list (design/standard.md §4.16): a small card under its chip on a desktop, a
+   sheet from the bottom on a phone. One element, filled by static/js/nav-alerts.js. */
+.pop-panel {
+  position: fixed; z-index: 190; width: min(420px, calc(100vw - 16px)); max-height: calc(100vh - var(--topbar-h) - 24px);
+  overflow-y: auto; background: var(--bg1); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+}
+.pop-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px 10px; }
+.pop-head h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-base); font-weight: 650; display: flex; align-items: center; gap: 8px; }
+.pop-rows { border-top: 1px solid var(--border-soft); }
+.pop-row { display: flex; align-items: flex-start; gap: 10px; padding: 11px 18px; border-bottom: 1px solid var(--border-soft); color: var(--text); }
+a.pop-row:hover, .pop-row .pop-main:hover .pop-t, a.pop-row:hover .pop-t { text-decoration: none; }
+a.pop-row:hover, .pop-row:has(.pop-main:hover) { background: var(--bg3); }
+a.pop-row:hover .pop-t, .pop-main:hover .pop-t { color: var(--accent-hover); }
+.pop-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; color: var(--text); }
+.pop-main:hover { text-decoration: none; }
+.pop-lead { flex-direction: row; align-items: flex-start; }
+.pop-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.pop-t { font-weight: 600; overflow-wrap: anywhere; }
+.pop-d { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-muted); font-size: var(--fs-md); }
+.pop-d .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.pop-d .nowrap { flex: none; white-space: nowrap; }
+.pop-st { margin-top: 2px; }
+.pop-go { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-hover); font-size: var(--fs-md); }
+.pop-go .icon { width: 14px; height: 14px; }
+.pop-x { flex: none; }
+.pop-stat { align-items: center; }
+.pop-stat .num { font-variant-numeric: tabular-nums; }
+.pop-stat .v-warn { color: var(--warn-text); }
+.pop-stat .v-bad { color: var(--bad-text); }
+.pop-band { display: flex; align-items: center; gap: 8px; padding: 8px 18px 6px; background: var(--bg2); color: var(--text-muted); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; border-bottom: 1px solid var(--border-soft); }
+.pop-band .cnt { margin-left: auto; letter-spacing: 0; }
+.pop-none { padding: 11px 18px; color: var(--text-muted); font-size: var(--fs-md); }
+.pop-empty { padding: 18px; }
+.pop-foot { display: flex; align-items: center; gap: 10px; padding: 11px 18px; color: var(--text-muted); font-size: var(--fs-md); }
+.pop-foot > span { flex: 1; min-width: 0; }
+.pop-more { display: inline-flex; align-items: center; gap: 4px; flex: none; font-weight: 600; }
+.pop-more .icon { width: 14px; height: 14px; }
+
+/* The phone's top bar (design/standard.md §5.3). Sticky at the top of the page. */
 .topnav {
-  display: none; background: var(--bg1); border-bottom: 1px solid var(--border-soft);
+  display: none; background: var(--bg-side); border-bottom: 1px solid var(--border-soft);
   padding: 0 14px; height: var(--topnav-h); align-items: center; gap: 10px;
   position: sticky; top: 0; z-index: 140;
 }
-.topnav .brand img { width: 26px; height: 26px; display: block; }
-/* Activity chips (DESIGN.md 9.2) - real touch targets replacing the tiny status
-   dots. Three states (active/dim/hidden), toggled via JS. Fixed height, not auto:
-   each state's content (icon, count text, dim dot) has a different intrinsic
-   height, so an auto-height pill shrank noticeably whenever the dim dot was the
-   only content (BUGS.md 2026-08-06) - height is measured from the tallest state
-   (the count text) rather than left to vary per state. */
-.actchip {
-  display: inline-flex; align-items: center; gap: 6px; border: none; cursor: pointer;
-  font: inherit; font-size: var(--fs-sm); font-weight: 700; border-radius: 999px; padding: 5px 11px;
-  height: 27px; font-variant-numeric: tabular-nums; color: inherit;
+.topnav .brand { font-size: var(--fs-base); }
+.topnav .topchip { height: 32px; padding: 0 10px; }
+.topnav .bell { width: 38px; height: 38px; padding: 0; }
+.topnav .tc-w { display: none; }
+
+/* The phone's tab bar, fixed to the bottom; a page leaves room for it (.main's padding). */
+.tabbar { display: none; }
+.tab-btn {
+  border: 0; background: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  color: var(--text-faint); font: inherit; font-size: var(--fs-xs); font-weight: 600; cursor: pointer; min-width: 0;
 }
-.actchip:hover { text-decoration: none; }
-.actchip .pulse { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: pulse 1.6s infinite; }
-/* Dim = something's scheduled but nothing is running: a static hollow ring, echoing
-   the tooltip's own inactive (dim) vs active icon language rather than inventing a
-   second visual system. No animation, no count - see .chip-n hidden via JS. */
-.actchip.dim .pulse { background: transparent; border: 1.5px solid currentColor; animation: none; }
-.chip-rec { background: var(--bad-soft); color: var(--live); }
-.chip-job { background: var(--accent-soft); color: var(--accent-text); }
-/* The stats chip is deliberately NEUTRAL: red and blue mean "something is
-   happening right now", and a third coloured pill beside them would claim the
-   same urgency for a readout that is always there. Icon-only, numbers in the tip. */
-.chip-stats { background: var(--bg2); color: var(--text-muted); padding: 5px 9px; }
-.chip-stats:hover, .chip-stats.on { color: var(--text); background: var(--bg3); }
-.chip-i { width: 15px; height: 15px; display: block; }
-.topnav .spacer { flex: 1; }
-/* The TV Guide and Search shortcuts (DESIGN.md 9.2, amended 2026-10-31) are the menu
-   button's size and frame, quieter than it, and lit like an active menu row on their page. */
-.topnav-toggle, .topnav-sc {
-  background: none; border: 1px solid var(--border); border-radius: var(--radius-sm);
-  color: var(--text); font-size: var(--fs-xl); cursor: pointer; padding: 3px 10px; line-height: 1.4;
-}
-.topnav-sc { display: inline-flex; align-items: center; color: var(--text-muted); }
-.topnav-sc:hover { color: var(--text); background: var(--bg2); text-decoration: none; }
-.topnav-sc.active { color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent); }
-.topnav-sc + .topnav-sc { margin-left: -4px; }
-.topnav-menu {
-  display: none; position: fixed; top: var(--topnav-h); left: 0; right: 0; bottom: 0; overflow-y: auto;
-  scrollbar-width: thin; scrollbar-color: var(--border) transparent;
-  background: var(--bg1); border-bottom: 1px solid var(--border-soft);
-  padding: 6px 12px 18px; z-index: 139;
-}
-.topnav-menu.open { display: block; }
-.topnav-menu .nav-link { padding: 10px 8px; font-size: var(--fs-base); }
-/* The phone menu's headings match its rows' size, and a folding one is a tap target, open
-   or folded, so it gets the height a row has (3.9); the plain heading keeps the same height
-   so the headings line up. Scoped to .topnav-menu: .nav-section is shared with the desktop
-   sidebar. */
-.topnav-menu .nav-sec .nav-section { font-size: var(--fs-base); padding: 10px 8px; }
-.menu-scrim { position: fixed; top: var(--topnav-h); left: 0; right: 0; bottom: 0; z-index: 138; background: rgba(0,0,0,.45); display: none; }
-/* ≥601px: the same single-column menu becomes a drawer + scrim on the LEFT, the
-   same side as the button that opened it (DESIGN.md 9.7, amended 2026-07-29; a
-   multi-column menu was rejected). Upper-bounded at the 960px shell breakpoint so
-   the drawer can't outlive the top bar that owns it. */
-@media (min-width: 601px) and (max-width: 960px) {
-  .topnav-menu { left: 0; right: auto; width: 340px; border-right: 1px solid var(--border-soft); box-shadow: var(--shadow-pop); }
-  .menu-scrim.open { display: block; }
-}
-/* A portrait phone has no room for the wordmark beside the shortcuts; the logo stays. */
-@media (max-width: 480px) {
-  .topnav .brand .nav-t { display: none; }
+.tab-btn:hover { text-decoration: none; color: var(--text); }
+.tab-btn .tb-i { width: 46px; height: 28px; border-radius: 999px; display: grid; place-items: center; }
+.tab-btn .icon { width: 22px; height: 22px; }
+.tab-btn.active { color: var(--text); }
+.tab-btn.active .tb-i { background: var(--accent-solid); color: var(--on-solid); }
+
+/* More: the sidebar's groups, two links to a row. */
+.more-sheet .nav-grp:first-of-type { margin-top: 4px; }
+/* minmax(0, 1fr), not 1fr: a bare 1fr track is at least as wide as its longest name, which
+   pushed "Health check profiles" past a 375px screen. The name ends in an ellipsis instead. */
+.more-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 8px; }
+.more-grid .nav-link { min-width: 0; }
+.more-sheet .nav-link { padding: 12px 10px; font-size: var(--fs-base); }
+.more-sheet .nav-link.nav-gs { margin-bottom: 6px; }
+.more-foot { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border-soft); color: var(--text-faint); font-size: var(--fs-sm); }
+.more-foot > span { flex: 1; }
+.more-foot .more-logout { width: auto; }
+/* A phone held sideways: the two bars take too much of a 390px-tall screen, so they shrink
+   and each tab's name goes beside its icon (design/standard.md §3.6). The bars themselves
+   show at ≤960 (the phone block below); this only resizes them. */
+@media (max-width: 960px) and (max-height: 500px) {
+  :root { --tabbar-h: 50px; --topnav-h: 46px; }
+  .tab-btn { flex-direction: row; gap: 6px; font-size: var(--fs-sm); }
+  .tab-btn .tb-i { width: auto; height: auto; }
+  .tab-btn.active .tb-i { background: none; color: var(--accent-hover); }
+  .tab-btn.active { color: var(--accent-hover); }
 }
 
-/* ── Desktop main column + its top bar (DESIGN.md 2, amended 2026-07-29) ──
-   The bar is the first row of the main column, so the sidebar beside it keeps
-   starting at y=0 and the bar "comes off" it. Deliberately NOT sticky: it scrolls
-   away with the page, so it must never acquire a position or a z-index (the
-   sticky sidebar next to it invites exactly that assumption). */
-.colmain { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.topbar {
-  /* 52px is the desktop bar's own height, not --topnav-h: the two bars are never on
-     screen together, and nothing sticks under this one (it scrolls away), so the mobile
-     token's "offset by exactly this" contract does not apply here. */
-  flex: none; height: 52px; display: flex; align-items: center; gap: 10px;
-  padding: 0 30px; background: var(--bg1); border-bottom: 1px solid var(--border-soft);
-}
-.topbar .spacer { flex: 1; }
-
-/* main content column - uncapped app-wide (dev/changelog/733; supersedes the round-8
-   1600px cap). Every page now gets the width dashboard and guide always
-   had - freed width becomes content, never a centered gutter. The old opt-out class
-   for full width is retired; there is nothing left for it to opt out of. A page
-   whose own content needs a narrower column (Settings' field rows) caps itself with
-   a page-scoped selector - see DESIGN.md 2 - rather than this shared cap coming back. */
-.main { flex: 1; min-width: 0; padding: 26px 30px 60px; width: 100%; }
+/* A page stops at --page-max, centered in the room the sidebar leaves; wide mode fills the
+   screen (design/standard.md §3.5). A page whose own content needs a narrower column caps
+   itself with a page-scoped selector. */
+.main { flex: 1; min-width: 0; padding: 26px 30px 60px; width: 100%; max-width: var(--page-max); margin: 0 auto; }
+html.wide { --page-max: none; }
+/* A card a page jumps to (a detail page's sections, its Customize cards) lands under the
+   sticky top bar, not beneath it. */
+[data-section] { scroll-margin-top: calc(var(--sticky-top) + 12px); }
 
 /* ── Page header (design/standard.md 4.1, the page_head() macro) ─────
    The title and what sits beside it, the optional one line under it, and on the right the
@@ -1924,7 +1782,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 /* explicit reset: the legacy global h2 rule adds margin + border-bottom. The words keep at
    least 160px beside the tile before the control on the right takes a line of its own. */
 .card-head h2 { font-size: var(--fs-base); font-weight: 650; color: var(--text); display: flex; align-items: center; gap: 8px; margin: 0; border-bottom: none; padding-bottom: 0; flex: 1 1 160px; min-width: 0; }
-.card-head .cnt {
+.card-head .cnt, .pop-head .cnt, .pop-band .cnt, .nav-count {
   display: inline-grid; place-items: center; min-width: 22px; height: 20px; padding: 0 7px; border-radius: 999px;
   background: var(--neutral-soft); color: var(--text); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
 }
@@ -2272,7 +2130,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 /* `body.actbar-on` tracks the bar being VISIBLE, not present, so a short page that never
    reveals it does not shove its toasts up for nothing. Shared by every page that carries
    a revealing bar, which is why it does not live in one page's block. */
-body.actbar-on #app-toast { bottom: 78px; }
+body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
 
 /* status strip (topmost card; live/done/fail variants) */
 .live-strip {
@@ -2717,12 +2575,21 @@ body.actbar-on #app-toast { bottom: 78px; }
    the same row, and neither viewport is more correct to key off. Full audit and the three
    rejected alternatives: dev/changelog/1094. */
 @media (max-width: 960px) {
+  :root { --sticky-top: var(--topnav-h); --shell-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); }
   .sidebar { display: none; }
-  /* The desktop bar belongs to the sidebar shell; at this width the mobile top bar
-     owns the chips, and rendering both would stack two bars. */
+  /* The desktop bar belongs to the sidebar shell; at this width the phone's top bar owns
+     the chips, and drawing both would stack two bars. */
   .topbar { display: none; }
   .topnav { display: flex; }
-  .main { padding: 18px 14px 60px; }
+  .tabbar {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); position: fixed; z-index: 145; left: 0; right: 0; bottom: 0;
+    height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
+    background: var(--bg-side); border-top: 1px solid var(--border-soft);
+  }
+  .main { padding: 16px 14px calc(var(--tabbar-h) + 28px + env(safe-area-inset-bottom)); }
+  /* A chip's list is a sheet from the bottom, over the tab bar. */
+  .pop-panel { left: 0; right: 0; top: auto; bottom: 0; width: auto; max-height: 80vh;
+    border-radius: var(--radius) var(--radius) 0 0; padding-bottom: env(safe-area-inset-bottom); }
 
   .list-head { display: none; }
   /* Field row (DESIGN.md 15.5 item 2): the row stacks and the control goes LAST -
@@ -2772,14 +2639,14 @@ body.actbar-on #app-toast { bottom: 78px; }
   /* mobile bottom bar supersedes the header action group (DESIGN.md 9.5) */
   .dh-actions { display: none; }
   .mobile-actbar {
-    display: flex; align-items: center; gap: 8px; position: fixed; left: 0; right: 0; bottom: 0;
+    display: flex; align-items: center; gap: 8px; position: fixed; left: 0; right: 0; bottom: var(--shell-bottom);
     z-index: 130; background: var(--bg1); border-top: 1px solid var(--border-soft);
-    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    padding: 10px 14px;
     box-shadow: var(--shadow-bar);
   }
   .mobile-actbar .btn { flex: 1; justify-content: center; }
   .mobile-actbar .menu-wrap, .mobile-actbar .menu-wrap .btn { flex: none; }
-  .main.detail-page { padding-bottom: 76px; }
+  .main.detail-page { padding-bottom: calc(76px + var(--shell-bottom)); }
   /* Modals are bottom sheets at mobile widths (DESIGN.md 9.6) - confirms and the
      manual-record modal both go through buildModal(), so this is one rule for the
      whole component rather than a per-caller variant. */
@@ -3803,7 +3670,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .gs-try .gs-acts { margin-top: 10px; }
 /* The example channels' progress card (dev/changelog/1396): a checklist that moves while
    the load runs and stays as its report. The page scrolls to it when a load starts. */
-.gs-activity { scroll-margin-top: 16px; outline: none; }
+.gs-activity { scroll-margin-top: calc(var(--sticky-top) + 16px); outline: none; }
 .gs-run-time { font-size: var(--fs-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .gs-run .hero-progress { margin: 0 0 14px; }
 .gs-run-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
@@ -4128,7 +3995,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .gs-b-acts { flex: 1 1 100%; }
   .gs-step { padding: 12px 14px; gap: 0 12px; }
   .gs-pair { grid-template-columns: minmax(0, 1fr); }
-  .gs-activity { scroll-margin-top: calc(var(--topnav-h) + 12px); }
   .gs-run-step { grid-template-columns: 24px minmax(0, 1fr); }
   .gs-run-step .btn { grid-column: 2; justify-self: start; margin-top: 6px; }
   .mtile { padding: 12px 14px; }
@@ -4796,16 +4662,16 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   /* Geometry and color only: the hide/show transform is `.actbar-reveal`, which the
      element carries alongside this class (§17.6, dev/changelog/758). */
   .acct-stickybar {
-    display: block; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+    display: block; position: fixed; left: 0; right: 0; bottom: var(--shell-bottom); z-index: 60;
     background: var(--bg2); border-top: 1px solid var(--border);
-    padding: 9px 12px calc(9px + env(safe-area-inset-bottom));
+    padding: 9px 12px;
   }
   .acct-stickybar-in { display: flex; align-items: center; gap: 9px; }
   .acct-stickybar-in .btn:not(.btn-icon) { flex: 1; justify-content: center; }
   /* Reserved deliberately WITHOUT toggling on .actbar-on: coupling the padding to the bar
      would let showing it change the page's scroll height underneath the very observer
      deciding whether to show it. A strip of dead space on a short page is the price. */
-  body:has(.acct-stickybar) .main { padding-bottom: 72px; }
+  body:has(.acct-stickybar) .main { padding-bottom: calc(72px + var(--shell-bottom)); }
   /* A bottom sheet's rows. One full-width action per line, destructive last and red
      (§9.6) - a 40px popover anchored to a bottom-pinned button would open upward over
      itself.

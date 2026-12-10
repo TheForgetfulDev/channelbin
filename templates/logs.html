@@ -37,8 +37,8 @@
 /* `min-height: 0` is load-bearing, not tidiness: style.css gives .shell
    `min-height: 100vh`, and min-height beats height outright. Without this the
    height below is ignored at any width where it resolves to less than 100vh -
-   which is every width with the mobile top bar, since .topnav sits ABOVE .shell
-   in the flow and is sticky rather than fixed, so it still takes its 52px. */
+   which is every width with the phone's top bar, since .topnav sits ABOVE .shell
+   in the flow and is sticky rather than fixed, so it still takes its height. */
 body.on-logs .shell { min-height: 0; height: 100vh; height: 100dvh; }
 body.on-logs .main {
   min-height: 0; display: flex; flex-direction: column;
@@ -156,7 +156,7 @@ body.on-logs .main {
    narrow the text is. Those are the same width now, so both live in one block.
    ══════════════════════════════════════════════════════════════════════════ */
 @media (max-width: 960px) {
-  body.on-logs .shell { height: calc(100dvh - var(--topnav-h)); }
+  body.on-logs .shell { height: calc(100dvh - var(--topnav-h) - var(--tabbar-h) - env(safe-area-inset-bottom)); }
   body.on-logs .main { padding-bottom: 8px; }
   /* The toolbar itself is not hidden - only its desktop slot is. It lives in the
      sheet while that is open, and a rule on .log-toolbar would hide it there too. */

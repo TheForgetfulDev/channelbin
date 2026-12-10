@@ -16,14 +16,10 @@
 /* The .toolbar class on the bar itself is what makes every control --ctl-h tall (38px): it is scoped
    to that container in style.css (DESIGN.md 3.5). Do not drop it. */
 
-/* --guide-topbarh is the mobile shell's own sticky top bar, measured by guide.js and 0 when
-   that bar is not displayed. It is NOT tied to a breakpoint on purpose. It was written that
-   way because .topnav appeared at ≤900px while the guide's mobile block started at ≤768px,
-   so any constant was wrong across the 132px in between - which is where this bar used to
-   slide underneath it. Those are one number as of dev/changelog/1094, so a constant would
-   now work; measuring stays because it is still the more robust shape - a hidden bar
-   measures 0 and the whole sticky stack collapses back to the desktop arrangement on its
-   own, with nothing to keep in sync if the bar's height ever changes. */
+/* --guide-topbarh is the shell's sticky top bar on screen (the desktop's .topbar or the
+   phone's .topnav, dev/changelog/1964), measured by guide.js rather than read from a token:
+   a phone held sideways shrinks its bar, and the measurement follows it with nothing to keep
+   in sync. */
 .guide-toolbar {
   position: sticky;
   top: var(--guide-topbarh, 0px);

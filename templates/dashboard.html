@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 {% import '_macros.html' as m %}
 {% import '_account_stats.html' as st %}
-{% block title %}Live Dashboard - ChannelBin{% endblock %}
+{% block title %}Home - ChannelBin{% endblock %}
 
 {#
-  Live Dashboard, DESIGN.md section 16 (approved 2026-08-03). Reference mockups
+  Home (the Live Dashboard until dev/changelog/1964), DESIGN.md section 16 (approved 2026-08-03). Reference mockups
   dev/mockups/29-ops-desktop.html + 30-ops-mobile.html; rollout dev/changelog/445.
 
   THIS TEMPLATE IS THE ONE COMPOSER FOR #dash-sections (16.6). dashboard.js never
@@ -57,7 +57,7 @@
         nothing in progress
       {%- endif -%}
     </span>{% endset %}
-{% call m.page_head('Live Dashboard', extra=head_extra) %}
+{% call m.page_head('Home', extra=head_extra) %}
     {# Server-rendered as the settled state, per the rule that initial markup must
        equal "nothing wrong" - dashboard.js turns it green on open and amber on drop. #}
     <span class="badge b-abort" id="sse-status"

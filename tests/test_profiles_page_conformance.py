@@ -41,7 +41,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Everything the page renders for its own list, with base.html's shell excluded - the nav
 # and footer carry markup of their own and a whole-document scan answers about the shell.
 _PAGE_START = '<div class="page-head">'
-_PAGE_END = '<footer class="app-footer">'
+_PAGE_END = '</main>'
 
 
 def _page(html):

@@ -1029,6 +1029,13 @@ function bindHistoryChips(selector, { after = null } = {}) {
   const place = (el) => {
     const r = el.getBoundingClientRect();
     const pw = pop.offsetWidth, ph = pop.offsetHeight;
+    // data-tip-side="right": beside the trigger rather than over the row above it - the
+    // folded sidebar's icons, which sit in a column (dev/changelog/1964).
+    if (el.dataset.tipSide === 'right') {
+      pop.style.left = `${Math.min(r.right + 8, window.innerWidth - pw - 8)}px`;
+      pop.style.top = `${Math.min(Math.max(8, r.top + r.height / 2 - ph / 2), window.innerHeight - ph - 8)}px`;
+      return;
+    }
     const minTop = minVisibleTop();
     let left = Math.min(Math.max(8, r.left + r.width / 2 - pw / 2), window.innerWidth - pw - 8);
     let top = r.top - ph - 8;
@@ -1098,14 +1105,20 @@ function bindHistoryChips(selector, { after = null } = {}) {
   }, true);
 })();
 
-// Sticky-header-aware top clamp (DESIGN.md 9.6/10.4): a tooltip must never render
-// under the fixed mobile top bar. Shared by the tooltip and menu positioners below.
-function minVisibleTop() {
-  const topnav = document.querySelector('.topnav');
-  if (topnav && getComputedStyle(topnav).display !== 'none') {
-    return topnav.getBoundingClientRect().bottom + 8;
+// The bottom edge of the shell's sticky top bar on screen at this width (the desktop's
+// .topbar or the phone's .topnav, design/standard.md §5), 0 when neither shows. Measured,
+// never a constant, so a bar that changes height (a phone held sideways) is followed.
+function stickyBarBottom() {
+  for (const bar of document.querySelectorAll('.topbar, .topnav')) {
+    if (getComputedStyle(bar).display !== 'none') return Math.max(0, bar.getBoundingClientRect().bottom);
   }
-  return 8;
+  return 0;
+}
+
+// Sticky-header-aware top clamp (DESIGN.md 9.6/10.4): a tooltip must never render
+// under the sticky top bar. Shared by the tooltip and menu positioners below.
+function minVisibleTop() {
+  return stickyBarBottom() + 8;
 }
 
 // Kebab / popover menus: a [data-menu] button toggles the .menu inside its
@@ -1243,14 +1256,14 @@ function positionMenu(menu, trigger) {
    `hidden` computes to `display: none`, and `.tag-filter-panel` is toggled through inline
    display rather than the attribute at all, so both shapes are covered by the plain class.
 
-   `.menu-scrim` is absent on purpose - `base.html::setOpen()` is the single mutator for both
-   it and the drawer it dims, so `.topnav-menu.open` already answers for that surface.
+   The phone's More sheet is a `.modal` (a server-drawn one, like the record dialogs), so the
+   first class covers it.
 
    Deliberate exemption: a dropdown attached to a text input (#guide-search-dropdown) opens
    on focus rather than on a deliberate "open this" click, and freezing the page while
    someone types in a filter box would be surprising. The sidebar's
    Setup flyout (base.html) opens on hover; hover surfaces are not overlays. */
-const OVERLAY_SEL = '.modal, .menu.open, .lightbox.show, .topnav-menu.open, ' +
+const OVERLAY_SEL = '.modal, .menu.open, .lightbox.show, ' +
                     '.guide-pop, .tag-filter-panel';
 let scrollLockY = 0;
 
@@ -1271,17 +1284,6 @@ function syncScrollLock() {
     document.body.style.paddingRight = '';
     window.scrollTo(0, scrollLockY);
   }
-}
-
-// True when an overlay other than the mobile nav drawer is visibly open. The drawer is the
-// outermost overlay on mobile - anything opened over it owns Escape first - so base.html's
-// drawer Escape handler stands down whenever this is true. Derived from OVERLAY_SEL rather
-// than a second hand-written list, so a new overlay is covered by adding it in one place,
-// and gated on visibility for the same reason syncScrollLock is: the record dialogs sit in
-// the DOM permanently, hidden by inline display, so a bare selector match is always true.
-function overlayOpenAboveDrawer() {
-  return Array.from(document.querySelectorAll(OVERLAY_SEL))
-    .some(el => !el.classList.contains('topnav-menu') && el.getClientRects().length > 0);
 }
 
 // True when any overlay is visibly open - the question a page asks before swapping in a

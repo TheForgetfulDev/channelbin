@@ -53,7 +53,7 @@
 
 /* ── The rail (desktop) ───────────────────────────────────────────────── */
 .set-wrap { display: flex; align-items: flex-start; gap: 22px; }
-.set-rail { flex: 0 0 194px; position: sticky; top: 18px; align-self: flex-start; }
+.set-rail { flex: 0 0 194px; position: sticky; top: calc(var(--sticky-top) + 18px); align-self: flex-start; }
 .set-rail-inner { background: var(--bg1); border: 1px solid var(--border-soft);
   border-radius: var(--radius); padding: 6px; box-shadow: var(--shadow-row); }
 .rail-lbl { font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .08em;
@@ -75,12 +75,12 @@
 
 /* ── Section cards ────────────────────────────────────────────────────── */
 /* The reading line the scrollspy uses is READ OFF this value, so a jump lands a
-   card exactly where the spy considers it current. Desktop has no sticky header,
-   but the offset still has to exist: with no scroll-margin the derived line is
-   ~2px, so a section only became "current" once its heading had scrolled off the
-   top - measured in the browser pass as the rail naming the previous section for
-   the first 50-100px of every section. */
-.sec-card { scroll-margin-top: 88px; }
+   card exactly where the spy considers it current: under the shell's sticky top bar,
+   with room to spare. With no room the derived line sat at the bar's edge, so a
+   section only became "current" once its heading had scrolled off the top - measured
+   in the browser pass as the rail naming the previous section for the first 50-100px
+   of every section. */
+.sec-card { scroll-margin-top: calc(var(--sticky-top) + 28px); }
 .sec-card .card-head { padding: 11px 18px; }
 .sec-card .card-body { padding: 0 0 2px; }
 /* A section the query does not touch collapses to its own head rather than

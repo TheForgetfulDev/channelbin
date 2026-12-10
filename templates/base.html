@@ -1,5 +1,5 @@
-{% from '_macros.html' import beta_mark %}<!DOCTYPE html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="en"{% if wide_mode %} class="wide"{% endif %}>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -47,213 +47,163 @@
    themselves to `body.<class>`. Anything that only affects the content column
    belongs in `main_class` below, not here. #}
 {% set page_body_class %}{% block body_class %}{% endblock %}{% endset %}
+{# The trail's last word: a page whose <title> adds what kind of page it is after its name
+   ("NBC - Channel Group") names itself here; any other page's title is used whole. #}
+{% set page_trail_name %}{% block trail_name %}{% endblock %}{% endset %}
 {# A page that needs every pixel of width (Search) opens with the menu collapsed whatever the
    saved preference says, and the toggle there is for that visit only - it never writes the
    preference, so the page's choice cannot leak onto every other page. #}
 {% set page_nav_min %}{% block nav_min %}{% endblock %}{% endset %}
 {% set page_nav_min = page_nav_min | trim | length > 0 %}
-{% set nav_min = nav_collapsed or page_nav_min %}
+{# nav_collapsed is None until the person chooses: the sidebar then folds by itself under
+   1280 wide (design/standard.md §5.1), decided by the first script in <body> so the first
+   paint already has it. A choice made with the fold button wins at every width. #}
+{% set nav_min = (nav_collapsed is sameas true) or page_nav_min %}
+{% set nav_auto = nav_collapsed is none and not page_nav_min %}
 {% set body_classes = (('nav-min' if nav_min else '') ~ ' ' ~ page_body_class) | trim %}
-<body{% if body_classes %} class="{{ body_classes }}"{% endif %}{% if page_nav_min %} data-page-nav-min{% endif %}>
-  {# One nav definition rendered twice (sidebar + mobile menu) - classes only,
-     no ids, so the two copies can't collide. #}
+<body{% if body_classes %} class="{{ body_classes }}"{% endif %}{% if page_nav_min %} data-page-nav-min{% endif %}{% if nav_auto %} data-nav-auto{% endif %}>
+  {% if nav_auto %}<script>if (window.innerWidth > 960 && window.innerWidth < 1280) document.body.classList.add('nav-min');</script>{% endif %}
 
-  {# One icon per destination, from the registry (app/icons.py), shared by both shells by
-     construction: an icon that differed between the sidebar and the drawer would be a
-     defect (DESIGN.md 2 / 9.7). #}
-
-  {# Setup renders inline like every other section in both shells (DESIGN.md 2,
-     amended 2026-07-29). The desktop flyout it used to hide behind is gone.
-     .nav-pip is the mark a count badge leaves behind on the collapsed rail,
-     where the badge itself no longer fits - it tracks the badge's visibility. #}
-  {# A section that folds (DESIGN.md 2, amended 2026-10-31, mockup 48). The heading is the
-     button. While folded it shows a second line naming the pages inside, and .nav-sum, which
-     the badge appliers below fill with copies of any red or amber count inside, so a folded
-     section never hides that something is wrong. `names` is the hint line and must list the
-     section's links in order (tests/test_nav_shell.py holds the two equal). Every page load
-     starts folded except the section holding the page being shown, and nothing is remembered:
-     a click folds or opens it until the next page (dev/changelog/1372). #}
-  {% macro nav_fold(key, head, names, active) %}
-    {%- set folded = not active %}
-    <div class="nav-sec{% if folded %} is-folded{% endif %}" data-fold="{{ key }}">
-      <button type="button" class="nav-section nav-fold" aria-expanded="{{ 'false' if folded else 'true' }}"><span class="nav-fh"><span class="nav-t">{{ head }}</span><span class="nav-sum"></span>{{ icon('expand', 'nav-car') }}</span><span class="nav-hint">{% for n in names %}<span class="nav-hn">{{ n }}</span>{% if not loop.last %}, {% endif %}{% endfor %}</span></button>
-      <div class="nav-sec-body">{{ caller() }}</div>
+  {# The navigation is app/nav.py's, drawn twice from it: the sidebar, and the phone's More
+     sheet (a <template>, so in the document only while open). One icon per destination, from
+     the registry (app/icons.py). #}
+  {% macro nav_badges(key) -%}
+    {%- if key == 'getstarted' %} <span class="nav-count nav-count-setup">{{ nav_setup.left if nav_setup else 0 }} left</span>
+    {%- elif key == 'recordings' %} <span class="nav-count nav-count-recordings" data-tip="Every recording on this install, in any state: scheduled, recording, finished or failed.">{{ nav_recordings_total }}</span>
+    {%- elif key == 'replacements' %} <span class="nav-count nav-count-replacements" data-tip="Channels in your groups or guide that their account's last sync did not list."{% if not nav_replacements %} style="display:none"{% endif %}>{{ nav_replacements }}</span>
+    {#- Readiness's counts: blocked capabilities in red, degraded in amber. Their own class
+        names: .nav-count-bad/-warn were the alert counts' (dev/changelog/950). Rendered
+        hidden and filled in by the /api/nav-status poll, so the first paint is the
+        nothing-active state. .nav-pip is the mark the folded sidebar keeps, where the
+        count no longer fits. #}
+    {%- elif key == 'ready' %} <span class="nav-count nav-count-ready-bad" data-unit="blocked thing" style="display:none"></span><span class="nav-count nav-count-ready-warn" data-unit="degraded thing" style="display:none"></span><span class="nav-pip pip-ready" style="display:none"></span>
+    {%- endif %}
+  {%- endmacro %}
+  {# Get started is drawn hidden once setup is done, so the /api/nav-status poll can show it
+     again; Replacements only while a channel waits for one, or on its own page. #}
+  {% macro nav_link(link) -%}
+    {%- set ep = request.endpoint or '' -%}
+    {%- set gs_left = nav_setup.left if nav_setup else 0 -%}
+    {%- if link.when != NAV.WHEN_REPLACEMENTS or nav_replacements or link.lit(ep) -%}
+    <a class="nav-link{% if link.when == NAV.WHEN_SETUP_LEFT %} nav-gs{% endif %}{% if link.lit(ep) %} active{% endif %}" href="{{ url_for(link.endpoint) }}"{% if link.when == NAV.WHEN_SETUP_LEFT and not gs_left %} style="display:none"{% endif %}>{{ icon(link.icon, 'nav-i') }}<span class="nav-t">{{ link.label }}</span>{{ nav_badges(link.key) }}</a>
+    {%- endif -%}
+  {%- endmacro %}
+  {# A fold (Setup, System) starts folded on every page load except the one holding the
+     page being shown, and nothing is remembered (dev/changelog/1372). While folded, its
+     .nav-sum carries copies of any red or amber count inside it, so a folded fold never
+     hides that something is wrong. In the More sheet (`flat`) every link is laid out in a
+     grid, two to a row, with no folds. #}
+  {% macro nav_groups(flat=false) %}
+    {{ nav_link(NAV.get_started) }}
+    {% for g in NAV.groups %}
+    <div class="nav-grp" data-grp="{{ g.key }}">
+      <div class="nav-h"><span class="nav-t">{{ g.label }}</span></div>
+      {% if flat %}<div class="more-grid">{% endif %}
+      {% for item in g.items %}
+        {% if item.links is defined %}
+          {% if flat %}
+            {% for inner in item.links %}{{ nav_link(inner) }}{% endfor %}
+          {% else %}
+            {%- set open = item.lit(request.endpoint or '') %}
+            <div class="nav-sec{% if not open %} is-folded{% endif %}" data-fold="{{ item.key }}">
+              <button type="button" class="nav-link nav-fold" aria-expanded="{{ 'true' if open else 'false' }}">{{ icon(item.icon, 'nav-i') }}<span class="nav-t">{{ item.label }}</span><span class="nav-sum"></span>{{ icon('expand', 'nav-car') }}</button>
+              <div class="nav-sec-body">{% for inner in item.links %}{{ nav_link(inner) }}{% endfor %}</div>
+            </div>
+          {% endif %}
+        {% else %}
+          {{ nav_link(item) }}
+        {% endif %}
+      {% endfor %}
+      {% if flat %}</div>{% endif %}
     </div>
+    {% endfor %}
   {% endmacro %}
-  {% macro nav_sections() %}
-    {%- set ep = request.endpoint or '' %}
-    {%- set on = {
-      'groups': ep in ('channel_groups.groups_page', 'channel_groups.group_detail', 'channels.channels_health_checks', 'channels.channels_health_checks_guide', 'channels.health_check_detail'),
-      'hide': ep == 'channel_hide_rules.hide_rules_page',
-      'tags': ep.startswith('tags.'),
-      'epg': ep.startswith('epg_manager.'),
-      'sports': ep.startswith('sports.'),
-      'output': ep.startswith('iptv_output.'),
-      'accounts': ep.startswith('accounts.'),
-      'rules': ep.startswith('auto_rules.'),
-      'recprof': ep.startswith('profiles.'),
-      'hcprof': ep.startswith('health_check_profiles.'),
-      'aimcp': ep.startswith('ai_mcp_page.'),
-      'alerts': ep.startswith('alerts.'),
-      'jobs': ep.startswith('jobs.'),
-      'logs': ep.startswith('logs.'),
-      'maint': ep == 'system.maintenance',
-      'ready': ep == 'system.readiness_page',
-      'settings': ep.startswith('settings.'),
-    } %}
-    {# The everyday pages lead with no heading above them (DESIGN.md 2, amended 2026-10-31).
-       Get started heads them, louder than its neighbors, while any of the four setup steps
-       is undone, and is not drawn once they are (DESIGN.md 16.7). The count is setup_steps'
-       cached one, kept current by the /api/nav-status poll; with no cached answer the link
-       starts hidden and the first poll shows it. #}
-    {%- set gs_left = nav_setup.left if nav_setup else 0 %}
-    <a class="nav-link nav-gs{% if ep == 'setup.get_started' %} active{% endif %}" href="{{ url_for('setup.get_started') }}"{% if not gs_left %} style="display:none"{% endif %}>{{ icon('nav-get-started', 'nav-i') }}<span class="nav-t">Get started</span> <span class="nav-count nav-count-setup">{{ gs_left }} left</span></a>
-    <a class="nav-link{% if ep == 'dashboard.dashboard' %} active{% endif %}" href="{{ url_for('dashboard.dashboard') }}">{{ icon('nav-dashboard', 'nav-i') }}<span class="nav-t">Dashboard</span> <span class="nav-count nav-count-live"{% if not nav_live_count %} style="display:none"{% endif %}>{{ nav_live_count }}</span><span class="nav-pip pip-live"{% if not nav_live_count %} style="display:none"{% endif %}></span></a>
-    <a class="nav-link{% if ep == 'guide.guide' %} active{% endif %}" href="{{ url_for('guide.guide') }}">{{ icon('nav-guide', 'nav-i') }}<span class="nav-t">TV Guide</span></a>
-    <a class="nav-link{% if ep in ('channels.channel_browser', 'channels.channel_detail') %} active{% endif %}" href="{{ url_for('channels.channel_browser') }}">{{ icon('nav-channel-search', 'nav-i') }}<span class="nav-t">Search</span></a>
-    <a class="nav-link{% if ep == 'recordings.index' %} active{% endif %}" href="{{ url_for('recordings.index') }}">{{ icon('recordings', 'nav-i') }}<span class="nav-t">Recordings</span> <span class="nav-count nav-count-recordings" data-tip="Every recording on this install, in any state: scheduled, recording, finished or failed.">{{ nav_recordings_total }}</span><span class="nav-pip"></span></a>
-    {# Channels & guide does not fold (dev/changelog/1372): a plain heading over its pages. #}
-    <div class="nav-sec">
-    <div class="nav-section"><span class="nav-t">Channels &amp; guide</span></div>
-    {# No separate Health Checks link (DESIGN.md §14.1) - health checks live on the
-       Channel Groups tab now, alongside channel groups. #}
-    <a class="nav-link{% if on['groups'] %} active{% endif %}" href="{{ url_for('channel_groups.groups_page') }}">{{ icon('group', 'nav-i') }}<span class="nav-t">Channel Groups</span></a>
-    {# Channels the last sync stopped listing, waiting to be replaced
-       (DESIGN-channel-successors.md section 9). Drawn only while there are some. #}
-    {% if nav_replacements or ep == 'replacements.review_page' %}
-    <a class="nav-link{% if ep == 'replacements.review_page' %} active{% endif %}" href="{{ url_for('replacements.review_page') }}">{{ icon('replace', 'nav-i') }}<span class="nav-t">Replacements</span> <span class="nav-count nav-count-replacements" data-tip="Channels in your groups or guide that their account's last sync did not list."{% if not nav_replacements %} style="display:none"{% endif %}>{{ nav_replacements }}</span></a>
-    {% endif %}
-    {# Hide rules, under the name of what they do. The Channels hub's tabs are on their way
-       out, so a tab there would be a destination with no menu entry (dev/changelog/782). #}
-    <a class="nav-link{% if on['hide'] %} active{% endif %}" href="{{ url_for('channel_hide_rules.hide_rules_page') }}">{{ icon('nav-hide-rules', 'nav-i') }}<span class="nav-t">Hide Channels</span></a>
-    <a class="nav-link{% if on['tags'] %} active{% endif %}" href="{{ url_for('tags.tags_list') }}">{{ icon('nav-tags', 'nav-i') }}<span class="nav-t">Tags</span></a>
-    {# EPG Manager (dev/changelog/1325): the tools that work across every account's guide. #}
-    <a class="nav-link{% if on['epg'] %} active{% endif %}" href="{{ url_for('epg_manager.epg_manager') }}">{{ icon('nav-epg-manager', 'nav-i') }}<span class="nav-t">EPG Manager</span>{{ beta_mark('EPG Manager') }}</a>
-    <a class="nav-link{% if on['sports'] %} active{% endif %}" href="{{ url_for('sports.sports_page') }}">{{ icon('nav-sports', 'nav-i') }}<span class="nav-t">Sports Schedules</span>{{ beta_mark('Sports Schedules') }}</a>
-    <a class="nav-link{% if on['output'] %} active{% endif %}" href="{{ url_for('iptv_output.page') }}">{{ icon('nav-iptv-output', 'nav-i') }}<span class="nav-t">IPTV Output</span>{{ beta_mark('IPTV Output') }}</a>
-    </div>
-    {% call nav_fold('setup', 'Setup', ['Accounts', 'Auto-record', 'Recording Profiles', 'Health Check Profiles', 'AI MCP'],
-                     on['accounts'] or on['rules'] or on['recprof'] or on['hcprof'] or on['aimcp']) %}
-    <a class="nav-link{% if on['accounts'] %} active{% endif %}" href="{{ url_for('accounts.accounts_list') }}">{{ icon('nav-accounts', 'nav-i') }}<span class="nav-t">Accounts</span></a>
-    {# Auto-record rules (DESIGN-autoschedule.md §8). Set up once and left to run, so Setup;
-       the Recordings page header links here too. #}
-    <a class="nav-link{% if on['rules'] %} active{% endif %}" href="{{ url_for('auto_rules.rules_page') }}">{{ icon('nav-auto-record', 'nav-i') }}<span class="nav-t">Auto-record</span></a>
-    <a class="nav-link{% if on['recprof'] %} active{% endif %}" href="{{ url_for('profiles.profiles_list') }}">{{ icon('nav-rec-profiles', 'nav-i') }}<span class="nav-t">Recording Profiles</span></a>
-    <a class="nav-link{% if on['hcprof'] %} active{% endif %}" href="{{ url_for('health_check_profiles.health_check_profiles_list') }}">{{ icon('nav-hc-profiles', 'nav-i') }}<span class="nav-t">Health Check Profiles</span></a>
-    {# The MCP server's page (dev/changelog/1815): set up once and left to run, so Setup. #}
-    <a class="nav-link{% if on['aimcp'] %} active{% endif %}" href="{{ url_for('ai_mcp_page.page') }}">{{ icon('nav-ai-mcp', 'nav-i') }}<span class="nav-t">AI MCP</span>{{ beta_mark('AI MCP') }}</a>
-    {% endcall %}
-    {% call nav_fold('system', 'System', ['Alerts', 'Readiness', 'Jobs', 'Logs', 'Maintenance', 'Settings'],
-                     on['alerts'] or on['ready'] or on['jobs'] or on['logs'] or on['maint'] or on['settings']) %}
-    <a class="nav-link{% if on['alerts'] %} active{% endif %}" href="{{ url_for('alerts.alert_center') }}">{{ icon('nav-alerts', 'nav-i') }}<span class="nav-t">Alerts</span> <span class="nav-count nav-count-bad" data-unit="error" style="display:none"></span><span class="nav-count nav-count-warn" data-unit="warning" style="display:none"></span><span class="nav-pip pip-alert" style="display:none"></span></a>
-    {# Second, beside Alerts: the two links that carry red and amber counts sit together
-       (dev/changelog/1366). The counts are the Readiness check's: blocked capabilities in red,
-       degraded in amber, the pair Alerts already shows. Their own class names, NOT
-       .nav-count-bad/-warn - those are queried app-wide by static/js/nav-alerts.js, which
-       would write the alert numbers into this badge (dev/changelog/950). Rendered hidden and
-       filled in by the /api/nav-status poll, so the first paint is the nothing-active state. #}
-    <a class="nav-link{% if on['ready'] %} active{% endif %}" href="{{ url_for('system.readiness_page') }}">{{ icon('nav-readiness', 'nav-i') }}<span class="nav-t">Readiness</span> <span class="nav-count nav-count-ready-bad" data-unit="blocked thing" style="display:none"></span><span class="nav-count nav-count-ready-warn" data-unit="degraded thing" style="display:none"></span><span class="nav-pip pip-ready" style="display:none"></span></a>
-    <a class="nav-link{% if on['jobs'] %} active{% endif %}" href="{{ url_for('jobs.jobs_page') }}">{{ icon('nav-jobs', 'nav-i') }}<span class="nav-t">Jobs</span></a>
-    <a class="nav-link{% if on['logs'] %} active{% endif %}" href="{{ url_for('logs.logs_page') }}">{{ icon('nav-logs', 'nav-i') }}<span class="nav-t">Logs</span></a>
-    {# Second to last, between Logs and Settings (DESIGN.md 16.1). Matched on the
-       endpoint rather than the blueprint: system_bp also owns the /api/system/*
-       endpoints, which render no nav. #}
-    <a class="nav-link{% if on['maint'] %} active{% endif %}" href="{{ url_for('system.maintenance') }}">{{ icon('nav-maintenance', 'nav-i') }}<span class="nav-t">Maintenance</span></a>
-    <a class="nav-link{% if on['settings'] %} active{% endif %}" href="{{ url_for('settings.settings') }}">{{ icon('nav-settings', 'nav-i') }}<span class="nav-t">Settings</span></a>
+  {% macro logout_form(cls) %}
     {% if auth_enabled %}
     <form method="post" action="{{ url_for('auth.logout') }}" class="nav-logout-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button type="submit" class="nav-link nav-logout-btn">{{ icon('logout', 'nav-i') }}<span class="nav-t">Log out</span></button>
+      <button type="submit" class="{{ cls }}" aria-label="Log out" data-tip="Log out">{{ icon('logout') }}<span class="nav-t">Log out</span></button>
     </form>
     {% endif %}
-    {% endcall %}
-  {% endmacro %}
-  {# Compact layout (DESIGN.md 2): CPU+RAM share a line. Every data-ss hook is
-     load-bearing - the stats updater below selects by attribute, not structure. #}
-  {% macro sys_mini() %}
-    <div class="sys-mini">
-      <div class="sm-row">CPU <span class="sm-val" data-ss="cpu">-</span>% &middot; RAM <span class="sm-val" data-ss="ram">-</span>%</div>
-      <div class="sm-row"><span data-ss="disk-label">Disk</span> <span class="sm-val" data-ss="disk">-</span> free</div>
-      <div class="sm-row" data-ss="disk2-wrap" style="display:none"><span data-ss="disk2-label">Dest</span> <span class="sm-val" data-ss="disk2">-</span> free</div>
-      <div class="sm-row">v{{ app_version }}</div>
-    </div>
-  {% endmacro %}
-  {# Both shells render this same group (DESIGN.md 2 / 9.2, amended 2026-07-29) -
-     real touch targets, the two activity ones hidden when their count is zero.
-     No ids: the desktop top bar and the mobile top bar both render it, and
-     duplicate ids would leave getElementById updating only the first copy. The
-     stats chip is neutral on purpose - red and blue mean "happening right now",
-     and a readout that is always there must not claim the same urgency.
-
-     All three are BUTTONS, never links (dev/changelog/949). A chip's job is to open
-     its tooltip, and the tooltip's rows are the links - a chip that navigated on tap
-     meant a phone could never read it, because the tap that would reveal it left the
-     page instead. The tip carries its own `Dashboard` / `Jobs` jump-off footer for the
-     destination the chip itself used to be. #}
-  {% macro activity_chips() %}
-    <button class="actchip chip-stats" type="button" aria-label="System stats">{{ icon('stats', 'chip-i') }}</button>
-    <button class="actchip chip-rec" type="button" aria-label="Recording activity" style="display:none"><span class="pulse"></span><span class="chip-n">0</span></button>
-    <button class="actchip chip-job" type="button" aria-label="Background activity" style="display:none"><span class="pulse"></span><span class="chip-n">0</span></button>
   {% endmacro %}
 
-  {# Hamburger first in the DOM, not floated left, so reading order matches paint
-     order and tab order stays sane (DESIGN.md 9.2, amended 2026-07-29). #}
-  <nav class="topnav">
-    <button class="topnav-toggle" id="topnav-toggle" aria-label="Menu" aria-expanded="false">{{ icon('menu') }}</button>
-    <a class="brand" href="{{ url_for('dashboard.dashboard') }}"><img src="{{ url_for('static', filename='img/logo/channelbin-logo.png') }}" alt="" width="26" height="26"><span class="nav-t">ChannelBin</span></a>
+  {# The top bar's chips (design/standard.md §4.16), drawn in both bars: each opens its list
+     in place, under it, and never navigates itself, so a phone can read the list without
+     leaving the page (dev/changelog/949). The rows and the foot are the links. No ids: two
+     copies, so every applier selects by class. The jobs and recordings chips show only while
+     they have something; wide mode and the box's numbers are a desktop's only. #}
+  {% macro top_chips(desk) %}
+    {% if desk %}
+    <button type="button" class="topchip top-wide{% if wide_mode %} on{% endif %}" data-wide aria-pressed="{{ 'true' if wide_mode else 'false' }}" aria-label="Wide mode"
+            data-tip="{% if wide_mode %}Wide mode is on.&#10;Every page fills the screen. Click to stop at 1680 wide again.{% else %}Wide mode.&#10;Every page fills the screen instead of stopping at 1680 wide. Kept for you.{% endif %}">{{ icon('wide-mode') }}</button>
+    <button type="button" class="topchip chip-stats" data-pop="stats" aria-expanded="false" aria-label="This box: CPU, memory and disk">{{ icon('stats') }}<span class="tc-w">CPU </span><span data-ss="cpu">-</span>%</button>
+    {% endif %}
+    <button type="button" class="topchip chip-job" data-pop="jobs" aria-expanded="false" aria-label="Background jobs" style="display:none">{{ icon('nav-jobs') }}<span class="chip-n">0</span><span class="tc-w chip-w"></span></button>
+    <button type="button" class="topchip chip-rec" data-pop="rec" aria-expanded="false" aria-label="Recording now" style="display:none"><span class="pulse"></span><span class="chip-n">0</span><span class="tc-w chip-w"></span></button>
+    <button type="button" class="topchip bell" data-pop="bell" aria-expanded="false" aria-label="Alerts">{{ icon('nav-alerts') }}<span class="bell-n" style="display:none"></span></button>
+  {% endmacro %}
+
+  {# The phone's top bar (design/standard.md §5.3): the logo goes Home, the chips and the bell
+     on the right. Sticky at the top of the page, before .shell, so it spans the width. #}
+  <nav class="topnav" aria-label="ChannelBin">
+    <a class="brand" href="{{ url_for(NAV.home.endpoint) }}"><img src="{{ url_for('static', filename='img/logo/channelbin-logo.png') }}" alt="" width="26" height="26"><span class="nav-t">ChannelBin</span></a>
     <div class="spacer"></div>
-    {# The two pages a phone opens most, one tap away without the menu (DESIGN.md 9.2,
-       amended 2026-10-31). #}
-    <a class="topnav-sc{% if request.endpoint == 'guide.guide' %} active{% endif %}" href="{{ url_for('guide.guide') }}" aria-label="TV Guide">{{ icon('nav-guide') }}</a>
-    <a class="topnav-sc{% if request.endpoint in ('channels.channel_browser', 'channels.channel_detail') %} active{% endif %}" href="{{ url_for('channels.channel_browser') }}" aria-label="Search">{{ icon('nav-channel-search') }}</a>
-    <div class="nav-indicators">{{ activity_chips() }}</div>
+    <div class="top-r">{{ top_chips(false) }}</div>
   </nav>
-  <div class="menu-scrim" id="menu-scrim"></div>
-  {# No sys_mini here: the readout is the top bar's stats chip on mobile
-     (DESIGN.md 9.7, amended 2026-07-29). It stays in the desktop sidebar. #}
-  <div class="topnav-menu" id="topnav-menu">
-    {{ nav_sections() }}
-  </div>
+
+  {# The phone's tab bar (design/standard.md §5.3): a fixed set until a person can choose
+     their own. More is lit on every page none of the five is. It, the More sheet and the
+     chips' list are fixed to the screen, so they come before the page in the document, with
+     the rest of the shell, and the page's own markup runs from <main> to the scripts. #}
+  {%- set tabs = namespace(lit=false) %}
+  <nav class="tabbar" aria-label="Main">
+    {%- for link, label in NAV.tabbar %}
+    {%- set on = link.lit(request.endpoint or '') %}{% if on %}{% set tabs.lit = true %}{% endif %}
+    <a class="tab-btn{% if on %} active{% endif %}" href="{{ url_for(link.endpoint) }}"><span class="tb-i">{{ icon(link.icon) }}</span><span class="tb-t">{{ label }}</span></a>
+    {%- endfor %}
+    <button type="button" class="tab-btn tab-more{% if not tabs.lit %} active{% endif %}" aria-haspopup="dialog"><span class="tb-i">{{ icon('menu') }}</span><span class="tb-t">More</span></button>
+  </nav>
+  {# More: every link in the sidebar's groups, two to a row, then the version and Log out.
+     A <template>, opened as a dialog through util.js::buildModal() by nav-alerts.js, which
+     copies the sidebar's live counts into it as it opens: the sidebar is the one copy the
+     count appliers write. Nothing of it is in the document until it is opened. #}
+  <template id="more-nav">
+    {{ nav_groups(true) }}
+    <div class="more-foot"><span>ChannelBin v{{ app_version }}</span>{{ logout_form('nav-link more-logout') }}</div>
+  </template>
+  <div class="pop-panel" role="dialog" hidden></div>
 
   <div class="shell">
     <aside class="sidebar">
-      {# DOM order is brand -> rule -> button in both states; CSS `order` lifts the
-         button above the logo when collapsed, and the divider is the only element
-         that appears with it. #}
       <div class="brand-row">
-        <a class="brand" href="{{ url_for('dashboard.dashboard') }}"><img src="{{ url_for('static', filename='img/logo/channelbin-logo.png') }}" alt="" width="22" height="22"><span class="nav-t">ChannelBin</span></a>
-        <hr class="brand-rule">
-        <button class="navcollapse" type="button"
-                aria-label="{% if nav_min %}Expand the main menu{% else %}Collapse the main menu{% endif %}"
-                data-tip="{% if nav_min %}Show the main menu again{% else %}Shrink the main menu to icons and give the page the extra width{% endif %}">{{ icon('menu-expand' if nav_min else 'menu-collapse', 'ncx') }}</button>
+        <a class="brand" href="{{ url_for(NAV.home.endpoint) }}"><img src="{{ url_for('static', filename='img/logo/channelbin-logo.png') }}" alt="" width="26" height="26"><span class="nav-t">ChannelBin</span></a>
       </div>
-      {{ nav_sections() }}
-      {{ sys_mini() }}
+      <nav class="side-nav" aria-label="Main menu">{{ nav_groups() }}</nav>
+      <div class="side-foot">
+        <span class="nav-t side-ver">v{{ app_version }}</span>
+        {{ logout_form('btn btn-icon side-logout') }}
+        <button class="btn btn-icon navcollapse" type="button"
+                aria-label="{% if nav_min %}Expand the main menu{% else %}Collapse the main menu{% endif %}"
+                data-tip="{% if nav_min %}Show the main menu again{% else %}Shrink the main menu to icons and give the page the extra width{% endif %}">{{ icon('menu-collapse', 'ncx ncx-fold') }}{{ icon('menu-expand', 'ncx ncx-open') }}</button>
+      </div>
     </aside>
 
-    {# The top bar is the first row of the MAIN COLUMN, not a sibling of the
-       sidebar - the sidebar has to keep starting at the top of the page and the
-       bar comes off it. Deliberately not sticky: it scrolls away with the
-       page, so it must never acquire a position or a z-index. Left side empty by
-       decision - the page title stays in .page-head. #}
+    {# The top bar is the first row of the MAIN COLUMN, not a sibling of the sidebar: the
+       sidebar keeps starting at the top of the page. Sticky (design/standard.md §5.2), so
+       anything else that sticks on a desktop sits under it at var(--sticky-top). #}
     <div class="colmain">
-      <div class="topbar">
+      <header class="topbar">
+        <nav class="trail" aria-label="You are here">
+          {%- for label, href in NAV.trail(request.endpoint, page_trail_name | trim or self.title()) %}
+          {%- if not loop.first %}{{ icon('forward', 'trail-sep') }}{% endif %}
+          {%- if href %}<a href="{{ href }}">{{ label }}</a>{% elif loop.last %}<b>{{ label }}</b>{% else %}<span>{{ label }}</span>{% endif %}
+          {%- endfor -%}
+        </nav>
         <div class="spacer"></div>
-        <div class="nav-indicators">{{ activity_chips() }}</div>
-      </div>
+        <div class="top-r">{{ top_chips(true) }}</div>
+      </header>
 
     <main class="main {% block main_class %}{% endblock %}">
-      {% if request.endpoint != 'alerts.alert_center' %}
-      {# Filled by static/js/nav-alerts.js, its one updater. The title is an <a role="button">
-         inside the truncating span, and nothing else goes in that span - style.css says why. #}
-      <div id="alert-banner" class="alert-banner" style="display:none">
-        <span><span class="alert-severity" id="alert-banner-sev"></span><a href="#" role="button" class="alert-banner-title" id="alert-banner-title"></a></span>
-        <span class="alert-banner-time" id="alert-banner-time"></span>
-        <a href="{{ url_for('alerts.alert_center') }}" class="alert-banner-link" id="alert-banner-more" style="display:none"></a>
-        <button type="button" class="alert-banner-dismiss" id="alert-banner-read" aria-label="Mark read"
-                data-tip="Mark read.&#10;Hides the banner and takes it out of the alert count. It stays on the Alerts page.">{{ icon('close') }}</button>
-      </div>
-      {% endif %}
       {# The static (server-rendered) banner and the JS poller's banner are two
          renderings of ONE message - set once here so a future edit can't drift
          them apart; the JS side clones #restart-banner-msg's innerHTML instead
@@ -268,12 +218,10 @@
       {% endif %}
 
       {% block content %}{% endblock %}
-
-      <footer class="app-footer">ChannelBin v{{ app_version }}</footer>
     </main>
     </div>
   </div>
-  <div id="dot-tooltip" class="dot-tooltip" style="display:none"></div>
+
 
   {# Server flash messages render as toasts (DESIGN.md 3.15); multiple flashes
      queue sequentially so none is lost to the single toast element. #}
@@ -292,78 +240,6 @@
   {% endwith %}
 
   {% block scripts %}{% endblock %}
-  <script>
-  (function() {
-    // The disk API sends binary GB; util.js fmtBytes is the one formatter, so this reads the
-    // same as the Dashboard's Disk free tile. Its own TB step divided by 1000, which put
-    // "14.1 TB free" here beside "13.8 TB" on the tile (dev/docs/BUGS.md 2026-10-26 09:35:02 AM).
-    function fmtGb(gb) {
-      if (gb === null || gb === undefined) return '-';
-      return fmtBytes(gb * 1073741824);
-    }
-    function setAll(key, text, title, colorPct, warnAt, dangerAt) {
-      document.querySelectorAll('[data-ss="' + key + '"]').forEach(function(el) {
-        el.textContent = text;
-        if (title) el.title = title;
-        if (colorPct !== undefined) {
-          el.style.color = colorPct >= dangerAt ? 'var(--bad)' : colorPct >= warnAt ? 'var(--warn)' : '';
-        }
-      });
-    }
-    function applyStats(d) {
-      if (d.cpu_percent !== null && d.cpu_percent !== undefined) {
-        setAll('cpu', d.cpu_percent.toFixed(0), 'CPU usage', d.cpu_percent, 70, 85);
-      }
-      if (d.memory) {
-        setAll('ram', d.memory.percent.toFixed(0),
-               'Memory: ' + d.memory.used_gb + ' GB / ' + d.memory.total_gb + ' GB',
-               d.memory.percent, 70, 85);
-      }
-      if (d.disk_dvr) {
-        setAll('disk', fmtGb(d.disk_dvr.free_gb),
-               d.disk_dvr.path + ': ' + d.disk_dvr.used_gb + ' GB used / ' + d.disk_dvr.total_gb + ' GB total',
-               d.disk_dvr.percent_used, 80, 90);
-        setAll('disk-label', d.same_drive ? 'Disk' : d.disk_dvr.path);
-      }
-      document.querySelectorAll('[data-ss="disk2-wrap"]').forEach(function(w) {
-        w.style.display = d.disk_complete ? '' : 'none';
-      });
-      if (d.disk_complete) {
-        setAll('disk2', fmtGb(d.disk_complete.free_gb),
-               d.disk_complete.path + ': ' + d.disk_complete.used_gb + ' GB used / ' + d.disk_complete.total_gb + ' GB total',
-               d.disk_complete.percent_used, 80, 90);
-        setAll('disk2-label', d.disk_complete.path);
-      }
-      _tipHtml = buildStatsTip(d);
-    }
-    // The sidebar block and the top bar's stats chip are two renderings of ONE
-    // payload (DESIGN.md 2 / 9.7, amended 2026-07-29) - built here, from the same
-    // `d`, so they can never disagree. Same vocabulary as the activity tooltips
-    // below (<strong> heading, .tt-name, .tt-detail), never a fourth one. Each line is a
-    // <div>: showTooltip() opens the tip as display:block, so inline spans ran together
-    // ("RAM 32%Disk 7.8 GB freev0.29.0", dev/docs/BUGS.md 2026-10-23 @ 09:00:52 AM).
-    var _tipHtml = null;
-    function buildStatsTip(d) {
-      var lines = ['<strong>System</strong>'];
-      if (d.cpu_percent !== null && d.cpu_percent !== undefined && d.memory) {
-        lines.push('<div class="tt-name">CPU ' + d.cpu_percent.toFixed(0) +
-                   '% &middot; RAM ' + d.memory.percent.toFixed(0) + '%</div>');
-      }
-      if (d.disk_dvr) {
-        lines.push('<div class="tt-name">' + escHtml(d.same_drive ? 'Disk' : d.disk_dvr.path) +
-                   ' ' + fmtGb(d.disk_dvr.free_gb) + ' free</div>');
-      }
-      if (d.disk_complete) {
-        lines.push('<div class="tt-name">' + escHtml(d.disk_complete.path) +
-                   ' ' + fmtGb(d.disk_complete.free_gb) + ' free</div>');
-      }
-      lines.push('<div class="tt-detail">v{{ app_version }}</div>');
-      return lines.join('');
-    }
-    window.__applyStats = applyStats;
-    window.__statsTipHtml = function() { return _tipHtml; };
-  })();
-  </script>
   <script>
     function checkRestartStatus() {
       fetch('/api/settings/restart-status')
@@ -384,68 +260,32 @@
   </script>
   {# The restart-required banner above carries a restart button on every page. #}
   <script src="{{ url_for('static', filename='js/restart-service.js') }}"></script>
-  {# Defines window.__applyAlerts, so it must load before the nav-status poller below. #}
+  {# The top bar: the bell, the chips and their lists, wide mode, the More sheet. Defines
+     window.__applyAlerts, __applyIndicators and __applyStats, so it loads before the
+     nav-status poller below. #}
   <script src="{{ url_for('static', filename='js/nav-alerts.js') }}"></script>
   <script>
-    (function() {
-      var toggle = document.getElementById('topnav-toggle');
-      var menu = document.getElementById('topnav-menu');
-      var scrim = document.getElementById('menu-scrim');
-      if (!toggle) return;
-      function setOpen(open) {
-        menu.classList.toggle('open', open);
-        if (scrim) scrim.classList.toggle('open', open);
-        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-        toggle.innerHTML = open ? icon('close') : icon('menu');
-        // Single mutator for the drawer and its scrim, so one sync answers for every close
-        // path: scrim click, nav-link click, the toggle, and the >960px resize close.
-        syncScrollLock();
-      }
-      toggle.addEventListener('click', function() {
-        setOpen(!menu.classList.contains('open'));
-      });
-      if (scrim) scrim.addEventListener('click', function() { setOpen(false); });
-      // Escape closes the drawer, like every other overlay in the app. Two things keep it
-      // from stealing the key from something stacked over it: util.js's own menu handler
-      // already swallows Escape (stopImmediatePropagation) before this listener runs when a
-      // .menu is open, and overlayOpenAboveDrawer() covers the rest - the drawer is the
-      // outermost overlay on mobile, so it is always the last one that should close.
-      document.addEventListener('keydown', function(e) {
-        if (e.key !== 'Escape' || !menu.classList.contains('open')) return;
-        if (overlayOpenAboveDrawer()) return;
-        setOpen(false);
-      });
-      menu.querySelectorAll('a').forEach(function(a) {
-        a.addEventListener('click', function() { setOpen(false); });
-      });
-      // The open menu is position:fixed, so widening past the ≤960px shell
-      // breakpoint would strand it on top of the now-visible desktop sidebar.
-      window.addEventListener('resize', function() {
-        if (window.innerWidth > 960 && menu.classList.contains('open')) setOpen(false);
-      });
-    })();
-  </script>
-  <script>
-    // The collapsed rail (DESIGN.md 2, amended 2026-07-29). ONE writer for
-    // body.nav-min: the class is server-rendered from the nav_collapsed pref (or a page's
-    // nav_min block) so there is no flash of the expanded sidebar, and only setNavMin changes it after.
+    // The folded sidebar (design/standard.md §5.1). ONE writer for body.nav-min after the
+    // first paint: the class is server-rendered from the nav_collapsed pref (or a page's
+    // nav_min block, or folded under 1280 by the first script in <body> when the person has
+    // never chosen), and only setNavMin changes it after.
     (function() {
       const btn = document.querySelector('.navcollapse');
       if (!btn) return;
-      const CHEV_LEFT = '<path d="M11 4 6 9l5 5"/><path d="M3 4v10"/>';
-      const CHEV_RIGHT = '<path d="M7 4l5 5-5 5"/><path d="M15 4v10"/>';
 
       // A rail row's tooltip is DERIVED from the row it replaces - never a second
       // hardcoded list of names and counts. The count is read off the badge, and
-      // only when the badge is actually showing, so the tip cannot claim an alert
+      // only when the badge is actually showing, so the tip cannot claim a problem
       // the sidebar isn't claiming.
       const applyRailTips = (on) => {
         document.querySelectorAll('.sidebar .nav-link').forEach((a) => {
-          if (!on) { a.removeAttribute('data-tip'); return; }
+          if (!on) { a.removeAttribute('data-tip'); a.removeAttribute('data-tip-side'); return; }
+          // Beside the icon: above it, the tip would cover the icons over it.
+          a.setAttribute('data-tip-side', 'right');
           const label = a.querySelector('.nav-t');
           const name = label ? label.textContent.trim() : '';
-          // A count carrying data-unit is one of several on its link (Alerts' errors and
-          // warnings), so the tip has to say which number is which.
+          // A count carrying data-unit is one of several on its link (Readiness's blocked
+          // and degraded), so the tip has to say which number is which.
           const counts = [...a.querySelectorAll('.nav-count')]
             .filter((c) => c.style.display !== 'none' && c.textContent.trim())
             .map((c) => {
@@ -457,15 +297,14 @@
         });
         const brand = document.querySelector('.sidebar .brand');
         if (!brand) return;
-        if (on) brand.setAttribute('data-tip', 'ChannelBin');
-        else brand.removeAttribute('data-tip');
+        if (on) { brand.setAttribute('data-tip', 'ChannelBin'); brand.setAttribute('data-tip-side', 'right'); }
+        else { brand.removeAttribute('data-tip'); brand.removeAttribute('data-tip-side'); }
       };
 
       const setNavMin = (on) => {
         document.body.classList.toggle('nav-min', on);
-        // The chevron points the way the bar will move, so it tracks the state
-        // rather than the action.
-        btn.querySelector('.ncx').innerHTML = on ? CHEV_RIGHT : CHEV_LEFT;
+        // The icon (which way the bar will move) follows body.nav-min in CSS: the button
+        // carries both, so a fold draws nothing here.
         btn.setAttribute('aria-label', on ? 'Expand the main menu' : 'Collapse the main menu');
         btn.setAttribute('data-tip', on
           ? 'Show the main menu again'
@@ -483,21 +322,24 @@
         }).catch(() => {});
       });
 
-      // A page that loaded already collapsed needs its tips derived once; this
-      // must not toggle anything - the server already rendered the class.
-      applyRailTips(document.body.classList.contains('nav-min'));
+      // The server drew the button for its own answer; the first script in <body> may have
+      // folded the sidebar since, and then the button is brought in line once. This never
+      // saves anything, and a page drawn as the server meant is left as drawn.
+      const drawnMin = btn.getAttribute('aria-label') === 'Expand the main menu';
+      const isMin = document.body.classList.contains('nav-min');
+      if (isMin !== drawnMin) setNavMin(isMin);
+      else applyRailTips(isMin);
       // The counts change under the poll, so the tips are re-derived with them.
       window.__applyRailTips = () => applyRailTips(document.body.classList.contains('nav-min'));
     })();
   </script>
   <script>
-    // The menu's folding sections (DESIGN.md 2, amended 2026-10-31). Both copies of a
-    // section fold together. Nothing is saved: every page load starts from what the server
-    // rendered (dev/changelog/1372).
+    // The sidebar's folds, Setup and System (design/standard.md §5.1). Nothing is saved:
+    // every page load starts from what the server rendered (dev/changelog/1372).
     (function() {
-      // A folded section carries copies of the red and amber counts inside it, each tip
-      // naming the page it came from. Rebuilt from the links after every badge update, so a
-      // copy is never a second thing the appliers have to keep current.
+      // A folded fold carries copies of the red and amber counts inside it, each tip naming
+      // the page it came from. Rebuilt from the links after every badge update, so a copy is
+      // never a second thing the appliers have to keep current.
       const applyNavFolds = () => {
         document.querySelectorAll('.nav-sec[data-fold]').forEach((sec) => {
           const sum = sec.querySelector('.nav-sum');
@@ -505,7 +347,7 @@
           if (!sec.classList.contains('is-folded')) return;
           sec.querySelectorAll('.nav-sec-body .nav-link').forEach((a) => {
             const name = a.querySelector('.nav-t').textContent.trim();
-            a.querySelectorAll('.nav-count-bad, .nav-count-warn, .nav-count-ready-bad, .nav-count-ready-warn').forEach((c) => {
+            a.querySelectorAll('.nav-count-ready-bad, .nav-count-ready-warn').forEach((c) => {
               if (c.style.display === 'none' || !c.textContent.trim()) return;
               const copy = c.cloneNode(true);
               copy.setAttribute('data-tip', `${name}: ${c.getAttribute('data-tip') || c.textContent}`);
@@ -517,292 +359,25 @@
       document.addEventListener('click', (e) => {
         const btn = e.target.closest('.nav-fold');
         if (!btn) return;
-        const key = btn.closest('.nav-sec').dataset.fold;
-        const fold = !btn.closest('.nav-sec').classList.contains('is-folded');
-        document.querySelectorAll(`.nav-sec[data-fold="${key}"]`).forEach((s) => {
-          s.classList.toggle('is-folded', fold);
-          s.querySelector('.nav-fold').setAttribute('aria-expanded', fold ? 'false' : 'true');
-        });
+        const sec = btn.closest('.nav-sec');
+        const fold = !sec.classList.contains('is-folded');
+        sec.classList.toggle('is-folded', fold);
+        btn.setAttribute('aria-expanded', fold ? 'false' : 'true');
         applyNavFolds();
       });
       window.__applyNavFolds = applyNavFolds;
     })();
   </script>
-  <script>
-  (function() {
-    // The chip group exists twice (desktop top bar + mobile top bar), so everything
-    // here selects by class and applies to every copy - duplicate ids would leave
-    // one bar stale. The chips replaced the sidebar's activity dots in round 6; the
-    // two builders below are the dots' own tooltips, re-pointed rather than rewritten.
-    var chipRec   = Array.prototype.slice.call(document.querySelectorAll('.chip-rec'));
-    var chipJob   = Array.prototype.slice.call(document.querySelectorAll('.chip-job'));
-    var chipStats = Array.prototype.slice.call(document.querySelectorAll('.chip-stats'));
-    var tooltip = document.getElementById('dot-tooltip');
-    var activeChip = null;
-
-    function fmtSecs(s) {
-      s = Math.round(s);
-      var h = Math.floor(s / 3600);
-      var m = Math.floor((s % 3600) / 60);
-      var ss = s % 60;
-      if (h > 0) return h + 'h ' + m + 'm remaining';
-      if (m > 0) return m + 'm ' + (ss > 0 ? ss + 's ' : '') + 'remaining';
-      return ss + 's remaining';
-    }
-
-    // The two chips that list work both render it as ROWS, one per item, each a link
-    // to the thing it names. `name` is raw and escaped here; `detailHtml` is already
-    // built by the caller, which is what escapes the provider-supplied halves of it
-    // (dev/docs/BUGS.md 2026-08-15 - recording names carry EPG program titles).
-    function tipItem(href, name, detailHtml) {
-      return '<a class="tt-item" href="' + escHtml(href || '#') + '">' +
-             '<span class="tt-name">' + escHtml(name) + '</span>' +
-             (detailHtml ? '<span class="tt-detail">' + detailHtml + '</span>' : '') +
-             '</a>';
-    }
-    // Where the chip itself used to go. It is a button now, so the tip is the only
-    // route to the page that lists this kind of work.
-    function tipMore(href, label) {
-      return '<a class="tt-more" href="' + escHtml(href) + '">' + escHtml(label) + ' ' + icon('forward') + '</a>';
-    }
-    var MORE_REC = {{ url_for('dashboard.dashboard') | tojson }};
-    var MORE_JOB = {{ url_for('jobs.jobs_page') | tojson }};
-
-    function buildRecTooltip(data) {
-      var lines = [];
-      if (data.state === 'active') {
-        lines.push('<strong>' + icon('active') + ' Recording</strong>');
-        // state_label names what each row is actually doing - a stream that died and is
-        // backing off toward a reconnect reads as "Waiting to retry", not as a capture.
-        data.active.forEach(function(r) {
-          lines.push(tipItem(r.href, r.name,
-                             escHtml(r.state_label) + ' &middot; stops ' + r.stop_time_et +
-                             ' &mdash; ' + fmtSecs(r.seconds_remaining)));
-        });
-      } else if (data.state === 'dim') {
-        lines.push('<strong>' + icon('inactive') + ' No active recording</strong>');
-        if (data.next_scheduled) {
-          var ns = data.next_scheduled;
-          lines.push(tipItem(ns.href, 'Next: ' + ns.name,
-                             ns.start_et + ' &mdash; ' + ns.start_relative));
-        }
-        if (data.scheduled_count > 1) {
-          lines.push('<span class="tt-detail">' + data.scheduled_count + ' recording' + (data.scheduled_count !== 1 ? 's' : '') + ' scheduled</span>');
-        }
-      }
-      lines.push(tipMore(MORE_REC, 'Dashboard'));
-      return lines.join('');
-    }
-
-    function buildBgTooltip(data) {
-      var lines = [];
-      if (data.state === 'active') {
-        lines.push('<strong>' + icon('active') + ' Background activity</strong>');
-        data.tasks.forEach(function(t) {
-          lines.push(tipItem(t.href, t.label, t.detail ? escHtml(t.detail) : ''));
-        });
-      } else if (data.state === 'dim') {
-        lines.push('<strong>' + icon('inactive') + ' Background jobs scheduled</strong>');
-        if (data.next_scheduled) {
-          var ns = data.next_scheduled;
-          lines.push(tipItem(ns.href, 'Next: ' + ns.label,
-                             ns.time_et + ' &mdash; ' + ns.relative));
-        }
-      }
-      lines.push(tipMore(MORE_JOB, 'Jobs'));
-      return lines.join('');
-    }
-
-    // The tip sits 8px below its chip and its rows are links now, so the pointer has
-    // to cross that dead band to reach one. Closing on the chip's mouseleave would
-    // shut it mid-crossing and make every row unclickable by hover, so a leave only
-    // ARMS a close and entering either the chip or the tip cancels it.
-    var hideTimer = null;
-    function cancelHide() { if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; } }
-    function scheduleHide() { cancelHide(); hideTimer = setTimeout(hideTooltip, 200); }
-
-    var _shownHtml = null;
-    function showTooltip(el, html) {
-      cancelHide();
-      tooltip.innerHTML = html;
-      _shownHtml = html;
-      tooltip.style.display = 'block';
-      var rect = el.getBoundingClientRect();
-      var tw = tooltip.offsetWidth;
-      var left = rect.left + window.scrollX + rect.width / 2 - tw / 2;
-      left = Math.max(8, Math.min(left, window.innerWidth - tw - 8));
-      tooltip.style.left = left + 'px';
-      tooltip.style.top = (rect.bottom + window.scrollY + 8) + 'px';
-      if (activeChip && activeChip !== el) {
-        activeChip.classList.remove('on');
-        delete activeChip.dataset.pinned;
-      }
-      el.classList.add('on');
-      activeChip = el;
-    }
-
-    function hideTooltip() {
-      cancelHide();
-      tooltip.style.display = 'none';
-      _shownHtml = null;
-      if (activeChip) {
-        activeChip.classList.remove('on');
-        delete activeChip.dataset.pinned;
-      }
-      activeChip = null;
-    }
-
-    var _lastRec = null;
-    var _lastBg  = null;
-
-    // A chip's state, count, tooltip and link target are one fact from one
-    // /api/nav-status payload. Three states, branched explicitly (CLAUDE.md
-    // one-flag-one-meaning): active = filled pulsing dot + count, dim = hollow
-    // static ring with no count (something's scheduled but nothing is running),
-    // hidden = chip gone entirely (DESIGN.md 9.2).
-    function applyChip(els, mode, count) {
-      els.forEach(function(el) {
-        var chipN = el.querySelector('.chip-n');
-        if (mode === 'active') {
-          chipN.textContent = count;
-          chipN.style.display = '';
-          el.classList.remove('dim');
-          el.style.display = '';
-        } else if (mode === 'dim') {
-          chipN.style.display = 'none';
-          el.classList.add('dim');
-          el.style.display = '';
-        } else {
-          el.style.display = 'none';
-          el.classList.remove('dim');
-          if (activeChip === el) hideTooltip();
-        }
-      });
-    }
-
-    function applyIndicators(d) {
-      _lastRec = d.recording;
-      _lastBg  = d.background;
-      applyChip(chipRec, d.recording.state, d.recording.active.length);
-      applyChip(chipJob, d.background.state, d.background.tasks.length);
-      // Refresh (or drop) an open tooltip in place rather than leaving stale numbers
-      // up. applyStats has already run this cycle, so the stats tip is fresh too.
-      // Only when the markup actually changed: the rows are links, and rewriting
-      // innerHTML on every poll would destroy the one under the pointer mid-click.
-      if (activeChip) {
-        var html = activeChip.__tipHtml ? activeChip.__tipHtml() : null;
-        if (!html) hideTooltip();
-        else if (html !== _shownHtml) { tooltip.innerHTML = html; _shownHtml = html; }
-      }
-    }
-
-    // All three chips pin on click (dev/changelog/949). None of them navigates any
-    // more, so a tap has no other job - and a tap was the only gesture a phone has,
-    // which is why the two that used to be links were unreadable there.
-    function bindTip(el, htmlFn) {
-      el.__tipHtml = htmlFn;
-      el.addEventListener('click', function(e) {
-        e.stopPropagation();
-        // Keyed on PINNED, never on "already open": mouseenter fires before
-        // click on a real pointer, and touch synthesizes hover before the tap,
-        // so an is-it-open test closes the tip hover just opened - every click
-        // would open and close it inside one tick, which is what shipped for
-        // an afternoon and made the numbers unreachable on a phone.
-        if (el.dataset.pinned) { delete el.dataset.pinned; hideTooltip(); return; }
-        var html = htmlFn();
-        if (!html) return;
-        showTooltip(el, html);
-        el.dataset.pinned = '1';
-        // The tip lives at the end of <body>, so Tab from the chip walks past it.
-        // A chip reached by keyboard (click with no pointer behind it, detail 0)
-        // hands focus to the first row instead - otherwise turning these from links
-        // into buttons would put their destinations out of keyboard reach entirely.
-        if (e.detail === 0) {
-          var first = tooltip.querySelector('a');
-          if (first) first.focus();
-        }
-      });
-      el.addEventListener('mouseenter', function() {
-        cancelHide();
-        var html = htmlFn();
-        if (html) showTooltip(el, html);
-      });
-      el.addEventListener('mouseleave', function() {
-        // Hover-out only closes what hover opened; a pinned tip waits for a click.
-        if (!el.dataset.pinned) scheduleHide();
-      });
-    }
-
-    chipRec.forEach(function(el) {
-      bindTip(el, function() {
-        return (_lastRec && _lastRec.state !== 'hidden') ? buildRecTooltip(_lastRec) : null;
-      });
-    });
-    chipJob.forEach(function(el) {
-      bindTip(el, function() {
-        return (_lastBg && _lastBg.state !== 'hidden') ? buildBgTooltip(_lastBg) : null;
-      });
-    });
-    chipStats.forEach(function(el) {
-      bindTip(el, function() {
-        return window.__statsTipHtml ? window.__statsTipHtml() : null;
-      });
-    });
-
-    tooltip.addEventListener('mouseenter', cancelHide);
-    tooltip.addEventListener('mouseleave', function() {
-      if (activeChip && activeChip.dataset.pinned) return;
-      scheduleHide();
-    });
-
-    document.addEventListener('click', function(e) {
-      if (!tooltip.contains(e.target) && !(e.target.closest && e.target.closest('.actchip'))) {
-        hideTooltip();
-      }
-    });
-    // Escape closes a pinned tip and puts focus back on its chip, so keyboard focus
-    // cannot be stranded inside a popup that is about to be dismissed by a click.
-    document.addEventListener('keydown', function(e) {
-      if (e.key !== 'Escape' || !activeChip) return;
-      var chip = activeChip;
-      hideTooltip();
-      chip.focus();
-    });
-    // The tooltip is positioned in document coordinates and neither top bar keeps
-    // its chip underneath it while the page scrolls, so scrolling closes it
-    // rather than leaving it stranded (DESIGN.md 9.6).
-    document.addEventListener('scroll', hideTooltip, true);
-
-    window.__applyIndicators = applyIndicators;
-  })();
-  </script>
-  {# What the menu's badges and the footer were last measured at, so they are drawn at first
-     paint by their own appliers below instead of waiting on the first poll (dev/changelog/1292).
-     Cached answers only: a key is null when nothing fresh is cached, and its applier is skipped. #}
+  {# What the menu's badges, the bell and the box's numbers were last measured at, so they are
+     drawn at first paint by their own appliers below instead of waiting on the first poll
+     (dev/changelog/1292). Cached answers only: a key is null when nothing fresh is cached,
+     and its applier is skipped. #}
   <script type="application/json" id="nav-boot">{{ {'readiness': nav_readiness, 'alerts': nav_alert_counts, 'stats': nav_stats} | tojson }}</script>
   <script>
   (function() {
     // "2 things: X, Y" for a badge's tooltip, so a count says what it is counting.
     function listTip(lead, labels) {
       return lead + (labels && labels.length ? ':\n' + labels.join('\n') : '.');
-    }
-    function applyLiveCount(activity) {
-      // Dashboard sidebar count = every Dashboard-visible in-progress activity
-      // (live/converting/concatenating recordings, account syncs, a running
-      // channel health check) - not just recordings actively capturing. The
-      // server computes the combined total and names each one.
-      var n = (activity && typeof activity.dashboard_activity_count === 'number')
-        ? activity.dashboard_activity_count : 0;
-      var tip = listTip(n + (n === 1 ? ' thing' : ' things') + ' running now',
-                        activity && activity.dashboard_activity_labels);
-      document.querySelectorAll('.nav-count-live').forEach(function(el) {
-        el.textContent = n;
-        el.style.display = n > 0 ? '' : 'none';
-        el.setAttribute('data-tip', tip);
-      });
-      document.querySelectorAll('.nav-pip.pip-live').forEach(function(pip) {
-        pip.style.display = n > 0 ? '' : 'none';
-      });
     }
     // The Recordings total, so a recording scheduled from this page counts without a
     // navigation; it was render-only and said 0 through a whole recording
@@ -813,11 +388,11 @@
         el.textContent = total;
       });
     }
-    // The Readiness link's counts: blocked capabilities in red, degraded in amber -
-    // the pair Alerts shows, deliberately counting capabilities rather than checks, since
-    // one broken binary blocks four of them and a check tally would read as four alarms
-    // for one problem (dev/changelog/950). A check the user has silenced never reaches
-    // here: it was left out of every capability's state server-side.
+    // The Readiness link's counts: blocked capabilities in red, degraded in amber,
+    // deliberately counting capabilities rather than checks, since one broken binary blocks
+    // four of them and a check tally would read as four alarms for one problem
+    // (dev/changelog/950). A check the user has silenced never reaches here: it was left out
+    // of every capability's state server-side.
     function applyReadiness(readiness) {
       var bad = (readiness && readiness.blocked) || 0;
       var warn = (readiness && readiness.degraded) || 0;
@@ -875,11 +450,10 @@
           if (window.__applyFeedSignature) window.__applyFeedSignature(d.feed_signature);
           if (window.__applyHealthCheck) window.__applyHealthCheck(d.health_check);
           // Page-scoped, like the three above, and deliberately NOT a second assignment to
-          // __applyIndicators: that one is this file's own writer of the nav chips, and it
-          // is defined further down this page than the per-page scripts block, so a page
-          // script could neither wrap it nor replace it without dropping the chips.
+          // __applyIndicators: that one is nav-alerts.js's own writer of the top bar's
+          // chips, so a page script could neither wrap it nor replace it without dropping
+          // the chips.
           if (window.__applyBackgroundTasks) window.__applyBackgroundTasks(d.activity.background);
-          applyLiveCount(d.activity);
           applyRecordingsTotal(d.recordings_total);
           applyReadiness(d.readiness);
           applySetup(d.setup);

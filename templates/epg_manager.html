@@ -62,6 +62,8 @@
   .em-todo-sub code { font-size: var(--fs-sm); }
   .em-todo-acts { display: flex; gap: 6px; flex: none; }
   .em-flash { animation: em-flash 1.6s ease-out 1; }
+  /* What a To do row jumps to lands under the shell's sticky top bar (dev/changelog/1964). */
+  [data-finding], #em-channels { scroll-margin-top: calc(var(--sticky-top) + 12px); }
   @keyframes em-flash {
     0%, 30% { box-shadow: 0 0 0 3px var(--accent); }
     100% { box-shadow: 0 0 0 3px transparent; }

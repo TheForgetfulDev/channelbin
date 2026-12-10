@@ -5,6 +5,7 @@
 {% from '_game_summary.html' import game_summary with context %}
 {% from '_game_record.html' import game_record_controls %}
 {% block title %}{{ league.name }} - Sports Schedules - ChannelBin{% endblock %}
+{% block trail_name %}{{ league.name }}{% endblock %}
 
 {#  One league (dev/docs/DESIGN-sports-data.md 11, mockup 50): the rule page's shell. Everything in
     .gd-sections is a card Customize sections can reorder or hide. Every value comes from

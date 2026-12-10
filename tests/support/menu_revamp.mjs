@@ -50,7 +50,7 @@ const w = dom.window;
 const d = w.document;
 await new Promise((r) => setTimeout(r, 20));
 
-const sections = () => ['.sidebar', '.topnav-menu'].map((shell) => [...d.querySelectorAll(`${shell} .nav-sec[data-fold]`)].map((s) => ({
+const sections = () => ['.sidebar'].map((shell) => [...d.querySelectorAll(`${shell} .nav-sec[data-fold]`)].map((s) => ({
   key: s.dataset.fold,
   folded: s.classList.contains('is-folded'),
   expanded: s.querySelector('.nav-fold').getAttribute('aria-expanded'),
@@ -63,8 +63,7 @@ const out = { errors, sent };
 if (MODE === 'folds') {
   out.atLoad = sections();
   out.sentAtLoad = sent.length;
-  // A fold button in the phone menu: both copies of the section follow it.
-  const sys = d.querySelector('.topnav-menu .nav-sec[data-fold="system"] .nav-fold');
+  const sys = d.querySelector('.sidebar .nav-sec[data-fold="system"] .nav-fold');
   if (sys) sys.click();
   out.afterToggle = sections();
 } else {

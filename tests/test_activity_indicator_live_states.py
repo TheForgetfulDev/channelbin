@@ -125,21 +125,20 @@ class WindowOpenQueryShapeTests(unittest.TestCase):
 
 
 class TooltipEscapingTests(unittest.TestCase):
-    """dev/docs/BUGS.md 2026-08-15: buildRecTooltip/buildBgTooltip in base.html wrote
-    recording, account and job names straight into tooltip.innerHTML while buildStatsTip six
-    lines above them escaped its own. Recording names carry EPG program titles, so the input
-    is provider-supplied."""
+    """dev/docs/BUGS.md 2026-08-15: the chips' tooltip builders wrote recording, account and
+    job names straight into innerHTML while the stats builder beside them escaped its own.
+    Recording names carry EPG program titles, so the input is provider-supplied. The builders
+    are the top bar's list builders in static/js/nav-alerts.js since dev/changelog/1964; what
+    they draw is driven in tests/test_top_bar_js.py, this holds their source to it."""
 
-    def test_activity_tooltips_escape_every_name_they_interpolate(self):
-        src = open(os.path.join(REPO, 'templates', 'base.html'), encoding='utf-8').read()
-        block = src.split('function buildRecTooltip(data) {', 1)[1].split('function showTooltip', 1)[0]
-        # `href` joined the list in dev/changelog/949, when the rows became links. The
-        # pattern still matches CONCATENATION into the markup only (a trailing space,
-        # i.e. `... + x.name + '</span>'`), which is the shape with no escaping behind
-        # it. A field handed to tipItem() as an argument is escaped by that helper,
-        # guarded in tests/test_activity_chip_links.py.
-        raw = re.findall(r"\+ ((?:r|ns|t)\.(?:name|label|detail|state_label|href)) ", block)
+    def test_the_lists_escape_every_field_they_interpolate(self):
+        src = open(os.path.join(REPO, 'static', 'js', 'nav-alerts.js'), encoding='utf-8').read()
+        block = src.split('function bellHtml() {', 1)[1].split('const BUILD = ', 1)[0]
+        fields = ('name|label|detail|channel|title|href|link|link_label|created_age|'
+                  'ends_at|ends_in|starts_at|starts_in|path')
+        raw = re.findall(r'\$\{(?!escHtml\()([^}]*\.(?:' + fields + r'))\}', block)
         self.assertEqual(raw, [], f'Interpolated into innerHTML without escHtml: {raw}')
+        self.assertIn('escHtml(x.name)', block)
 
 
 if __name__ == '__main__':

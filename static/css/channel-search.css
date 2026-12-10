@@ -31,13 +31,14 @@
 .cs-wrap { display: flex; gap: 16px; align-items: flex-start; }
 .cs-main { flex: 1; min-width: 0; }
 
-/* The bar is always sticky. Its z-index is load-bearing: a sticky element with
+/* The bar is always sticky, under the shell's top bar (--sticky-top, dev/changelog/1964).
+   Its z-index is load-bearing: a sticky element with
    a z-index is its own stacking context, which is why nothing on this page may
    reintroduce a full-page scrim - util.js positions an open .menu in FIXED
    coordinates precisely so it escapes this context (dev/changelog/367). */
 .cs-bar {
   margin-bottom: 1rem;
-  position: sticky; top: 0; z-index: 140; background: var(--bg0);
+  position: sticky; top: var(--sticky-top); z-index: 140; background: var(--bg0);
   padding: 10px 0 8px; margin-top: -10px; border-bottom: 1px solid var(--border-soft);
 }
 
@@ -519,7 +520,7 @@
    in channel-search.js re-measures on every render and on resize. */
 .arow-head {
   font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .05em; color: var(--text-faint);
-  border-bottom: 1px solid var(--border); position: sticky; top: var(--cs-bar-h, 0px); background: var(--bg2); z-index: 2;
+  border-bottom: 1px solid var(--border); position: sticky; top: calc(var(--sticky-top) + var(--cs-bar-h, 0px)); background: var(--bg2); z-index: 2;
   overflow-x: hidden;
 }
 .arow { border-bottom: 1px solid var(--border-soft); cursor: pointer; }
@@ -1063,9 +1064,9 @@
      shortening the labels (updateSelectionUI writes the short spelling below
      the breakpoint) buys the same room without putting an action behind a
      second tap. */
-  .sel-float-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 150;
+  .sel-float-bar { position: fixed; left: 0; right: 0; bottom: var(--shell-bottom); z-index: 150;
     margin: 0; border-radius: 0; border-left: none; border-right: none; border-bottom: none;
-    padding: 9px 12px calc(9px + env(safe-area-inset-bottom, 0px)); gap: .4rem; }
+    padding: 9px 12px; gap: .4rem; }
   .sel-float-bar .btn { flex: 1; justify-content: center; min-height: 40px; }
   /* Both of these are their own full-width line: the note is what keeps
      "the selection survives a filter change" honest, so it may never be the
@@ -1075,7 +1076,7 @@
     border-bottom: 1px solid var(--border); }
   .sel-ctx .btn { flex: none; }
   /* The bar is fixed, so the pager has to clear it rather than sit under it. */
-  body.has-selbar .main { padding-bottom: 96px; }
+  body.has-selbar .main { padding-bottom: calc(96px + var(--shell-bottom)); }
 
   /* ── Sheets are buildModal() panels (9.6) ─────────────────────────
      style.css's own <=960px block is what makes .modal-panel a bottom sheet;

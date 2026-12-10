@@ -71,8 +71,8 @@
 
   // The nav counts belong to static/js/nav-alerts.js. Calling ITS updater rather than
   // writing a second one is what keeps one updater per DOM region: this only makes the
-  // counts move on the click instead of at the next poll. The payload carries no banner
-  // (this page renders none), so only the counts, the rail pip and its tip move.
+  // counts move on the click instead of at the next poll. The payload carries no list, so
+  // the bell's number moves and its list is dropped until the next poll brings it back.
   const refreshCount = () => jsonFetch('/api/alerts/unread_count')
     .then((d) => {
       if (window.__applyAlerts) window.__applyAlerts(d);

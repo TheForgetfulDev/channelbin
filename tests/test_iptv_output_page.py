@@ -107,11 +107,14 @@ class PageStateTests(_PageCase):
         self.assertNotIn('Current streams', accounts)
         self.assertNotIn('IPTV players at once', _region(html, 'of-settings'))
 
-    def test_the_menu_has_the_page_last_under_channels_and_guide(self):
+    def test_the_menu_has_the_page_first_under_output(self):
+        """The sidebar's Output group is IPTV Output, then Sports (design/standard.md §5.1,
+        dev/changelog/1964), and the page lights its link."""
         html = self.page()
-        nav = html[html.index('Channels &amp; guide'):]
-        self.assertLess(nav.index('Sports Schedules'), nav.index('IPTV Output'))
-        self.assertLess(nav.index('IPTV Output'), nav.index('Setup'))
+        side = html[html.index('<aside class="sidebar">'):html.index('</aside>')]
+        group = side[side.index('data-grp="output"'):side.index('data-grp="admin"')]
+        self.assertLess(group.index('>IPTV Output<'), group.index('>Sports<'))
+        self.assertIn('<a class="nav-link active" href="/iptv-output">', group)
 
 
 class SecretTests(_PageCase):

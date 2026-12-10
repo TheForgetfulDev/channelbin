@@ -312,7 +312,9 @@ class BetaMarkTests(unittest.TestCase):
         db.session.commit()
         self.league_id = league.id
 
-    def test_each_page_has_the_mark_in_its_title_and_the_menu_has_four(self):
+    def test_each_page_has_the_mark_in_its_title_and_the_menu_has_none(self):
+        """The mark is on the page's own title; the menu draws none since the shell's redesign
+        (design/standard.md §5.1, dev/changelog/1964)."""
         mark = re.compile(r'<span class="badge b-sched tip-plain beta-mark" data-tip="([^"]+) is in beta\. Still being '
                           r'built\. Some parts do not work yet, and how it works may change often\.">Beta</span>')
         for url, name in (('/epg-manager', 'EPG Manager'), ('/sports', 'Sports Schedules'),
@@ -324,14 +326,9 @@ class BetaMarkTests(unittest.TestCase):
             head = html[html.index('<div class="page-head">'):]
             head = head[:head.index('</h1>')]
             self.assertEqual(mark.findall(head), [name], url)
-            menu = mark.findall(html[:html.index('<div class="page-head">')])
-            self.assertEqual(set(menu), {'EPG Manager', 'IPTV Output', 'Sports Schedules', 'AI MCP'}, url)
-            self.assertEqual(len(menu), 4 * menu.count('EPG Manager'), 'each menu item has its pill wherever the menu is drawn')
+            self.assertEqual(mark.findall(html[:html.index('<div class="page-head">')]), [], url)
         html = self.t.client.get('/').get_data(as_text=True)
-        self.assertEqual(set(mark.findall(html)), {'EPG Manager', 'IPTV Output', 'Sports Schedules', 'AI MCP'},
-                         'a page not being built has only the menu items')
-        head = html[html.index('<div class="page-head">'):]
-        self.assertNotIn('beta-mark', head[:head.index('</h1>')])
+        self.assertEqual(mark.findall(html), [], 'a page not being built has no mark anywhere')
 
 
 if __name__ == '__main__':

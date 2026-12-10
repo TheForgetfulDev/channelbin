@@ -1,174 +1,361 @@
-/* The nav's alert surfaces: the Alerts link's unread counts, the collapsed rail's pip, and
-   the banner shown above every page but Alerts, with its details view. Loaded by base.html
-   on every page. Rules: dev/changelog/923; built in dev/changelog/924.
+/* The top bar (design/standard.md §4.16, §5.2, §5.3; dev/changelog/1964): the bell, the
+   recordings, jobs and box chips with the list each opens in place, wide mode, and the
+   phone's More sheet. Loaded by base.html on every page.
 
-   window.__applyAlerts is the ONE updater for all three regions. /api/nav-status feeds it
-   (app/routes/alerts.py::_unread_alert_summary), and the Alerts page calls it with just
-   the counts so they move on a click instead of at the next poll - never writing these
-   nodes itself.
+   Three updaters, one per kind of fact, each fed by /api/nav-status:
+     window.__applyAlerts(alerts)        the bell's count and list (app/routes/alerts.py::
+                                         _unread_alert_summary). The Alerts page calls it
+                                         with just the counts, so they move on a click.
+     window.__applyIndicators(activity)  the recordings and jobs chips and their lists.
+     window.__applyStats(stats)          the box chip and its list.
+   Each chip exists twice (the desktop top bar and the phone's), so every write selects by
+   class and reaches both. The open list is the one .pop-panel, rebuilt from the last payload
+   whenever a poll changes what it would show, and never otherwise: its rows are links, and
+   rewriting them under the pointer would lose the click.
 
-   * Red counts unread ERROR + CRIT, yellow counts WARN, INFO is never counted, and each
-     hides at zero. Both nav copies (sidebar and phone drawer) carry the pair.
-   * The rail has room for one mark, so the pip takes the worst color present.
-   * The banner shows the alert the server picked (the most severe unread one). Its title
-     opens details, the close icon marks it read in one click, "+N more" goes to Alerts.
-   * Details has two buttons, Mark read and the destination. "Ignore future alerts like
-     this" stays reachable from here (dev/changelog/615), one level down behind the kebab. */
+   A chip opens its list and never navigates (dev/changelog/949): a tap is all a phone has,
+   so a chip that navigated could never be read there. The rows and the foot are the links. */
 (() => {
   'use strict';
 
-  let shown = null;
+  const panel = document.querySelector('.pop-panel');
+  let alerts = null;
+  let activity = null;
+  let stats = null;
+  let openKind = null;
+  let openChip = null;
+  let shownHtml = null;
 
   const setShown = (el, on) => { el.style.display = on ? '' : 'none'; };
   const refresh = () => { if (window.fetchNavStatus) window.fetchNavStatus(); };
 
-  function applyCounts({ error_count: red = 0, warn_count: warn = 0 }) {
-    document.querySelectorAll('.nav-count-bad').forEach((el) => {
-      el.textContent = red;
-      el.setAttribute('data-tip', `${red} unread ${red === 1 ? 'error' : 'errors'}.`
-        + '\nReading one takes it out of the count. Some clear themselves once the problem is fixed, and the Alerts page keeps those for a day.');
-      setShown(el, red > 0);
-    });
-    document.querySelectorAll('.nav-count-warn').forEach((el) => {
-      el.textContent = warn;
-      el.setAttribute('data-tip', `${warn} unread ${warn === 1 ? 'warning' : 'warnings'}.`
-        + '\nReading one takes it out of the count. Some clear themselves once the problem is fixed, and the Alerts page keeps those for a day.');
-      setShown(el, warn > 0);
-    });
-    // The pip stands in for both counts on the rail, so it hides with them - a mark that
-    // never clears would claim an alert forever.
-    document.querySelectorAll('.nav-pip.pip-alert').forEach((pip) => {
-      pip.classList.toggle('pip-bad', red > 0);
-      setShown(pip, red + warn > 0);
-    });
+  // ---------- The lists ----------
+  const SEVERITY = {
+    CRIT: ['Critical', 'b-fail'], ERROR: ['Error', 'b-fail'],
+    WARN: ['Warning', 'b-warn'], INFO: ['Info', 'b-running'],
+  };
+  const chip = (label, cls) => `<span class="badge ${cls || 'b-sched'}">${escHtml(label)}</span>`;
+  const band = (label, n) => `<div class="pop-band"><span>${escHtml(label)}</span><span class="cnt">${n}</span></div>`;
+  const more = (href, label) => `<a class="pop-more" href="${escHtml(href)}">${escHtml(label)} ${icon('forward')}</a>`;
+
+  function shell({ tile, tone, title, n, right = '', rows, foot }) {
+    return `<div class="pop-head">${iconTile(tile, tone)}<h2>${escHtml(title)}${n != null ? ` <span class="cnt">${n}</span>` : ''}</h2>${right}</div>`
+      + `<div class="pop-rows">${rows}</div><div class="pop-foot">${foot}</div>`;
   }
 
-  function applyBanner(a, more) {
-    shown = a || null;
-    const banner = document.getElementById('alert-banner');
-    if (!banner) return;
-    if (!a) { setShown(banner, false); return; }
-    banner.className = `alert-banner alert-banner-sev-${a.severity}`;
-    const sev = document.getElementById('alert-banner-sev');
-    sev.className = `alert-severity sev-${a.severity}`;
-    sev.textContent = a.severity;
-    document.getElementById('alert-banner-title').textContent = a.title;
-    // When it happened, outside the truncating span so the ellipsis cannot swallow it. An
-    // alert that recovered weeks ago reads identically to one raised a minute ago without
-    // this, which is how a stale row went on looking urgent (dev/changelog/939).
-    const time = document.getElementById('alert-banner-time');
-    if (time) {
-      time.textContent = a.created_short || '';
-      if (a.created_age) time.setAttribute('data-tip', `Raised ${a.created_age}.`);
-      else time.removeAttribute('data-tip');
+  function bellHtml() {
+    if (!alerts) return null;
+    if (alerts.items === null) {
+      return shell({ tile: 'nav-alerts', tone: 'amber', title: 'Alerts', n: null,
+        rows: '<div class="pop-none">Reading your alerts...</div>', foot: more('/alerts', 'All alerts') });
     }
-    const moreLink = document.getElementById('alert-banner-more');
-    moreLink.textContent = `+${more} more`;
-    moreLink.setAttribute('data-tip',
-      `${more} more unread.\nOpens Alerts. The banner always shows the most severe one first.`);
-    setShown(moreLink, more > 0);
-    setShown(banner, true);
+    const items = alerts.items || [];
+    const needs = (alerts.error_count || 0) + (alerts.warn_count || 0);
+    const info = Math.max(0, (alerts.count || 0) - needs);
+    const rows = items.length ? items.map((a) => {
+      const [word, cls] = SEVERITY[a.severity] || [a.severity, 'b-sched'];
+      // The X marks it read: out of the bell and the count, kept on the Alerts page. It is
+      // not Dismiss, which the server refuses for a problem still happening.
+      return `<div class="pop-row"><a class="pop-main" href="${escHtml(a.link)}">`
+        + `<span class="pop-t">${escHtml(a.title)}</span>`
+        + `<span class="pop-d">${chip(word, cls)} <span>${escHtml(a.created_age || '')}</span></span>`
+        + `<span class="pop-go">${escHtml(a.link_label || '')} ${icon('forward')}</span></a>`
+        + `<button type="button" class="btn btn-icon pop-x" data-read="${a.id}" aria-label="Mark read: ${escHtml(a.title)}"`
+        + ` data-tip="Mark read.&#10;Takes it out of the bell and the count. It stays on the Alerts page.">${icon('close')}</button></div>`;
+    }).join('') : `<div class="empty-state pop-empty"><b>Nothing to read</b><span>No unread alerts.</span></div>`;
+    return shell({
+      tile: 'nav-alerts', tone: 'amber', title: 'Alerts', n: needs || null,
+      right: items.length ? '<button type="button" class="btn btn-sm pop-read-all">Mark all read</button>' : '',
+      rows,
+      foot: `<span>${needs} need you · ${info} for your information</span>${more('/alerts', 'All alerts')}`,
+    });
   }
 
-  // Off the banner at once; the refresh that follows the POST brings the next one up, or
-  // puts this one back if the POST failed.
-  function markRead(a) {
-    if (shown && shown.id === a.id) applyBanner(null, 0);
-    jsonFetch(`/api/alerts/${a.id}/read`, { method: 'POST' })
-      .catch((e) => showToast(`Could not mark that alert read: ${e.message}`, { type: 'error' }))
+  function recHtml() {
+    const r = activity && activity.recording;
+    if (!r || !(r.active || []).length) return null;
+    const row = (x, verb, at, rel) => `<a class="pop-row pop-main" href="${escHtml(x.href)}">`
+      + `<span class="pop-t">${escHtml(x.name)}</span>`
+      + `<span class="pop-d"><span class="ellipsis">${escHtml(x.channel || '')}</span><span class="nowrap">${x.channel ? ' · ' : ''}${verb} ${escHtml(at)} (${escHtml(rel)})</span></span>`
+      + `<span class="pop-st">${chip(recStatusLabel(x.status), recStatusClass(x.status))}</span></a>`;
+    const sched = r.scheduled || [];
+    return shell({
+      tile: 'record', tone: 'red', title: 'Recordings', n: null,
+      rows: band('Recording now', r.active.length)
+        + r.active.map((x) => row(x, 'ends', x.ends_at, x.ends_in)).join('')
+        + band('Scheduled', r.scheduled_count || 0)
+        + (sched.length ? sched.map((x) => row(x, 'starts', x.starts_at, x.starts_in)).join('')
+          : '<div class="pop-none">Nothing is scheduled.</div>'),
+      foot: `<span>${r.active.length} recording now · ${r.scheduled_count || 0} scheduled</span>${more('/recordings', 'Recordings')}`,
+    });
+  }
+
+  // Only running and queued work: a job scheduled for later is on the Jobs page (dev/changelog/1964).
+  function jobsHtml() {
+    const b = activity && activity.background;
+    const running = (b && b.tasks) || [];
+    const queued = (b && b.queued) || [];
+    if (!running.length && !queued.length) return null;
+    const row = (t, waiting) => `<a class="pop-row pop-main pop-lead" href="${escHtml(t.href || '/jobs')}">`
+      + `${iconTile(waiting ? 'nav-jobs' : 'active', waiting ? 'violet' : 'blue')}`
+      + `<span class="pop-tx"><span class="pop-t">${escHtml(t.label)}</span>`
+      + `<span class="pop-d">${waiting ? `${chip('Queued')} ` : ''}<span>${escHtml(t.detail || '')}</span></span></span></a>`;
+    return shell({
+      tile: 'nav-jobs', tone: 'violet', title: 'Background jobs', n: running.length + queued.length,
+      rows: running.map((t) => row(t, false)).join('') + queued.map((t) => row(t, true)).join(''),
+      foot: `<span>Running and queued. Scheduled for later: on Jobs</span>${more('/jobs', 'Jobs')}`,
+    });
+  }
+
+  // The disk API sends binary GB; util.js fmtBytes is the one formatter, so this reads the
+  // same as Home's Disk free tile (dev/docs/BUGS.md 2026-10-26 09:35:02 AM).
+  const fmtGb = (gb) => (gb === null || gb === undefined ? '-' : fmtBytes(gb * 1073741824));
+  // Each reading turns amber, then red, at the thresholds the old sidebar readout used.
+  const tone = (pct, warnAt, badAt) => (pct >= badAt ? 'v-bad' : pct >= warnAt ? 'v-warn' : '');
+
+  function statsHtml() {
+    if (!stats) return null;
+    const d = stats;
+    const rows = [];
+    const line = (name, value, detail, cls) => rows.push(`<div class="pop-row pop-stat"><span class="pop-tx"><span class="pop-t">${escHtml(name)}</span>`
+      + `<span class="pop-d">${escHtml(detail)}</span></span><b class="num ${cls}">${escHtml(value)}</b></div>`);
+    if (d.cpu_percent !== null && d.cpu_percent !== undefined) {
+      line('CPU', `${d.cpu_percent.toFixed(0)}%`, 'Amber at 70%, red at 85%', tone(d.cpu_percent, 70, 85));
+    }
+    if (d.memory) {
+      line('Memory', `${d.memory.percent.toFixed(0)}%`, `${d.memory.used_gb} GB of ${d.memory.total_gb} GB`,
+        tone(d.memory.percent, 70, 85));
+    }
+    if (d.disk_dvr) {
+      line(d.same_drive ? 'Disk' : d.disk_dvr.path, `${fmtGb(d.disk_dvr.free_gb)} free`,
+        `${d.disk_dvr.percent_used}% used`, tone(d.disk_dvr.percent_used, 80, 90));
+    }
+    if (d.disk_complete) {
+      line(d.disk_complete.path, `${fmtGb(d.disk_complete.free_gb)} free`,
+        `${d.disk_complete.percent_used}% used`, tone(d.disk_complete.percent_used, 80, 90));
+    }
+    const ver = document.querySelector('.side-ver');
+    if (ver) line('Version', ver.textContent.trim(), 'This copy of ChannelBin', '');
+    return shell({
+      tile: 'stats', tone: 'teal', title: 'This box', n: null, rows: rows.join(''),
+      foot: '<span>Read every few seconds while a page is open</span>',
+    });
+  }
+
+  const BUILD = { bell: bellHtml, rec: recHtml, jobs: jobsHtml, stats: statsHtml };
+
+  // ---------- Opening and closing ----------
+  function place() {
+    if (!openChip) return;
+    // A phone shows the list as a sheet from the bottom (style.css); a desktop under its chip,
+    // its right edge at the chip's and never past the window's.
+    if (isPhone()) { panel.style.top = ''; panel.style.right = ''; return; }
+    const r = openChip.getBoundingClientRect();
+    panel.style.top = `${Math.round(r.bottom + 8)}px`;
+    panel.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+  }
+
+  function render() {
+    if (!openKind) return;
+    const html = BUILD[openKind]();
+    if (!html) { close(); return; }
+    if (html !== shownHtml) { panel.innerHTML = html; shownHtml = html; }
+  }
+
+  function close() {
+    if (!openKind) return;
+    document.querySelectorAll(`[data-pop="${openKind}"]`).forEach((c) => {
+      c.classList.remove('on');
+      c.setAttribute('aria-expanded', 'false');
+    });
+    panel.hidden = true;
+    panel.innerHTML = '';
+    panel.className = 'pop-panel';
+    openKind = null;
+    openChip = null;
+    shownHtml = null;
+  }
+
+  function open(kind, chipEl, byKeyboard) {
+    close();
+    const html = BUILD[kind] && BUILD[kind]();
+    if (!html) return;
+    openKind = kind;
+    openChip = chipEl;
+    panel.className = `pop-panel pop-${kind}`;
+    panel.setAttribute('aria-label', chipEl.getAttribute('aria-label') || kind);
+    panel.innerHTML = html;
+    shownHtml = html;
+    panel.hidden = false;
+    chipEl.classList.add('on');
+    chipEl.setAttribute('aria-expanded', 'true');
+    place();
+    // The list sits apart from its chip in the document, so a keyboard user is handed its
+    // first link rather than left to Tab past it.
+    if (byKeyboard) {
+      const first = panel.querySelector('a, button');
+      if (first) first.focus();
+    }
+  }
+
+  if (panel) {
+    document.addEventListener('click', (e) => {
+      const chipEl = e.target.closest('[data-pop]');
+      if (chipEl) {
+        const kind = chipEl.dataset.pop;
+        if (openKind === kind && openChip === chipEl) close();
+        else open(kind, chipEl, e.detail === 0);
+        return;
+      }
+      if (!panel.contains(e.target)) { close(); return; }
+      const x = e.target.closest('[data-read]');
+      if (x) { e.preventDefault(); markRead(Number(x.dataset.read)); return; }
+      if (e.target.closest('.pop-read-all')) { markAllRead(); return; }
+      // A row or the foot's link navigates; the list goes with the page.
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !openKind) return;
+      const chipEl = openChip;
+      close();
+      if (chipEl) chipEl.focus();
+    });
+    window.addEventListener('resize', () => { if (openKind) place(); });
+  }
+
+  // ---------- The bell ----------
+  // Off the list at once; the refresh that follows the POST brings the counts in line, or
+  // puts the row back if the POST failed.
+  function markRead(id) {
+    if (alerts && alerts.items) {
+      alerts = { ...alerts, items: alerts.items.filter((a) => a.id !== id) };
+      render();
+    }
+    jsonFetch(`/api/alerts/${id}/read`, { method: 'POST' })
+      .catch((err) => showToast(`Could not mark that alert read: ${err.message}`, { type: 'error' }))
       .finally(refresh);
   }
 
-  // Shown for an alert that is still true and clears itself (dev/changelog/932). Without
-  // it, Mark read looks like it disposed of the problem while the condition it named is
-  // still live, so it says what Mark read does and does not do here (dev/changelog/1368).
-  function activeNotice(severity) {
-    const el = document.createElement('div');
-    const red = severity === 'CRIT' || severity === 'ERROR';
-    el.className = `notice notice-${red ? 'bad' : 'warn'}`;
-    const label = document.createElement('strong');
-    label.textContent = 'Still active.';
-    el.append(label, document.createTextNode(' It clears itself once this is fixed.'
-      + ' Marking it read hides the banner and takes it out of the alert count,'
-      + " but it stays under Active alerts until it's fixed."));
-    return el;
+  function markAllRead() {
+    jsonFetch('/api/alerts/read_all', { method: 'POST' })
+      .then(() => { close(); showToast('Every alert is marked read. They stay on the Alerts page.'); })
+      .catch((err) => showToast(`Could not mark the alerts read: ${err.message}`, { type: 'error' }))
+      .finally(refresh);
   }
 
-  function openDetails(a) {
-    const body = document.createElement('div');
-    const meta = document.createElement('div');
-    meta.className = 'alert-detail-meta';
-    const sev = document.createElement('span');
-    sev.className = `alert-severity sev-${a.severity}`;
-    sev.textContent = a.severity;
-    const when = document.createElement('span');
-    when.textContent = a.created_label || '';
-    meta.append(sev, when);
-    // The absolute time with its age beside it, which is DESIGN.md 5's app-wide pairing.
-    // The banner itself has no second line for the age, so this is where it lands.
-    if (a.created_age) {
-      const age = document.createElement('span');
-      age.textContent = `· ${a.created_age}`;
-      meta.append(age);
-    }
-    const text = document.createElement('div');
-    text.className = 'alert-detail-body';
-    text.textContent = a.body || a.title;
-    body.append(meta);
-    if (a.is_active_problem) body.append(activeNotice(a.severity));
-    body.append(text);
-
-    // The destination is the primary action when there is one: an alert that names a
-    // recording or an account is mostly opened in order to go and look at it.
-    const footer = [{
-      label: 'Mark read', class: a.link ? 'btn' : 'btn btn-primary',
-      onClick: (close) => { close(); markRead(a); },
-    }];
-    if (a.link) {
-      footer.push({
-        label: a.link_label, iconAfter: 'forward', class: 'btn btn-primary',
-        onClick: (close) => { close(); window.location.href = a.link; },  // nav-ok: modal button
-      });
-    }
-    const overlay = buildModal({ title: a.title, body, footer });
-
-    const more = document.createElement('span');
-    more.className = 'menu-wrap alert-detail-more';
-    more.innerHTML = `<button type="button" class="btn btn-icon" data-menu aria-label="More actions">${icon('more')}</button>`
-      + '<div class="menu pop-up pop-left">'
-      + '<button type="button" class="menu-item">Ignore future alerts like this</button></div>';
-    more.querySelector('.menu-item').addEventListener('click', () => {
-      closeMenus();
-      overlay.closeModal();
-      confirmIgnoreAlert(a.id, a.title, () => {
-        if (shown && shown.id === a.id) applyBanner(null, 0);
-        refresh();
-      });
+  // The bell's number counts errors and warnings, red while any is an error; INFO is never
+  // counted (dev/changelog/923). Hidden at zero.
+  function applyBellCount(d) {
+    const red = d.error_count || 0;
+    const warn = d.warn_count || 0;
+    const n = red + warn;
+    document.querySelectorAll('.bell').forEach((bell) => {
+      const badge = bell.querySelector('.bell-n');
+      badge.textContent = n;
+      badge.className = `bell-n ${red ? 'bell-bad' : 'bell-warn'}`;
+      setShown(badge, n > 0);
+      bell.setAttribute('aria-label', n ? `Alerts: ${counted(red, 'error')}, ${counted(warn, 'warning')} unread` : 'Alerts');
     });
-    overlay.querySelector('.modal-foot').prepend(more);
   }
-
-  document.addEventListener('click', (e) => {
-    if (!shown) return;
-    if (e.target.closest('#alert-banner-title')) {
-      e.preventDefault();
-      openDetails(shown);
-    } else if (e.target.closest('#alert-banner-read')) {
-      markRead(shown);
-    }
-  });
-  // The title is an <a role="button">, so Enter already clicks it; Space is the other half
-  // of what a button promises.
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== ' ' || !shown || !e.target.closest || !e.target.closest('#alert-banner-title')) return;
-    e.preventDefault();
-    openDetails(shown);
-  });
 
   window.__applyAlerts = (d) => {
-    applyCounts(d);
-    if ('banner' in d) applyBanner(d.banner, d.more || 0);
-    // A folded System section copies these counts, so it is rebuilt when they move.
-    if (window.__applyNavFolds) window.__applyNavFolds();
+    if (!d) return;
+    applyBellCount(d);
+    // A counts-only payload (the boot block at first paint, the Alerts page after a click)
+    // moves the number and drops the list, which it cannot vouch for: the bell then says it
+    // is waiting for the list until the next poll brings one, never "nothing to read" beside
+    // a count.
+    alerts = 'items' in d ? d : { ...d, items: null };
+    if (openKind === 'bell') render();
   };
+
+  // ---------- The recordings and jobs chips ----------
+  // Shown while something is recording, or running or waiting; hidden otherwise. The
+  // server's 'dim' state (something scheduled, nothing running) is hidden here on purpose:
+  // the chips are for what is happening now (dev/changelog/1964).
+  function applyChip(sel, count, word) {
+    document.querySelectorAll(sel).forEach((el) => {
+      el.querySelector('.chip-n').textContent = count;
+      el.querySelector('.chip-w').textContent = ` ${count === 1 ? word : `${word}s`}`;
+      setShown(el, count > 0);
+    });
+  }
+
+  window.__applyIndicators = (d) => {
+    if (!d) return;
+    activity = d;
+    const rec = d.recording || {};
+    const bg = d.background || {};
+    applyChip('.chip-rec', (rec.active || []).length, 'recording');
+    applyChip('.chip-job', (bg.tasks || []).length + (bg.queued || []).length, 'job');
+    if (openKind === 'rec' || openKind === 'jobs') render();
+  };
+
+  // ---------- The box's numbers ----------
+  window.__applyStats = (d) => {
+    if (!d) return;
+    stats = d;
+    if (d.cpu_percent !== null && d.cpu_percent !== undefined) {
+      const cls = tone(d.cpu_percent, 70, 85);
+      document.querySelectorAll('.chip-stats').forEach((el) => {
+        el.querySelector('[data-ss="cpu"]').textContent = d.cpu_percent.toFixed(0);
+        el.classList.toggle('v-warn', cls === 'v-warn');
+        el.classList.toggle('v-bad', cls === 'v-bad');
+      });
+    }
+    if (openKind === 'stats') render();
+  };
+
+  // ---------- Wide mode ----------
+  // One switch for the whole app, kept for the person (design/standard.md §3.5). The class
+  // is server-rendered on <html> from the wide_mode pref, so the first paint has it.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-wide]');
+    if (!btn) return;
+    const on = !document.documentElement.classList.contains('wide');
+    document.documentElement.classList.toggle('wide', on);
+    document.querySelectorAll('[data-wide]').forEach((b) => {
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.setAttribute('data-tip', on
+        ? 'Wide mode is on.\nEvery page fills the screen. Click to stop at 1680 wide again.'
+        : 'Wide mode.\nEvery page fills the screen instead of stopping at 1680 wide. Kept for you.');
+    });
+    jsonFetch('/api/user-prefs/wide_mode', { method: 'POST', body: JSON.stringify({ value: on }) })
+      .catch((err) => showToast(`Could not keep wide mode: ${err.message}`, { type: 'error' }));
+  });
+
+  // ---------- More, on a phone ----------
+  // Built fresh from base.html's <template> each time it opens, so no second copy of the
+  // menu sits in the document. The sidebar holds the live counts (the appliers write only
+  // it); each count in the sheet takes its sidebar twin's number, tip and visibility, and Get
+  // started its link's.
+  const moreTpl = document.getElementById('more-nav');
+  let moreSheet = null;
+  function mirrorCounts(root) {
+    root.querySelectorAll('.nav-count, .nav-gs').forEach((el) => {
+      const kind = el.classList.contains('nav-gs') ? 'nav-gs'
+        : [...el.classList].find((c) => c.startsWith('nav-count-'));
+      const twin = kind && document.querySelector(`.sidebar .${kind}`);
+      if (!twin) return;
+      if (!el.classList.contains('nav-gs')) {
+        el.textContent = twin.textContent;
+        if (twin.hasAttribute('data-tip')) el.setAttribute('data-tip', twin.getAttribute('data-tip'));
+      }
+      el.style.display = twin.style.display;
+    });
+  }
+  function openMore() {
+    if (!moreTpl || moreSheet) return;
+    close();
+    const body = moreTpl.content.cloneNode(true);
+    mirrorCounts(body);
+    moreSheet = buildModal({ title: 'More', body, panelClass: 'more-sheet', onClose: () => { moreSheet = null; } });
+  }
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('.tab-more')) openMore();
+  });
+  // Widening past the phone breakpoint leaves no tab bar to close it from.
+  MOBILE_MQ.addEventListener('change', (e) => {
+    if (!e.matches && moreSheet) moreSheet.closeModal();
+  });
 })();
