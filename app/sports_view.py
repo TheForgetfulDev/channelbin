@@ -1098,18 +1098,20 @@ def _day_bands(rows, fold: bool) -> list:
 
 def _league_stats(league, shown, in_guide, nxt, rule, one, many, now, tz, h24) -> list:
     """The Games tab's big numbers (design/standard.md 4.6): upcoming, in your guide, start times
-    matched and the next one, each a number the app produced. (icon, tile, value, small, label,
-    line under it)."""
+    matched and the next one, each a number the app produced. (icon, tile, value, label, line
+    under it)."""
     sample, agreed = league.trust_sample or 0, league.trust_agreed or 0
-    out = [('airings', 'blue', str(len(shown)), '', f'Upcoming {many}', 'From TheSportsDB'),
-           ('nav-guide', 'green', str(len(in_guide)), '', 'In your guide',
+    out = [('airings', 'blue', str(len(shown)), f'Upcoming {many}', 'From TheSportsDB'),
+           ('nav-guide', 'green', str(len(in_guide)), 'In your guide',
             f'{len(shown) - len(in_guide)} appear when your provider lists them' if len(shown) > len(in_guide)
             else f'Every upcoming {one}' if shown else f'No {many} to find yet'),
-           ('time', 'violet', f'{agreed}/{sample}' if sample else '-', '', 'Start times matched',
+           ('time', 'violet', f'{agreed}/{sample}' if sample else '-', 'Start times matched',
             'TheSportsDB against your guide' if sample else 'Not measured yet')]
     if nxt is not None:
+        # The day goes on the line under, so a tile a quarter of the row wide never cuts the time.
         day, clock = event_when(nxt, now, tz, h24)
-        out.append(('play', 'amber', clock or day, day if clock else '', f'Next {one}', _game_row(nxt, rule, now, tz, h24)['game']))
+        game = _game_row(nxt, rule, now, tz, h24)['game']
+        out.append(('play', 'amber', clock or day, f'Next {one}', f'{day}: {game}' if clock else game))
     return out
 
 

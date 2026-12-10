@@ -92,8 +92,8 @@
     across the top, the games in the main column, four small cards beside them. -#}
 <div class="lg-cols" id="sp-layout">
   <div class="stat-row row-4" id="sp-stats" data-section="stats">
-    {%- for ic, tone, v, small, k, s in stats %}
-    <div class="mtile">{{ icon_tile(ic, tone) }}<div class="m-k">{{ k }}</div><div class="m-v">{{ v }}{% if small %} <small class="m-small">{{ small }}</small>{% endif %}</div><div class="m-s">{{ s }}</div></div>
+    {%- for ic, tone, v, k, s in stats %}
+    <div class="mtile">{{ icon_tile(ic, tone) }}<div class="m-k">{{ k }}</div><div class="m-v">{{ v }}</div><div class="m-s">{{ s }}</div></div>
     {%- endfor %}
   </div>
 
