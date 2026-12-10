@@ -44,20 +44,49 @@ def sports_page():
 
 @sports_bp.route('/sports/<int:league_id>')
 def league_page(league_id):
-    from ..database import RecordingProfile
+    from ..database import RecordingProfile, UserPref
     from .recordings import read_section_pref
     args = request.args
     ctx = sports_view.page_context(league_id, scope=args.get('scope', sports_view.SCOPE_FOLLOWED),
-                                   page=args.get('page', 1, type=int), feed_page=args.get('feed_page', 1, type=int),
-                                   feed_q=args.get('feed_q', ''))
+                                   games=args.get('games', sports_view.GAMES_ALL), every=bool(args.get('every')),
+                                   feed_page=args.get('feed_page', 1, type=int), feed_q=args.get('feed_q', ''),
+                                   tab=args.get('tab', sports_view.TAB_GAMES))
     if ctx is None:
         abort(404)
     return render_template(
         'sports_league.html', add_config=sports_view.add_dialog_config(),
         # The shared record dialog's profile picker (_record_modal.html, dev/changelog/1539).
         profiles=RecordingProfile.query.order_by(RecordingProfile.name).all(),
-        sections=list(sports_view.SECTIONS), section_pref=read_section_pref(sports_view.SECTIONS_PREF_KEY),
-        sections_pref_key=sports_view.SECTIONS_PREF_KEY, **ctx)
+        layout=list(sports_view.LAYOUT), layout_cols=sports_view.LAYOUT_COLS,
+        layout_pref=(layout_pref := read_section_pref(sports_view.LAYOUT_PREF_KEY)),
+        layout_at=sports_view.layout_columns(layout_pref),
+        layout_pref_phone=read_section_pref(sports_view.LAYOUT_PREF_KEY + '_phone'),
+        layout_pref_key=sports_view.LAYOUT_PREF_KEY,
+        # Basic or Advanced on the Settings tab, kept for this page alone (design/standard.md 4.14).
+        settings_view='advanced' if (view := db.session.get(UserPref, sports_view.SETTINGS_VIEW_PREF))
+        and view.value == '"advanced"' else 'basic', **ctx)
+
+
+#: A badge's stored name is a hash of its address, so the bytes behind one name never change.
+BADGE_MAX_AGE = 7 * 24 * 3600
+
+
+@sports_bp.route('/sports/badges/<name>')
+def league_badge(name):
+    """A league's mark on the Sports pages (design/standard.md 4.23): its badge, downloaded from
+    TheSportsDB by this install's image worker, served to the person's own browser by its stored
+    name. Nothing is fetched here, and only a badge is served, never a recording's poster. A
+    badge whose file has gone is a 404: the page shows the sport's icon in its place."""
+    from flask import send_from_directory
+    from ..sports_images import badge_file
+    from ..storage_dirs import SPORTS_IMAGES, image_dir
+    from ..config import load_config
+    cfg = load_config()
+    if not badge_file(cfg, name):
+        return jsonify({'error': 'No such badge'}), 404
+    resp = send_from_directory(image_dir(cfg, SPORTS_IMAGES), name, max_age=BADGE_MAX_AGE)
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    return resp
 
 
 def _stored_league(tsdb_id):

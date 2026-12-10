@@ -1,8 +1,9 @@
-"""A league page a page at a time: Upcoming games and On your IPTV output (mockup 57).
+"""A league page's long lists: its games and On your IPTV output (mockup 57, dev/changelog/1971).
 
-A page of games ends at the end of a day once it holds sports_view.PAGE_SIZE, so no day is split
-and today's games are all on page 1. The IPTV output card is filtered by team first and then paged,
-with the league's own row on every page. Every link keeps the other card's page and filter.
+The games list shows whole days until it holds sports_view.PAGE_SIZE, so no day is split and
+today's games are all there, then a row that shows the rest (design/standard.md 4.8: never
+numbered pages). The IPTV output card is filtered by team first and then paged, with the league's
+own row on every page. Every link keeps the other card's place and filter.
 Throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_sports_league_paging
 """
@@ -38,18 +39,31 @@ TEAM_NAMES = {1000: 'Ohio State Buckeyes', 1001: 'Miami (OH) RedHawks',
               **{1000 + k: f'Team {k:02d}' for k in range(2, 60)}}
 
 
+#: Where each card a test reads starts and what follows it on the page.
+CARDS = {'games': ('id="sp-games"', '</section>'), 'feed': ('id="sp-feed"', '<div data-tab-panel="matching"')}
+
+
 def section(html, name):
-    start = html.index(f'data-section="{name}"')
-    m = re.compile(r'<div class="card[ "]').search(html, start)
-    return html[start:m.start()]
+    start_at, end_at = CARDS[name]
+    start = html.index(start_at)
+    return html[start:html.index(end_at, start)]
 
 
 def rows(part):
     return re.findall(r'<tr>(.*?)</tr>', part, re.S)[1:]
 
 
+def game_rows(part):
+    return re.findall(r'class="band-row ev-row', part)
+
+
 def days(part):
-    return re.findall(r'<span class="day">([^<]+)</span>', part)
+    return re.findall(r'<span class="band-name">([^<]+)</span>', part)
+
+
+def rest_link(part):
+    m = re.search(r'<a class="fold-row more" href="([^"]+)"[^>]*>Show the remaining (\d+) games</a>', part)
+    return (m.group(1).replace('&amp;', '&'), int(m.group(2))) if m else None
 
 
 def games(part):
@@ -120,37 +134,34 @@ class _Case(unittest.TestCase):
         return r.get_data(as_text=True)
 
 
-class UpcomingPagingTests(_Case):
-    def test_page_one_is_the_first_day_whole_and_the_heading_counts_every_game(self):
+class UpcomingGamesTests(_Case):
+    def test_the_list_opens_on_the_first_day_whole_and_offers_the_rest(self):
         html = self.page()
-        up = section(html, 'upcoming')
-        self.assertEqual(len(rows(up)), 30)
-        self.assertEqual(set(days(up)), {'Tomorrow'})
+        up = section(html, 'games')
+        self.assertEqual(len(game_rows(up)), 30)
+        self.assertEqual(days(up), ['Tomorrow'])
         self.assertIn(f'<span class="cnt">{sum(PER_DAY)}</span>', up)
-        self.assertEqual(pager_text(up), 'Page 1 of 3: Tomorrow')
-        self.assertIn('<button class="btn btn-sm sp-prev" type="button" disabled>', up)
+        self.assertEqual(rest_link(up), (f'/sports/{self.league.id}?every=1', sum(PER_DAY) - 30))
+        self.assertNotIn('sp-pager', up)
 
-    def test_walking_next_shows_every_game_once_and_splits_no_day(self):
-        query, seen, pages = '', [], []
-        for _ in range(10):
-            up = section(self.page(query), 'upcoming')
-            seen += games(up)
-            pages.append(days(up))
-            link = next_link(up)
-            if not link:
-                break
-            query = link[link.index('?'):]
-        self.assertEqual([len(p) for p in pages], [30, 27, 10])
-        self.assertEqual(sorted(seen), sorted(e.tsdb_id for e in self.events))
-        for before, after in zip(pages, pages[1:]):
-            self.assertNotIn(before[-1], after)
-        self.assertRegex(pager_text(up), r'^Page 3 of 3: \w{3} \w{3} \d+$')
+    def test_the_rest_shows_every_game_once_a_band_a_day(self):
+        up = section(self.page('?every=1'), 'games')
+        self.assertEqual(sorted(games(up)), sorted(e.tsdb_id for e in self.events))
+        self.assertEqual(len(days(up)), len(PER_DAY))
+        self.assertEqual(len(set(days(up))), len(PER_DAY), 'a day is one band')
+        self.assertIsNone(rest_link(up))
 
-    def test_a_page_past_the_end_is_the_last_page_and_a_bad_number_is_the_first(self):
-        self.assertEqual(len(rows(section(self.page('?page=99'), 'upcoming'))), 10)
-        self.assertEqual(len(rows(section(self.page('?page=x'), 'upcoming'))), 30)
+    def test_the_old_page_number_is_ignored(self):
+        self.assertEqual(len(game_rows(section(self.page('?page=99'), 'games'))), 30)
 
-    def test_a_game_on_a_later_page_keeps_its_recording_and_the_rest_keep_record(self):
+    def test_a_filter_with_nothing_in_it_says_so_and_keeps_its_chips(self):
+        up = section(self.page('?games=in'), 'games')
+        self.assertEqual(game_rows(up), [])
+        self.assertIn('Nothing matches this filter', up)
+        self.assertRegex(up, r'class="chip active" href="[^"]*games=in"[^>]*>In your guide<span class="chip-n">0</span>')
+        self.assertRegex(up, rf'>Not in your guide<span class="chip-n">{sum(PER_DAY)}</span>')
+
+    def test_a_game_past_the_first_days_keeps_its_recording_and_the_rest_keep_record(self):
         later = self.events[40]
         rec = make_recording(status='SCHEDULED', name='Game 040', start_time=later.start_at,
                              stop_time=later.start_at + timedelta(hours=3))
@@ -158,11 +169,11 @@ class UpcomingPagingTests(_Case):
                                        event_name=later.name, strength='strong', airing='first', reason='x',
                                        linked_at=datetime.utcnow(), updated_at=datetime.utcnow()))
         db.session.commit()
-        up = section(self.page('?page=2'), 'upcoming')
+        up = section(self.page('?every=1'), 'games')
         self.assertIn(later.tsdb_id, games(up))
         self.assertIn(f'data-act="edit-rec" data-rec="{rec.id}"', up)
         self.assertEqual(up.count('Manage recording'), 1)
-        self.assertEqual(up.count('data-act="record"'), 26)
+        self.assertEqual(up.count('data-act="record"'), sum(PER_DAY) - 1)
 
 
 class FeedPagingTests(_Case):
@@ -197,12 +208,18 @@ class FeedPagingTests(_Case):
         self.assertIn('Nothing here for that filter.', feed)
         self.assertIn('id="sp-feed-q"', feed)
 
-    def test_each_card_keeps_the_others_page_and_filter(self):
-        html = self.page('?page=2&feed_page=2&feed_q=team')
-        self.assertEqual(next_link(section(html, 'upcoming')),
-                         f'/sports/{self.league.id}?page=3&feed_page=2&feed_q=team')
-        self.assertEqual(next_link(section(html, 'feed')),
-                         f'/sports/{self.league.id}?page=2&feed_page=3&feed_q=team')
+    def test_each_card_keeps_the_others_place_and_filter(self):
+        html = self.page('?feed_page=2&feed_q=team')
+        self.assertEqual(rest_link(section(html, 'games'))[0],
+                         f'/sports/{self.league.id}?every=1&feed_page=2&feed_q=team')
+        # A feed link opens on its own tab, wherever the page was (dev/changelog/1971).
+        self.assertEqual(next_link(section(self.page('?every=1&feed_page=2&feed_q=team'), 'feed')),
+                         f'/sports/{self.league.id}?every=1&feed_page=3&feed_q=team&tab=teams')
+
+    def test_a_games_link_never_carries_the_tab_the_page_opened_on(self):
+        html = self.page('?tab=settings&feed_page=2')
+        self.assertEqual(rest_link(section(html, 'games'))[0], f'/sports/{self.league.id}?every=1&feed_page=2')
+        self.assertNotIn('tab=settings', section(html, 'games'))
 
 
 class ShortListTests(_Case):
@@ -215,21 +232,26 @@ class ShortListTests(_Case):
 
     def test_the_scope_chips_go_to_page_one_and_keep_the_feed_card(self):
         sports_data.set_following(self.league.id, [1000 + k for k in range(2, 40)])
-        html = self.page('?scope=all&page=2&feed_page=2&feed_q=team')
-        self.assertIn(f'href="/sports/{self.league.id}?feed_page=2&amp;feed_q=team">Your teams', html)
-        self.assertIn(f'href="/sports/{self.league.id}?scope=all&amp;feed_page=2&amp;feed_q=team">All', html)
+        html = self.page('?scope=all&every=1&feed_page=2&feed_q=team')
+        self.assertIn(f'href="/sports/{self.league.id}?feed_page=2&amp;feed_q=team" data-games-link>Your teams', html)
+        self.assertIn(f'href="/sports/{self.league.id}?scope=all&amp;feed_page=2&amp;feed_q=team" data-games-link>All', html)
 
 
 @unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
 class PagerScriptTests(unittest.TestCase):
-    """static/js/sports.js over the rendered page: a pager link or the filter puts the address in the
-    bar and swaps only that card's list, so the timed refresh, which reads the address, keeps it."""
+    """static/js/sports.js over the rendered page: Show the remaining, a pager link or the filter puts
+    the address in the bar and swaps only that card, so the timed refresh, which reads the address,
+    keeps it."""
 
     @classmethod
     def setUpClass(cls):
         case = _Case('run')
         case.setUp()
         try:
+            # Two more leagues, not followed, so the picker has an order to change.
+            for tsdb, name in ((9002, 'Aardvark Cup'), (9003, 'Zebra Cup')):
+                db.session.add(SportsLeague(tsdb_id=tsdb, name=name, sport='Pretend Ball', match_terms='[]'))
+            db.session.commit()
             league_id = case.league.id
             start = f'/sports/{league_id}?feed_page=2'
             html = case.page('?feed_page=2')
@@ -249,12 +271,13 @@ class PagerScriptTests(unittest.TestCase):
     def test_no_script_errors(self):
         self.assertEqual(self.obs['errors'], [])
 
-    def test_next_swaps_only_its_card_from_the_new_address(self):
+    def test_each_link_swaps_only_its_card_from_the_new_address(self):
         self.assertTrue(self.obs['games_next_prevented'])
-        self.assertEqual(self.obs['games_next']['url'], f'{self.base}?feed_page=2&page=2')
+        self.assertEqual(self.obs['games_next']['url'], f'{self.base}?every=1&feed_page=2')
+        # The big numbers and the automatic checks' card read the list shown too.
         self.assertEqual(self.obs['games_next']['swaps'],
-                         [{'selectors': ['#sp-upcoming'], 'url': f'{self.base}?feed_page=2&page=2'}])
-        self.assertEqual(self.obs['feed_next']['url'], f'{self.base}?feed_page=3&page=2')
+                         [{'selectors': ['#sp-stats', '#sp-games', '#sp-autosum'], 'url': f'{self.base}?every=1&feed_page=2'}])
+        self.assertEqual(self.obs['feed_next']['url'], f'{self.base}?every=1&feed_page=3')
         self.assertEqual(self.obs['feed_next']['swaps'][0]['selectors'], ['#sp-feed-list'])
 
     def test_a_new_tab_click_is_left_to_the_browser(self):
@@ -264,14 +287,29 @@ class PagerScriptTests(unittest.TestCase):
     def test_typing_filters_once_after_a_pause_from_page_one(self):
         self.assertEqual(self.obs['typing_before_pause'], 0)
         f = self.obs['filtered']
-        self.assertEqual(f['url'], f'{self.base}?feed_q=ohi&page=2')
-        self.assertEqual(f['swaps'], [{'selectors': ['#sp-feed-list'], 'url': f'{self.base}?feed_q=ohi&page=2'}])
+        self.assertEqual(f['url'], f'{self.base}?every=1&feed_q=ohi')
+        self.assertEqual(f['swaps'], [{'selectors': ['#sp-feed-list'], 'url': f'{self.base}?every=1&feed_q=ohi'}])
         self.assertTrue(f['has_text'])
         self.assertTrue(f['default_matches'], 'the field must stop holding the timed refresh off once it is applied')
 
+    def test_the_picker_sort_reorders_and_keeps_the_order(self):
+        # dev/changelog/1971: the order is the person's, kept for every Sports view.
+        got = self.obs['sorted']
+        self.assertEqual(got['before'], ['Pretend League', 'Aardvark Cup', 'Zebra Cup'], 'soonest first, then by name')
+        self.assertEqual(got['after'], ['Aardvark Cup', 'Pretend League', 'Zebra Cup'])
+        self.assertEqual(got['posts'], [{'url': '/api/user-prefs/sports_league_sort', 'body': {'value': {'k': 'name', 'dir': 1}}}])
+        self.assertEqual(got['button'], 'League, A to Z')
+
+    def test_a_card_linking_to_an_advanced_block_opens_advanced_for_this_visit(self):
+        got = self.obs['focus']
+        self.assertEqual(got['panel'], 'settings')
+        self.assertEqual(got['view'], 'advanced')
+        self.assertTrue(got['lit'])
+        self.assertFalse(got['saved'], 'opening it from a link is not kept for next time')
+
     def test_clear_empties_the_field_and_drops_the_filter(self):
         c = self.obs['cleared']
-        self.assertEqual(c['url'], f'{self.base}?page=2')
+        self.assertEqual(c['url'], f'{self.base}?every=1')
         self.assertEqual([s['selectors'] for s in c['swaps']], [['#sp-feed-list']])
         self.assertEqual(c['value'], '')
         self.assertFalse(c['has_text'])

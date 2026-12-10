@@ -428,7 +428,7 @@ class PagesTests(unittest.TestCase):
     def test_a_motorsport_says_race_and_its_ask_goes_once_it_has_an_answer(self):
         """Race for every Motorsport league, from sports_view._noun(), never a named series."""
         html = self.page(f'/sports/{self.f1.id}')
-        self.assertIn('<h2>Race time settings</h2>', html)
+        self.assertIn('<span class="band-name">Race time settings</span>', html)
         self.assertIn('does not race often enough to get there', html)
         r = self.put(f'/api/sports/leagues/{self.f1.id}/game-times', {'go_by': 'both'})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))

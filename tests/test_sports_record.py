@@ -601,8 +601,8 @@ class RowTests(Case):
         db.session.flush()
         rec = rig.hold(ch=ch, rule_id=rule.id)
         text = self.page(rig)
-        self.assertRegex(text, r'<span class="sp-held"><span class="badge b-live"><svg[^>]*data-icon="record"[^>]*>.*?'
-                               r'</svg>Recording scheduled</span></span><span class="s">On Local 1, by the Bears games rule')
+        self.assertRegex(text, r'<div class="row-note"><span class="badge b-live"><svg[^>]*data-icon="record"[^>]*>.*?'
+                               r'</svg>Recording scheduled</span><span>On Local 1, by the Bears games rule')
         self.assertIn('Manage recording', text)
         self.assertNotIn('data-act="record"', text)
         self.assertIn(f'data-act="edit-rec" data-rec="{rec.id}"', text)

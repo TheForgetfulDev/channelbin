@@ -2044,6 +2044,10 @@ NOT_ROW_SCALING = {
         'Serves ONE channel\'s logo image to an IPTV player: one channel looked up by id, one '
         'membership check, then a cached file or one fetch (dev/changelog/1618). Not a page and '
         'renders no rows.'),
+    'sports.league_badge': (
+        "Serves ONE downloaded league badge, a league's mark on the Sports pages: one image row "
+        'looked up by its stored name, one team or league check, then the file (dev/changelog/1971). '
+        'Not a page and renders no rows.'),
     'output_feed.sports_logo': (
         'Serves ONE downloaded badge image to an IPTV player: one image row looked up by its stored '
         'name, one team or league check, then the file (dev/changelog/1857). Not a page and '

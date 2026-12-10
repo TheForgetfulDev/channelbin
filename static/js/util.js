@@ -1749,12 +1749,26 @@ function renderSettingChips(host, items, { phone = false, act = 'settings' } = {
 // `${saveUrl}_phone` - each applied under its own media query, and open() arranges the
 // cards in place: a bar before `barBefore` (Reset to default, Done) and a strip of tools on
 // each card. Without it, one layout and the "Customize sections" modal, as before.
+// config.sectionCols ({key: 'top' | 'main' | 'side'}, perDevice only): a page with a main and
+// a side column (design/standard.md 3.4, dev/changelog/1971). A desktop layout also keeps
+// `cols`, the column each main or side card sits in, and a card moves across by moving its node
+// into the `[data-layout-col]` element of that column; a 'top' card stays above both. A phone
+// is one column: its two column elements are `display: contents` there, so `order` places
+// every card. A swap that replaces a card in place keeps its column.
 // Returns { open, close, redraw }.
 function initSectionLayout({ config, saveUrl, names, note = '', perDevice = false, barBefore = null }) {
+  const homeCols = config.sectionCols || null;
+  const movable = (s) => !!homeCols && (homeCols[s] === 'main' || homeCols[s] === 'side');
   const settle = (pref) => {
     const st = (pref && Array.isArray(pref.order))
       ? { order: pref.order.slice(), hidden: (pref.hidden || []).slice() }
       : { order: config.sections.slice(), hidden: [] };
+    // A column saved for a card that cannot move, or a column that is not one, is dropped.
+    const saved = (pref && pref.cols && typeof pref.cols === 'object') ? pref.cols : {};
+    st.cols = {};
+    Object.keys(saved).forEach((s) => {
+      if (movable(s) && (saved[s] === 'main' || saved[s] === 'side') && saved[s] !== homeCols[s]) st.cols[s] = saved[s];
+    });
     // A layout saved before a section existed puts that section at its server-side default
     // index, not at the end - appending would bury every new section below the last one for
     // anyone who had ever saved a layout.
@@ -1775,6 +1789,19 @@ function initSectionLayout({ config, saveUrl, names, note = '', perDevice = fals
     if (!perDevice) { styles.desk.textContent = rules(states.desk); return; }
     styles.desk.textContent = `@media (min-width: 961px) {\n${rules(states.desk)}\n}`;
     styles.phone.textContent = `@media (max-width: 960px) {\n${rules(states.phone)}\n}`;
+    placeColumns();
+  }
+
+  // The column a card sits in on a desktop: its own when the person moved it, else its home.
+  const colOf = (s) => (movable(s) ? (states.desk.cols[s] || homeCols[s]) : (homeCols && homeCols[s]) || null);
+  function placeColumns() {
+    if (!homeCols) return;
+    cards().forEach((el) => {
+      const s = el.dataset.section;
+      if (!movable(s)) return;
+      const host = document.querySelector(`[data-layout-col="${colOf(s)}"]`);
+      if (host && el.parentElement !== host) host.appendChild(el);
+    });
   }
 
   function saveSections(d = 'desk') {
@@ -1839,10 +1866,15 @@ function initSectionLayout({ config, saveUrl, names, note = '', perDevice = fals
   const cards = () => Array.from(document.querySelectorAll('[data-section]'))
     .filter((el) => config.sections.includes(el.dataset.section));
 
+  // The cards a card moves up or down among: on a phone every card shown, on a desktop the ones
+  // shown in its own column (a 'top' card has nothing to move past).
+  const peers = (st, s, phone) => st.order.filter((x) => !st.hidden.includes(x)
+    && (phone || !homeCols || colOf(x) === colOf(s)));
+
   function drawArranging() {
     const st = states[editing];
-    const shown = st.order.filter((s) => !st.hidden.includes(s));
     const phone = editing === 'phone';
+    const across = !phone && !!homeCols;
     const hiddenList = st.hidden.length
       ? `<span class="cb-hidden">Hidden: ${st.order.filter((s) => st.hidden.includes(s)).map((s) =>
         `<button type="button" class="btn btn-sm" data-secshow="${s}">${icon('reveal')}${name(s)}</button>`).join('')}</span>`
@@ -1857,7 +1889,7 @@ function initSectionLayout({ config, saveUrl, names, note = '', perDevice = fals
     bar.innerHTML = iconTile('layout', 'blue') +
       `<div class="cb-t"><b>${phone ? 'This arranges your mobile view. Your desktop view keeps its own layout.'
         : 'This arranges your desktop view. Your mobile view keeps its own layout.'}</b>` +
-      `<span>Move a card up or down, or hide it.</span>${hiddenList}</div>` +
+      `<span>${across ? 'Move a card up or down, to the other column, or hide it.' : 'Move a card up or down, or hide it.'}</span>${hiddenList}</div>` +
       '<div class="cb-acts"><button type="button" class="btn btn-sm" data-custreset>' +
       `${icon('refresh')}Reset to default</button>` +
       '<button type="button" class="btn btn-sm btn-primary" data-custdone>Done</button></div>';
@@ -1869,10 +1901,13 @@ function initSectionLayout({ config, saveUrl, names, note = '', perDevice = fals
         tools.className = 'sec-tools';
         el.insertBefore(tools, el.firstChild);
       }
+      const shown = peers(st, s, phone);
       const i = shown.indexOf(s);
+      const other = colOf(s) === 'main' ? 'side' : 'main';
       tools.innerHTML = `<b>${name(s)}</b>` +
         `<button type="button" class="btn btn-sm btn-icon" data-secmove="${s}|-1" aria-label="Move ${name(s)} up"${i <= 0 ? ' disabled' : ''}>${icon('move-up')}</button>` +
         `<button type="button" class="btn btn-sm btn-icon" data-secmove="${s}|1" aria-label="Move ${name(s)} down"${i < 0 || i === shown.length - 1 ? ' disabled' : ''}>${icon('move-down')}</button>` +
+        (across && movable(s) ? `<button type="button" class="btn btn-sm btn-icon" data-secacross="${s}" aria-label="Move ${name(s)} to the ${other} column" data-tip="To the ${other} column">${icon('move-across')}</button>` : '') +
         `<button type="button" class="btn btn-sm btn-icon" data-sechide="${s}" aria-label="Hide ${name(s)}" data-tip="Hide it">${icon('conceal')}</button>`;
     });
   }
@@ -1897,16 +1932,23 @@ function initSectionLayout({ config, saveUrl, names, note = '', perDevice = fals
   if (perDevice) {
     document.addEventListener('click', (e) => {
       if (!editing) return;
-      const b = e.target.closest('[data-secmove],[data-sechide],[data-secshow],[data-custreset],[data-custdone]');
+      const b = e.target.closest('[data-secmove],[data-secacross],[data-sechide],[data-secshow],[data-custreset],[data-custdone]');
       if (!b || b.disabled) return;
       const st = states[editing];
       if (b.hasAttribute('data-custdone')) { stopArranging(); return; }
-      if (b.hasAttribute('data-custreset')) { states[editing] = { order: config.sections.slice(), hidden: [] }; changed(); return; }
+      if (b.hasAttribute('data-custreset')) { states[editing] = { order: config.sections.slice(), hidden: [], cols: {} }; changed(); return; }
+      if (b.dataset.secacross) {
+        const s = b.dataset.secacross;
+        const to = colOf(s) === 'main' ? 'side' : 'main';
+        if (to === homeCols[s]) delete st.cols[s]; else st.cols[s] = to;
+        changed();
+        return;
+      }
       if (b.dataset.sechide) { st.hidden = st.hidden.concat([b.dataset.sechide]); changed(); return; }
       if (b.dataset.secshow) { st.hidden = st.hidden.filter((x) => x !== b.dataset.secshow); changed(); return; }
       // Up or down past the next card on screen: a hidden card between them is no place to stop.
       const [s, step] = b.dataset.secmove.split('|');
-      const shown = st.order.filter((x) => !st.hidden.includes(x));
+      const shown = peers(st, s, editing === 'phone');
       const other = shown[shown.indexOf(s) + Number(step)];
       if (!other) return;
       const i = st.order.indexOf(s);

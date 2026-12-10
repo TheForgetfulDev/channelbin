@@ -22,6 +22,7 @@ NAVY = {
     '--bg0': '#0a1120', '--bg-side': '#0d1628', '--bg1': '#121c31', '--bg2': '#172340',
     '--bg3': '#1b2a4b', '--border-soft': '#22304f', '--border': '#2c3d63', '--text': '#e8eef9',
     '--text-muted': '#9aa8c3', '--text-faint': '#6f7f9f', '--logo-tile': '#e9eef7',
+    '--on-logo-tile': '#23304a',
     '--tooltip-bg': '#050a14',
     '--accent': '#3b82f6', '--accent-hover': '#5194ff', '--accent-solid': '#2563eb',
     '--accent-text': '#93c5fd', '--on-solid': '#ffffff',

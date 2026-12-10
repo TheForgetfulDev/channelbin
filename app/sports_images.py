@@ -31,6 +31,9 @@ the frame it would otherwise fall back to is landscape as well (dev/changelog/14
   channel's team's, a league's numbered channels' the league's own (SportsLeague.badge_url). Both
   are downloaded while the output's sports icons are on and kept while a team or league row names
   their address, the same as a waiting screen's.
+- **Every stored league's badge is its mark on the Sports pages** (design/standard.md 4.23,
+  dev/changelog/1971), so it is downloaded whatever the output feed is doing, and served to the
+  person's own browser by routes/sports.py::league_badge. ChannelBin ships none of them.
 """
 import hashlib
 import logging
@@ -141,15 +144,24 @@ def _wanting():
             .order_by(RecordingSports.linked_at, RecordingSports.recording_id).all())
 
 
+def league_marks() -> list:
+    """Every stored league's badge address: its mark on the Sports pages, so it is wanted whatever
+    the output feed is doing. One query."""
+    return [u for (u,) in db.session.query(SportsLeague.badge_url).filter(
+        SportsLeague.badge_url.isnot(None)).order_by(SportsLeague.id)]
+
+
 def _badge_urls(cfg: dict, now: datetime) -> list:
-    """The badge addresses a waiting screen or an Up next channel that is on would draw now, and
-    with the output's sports icons on (output_feed.sports_logos_on) the badges its sports channels
-    carry as icons: each team channel's team's and each served league's. [] while the output feed
-    is off: nobody can tune in to any of them then. A few queries, whatever the count."""
+    """The badge addresses a waiting screen or an Up next channel that is on would draw now, with
+    the output's sports icons on (output_feed.sports_logos_on) the badges its sports channels
+    carry as icons (each team channel's team's and each served league's), then every league's mark
+    (league_marks()), last since nothing waits on one. Only the marks while the output feed is
+    off: nobody can tune in to the rest then. A few queries, whatever the count."""
     from .output_feed import feed_config, is_enabled, sports_logos_on
+    marks = league_marks()
     fcfg = feed_config(cfg)
     if not is_enabled(fcfg):
-        return []
+        return marks
     from .sports_feed import screen_team_ids, served_channels
     from .sports_up_next import team_ids as up_next_team_ids
     ids = screen_team_ids(now) | up_next_team_ids(now)
@@ -160,7 +172,7 @@ def _badge_urls(cfg: dict, now: datetime) -> list:
         league_urls = sorted({s.league.badge_url for s in served if s.league.badge_url})
     team_urls = [u for (u,) in db.session.query(SportsTeam.badge_url).filter(
         SportsTeam.tsdb_id.in_(ids), SportsTeam.badge_url.isnot(None)).order_by(SportsTeam.tsdb_id)] if ids else []
-    return team_urls + league_urls
+    return list(dict.fromkeys(team_urls + league_urls + marks))
 
 
 def needed() -> bool:
@@ -376,7 +388,8 @@ def downloaded_names(cfg: dict, urls) -> dict:
 
 
 def badge_file(cfg: dict, name: str):
-    """The output feed's sports icon by its stored name (routes/output_feed.py::sports_logo): its
+    """A badge by its stored name, for the output feed's sports icon (routes/output_feed.py::
+    sports_logo) and a league's mark on the Sports pages (routes/sports.py::league_badge): its
     path when the file is there, '' when the name is a team's or league's badge whose file is
     gone (the worker downloads it again), None when it is no badge at all, which includes a
     recording's poster: the route serves badges and nothing else. A few queries."""

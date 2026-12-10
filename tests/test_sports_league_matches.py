@@ -129,7 +129,7 @@ class GuideColumnTests(LeaguePageCase):
         text = self.page(league.id)
         self.assertIn('On 0 channels', text)
         self.assertIn('All 2 listings removed from it. Open to undo.', text)
-        self.assertRegex(text, r'<button class="sp-onguide" data-act="listings" data-event="%d"' % event_id)
+        self.assertRegex(text, r'<button type="button" class="ev-on" data-act="listings" data-event="%d"' % event_id)
         self.assertNotIn('Not found in your guide', text)
 
     def test_listings_whose_airing_is_not_known_do_not_read_as_replays(self):
@@ -225,11 +225,13 @@ class EventChannelTests(LeaguePageCase):
         return [make_channel(acc, name=f'NEXT | PFL: GULLS @ BEARS | 8K | US: PPV {i}', category_name='US| PPV',
                              hidden=i < hidden) for i in range(n)]
 
-    def test_the_columns_are_venue_and_where_its_on(self):
+    def test_a_row_says_where_it_is_played_and_where_it_is_on(self):
+        # A row's second line is its venue and its Where it's on cell the guide's count
+        # (design/standard.md 4.9, dev/changelog/1971); "On your guide" stays retired.
         league, _, _, _ = seed_league()
         db.session.commit()
         text = self.page(league.id)
-        self.assertIn('<th>Venue</th><th>Where it&rsquo;s on</th>', text)
+        self.assertIn('class="row-check ev-where"', text)
         self.assertNotIn('On your guide', text)
 
     def test_a_game_with_no_listing_says_how_many_event_channels_name_it(self):
@@ -242,7 +244,7 @@ class EventChannelTests(LeaguePageCase):
         text = self.page(league.id)
         # Live leads, and the line says how it was found, never that nothing lists it (dev/changelog/1845).
         self.assertIn('Live on 3 event channels', text)
-        self.assertRegex(text, r'<span class="s tip-plain" data-tip="No listing at its time names it[^"]*almost always '
+        self.assertRegex(text, r'<span class="ev-line tip-plain" data-tip="No listing at its time names it[^"]*almost always '
                                r'live[^"]*">Matched by channel name only</span>')
         self.assertNotIn('No listing in your guide names it', text)
         self.assertRegex(text, r'data-event="%d" data-name="[^"]*" data-names-only="1">Live on 3' % event_id)
@@ -265,7 +267,7 @@ class EventChannelTests(LeaguePageCase):
         db.session.commit()
         text = self.page(league.id)
         self.assertIn('Live on 1 channel', text)
-        self.assertIn('<span class="s">Also named by 2 event channels</span>', text)
+        self.assertIn('<span class="ev-line">Also named by 2 event channels</span>', text)
         self.assertRegex(text, r'data-names-only="0">Live on 1 channel')
 
     def test_hidden_gone_and_wrong_event_channels_are_not_counted(self):
@@ -302,7 +304,7 @@ class EventChannelTests(LeaguePageCase):
         text = self.page(league.id)
         self.assertIn('On 0 event channels', text)
         self.assertIn('All 2 event channels removed from it. Open to undo.', text)
-        self.assertRegex(text, r'<button class="sp-onguide" data-act="listings" data-event="%d"' % event_id)
+        self.assertRegex(text, r'<button type="button" class="ev-on" data-act="listings" data-event="%d"' % event_id)
 
     def test_the_dialog_lists_each_event_channel_with_why_and_no_repeated_clause(self):
         league, (soon_ev, _), _, _ = seed_league()

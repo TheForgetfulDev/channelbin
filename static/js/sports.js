@@ -1,5 +1,5 @@
-/* The Sports Schedules pages (templates/sports.html, sports_league.html, mockup 50,
-   dev/docs/DESIGN-sports-data.md 5 and 11).
+/* The Sports pages (templates/sports.html, sports_league.html, dev/docs/DESIGN-sports-data.md 5
+   and 11; a league's page rebuilt to design/standard.md, dev/changelog/1971).
 
    Add league or team, Change teams, Stop following and Delete league, the listings dialog's Remove,
    and a league's names and categories (mockup 51), then a fresh server render
@@ -16,8 +16,11 @@
   const siteLink = (text = 'TheSportsDB', path = '') =>
     `<a href="${escHtml(BOOT.site + path)}" target="_blank" rel="noopener">${escHtml(text)}</a>`;
 
+  // A league's page swaps card by card, never a column whole, so a card Customize moved to the
+  // other column keeps its place (outerHTML replaces a node where it stands).
   const REGIONS = PAGE
-    ? ['.gd-head', '.gd-statezone', '#sp-sections']
+    ? ['#sp-head', '#sp-notices', '#lp-all', '#lp-tiles', '#sp-stats', '#sp-games', '#sp-setsum', '#sp-autosum',
+       '#sp-guidecheck', '#sp-about', '#sp-settings', '#sp-feed', '#sp-matching', '#sp-updates']
     : ['.page-head', '#sports-body'];
 
   // Swaps run one after another. A timed swap fetched before an action's must never land after
@@ -27,14 +30,14 @@
   const swap = (regions = REGIONS) => {
     swapsPending += 1;
     // A swap redraws the rows, so what the page holds about them is put back on (the sort, a new category's mark).
-    const run = swapQueue.then(() => swapFromServer(regions)).then(applySort).then(markNewCategories);
+    const run = swapQueue.then(() => swapFromServer(regions)).then(afterSwap).then(applySort).then(markNewCategories);
     swapQueue = run.catch(() => {}).finally(() => { swapsPending -= 1; });
     return run;
   };
   const refresh = () => swap().catch(() => window.location.reload());
 
   const dialogOf = (el) => {
-    const holder = el.closest('[data-dialog]') || document.getElementById('sp-actionbar');
+    const holder = el.closest('[data-dialog]') || document.getElementById('sp-head');
     return holder ? JSON.parse(holder.dataset.dialog) : null;
   };
 
@@ -553,7 +556,7 @@
   }
 
   /* ---- Listings on your guide, Remove (app/sports_match.py, mockups 51 and 78) ------------- */
-  const leagueId = () => Number((document.getElementById('sp-actionbar') || {}).dataset.league);
+  const leagueId = () => Number((document.getElementById('sp-head') || {}).dataset.league);
 
   /* A matched channel, which is one provider stream (dev/changelog/1879): its name linking to its
      lead copy's channel page, then a pill per account carrying it, each opening that account's copy. */
@@ -986,8 +989,8 @@
      channels filtered by team first (?feed_q=). Prev and Next are links, so a new tab opens that
      page. A plain click, or the filter, puts the address in the bar and swaps only that card's
      list through the one queue: the timed swap fetches the address, so it keeps the page. */
-  const PAGED = { games: '#sp-upcoming', feed: '#sp-feed-list' };
-  const PAGE_PARAM = { games: 'page', feed: 'feed_page' };
+  const PAGED = { feed: '#sp-feed-list' };
+  const PAGE_PARAM = { feed: 'feed_page' };
   const FILTER_MS = 250;
   let filterTimer = null;
 
@@ -1057,13 +1060,134 @@
      check page; every change ends in the page's own swap from the server. */
   window.onScheduleSaved = () => { refresh(); };
 
+  /* ---- A league's games: the filter chips, Show the remaining, a day's folded games ---------
+     A chip and Show the remaining are links (?scope=, ?games=, ?every=), so a new tab opens that
+     list. A plain click puts the address in the bar and swaps, through the one queue, the cards
+     that read it: the games, the big numbers (Your teams or All changes what they count) and the
+     automatic checks' card (it reads the games shown). The timed swap fetches the address, so it
+     keeps the list. A day opened by hand stays open across a swap. */
+  const openDays = new Set();
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('a[data-games-link]');
+    if (link && !wantsNewTab(e)) {
+      e.preventDefault();
+      window.history.replaceState(null, '', link.href);
+      swap(['#sp-stats', '#sp-games', '#sp-autosum'])
+        .then(() => toCardTop('#sp-games .ev-list, #sp-games .empty-state')).catch(() => window.location.reload());
+      return;
+    }
+    const fold = e.target.closest('[data-openday]');
+    if (fold) {
+      openDays.add(fold.dataset.openday);
+      const day = fold.closest('.ev-day');
+      if (day) day.classList.remove('folded');
+    }
+  });
+  const reopenDays = () => document.querySelectorAll('.ev-day.folded').forEach((d) => {
+    if (openDays.has(d.dataset.day)) d.classList.remove('folded');
+  });
+
+  /* ---- Basic and Advanced on a league's Settings tab (design/standard.md 4.14) -------------- */
+  function drawTierBar() {
+    const card = document.getElementById('sp-settings');
+    const bar = document.getElementById('sp-tierbar');
+    if (!card || !bar) return;
+    const nAdv = card.querySelectorAll('.frow[data-tier="advanced"]').length;
+    bar.outerHTML = settingsTierBar(card.dataset.view, nAdv).replace('class="set-note"', 'class="set-note" id="sp-tierbar"');
+  }
+  document.addEventListener('click', (e) => {
+    const tier = e.target.closest('#sp-settings [data-tier-set]');
+    if (!tier) return;
+    const card = document.getElementById('sp-settings');
+    card.dataset.view = tier.dataset.tierSet === 'advanced' ? 'advanced' : 'basic';
+    drawTierBar();
+    jsonFetch(`/api/user-prefs/${card.dataset.tierPref}`, { method: 'POST', body: JSON.stringify({ value: card.dataset.view }) })
+      .catch(() => showToast('Could not keep that view for next time.', { type: 'error' }));
+  });
+
+  /* ---- The league picker (design/standard.md 4.24) -------------------------------------------
+     Drawn in the person's order; the sort button reorders the tiles in place and keeps the order
+     for every Sports view. */
+  const picker = document.getElementById('sp-picker');
+  const pickerSort = picker ? createSortMenu({
+    btnEl: document.getElementById('lp-sort-btn'), menuEl: document.getElementById('lp-sort-menu'),
+    keys: JSON.parse(picker.dataset.sortKeys), state: { k: picker.dataset.sortK, dir: Number(picker.dataset.sortDir) },
+    onChange: (st) => {
+      closeMenus();
+      sortTiles();
+      jsonFetch('/api/user-prefs/sports_league_sort', { method: 'POST', body: JSON.stringify({ value: st }) })
+        .catch(() => showToast('Could not keep that order for next time.', { type: 'error' }));
+    },
+  }) : null;
+  const TILE_NUMERIC = new Set(['count', 'status', 'updated']);
+  function sortTiles() {
+    const host = document.getElementById('lp-tiles');
+    if (!host || !pickerSort) return;
+    const { k, dir } = pickerSort.get();
+    sortChildren(host, '.lp-tile', (el) => (TILE_NUMERIC.has(k) ? Number(el.dataset[k]) : el.dataset[k]), dir > 0 ? 'asc' : 'desc');
+  }
+
+  // What a swap blew away: the picker's order, the days opened by hand, the Settings tab's view
+  // switch, the Customize strip on each card, and the Games tab's count (the strip is never
+  // swapped, so its click handling stays wired).
+  function afterSwap(doc) {
+    if (!PAGE) return;
+    sortTiles();
+    reopenDays();
+    drawTierBar();
+    if (sectionLayout) sectionLayout.redraw();
+    const fresh = doc && doc.querySelector('#sp-tabs [data-tab="games"]');
+    const tab = document.querySelector('#sp-tabs [data-tab="games"]');
+    if (fresh && tab) tab.innerHTML = fresh.innerHTML;
+  }
+
   /* ---- Wiring ---------------------------------------------------------------------------- */
+  // Customize this page arranges the Games tab's cards, a desktop and a phone each their own, and
+  // a desktop's in two columns (design/standard.md 4.4).
   const sectionLayout = PAGE ? initSectionLayout({
-    config: { sections: PAGE.sections, sectionPref: PAGE.sectionPref },
+    config: { sections: PAGE.sections, sectionCols: PAGE.sectionCols, sectionPref: PAGE.sectionPref,
+      sectionPrefPhone: PAGE.sectionPrefPhone },
     saveUrl: `/api/user-prefs/${PAGE.sectionsPrefKey}`,
     names: PAGE.sectionNames,
-    note: 'The title, status bar and warning banners always show. The same layout applies to every league.',
+    perDevice: true,
+    barBefore: document.getElementById('sp-layout'),
   }) : null;
+
+  // The tabs (design/standard.md 4.5): each its own address (?tab=), the back button going to the
+  // one before. A tab not on screen is hidden, never torn down.
+  const tabStrip = document.getElementById('sp-tabs');
+  if (tabStrip) {
+    initTabs(tabStrip, {
+      param: 'tab',
+      onSelect: (id) => {
+        document.querySelectorAll('[data-tab-panel]').forEach((p) => { p.hidden = p.dataset.tabPanel !== id; });
+        // Customize arranges the Games tab's cards, so it shows on that tab alone.
+        const cust = document.getElementById('sp-customize');
+        if (cust) cust.hidden = id !== 'games';
+        if (id !== 'games' && sectionLayout) sectionLayout.close();
+      },
+    });
+  }
+  // A card's link to another tab. One naming a block of the Settings list (data-set-focus) opens
+  // it lit a moment, and opens Advanced for this visit, without keeping it, when the block is
+  // one Basic does not show.
+  document.addEventListener('click', (e) => {
+    const go = e.target.closest('[data-tab-go]');
+    if (!go || wantsNewTab(e) || !tabStrip || !tabStrip.tabsSelect) return;
+    e.preventDefault();
+    tabStrip.tabsSelect(go.dataset.tabGo, false);
+    const block = go.dataset.setFocus && document.getElementById(go.dataset.setFocus);
+    const card = document.getElementById('sp-settings');
+    if (!block || !card) { window.scrollTo(0, 0); return; }
+    if (block.dataset.tier === 'advanced' && card.dataset.view !== 'advanced') {
+      card.dataset.view = 'advanced';
+      drawTierBar();
+    }
+    block.classList.add('hi');
+    if (block.scrollIntoView) block.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    setTimeout(() => block.classList.remove('hi'), 2400);
+  });
+  drawTierBar();
 
   bindNavClicks(document, (e) => {
     const row = e.target.closest('.sp-list .row[data-href]');
@@ -1071,7 +1195,7 @@
   });
 
   document.addEventListener('click', (e) => {
-    if (e.target.closest('#sp-add')) { openAdd(); return; }
+    if (e.target.closest('#sp-add, [data-act="add-league"]')) { openAdd(); return; }
     const cell = e.target.closest('#sp-head [data-sort]');
     if (cell) { sortBy(cell.dataset.sort); return; }
     const field = e.target.closest('[data-sortfield]');

@@ -58,17 +58,41 @@ RESULTS = {
     SPORTS_FETCH_CAPPED: ('b-warn', f'Cut at {ROUND_ROW_CAP}'),
     SPORTS_FETCH_CAPPED_PAST: ('b-warn', f'Cut at {ROUND_ROW_CAP}'),
 }
-SECTIONS = ('about', 'times', 'autocheck', 'upcoming', 'feed', 'matching', 'updates')
-SECTION_NAMES = {'about': 'This league', 'times': 'Game time settings', 'autocheck': 'Automatic health checks',
-                 'upcoming': 'Upcoming games',
-                 'feed': 'On your IPTV output',
-                 'matching': 'Matching your guide',
-                 'updates': 'Schedule updates'}
-SECTIONS_PREF_KEY = 'sports_league_sections'
 #: The latest queue rows Schedule updates shows. Team lookups only show when one has a problem.
 UPDATES_SHOWN = 12
 SCOPE_FOLLOWED = 'followed'
 SCOPE_ALL = 'all'
+#: A league page's games filter (design/standard.md 4.12's chips): every game, the ones your guide
+#: lists or an event channel names, and the rest.
+GAMES_ALL = 'all'
+GAMES_IN = 'in'
+GAMES_OUT = 'out'
+GAMES_FILTERS = (GAMES_ALL, GAMES_IN, GAMES_OUT)
+#: A league page's tabs (design/standard.md 3.2), each its own address through ?tab=.
+TAB_GAMES = 'games'
+TAB_TEAMS = 'teams'
+TAB_SETTINGS = 'settings'
+TAB_MATCHING = 'matching'
+TAB_LOG = 'log'
+TABS = (TAB_GAMES, TAB_TEAMS, TAB_SETTINGS, TAB_MATCHING, TAB_LOG)
+#: The cards of a league's Games tab a person arranges (design/standard.md 4.4), with the column
+#: each starts in: the big numbers across the top, the games, then the side column.
+LAYOUT = ('stats', 'games', 'setsum', 'autocheck', 'guidecheck', 'about')
+LAYOUT_COLS = {'stats': 'top', 'games': 'main', 'setsum': 'side', 'autocheck': 'side',
+               'guidecheck': 'side', 'about': 'side'}
+LAYOUT_PREF_KEY = 'sports_league_layout'
+
+
+def layout_columns(pref) -> dict:
+    """Each Games-tab card's column on a desktop: its home, or the one the person moved it to,
+    read as util.js::initSectionLayout reads `cols`, so the page is drawn where it stays and
+    never moves a card after it opens. `pref` is the stored layout, user-written JSON."""
+    saved = pref.get('cols') if isinstance(pref, dict) else None
+    saved = saved if isinstance(saved, dict) else {}
+    return {k: (saved[k] if home in ('main', 'side') and saved.get(k) in ('main', 'side') else home)
+            for k, home in LAYOUT_COLS.items()}
+#: Which view of a league's Settings tab is open, kept for that page alone (design/standard.md 4.14).
+SETTINGS_VIEW_PREF = 'sports_league_settings_view'
 
 #: Why a league with a follow has no game to show, by its status. A refusal must not read as "no games".
 #: `{many}` is the league's noun.
@@ -411,6 +435,112 @@ def _sort_key(event) -> str:
     return (event.start_at or datetime.combine(event.local_date, datetime.min.time())).strftime('%Y%m%d%H%M')
 
 
+# ---------------------------------------------------------------------------
+# The league mark and the league picker (design/standard.md 4.23, 4.24, dev/changelog/1971)
+# ---------------------------------------------------------------------------
+
+#: A league's sport, as TheSportsDB names it, to the icon its mark shows with no badge
+#: (design/standard.md 7). A sport not here is `sport-other` until it gets its own.
+SPORT_ICONS = {'American Football': 'sport-american-football', 'Ice Hockey': 'sport-ice-hockey',
+               'Basketball': 'sport-basketball', 'Motorsport': 'sport-motorsport'}
+#: A league's status as the dot on its picker tile: the ones a person should look at. Every
+#: status is named; the rest have no dot.
+STATUS_DOTS = {STATUS_FAILED: 'bad', STATUS_SLOW: 'warn', STATUS_LOOK: 'warn', STATUS_FILLING: '',
+               STATUS_OK: '', STATUS_OFF: ''}
+#: How far ahead a picker tile counts a league's events.
+PICKER_DAYS = 7
+
+
+def league_marks(leagues, cfg) -> dict:
+    """{league id: {'src', 'icon', 'name'}}: a league's badge as this install serves it
+    (routes/sports.py::league_badge), '' until the image worker has downloaded it, and its sport's
+    icon, which stands in for a badge that is missing or fails to load. One query."""
+    from flask import url_for
+    from .sports_images import downloaded_names
+    names = downloaded_names(cfg, [lg.badge_url for lg in leagues])
+    return {lg.id: {'src': url_for('sports.league_badge', name=names[lg.badge_url]) if lg.badge_url in names else '',
+                    'icon': SPORT_ICONS.get(lg.sport, 'sport-other'), 'name': lg.name}
+            for lg in leagues}
+
+
+def picker_context(current_id, cfg, now, tz) -> dict:
+    """The league picker on every Sports view (design/standard.md 4.24): every stored league with
+    its mark, what it has this week, its status as a dot when it needs a look, and what each sort
+    key reads. `current_id` is the league on screen, None on the Sports page. A fixed number of
+    queries."""
+    from flask import url_for
+    settings = _settings()
+    leagues = SportsLeague.query.order_by(SportsLeague.name).all()
+    fetches, follows, missing, _teams = _load_all()
+    upcoming = _group([e for e in _upcoming_query(now, settings, tz).all() if still_ahead(e, now, tz)],
+                      lambda e: e.league_id)
+    marks = league_marks(leagues, cfg)
+    week_end = now + timedelta(days=PICKER_DAYS)
+    tiles = []
+    for league in leagues:
+        lfollows = follows.get(league.id, [])
+        status = league_status(lfollows, fetches.get(league.id, []), missing.get(league.id, 0))
+        _badge, label, _edge, rank, tip = STATUSES[status]
+        mine = [e for e in upcoming.get(league.id, []) if _is_followed(e, lfollows)] if lfollows else []
+        one, many = _noun(league, mine)
+        week = sum(1 for e in mine if (e.start_at or datetime.combine(e.local_date, time.min)) < week_end)
+        first = mine[0] if mine else None
+        if not lfollows:
+            when = 'Not followed'
+        elif week:
+            when = f'{week} this week'
+        elif first is not None:
+            when = f'Next {event_when(first, now, tz, False)[0]}'
+        else:
+            when = 'No dates yet'
+        updated = _last_updated(fetches.get(league.id, []))
+        tiles.append({
+            'id': league.id, 'name': league.name, 'mark': marks[league.id], 'when': when, 'week': week,
+            'url': url_for('sports.league_page', league_id=league.id), 'on': league.id == current_id,
+            'followed': bool(lfollows), 'dot': STATUS_DOTS[status], 'label': label,
+            'tip': f'{league.name}\n{tip}' if STATUS_DOTS[status] else
+                   f'{league.name}\n{league.sport or "Sport not listed"}'
+                   + (f', {league.current_season} season' if league.current_season else '')
+                   + (f'. {counted(len(mine), "upcoming " + one, "upcoming " + many)}.' if lfollows else '. Not followed.'),
+            'sort': {'next': _sort_key(first), 'name': league.name.casefold(), 'count': len(mine),
+                     'status': rank, 'updated': int((now - updated).total_seconds()) if updated else 10 ** 9},
+        })
+    order = _picker_sort()
+    # Drawn in the person's order, so the page never opens in one order and jumps to another.
+    tiles.sort(key=lambda t: t['sort']['name'])
+    tiles.sort(key=lambda t: t['sort'][order['k']], reverse=order['dir'] < 0)
+    key = next(k for k in PICKER_SORT_KEYS if k['k'] == order['k'])
+    return {'tiles': tiles, 'week_total': sum(t['week'] for t in tiles), 'current': current_id, 'sort': order,
+            'sort_keys': PICKER_SORT_KEYS, 'sort_words': f"{key['label']}, {key['up'] if order['dir'] > 0 else key['down']}"}
+
+
+#: The picker's sort keys (design/standard.md 4.15): sort-menu.js's {k, label, start, up, down},
+#: `up` the words for the key read ascending. The picker's one list of them, handed to the page.
+PICKER_SORT_KEYS = [
+    {'k': 'next', 'label': 'Next event', 'start': 1, 'up': 'soonest first', 'down': 'latest first'},
+    {'k': 'name', 'label': 'League', 'start': 1, 'up': 'A to Z', 'down': 'Z to A'},
+    {'k': 'count', 'label': 'Upcoming', 'start': -1, 'up': 'fewest first', 'down': 'most first'},
+    {'k': 'status', 'label': 'Status', 'start': 1, 'up': 'needing a look first', 'down': 'up to date first'},
+    {'k': 'updated', 'label': 'Updated', 'start': 1, 'up': 'newest first', 'down': 'oldest first'},
+]
+PICKER_SORTS = {key['k']: key['start'] for key in PICKER_SORT_KEYS}
+PICKER_SORT_PREF = 'sports_league_sort'
+
+
+def _picker_sort() -> dict:
+    """The picker's order as the person last left it ({k, dir}), soonest first until then. It is
+    user-written JSON, so a shape it does not know is the default. One query."""
+    from .database import UserPref
+    pref = db.session.get(UserPref, PICKER_SORT_PREF)
+    try:
+        got = json.loads(pref.value) if pref and pref.value else None
+    except ValueError:
+        got = None
+    if isinstance(got, dict) and got.get('k') in PICKER_SORTS and got.get('dir') in (1, -1):
+        return {'k': got['k'], 'dir': got['dir']}
+    return {'k': 'next', 'dir': 1}
+
+
 def _dialog(league, follows, teams, events, settings, rules=(), one='game', many='games') -> dict:
     """What the row's dialogs act on, read from the row itself so it is never older than the page.
     `rules` names the auto-record rules that name the league, so Delete league says it cannot before
@@ -743,9 +873,12 @@ def _feed_page(feed: dict, league, q: str, page: int, link) -> dict:
             'pager': _pager(page, len(pages), here[0]['name'], here[-1]['name'], lambda n: link(feed_page=n)) if here else None}
 
 
-def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, page: int = 1, feed_page: int = 1, feed_q: str = ''):
-    """The league page. `page` and `feed_page` pick the page of Upcoming games and of On your IPTV
-    output, `feed_q` filters the latter by team; every link the page draws keeps the other card's."""
+def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES_ALL, every: bool = False,
+                 feed_page: int = 1, feed_q: str = '', tab: str = TAB_GAMES):
+    """The league page. `games` filters its games (all, in your guide, not in it), `every` shows the
+    rest of them past the first page's worth of days (design/standard.md 4.8: never numbered
+    pages), `feed_page` picks the page of On your IPTV output and `feed_q` filters it by team;
+    every link the page draws keeps the others'."""
     from flask import url_for
     from . import sports_feed
     league = db.session.get(SportsLeague, league_id)
@@ -777,17 +910,29 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, page: int = 1, fee
     feed_q = (feed_q or '').strip()[:FEED_FILTER_MAX]
     rules = Rules(cfg)
     rule = rules.of(league.tsdb_id)
-    paged = day_pages([(_game_row(e, rule, now, tz, h24), e) for e in shown], lambda pair: pair[0]['day'])
-    page = _clamp(page, len(paged))
-    here = paged[page - 1]
-    where = {'scope': scope, 'page': page, 'feed_page': feed_page or 1, 'feed_q': feed_q}
+    games = games if games in GAMES_FILTERS else GAMES_ALL
+    tab = tab if tab in TABS else TAB_GAMES
+    counts = sports_match.game_counts([e.id for e in all_events], now)
+    named = sports_match.name_counts([e.id for e in shown])
+    in_guide = {e.id for e in shown if (counts.get(e.id) or {}).get('channels') or (named.get(e.id) or {}).get('channels')}
+    picked = [e for e in shown if games == GAMES_ALL or (e.id in in_guide) == (games == GAMES_IN)]
+    paged = day_pages([(_game_row(e, rule, now, tz, h24), e) for e in picked], lambda pair: pair[0]['day'])
+    here = [pair for pg in paged for pair in pg] if every else paged[0]
+    where = {'scope': scope, 'games': games, 'every': every, 'feed_page': feed_page or 1, 'feed_q': feed_q}
 
     def link(**over):
         s = {**where, **over}
         args = {'scope': SCOPE_ALL} if s['scope'] == SCOPE_ALL else {}
-        args.update({k: s[k] for k in ('page', 'feed_page') if s[k] > 1})
+        if s['games'] != GAMES_ALL:
+            args['games'] = s['games']
+        if s['every']:
+            args['every'] = 1
+        if s['feed_page'] > 1:
+            args['feed_page'] = s['feed_page']
         if s['feed_q']:
             args['feed_q'] = s['feed_q']
+        if s.get('tab', TAB_GAMES) != TAB_GAMES:
+            args['tab'] = s['tab']
         return url_for('sports.league_page', league_id=league.id, **args)
 
     updated = _last_updated(fetches)
@@ -814,39 +959,49 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, page: int = 1, fee
     next_update = _next_update(fetches, now, tz, h24) if follows else 'None'
     state = db.session.get(SportsState, 1)
     checked_at = state.last_match_at if state is not None else None
-    counts = sports_match.game_counts([e.id for e in all_events], now)
-    names = sports_match.name_counts([e.id for _row, e in here])
     if follows:
         message = (f'Updated {ago(updated, now)}. Next update: {next_update.lower()}.' if updated
                    else f'Not updated yet. Next update: {next_update.lower()}.')
     else:
         message = f'Last updated {ago(updated, now)}.' if updated else f'Not checking for {many}.'
     feed = sports_feed.card_context(league, follows, teams, all_events, cfg)
-    feed.update(_feed_page(feed, league, feed_q, feed_page, link))
+    feed.update(_feed_page(feed, league, feed_q, feed_page, lambda **over: link(tab=TAB_TEAMS, **over)))
     where['feed_page'] = feed['page']
     from .game_auto_check import card as auto_card
     auto = auto_card(league, rule, follows, teams, [e for _row, e in here], cfg, now, one, many)
-    games = _enrich_games([row for row, _e in here], [e for _row, e in here], counts, names, checked_at,
-                          cfg, now, tz, h24, league=league, one=one)
-    for g, (_row, e) in zip(games, here):
+    rows = _enrich_games([row for row, _e in here], [e for _row, e in here], counts, named, checked_at,
+                         cfg, now, tz, h24, league=league, one=one)
+    for g, (_row, e) in zip(rows, here):
         g['auto'] = auto['lines'].get(e.id, '')
+        g['in_guide'] = e.id in in_guide
+    next_game = next((e for e in mine if still_ahead(e, now, tz)), None) if person else None
+    times = times_card(league, one, many, rules, settings['history_keep_days'],
+                       min((f.created_at for f in follows if f.created_at), default=None), now, h24)
+    marks = league_marks([league], cfg)
     return {
-        'league': league, 'status': status, 'badge': badge, 'label': label, 'tip': tip, 'lead': f'{lead} {", ".join(bits)}.' if bits else lead,
+        'league': league, 'status': status, 'badge': badge, 'label': label, 'tip': tip,
+        'lede': ' · '.join(bits + [lead.rstrip('.')] + ([f'updated {ago(updated, now)}'] if updated else [])),
         'added': format_local(league.created_at, 'date', tz=tz, h24=h24), 'message': message, 'followed': bool(person),
         'notices': _notices(league, status, fetches, missing_events, one, many, stored, settings['history_keep_days'], now, tz,
                             rounds=rounds, teams=teams,
                             line=queue_line(now) if status == STATUS_FILLING else None),
         'no_games_note': _no_games_note(status, settings['horizon_days']),
-        'games': games, 'auto': auto,
-        'games_total': len(shown),
-        'games_pager': _pager(page, len(paged), here[0][0]['day'], here[-1][0]['day'],
-                              lambda n: link(page=n)) if here else None,
-        'scope_urls': {SCOPE_FOLLOWED: link(scope=SCOPE_FOLLOWED, page=1), SCOPE_ALL: link(scope=SCOPE_ALL, page=1)},
+        'games': rows, 'auto': auto, 'days': _day_bands(rows, games == GAMES_ALL),
+        'games_total': len(shown), 'games_filter': games,
+        'games_rest': len(picked) - len(here), 'every_url': link(every=True),
+        'filter_chips': [(GAMES_ALL, 'All', len(shown), link(games=GAMES_ALL, every=False)),
+                         (GAMES_IN, 'In your guide', len(in_guide), link(games=GAMES_IN, every=False)),
+                         (GAMES_OUT, 'Not in your guide', len(shown) - len(in_guide), link(games=GAMES_OUT, every=False))],
+        'scope_urls': {SCOPE_FOLLOWED: link(scope=SCOPE_FOLLOWED, every=False), SCOPE_ALL: link(scope=SCOPE_ALL, every=False)},
+        'tab': tab, 'tab_urls': {t: link(tab=t) for t in TABS},
+        'mark': marks[league.id], 'next_game': next_game, 'picker': picker_context(league.id, cfg, now, tz),
+        'next_carrying': bool(next_game is not None and (counts.get(next_game.id) or {}).get('carrying')),
+        'stats': _league_stats(league, shown, in_guide, next_game or (shown[0] if shown else None), rule, one, many, now, tz, h24),
+        'basic_rules': _basic_rules(times, one),
         'one': one, 'many': many, 'a_one': sports_words.a(one), 'teamed': sports_words.teamed(league.sport),
         'a_teamed': sports_words.a(sports_words.teamed(league.sport)),
         'trust': _trust_text(league), 'upcoming_note': _upcoming_note(league, many, settings['horizon_days']),
-        'times': times_card(league, one, many, rules, settings['history_keep_days'],
-                            min((f.created_at for f in follows if f.created_at), default=None), now, h24),
+        'times': times,
         'match_note': _match_note(state, sum(1 for e in all_events if (counts.get(e.id) or {}).get('channels')),
                                   len(all_events), one, many, now, tz, h24),
         'match_waiting': bool(state and (state.match_note or '').startswith(('Waiting', 'The last run'))),
@@ -863,7 +1018,8 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, page: int = 1, fee
         'rule_follows': rule_follows,
         'feed': feed,
         'can_change_teams': _can_change_teams(person, all_events),
-        'section_names': {**SECTION_NAMES, 'upcoming': f'Upcoming {many}', 'times': f'{one.capitalize()} time settings'},
+        'layout_names': {'stats': 'Big numbers', 'games': many.capitalize(), 'setsum': 'Settings',
+                         'autocheck': 'Automatic health checks', 'guidecheck': 'Last guide check', 'about': 'This league'},
         'league_url': f'https://www.thesportsdb.com/league/{league.tsdb_id}',
     }
 
@@ -911,6 +1067,59 @@ def _trust_text(league) -> tuple:
     if sample < sports_match.TRUST_MIN_SAMPLE:
         return text, 'Too few checked yet to rely on'
     return text, 'Not enough to rely on'
+
+
+def _quiet(row) -> bool:
+    """A game a day may fold away (design/standard.md 4.8): not in your guide, and with nothing
+    else to say. A recording, a failed one, a check running or an early broadcast is never
+    folded, whatever the guide found (CLAUDE.md, principle 1)."""
+    return not (row['in_guide'] or row.get('held') or row.get('replay_held') or row.get('failed')
+                or row.get('checking') or (row.get('live') or {}).get('on'))
+
+
+def _day_bands(rows, fold: bool) -> list:
+    """A league's games as a band a day (design/standard.md 4.8): [{'day', 'rows', 'listed'}].
+    With `fold`, a day that has games in your guide folds its quiet ones (_quiet()) into one line
+    (`folded`, their names), which the page opens on a click; each row says whether it folds."""
+    days = []
+    for row in rows:
+        if not days or days[-1]['day'] != row['day']:
+            days.append({'day': row['day'], 'rows': [], 'listed': 0})
+        days[-1]['rows'].append(row)
+        days[-1]['listed'] += 1 if row['in_guide'] else 0
+    for d in days:
+        quiet = [r for r in d['rows'] if _quiet(r)] if fold and d['listed'] else []
+        ids = {id(r) for r in quiet}
+        for r in d['rows']:
+            r['folds'] = id(r) in ids
+        d['folded'] = [r['game'] for r in quiet]
+    return days
+
+
+def _league_stats(league, shown, in_guide, nxt, rule, one, many, now, tz, h24) -> list:
+    """The Games tab's big numbers (design/standard.md 4.6): upcoming, in your guide, start times
+    matched and the next one, each a number the app produced. (icon, tile, value, small, label,
+    line under it)."""
+    sample, agreed = league.trust_sample or 0, league.trust_agreed or 0
+    out = [('airings', 'blue', str(len(shown)), '', f'Upcoming {many}', 'From TheSportsDB'),
+           ('nav-guide', 'green', str(len(in_guide)), '', 'In your guide',
+            f'{len(shown) - len(in_guide)} appear when your provider lists them' if len(shown) > len(in_guide)
+            else f'Every upcoming {one}' if shown else f'No {many} to find yet'),
+           ('time', 'violet', f'{agreed}/{sample}' if sample else '-', '', 'Start times matched',
+            'TheSportsDB against your guide' if sample else 'Not measured yet')]
+    if nxt is not None:
+        day, clock = event_when(nxt, now, tz, h24)
+        out.append(('play', 'amber', clock or day, day if clock else '', f'Next {one}', _game_row(nxt, rule, now, tz, h24)['game']))
+    return out
+
+
+def _basic_rules(t, one) -> list:
+    """The Games tab's Settings card: the league's basic settings as (name, what it is set to), the
+    rows the Settings tab shows in Basic (design/standard.md 4.14)."""
+    rule = t['rule']
+    return [('Go by', t['labels'][rule.go_by]),
+            ('Check channels before', t['check_labels'][rule.check_games]),
+            ('Recording quality', t['quality_labels'][rule.quality('record')])]
 
 
 def _record_notice(league, one, many, keep_days, followed_since, now) -> dict:

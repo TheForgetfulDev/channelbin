@@ -1,0 +1,95 @@
+{#- The parts of the Sports pages (design/standard.md 4.23, 4.24, dev/changelog/1971): the league
+    picker and an event's row, drawn the same wherever they appear. static/js/sports.js swaps
+    them from the server, so these are their one renderer. -#}
+{% from '_macros.html' import league_mark, preview_btn %}
+{% from '_game_summary.html' import game_summary with context %}
+{% from '_game_record.html' import game_record_controls %}
+
+{#- The league picker (4.24): every stored league by its mark, what it has this week, and Follow a
+    league at its end. A list down the left on a desktop, floating as the page scrolls; every
+    league at once on a phone. The order is the sort button's (sports.js), soonest first to
+    start; each tile carries what every key reads. -#}
+{% macro league_picker(p) -%}
+<nav class="league-picker" id="sp-picker" aria-label="Leagues" data-sort-k="{{ p.sort.k }}" data-sort-dir="{{ p.sort.dir }}" data-sort-keys="{{ p.sort_keys | tojson | forceescape }}">
+  <div class="lp-head"><span class="lp-title">Leagues</span>
+    <span class="menu-wrap"><button type="button" class="btn btn-sm sort-btn lp-sort" id="lp-sort-btn" data-menu aria-label="Sort: {{ p.sort_words }}">{{ icon('sort-asc' if p.sort.dir > 0 else 'sort-desc') }} {{ p.sort_words }} {{ icon('dropdown') }}</button>
+    <div class="menu" id="lp-sort-menu"></div></span>
+  </div>
+  <a class="lp-tile{{ ' on' if not p.current else '' }}" id="lp-all" href="{{ url_for('sports.sports_page') }}"{% if not p.current %} aria-current="page"{% endif %}>
+    <span class="logo-tile league lp-every" aria-hidden="true">{{ icon('nav-sports') }}</span>
+    <span class="lp-t"><span class="lp-n">Every league</span><small>{{ p.week_total }} this week</small></span></a>
+  <div class="lp-tiles" id="lp-tiles">
+  {%- for t in p.tiles %}
+    <a class="lp-tile tip-plain{{ ' on' if t.on else '' }}{{ ' off' if not t.followed else '' }}" href="{{ t.url }}" data-tip="{{ t.tip }}"{% if t.on %} aria-current="page"{% endif %}
+       data-next="{{ t.sort.next }}" data-name="{{ t.sort.name }}" data-count="{{ t.sort.count }}" data-status="{{ t.sort.status }}" data-updated="{{ t.sort.updated }}">
+      {{ league_mark(t.mark) }}<span class="lp-t"><span class="lp-n">{{ t.name }}</span><small>{{ t.when }}</small></span>
+      {%- if t.dot %}<span class="lp-dot {{ t.dot }}" aria-label="{{ t.label }}"></span>{% endif %}</a>
+  {%- endfor %}
+  </div>
+  <button type="button" class="lp-tile lp-add" data-act="add-league">{{ icon('add') }}<span class="lp-t"><span class="lp-n">Follow a league</span></span></button>
+</nav>
+{%- endmacro %}
+
+{#- One event's row (4.9): when, the event and where it is played, where it is on with the score
+    and check bar, then Record and its menu. `lg` is the league's mark on a list of several
+    leagues, none on a league's own page. Every fact today's row showed is on one of its lines. -#}
+{% macro event_row(g, one, lg=none) -%}
+{%- set cn_why = '' if g.guide.open else g.guide.text ~ ', so there is no channel to show.' %}
+{%- set gk_why = '' if g.guide.open else g.guide.text ~ ', so there are no channels to check yet.' %}
+{%- set mg_why = '' if g.guide.carrying else 'Nothing carries this ' ~ one ~ ' live, so there are no channels to put in a group.' %}
+<div class="band-row ev-row{{ ' ev-out' if g.folds else '' }}" data-event="{{ g.id }}">
+  <div class="row-lead ev-when">
+    {%- if g.time %}<span class="ev-time">{{ g.time }}</span>{% else %}<span class="ev-notime">Time not listed</span>{% endif %}
+    {%- if g.guide_time %}<span class="ev-guide-time tip-plain" data-tip="Your guide lists it at {{ g.guide_time }}, not TheSportsDB's {{ g.time }}.">{{ g.guide_time }} in guide</span>{% endif -%}
+  </div>
+  <div class="row-main">
+    <div class="row-name">{% if lg %}{{ league_mark(lg, 'sm') }}{% endif %}{{ g.game }}</div>
+    {%- if g.where %}<div class="row-sub">{{ g.where }}</div>{% endif %}
+    {%- for n in g.notes %}<div class="row-note warn">{{ n }}</div>{% endfor %}
+    {%- set h = g.held or g.replay_held or g.failed %}
+    {%- if h %}<div class="row-note"><span class="badge {{ h.badge }}">{% if h.pulse %}<span class="pulse"></span>{% elif h.mark %}{{ icon('record') }}{% endif %}{{ h.text }}</span><span>{{ h.sub }}</span></div>{% endif %}
+    {%- if g.checking %}<div class="row-note"><a class="badge b-running tip-plain" href="{{ url_for('sports.game_check_page', event_id=g.id) }}" data-tip="Checking channels.&#10;A health check of this {{ one }}'s channels is running. Open its page to follow it or stop it."><span class="pulse"></span>Checking channels</a><span>{{ g.checking.done }} of up to {{ g.checking.total }} checked</span></div>{% endif %}
+    {%- if g.live and g.live.on %}<div class="row-note">Broadcasting early until {{ g.live.until }}, on {{ g.live.channels | join(', ') }}</div>{% endif %}
+    {%- if g.auto %}<div class="row-note" data-ac-line="{{ g.id }}">{{ g.auto }}</div>{% endif %}
+  </div>
+  <div class="row-check ev-where">
+    {%- if g.guide.open %}<button type="button" class="ev-on" data-act="listings" data-event="{{ g.id }}" data-name="{{ g.game }}" data-names-only="{{ 1 if g.guide.names_only else 0 }}">{{ g.guide.text }}</button>
+    {%- else %}<span class="ev-none">{{ g.guide.text }}</span>{% endif %}
+    {%- if g.guide_time %}<span class="ev-line warn">At {{ g.guide_time }} in your guide, not TheSportsDB's {{ g.time }}</span>
+    {%- elif g.guide.sub %}<span class="ev-line{{ ' tip-plain' if g.guide.sub_tip else '' }}"{% if g.guide.sub_tip %} data-tip="{{ g.guide.sub_tip }}"{% endif %}>{{ g.guide.sub }}</span>{% endif %}
+    {%- if g.guide.also %}<span class="ev-line{{ ' tip-plain' if g.guide.also_tip else '' }}"{% if g.guide.also_tip %} data-tip="{{ g.guide.also_tip }}"{% endif %}>{{ g.guide.also }}</span>{% endif %}
+    {{- game_summary(g.summary) -}}
+  </div>
+  <div class="row-acts">
+    {{- game_record_controls(g, one) -}}
+    <span class="menu-wrap"><button class="btn btn-sm btn-icon row-menu" data-menu aria-label="More for {{ g.game }}">{{ icon('more') }}</button>
+    <div class="menu pop-left">
+      {% if g.search and g.search.url %}<a class="menu-item" href="{{ g.search.url }}">Search programs {{ icon('forward') }}</a>{% elif g.search %}<button class="menu-item disabled" data-act="search-why" data-why="{{ g.search.why }}" aria-disabled="true">Search programs</button>{% endif %}
+      {% if g.replay_held %}<a class="menu-item" href="{{ g.replay_held.url }}">Replay recording {{ icon('forward') }}</a>{% endif %}
+      {% if g.failed %}<a class="menu-item" href="{{ g.failed.url }}">{{ g.failed.link }} {{ icon('forward') }}</a>{% endif %}
+      {% if g.search %}<div class="sep"></div>{% endif %}
+      <button class="menu-item" data-act="listings" data-event="{{ g.id }}" data-name="{{ g.game }}" data-names-only="{{ 1 if g.guide.names_only else 0 }}"{{ ' disabled' if not g.guide.open else '' }}>{{ 'Event channels naming it' if g.guide.names_only else 'Listings on your guide' }}</button>
+      <button class="menu-item{{ ' disabled' if cn_why else '' }}" data-act="channel-now" data-event="{{ g.id }}"{% if cn_why %} aria-disabled="true" data-why="{{ cn_why }}"{% endif %}>Channel it would use</button>
+      <button class="menu-item{{ ' disabled' if gk_why else '' }}" data-act="game-check" data-event="{{ g.id }}"{% if gk_why %} aria-disabled="true" data-why="{{ gk_why }}"{% endif %}>Run a health check&hellip;</button>
+      <a class="menu-item" href="{{ url_for('sports.game_check_page', event_id=g.id) }}">Health check results {{ icon('forward') }}</a>
+      <button class="menu-item{{ ' disabled' if mg_why else '' }}" data-act="make-group" data-event="{{ g.id }}"{% if mg_why %} aria-disabled="true" data-why="{{ mg_why }}"{% endif %}>Make a channel group&hellip;</button>
+      {% if g.live %}{% set lv = g.live %}<button class="menu-item tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="{{ 1 if lv.on else 0 }}" data-message="{{ lv.message }}" data-channels="{{ lv.channels | tojson | forceescape }}"{% if lv.why %} data-why="{{ lv.why }}"{% endif %} data-tip="{{ lv.tip }}">{{ 'Stop broadcast' if lv.on else 'Start broadcast' }}</button>{% endif %}
+      <a class="menu-item" href="{{ g.tsdb_url }}" target="_blank" rel="noopener">View on TheSportsDB {{ icon('forward') }}</a>
+    </div></span>
+  </div>
+</div>
+{%- endmacro %}
+
+{#- A list of events as a band a day (4.8). `days` is sports_view._day_bands(); a day with games in
+    your guide folds the rest into one line, which sports.js opens. -#}
+{% macro event_days(days, one, many, lg_marks=none) -%}
+{%- for d in days %}
+<div class="ev-day{{ ' folded' if d.folded else '' }}" data-day="{{ d.day }}">
+  <div class="band"><span class="band-name">{{ d.day }}</span><span class="band-n">{{ d.rows | length }} {{ one if d.rows | length == 1 else many }} &middot; {{ d.listed }} in your guide</span></div>
+  {%- for g in d.rows %}{{ event_row(g, one, lg_marks[g.league_id] if lg_marks else none) }}{% endfor %}
+  {%- if d.folded %}
+  <button type="button" class="fold-row" data-openday="{{ d.day }}">{{ icon('expand') }}<b>{{ d.folded | length }} more {{ one if d.folded | length == 1 else many }} not in your guide yet</b><span class="fold-names">{{ d.folded | join(', ') }}</span><span class="fold-go">Show</span></button>
+  {%- endif %}
+</div>
+{%- endfor %}
+{%- endmacro %}
