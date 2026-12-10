@@ -5040,6 +5040,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 /* A sub-line marked as a warning keeps the warning color: `.rl-prog .s` outranks the bare
    .text-warning, which drew every one of them muted (dev/docs/BUGS.md 2026-11-26 04:01 PM). */
 .rl-prog .s.text-warning { color: var(--warn); }
+/* A phone card's line inside such a cell stays the phone's (4.10): .rl-prog .s outranks .pc-only. */
+.rl-prog .s.pc-only { display: none; }
 .rl-where { color: var(--text-muted); }
 .rl-where .via { display: block; color: var(--text-faint); font-size: var(--fs-xs); white-space: normal; max-width: 200px; }
 .rl-why { color: var(--text-muted); line-height: 1.45; }
@@ -5125,6 +5127,11 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .of-power { text-decoration: none; cursor: pointer; }
 .of-power:hover { text-decoration: none; filter: brightness(1.1); }
 .of-when { color: var(--text-muted); font-size: var(--fs-sm); white-space: nowrap; }
+/* A play's row on a phone: its chip and when go under its words, which keep the row's width. */
+@media (max-width: 960px) {
+  .band-row.of-play-row { grid-template-columns: 26px minmax(0, 1fr); }
+  .band-row.of-play-row > .row-acts { grid-column: 2; justify-content: flex-start; }
+}
 .of-held-line { margin-top: 4px; }
 .of-held-line label { display: inline-flex; align-items: center; gap: 8px; }
 .band-list > .of-notes { padding: 0 18px; }
@@ -5661,6 +5668,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   table.pcard td.pc-chips { display: flex; grid-area: chips; flex-wrap: wrap; align-items: center; gap: 6px; width: auto; padding: 0; }
   table.pcard td.pc-menu { display: block; grid-area: menu; align-self: start; width: auto; padding: 0; }
   table.pcard .pc-only { display: block; }
+  table.pcard .rl-prog .s.pc-only { display: block; }
   table.pcard .pc-chips .pc-only { display: inline-flex; }
   table.pcard .pc-desk { display: none; }
   table.pcard .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }

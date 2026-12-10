@@ -592,6 +592,7 @@
     if (act === 'copy') guarded(copyRow)(t);
     else if (act === 'reveal') guarded(revealAddress)(t);
     else if (act === 'power') guarded(setPower)(t.dataset.to);
+    else if (act === 'sections') { if (sectionLayout) sectionLayout.open(); }
     else if (act === 'stop') stopPlay(t);
     else if (act === 'move-play') movePlay(t).then((asked) => { if (asked) refresh(CARDS); });
     else if (act === 'preview') previewFrom(t);
@@ -652,7 +653,7 @@
   });
 
   /* ---- The tabs and Customize this page (design/standard.md 4.4, 4.5) --------------------- */
-  const VIEW = window.IPTV_OUTPUT || null;
+  const VIEW = readBootJson('of-layout-boot', null);
   const FIRST_TAB = 'overview';
   const sectionLayout = VIEW ? initSectionLayout({
     config: { sections: VIEW.sections, sectionCols: VIEW.sectionCols, sectionPref: VIEW.sectionPref,

@@ -99,7 +99,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
   <div class="stat-row row-4" id="of-stats" data-section="stats">
     <div class="mtile tip-plain" data-href="{{ url_for('iptv_output.arrange_page') }}" data-tip="{{ 'Players would get' if dormant else 'Players get' }} {{ counts.words.listed }}: your TV Guide, ChannelBin's own sports, Up next and picture-in-picture channels{% if counts.by_search %}, and {{ counts.words.by_search }} from a search{% endif %}.&#10;Hidden: {{ counts.words.hidden }}, off the output or in a hidden category.&#10;Cannot play right now: {{ counts.words.problem }}.">{{ icon_tile('nav-iptv-output', 'blue') }}<div class="m-k">{{ 'Channels it will offer' if dormant else 'Channels on the output' }}</div><div class="m-v">{{ counts.listed }}</div><div class="m-s">{{ counts.categories }} {{ 'category' if counts.categories == 1 else 'categories' }} · {{ counts.hidden }} hidden</div></div>
     <div class="mtile">{{ icon_tile('play', 'green') }}<div class="m-k">Watching now</div><div class="m-v">{{ watching | length }}</div><div class="m-s">{% if redirect %}ChannelBin cannot see every player{% elif mixed %}Through ChannelBin, up to {{ max_viewers }} at once{% elif watching %}Up to {{ max_viewers }} at once{% else %}Nobody is watching{% endif %}</div></div>
-    <div class="mtile" data-href="{{ url_for('iptv_output.page', tab='activity') }}">{{ icon_tile('stats', 'violet') }}<div class="m-k">Plays in {{ recent.days }} days</div><div class="m-v">{{ recent.total }}</div><div class="m-s">{% for c in recent.chips if c.key != 'all' %}{{ ' · ' if not loop.first }}{{ c.n }} {{ c.label | lower }}{% else %}None yet{% endfor %}</div></div>
+    <div class="mtile tip-plain" data-href="{{ url_for('iptv_output.page', tab='activity') }}" data-tip="{% for c in recent.chips if c.key != 'all' %}{{ c.label }}: {{ c.n }}{{ '&#10;' | safe if not loop.last }}{% else %}Nothing yet{% endfor %}">{{ icon_tile('stats', 'violet') }}<div class="m-k">Plays in {{ recent.days }} days</div><div class="m-v">{{ recent.total }}</div>{%- set kinds = recent.chips | rejectattr('key', 'equalto', 'all') | list %}<div class="m-s">{% for c in kinds[:2] %}{{ ' · ' if not loop.first }}{{ c.n }} {{ c.label | lower }}{% else %}None yet{% endfor %}{% if kinds | length > 2 %} · {{ kinds[2:] | sum(attribute='n') }} more{% endif %}</div></div>
     <div class="mtile{{ ' warn' if attention else '' }} tip-plain" data-href="{{ url_for('iptv_output.arrange_page') }}" data-tip="Channels players get that cannot play right now, or that would play from a channel whose health score is in the failing band.">{{ icon_tile('warning', 'amber') }}<div class="m-k">Needs attention</div><div class="m-v">{{ attention }}</div><div class="m-s">{% if attention %}{{ counts.problem }} can't play · {{ counts.low_score }} low score{% else %}Every channel can play{% endif %}</div></div>
   </div>
 
@@ -109,7 +109,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
     <div class="card-head"><h2>{{ icon_tile('time', 'teal') }}Recent plays</h2></div>
     {%- if recent.latest %}
       {%- for p in recent.latest %}
-      <div class="band-row side-row">
+      <div class="band-row side-row of-play-row">
         <div class="row-lead">{{ logo_tile(p.lead.logo_url, p.lead.initials, 'sm') }}</div>
         <div class="row-main"><div class="row-name">{{ p.name }}</div><div class="row-sub">{% if p.played %}{{ p.played.lead }} {{ p.played.channel.name }}{{ p.played.tail }}{% else %}{{ p.text or p.detail }}{% endif %}</div></div>
         <div class="row-acts"><span class="badge {{ p.badge[0] }}">{{ p.badge[1] }}</span><span class="of-when">{{ p.when }}</span></div>
@@ -479,16 +479,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
 {% endblock %}
 
 {% block scripts %}
-<script>
-window.IPTV_OUTPUT = {
-  sections: {{ layout | tojson }},
-  sectionCols: {{ layout_cols | tojson }},
-  sectionNames: {{ layout_names | tojson }},
-  sectionPref: {{ layout_pref | tojson }},
-  sectionPrefPhone: {{ layout_pref_phone | tojson }},
-  sectionsPrefKey: {{ layout_pref_key | tojson }},
-};
-</script>
+<script type="application/json" id="of-layout-boot">{{ {'sections': layout, 'sectionCols': layout_cols, 'sectionNames': layout_names, 'sectionPref': layout_pref, 'sectionPrefPhone': layout_pref_phone, 'sectionsPrefKey': layout_pref_key} | tojson }}</script>
 <script src="{{ url_for('static', filename='js/live-preview.js') }}"
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/avoid-channel.js') }}"></script>
