@@ -21,7 +21,7 @@ from ..database import (
 from .. import events as ev
 from .. import account_stats_view, setup_steps
 from ..config import load_config
-from ..tz_utils import UTC, to_naive_utc, format_local, relative
+from ..tz_utils import UTC, get_display_tz, is_24h, to_local, to_naive_utc, format_local, relative
 from ..accounts import get_sync_progress, next_sync_map, sync_signature
 from .channel_tests import get_active_run_summary, schedule_phrase
 from ..fmt_utils import REC_STATUS_DISPLAY, counted, rec_is_waiting, rec_status_display
@@ -841,6 +841,36 @@ _WINDOW_OPEN_LABEL = {
 }
 
 
+#: How many scheduled recordings the top bar's Recordings list shows; its foot links to the rest.
+SCHEDULED_ROWS = 4
+
+
+def _tester_run_href(ct: dict) -> str:
+    """Where the running tester's row in the top bar's jobs list goes: what the run works on
+    (design/standard.md §4.16). A check its owner's page (check_owner.page()), a game's check
+    the game, a pre-recording check its recording, a stream check its account. A one-off test
+    of a channel goes to that channel. Anything else, or an owner that is gone, the Jobs page."""
+    from .. import check_owner
+    from ..database import OnDemandTestJob
+    kind = ct.get('run_kind')
+    if kind == 'job' and ct.get('current_job_id') is not None:
+        job = db.session.get(OnDemandTestJob, ct['current_job_id'])
+        page = check_owner.page(job) if job is not None else None
+        if page:
+            return page
+    elif kind == 'game_check' and ct.get('game_check_event_id') is not None:
+        return url_for('sports.game_check_page', event_id=ct['game_check_event_id'])
+    elif kind == 'pre_check' and ct.get('pre_check_recording_id') is not None:
+        return url_for('recordings.recording_detail', recording_id=ct['pre_check_recording_id'])
+    elif kind == 'stream_check' and ct.get('stream_check_account_id') is not None:
+        return url_for('accounts.account_detail', account_id=ct['stream_check_account_id'])
+    elif kind == 'one_off' and ct.get('current_channel_id') is not None:
+        return url_for('channels.channel_detail', channel_id=ct['current_channel_id'])
+    elif kind not in ('job', 'game_check', 'pre_check', 'stream_check', 'one_off', None):
+        log.warning('The tester is running a %r, which the top bar does not know where to send.', kind)
+    return url_for('jobs.jobs_page')
+
+
 def _activity_status_dict():
     """Dict snapshot of current recording and background activity for the header indicators."""
     now = datetime.utcnow()
@@ -871,12 +901,29 @@ def _activity_status_dict():
     else:
         rec_state = 'hidden'
 
+    # The top bar's Recordings list (design/standard.md §4.16): each row names its channel
+    # and when it ends or starts, the clock alone on the same day, with how far off it is.
+    # The zone and clock are read once: _at() runs per row (CLAUDE.md, no hidden I/O).
+    tz, h24 = get_display_tz(), is_24h()
+    today = to_local(now, tz).date()
+
+    def _at(dt_utc):
+        style = 'clock' if to_local(dt_utc, tz).date() == today else 'weekday_time'
+        return format_local(dt_utc, style, tz=tz, h24=h24)
+
+    def _channel(r):
+        # channel and group are joined loads on Recording, so this reads no row.
+        if r.group is not None:
+            return r.group.name
+        return r.channel.name if r.channel is not None else ''
+
     active_rec_data = []
     for r in live_recs:
         secs_remaining = max(0, (r.stop_time - now).total_seconds())
         active_rec_data.append({
             'id': r.id,
             'name': r.name,
+            'channel': _channel(r),
             'href': url_for('recordings.recording_detail', recording_id=r.id),
             'status': r.status,
             # Named, not just counted: "3 recordings" is a lie when one of them is a dead
@@ -884,6 +931,8 @@ def _activity_status_dict():
             'state_label': _WINDOW_OPEN_LABEL[r.status],
             'seconds_remaining': int(secs_remaining),
             'stop_time_et': _fmt_et(r.stop_time),
+            'ends_at': _at(r.stop_time),
+            'ends_in': _relative(r.stop_time),
         })
 
     next_sched = None
@@ -896,16 +945,26 @@ def _activity_status_dict():
             'start_et': _fmt_et(r.start_time),
             'start_relative': _relative(r.start_time),
         }
+    scheduled_rows = [{
+        'id': r.id,
+        'name': r.name,
+        'channel': _channel(r),
+        'href': url_for('recordings.recording_detail', recording_id=r.id),
+        'status': r.status,
+        'starts_at': _at(r.start_time),
+        'starts_in': _relative(r.start_time),
+    } for r in scheduled_recs[:SCHEDULED_ROWS]]
 
     recording_payload = {
         'state': rec_state,
         'active': active_rec_data,
         'scheduled_count': len(scheduled_recs),
         'next_scheduled': next_sched,
+        'scheduled': scheduled_rows,
     }
 
     # ── Background indicator ──────────────────────────────────────────────────
-    from ..channel_tester import get_status as ct_status
+    from ..channel_tester import get_status as ct_status, running_words
     ct = ct_status()
 
     # Every row carries an `href`: the chip's tooltip renders each task as a link to the
@@ -913,11 +972,6 @@ def _activity_status_dict():
     # (dev/changelog/949). A task whose work has no page of its own points at the page that
     # lists its kind - /jobs or /maintenance - never at nothing.
     bg_tasks = []
-
-    # Dashboard-visible subset of bg_tasks, i.e. items that also show up as a row in a
-    # Dashboard page section (accounts, health). Search index rebuild is deliberately
-    # excluded below - it has no Dashboard section of its own, only the top-bar chip.
-    dashboard_bg_tasks = []
 
     # Channel health test
     if ct['is_running']:
@@ -929,9 +983,9 @@ def _activity_status_dict():
         else:
             detail = f'{done} of {total} channels tested' if total else 'Starting…'
         bg_tasks.append({'kind': BG_KIND_HEALTH_CHECK,
-                         'label': 'Channel health test', 'detail': detail,
-                         'href': url_for('jobs.jobs_page')})
-        dashboard_bg_tasks.append(bg_tasks[-1])
+                         # What the tester runs, by name ('Health check "NBC"').
+                         'label': running_words() or 'Channel health test', 'detail': detail,
+                         'href': _tester_run_href(ct)})
 
     # Account sync
     syncing_accounts = Account.query.filter_by(status=ACCOUNT_STATUS_SYNCING).all()
@@ -946,7 +1000,6 @@ def _activity_status_dict():
         bg_tasks.append({'kind': BG_KIND_ACCOUNT_SYNC,
                          'label': 'Account sync', 'detail': detail,
                          'href': url_for('accounts.account_detail', account_id=acc.id)})
-        dashboard_bg_tasks.append(bg_tasks[-1])
 
     # An EPG source refreshing on its own - its interval job or Refresh now. One inside an
     # account's sync is that sync's work and already shown above.
@@ -961,7 +1014,6 @@ def _activity_status_dict():
                                   if src.owner_account_id is not None
                                   else url_for('accounts.accounts_list')
                                   + f'#provider-{src.owner_provider_id}')})
-        dashboard_bg_tasks.append(bg_tasks[-1])
 
     # The three post-capture phases - already counted via `live` on the Dashboard's own
     # recording sections (IN_PROGRESS + CONCATENATING + ANALYZING + CONVERTING all render as
@@ -993,11 +1045,10 @@ def _activity_status_dict():
             bg_tasks.append({'kind': BG_KIND_POST_CAPTURE,
                              'label': row_label, 'detail': detail,
                              'href': url_for('recordings.recording_detail', recording_id=r.id)})
-            dashboard_bg_tasks.append(bg_tasks[-1])
 
     # Search index rebuild - the window between "sync complete" and "index rebuilt" (up to
     # ~90s) used to have no indicator at all, even though real work was still happening
-    # (dev/changelog/461). Not part of dashboard_bg_tasks: no Dashboard page section shows it.
+    # (dev/changelog/461).
     from ..search_index import rebuilding_index_names
     for name in rebuilding_index_names():
         bg_tasks.append({'kind': BG_KIND_SEARCH_INDEX,
@@ -1010,8 +1061,6 @@ def _activity_status_dict():
     # other three kinds are deliberately NOT read from here: tester, sync and rebuild each
     # already have a row above built from the database, with progress detail the registry
     # does not carry, and reporting them twice would say the same work is happening twice.
-    # Not part of dashboard_bg_tasks - maintenance has no Dashboard page section, same as
-    # the rebuild entry above.
     from ..admission import KIND_EPG_SCAN, KIND_MAINTENANCE, describe_active
     admission_held = describe_active()
     for kind, label, _age in admission_held:
@@ -1025,6 +1074,14 @@ def _activity_status_dict():
             bg_tasks.append({'kind': BG_KIND_EPG_SCAN,
                              'label': 'EPG similarity scan', 'detail': label or 'Running',
                              'href': url_for('epg_manager.epg_manager', tab='similar')})
+
+    # Health checks waiting for the tester (app/check_line.py): the top bar's jobs list shows
+    # them under the running work (design/standard.md §4.16). The Jobs page's own rows, so the
+    # two say the same thing; a fixed number of queries whatever the line holds.
+    from .jobs import _waiting_rows
+    queued = [{'label': row['display_name'], 'detail': row['what'],
+               'href': row['edit_url'] or url_for('jobs.jobs_page')}
+              for row in _waiting_rows()]
 
     bg_active = bool(bg_tasks)
 
@@ -1112,6 +1169,7 @@ def _activity_status_dict():
     background_payload = {
         'state': bg_state,
         'tasks': bg_tasks,
+        'queued': queued,
         'next_scheduled': next_bg_job,
         # Every held admission ticket, whether or not it also earned a `tasks` row above.
         # Two readers: a leaked ticket presents only as work that never runs and this is
@@ -1124,19 +1182,6 @@ def _activity_status_dict():
     return {
         'recording': recording_payload,
         'background': background_payload,
-        # Dashboard sidebar nav-count badge: every Dashboard-visible in-progress
-        # activity (window-open/converting/concatenating recordings, account syncs, a
-        # running channel health check) - not just capturing recordings. It counts
-        # live_recs rather than only IN_PROGRESS because the Dashboard page's own
-        # "Recordings in progress" section renders every window-open status too; the
-        # badge and that section have to describe the same set.
-        'dashboard_activity_count': len(live_recs) + len(dashboard_bg_tasks),
-        # What that count is counting, one line each, for the badge's tooltip: a "1" that
-        # came and went during a first sync with nothing to say it was the sync is the
-        # defect dev/changelog/1292 fixed.
-        'dashboard_activity_labels': (
-            [f'{_WINDOW_OPEN_LABEL[r.status]}: {r.name}' for r in live_recs]
-            + [f"{t['label']}: {t['detail']}" for t in dashboard_bg_tasks]),
     }
 
 

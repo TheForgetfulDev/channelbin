@@ -521,13 +521,13 @@ class MenuLinkTests(_Case):
             self.assertNotIn('background', body, selector.strip())
 
     def test_the_link_heads_the_menu(self):
-        """First of all, above Dashboard, while it shows (DESIGN.md 2, amended 2026-10-31)."""
+        """First of all, above Home, while it shows (design/standard.md §5.1)."""
         self.nav_status()
         html = self.t.app.test_client().get('/tags').get_data(as_text=True)
         sidebar = html.split('<aside class="sidebar">')[1]
         first = sidebar.index('class="nav-link')
         self.assertEqual(first, sidebar.index('class="nav-link nav-gs'))
-        self.assertLess(sidebar.index('nav-gs'), sidebar.index('>Dashboard</span>'))
+        self.assertLess(sidebar.index('nav-gs'), sidebar.index('>Home</span>'))
 
     def test_a_new_recording_throws_the_cached_count_away(self):
         """A first recording scheduled from another page must not leave "1 left" in the

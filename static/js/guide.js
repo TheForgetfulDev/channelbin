@@ -513,17 +513,14 @@ function measureToolbarHeight() {
   if (h > 0) document.documentElement.style.setProperty('--guide-tbh', `${h}px`);
 }
 
-// The mobile shell's own sticky top bar is the FIRST thing in the sticky stack, so the
-// guide toolbar has to start below it, not at 0. Measured, not hardcoded, and unconditional.
-// The original reason was that .topnav appeared at ≤900px while the guide's own mobile block
-// started at ≤768px, so a value tied to either breakpoint was wrong across the 132px in
-// between; those became one number in dev/changelog/1094. The measurement stays anyway - a
-// hidden top bar measures 0 and the whole stack collapses back to the desktop arrangement on
-// its own, which no constant gives you.
+// The shell's sticky top bar (the desktop's or the phone's, dev/changelog/1964) is the FIRST
+// thing in the sticky stack, so the guide toolbar has to start below it, not at 0. Measured,
+// not hardcoded: a bar that changes height (a phone held sideways) is followed, and a hidden
+// one measures 0.
 function measureTopBarHeight() {
-  const bar = document.querySelector('.topnav');
-  const h = (bar && getComputedStyle(bar).display !== 'none')
-    ? Math.round(bar.getBoundingClientRect().height) : 0;
+  const bar = [...document.querySelectorAll('.topbar, .topnav')]
+    .find((el) => getComputedStyle(el).display !== 'none');
+  const h = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
   document.documentElement.style.setProperty('--guide-topbarh', `${h}px`);
 }
 

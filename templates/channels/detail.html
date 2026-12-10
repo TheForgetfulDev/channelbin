@@ -164,12 +164,12 @@ tr.cd-inherited td { background: var(--bg2); }
     position: fixed;
     left: 0;
     right: 0;
-    bottom: 0;
+    bottom: var(--shell-bottom);
     z-index: 45;
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 11px 14px calc(11px + env(safe-area-inset-bottom));
+    padding: 11px 14px;
     background: var(--bg1);
     border-top: 1px solid var(--border);
     box-shadow: var(--shadow-bar);
@@ -177,7 +177,7 @@ tr.cd-inherited td { background: var(--bg2); }
   .cd-stickybar .btn { padding: 11px 12px; }
   .cd-stickybar .cd-sb-grow { flex: 1; }
   .cd-stickybar .cd-sb-form { display: contents; }
-  body { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
+  body { padding-bottom: 74px; }
 }
 /* The kebab's Preview row exists for the phone sheet only (see the markup); above the phone
    breakpoint the header button is the one Preview control. Written at the shared rule's own

@@ -9,8 +9,8 @@
     3.14 (empty state). No page-specific DESIGN.md section governs it; section 16
     covers the Dashboard, Logs and Maintenance only.
 
-    The severity badge (.alert-severity + .sev-*) is style.css's, shared with the
-    nav alert banner and notifications_settings.html. It used to be restated in
+    The severity badge (.alert-severity + .sev-*) is style.css's, shared with
+    notifications_settings.html. It used to be restated in
     this file's own <style> block in old rgba() literals, which silently won over
     the shared rule for this page alone. #}
 
@@ -33,9 +33,11 @@
    Severity comes off a data attribute rather than a `sev-ERROR` class, because
    `.sev-*` is already the shared BADGE rule - putting it on the row would give
    the row that badge's background, which is exactly the status tint DESIGN.md
-   3.4 rules out. Same shape as `.grp-item[data-health]`. */
+   3.4 rules out. Same shape as `.grp-item[data-health]`. The scroll margin is for the
+   bell, which opens a row by its anchor (#alert-<id>): it lands under the sticky top bar. */
 .al-row {
   display: flex; gap: 12px; align-items: flex-start; padding: 11px 14px 11px 15px;
+  scroll-margin-top: calc(var(--sticky-top) + 12px);
   background: var(--bg1); border: 1px solid var(--border-soft); border-left: none;
   border-radius: var(--radius); position: relative; overflow: hidden; margin-bottom: 8px;
 }

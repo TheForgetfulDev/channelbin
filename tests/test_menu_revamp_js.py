@@ -5,10 +5,11 @@ Invariants:
 
   (a) A folded section carries a copy of every red and amber count inside it, each tip
       naming the page it came from; an open section carries none.
-  (b) Folding or opening a section in one copy of the menu moves both copies, and sends
-      nothing: a fold lasts until the next page load (dev/changelog/1372).
-  (c) A page inside a folding section renders that section open in both copies, and saves
-      nothing at load, so the next page starts folded again (dev/changelog/1372).
+  (b) Folding or opening a section sends nothing: a fold lasts until the next page load
+      (dev/changelog/1372). The sidebar is the menu's one copy in the document since
+      dev/changelog/1964 (the phone's More sheet is built when it opens).
+  (c) A page inside a folding section renders that section open, and saves nothing at
+      load, so the next page starts folded again (dev/changelog/1372).
   (d) Schedule recording opens its .menu on a desktop and, on a phone, the bottom sheet
       with the same three links as tiles - built from that menu, so the two cannot differ.
 
@@ -86,13 +87,11 @@ class FoldingSectionTests(unittest.TestCase):
             system = _by_key(shell)['system']
             self.assertTrue(system['folded'])
             self.assertEqual(system['expanded'], 'false')
+            # The alert counts are the bell's since dev/changelog/1964, not the menu's.
             got = sorted((c['cls'].split()[-1], c['text']) for c in system['sum'])
-            self.assertEqual(got, [('nav-count-bad', '1'),
-                                   ('nav-count-ready-bad', str(self.nav['blocked'])),
-                                   ('nav-count-ready-warn', str(self.nav['degraded'])),
-                                   ('nav-count-warn', '1')])
+            self.assertEqual(got, [('nav-count-ready-bad', str(self.nav['blocked'])),
+                                   ('nav-count-ready-warn', str(self.nav['degraded']))])
             tips = {c['cls'].split()[-1]: c['tip'] for c in system['sum']}
-            self.assertTrue(tips['nav-count-bad'].startswith('Alerts: 1 unread error'))
             self.assertTrue(tips['nav-count-ready-warn'].startswith('Readiness: '))
             self.assertIn('See what is on', tips['nav-count-ready-warn'])
 
@@ -106,7 +105,7 @@ class FoldingSectionTests(unittest.TestCase):
         for shell in self.home['atLoad'] + self.inside['atLoad']:
             self.assertEqual(sorted(_by_key(shell)), ['setup', 'system'])
 
-    def test_folding_in_one_copy_moves_both_and_saves_nothing(self):
+    def test_opening_a_fold_drops_its_copies_and_saves_nothing(self):
         for shell in self.home['afterToggle']:
             system = _by_key(shell)['system']
             self.assertFalse(system['folded'])

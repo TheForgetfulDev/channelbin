@@ -246,7 +246,8 @@ class MobileStickyOffsetTests(unittest.TestCase):
         only the <=960px one existed.
         """
         desktop = self.settings.split('@media')[0]
-        self.assertRegex(desktop, r'\.sec-card\s*\{\s*scroll-margin-top:\s*\d+px')
+        # Under the sticky top bar since dev/changelog/1964, so the room is added to it.
+        self.assertRegex(desktop, r'\.sec-card\s*\{\s*scroll-margin-top:\s*calc\(var\(--sticky-top\)\s*\+\s*\d+px\)')
 
     def test_jump_targets_clear_both_sticky_layers(self):
         """A section jumped to must clear the top bar AND the picker, or it lands

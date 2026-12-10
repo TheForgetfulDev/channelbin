@@ -2,6 +2,7 @@
 {% from '_macros.html' import page_head, beta_mark, check_waiting as check_waiting_notice, csrf_field, record_dialog_config %}
 {% from '_game_record.html' import game_record_controls %}
 {% block title %}{{ game }} - Health check - ChannelBin{% endblock %}
+{% block trail_name %}{{ game }}{% endblock %}
 
 {#  A game's health check page (dev/changelog/1888, mockup 77): the way back to a running check of
     the channels carrying a game, its Stop, and its results per channel. The channel group page's

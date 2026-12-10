@@ -997,7 +997,7 @@
     const region = document.querySelector(sel);
     const head = region && region.closest('.card').querySelector('.card-head');
     if (!head) return;
-    const bar = isPhone() ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topnav-h')) || 0 : 0;
+    const bar = stickyBarBottom();
     const top = head.getBoundingClientRect().top;
     if (top < bar) window.scrollTo({ top: window.scrollY + top - bar - 8 });
   }

@@ -99,13 +99,6 @@ class AdmissionActivityIndicatorTests(unittest.TestCase):
         self.assertEqual(bg['admission'], [])
         self.assertEqual(bg['state'], 'hidden')
 
-    def test_maintenance_is_not_counted_as_dashboard_activity(self):
-        """No Dashboard page section renders maintenance, so the nav count must not move -
-        the same reasoning the search-index rebuild row already carries."""
-        before = self.t.client.get(ACTIVITY_URL).get_json()['dashboard_activity_count']
-        self._hold(admission.KIND_MAINTENANCE, 'database maintenance')
-        after = self.t.client.get(ACTIVITY_URL).get_json()['dashboard_activity_count']
-        self.assertEqual(after, before)
 
 
 if __name__ == '__main__':

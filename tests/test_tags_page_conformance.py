@@ -48,7 +48,7 @@ def _page_body(html):
     """Just this page's own markup - base.html's nav carries several style="display:none"
     chips of its own, so a whole-document scan for hidden content answers about the shell
     rather than about the page."""
-    return html.split('<div class="page-head">')[1].split('<footer class="app-footer">')[0]
+    return html.split('<div class="page-head">')[1].split('</main>')[0]
 
 
 def _unescaped(html):

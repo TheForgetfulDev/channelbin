@@ -411,6 +411,13 @@ def create_app(config_overrides=None, start_scheduler=True):
     app.jinja_env.globals['icon'] = make_jinja_icon(url_for)
     app.jinja_env.globals['icon_sprite'] = _ICON_SPRITE
     app.jinja_env.globals['icon_names'] = ' '.join(_ICONS)
+    # The sidebar, the More sheet, the tab bar and the trail, from one definition
+    # (app/nav.py). Pure functions of their arguments, so safe in a template loop.
+    from . import nav as _nav
+    app.jinja_env.globals['NAV'] = SimpleNamespace(
+        groups=_nav.GROUPS, get_started=_nav.GET_STARTED, home=_nav.HOME,
+        tabbar=_nav.tabbar(), trail=_nav.trail,
+        WHEN_SETUP_LEFT=_nav.WHEN_SETUP_LEFT, WHEN_REPLACEMENTS=_nav.WHEN_REPLACEMENTS)
 
     from . import seat_moves as _seat_moves
 
@@ -427,10 +434,8 @@ def create_app(config_overrides=None, start_scheduler=True):
         bands = _health_bands.resolve_bands(cfg)
         # Sidebar counts (cheap COUNT queries; live/alert counts are refreshed
         # client-side by the /api/nav-status poll after initial render)
-        from .database import Recording, UserPref, REC_STATUS_IN_PROGRESS
+        from .database import Recording, UserPref
         nav_recordings_total = db.session.query(db.func.count(Recording.id)).scalar() or 0
-        nav_live_count = (db.session.query(db.func.count(Recording.id))
-                          .filter(Recording.status == REC_STATUS_IN_PROGRESS).scalar() or 0)
         # The Get started link's "N left": the cached count, and only while the facts it was
         # read from are unchanged. Never an evaluation here - this runs after the page has
         # loaded its rows, and the Readiness write probe would roll every one of them back.
@@ -448,14 +453,23 @@ def create_app(config_overrides=None, start_scheduler=True):
         nav_readiness = readiness.cached_nav()
         nav_alert_counts = _unread_severity_counts()
         nav_stats = cached_system_stats()
-        # Collapsed-sidebar state, server-side so <body class="nav-min"> is in the
-        # first paint - localStorage could only apply it after JS runs, which
-        # flashes the expanded sidebar on every navigation. One constant query.
-        nav_pref = db.session.get(UserPref, 'nav_collapsed')
-        try:
-            nav_collapsed = bool(json.loads(nav_pref.value)) if nav_pref and nav_pref.value else False
-        except ValueError:
-            nav_collapsed = False
+        # Collapsed-sidebar state and wide mode, server-side so <body class="nav-min wide"> is
+        # in the first paint - localStorage could only apply them after JS runs, which
+        # flashes the wrong layout on every navigation. Two primary-key reads.
+        # nav_collapsed is three states: None (never chosen) lets base.html fold the sidebar
+        # under 1280 wide by itself (design/standard.md §5.1); True or False is the person's
+        # own choice and wins at every width.
+        def _bool_pref(key):
+            row = db.session.get(UserPref, key)
+            try:
+                value = json.loads(row.value) if row and row.value else None
+            except ValueError:
+                logging.getLogger(__name__).warning(
+                    'User pref %r is not valid JSON - treated as never set.', key)
+                return None
+            return bool(value) if value is not None else None
+        nav_collapsed = _bool_pref('nav_collapsed')
+        wide_mode = bool(_bool_pref('wide_mode'))
         return {
             'app_version': __version__,
             'restart_needed': is_restart_needed(),
@@ -472,12 +486,12 @@ def create_app(config_overrides=None, start_scheduler=True):
             'display_time_format': get_time_format(),
             'nav_poll_interval_ms': int(nav_poll_seconds) * 1000,
             'nav_recordings_total': nav_recordings_total,
-            'nav_live_count': nav_live_count,
             'nav_setup': nav_setup,
             'nav_readiness': nav_readiness,
             'nav_alert_counts': nav_alert_counts,
             'nav_stats': nav_stats,
             'nav_collapsed': nav_collapsed,
+            'wide_mode': wide_mode,
             # From current_app.config, not a DB query - no per-request I/O added.
             'auth_enabled': bool((current_app.config.get('AUTH') or {}).get('enabled')),
         }

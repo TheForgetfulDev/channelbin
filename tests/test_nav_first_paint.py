@@ -1,6 +1,6 @@
-"""Tier 0 - numbers that say what they count: the menu's badges and the footer at first
-paint, the two free-space readings, the database's size, and what the Dashboard badge is
-counting (dev/changelog/1292).
+"""Tier 0 - numbers that say what they count: the menu's badges, the bell and the box's
+numbers at first paint, the two free-space readings and the database's size
+(dev/changelog/1292; the top bar's since dev/changelog/1964).
 
 The second first-time-user test saw the sidebar's badges missing and the footer at
 "CPU -% · RAM -% / Disk - free" on some page loads, a Maintenance count that rose during a
@@ -9,16 +9,15 @@ the footer, and Maintenance's Storage reading "Database 4.0 KB" on an install ho
 programs. Invariants:
 
   (a) With a fresh cached Readiness answer, unread alerts and a fresh stats reading, a page
-      draws the Maintenance and Alerts counts and the footer before any poll answers, and
-      each count's tooltip names what it is counting.
+      draws the Readiness counts, the bell's number and the box chip's CPU before any poll
+      answers, and each count's tooltip names what it is counting.
   (b) With nothing cached, the first paint is the nothing-active state: no count shown, the
-      footer dashed.
-  (c) The footer's free space and the Dashboard's Disk free tile print one number for one
-      disk (dev/docs/BUGS.md 2026-10-26 09:35:02 AM).
+      CPU dashed.
+  (c) The box's list and Home's Disk free tile print one number for one disk
+      (dev/docs/BUGS.md 2026-10-26 09:35:02 AM).
   (d) The database size Maintenance shows is dvr.db plus its -wal, with the -wal share
       sent on its own (dev/docs/BUGS.md 2026-10-26 09:35:01 AM).
-  (e) /api/nav-status names each thing the Dashboard count counts.
-  (f) The Readiness nav block names the capabilities behind each count.
+  (e) The Readiness nav block names the capabilities behind each count.
 
 tests/support/nav_first_paint.mjs runs a rendered page's own inline scripts with a poll that
 never answers; every assertion lives here.
@@ -39,9 +38,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
-from tests.support import seed  # noqa: E402
 from app import db, readiness  # noqa: E402
-from app.database import ACCOUNT_STATUS_SYNCING, Alert  # noqa: E402
+from app.database import Alert  # noqa: E402
 from app.fmt_utils import fmt_bytes  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -112,8 +110,7 @@ class FirstPaintTests(unittest.TestCase):
                          (str(self.nav['blocked']), True))
         self.assertEqual((self.warm['readyWarn']['text'], self.warm['readyWarn']['shown']),
                          (str(self.nav['degraded']), True))
-        self.assertEqual((self.warm['alertBad']['text'], self.warm['alertBad']['shown']), ('1', True))
-        self.assertEqual((self.warm['alertWarn']['text'], self.warm['alertWarn']['shown']), ('1', True))
+        self.assertEqual(self.warm['bell'], {'text': '2', 'shown': True, 'cls': 'bell-n bell-bad'})
         self.assertNotEqual(self.warm['cpu'], '-')
         self.assertNotEqual(self.warm['disk'], '-')
 
@@ -122,17 +119,14 @@ class FirstPaintTests(unittest.TestCase):
             self.assertIn(label, self.warm['readyBad']['tip'])
         for label in self.nav['degraded_labels']:
             self.assertIn(label, self.warm['readyWarn']['tip'])
-        self.assertIn('unread error', self.warm['alertBad']['tip'])
-        self.assertIn('unread warning', self.warm['alertWarn']['tip'])
         self.assertIn('Every recording on this install', self.warm['recordings']['tip'])
 
     def test_nothing_cached_is_the_nothing_active_state(self):
-        for key in ('readyBad', 'readyWarn', 'alertBad', 'alertWarn'):
+        for key in ('readyBad', 'readyWarn', 'bell'):
             self.assertFalse(self.cold[key]['shown'], key)
         self.assertEqual(self.cold['cpu'], '-')
-        self.assertEqual(self.cold['disk'], '-')
 
-    def test_the_footer_and_the_tile_print_one_free_space(self):
+    def test_the_box_list_and_the_tile_print_one_free_space(self):
         tile = _tile(self.dash_html, 'Disk free')
         self.assertEqual(tile, fmt_bytes(FREE))
         self.assertEqual(self.warm['disk'], tile)
@@ -170,15 +164,6 @@ class CountLabelTests(unittest.TestCase):
 
     def tearDown(self):
         self.t.cleanup()
-
-    def test_nav_status_names_what_the_dashboard_count_counts(self):
-        acc = seed.make_account(name='Northwind')
-        acc.status = ACCOUNT_STATUS_SYNCING
-        db.session.commit()
-        activity = self.t.client.get('/api/nav-status').get_json()['activity']
-        self.assertEqual(activity['dashboard_activity_count'], 1)
-        self.assertEqual(len(activity['dashboard_activity_labels']), 1)
-        self.assertIn('Northwind', activity['dashboard_activity_labels'][0])
 
     def test_the_readiness_nav_names_the_capabilities_it_counts(self):
         payload = readiness.evaluate()

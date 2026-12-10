@@ -50,7 +50,7 @@ def _resolve_alert_link(a: Alert) -> tuple[str, str] | None:
     addressable applies (e.g. a bare subsystem name like 'postprocessor').
 
     This is the one place an alert becomes a URL - every surface that shows an alert
-    (the /alerts page, /api/alerts, the nav banner's details view) reads through here
+    (the /alerts page, /api/alerts, the top bar's bell) reads through here
     rather than re-parsing `a.source` itself, per the existing "parsed here, not in the
     template" precedent this replaces (`_channel_lifecycle_alert_link`).
 
@@ -233,9 +233,10 @@ def api_alerts():
         limit=request.args.get('limit', ALERTS_LIMIT_DEFAULT, type=int)))
 
 
-#: The banner's order, worst first. INFO is absent on purpose: it never reaches the banner
-#: or the nav counter, only the Alerts page (dev/changelog/923).
-_BANNER_SEVERITY_RANK = {'CRIT': 0, 'ERROR': 1, 'WARN': 2}
+#: The bell's order: the worst first, then the newest. INFO comes last and is never counted.
+_BELL_SEVERITY_RANK = {'CRIT': 0, 'ERROR': 1, 'WARN': 2, 'INFO': 3}
+#: How many unread alerts the bell lists; its foot links to the rest on the Alerts page.
+BELL_ROWS = 8
 #: What the nav's red count covers; WARN is the yellow one.
 _RED_SEVERITIES = ('CRIT', 'ERROR')
 
@@ -267,8 +268,8 @@ def _summary_alert_dict(a: Alert) -> dict:
     return {'id': a.id, 'severity': a.severity, 'title': a.title, 'body': a.body,
             'created_at': a.created_at.isoformat(),
             'created_label': format_local(a.created_at),
-            # The banner is one line beside a truncating title, so it gets the compact
-            # spelling; the details view has room for the full one plus the age.
+            # The bell's row is narrow, so it gets the compact spelling and the age;
+            # Home Assistant's `latest` reads the full one.
             'created_short': format_local(a.created_at, 'short_datetime'),
             'created_age': time_ago_filter(a.created_at),
             'is_active_problem': _is_active_problem(a),
@@ -276,26 +277,33 @@ def _summary_alert_dict(a: Alert) -> dict:
 
 
 def _unread_alert_summary():
-    """The nav's alert payload: the unread counts plus the one alert the banner shows.
+    """The nav's alert payload: the unread counts plus the bell's list (design/standard.md
+    §4.16, dev/changelog/1964).
 
-    The banner is the MOST SEVERE unread alert, newest within a severity, and never an INFO
-    one: showing the newest let a routine note sit above four unread errors
-    (dev/changelog/923). `more` is how many other unread errors and warnings are behind it."""
+    `items` are the first BELL_ROWS unread alerts, the most severe first and the newest within
+    a severity, INFO last: showing the newest first let a routine note sit above four unread
+    errors (dev/changelog/923). Each carries where it opens: its subject when
+    _resolve_alert_link() names one, else itself on the Alerts page."""
     summary = _unread_severity_counts()
-    top = (Alert.query
-           .filter(Alert.read_at.is_(None), Alert.dismissed_at.is_(None),
-                   Alert.severity.in_(tuple(_BANNER_SEVERITY_RANK)))
-           .order_by(case(_BANNER_SEVERITY_RANK, value=Alert.severity),
-                     Alert.created_at.desc(), Alert.id.desc())
-           .first())
-    summary['banner'] = _summary_alert_dict(top) if top else None
-    summary['more'] = summary['error_count'] + summary['warn_count'] - 1 if top else 0
+    rows = (Alert.query
+            .filter(Alert.read_at.is_(None), Alert.dismissed_at.is_(None))
+            .order_by(case(_BELL_SEVERITY_RANK, value=Alert.severity, else_=len(_BELL_SEVERITY_RANK)),
+                      Alert.created_at.desc(), Alert.id.desc())
+            .limit(BELL_ROWS).all())
+    items = []
+    for a in rows:
+        d = _summary_alert_dict(a)
+        if not d['link']:
+            d['link'] = url_for('alerts.alert_center') + f'#alert-{a.id}'
+            d['link_label'] = 'This alert, on Alerts'
+        items.append(d)
+    summary['items'] = items
     return summary
 
 
 def _latest_unread_alert():
     """The newest unread alert of any severity, for Home Assistant's `latest`. Deliberately
-    not the banner's pick: that key is an API, and it has always meant the newest one."""
+    not the bell's first row: that key is an API, and it has always meant the newest one."""
     a = (Alert.query.filter(Alert.read_at.is_(None), Alert.dismissed_at.is_(None))
          .order_by(Alert.created_at.desc(), Alert.id.desc()).first())
     return _summary_alert_dict(a) if a else None

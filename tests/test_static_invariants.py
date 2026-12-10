@@ -221,11 +221,14 @@ class RootFontSizeTests(unittest.TestCase):
 
 
 #: The app's one mobile breakpoint, and the only widths a width-based media query may name.
-#: 960 is the breakpoint, 961 its complement (`min-width`), 601 the nav drawer's lower bound,
-#: 480 the portrait-phone tightening pass. Moving the breakpoint is an edit here plus a sweep -
-#: that is the point of the number living in one place (dev/changelog/1094).
+#: 960 is the breakpoint, 961 its complement (`min-width`), 480 the portrait-phone tightening
+#: pass. Moving the breakpoint is an edit here plus a sweep - that is the point of the number
+#: living in one place (dev/changelog/1094). 1279/1280 and 2000 are the two desktop-only widths
+#: of design/standard.md §3.6 (the sidebar folds and the top bar's chips drop their words under
+#: 1280; the side column widens from 2000), never a phone breakpoint (dev/changelog/1964). 601
+#: was the phone's nav drawer's lower bound and went with the drawer.
 MOBILE_BREAKPOINT_PX = 960
-ALLOWED_BREAKPOINT_PX = {480, 601, 960, 961}
+ALLOWED_BREAKPOINT_PX = {480, 960, 961, 1279, 1280, 2000}
 
 #: Widths that were breakpoints before 2026-09-22 and must not come back. Named explicitly so
 #: the failure message can say what went wrong rather than just "not in the allowlist".
@@ -871,7 +874,6 @@ class CssDeadClassTests(unittest.TestCase):
     DYNAMIC_PREFIXES = {
         'sev-':              'nav-alerts.js `alert-severity sev-${a.severity}`; '
                              'notifications.js `sev-${escHtml(r.severity)}`',
-        'alert-banner-sev-': 'nav-alerts.js `alert-banner alert-banner-sev-${a.severity}`',
         'toast-':            'util.js::showToast `toast toast-${type}`',
         'tl-dot-':           "channels/_timeline.html `tl-dot-{{ ch_dot.get(dot_key, 'neutral') }}`",
         'd-':                'recording_detail.html `run-tl-dot d-{{ rep.kind }}` (the segment timeline)',
