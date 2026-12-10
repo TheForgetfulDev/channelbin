@@ -1188,12 +1188,14 @@ class PageTests(SportsCase):
             self.assertIn('href="https://www.thesportsdb.com/" target="_blank"', text)
 
     def test_the_league_page_order_and_shell(self):
+        # The rebuilt page (dev/changelog/1971): back to Sports, one title, five tabs, and the
+        # Games tab's cards in their default order, the games first and This league last.
         league_id = self.seed()
         text = self.league_html(league_id)
-        order = [text.index(f'data-section="{s}"') for s in ('about', 'upcoming', 'updates')]
-        self.assertEqual(order, sorted(order), 'This league sits above Upcoming games by default')
-        self.assertIn('All Leagues', text)
-        self.assertIn('class="gd-actionbar"', text)
+        order = [text.index(f'data-section="{s}"') for s in ('stats', 'games', 'setsum', 'about')]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('<a class="ph-back" href="/sports">', text)
+        self.assertIn('id="sp-tabs"', text)
         self.assertEqual(text.count('<h1'), 1)
 
     def test_every_table_cell_is_labeled_for_the_phone_card(self):
