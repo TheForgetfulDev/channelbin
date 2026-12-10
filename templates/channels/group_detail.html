@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ group.name }} - {{ 'Health Check' if not is_stored else 'Channel Group' }} - ChannelBin{% endblock %}
+{% block title %}{{ group.name }} - {{ 'Health check' if not is_stored else 'Channel group' }} - ChannelBin{% endblock %}
 {% block trail_name %}{{ group.name }}{% endblock %}
 
 {% import '_macros.html' as m %}
@@ -23,9 +23,10 @@
     Structure and behavior are separate questions, and every combination of the two
     must render cleanly on its own.
 
-    The header, banners and status bar are NOT reorderable - they are how you know what
-    you are looking at and what is wrong with it right now. Everything inside
-    `#gd-sections` is, via the Customize sections modal.
+    The page is tabs (design/standard.md 3.2, dev/changelog/1968): Channels, What's on,
+    Activity and Settings. The header and the banners are not arranged - they are how you
+    know what you are looking at and what is wrong with it right now. The Channels tab's
+    cards inside `#gd-sections` are, through Customize this page.
 
     The Channels table is rendered entirely by static/js/group-detail.js from the JSON
     blob below, and re-rendered from the same shape by the live-refresh endpoint. One
@@ -33,314 +34,237 @@
     health-check page kept a Jinja copy of every row alongside the JS one). #}
 
 {% block content %}
+{% set tab = request.args.get('tab') or 'channels' %}
+{% if tab not in ('channels', 'whatson', 'activity', 'settings') or (tab == 'whatson' and not whatson) %}{% set tab = 'channels' %}{% endif %}
+{% set head_marks %}
+  {%- if is_system %}<span class="badge b-auto tip-plain" data-tip="Automatic.&#10;{{ system_check_sentence }} ChannelBin keeps its list up to date by itself, so there is nothing to edit, and it cannot be deleted.">Automatic</span>{% endif %}
+  {%- if is_stored and group.health_score is not none %}
+  {%- set hscore = [[group.health_score | round | int, 100] | min, 0] | max %}
+  <span class="h-mini {{ hscore | health_css(health_bands) }} tip-plain" data-tip="Group health {{ hscore }}.&#10;Total-churn recording quality across all channels, weighted toward the feeds recordings actually use. Built from {{ group.health_score_sample_count }} recording observation{{ 's' if group.health_score_sample_count != 1 else '' }}.">{{ icon('health-score') }} {{ hscore }}</span>
+  {%- endif %}
+  {%- if is_stored and group.in_guide %}
+  {#- Group membership stopped hiding a member's own guide row in dev/changelog/751. #}
+  <span class="badge b-done tip-plain" data-tip="In the TV Guide.&#10;This group is one TV Guide row. A channel in it that also has its own guide row keeps it.">In the TV Guide</span>
+  {%- endif %}
+{% endset %}
+{#- What this group is, in the model's one noun. `records` leads because it is the flag that says
+    whether anything comes out of this group; a group with no channel recording is a health
+    check, as the Channel groups list says of the same state (dev/changelog/750). #}
+{% set head_lede %}
+  {%- if is_stored and records -%}
+  <span id="gd-lead-count">{{ payload.channel_total }} channel{{ 's' if payload.channel_total != 1 else '' }}</span>, recorded with failover and tested on its health check's schedule.
+  {%- elif is_stored -%}
+  <span id="gd-lead-count">{{ payload.channel_total }} channel{{ 's' if payload.channel_total != 1 else '' }}</span>, none enabled for recording, so nothing records from it yet: it is a health check, testing them on its schedule.
+  {%- else -%}
+  {{ system_check_sentence }} Its list follows your <a href="{{ url_for('guide.guide') }}">TV Guide</a> by itself{% if not payload.total %}; add a channel from <a href="{{ url_for('channels.channel_browser') }}">Search</a> to have something to test{% endif %}.
+  {%- endif -%}
+{% endset %}
 {#- The TV Guide's own check is reached from the TV Guide, not the groups list (dev/changelog/1967). -#}
-{{ m.page_head('Channel Groups', back=((url_for('guide.guide'), 'TV Guide') if is_system else (url_for('channel_groups.groups_page'), 'Channel groups'))) }}
-
-{# ── Header ─────────────────────────────────────────────────────────────── #}
-<div class="gd-head">
-  <div class="gd-head-main">
-    <div class="gd-title">
-      {# The glyph is the noun and does not change: every stored group is a channel
-         group, recording is a facet it may or may not have turned on
-         (DESIGN-channel-groups-model.md DECIDED 2). What changes is the claim the
-         tooltip makes, which has to match what `records` says. #}
-      {% if is_stored and records %}
-      <span class="gd-kind tip-plain" data-tip="Channel group.&#10;Appears in the TV Guide as one row. Records the best enabled channel, through another of your accounts when its own cannot carry it, and fails over to the next-best feed.">{{ icon('group') }}</span>
-      {% elif is_stored %}
-      <span class="gd-kind tip-plain" data-tip="Channel group.&#10;Duplicate feeds of one channel. No member is enabled for recording, so nothing records from it and it holds no guide row - it is a health check until Recording is turned on for a member.">{{ icon('group') }}</span>
-      {% else %}
-      <span class="gd-kind tip-plain" data-tip="Health check.&#10;{{ system_check_sentence }} It never appears in the guide and never records.">{{ icon('health-check') }}</span>
+{% call m.page_head(group.name, extra=head_marks, lede=head_lede, back=((url_for('guide.guide'), 'TV Guide') if is_system else (url_for('channel_groups.groups_page'), 'Channel groups')), id='gd-head') %}
+  {% if not is_system %}
+  <span class="menu-wrap">
+    <button class="btn" data-menu>{{ icon('add') }} Add channels {{ icon('dropdown') }}</button>
+    <div class="menu">
+      {% if is_stored and payload.total > 0 %}
+      <button class="menu-item" data-act="suggest" data-tip="Matching channels.&#10;Looks through your channels for feeds that look like the ones already in this group (by name or guide id), to add as more failover sources.">Matching channels</button>
       {% endif %}
-      <h2>{{ group.name }}</h2>
-      {% if is_system %}
-      <span class="badge b-auto tip-plain" data-tip="Automatic.&#10;{{ system_check_sentence }} ChannelBin keeps its list up to date by itself, so there is nothing to edit, and it cannot be deleted.">Automatic</span>
+      <a class="menu-item" href="{{ url_for('channels.channel_browser', add_to_group=group.id) }}" data-tip="Search for channels.&#10;Opens Search so you can pick any channel to add to this group.">Search for channels</a>
+    </div>
+  </span>
+  {% endif %}
+  {#- Watch the group as the IPTV output would play it, in the TV Guide or not (dev/changelog/1645). #}
+  {% if preview_feed_id is not none %}{{ m.preview_btn(group.name, feed=preview_feed_id) }}{% endif %}
+  <span class="gd-main-act" id="gd-inline-actions">
+  {#- One main action, every branch on `bar_state`, the one enumerated answer built in
+      routes/channel_groups.py::_action_bar_state() (dev/changelog/1076). It is always "Test
+      now": a check that never ran and one that ran yesterday are the same button. Only the
+      one-off schedule asks (`run-now`), since running early is a choice about that schedule. #}
+  {% if bar_state == 'running' %}
+  <button class="btn btn-danger" data-act="stop">{{ icon('stop') }} Stop</button>
+  {% elif bar_state == 'stuck' %}
+  <button class="btn btn-danger" data-act="force-cancel">Force cancel</button>
+  {% elif bar_state == 'scheduled_once' %}
+  <button class="btn btn-primary" data-act="run-now">{{ icon('test') }} Test now</button>
+  {% elif bar_state in ('scheduled_recurring', 'queued', 'completed', 'cancelled') %}
+  <button class="btn btn-primary" data-act="start">{{ icon('test') }} Test now</button>
+  {% endif %}
+  </span>
+  <span class="menu-wrap">
+    <button class="btn btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
+    <div class="menu" id="gd-kebab">
+      {% if is_stored and not is_system %}
+      <button class="menu-item" data-act="rename">Rename</button>
       {% endif %}
-      {% if is_stored and group.health_score is not none %}
-      {% set hscore = [[group.health_score | round | int, 100] | min, 0] | max %}
-      <span class="h-mini {{ hscore | health_css(health_bands) }} tip-plain"
-            data-tip="Group health {{ hscore }}.&#10;Total-churn recording quality across all channels, weighted toward the feeds recordings actually use. Built from {{ group.health_score_sample_count }} recording observation{{ 's' if group.health_score_sample_count != 1 else '' }}.">{{ icon('health-score') }} {{ hscore }}</span>
+      {% if is_stored %}
+      <button class="menu-item" data-act="guide-toggle">{{ 'Remove from the TV Guide' if group.in_guide else 'Add to the TV Guide' }}</button>
       {% endif %}
-      {% if is_stored and group.in_guide %}
-      {# Group membership stopped hiding a member's own guide row in dev/changelog/751 -
-         a channel and a group it belongs to may both hold one, which is the user's call
-         to make and to undo. #}
-      <span class="badge b-done tip-plain" data-tip="In Guide.&#10;This group renders as a single TV Guide row. A member that also has its own guide row keeps it.">In Guide</span>
+      <div class="sep"></div>
+      <button class="menu-item" data-act="schedule">Schedule health check</button>
+      {% if job.recurring and not job.recur_paused %}
+      <button class="menu-item" data-act="pause-schedule">Pause schedule</button>
+      <button class="menu-item" data-act="skip-next">Skip next run</button>
+      {% elif job.recurring %}
+      <button class="menu-item" data-act="resume-schedule">Enable schedule</button>
+      {% endif %}
+      {% if bar_state in ('scheduled_once', 'scheduled_recurring') %}
+      {#- The automatic check included: its schedule is the person's like any other (dev/changelog/1068). #}
+      <button class="menu-item" data-act="unschedule">Remove schedule</button>
+      {% endif %}
+      {% if bar_state == 'cancelled' %}
+      {#- Tests only the channels that never finished (dev/changelog/1076). #}
+      <button class="menu-item" data-act="resume">Resume where it stopped</button>
+      {% endif %}
+      <div class="sep"></div>
+      <button class="menu-item" data-act="sections">Customize this page</button>
+      <button class="menu-item" data-act="settings">Settings</button>
+      <div class="sep"></div>
+      {% if not is_system %}
+      <button class="menu-item" data-act="clone">Clone</button>
+      {% endif %}
+      <button class="menu-item" data-act="dedup" id="gd-kebab-dedup"
+              {{ 'disabled' if is_system or not payload.repeat_rows else '' }}>Remove duplicates&hellip;</button>
+      <button class="menu-item" data-act="delete-missing" id="gd-kebab-missing"
+              {{ 'disabled' if not payload.missing_channels else '' }}>Delete missing channels&hellip;</button>
+      {% if is_stored and not is_system %}
+      <div class="sep"></div>
+      <button class="menu-item danger" data-act="delete-group">Delete group</button>
       {% endif %}
     </div>
-    {# What this group IS, in the model's one noun. `records` leads because it is the
-       flag that says whether anything comes out of this group; a group with no member
-       enabled for recording is a health check, which is what the Groups list page's
-       intro says of the same state. The system group is the terminal branch
-       because `is_stored` is exactly `not is_system` - there is no third state to fall
-       through to. #}
-    <p class="gd-sub-lead">
-      {% if is_stored and records %}
-      A channel group of <span id="gd-lead-count">{{ payload.channel_total }} channel{{ 's' if payload.channel_total != 1 else '' }}</span> that records with failover,
-      and tests them on its health check's schedule.
-      {% elif is_stored %}
-      A channel group of <span id="gd-lead-count">{{ payload.channel_total }} channel{{ 's' if payload.channel_total != 1 else '' }}</span> with no member enabled for
-      recording, so nothing records from it yet - it is a health check, testing them on its
-      schedule. Turning Recording on for a member is what promotes it.
-      {% else %}
-      {{ system_check_sentence }} Its list follows your <a href="{{ url_for('guide.guide') }}">TV Guide</a>
-      by itself{% if not payload.total %}, so there is nothing to test until you add a channel from
-      <a href="{{ url_for('channels.channel_browser') }}">Search</a>{% else %} - add or remove
-      channels from <a href="{{ url_for('channels.channel_browser') }}">Search</a>{% endif %}.
-      {% endif %}
-    </p>
-  </div>
-  <div class="gd-dates">
-    {# The same two lines, in the same formats, as the channel and account pages. The
-       automatic one is made at first start, before any account, so it does not claim a
-       user created it (dev/changelog/1289). #}
-    {% if is_system %}Made by ChannelBin {{ group.created_at | local_date }}{% else %}Added {{ group.created_at | local_date }}{% endif %}<br>
-    Updated {{ group.updated_at | local_time }}
-    {% if cloned_from %}
-    <br>
-    {% if cloned_from.detail_url %}
-    Cloned from <a href="{{ cloned_from.detail_url }}">{{ cloned_from.name }}</a>
-    {% else %}
-    Cloned from {{ cloned_from.name }} (deleted)
-    {% endif %}
-    {% endif %}
-  </div>
-</div>
+  </span>
+  {% call m.page_about('a channel group' if is_stored else 'the automatic health check') %}
+  {% if is_stored %}
+  <p>The channels in this group, by name, so nothing moves when you flip a switch. A recording
+    starts on the best channel with Recording on and moves down the list if that one fails.</p>
+  <ul>
+    <li>A channel your other accounts also carry is one row. Its Account says "+1 more", and
+      opening it lists every account. When the first account cannot carry the channel, the group
+      tries those (its auto backups); when the channel itself is down, it moves straight to the
+      next one.</li>
+    <li>Recording and Health check are yours to set. Nothing automatic changes them. A channel
+      is dimmed only when both are off: the group neither records it nor checks it.</li>
+    <li>A channel in a format other than the group's locked one is passed over, never removed.</li>
+    <li>Click a channel to open it. Its Channel page button leads to the channel's own page.</li>
+  </ul>
+  {% else %}
+  <p>{{ system_check_sentence }} It never appears in the guide and never records.</p>
+  <ul>
+    <li>Its list follows your TV Guide by itself, so there is nothing to edit, and it cannot be deleted.</li>
+    <li>Click a channel to open it. Its Channel page button leads to the channel's own page.</li>
+  </ul>
+  {% endif %}
+  {% endcall %}
+{% endcall %}
 
-{# ── The state zone: the banners and the status/action bar ──────────────────
-     One wrapper because the two swap order at phone width. On a desktop this element is
-     `display: contents` and is not a box at all, so the order below is exactly what
-     renders; at ≤960 it becomes a flex column and the status bar is pulled above the
-     banners (DESIGN-channel-groups-model.md §17, mockup 34's R5). Measured at 375px: with
-     two banners firing the bar started 1,022px down the document, so the page opened on
-     advisories with every one of its own controls below the fold. #}
+{#- The group's own warnings, under its header and above its tabs (design/standard.md 3.1, a
+    banner about the thing the page is). Rendered by group-detail.js, one updater each: their
+    gating reads the live switches and the live format lock, which move without a reload, so the
+    server draws the "nothing active" state, the empty hidden divs. #}
 <div class="gd-statezone">
-
-{# ── Warning banners. Above the status bar on purpose (272 round 11): a problem with
-     the group should be read before the "completed / last run" line. ─────── #}
-{# The four format/EPG banners of DESIGN-channel-groups-model.md §16 and §15.2. Rendered
-   entirely by renderBanners() in group-detail.js - their gating reads the live
-   participation switches and the live format lock, both of which move without a reload,
-   so a Jinja copy would go stale the moment a switch is clicked. Server-rendered initial
-   state is therefore the "nothing active" state, which is what the empty hidden divs are. #}
-{# §16's explainer, shown once above the whole stack rather than repeated inside each
-   mutable banner (DESIGN-channel-groups-model.md:1108). #}
-{# The delete date, while one is set (dev/changelog/1839). Sole updater: renderDeleteBanner()
-   in group-detail.js. Above the warnings, which are about setup; this is about the group going. #}
+{#- The delete date, while one is set (dev/changelog/1839). Sole updater: renderDeleteBanner(). #}
 <div class="notice-banner" id="gd-delete-banner" style="display:none;"></div>
+{#- Section 16's explainer, once above the stack rather than inside each hideable banner. #}
 <div class="gd-sub gd-bannote" id="gd-banner-explainer" style="display:none;"></div>
 <div class="notice notice-bad" id="gd-format-banner" style="display:none;"></div>
 <div class="notice notice-bad" id="gd-override-banner" style="display:none;"></div>
 <div class="notice notice-warn" id="gd-epg-banner" style="display:none;"></div>
 <div class="notice-banner" id="gd-nowinner-banner" style="display:none;"></div>
-{# §15's breach state: in the guide with nothing switched on for recording. Not mutable -
-   16.2 keeps the explanation for why a thing is not working out of the hide-able set. #}
+{#- Section 15's breach: in the guide with nothing recording. Not hideable (16.2). #}
 <div class="notice notice-bad" id="gd-broken-banner" style="display:none;"></div>
-{# The drift-coverage warning. Was server-rendered until dev/changelog/757, which meant it
-   went on claiming a member was unmonitored after its Health check switch was turned back
-   on, until the page was reloaded. Same contract as every banner above it now. #}
+{#- Drift coverage (dev/changelog/757): same contract as every banner above it. #}
 <div class="notice notice-warn" id="gd-unmonitored-banner" style="display:none;"></div>
-{# A channel held twice on ONE account, the one kind of copy that is still a duplicate
-   (dev/changelog/1893); a copy on another account is the same channel on one row. Sole
-   updater is renderDupBanner() in group-detail.js, so the load-time and post-refresh states
-   cannot drift apart. #}
+{#- A channel held twice on ONE account, the one copy that is still a duplicate (dev/changelog/1893). #}
 <div id="gd-dup-banner" class="notice-banner" style="display:none;"></div>
-{# Members their account's last sync did not list (DESIGN-channel-successors.md section 9).
-   Sole updater is renderStrandedBanner() in group-detail.js, same contract as above. #}
+{#- Channels their account's last sync did not list (DESIGN-channel-successors.md section 9). #}
 <div id="gd-stranded-banner" class="notice-banner" style="display:none;"></div>
-{# Sole updater for this region is renderMissingBanner() in group-detail.js, same
-   contract as the duplicates banner above. #}
 <div id="gd-missing-banner" class="notice-banner" style="display:none;"></div>
-
 {{ m.check_waiting(check_waiting) }}
-
-{# ── Status / action bar ────────────────────────────────────────────────── #}
-<div class="gd-actionbar" id="gd-inline-actionbar">
-  {# Every branch below switches on `bar_state`, the one enumerated answer built in
-     routes/channel_groups.py::_action_bar_state(). No chain here may test job.status
-     directly: three chains each re-deriving it is how a real state ended up rendering
-     through a trailing else (dev/changelog/1076). #}
-  <span id="gd-status-badge">
-    {% if bar_state == 'running' %}
-    {# b-running, not b-live: b-live is the recording red, and a health check that is
-       simply doing its job must not read as an alarm (§17.1 group C). #}
-    <span class="badge b-running"><span class="pulse"></span>Running</span>
-    {% elif bar_state == 'stuck' %}<span class="badge b-warn">Stuck</span>
-    {% elif bar_state in ('scheduled_once', 'scheduled_recurring') %}<span class="badge b-auto">Scheduled</span>
-    {% elif bar_state == 'cancelled' %}<span class="badge b-abort">Cancelled</span>
-    {# "Queued" read as a position in a line nobody is working through; QUEUED is the
-       status a check with no schedule sits in, and the message beside it says so. #}
-    {% elif bar_state == 'queued' %}<span class="badge b-abort">No schedule</span>
-    {% elif bar_state == 'completed' %}<span class="badge b-done">Completed</span>
-    {% else %}<span class="badge b-warn">Unknown state: {{ job.status }}</span>{% endif %}
-  </span>
-  <span class="gd-ab-msg">
-    {% if bar_state == 'running' %}
-    {# Live region. group-detail.js::updateActionBarMsg is the sole updater once the page
-       is up - this is only the first frame of it, and both must render the same sentence
-       for each phase or the bar rewords itself on the first poll. #}
-    {% if tester_status.current_phase == 'waiting' %}
-    Between channels - {{ tester_status.completed_channels }} of {{ tester_status.total_channels }} done.
-    {% else %}
-    Testing channel {{ tester_status.completed_channels + 1 }} of {{ tester_status.total_channels }}.
-    {% endif %}
-    {% elif bar_state == 'stuck' %}
-    The test process stopped unexpectedly.
-    {% elif bar_state in ('scheduled_once', 'scheduled_recurring') %}
-    {{ schedule.label }}{% if schedule.next_run_et %} - next run <strong>{{ schedule.next_run_et }}</strong>{% endif %}.
-    {% elif bar_state == 'queued' %}
-    {# QUEUED is not a queue position - nothing dispatches it. It means the check exists
-       with no schedule, which is now reachable for the automatic check too (changelog
-       1068), so the line says what that actually means rather than implying a wait. #}
-    No schedule - this check runs only when you start it.
-    {% elif bar_state == 'cancelled' %}
-    This check was cancelled before it finished.
-    {% elif bar_state == 'completed' %}
-    Last run {{ last_run_et or 'never' }}.
-    {% else %}
-    This check is in a state ChannelBin does not recognize ({{ job.status }}). Nothing is
-    running; report this if it persists.
-    {% endif %}
-  </span>
-  <div class="gd-ab-actions" id="gd-inline-actions">
-    {# One primary action, and it is always called "Test now" - a check that has never run
-       and one that ran yesterday are the same button doing the same thing, so the label
-       must not change under the user (dev/changelog/1076). The one-off scheduled case is
-       the single exception to "no prompt": running it early is genuinely a choice about
-       the schedule it would consume, so `run-now` asks keep-or-drop. #}
-    {% if bar_state == 'running' %}
-    <button class="btn btn-danger btn-sm" data-act="stop">Stop</button>
-    {% elif bar_state == 'stuck' %}
-    <button class="btn btn-danger btn-sm" data-act="force-cancel">Force cancel</button>
-    {% elif bar_state == 'scheduled_once' %}
-    <button class="btn btn-primary btn-sm" data-act="run-now">{{ icon('test') }} Test now</button>
-    {% elif bar_state in ('scheduled_recurring', 'queued', 'completed', 'cancelled') %}
-    <button class="btn btn-primary btn-sm" data-act="start">{{ icon('test') }} Test now</button>
-    {% endif %}
-    {# The four secondary actions leave the bar at phone width: .mobile-actbar clones this
-       element's children, and at 375px five buttons scroll sideways inside it with only two
-       reachable without a swipe (mockup 34 carries exactly three). Every one of them is
-       still one tap away in the overflow sheet, which reads the kebab and the card head. #}
-    {% if is_stored and not is_system and payload.total > 0 %}
-    <button class="btn btn-primary btn-sm gd-phone-hide" data-act="suggest"
-            data-tip="Add matching channels.&#10;Scans your channel library for feeds that look like the same channel already in this group (matched by name or EPG id) and lets you add them as extra failover sources.">+ Add Matching Channels</button>
-    {% endif %}
-    {% if not is_system %}
-    <a class="btn btn-primary btn-sm gd-phone-hide" href="{{ url_for('channels.channel_browser', add_to_group=group.id) }}"
-       data-tip="Add channels.&#10;Opens the full channel browser so you can search and hand-pick any channel to add to this group, including ones unrelated to what's already here.">+ Add Channels</a>
-    {% endif %}
-    {% if is_stored %}
-    <button class="btn btn-sm" data-act="guide-toggle">{{ 'Remove from Guide' if group.in_guide else '+ Add to Guide' }}</button>
-    {% endif %}
-    {#- Watch the group as the IPTV output would play it, in the TV Guide or not (dev/changelog/1645).
-        Desktop only here; the phone's overflow sheet gets the menu item below. #}
-    {% if preview_feed_id is not none %}{{ m.preview_btn(group.name, feed=preview_feed_id, cls='gd-phone-hide') }}{% endif %}
-    <span class="menu-wrap">
-      <button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-      <div class="menu" id="gd-kebab">
-        {% if preview_feed_id is not none %}{{ m.preview_btn(group.name, feed=preview_feed_id, menu=true, cls='gd-phone-only') }}{% endif %}
-        {% if is_stored and not is_system %}
-        <button class="menu-item" data-act="rename">Rename</button>
-        {% endif %}
-        <button class="menu-item" data-act="schedule">Schedule health check</button>
-        {% if job.recurring and not job.recur_paused %}
-        <button class="menu-item" data-act="pause-schedule">Pause schedule</button>
-        <button class="menu-item" data-act="skip-next">Skip next run</button>
-        {% elif job.recurring %}
-        <button class="menu-item" data-act="resume-schedule">Enable schedule</button>
-        {% endif %}
-        {% if bar_state in ('scheduled_once', 'scheduled_recurring') %}
-        {# The system check included: its schedule is the user's to set or remove like
-           any other, even though the check itself can never be deleted (changelog 1068). #}
-        <button class="menu-item" data-act="unschedule">Remove schedule</button>
-        {% endif %}
-        {% if bar_state == 'cancelled' %}
-        {# Secondary to "Test now" on purpose, and named for what makes it different:
-           it tests only the channels that never finished. Worth keeping for a 50-channel
-           sweep that got stopped partway (dev/changelog/1076). #}
-        <button class="menu-item" data-act="resume">Resume where it stopped</button>
-        {% endif %}
-        <div class="sep"></div>
-        <button class="menu-item" data-act="sections">Customize sections&hellip;</button>
-        <button class="menu-item" data-act="settings">Settings</button>
-        <div class="sep"></div>
-        {% if not is_system %}
-        <button class="menu-item" data-act="clone">Clone</button>
-        {% endif %}
-        <button class="menu-item" data-act="dedup" id="gd-kebab-dedup"
-                {{ 'disabled' if is_system or not payload.repeat_rows else '' }}>Remove duplicates&hellip;</button>
-        <button class="menu-item" data-act="delete-missing" id="gd-kebab-missing"
-                {{ 'disabled' if not payload.missing_channels else '' }}>Delete missing channels&hellip;</button>
-        <div class="sep"></div>
-        {% if is_stored and not is_system %}
-        <button class="menu-item danger" data-act="delete-group">Delete group</button>
-        {% endif %}
-      </div>
-    </span>
-  </div>
-</div>
 <div id="gd-action-error" class="gd-action-error" style="display:none;"></div>
-</div>{# /.gd-statezone #}
+</div>
 
-{# ── Live progress hero + activity log (a running check only) ───────────── #}
+{#- A running check: its card and its activity log. #}
 {% set _live = tester_status.is_running and tester_status.current_job_id == job.id %}
 {% include 'channels/_check_live.html' %}
 
-{# ── Reorderable sections ───────────────────────────────────────────────── #}
-<div class="gd-sections" id="gd-sections">
+<nav class="tabs" id="gd-tabs" role="tablist">
+  <button type="button" class="tab{{ ' active' if tab == 'channels' }}" data-tab="channels" role="tab">Channels <span class="count" id="gd-tab-count">{{ payload.channel_total if payload.channel_total is defined else payload.total }}</span></button>
+  {% if whatson %}<button type="button" class="tab{{ ' active' if tab == 'whatson' }}" data-tab="whatson" role="tab">What's on</button>{% endif %}
+  <button type="button" class="tab{{ ' active' if tab == 'activity' }}" data-tab="activity" role="tab">Activity{% if timeline_total %} <span class="count">{{ timeline_total }}</span>{% endif %}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab">Settings</button>
+</nav>
 
-  {# Summary: the rolling group-health score beside the last run's part-to-whole bar.
-     Both halves read the same numbers the table below renders, so they cannot
-     disagree (DESIGN.md 14.7). The vertical rule only exists when both are present. #}
-  <div class="card" data-section="summary">
-    <div class="card-head"><h2>Summary</h2></div>
-    <div class="card-body">
-      <div class="gd-sum">
-        {% if is_stored %}
-        <div class="gd-sum-score-wrap">
-          <div class="gd-sum-lbl">Group health</div>
-          {% if group.health_score is not none %}
-          {% set hscore = [[group.health_score | round | int, 100] | min, 0] | max %}
-          <div class="gd-sum-score {{ hscore | health_css(health_bands) }} tip-plain"
-               data-tip="Group health {{ hscore }}.&#10;A rolling 0-100 quality score across all recorded channels, weighted toward the feeds recordings actually use. Built from {{ group.health_score_sample_count }} recording observation{{ 's' if group.health_score_sample_count != 1 else '' }} over time - not the last run alone.">{{ hscore }}</div>
-          {% else %}
-          <div class="gd-sum-note">No health yet - record once from this group and it scores here.</div>
-          {% endif %}
-        </div>
-        {% endif %}
-        {% if is_stored %}<div class="gd-sum-rule"></div>{% endif %}
-        <div class="gd-sum-bar-wrap">
-          <div class="gd-sum-lbl" id="gd-sum-lbl-run">Last run results</div>
-          <div class="stackbar" id="gd-sum-track"></div>
-          <div class="stackbar-legend" id="gd-sum-legend"></div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  {# Settings: a bar of chips, each opening the one Settings modal focused on its own
-     block. The chip carries the value; the tooltip carries the explanation. #}
-  <div class="card" data-section="settings">
-    <div class="card-head">
-      <h2>Settings</h2>
-      <div class="card-head-actions">
-        <button class="btn btn-sm" data-act="settings">Edit settings</button>
-      </div>
-    </div>
-    <div class="card-body">
-      <div class="gd-setbar" id="gd-setbar"></div>
-    </div>
-  </div>
+<div data-tab-panel="channels"{{ ' hidden' if tab != 'channels' }}>
+{#- The cards a person arranges with Customize this page (design/standard.md 4.4): the big
+    numbers, the channels, then the health check and the format side by side under them. #}
+<div class="gd-sections gd-grid" id="gd-sections">
+  {#- Filled by group-detail.js::renderStats(), its one updater: each number moves with a switch
+      or a refresh. #}
+  <div class="stat-row row-4" id="gd-stats" data-section="stats"></div>
 
   {% include 'channels/_check_channels_card.html' %}
 
-  {% if whatson %}{% include 'channels/_group_whats_on.html' %}{% endif %}
-
-  <div class="card" data-section="activity" id="gd-activity">
-    <div class="card-head"><h2>Activity timeline</h2></div>
+  <section class="card" data-section="check" id="gd-check-card">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('health-check', 'green') }}Health check</h2>
+      <div class="card-head-actions">
+        <span id="gd-status-badge">
+          {%- if bar_state == 'running' %}<span class="badge b-running"><span class="pulse"></span>Running</span>
+          {%- elif bar_state == 'stuck' %}<span class="badge b-warn">Stuck</span>
+          {%- elif bar_state in ('scheduled_once', 'scheduled_recurring') %}<span class="badge b-auto">Scheduled</span>
+          {%- elif bar_state == 'cancelled' %}<span class="badge b-abort">Cancelled</span>
+          {#- QUEUED is a check with no schedule, not a place in a line. #}
+          {%- elif bar_state == 'queued' %}<span class="badge b-abort">No schedule</span>
+          {%- elif bar_state == 'completed' %}<span class="badge b-done">Completed</span>
+          {%- else %}<span class="badge b-warn">Unknown state: {{ job.status }}</span>{% endif -%}
+        </span>
+      </div>
+    </div>
     <div class="card-body">
-      {# What this list is scoped to, said rather than inferred - a reader taking a page
-         for a log of one check's work alone is the defect this replaced
-         (dev/changelog/790). #}
+      <p class="gd-check-msg" id="gd-check-msg">
+        {%- if bar_state == 'running' %}
+        {#- Live: group-detail.js::updateActionBarMsg is the sole updater once the page is up, and
+            both say the same sentence for each phase. #}
+        {%- if tester_status.current_phase == 'waiting' %}Between channels - {{ tester_status.completed_channels }} of {{ tester_status.total_channels }} done.
+        {%- else %}Testing channel {{ tester_status.completed_channels + 1 }} of {{ tester_status.total_channels }}.{% endif %}
+        {%- elif bar_state == 'stuck' %}The test process stopped unexpectedly.
+        {%- elif bar_state in ('scheduled_once', 'scheduled_recurring') %}{{ schedule.label }}{% if schedule.next_run_et %} - next run <strong>{{ schedule.next_run_et }}</strong>{% endif %}.
+        {%- elif bar_state == 'queued' %}No schedule - this check runs only when you start it.
+        {%- elif bar_state == 'cancelled' %}This check was cancelled before it finished.
+        {%- elif bar_state == 'completed' %}Last run {{ last_run_et or 'never' }}.
+        {%- else %}This check is in a state ChannelBin does not recognize ({{ job.status }}). Nothing is running; report this if it persists.{% endif -%}
+      </p>
+      {%- if bar_state not in ('completed', 'cancelled') and last_run_et %}<p class="gd-check-when">Last run {{ last_run_et }}.</p>{% endif %}
+      <div class="gd-sum-lbl" id="gd-sum-lbl-run">Latest results</div>
+      <div class="stackbar" id="gd-sum-track"></div>
+      <div class="stackbar-legend" id="gd-sum-legend"></div>
+    </div>
+    <div class="card-foot">
+      <button class="btn btn-sm" data-act="schedule">{{ 'Change the schedule' if job.recurring or bar_state == 'scheduled_once' else 'Schedule it' }}</button>
+      {% if bar_state == 'cancelled' %}<button class="btn btn-sm" data-act="resume">Resume where it stopped</button>{% endif %}
+    </div>
+  </section>
+
+  {% if is_stored %}
+  <section class="card" data-section="format">
+    <div class="card-head"><h2>{{ m.icon_tile('locked', 'violet') }}Format</h2></div>
+    {#- Sole updater: group-detail.js::renderFormatCard(), from the settings' own words. #}
+    <div class="card-body" id="gd-format-card"></div>
+    <div class="card-foot"><a class="card-foot-link" href="?tab=settings" data-tab-go="settings">Settings {{ icon('forward') }}</a></div>
+  </section>
+  {% endif %}
+</div>
+</div>
+
+{% if whatson %}
+<div data-tab-panel="whatson"{{ ' hidden' if tab != 'whatson' }}>
+{% include 'channels/_group_whats_on.html' %}
+</div>
+{% endif %}
+
+<div data-tab-panel="activity"{{ ' hidden' if tab != 'activity' }}>
+  <section class="card" id="gd-activity">
+    <div class="card-head"><h2>{{ m.icon_tile('time', 'teal') }}Activity</h2></div>
+    <div class="card-body">
+      {#- What this list is scoped to, said rather than inferred (dev/changelog/790). #}
       <p class="text-muted small">{{ timeline_scope }}</p>
       {% if not timeline_total %}
       <p class="text-muted small">No activity recorded for this group yet.</p>
@@ -352,7 +276,7 @@
       <div class="test-history-controls">
         <select class="form-control" style="width:auto"
                 {# nav-ok: per-page select #}
-                onchange="window.location.href = '{{ request.path }}?timeline_per_page=' + this.value + '{{ timeline_hist_qs }}'">
+                onchange="window.location.href = '{{ request.path }}?tab=activity&timeline_per_page=' + this.value + '{{ timeline_hist_qs }}'">
           {% for size in page_sizes %}
           <option value="{{ size }}" {% if size == timeline_per_page %}selected{% endif %}>{{ 'All' if size == 'all' else size + ' per page' }}</option>
           {% endfor %}
@@ -360,11 +284,11 @@
         {% if timeline_pagination and timeline_pagination.pages > 1 %}
         <div class="test-history-pagination">
           {% if timeline_pagination.has_prev %}
-          <a href="{{ request.path }}?timeline_per_page={{ timeline_per_page }}&timeline_page={{ timeline_pagination.prev_num }}{{ timeline_hist_qs }}" class="btn btn-sm">{{ icon('back') }} Prev</a>
+          <a href="{{ request.path }}?tab=activity&timeline_per_page={{ timeline_per_page }}&timeline_page={{ timeline_pagination.prev_num }}{{ timeline_hist_qs }}" class="btn btn-sm">{{ icon('back') }} Prev</a>
           {% endif %}
           <span class="text-muted small">Page {{ timeline_pagination.page }} of {{ timeline_pagination.pages }}</span>
           {% if timeline_pagination.has_next %}
-          <a href="{{ request.path }}?timeline_per_page={{ timeline_per_page }}&timeline_page={{ timeline_pagination.next_num }}{{ timeline_hist_qs }}" class="btn btn-sm">Next {{ icon('forward') }}</a>
+          <a href="{{ request.path }}?tab=activity&timeline_per_page={{ timeline_per_page }}&timeline_page={{ timeline_pagination.next_num }}{{ timeline_hist_qs }}" class="btn btn-sm">Next {{ icon('forward') }}</a>
           {% endif %}
         </div>
         {% endif %}
@@ -375,24 +299,36 @@
       {% endif %}
       {% endif %}
     </div>
-  </div>
+  </section>
 </div>
 
-{# Keeps the last card clear of the sticky bar rather than under it. Reserved
-   unconditionally, never toggled with the bar - see the rule's own comment. #}
-<div class="gm-botpad"></div>
+<div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
+  {#- A chip per setting, each opening the one Settings dialog on its own block. The chip carries
+      the value; the tooltip carries the explanation. #}
+  <section class="card">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('nav-settings', 'blue') }}Settings</h2>
+      <div class="card-head-actions">
+        <button class="btn btn-sm" data-act="settings">Edit settings</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="gd-setbar" id="gd-setbar"></div>
+      {#- The same two lines, in the same formats, as the channel and account pages. The automatic
+          group is made at first start, so it does not claim a person made it (dev/changelog/1289). #}
+      <p class="gd-tab-dates">
+        {% if is_system %}Made by ChannelBin {{ group.created_at | local_date }}{% else %}Added {{ group.created_at | local_date }}{% endif %}
+        &middot; Updated {{ group.updated_at | local_time }}
+        {%- if cloned_from %} &middot;
+        {% if cloned_from.detail_url %}Cloned from <a href="{{ cloned_from.detail_url }}">{{ cloned_from.name }}</a>{% else %}Cloned from {{ cloned_from.name }} (deleted){% endif %}
+        {%- endif %}
+      </p>
+    </div>
+  </section>
+</div>
 
-{# ── The sticky bottom action bar at phone width (DESIGN.md 9.5) ────────────
-   .mobile-actbar is the app's own bar, unedited; .actbar-reveal is the accounts page's
-   scroll-reveal, promoted off its class so any page carrying both an inline bar and a
-   sticky one can use it. Filled by group-detail.js, which CLONES the inline
-   .gd-ab-actions rather than rendering a second copy of it - the guide button's label
-   changes with state, and two renderers of one control drift. #}
-<div class="mobile-actbar actbar-reveal" id="gd-bottombar" aria-hidden="true"></div>
-
-{# The one-off / recurring schedule picker, reused verbatim from the live page's
-   Schedule modal. Hidden here; the Settings modal moves it into its own body so
-   there is exactly one copy of these inputs on the page. #}
+{#- The one-off or recurring schedule picker; the Settings dialog moves it into its own body so
+    there is exactly one copy of these inputs on the page. #}
 <template id="gd-schedule-fields">
   {{ m.recur_schedule_fields('gdsched', 'Start Time', window_label) }}
 </template>
@@ -414,6 +350,7 @@ window.GROUP_DETAIL = {
   hasChannel: {{ 'true' if is_stored else 'false' }},
   isSystem: {{ 'true' if is_system else 'false' }},
   inGuide: {{ 'true' if group.in_guide else 'false' }},
+  groupHealth: {{ ([[group.health_score | round | int, 100] | min, 0] | max) if (is_stored and group.health_score is not none) else 'null' }},
   secKey: {{ sec_key | tojson }},
   colKey: {{ col_key | tojson }},
   sections: {{ sections | tojson }},
@@ -472,6 +409,8 @@ window.GROUP_DETAIL = {
 <script src="{{ url_for('static', filename='js/group-delete.js') }}"></script>
 {# Ahead of group-detail.js, which builds its filter bar at load (DESIGN.md 3.11). #}
 <script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
+<script src="{{ url_for('static', filename='js/column-picker.js') }}"></script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/live-preview.js') }}"
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/group-detail.js') }}"></script>

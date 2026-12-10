@@ -393,8 +393,8 @@ class ParticipationFilterTests(unittest.TestCase):
         """Server-rendered initial state must equal the "nothing active" state - JS may
         upgrade it, never be required to calm it down. The chip row ships holding only the
         + Filter control, and the popover ships empty."""
-        tpl = _read('templates/channels/group_detail.html')
-        block = tpl[tpl.index('id="gd-filter-chips"'):tpl.index('id="gd-col-menu"')]
+        tpl = _read('templates/channels/_check_channels_card.html')
+        block = tpl[tpl.index('id="gd-filter-chips"'):tpl.index('class="list-bar-r"')]
         self.assertNotIn('active-filter', block)
         self.assertIn('<div class="menu pop-left" id="gd-filter-menu"></div>', block)
 
@@ -736,24 +736,23 @@ class FloatingFormatRenderingTests(unittest.TestCase):
         self.assertIn('badge ${w.cls} gd-offpill', flags)
 
     def test_both_renderers_dim_from_one_reader(self):
-        """The desktop row and the phone card must not dim different members - the phone
-        card is a second renderer and 375px is where a drift would live unseen."""
+        """The desktop row and the phone card must not dim different members. One table is
+        both since dev/changelog/1968, so one name cell reads the one reader."""
         js = _read('static/js/group-detail.js')
-        self.assertEqual(js.count('const dim = rowDims(r);'), 2)
+        self.assertEqual(js.count('const dim = rowDims(r);'), 1)
         self.assertEqual(js.count('const rowDims = (r) =>'), 1)
 
     def test_both_renderers_build_their_flags_from_one_authority(self):
         js = _read('static/js/group-detail.js')
         self.assertEqual(js.count('function rowFlags(r)'), 1)
-        # One gatherer over it for every drawing (dev/changelog/1893): the name cell asks it
-        # directly, both cards through cardFlags().
+        # One gatherer over it (dev/changelog/1893); since dev/changelog/1968 the name cell is
+        # the phone's card too, so it is the one drawing that asks it.
         self.assertEqual(js.count('function warningFlags('), 1)
         gather = js[js.index('function warningFlags('):js.index('function quietNotes(')]
         self.assertIn('rowFlags(x)', gather)
         name_cell = js[js.index('function nameCell(r'):js.index('function dupNote(')]
         self.assertIn('warningFlags(r, stream)', name_cell)
-        cards = js[js.index('function cardFlags('):js.index('function nameCell(r')]
-        self.assertIn('warningFlags(r, stream)', cards)
+        self.assertNotIn('function cardFlags(', js)
         self.assertEqual(len(re.findall(r'(?<!function )rowFlags\(', js)), 1,
                          'a drawing that reads rowFlags() itself is a second authority')
 
@@ -1218,413 +1217,174 @@ class GuideInvariantPageTests(unittest.TestCase):
         self.assertNotIn('openCreateCheckModal', js)
 
 
-class PhoneLayoutTests(unittest.TestCase):
-    """The member list at 375px, ported from `dev/mockups/34-group-detail-mobile.html`
-    (approved round 2.1) under §17's porting contract - `dev/changelog/758`.
+class GroupPageLayoutTests(unittest.TestCase):
+    """A group's page as mockup 88 draws it, built to `design/standard.md` (dev/changelog/1968).
 
-    Before it, the nine-column table was the only drawing: at 375px the two participation
-    switches this whole rebuild exists to expose sat off the right edge of a sideways
-    scroll, which DESIGN.md §9.5 makes the exception rather than the answer.
-
-    **jsdom computes no layout and answers `matchMedia` with `matches: false` always**, so
-    everything geometric here - the ~44px tap target, the band, the reveal, the card
-    arrangement - is the browser pass's job and not assertable in this suite. What IS
-    assertable is the structure that makes the geometry reachable, and every case below is
-    a decision a careless edit would quietly undo.
-    """
+    It replaced the page of dev/changelog/758's phone port, whose second renderer (a card per
+    channel), sheets and cloned bottom bar are gone: the table IS the phone's cards (.pcard),
+    so the list has one renderer and one updater. jsdom computes no layout, so how it looks at
+    375, 844, 1440 and 2560 is the browser pass's job; what is asserted here is the structure
+    that makes it, each a decision a careless edit would quietly undo."""
 
     def setUp(self):
         self.js = _read('static/js/group-detail.js')
         self.css = _read('static/css/style.css')
         self.tpl = _read('templates/channels/group_detail.html')
+        self.card = _read('templates/channels/_check_channels_card.html')
+        self.live = _read('templates/channels/_check_live.html')
+        self.game = _read('templates/sports_game_check.html')
 
-    # ── One module, one state, two drawings ──────────────────────────────────
+    def _fn(self, start, end):
+        return self.js[self.js.index(start):self.js.index(end, self.js.index(start))]
 
-    def test_one_module_draws_both_widths(self):
-        """A second template would be a second copy of the state, the filters, the sort and
-        every write path, and the two would disagree. The table and the card list are in one
-        template and one module, exactly as `static/js/channel-search.js` settled it."""
-        self.assertIn('id="gd-tbody"', self.tpl)
-        self.assertIn('id="gd-list"', self.tpl)
-        self.assertEqual(self.tpl.count("filename='js/group-detail.js'"), 1)
+    # ── The frame ────────────────────────────────────────────────────────────
 
-    def test_the_breakpoint_is_spelled_once_and_matches_the_stylesheet(self):
-        """Two spellings of 768 is how the JS comes to draw cards while the CSS is still
-        showing the table. The one spelling is util.js's MOBILE_MQ (dev/changelog/1244):
-        this script reads and listens on that object and declares no matchMedia of its own."""
-        self.assertEqual(self.js.count("matchMedia("), 0)
-        self.assertIn("MOBILE_MQ.addEventListener('change'", self.js)
-        with open(os.path.join(REPO, 'static', 'js', 'util.js'), encoding='utf-8') as fh:
-            self.assertIn("matchMedia('(max-width: 960px)')", fh.read())
-        self.assertIn('.gm-list, .gd-phonebar, .gm-botpad { display: none; }', self.css)
+    def test_the_header_is_the_shared_page_head_with_the_groups_name(self):
+        self.assertIn('{% call m.page_head(group.name,', self.tpl)
+        self.assertNotIn('class="gd-head"', self.tpl)
+        self.assertNotIn('class="gd-actionbar"', self.tpl)
+        # The one main action stays the enumerated bar_state's (dev/changelog/1076).
+        acts = self.tpl[self.tpl.index('id="gd-inline-actions"'):self.tpl.index('id="gd-kebab"')]
+        self.assertIn("bar_state == 'running'", acts)
+        self.assertIn('data-act="force-cancel"', acts)
 
-    def test_render_list_is_the_only_entry_point(self):
-        """Every caller goes through the dispatcher. A caller reaching `renderTable()`
-        directly would redraw the half the user is not looking at - the phone would keep
-        showing a stale card list under a control that claimed to have changed it."""
-        lines = self.js.split('\n')
-        start = next(i for i, l in enumerate(lines) if l.startswith('  function renderList()'))
-        end = next(i for i, l in enumerate(lines) if i > start and l == '  }')
-        inside = range(start, end + 1)
-        self.assertIn('renderTable();', '\n'.join(lines[start:end + 1]))
-        stray = [f'{i + 1}: {l.strip()}' for i, l in enumerate(lines)
-                 if i not in inside
-                 and ('renderTable()' in l or 'renderCards()' in l)
-                 and not l.startswith('  function ')]
-        self.assertEqual(stray, [], 'call renderList(); the breakpoint picks the drawing')
+    def test_the_page_is_four_tabs_each_with_its_own_address(self):
+        for tab in ('channels', 'whatson', 'activity', 'settings'):
+            self.assertIn(f'data-tab="{tab}"', self.tpl, tab)
+            self.assertIn(f'data-tab-panel="{tab}"', self.tpl, tab)
+        self.assertIn("param: 'tab'", self.js)
+        # A page link inside a tab keeps the tab.
+        self.assertIn("?tab=activity&timeline_per_page=", self.tpl)
 
-    def test_the_drawing_not_in_use_is_emptied(self):
-        """Not merely hidden. A populated-but-hidden table is a second copy of every row in
-        the accessibility tree, and it scales with the member count."""
-        fn = self.js[self.js.index('function renderList()'):self.js.index('// ── The phone')]
-        self.assertIn("byId('gd-tbody').innerHTML = ''", fn)
-        self.assertIn("byId('gd-list').innerHTML = ''", fn)
+    def test_the_groups_warnings_sit_under_its_header_and_above_its_tabs(self):
+        head = self.tpl.index('{% call m.page_head(')
+        banner = self.tpl.index('id="gd-format-banner"')
+        tabs = self.tpl.index('id="gd-tabs"')
+        self.assertLess(head, banner)
+        self.assertLess(banner, tabs)
 
-    def test_crossing_the_breakpoint_redraws(self):
-        """A phone rotated to landscape, or a window dragged narrow, would otherwise keep
-        whichever drawing it booted with while the stylesheet moved under it."""
-        self.assertIn("MOBILE_MQ.addEventListener('change', onBreakpointChange)", self.js)
-        self.assertIn('if (!isPhone() && selecting)', self.js,
-                      'selection mode is a phone concept and must not survive leaving it')
+    def test_the_big_numbers_have_one_updater(self):
+        self.assertIn('<div class="stat-row row-4" id="gd-stats" data-section="stats"></div>', self.tpl)
+        self.assertEqual(self.js.count("byId('gd-stats')"), 1)
+        self.assertIn('renderStats();', self._fn('  function renderList() {', '\n  }\n'))
 
-    # ── The three measured decisions (§17.1) ─────────────────────────────────
+    def test_the_health_check_card_carries_the_status_and_its_live_message(self):
+        card = self.tpl[self.tpl.index('data-section="check"'):self.tpl.index('data-section="format"')]
+        self.assertIn('id="gd-status-badge"', card)
+        self.assertIn('id="gd-check-msg"', card)
+        self.assertIn('id="gd-sum-track"', card)
+        self.assertIn("byId('gd-check-msg')", self._fn('function updateActionBarMsg(isMine)', 'function updateLog('))
 
-    def test_the_reveal_is_a_transform_and_never_display_none(self):
-        """An unmounted element cannot animate back, and this one moves on every scroll past
-        the inline bar."""
-        rule = self.css[self.css.index('.actbar-reveal {'):self.css.index('.actbar-reveal.on')]
-        self.assertIn('transform: translateY(', rule)
-        self.assertNotIn('display:', rule)
-        self.assertIn('.actbar-reveal.on { transform: translateY(0); }', self.css)
+    def test_the_phones_bottom_bar_is_gone_from_both_pages(self):
+        for name, tpl in (('group', self.tpl), ('game', self.game)):
+            self.assertNotIn('gd-bottombar', tpl, name)
+            self.assertNotIn('mobile-actbar', tpl, name)
+            self.assertNotIn('gm-botpad', tpl, name)
+        self.assertNotIn('IntersectionObserver', self.js)
 
-    def test_the_bottom_padding_is_reserved_unconditionally(self):
-        """Coupling the page's height to the bar's visibility lets showing the bar change
-        the scroll height underneath the very observer deciding whether to show it."""
-        self.assertNotIn('gm-botpad', self.js,
-                         'no code path may toggle it - it is CSS-only on purpose')
-        self.assertIn('.gm-botpad { display: block; height: 76px; }', self.css)
+    def test_a_games_page_wears_the_same_header_and_cards(self):
+        self.assertIn('{% call page_head(game,', self.game)
+        self.assertNotIn('class="gd-head"', self.game)
+        self.assertIn('id="gd-check-msg"', self.game)
+        self.assertIn('id="gd-status-badge"', self.game)
 
-    def test_the_switch_row_is_padded_for_a_thumb(self):
-        """11px, not 7px: measured at 375px the row came out ~35px tall at 7px, and these two
-        switches are the controls the whole page exists to set. 11px puts it at ~44px."""
-        rule = self.css[self.css.index('\n.gm-part {'):self.css.index('\n.gm-part:last-child')]
-        self.assertIn('padding: 11px 0;', rule)
+    def test_a_running_check_is_a_card_that_stacks_on_a_phone(self):
+        self.assertIn('class="card gd-hero"', self.live)
+        self.assertIn('.gd-hero .hero-stats-row { display: grid; grid-template-columns: repeat(6,', self.css)
+        self.assertIn('.gd-hero .hero-stats-row { grid-template-columns: repeat(2,', self.css)
 
-    def test_the_cards_buttons_do_not_match_the_surface_under_them(self):
-        """`.btn`'s background is `--bg2` and so is `.gm-card`'s, so only the border said
-        they were controls at all."""
-        rule = self.css[self.css.index('\n.gm-acts .btn {'):self.css.index('\n.gm-acts .btn:hover')]
-        self.assertIn('background: var(--bg3);', rule)
-        self.assertIn('justify-content: center;', rule)
+    # ── The list ─────────────────────────────────────────────────────────────
 
-    # ── One renderer per bar, one action list ────────────────────────────────
+    def test_one_table_is_the_list_at_every_width(self):
+        self.assertIn('<table class="tbl pcard cards-under-900 gd-table">', self.card)
+        for gone in ('id="gd-list"', "'gd-list'", 'gm-card', 'gm-copies', 'gd-phonebar', 'cards-for-room'):
+            self.assertNotIn(gone, self.card, gone)
+            self.assertNotIn(gone, self.js, gone)
+        for gone in ('function renderCards', 'function memberCard', 'function openSort',
+                     'function openFilters', 'function openBulkSheet', 'function openOverflow'):
+            self.assertNotIn(gone, self.js, gone)
 
-    def test_the_sticky_bar_clones_the_inline_one(self):
-        """The guide button's label changes with state ("+ Add to Guide" / "Remove from
-        Guide"), and two renderers of a control that changes is two controls that can
-        disagree. The sticky bar is built from the inline bar's own nodes."""
-        fn = self.js[self.js.index('function renderBottomBar()'):self.js.index('function setBar(')]
-        self.assertIn("byId('gd-inline-actions')", fn)
-        self.assertIn('cloneNode(true)', fn)
-        self.assertNotIn('Add to Guide', fn, 'the label is cloned, never re-typed here')
+    def test_each_cell_says_where_it_goes_on_a_phone(self):
+        for cell in ('row-lead pc-lead', 'row-main pc-main', 'row-menu pc-menu', 'pc-chips pc-only', 'pc-open'):
+            self.assertIn(cell, self.js, cell)
 
-    def test_the_bar_carries_only_what_fits_it(self):
-        """Found in the browser at 375px: cloning every inline action put five buttons in the
-        bar, which then scrolled sideways with two reachable and three discoverable only by
-        swiping a strip nothing says is scrollable. `.mobile-actbar`'s `flex: 1` cannot
-        divide a fixed width among an unbounded number of buttons, so what is bounded is the
-        number. All four dropped ones stay one tap away in the overflow sheet."""
-        fn = self.js[self.js.index('function renderBottomBar()'):self.js.index('function setBar(')]
-        self.assertIn("el.classList.contains('gd-phone-hide')", fn)
-        bar = self.tpl[self.tpl.index('class="gd-ab-actions"'):self.tpl.index('<div class="menu" id="gd-kebab">')]
-        for act in ('data-act="suggest"',):
-            block = bar[bar.index(act) - 200:bar.index(act)]
-            self.assertIn('gd-phone-hide', block, f'{act} is still on the phone bar')
-        self.assertIn('gd-phone-hide', bar[bar.index("add_to_group=group.id") - 200:],
-                      '+ Add Channels is still on the phone bar')
-        self.assertIn('data-act="guide-toggle"', bar)
-        self.assertNotIn('gd-phone-hide', bar[bar.index('data-act="guide-toggle"') - 120:
-                                              bar.index('data-act="guide-toggle"')],
-                         'the guide toggle is one of the three the bar keeps')
+    def test_a_row_opens_from_its_name_and_has_no_caret(self):
+        link = self._fn('const nameLink = ', ';\n')
+        self.assertIn('data-expand=', link)
+        self.assertIn('href="/channels/', link, 'a middle-click still opens the channel')
+        self.assertNotIn('gd-caret', self.js)
+        self.assertNotIn("k: 'caret'", self.js)
 
-    def test_the_kebab_is_not_cloned_into_the_bar(self):
-        """It would put a second `id="gd-kebab"` in the document, and a menu anchored to a
-        bottom-pinned button opens downward off screen."""
-        fn = self.js[self.js.index('function renderBottomBar()'):self.js.index('function setBar(')]
-        self.assertIn("classList.contains('menu-wrap')", fn)
-        self.assertIn("more.dataset.act = 'overflow'", fn)
+    def test_an_opened_row_offers_test_preview_and_the_channel_page(self):
+        acts = self._fn('  function openActs(st) {', '\n  }\n')
+        self.assertIn("'retest'", acts)
+        self.assertIn('data-openact="preview"', acts)
+        self.assertIn('Channel page', acts)
+        self.assertIn('return openActs(st) + copiesBlock(st)', self.js)
 
-    def test_the_overflow_sheet_reads_the_desktop_kebab(self):
-        """So a phone cannot be missing an action the desktop offers. Re-listing them here
-        is how the two come to differ by one item nobody notices."""
-        fn = self.js[self.js.index('function openOverflow()'):self.js.index('function openBulkSheet()')]
-        self.assertIn("byId('gd-kebab')", fn)
-        self.assertIn('Array.from(kebab.children)', fn)
-        self.assertIn('closeSheet();', fn, 'the sheet closes before its action runs')
+    def test_the_rows_menu_stands_apart_from_the_last_column(self):
+        self.assertIn('<td class="row-menu pc-menu"><button', self.js)
+        self.assertIn('.tbl td.row-menu { width: 1%; padding-left: 20px;', self.css)
+        self.assertNotIn('>Details</a>', self._fn("      case 'acts':", "      default:"))
 
-    def test_selection_forces_the_bar_visible(self):
-        """Its verbs exist nowhere else on the page, so it must not hide itself just because
-        the user happens to be scrolled to the top."""
-        self.assertIn('function syncBar() { setBar(selecting || inlineOffScreen); }', self.js)
+    def test_a_row_neither_switch_is_on_for_is_dimmed_never_hidden(self):
+        self.assertIn("streamOff(st) ? ' row-off' : ''", self.js)
+        self.assertIn('.gd-table tr.row-off > td { opacity:', self.css)
 
-    def test_both_reveal_fallbacks_resolve_toward_showing(self):
-        """A fallback that hid the bar could strand the page's primary action off screen with
-        no way to reach it."""
-        fn = self.js[self.js.index('function initBarReveal()'):self.js.index('function renderSettingsBar()')]
-        self.assertIn("if (!inline || typeof IntersectionObserver === 'undefined')", fn)
-        head = fn[fn.index('undefined'):fn.index('const observer')]
-        self.assertIn('inlineOffScreen = true;', head)
-        self.assertIn("window.addEventListener('pagehide'", fn,
-                      'a live observer toggling a bar on a page you have left is a floating control')
+    def test_columns_and_sort_are_the_shared_parts(self):
+        self.assertIn('createColumnPicker({', self.js)
+        self.assertNotIn('function buildColMenu', self.js)
+        self.assertIn('createSortMenu({', self.js)
+        self.assertIn("sortMenu.set(sortTh.dataset.sort)", self.js)
+        for script in ('js/column-picker.js', 'js/sort-menu.js'):
+            self.assertIn(script, self.tpl, script)
+            self.assertIn(script, self.game, script)
 
-    # ── The card itself ──────────────────────────────────────────────────────
-
-    def test_the_band_uses_the_same_five_tokens_the_group_rows_use(self):
-        """A third spelling of one convention is how the three drift. `.grp-item` and the
-        recordings rows already key a left border off `data-health`. The running state is
-        `st-run`/`--accent` here, not `st-live`/`--live` - a health check running now is not
-        a failure, and the recording-alarm red made it read as one (dev/docs/BUGS.md
-        2026-08-26, dev/changelog/816)."""
-        for state, token in (('st-ok', '--ok'), ('st-warn', '--warn'), ('st-bad', '--bad'),
-                             ('st-run', '--accent'), ('st-none', '--text-faint')):
-            self.assertIn(f'.gm-card[data-health="{state}"]', self.css)
-            grp = self.css[self.css.index(f'.grp-item[data-health="{state}"]'):]
-            self.assertIn(token, grp[:grp.index('\n')])
-            card = self.css[self.css.index(f'.gm-card[data-health="{state}"]'):]
-            self.assertIn(token, card[:card.index('\n')])
-
-    def test_a_channel_being_tested_does_not_read_as_failed(self):
-        """dev/docs/BUGS.md 2026-08-26: the TESTING state's badge and left-edge band both
-        used to be the recording-alarm red (`.b-concat`'s tone and `st-live`/`--live`), so a
-        channel simply being tested by a health check looked exactly like one that had
-        failed. Both must use the blue `.b-running` treatment (dev/changelog/816), which
-        `.gm-card`'s CSS (asserted above) resolves `st-run` to."""
-        js = self.js
-        badge_fn = js[js.index('function statusBadge('):js.index('function scoreCell(')]
-        self.assertIn("if (st === 'TESTING') return '<span class=\"badge b-running\">", badge_fn)
-        self.assertNotIn('b-concat', badge_fn)
-        band_fn = js[js.index('function rowHealthClass('):js.index('function partRow(')]
-        self.assertIn("case 'TESTING': return 'st-run';", band_fn)
-
-    def test_no_participation_control_on_a_card_is_ever_disabled(self):
-        """§4.1, same as the desktop column: the lock filters where members are chosen and
-        writes nothing, so a member it skips keeps a live control and a pill explains it."""
-        fn = self.js[self.js.index('function partRow('):self.js.index('function memberCard(')]
-        self.assertNotIn('disabled', fn)
-        self.assertIn('class="switch"', fn, 'the shared component, not a hand-rolled toggle')
-
-    def test_each_switch_row_carries_its_own_label(self):
-        """There is no column header above it, so a bare switch is unanswerable."""
-        fn = self.js[self.js.index('function partRow('):self.js.index('function memberCard(')]
-        self.assertIn('gm-part-lbl', fn)
-        self.assertIn('COL_LABEL[which]', fn, 'the same two words the column header uses')
-
-    def test_the_card_carries_the_same_pills_as_the_desktop_row(self):
-        """Built from `rowFlags()` over `rowWarnings()`, so there is one authority for what a
-        member is flagged for and the two drawings cannot warn about different things. The
-        dim reads `rowDims()` for the same reason - it covers both the locked and the
-        floating case since dev/changelog/765, and the phone card is where a drift between
-        the two renderers would live unseen."""
-        fn = self.js[self.js.index('function memberCard('):self.js.index('function renderCards()')]
-        self.assertIn('cardFlags(r)', fn, "a game's card")
-        self.assertIn('cardFlags(r, st)', fn, "a channel's card")
-        self.assertIn('const dim = rowDims(r);', fn,
-                      'the unusable name still dims, and only the switched-on ones')
-        dims = self.js[self.js.index('const rowDims = (r) ='):self.js.index('function rowFlags(r)')]
-        self.assertIn('r.recording_enabled', dims)
-        self.assertIn('r.format_blocked', dims)
-
-    def test_the_card_never_hand_rolls_a_component_the_app_ships(self):
-        """Eleven of the twelve mockup revisions were this defect. The card holds the app's
-        own switch, badge, button and empty state."""
-        fn = self.js[self.js.index('function memberCard('):self.js.index('// The single entry point')]
-        # Its badges are the name cell's own builders, never a second spelling.
-        for builder in ('disabledBadge(r)', 'statusBadgeOwn(r)', 'streamStatusBadge(st)'):
-            self.assertIn(builder, fn)
-        badge = self.js[self.js.index('const disabledBadge = '):self.js.index('function warningFlags(')]
-        self.assertIn('class="badge ', badge)
-        self.assertIn('class="btn', fn)
-        self.assertIn("'<div class=\"empty-state\">No channels match.</div>'", fn)
-
-    # ── The Account column, on both widths ───────────────────────────────────
-
-    def test_the_account_column_is_hideable_on_every_facet(self):
-        """"Imagine a scenario where a user only has 1 account (will be true for many). Not
-        being able to hide that field is a waste of space." So it is a real entry in the
-        shared visibility set, not a phone-only extra."""
+    def test_the_starting_columns_fit_1440_with_status_off(self):
         from app.routes.channel_groups import GROUP_DETAIL_COLUMNS, GROUP_DETAIL_COLUMNS_OFF
-        for facet, cols in GROUP_DETAIL_COLUMNS.items():
-            self.assertIn('account', cols, f'{facet} cannot hide the account')
-        self.assertNotIn('account', GROUP_DETAIL_COLUMNS_OFF, 'shown until it is turned off')
+        self.assertIn('status', GROUP_DETAIL_COLUMNS_OFF)
+        self.assertIn('shot', GROUP_DETAIL_COLUMNS_OFF)
+        self.assertEqual(GROUP_DETAIL_COLUMNS['check'][0], 'account')
 
-    def test_one_visibility_store_serves_both_drawings(self):
-        """A second store would let a field be on in the table and off on the card, which is
-        two answers to one question. Both read `colState` through `fieldOn()`."""
-        self.assertEqual(self.js.count("jsonFetch(`/api/user-prefs/group_detail_columns_"), 1)
-        self.assertIn('const fieldOn = (k) => !colState.hidden.includes(k);', self.js)
-        # The desktop gate is `columns()` itself - an off column never reaches `cell()` - so
-        # there is no second `fieldOn('account')` to look for on that side.
-        cols = self.js[self.js.index('function columns()'):self.js.index('function buildColMenu()')]
-        self.assertIn('colState.order.filter(k => fieldOn(k))', cols)
-        card = self.js[self.js.index('function memberCard('):self.js.index('function renderCards()')]
-        self.assertIn("fieldOn('account')", card)
+    def test_the_bulk_bar_is_the_shared_one_and_floats_under_the_top_bar(self):
+        self.assertIn('<div class="bulk-bar" id="gd-bulk" hidden>', self.card)
+        rule = self.css[self.css.index('.bulk-bar {'):]
+        rule = rule[:rule.index('}')]
+        self.assertIn('position: sticky; top: var(--sticky-top);', rule)
+        self.assertNotIn('gd-bulkbar', self.card)
+        self.assertNotIn('em-bulkbar', _read('static/js/epg-manager-page.js'))
 
-    def test_the_account_column_draws_the_dot_and_the_name(self):
-        """A bare colour dot says two members are on different providers without saying which
-        one either is, and the name is the thing the user is actually reading for."""
-        cell = self.js[self.js.index("      case 'account': {"):self.js.index("      case 'acts':")]
-        self.assertIn('class="acct-dot"', cell)
-        self.assertIn('r.account_name', cell)
-        self.assertIn('class="gd-acct-name"', cell)
-        name = self.js[self.js.index('function nameCell('):self.js.index('// One participation switch')]
-        self.assertNotIn('acct-dot', name, 'the dot moved out of the Channel cell, not copied')
-
-    def test_every_column_entry_is_draggable(self):
-        """Account used to be the one entry with no grip, so it was the one entry the
-        Columns popover could not move - a control that lies about what it does."""
-        self.assertNotIn('FIELD_ONLY', self.js, 'the field-only carve-out is gone, not renamed')
-        menu = self.js[self.js.index('function buildColMenu()'):self.js.index('const FILTER_DIMS = [')]
-        self.assertIn('item.draggable = true;', menu)
-        self.assertEqual(menu.count('item.draggable'), 1, 'one answer for every entry')
-
-    def test_drops_is_off_until_it_is_asked_for(self):
-        """A drop count is what you look up after the score and the frame percentage have
-        already said a feed is unwell; on nearly every member it is a column of zeroes."""
-        from app.routes.channel_groups import GROUP_DETAIL_COLUMNS_OFF
-        self.assertIn('drops', GROUP_DETAIL_COLUMNS_OFF)
-
-    def test_the_phone_field_picker_offers_the_same_set(self):
-        """The Filters sheet's field list is DESIGN.md §9.4's amendment - visibility only,
-        never the desktop Columns popover, because a card line is not a table track."""
-        self.assertIn('data-fieldpick=', self.js)
-        fn = self.js[self.js.index('function openFilters()'):self.js.index('function afterFilterChange(')]
-        self.assertIn('PICKABLE_FIELDS()', fn)
-        self.assertNotIn('draggable', fn, 'there is nothing to reorder on a card')
-        handler = self.js[self.js.index("const fieldPick = e.target.closest('[data-fieldpick]')"):]
-        self.assertIn('buildColMenu();', handler[:handler.index('return;')],
-                      'the desktop popover reads the same set and must be rebuilt with it')
-
-    # ── The chips row and the filter sheet ───────────────────────────────────
-
-    def test_the_filters_chip_counts_what_the_desktop_draws_as_chips(self):
-        """One state, two drawings: the desktop renders a chip per active filter, the
-        phone renders the number of them. A count derived separately is how the two come
-        to disagree - and an "every value checked means no filter" reading would light the
-        chip on every page load, which is what the shared bar's empty-means-off avoids."""
-        fn = self.js[self.js.index('function renderChipsRow()'):self.js.index('function setSelecting(')]
-        self.assertIn('filterBar.count()', fn)
-
-    def test_the_sort_chip_names_the_field_and_the_direction(self):
-        """The sortable column headers go away with the table, so this chip is the only thing
-        left saying how the list is ordered (DESIGN.md §9.4)."""
-        fn = self.js[self.js.index('function renderChipsRow()'):self.js.index('function setSelecting(')]
-        self.assertIn('Sort: ${escHtml(sortLabel())}', fn)
-        self.assertIn('gm-dir', fn)
-
-    def test_the_sheet_is_drawn_from_the_same_registry_as_the_desktop_popover(self):
-        """One registry, two drawings. A sheet holding its own hand-written list of
-        dimensions is how the phone comes to offer a filter the desktop dropped - or to
-        miss one it gained - a new dimension is a registry entry and nothing else."""
-        fn = self.js[self.js.index('function openFilters()'):self.js.index('function afterFilterChange(')]
-        self.assertIn('FILTER_DIMS.forEach', fn)
-        self.assertIn('d.available()', fn)
-        self.assertIn('filterBar.opOf(d.k, o.v)', fn)
-        # The is / is-not control is the bar's own markup, not a sheet-drawn copy of it
-        # (dev/changelog/1207).
-        self.assertIn('filterBar.opHtml(d.k, o.v', fn)
-
-    def test_every_sheet_filter_reaches_the_same_state_as_the_desktop_bar(self):
-        """One state, two controls. A sheet writing a parallel copy is how a filter comes
-        to be on in one drawing and off in the other. One handler covers every dimension,
-        so a new one cannot arrive without its sheet row working."""
-        handler = self.js[self.js.index("const fPick = e.target.closest('[data-fpick]')"):]
-        self.assertIn('filterBar.toggle(', handler[:handler.index('return;')])
-        ops = self.js[self.js.index("const fOp = e.target.closest('.gm-fval [data-fop]')"):]
-        self.assertIn('filterBar.toggle(fOp.dataset.fdim, fOp.dataset.fval, fOp.dataset.fop)',
-                      ops[:ops.index('return;')])
-
-    def test_the_desktop_bar_is_rebuilt_when_a_sheet_moves_a_filter(self):
-        """Otherwise crossing the breakpoint lands on a control still showing the state it
-        had before the sheet touched it."""
-        fn = self.js[self.js.index('function afterFilterChange(fromBar)'):self.js.index('// The sort sheet redraws')]
-        for call in ('sheetRedraw()', 'filterBar.render();', 'renderList();'):
-            self.assertIn(call, fn)
-
-    def test_server_rendered_initial_state_is_the_nothing_active_state(self):
-        """JS may upgrade it; it must never be required to calm it down. The chips ship
-        empty and the card list ships empty."""
-        self.assertIn('<div class="gm-list" id="gd-list"></div>', self.tpl)
-        for chip in ('gd-chip-sort', 'gd-chip-filter', 'gd-chip-select'):
-            block = self.tpl[self.tpl.index(f'id="{chip}"'):]
-            self.assertIn('></button>', block[:block.index('</button>') + 9])
-
-    def test_the_phone_chrome_and_the_desktop_chrome_are_mutually_exclusive(self):
-        """Two live copies of one control is how the two come to disagree - the desktop's
-        four filter controls and its Columns popover leave, and the chips row arrives."""
-        phone_block = self.css[self.css.index('  .gd-statezone { display: flex;'):]
-        phone_block = phone_block[:phone_block.index('  .gm-botpad {')]
-        self.assertIn('[data-section="channels"] .table-scroll,', phone_block)
-        self.assertIn('[data-section="channels"] .gd-bulkbar,', phone_block)
-        self.assertIn('.gd-phone-hide { display: none; }', phone_block)
-        self.assertIn('.gd-phonebar { display: flex; }', phone_block)
-        # The desktop's chip row leaves at this width and the Filters sheet arrives: a
-        # popover that has to be drilled into is a bad control at 375px, and two live
-        # copies of one filter is how the two come to disagree.
-        chips = self.tpl[self.tpl.index('id="gd-filter-chips"'):]
-        self.assertIn('gd-phone-hide', self.tpl[:self.tpl.index('id="gd-filter-chips"')][-200:],
-                      'the + Filter chip row is still on screen at 375px')
-        self.assertIn('id="gd-filter-menu"', chips[:chips.index('</div>')+400])
-
-    def test_the_search_box_is_not_duplicated(self):
-        """One input, one `searchTerm`. `.card-head` already wraps at this width, so the
-        shipped box is full width on its own line above the chips."""
-        self.assertEqual(self.tpl.count('id="gd-search"'), 1)
-        phonebar = self.tpl[self.tpl.index('class="toolbar gd-phonebar"'):self.tpl.index('id="gd-list"')]
-        self.assertNotIn('class="search"', phonebar)
-        self.assertNotIn('search-wrap', phonebar)
-
-    # ── R5: the status bar reads before the advisories ───────────────────────
-
-    def test_the_status_bar_comes_before_the_banners_at_phone_width_only(self):
-        """Measured at 375px with two banners firing, the bar started 1,022px down the
-        document - the page opened on advisories with every one of its controls below the
-        fold. `display: contents` is what keeps the desktop order byte-identical."""
-        self.assertIn('.gd-statezone { display: contents; }', self.css)
-        self.assertIn('.gd-statezone > .gd-actionbar, .gd-statezone > .gd-action-error { order: -1; }',
-                      self.css)
-        zone = self.tpl[self.tpl.index('<div class="gd-statezone">'):self.tpl.index('/.gd-statezone')]
-        self.assertLess(zone.index('id="gd-format-banner"'), zone.index('class="gd-actionbar"'),
-                        'the source order is the desktop order and the CSS moves it')
-
-    # ── Enforcement and the action chain ─────────────────────────────────────
-
-    def test_every_phone_action_resolves_to_a_handler(self):
-        """A control the markup offers and the module does not handle is a button that does
-        nothing, which must never be silent."""
-        chain = self.js[self.js.index('function pageAction(act, el)'):]
-        for act in ('overflow', 'bulk-sheet', 'select-done', 'select-all-visible', 'test-selected'):
-            self.assertIn(f"case '{act}':", chain, f'{act} is emitted but unhandled')
-
-    def test_the_bulk_sheet_posts_the_same_values_as_the_desktop_menu(self):
-        """Both reach `members/participation/bulk`, so both go through `set_participation()`
-        - a phone must not be a second, unvalidated write path."""
-        fn = self.js[self.js.index('function openBulkSheet()'):self.js.index('// ── The sticky bottom bar')]
-        for value in ('rec:on', 'rec:off', 'test:on', 'test:off'):
-            self.assertIn(f'data-bulk="{value}"', fn)
-        self.assertNotIn('jsonFetch', fn, 'the sheet emits the action, it does not post it')
+    def test_one_visibility_store_serves_columns_and_fields(self):
+        self.assertIn('const fieldOn = (k) => colPicker.isOn(k);', self.js)
+        fields = self._fn('  function renderFieldsMenu() {', '\n  }\n')
+        self.assertIn('PICKABLE_FIELDS()', fields)
+        self.assertIn('fieldOn(k)', fields)
 
     def test_leaving_selection_mode_clears_the_selection(self):
-        """Rather than leaving it armed and invisible: the checkboxes go with the mode."""
-        fn = self.js[self.js.index('function setSelecting(on)'):self.js.index('// A sheet row.')]
-        self.assertIn('if (!on) selected.clear();', fn)
+        self.assertIn('if (!on) selected.clear();', self._fn('  function setSelecting(on) {', '\n  }\n'))
+        lead = self._fn('  function leadCell(', '\n  }\n')
+        self.assertIn('selecting &&', lead)
 
+    def test_the_breakpoint_is_util_jss_one_media_query(self):
+        self.assertNotIn('matchMedia(', self.js)
+        self.assertIn('MOBILE_MQ.addEventListener', self.js)
 
-# ── dev/changelog/853 - what this page says WHILE its check is running ───────
-#
-# Two halves of one complaint (dev/docs/BUGS.md 2026-08-28 06:14 pm). The summary bar
-# counted the channel being measured right now as a failure, so a 104-channel run drew a
-# red segment that turned green seconds later; and the status bar's "Testing channel N of
-# M" was server-rendered with no updater at all, so it sat on channel 1 for the whole run.
+    def test_the_search_box_is_not_duplicated(self):
+        self.assertEqual(self.card.count('id="gd-search"'), 1)
+
+    def test_a_channel_being_tested_does_not_read_as_failed(self):
+        """dev/docs/BUGS.md 2026-08-26: the TESTING badge used to be the recording-alarm red,
+        so a channel simply being tested looked exactly like one that had failed. It is the
+        blue `.b-running` (dev/changelog/816), and the phone card's chip is the same badge."""
+        badge_fn = self._fn('function statusBadge(', 'function scoreCell(')
+        self.assertIn("if (st === 'TESTING') return '<span class=\"badge b-running\">", badge_fn)
+        self.assertNotIn('b-concat', badge_fn)
+        self.assertIn('streamStatusBadge(st)', self._fn('  function chipsCell(st) {', '\n  }\n'))
+
+    def test_the_quick_chips_filter_the_list(self):
+        """The chips are counted and drawn from QUICK, and the list asks the same one: a chip
+        that lit up and filtered nothing would say a filter is on when none is."""
+        self.assertIn('quickMatch(st) &&', self._fn('  function visibleStreams() {', '\n  }\n'))
 
 
 class RunProgressCountsTests(unittest.TestCase):
@@ -1743,7 +1503,7 @@ class RunProgressBarTests(unittest.TestCase):
         frozen at page load however long the run went on."""
         js = _read('static/js/group-detail.js')
         fn = js[js.index('function updateActionBarMsg(isMine)'):js.index('function updateLog(')]
-        self.assertIn("#gd-inline-actionbar .gd-ab-msg", fn)
+        self.assertIn("byId('gd-check-msg')", fn)
         self.assertIn('Testing channel ${s.completed_channels + 1} of ${s.total_channels}.', fn)
         self.assertIn('Between channels - ${s.completed_channels} of ${s.total_channels} done.', fn)
         poll = js[js.index('function pollStatus()'):]

@@ -43,7 +43,7 @@ class ChannelDetailInProgressStatusTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         body = resp.get_data(as_text=True)
         self.assertNotIn('badge b-fail', body)
-        self.assertNotIn('>FAIL<', body)
+        self.assertNotIn('>Fail<', body)
         self.assertIn('Testing now', body)
         self.assertIn('badge b-running', body)
 
@@ -98,7 +98,7 @@ class GroupDetailTimelineInProgressStatusTests(unittest.TestCase):
             resp = self.t.client.get(f'/channel-groups/{self.job.group_id}')
         self.assertEqual(resp.status_code, 200)
         body = resp.get_data(as_text=True)
-        self.assertNotIn('>FAIL<', body)
+        self.assertNotIn('>Fail<', body)
         self.assertIn('badge b-running', body)
 
     def test_finished_failed_test_in_timeline_still_renders_as_failed(self):
@@ -110,7 +110,7 @@ class GroupDetailTimelineInProgressStatusTests(unittest.TestCase):
             resp = self.t.client.get(f'/channel-groups/{self.job.group_id}')
         self.assertEqual(resp.status_code, 200)
         body = resp.get_data(as_text=True)
-        self.assertIn('>FAIL<', body)
+        self.assertIn('>Fail<', body)
 
 
 if __name__ == '__main__':

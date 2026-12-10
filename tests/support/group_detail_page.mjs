@@ -222,12 +222,12 @@ const lines = (c) => Array.from(c.d.querySelectorAll('.gd-copies .gd-copy:not(.g
 }));
 const openRow = async (c, id) => {
   if (tableRow(c, id).classList.contains('expanded')) return;
-  c.click(tableRow(c, id).querySelector('.gd-caret'));
+  c.click(tableRow(c, id).querySelector('.gd-name-link'));
   await c.settle();
 };
 const closeRow = async (c, id) => {
   if (!tableRow(c, id).classList.contains('expanded')) return;
-  c.click(tableRow(c, id).querySelector('.gd-caret'));
+  c.click(tableRow(c, id).querySelector('.gd-name-link'));
   await c.settle();
 };
 const menuItems = async (c, trigger) => {
@@ -266,7 +266,7 @@ result.fold = await run('fold', {
       more: text(news.querySelector('.gd-acct-more')) };
     const zed = tableRow(c, F.zed);
     obs.zed = { plain: !!zed.querySelector('input[data-part="rec"]'), spart: !!zed.querySelector('input[data-spart]'),
-      more: text(zed.querySelector('.gd-acct-more')), caret: !!zed.querySelector('.gd-caret') };
+      more: text(zed.querySelector('.gd-acct-more')), caret: !!zed.querySelector('.gd-name-link[data-expand]') };
     const solo = tableRow(c, F.solo);
     obs.solo = { more: text(solo.querySelector('.gd-acct-more')), sub: text(solo.querySelector('.gd-name-sub')) };
     const banner = c.d.getElementById('gd-dup-banner');
@@ -278,7 +278,7 @@ result.fold = await run('fold', {
     obs.lede = text(c.d.querySelector('.gd-copies-lede'));
     obs.lines = lines(c);
     obs.line_menu = await menuItems(c, c.d.querySelector(`.gd-copies [data-rowmenu="${F.fox_a}"]`));
-    obs.row_menu = await menuItems(c, tableRow(c, F.fox_b).querySelector('.gd-c-acts [data-rowmenu]'));
+    obs.row_menu = await menuItems(c, tableRow(c, F.fox_b).querySelector('.row-menu [data-rowmenu]'));
     await closeRow(c, F.fox_b);
     await openRow(c, F.news_1);
     obs.news_lines = lines(c);
@@ -299,7 +299,7 @@ result.fold = await run('fold', {
     await closeRow(c, F.fox_b);
   },
   remove_channel: async (c, obs) => {
-    c.click(tableRow(c, F.fox_b).querySelector('.gd-c-acts [data-rowmenu]'));
+    c.click(tableRow(c, F.fox_b).querySelector('.row-menu [data-rowmenu]'));
     await c.settle();
     c.click(c.d.querySelector('.gd-rowmenu [data-rowact="remove-stream"]'));
     await c.settle();
@@ -387,20 +387,34 @@ result.fold_filter = await run('fold', {
 });
 result.fold_phone = await run('fold', {
   cards: async (c, obs) => {
-    obs.names = Array.from(c.d.querySelectorAll('#gd-list .gm-card .gm-name')).map(text);
+    obs.names = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-name-link')).map(text);
     obs.count = text(c.d.getElementById('gd-chan-count'));
-    obs.sort_chip = text(c.d.getElementById('gd-chip-sort'));
-    const fox = c.d.querySelector(`#gd-list .gm-card[data-cid="${F.fox_b}"]`);
-    obs.fox = { parts: Array.from(fox.querySelectorAll('.gm-part')).map(text),
-      mixed: fox.querySelectorAll('.switch.mixed').length, more: text(fox.querySelector('.gd-acct-more')),
-      sub: text(fox.querySelector('.gd-name-sub')), open: text(fox.querySelector('[data-expand]')) };
-    c.click(fox.querySelector('[data-expand]'));
+    obs.sort_btn = text(c.d.getElementById('gd-sort-btn'));
+    obs.select_chip = text(c.d.getElementById('gd-chip-select'));
+    const fox = tableRow(c, F.fox_b);
+    obs.fox = { chips: Array.from(fox.querySelectorAll('td.pc-chips .badge')).map(text),
+      line: text(fox.querySelector('.gd-c-name .row-sub.pc-only')),
+      more: text(fox.querySelector('.gd-acct-more')), sub: text(fox.querySelector('.gd-name-sub')) };
+    c.click(fox.querySelector('.gd-name-link'));
     await c.settle();
-    const opened = c.d.querySelector(`#gd-list .gm-card[data-cid="${F.fox_b}"]`);
-    obs.copies = Array.from(opened.querySelectorAll('.gm-copy')).map((el) => ({
-      account: text(el.querySelector('.acct-pill-name')), name: text(el.querySelector('.gm-copy-name')),
-      notes: Array.from(el.querySelectorAll('.gd-note')).map(text),
-      switches: el.querySelectorAll('input[type=checkbox]').length }));
+    const opened = c.d.querySelector('#gd-tbody tr.gd-drawer-row');
+    obs.open_parts = Array.from(opened.querySelectorAll('.gd-open-parts .gd-open-part > span:last-child')).map(text);
+    obs.open_acts = Array.from(opened.querySelectorAll('.gd-open-acts .btn')).map(text);
+    obs.copies = lines(c).map((ln) => ({ account: ln.account, name: ln.name }));
+    c.click(c.d.getElementById('gd-chip-select'));
+    await c.settle();
+    obs.picks = c.d.querySelectorAll('#gd-tbody td.pc-lead input.gd-pc-pick').length;
+    obs.bulk_shown = !c.d.getElementById('gd-bulk').hidden;
+  },
+  quick: async (c, obs) => {
+    obs.chips = Array.from(c.d.querySelectorAll('#gd-quick .chip')).map(text);
+    c.click(c.d.querySelector('#gd-quick [data-quick="unchecked"]'));
+    await c.settle();
+    obs.unchecked = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-name-link')).map(text);
+    obs.active = text(c.d.querySelector('#gd-quick .chip.active'));
+    c.click(c.d.querySelector('#gd-quick [data-quick="rec"]'));
+    await c.settle();
+    obs.rec = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-name-link')).map(text);
   },
 }, true);
 // The Settings dialog's Save (dev/changelog/1928). A Save ends in a reload, so each gets a

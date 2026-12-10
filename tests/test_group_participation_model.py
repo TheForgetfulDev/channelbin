@@ -661,13 +661,13 @@ class DetailPageSelfDescriptionTests(unittest.TestCase):
         return ' '.join(html[start:html.index(end, start)].split())
 
     def _lead(self, group):
-        return self._block(self._page(group), '<p class="gd-sub-lead">')
+        return self._block(self._page(group), '<p class="page-lede">')
 
     def _status_msg(self, group):
-        return self._block(self._page(group), '<span class="gd-ab-msg">', end='</span>')
+        return self._block(self._page(group), '<p class="gd-check-msg" id="gd-check-msg">')
 
-    def _icon_tip(self, group):
-        return self._block(self._page(group), '<span class="gd-kind tip-plain"', end='>')
+    def _head(self, group):
+        return self._block(self._page(group), '<div class="page-head"', end='class="gd-statezone"')
 
     def _members(self):
         return [make_channel(self.acct, name='Feed A'), make_channel(self.acct, name='Feed B')]
@@ -689,8 +689,8 @@ class DetailPageSelfDescriptionTests(unittest.TestCase):
         lead = self._lead(self._fresh())
         self.assertNotIn('Records the best', lead,
                          'nothing is enabled for recording, so nothing records')
-        self.assertNotIn('records with failover', lead)
-        self.assertIn('no member enabled for recording', lead)
+        self.assertNotIn('recorded with failover', lead)
+        self.assertIn('none enabled for recording', lead)
 
     def test_the_two_pages_do_not_describe_one_group_two_ways(self):
         """The finding itself: groups.html says "a group with no channels enabled for
@@ -702,12 +702,12 @@ class DetailPageSelfDescriptionTests(unittest.TestCase):
                       'the list page sentence the detail page is held to')
         lead = self._lead(grp)
         self.assertNotIn('Records the best', lead)
-        self.assertNotIn('records with failover', lead)
+        self.assertNotIn('recorded with failover', lead)
 
     def test_a_fresh_group_says_the_check_is_what_it_does(self):
         grp = self._fresh()
         lead = self._lead(grp)
-        self.assertNotIn('records with failover', lead)
+        self.assertNotIn('recorded with failover', lead)
         self.assertIn('testing them on its schedule', lead)
 
     def test_a_promoted_group_with_nobody_enabled_still_does_not_claim_to_record(self):
@@ -716,7 +716,7 @@ class DetailPageSelfDescriptionTests(unittest.TestCase):
         start from. A strategy-keyed flag would have gone on claiming failover here."""
         lead = self._lead(self._promoted(recording=False))
         self.assertNotIn('Records the best', lead)
-        self.assertIn('no member enabled for recording', lead)
+        self.assertIn('none enabled for recording', lead)
 
     def test_a_group_in_the_guide_with_nobody_enabled_says_the_guide_has_no_row(self):
         """_guide_row_entries() skips a group whose recording_members() is empty, so a
@@ -728,26 +728,30 @@ class DetailPageSelfDescriptionTests(unittest.TestCase):
         self.assertNotIn('Recording from the best channel', html)
         self.assertIn('"guide_broken": true', html)
 
-    def test_the_title_icon_tooltip_makes_the_same_claim_as_the_lead(self):
-        tip = self._icon_tip(self._fresh())
-        self.assertNotIn('Records the best', tip)
-        self.assertIn('nothing records from it', tip)
+    def test_the_header_makes_the_same_claim_as_the_lead(self):
+        """The header's marks and its About text say nothing the lead does not: a group
+        with nothing recording never claims to record (dev/changelog/1968 moved the claim
+        from a title icon's tooltip to the header's one line)."""
+        head = self._head(self._fresh())
+        self.assertNotIn('Records the best', head)
+        self.assertNotIn('recorded with failover', head)
+        self.assertIn('nothing records from it', head)
 
     def test_a_group_that_records_still_says_so(self):
         """Characterization, not a defect guard - it passes before and after the fix. It
         is here so a later change cannot make the fresh-group copy honest by taking the
         recording group's own description away from it."""
         lead = self._lead(self._promoted())
-        self.assertIn('records with failover', lead)
-        self.assertNotIn('no member enabled for recording', lead)
+        self.assertIn('recorded with failover', lead)
+        self.assertNotIn('none enabled for recording', lead)
 
     def test_a_group_that_records_and_is_in_the_guide_still_says_so(self):
         """Characterization, same reason: the page names the guide row and says the
         group records, and the broken-row fact is false."""
         grp = self._promoted(in_guide=True)
         html = self._page(grp)
-        self.assertIn('>In Guide</span>', html)
-        self.assertIn('records with failover', self._lead(grp))
+        self.assertIn('>In the TV Guide</span>', html)
+        self.assertIn('recorded with failover', self._lead(grp))
         self.assertIn('"guide_broken": false', html)
 
 

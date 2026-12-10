@@ -14,7 +14,7 @@
      stored,          // the saved {order, hidden}, or null
      prefKey,         // the /api/user-prefs key it saves under
      onChange,        // called after every change, to redraw the table
-   }) -> { isOn(key), shown() }
+   }) -> { isOn(key), shown(), order(), set(key, on) }
 
    A column added after a person saved a layout takes the page's own default, never "on": a
    saved `hidden` list says nothing about a key that did not exist when it was written
@@ -76,6 +76,15 @@ function createColumnPicker(opts) {
     });
   }
 
+  // A column turned on or off from somewhere else on the page (a phone's Fields menu, a banner
+  // that shows the column it is about): the same state, saved and redrawn here.
+  function set(key, on) {
+    if (on) state.hidden = state.hidden.filter((x) => x !== key);
+    else if (!state.hidden.includes(key)) state.hidden.push(key);
+    save();
+    render();
+  }
+
   render();
-  return { isOn, shown: () => state.order.filter(isOn) };
+  return { isOn, shown: () => state.order.filter(isOn), order: () => state.order.slice(), set };
 }

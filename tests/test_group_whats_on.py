@@ -472,7 +472,9 @@ class CardMarkupTests(_AppCase):
         for asset in ('css/guide.css', 'js/guide.js', 'js/guide-schedules.js', 'js/program-chooser.js'):
             self.assertIn(asset, html)
         self.assertIn('id="record-modal"', html)
-        self.assertEqual(self._boot(html), ['summary', 'settings', 'channels', 'whatson', 'activity'])
+        # What's on is a tab of its own, not an arranged card (dev/changelog/1968).
+        self.assertIn('data-tab="whatson"', html)
+        self.assertEqual(self._boot(html), ['stats', 'channels', 'check', 'format'])
         # The card's own Layout keys, never the TV Guide's.
         self.assertIn('group_whatson_layout_desktop', html)
         self.assertIn('group_whatson_layout_mobile', html)
@@ -486,7 +488,7 @@ class CardMarkupTests(_AppCase):
         html = self._page(group.id)
         self.assertNotIn('data-section="whatson"', html)
         self.assertNotIn('guide-schedules.js', html)
-        self.assertNotIn('whatson', self._boot(html))
+        self.assertNotIn('data-tab="whatson"', html)
 
     def test_no_card_on_the_system_group(self):
         system = ChannelGroup.query.filter_by(is_system=True).first()
@@ -498,7 +500,7 @@ class CardMarkupTests(_AppCase):
         took their bottom borders off (mockup 46, round 3)."""
         _chans, group = _seed_card_group()
         html = self._page(group.id)
-        card = html[html.index('id="sched-card"'):html.index('data-section="activity"')]
+        card = html[html.index('id="sched-card"'):html.index('data-tab-panel="activity"')]
         for tag in re.findall(r'<button[^>]*class="(?:chip|btn btn-sm sched-layout-btn)[^"]*"[^>]*>', card):
             self.assertNotIn('tip-plain', tag)
 
@@ -507,7 +509,9 @@ class CardMarkupTests(_AppCase):
             src = fh.read()
         self.assertRegex(src, r"byId\('sched-card'\)\s*\?\s*'<button[^']*data-act=\"compare-schedules\"")
         self.assertIn("case 'compare-schedules': showScheduleCard(); return;", src)
-        self.assertIn('whatson: "What\'s On"', src)
+        # What's on is a tab (dev/changelog/1968): the banner's button opens it first.
+        fn = src[src.index('function showScheduleCard()'):src.index('function reviewMembers(')]
+        self.assertIn("goTab('whatson')", fn)
 
 
 class LayoutPrefTests(_AppCase):

@@ -1001,12 +1001,15 @@ def _format_option_sets(group_format):
 #   records   = at least one member has Recording on, so a recording (and a guide row)
 #               can start from this group at all - what the page says about itself
 # Every section keys off those, through build_group_detail_context().
-GROUP_DETAIL_SECTIONS = ('summary', 'settings', 'channels', 'whatson', 'activity')
+# The cards of the Channels tab a person can arrange (design/standard.md 4.4): the big
+# numbers, the channels, and the two small cards under them. What's on, Activity and Settings
+# are tabs of their own (dev/changelog/1968), so they are not arranged.
+GROUP_DETAIL_SECTIONS = ('stats', 'channels', 'check', 'format')
 
-# Optional Channels-table columns, per facet. Structural columns (select, caret,
-# Channel, actions) are never user-hideable and are not listed here.
-# `rec` and `test` lead on a stored group's list: they are what the page exists to set,
-# and DECIDED 6 chose two checkboxes over a multiselect precisely so each can be sorted
+# Optional Channels-table columns, per facet. Structural columns (select, the logo,
+# Channel, the menu) are never user-hideable and are not listed here.
+# `rec` and `test` follow the account on a stored group's list: they are what the page exists
+# to set, and DECIDED 6 chose two checkboxes over a multiselect precisely so each can be sorted
 # and filtered on its own (dev/changelog/755). The system group has no memberships, so it
 # has neither column.
 #
@@ -1016,9 +1019,9 @@ GROUP_DETAIL_SECTIONS = ('summary', 'settings', 'channels', 'whatson', 'activity
 # it off here, which is why it was a hideable entry in the first place (dev/changelog/758);
 # the phone card draws it under the name rather than in a track.
 GROUP_DETAIL_COLUMNS = {
-    'check': ('rec', 'test', 'status', 'score', 'res', 'fps', 'audio', 'framePct', 'bitrate', 'drops', 'shot', 'epg', 'account'),
-    'channel': ('rec', 'test', 'score', 'res', 'fps', 'audio', 'bitrate', 'epg', 'account'),
-    'system': ('status', 'score', 'res', 'fps', 'audio', 'framePct', 'bitrate', 'drops', 'shot', 'epg', 'account'),
+    'check': ('account', 'rec', 'test', 'status', 'score', 'res', 'fps', 'audio', 'framePct', 'bitrate', 'drops', 'shot', 'epg', 'tested'),
+    'channel': ('account', 'rec', 'test', 'score', 'res', 'fps', 'audio', 'bitrate', 'epg'),
+    'system': ('account', 'status', 'score', 'res', 'fps', 'audio', 'framePct', 'bitrate', 'drops', 'shot', 'epg', 'tested'),
 }
 # FPS is off by default because the Format column repeats it as a subtitle; Frames is
 # off by default too - available, just not shown until asked for. Audio joins them: a health
@@ -1034,7 +1037,10 @@ GROUP_DETAIL_COLUMNS = {
 # A browser that already stored a layout keeps whatever it stored - a default only ever
 # decides what a key starts as, and overriding a visibility the user is already storing is
 # the app answering a question that belongs to them.
-GROUP_DETAIL_COLUMNS_OFF = ('fps', 'framePct', 'audio', 'epg', 'drops')
+# The starting columns fit 1440 wide with the sidebar open, and a column whose facts another
+# shows starts off: Status beside Score, the screenshot the opened row carries, Last checked
+# (design/standard.md 4.11, dev/changelog/1968).
+GROUP_DETAIL_COLUMNS_OFF = ('fps', 'framePct', 'audio', 'epg', 'drops', 'status', 'shot', 'tested')
 
 
 def _format_source_map(latest, latest_any):
@@ -1835,7 +1841,8 @@ def build_group_detail_context(group):
             'window_days': max(1, int(cfg.get('sync', {}).get('epg_days_ahead', 3) or 3)),
             'program_airings_url': airing_search_url(fields=('epg-title',)),
         }
-    sections = [s for s in GROUP_DETAIL_SECTIONS if s != 'whatson' or whatson is not None]
+    # The automatic group manages no format, so it has no Format card.
+    sections = [s for s in GROUP_DETAIL_SECTIONS if is_stored or s != 'format']
 
     return {
         'group': group,

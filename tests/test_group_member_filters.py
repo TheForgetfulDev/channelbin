@@ -174,7 +174,7 @@ class FilterRegistryTests(unittest.TestCase):
         control and nothing else."""
         tpl = _read('templates/channels/group_detail.html')
         block = tpl[tpl.index('id="gd-filter-chips"'):
-                    tpl.index('<span class="menu-wrap gd-phone-hide">')]
+                    tpl.index('<div class="list-bar-r">')]
         self.assertNotIn('<select', block)
         self.assertEqual(block.count('data-menu'), 1)
 
@@ -182,7 +182,7 @@ class FilterRegistryTests(unittest.TestCase):
         """UI text describing behavior is part of the change surface - a tooltip listing
         the four dimensions that existed before is a control that lies about itself."""
         tpl = _read('templates/channels/group_detail.html')
-        tip = tpl[tpl.index('data-tip="Filter.'):tpl.index('&#43; Filter</button>')]
+        tip = tpl[tpl.index('data-tip="Filter.'):tpl.index("{{ icon('add') }} Filter</button>")]
         for word in ('format', 'FPS', 'tag'):
             self.assertIn(word, tip)
 
@@ -422,7 +422,6 @@ class ReviewMembersTargetTests(unittest.TestCase):
         has to turn it on - and say so, because it is a stored preference that moved."""
         fn = self._fn()
         self.assertIn("if (!fieldOn('epg')) { toggleField('epg', true); revealed = true; }", fn)
-        self.assertIn('buildColMenu()', fn)
         self.assertIn('showToast(', fn)
 
 
@@ -441,9 +440,13 @@ class EpgColumnTests(unittest.TestCase):
         it" ships every default-off column switched ON for exactly the users who have used
         the page before."""
         js = _read('static/js/group-detail.js')
-        merge = js[js.index('G.columns.forEach(k => {'):js.index('const fieldOn =')]
-        self.assertIn('G.columnsOff.includes(k)', merge)
-        self.assertIn('colState.hidden.push(k)', merge)
+        # The page's Columns is the shared picker (dev/changelog/1968), handed the page's
+        # defaults; the picker does the merge.
+        self.assertIn('off: G.columnsOff', js[js.index('createColumnPicker({'):js.index('const fieldOn =')])
+        picker = _read('static/js/column-picker.js')
+        merge = picker[picker.index('columns.forEach((k) => {'):picker.index('const isOn =')]
+        self.assertIn('off.includes(k)', merge)
+        self.assertIn('state.hidden.push(k)', merge)
 
     def test_the_column_renders_on_both_widths(self):
         """One module draws the table and the phone card, so a field on in one and absent

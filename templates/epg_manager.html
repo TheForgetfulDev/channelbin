@@ -69,14 +69,8 @@
     100% { box-shadow: 0 0 0 3px transparent; }
   }
 
-  /* Channels. The selection bar follows the table and sticks to the bottom of the window. */
+  /* Channels. The selection bar is the shared .bulk-bar above the table (design/standard.md 4.13). */
   .em-ch-tools { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; margin: 10px 0; }
-  .em-bulkbar {
-    display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; padding: 8px 10px; margin-top: 8px;
-    position: sticky; bottom: 12px; z-index: 5; box-shadow: var(--shadow-pop);
-    background: var(--bg2); border: 1px solid var(--accent); border-radius: var(--radius-sm); font-size: var(--fs-md);
-  }
-  .em-bulkbar select { background: var(--bg1); font: inherit; font-size: var(--fs-md); padding: 4px 8px; }
   .em-pair { white-space: nowrap; }
   .em-pair + .em-pair { margin-top: 3px; }
   .em-ch .em-ck { width: 28px; }

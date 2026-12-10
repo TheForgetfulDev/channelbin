@@ -88,13 +88,13 @@ class HealthCheckBadgeTests(_PageCase):
 
     def test_a_clean_pass_is_done_and_says_pass(self):
         seed.make_channel_test(self.ch, status=TEST_STATUS_COMPLETED)
-        self.assertIn(('b-done', 'PASS'), self._badges(self.get(f'/channels/{self.ch.id}')))
+        self.assertIn(('b-done', 'Pass'), self._badges(self.get(f'/channels/{self.ch.id}')))
 
     def test_a_completed_test_with_a_problem_is_warn_not_pass(self):
         seed.make_channel_test(self.ch, status=TEST_STATUS_COMPLETED,
                                error_detail='slow connect')
         body = self.get(f'/channels/{self.ch.id}')
-        self.assertIn(('b-warn', 'WARN'), self._badges(body))
+        self.assertIn(('b-warn', 'Warn'), self._badges(body))
         self.assertIn('data-tip="slow connect"', body)
         self.assertNotIn('>COMPLETED<', body)
 
@@ -102,8 +102,8 @@ class HealthCheckBadgeTests(_PageCase):
         seed.make_channel_test(self.ch, status=TEST_STATUS_FAILED)
         seed.make_channel_test(self.ch, status=TEST_STATUS_CANCELLED)
         badges = self._badges(self.get(f'/channels/{self.ch.id}'))
-        self.assertIn(('b-fail', 'FAIL'), badges)
-        self.assertIn(('b-abort', 'CANCELLED'), badges)
+        self.assertIn(('b-fail', 'Fail'), badges)
+        self.assertIn(('b-abort', 'Cancelled'), badges)
 
 
 if __name__ == '__main__':

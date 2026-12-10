@@ -212,15 +212,16 @@
   // order, so a shared layout would advertise sections that cannot appear. A key saved
   // before a section was removed is dropped by initSectionLayout, never rendered.
 
-  const SEC_NAMES = { summary: 'Summary', settings: 'Settings', channels: 'Channels',
-                      whatson: "What's On", activity: 'Activity timeline' };
+  // The cards of the Channels tab (a game's page: its last check and its channels).
+  const SEC_NAMES = { stats: 'Big numbers', channels: 'Channels', check: 'Health check',
+                      format: 'Format', summary: 'Last check' };
   const secStateName = { both: 'channel group', check: 'automatic health check', game: "game's health check" }[G.secKey];
   const sectionLayout = initSectionLayout({
     config: G,
     saveUrl: `/api/user-prefs/group_detail_sections_${G.secKey}`,
     names: SEC_NAMES,
     note: `These picks apply to <strong>${escHtml(secStateName)}</strong> pages only - the other ` +
-      'states keep their own layout. The title, status bar and warning banners always show.',
+      'states keep their own layout. The header, the warnings and the tabs always show.',
   });
 
   // ── Column layout, persisted server-side (DESIGN.md 3.11) ─────────────────
@@ -232,7 +233,7 @@
   // Account is a column like any other here (dev/changelog/1064). It used to be the one
   // entry that drew inside the Channel cell as a bare dot, which made it the one entry with
   // no column position to drag - a grip that would not move. The phone card still draws it
-  // on its own line rather than in a track, which is why PICKABLE_FIELDS below names it.
+  // on its line under the name, a field Fields offers like the others.
   // The two participation headers carry the tooltip that says what the switch under them
   // means - the labels are one word each and neither is self-explanatory.
   const COL_TIP = {
@@ -249,36 +250,18 @@
   };
   const PART_COLS = { rec: 'recording_enabled', test: 'test_enabled' };
 
-  let colState = (G.columnPref && Array.isArray(G.columnPref.order))
-    ? { order: G.columnPref.order.slice(), hidden: (G.columnPref.hidden || []).slice() }
-    : { order: G.columns.slice(), hidden: G.columns.filter(k => G.columnsOff.includes(k)) };
-  // A column added after this browser stored its layout is NEW to that layout, so it takes
-  // the app's own default rather than "on": a stored `hidden` list cannot say anything about
-  // a key that did not exist when it was written, and reading its silence as "show it" ships
-  // every future default-off column switched on for exactly the users who have used the page
-  // before (dev/docs/BUGS.md 2026-09-09, dev/changelog/898).
-  G.columns.forEach(k => {
-    if (colState.order.includes(k)) return;
-    colState.order.push(k);
-    if (G.columnsOff.includes(k) && !colState.hidden.includes(k)) colState.hidden.push(k);
+  // The Columns popover is the shared one (static/js/column-picker.js, design/standard.md 4.11),
+  // kept per person under the page's own key. A column added after a person saved a layout
+  // takes the page's default, never "on" (dev/docs/BUGS.md 2026-09-09).
+  const colPicker = createColumnPicker({
+    menuEl: byId('gd-col-menu'), columns: G.columns, labels: COL_LABEL, off: G.columnsOff,
+    stored: G.columnPref, prefKey: `group_detail_columns_${G.colKey}`, onChange: () => renderList(),
   });
-  colState.order = colState.order.filter(k => G.columns.includes(k));
-
-  // The one reader of the shared visibility set, asked by the table, by the card and by
-  // both field pickers, so a field cannot be on in one drawing and off in the other.
-  const fieldOn = (k) => !colState.hidden.includes(k);
-
-  function toggleField(k, on) {
-    if (on) colState.hidden = colState.hidden.filter(x => x !== k);
-    else if (!colState.hidden.includes(k)) colState.hidden.push(k);
-    saveColumns();
-  }
-
-  function saveColumns() {
-    jsonFetch(`/api/user-prefs/group_detail_columns_${G.colKey}`, {
-      method: 'POST', body: JSON.stringify({ value: colState }),
-    }).catch(() => showToast('Could not save the column setup.', { type: 'error' }));
-  }
+  // The one reader of the shared visibility set, asked by the table and by the phone's Fields
+  // menu, so a field cannot be on in one and off in the other.
+  const fieldOn = (k) => colPicker.isOn(k);
+  const colOrder = () => colPicker.order();
+  const toggleField = (k, on) => colPicker.set(k, on);
 
   // Structural columns are never in the picker - Channel is required the same way the
   // section picker never lists the page header.
@@ -287,55 +270,18 @@
     // Selection exists for the bulk verbs: every group's check gives it Test selected, and
     // a stored group adds the two participation switches.
     cols.push({ k: 'select', label: '', sort: false });
-    cols.push({ k: 'caret', label: '', sort: false });
     // A game's place in the order a recording takes its channels is structural, like the name.
     if (isGame) {
       cols.push({ k: 'order', label: '#', sort: true,
         tip: `Order.&#10;The order a recording of this ${ONE} starts on its channels and moves along them: ` +
           'by health score, an untested channel in the middle. A check walks them in this order.' });
     }
+    cols.push({ k: 'lead', label: '', sort: false });
     cols.push({ k: 'name', label: 'Channel', sort: true });
-    colState.order.filter(k => fieldOn(k))
+    colOrder().filter(k => fieldOn(k))
       .forEach(k => cols.push({ k, label: COL_LABEL[k], sort: COL_SORTABLE[k], tip: COL_TIP[k] }));
     cols.push({ k: 'acts', label: '', sort: false });
     return cols;
-  }
-
-  // duplicated from static/js/column-picker.js - the shared picker this page has not moved onto
-  // yet (tracked in the backlog)
-  function buildColMenu() {
-    const menu = byId('gd-col-menu');
-    menu.querySelectorAll('.col-item').forEach(el => el.remove());
-    const note = menu.querySelector('.pop-note');
-    colState.order.forEach(key => {
-      const item = document.createElement('label');
-      item.className = 'col-item';
-      // Every entry is a column and every column carries a grip: a popover where one row
-      // will not move is a control that lies about what it does, which is what the Account
-      // entry was until dev/changelog/1064.
-      item.draggable = true;
-      item.dataset.key = key;
-      item.innerHTML = `<span class="grip">${icon('drag')}</span>` +
-        `<input type="checkbox" ${fieldOn(key) ? 'checked' : ''}> ${escHtml(COL_LABEL[key])}`;
-      item.querySelector('input').addEventListener('change', (e) => {
-        toggleField(key, e.target.checked);
-        renderList();
-      });
-      item.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', key));
-      item.addEventListener('dragover', (e) => e.preventDefault());
-      item.addEventListener('drop', (e) => {
-        e.preventDefault();
-        const from = e.dataTransfer.getData('text/plain');
-        if (!from || from === key) return;
-        const order = colState.order.filter(k => k !== from);
-        order.splice(order.indexOf(key), 0, from);
-        colState.order = order;
-        saveColumns();
-        buildColMenu();
-        renderList();
-      });
-      menu.insertBefore(item, note);
-    });
   }
 
   // ── One row per provider stream (dev/changelog/1893) ──────────────────────
@@ -413,7 +359,6 @@
   // Rows of a stream past the first on one account: the same stream through the same
   // connection, which is the one kind of copy that is still only a duplicate.
   const repeatRows = (st) => accountsOf(st).reduce((out, rows) => out.concat(rows.slice(1)), []);
-  const canOpen = (st) => canExpand(st.lead) || linesOf(st).length > 1;
   // How many channels a set of member rows is.
   const channelsIn = (rows) => new Set(rows.map(streamKeyOf)).size;
 
@@ -679,7 +624,7 @@
     // A value is on a channel when any of the channel's rows carries it.
     tally: (pred) => allStreams().filter(st => st.rows.some(pred)).length,
     note: 'Choices inside one filter are an "or"; different filters are an "and".',
-    onChange: () => afterFilterChange(true),
+    onChange: () => renderList(),
   });
 
   // ── Table ─────────────────────────────────────────────────────────────────
@@ -738,7 +683,7 @@
   function visibleStreams() {
     const negated = filterBar.entries().filter(e => e[2] === 'not')
       .map(([k, v]) => ({ dim: FILTER_DIMS.find(d => d.k === k), v })).filter(n => n.dim);
-    const list = allStreams().filter(st => st.rows.some(matches) &&
+    const list = allStreams().filter(st => quickMatch(st) && st.rows.some(matches) &&
       !negated.some(n => st.rows.some(r => n.dim.match(r, n.v))));
     const val = (st) => {
       if (FOLD && sortKey === 'name') return st.named.channel_name.toLowerCase();
@@ -853,7 +798,7 @@
     const t = r.last_test;
     if (st === 'DISABLED') {
       return `<span class="badge b-abort tip-plain" data-tip="Disabled.&#10;${escHtml(r.disabled_tip || 'Excluded here. Still usable everywhere else.')}">${icon('failed')} Disabled</span>` +
-        (t ? `<div class="gd-sub">Last: ${testStatusLabel(t)}</div>` : '');
+        (t ? `<div class="gd-sub">Last: ${testStatusWord(t)}</div>` : '');
     }
     // b-running: a channel simply being tested is not an alarm (dev/changelog/816).
     if (st === 'TESTING') return '<span class="badge b-running"><span class="pulse"></span>Testing</span>';
@@ -894,11 +839,11 @@
               data-shot="${escHtml(src)}" onerror="this.outerHTML='<span class=&quot;gd-shot-none&quot;>Missing</span>'">`;
   }
 
+  // A channel's logo on its light tile (design/standard.md 4.22), its initials when it has none.
   function logoHtml(r) {
-    if (r.logo_url) return `<img src="${escHtml(r.logo_url)}" class="gd-logo-img" alt="" onerror="this.style.opacity=0">`;
     const init = (r.channel_name.replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).filter(Boolean)
       .slice(0, 2).map(w => w[0]).join('') || '?').toUpperCase();
-    return `<span class="gd-logo-fallback">${escHtml(init)}</span>`;
+    return logoTile(r.logo_url, init);
   }
 
   // The format of one member's own last test, for the mismatch pill's copy.
@@ -1057,14 +1002,6 @@
     return out;
   }
 
-  // What a card is flagged for beside its first badge: where its test came from, then the
-  // name cell's own pills and notes, so there is one authority for what a row is flagged for.
-  function cardFlags(r, stream) {
-    const out = [];
-    if (fieldOn('status') && rowStatus(r) !== 'TESTING') out.push(testSourceNote(r, true), coveredNote(r, true));
-    return out.concat(warningFlags(r, stream), quietNotes(r)).filter(Boolean);
-  }
-
   // `stream` is the row's stream: the name and its link are the copy's that joined the
   // group first (`named`), everything else is the lead's, `r`.
   const bestStar = (r) => (G.hasChannel && r.is_best && r.recording_enabled
@@ -1105,12 +1042,16 @@
     return out;
   }
 
+  // The name opens the row (mockup 88): its Channel page button is the way to the channel's
+  // own page, and the link keeps that address for a middle-click or a new tab.
+  const nameLink = (r, named, dim) => `<a href="/channels/${named.channel_id}" class="gd-name-link row-name${dim ? ' dim' : ''}"` +
+    ` data-expand="${r.channel_id}">${escHtml(named.channel_name)}</a>`;
+
   function nameCell(r, stream) {
     const dim = rowDims(r);
     if (isGame) return gameNameCell(r);
     const named = stream ? stream.named : r;
-    let h = `<div class="gd-namecell">${logoHtml(named)}<div class="gd-namewrap">` +
-      `<a href="/channels/${named.channel_id}" class="gd-name-link${dim ? ' dim' : ''}">${escHtml(named.channel_name)}</a>`;
+    let h = `<div class="gd-namecell"><div class="gd-namewrap">${nameLink(r, named, dim)}`;
     h += bestStar(r);
     h += ` <span class="gd-flags">${[disabledBadge(r)].concat(warningFlags(r, stream), quietNotes(r)).join('')}</span>` +
       `${stream ? nameSubLine(stream) : ''}</div></div>`;
@@ -1174,8 +1115,7 @@
 
   function gameNameCell(r) {
     const sub = gameSubLine(r);
-    return `<div class="gd-namecell">${logoHtml(r)}<div class="gd-namewrap">` +
-      `<a href="/channels/${r.channel_id}" class="gd-name-link">${escHtml(r.channel_name)}</a>${gameStar(r)}` +
+    return `<div class="gd-namecell"><div class="gd-namewrap">${nameLink(r, r, false)}${gameStar(r)}` +
       `${sub ? `<div class="gd-sub">${escHtml(sub)}</div>` : ''}` +
       `<span class="gd-flags">${missingBadge(r)}</span></div></div>`;
   }
@@ -1212,11 +1152,8 @@
       case 'select':
         return `<td class="gd-c-select">${r.disabled ? '' :
           `<input type="checkbox" data-sel="${r.channel_id}"${selected.has(r.channel_id) ? ' checked' : ''} aria-label="Select ${escHtml(r.channel_name)}">`}</td>`;
-      case 'caret':
-        return `<td class="gd-c-caret">${canExpand(r)
-          ? `<span class="gd-caret" data-expand="${r.channel_id}" data-tip="Stream profile.&#10;Codec, bit depth, chroma, scan type, frame-rate stability and the screenshot from the last test. Clicking anywhere on the row does the same thing."></span>`
-          : ''}</td>`;
-      case 'name': return `<td class="gd-c-name">${nameCell(r)}</td>`;
+      case 'lead': return leadCell(r, r, `data-sel="${r.channel_id}"`, selected.has(r.channel_id));
+      case 'name': return `<td class="gd-c-name row-main pc-main">${nameCell(r)}${statLine(r)}</td>`;
       case 'order': return `<td class="num gd-c-order">${r.order || ''}</td>`;
       case 'tested': return `<td>${testedCell(t)}</td>`;
       case 'status': return `<td class="gd-c-status">${statusBadge(r)}</td>`;
@@ -1283,10 +1220,7 @@
           `<span class="gd-acct-name">${escHtml(name)}</span></span></td>`;
       }
       case 'acts':
-        return `<td class="gd-c-acts"><span class="gd-rowacts">` +
-          `<a href="/channels/${r.channel_id}" class="btn btn-sm">Details</a>` +
-          `<button class="btn btn-sm btn-icon" data-rowmenu="${r.channel_id}" aria-label="More actions">${icon('more')}</button>` +
-          `</span></td>`;
+        return `<td class="row-menu pc-menu"><button class="btn btn-sm btn-icon" data-rowmenu="${r.channel_id}" aria-label="More actions">${icon('more')}</button></td>`;
       default: return '<td></td>';
     }
   }
@@ -1439,15 +1373,13 @@
         return `<td class="gd-c-select"><input type="checkbox" data-ssel="${r.channel_id}"${all ? ' checked' : ''}` +
           ` aria-label="Select ${escHtml(st.named.channel_name)}"></td>`;
       }
-      case 'caret': {
-        if (!canOpen(st)) return '<td class="gd-c-caret"></td>';
-        const tip = linesOf(st).length > 1
-          ? 'Accounts and stream profile.&#10;Each account this channel is on, with its own switches, score and last check, then the codec, bit depth, scan type and screenshot from the last test. Clicking anywhere on the row does the same thing.'
-          : 'Stream profile.&#10;Codec, bit depth, chroma, scan type, frame-rate stability and the screenshot from the last test. Clicking anywhere on the row does the same thing.';
-        return `<td class="gd-c-caret"><span class="gd-caret" data-expand="${r.channel_id}" data-tip="${tip}"></span></td>`;
+      case 'lead': {
+        const rows = pickable(st);
+        return leadCell(r, st.named, `data-ssel="${r.channel_id}"`,
+          rows.length > 0 && rows.every(x => selected.has(x.channel_id)), !rows.length);
       }
       case 'name':
-        return `<td class="gd-c-name">${nameCell(r, st)}</td>`;
+        return `<td class="gd-c-name row-main pc-main">${nameCell(r, st)}${statLine(r)}</td>`;
       case 'account':
         return `<td><div class="gd-accts">${accountPills(st)}</div></td>`;
       case 'status':
@@ -1468,6 +1400,45 @@
   }
 
   const epgIdsOf = (st) => Array.from(new Set(st.rows.map(x => x.epg_channel_id || '')));
+
+  // The row's lead: the logo, and on a phone in selection mode the checkbox before it (a phone
+  // has no checkbox column, mockup 88).
+  function leadCell(r, named, selAttr, picked, unpickable) {
+    const pick = selecting && !unpickable && !r.disabled
+      ? `<input type="checkbox" class="gd-pc-pick" ${selAttr}${picked ? ' checked' : ''} aria-label="Select ${escHtml(named.channel_name)}">` : '';
+    return `<td class="row-lead pc-lead">${pick}${logoHtml(named)}</td>`;
+  }
+
+  // The phone card's chips (design/standard.md 4.10): the last check's word, and Records while a
+  // recording of the group may use the channel. A cell the desktop never shows.
+  function chipsCell(st) {
+    const records = G.hasChannel && partCount(st, 'rec') > 0;
+    return `<td class="pc-chips pc-only">${FOLD ? streamStatusBadge(st) : statusBadgeOwn(st.lead)}` +
+      `${records ? '<span class="badge b-auto">Records</span>' : ''}</td>`;
+  }
+
+  // Off for this group: it neither records the channel nor checks it, so the row is dimmed
+  // (design/standard.md 4.9), never hidden.
+  const streamOff = (st) => G.hasChannel && partCount(st, 'rec') === 0 && partCount(st, 'test') === 0;
+
+  // What an opened row offers, on a desktop and a phone alike: Test, Preview, and the channel's
+  // own page (dev/changelog/1952). A phone also gets the row's two switches here,
+  // since its card has no columns.
+  function openActs(st) {
+    const r = st.lead;
+    let parts = '';
+    if (G.hasChannel) {
+      const sw = (which) => (st.rows.length > 1
+        ? streamPartCell(st, which) : partCell(r, which)).replace(/^<td[^>]*>|<\/td>$/g, '');
+      parts = `<div class="gd-open-parts pc-only">` +
+        `<span class="gd-open-part">${sw('rec')}<span>${escHtml(COL_LABEL.rec)}</span></span>` +
+        `<span class="gd-open-part">${sw('test')}<span>${escHtml(COL_LABEL.test)}</span></span></div>`;
+    }
+    return parts + `<div class="gd-open-acts">` +
+      `<button class="btn btn-sm" data-openact="${isGame ? 'game-test' : 'retest'}" data-cid="${r.channel_id}">${icon('test')} Test</button>` +
+      `<button class="btn btn-sm" data-openact="preview" data-cid="${r.channel_id}">${icon('preview')} Preview</button>` +
+      `<a class="btn btn-sm" href="/channels/${st.named.channel_id}">Channel page ${icon('forward')}</a></div>`;
+  }
   // The channel's status badge: Testing while a check is on any copy of it.
   const streamStatusBadge = (st) => (streamTesting(st) && rowStatus(st.lead) !== 'TESTING'
     ? '<span class="badge b-running"><span class="pulse"></span>Testing</span>' : statusBadgeOwn(st.lead));
@@ -1566,17 +1537,18 @@
   }
 
   function streamDrawer(st) {
-    return copiesBlock(st) + (canExpand(st.lead) ? drawer(st.lead) : '');
+    return openActs(st) + copiesBlock(st) + (canExpand(st.lead) ? drawer(st.lead) : '');
   }
 
   function renderTable() {
     const cols = columns();
     byId('gd-thead').innerHTML = '<tr>' + cols.map(c => {
+      if (c.k === 'lead') return '<th class="row-lead"></th>';
+      if (c.k === 'acts') return '<th class="row-menu"></th>';
       if (!c.sort) return `<th class="gd-c-${c.k}">${escHtml(c.label)}</th>`;
       const on = sortKey === c.k;
-      // A participation header keeps its own tooltip rather than the generic sort one:
-      // "Recording" and "Health check" each need saying what the switch under them does,
-      // and the sort hint is appended to it instead of replacing it.
+      // A switch's header keeps its own tooltip, which says what the switch under it does; the
+      // sort hint is added to it rather than replacing it.
       const tip = c.tip
         ? `${c.tip} Click to sort by it; click again to reverse.`
         : `Sort by ${escHtml(c.label)}.&#10;Click to sort; click again to reverse. Untested channels sort to the bottom either way.`;
@@ -1589,92 +1561,67 @@
     settleExpanded(list);
     const tbody = byId('gd-tbody');
     if (!list.length) {
-      tbody.innerHTML = `<tr><td colspan="${cols.length}" class="gd-empty">No channels match.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="${cols.length}" class="gd-empty pc-main">No channels match.</td></tr>`;
     } else {
       tbody.innerHTML = list.map(st => {
         const r = st.lead;
         const open = expanded.has(r.channel_id);
         const cls = 'gd-row' + (r.disabled ? ' is-disabled' : '') + (open ? ' expanded' : '') +
-          (canOpen(st) ? '' : ' no-profile');
-        let out = `<tr class="${cls}" data-cid="${r.channel_id}">${cols.map(c => streamCell(st, c.k)).join('')}</tr>`;
-        if (open) out += `<tr class="gd-drawer-row"><td colspan="${cols.length}">${streamDrawer(st)}</td></tr>`;
+          (streamOff(st) ? ' row-off' : '');
+        let out = `<tr class="${cls}" data-cid="${r.channel_id}">${cols.map(c => streamCell(st, c.k)).join('')}${chipsCell(st)}</tr>`;
+        if (open) out += `<tr class="gd-drawer-row"><td class="pc-open" colspan="${cols.length}">${streamDrawer(st)}</td></tr>`;
         return out;
       }).join('');
     }
-    byId('gd-row-count').textContent = `Showing ${list.length} of ${allStreams().length}`;
+    const shown = list.length;
+    const total = allStreams().length;
+    byId('gd-row-foot').hidden = shown === total;
+    byId('gd-row-count').textContent = `Showing ${shown} of ${total}`;
   }
 
-  // ══════════════════════════════════════════════════════════════════════════
-  // THE PHONE ARRANGEMENT (dev/mockups/34-group-detail-mobile.html, round 2.1;
-  // ported per DESIGN-channel-groups-model.md §17, dev/changelog/758)
-  //
-  // ONE module draws both widths. The state above - the rows, the filters, the sort, the
-  // selection, every write path - is shared verbatim, and only the DRAWING branches. A
-  // second template would be a second copy of all of it, and the two would disagree
-  // (static/js/channel-search.js made the same call for the same reason).
-  //
-  // matchMedia and nothing else, so there is one spelling of 960 in this file to match the
-  // one in style.css. jsdom answers `matches: false` always, which is why the desktop
-  // drawing is what the suite sees and why the browser pass is not optional here.
-  // ══════════════════════════════════════════════════════════════════════════
+  // Which of the shared fields a phone card names on its line under the name, in the columns'
+  // order so the phone and the desktop agree about what is on. `fps` is absent: Format carries
+  // it. `account` is a field too (the account the row's facts are from, and how many more).
+  const CARD_FIELDS = ['account', 'status', 'score', 'res', 'audio', 'bitrate', 'framePct', 'drops', 'epg', 'tested'];
+  const PICKABLE_FIELDS = () => colOrder().filter(k => CARD_FIELDS.includes(k) && k !== 'status');
 
-  // MOBILE_MQ and isPhone() are util.js's - the one breakpoint; the `change` listener
-  // below is on that same object.
-
-  // Which of the shared fields a card can draw, in `colState.order`'s order so the phone
-  // and the desktop agree about what is on. `fps` is deliberately absent: the Format field
-  // already carries it as a suffix, and on one wrapping line a bare number is unreadable.
-  const CARD_FIELDS = ['status', 'score', 'res', 'audio', 'bitrate', 'framePct', 'drops', 'epg', 'tested'];
-
-  // The two participation switches are never in the field picker - they are what the page
-  // exists to set - and neither is the name or anything explaining why a member is flagged.
-  // `account` is named separately because it is the one pickable field a card does not draw
-  // on the stat line: it has its own line under the name, so CARD_FIELDS cannot carry it.
-  const CARD_EXTRA_FIELDS = ['account'];
-  const PICKABLE_FIELDS = () => colState.order
-    .filter(k => CARD_FIELDS.includes(k) || CARD_EXTRA_FIELDS.includes(k));
-
-  // The stats the desktop puts in columns, on one line. Never truncated and never a fixed
-  // track: a card line is not a table track, so there is no header to slide off it.
+  // The stats the desktop puts in columns, on one line under the name on a phone (.pc-only).
   function statLine(r) {
     const t = r.last_test;
+    const st = FOLD ? streamOfRow(r.channel_id) : null;
     const bits = [];
-    colState.order.filter(k => CARD_FIELDS.includes(k) && fieldOn(k)).forEach(k => {
-      if (k === 'status') return;               // drawn as a badge in the card's top row
-      if (k === 'score') {
+    colOrder().filter(k => CARD_FIELDS.includes(k) && fieldOn(k)).forEach(k => {
+      if (k === 'status') return;               // the card's chip says it
+      if (k === 'account') {
+        const more = st ? otherAccounts(st).length : 0;
+        bits.push(`${escHtml(r.account_name || 'Account')}${more ? ` +${more}` : ''}`);
+      } else if (k === 'score') {
         const s = rowScore(r);
-        bits.push(s === null
-          ? '<span class="text-muted">no score</span>'
-          : `<span class="hb-text ${healthBandCss(s)}">${icon('health-score')}${s}</span>`);
+        bits.push(s === null ? '<span class="text-muted">no score</span>' : `score ${s}`);
       } else if (k === 'res') {
         const fmt = t && t.resolution
           ? escHtml(t.resolution) + (t.fps ? ` @ ${t.fps.toFixed(0)}` : '')
           : null;
         if (fmt && r.format_source) {
-          // Same disclosure the desktop Format cell carries - this line is where the
-          // contradiction was actually reported from (dev/docs/BUGS.md 2026-09-14).
+          // The disclosure the desktop Format cell carries (dev/docs/BUGS.md 2026-09-14).
           bits.push(`<span class="val-warn tip-plain" data-tip="A newer check disagrees.` +
             `&#10;${escHtml(formatSourceNote(r).trim())}">${fmt}</span>`);
-        } else {
-          bits.push(fmt || '<span class="text-muted">no format</span>');
+        } else if (fmt) {
+          bits.push(fmt);
         }
       } else if (k === 'audio') {
-        // The summary plus the language, which is the pair the desktop cell shows on its two
-        // lines - a card line has no second line to put the subtitle on.
         if (t && t.audio_codec) {
           bits.push(escHtml(t.audio_summary || t.audio_codec.toUpperCase()) +
             (t.audio_language ? ` (${escHtml(t.audio_language)})` : ''));
         }
       } else if (k === 'bitrate') {
-        bits.push(bitrateCell(t));
+        if (t && t.bitrate_kbps) bits.push(bitrateCell(t));
       } else if (k === 'framePct' && t && t.frame_pct !== null && t.frame_pct !== undefined) {
         bits.push(`${t.frame_pct.toFixed(1)}% frames`);
       } else if (k === 'drops' && t && t.drop_count !== null && t.drop_count !== undefined) {
         bits.push(counted(t.drop_count, 'drop'));
       } else if (k === 'epg' && r.epg_channel_id) {
-        // Labeled, unlike every other bit on this line: a bare provider id beside a
-        // resolution and a bitrate reads as neither, and the phone has no column header
-        // above it to say what it is.
+        // Labeled: a bare provider id beside a resolution reads as neither.
         bits.push(`EPG ${escHtml(r.epg_channel_id)}`);
       } else if (k === 'tested') {
         bits.push(t && t.tested_at ? `checked ${escHtml(fmtAgo(new Date(t.tested_at + 'Z')))}`
@@ -1682,209 +1629,7 @@
       }
     });
     if (!bits.length) return '';
-    return `<div class="gm-stats num">${bits.join('<span class="gm-sep">&middot;</span>')}</div>`;
-  }
-
-  // The status band down a card's left edge, keyed on the same `data-health` attribute and
-  // the same five values `.grp-item` and the recordings rows already use, except TESTING:
-  // that one is 'st-run' (blue), not 'st-live' (the recording-red alarm colour) - a channel
-  // being tested is not a failure, and reusing the recording token made it read as one
-  // (dev/changelog/816). It is the LAST HEALTH CHECK's verdict - the same thing the status
-  // badge says - readable while scrolling, not a second opinion. An untested member gets the
-  // faint band rather than none, because untested is a state and never an assumption that a
-  // feed is good.
-  function rowHealthClass(r) {
-    switch (rowStatus(r)) {
-      case 'PASS': return 'st-ok';
-      case 'WARN': return 'st-warn';
-      case 'TESTING': return 'st-run';
-      case 'WAITING': case 'CANCELLED': case 'DISABLED': return 'st-none';
-      default: return 'st-bad';
-    }
-  }
-
-  // One participation switch on its own labeled row. Same shared `.switch` the desktop
-  // column uses and the same never-disabled contract (§4.1) - what changes is that the row
-  // carries the label, because there is no column header above it to answer it.
-  function partRow(r, which) {
-    const on = which === 'rec' ? r.recording_enabled : r.test_enabled;
-    const label = COL_LABEL[which];
-    const tip = COL_TIP[which];
-    return `<label class="gm-part tip-plain" data-tip="${tip}">` +
-      `<span class="gm-part-lbl">${escHtml(label)}</span>` +
-      `<span class="switch"><input type="checkbox" data-part="${which}" data-cid="${r.channel_id}"` +
-      `${on ? ' checked' : ''} aria-label="${escHtml(label)} for ${escHtml(r.channel_name)}">` +
-      `<span class="knob"></span></span></label>`;
-  }
-
-  // One member, one card. Every fact the desktop row carries survives: the name takes its
-  // own wrapping line (DESIGN.md 9.4), the stats collapse onto one line, and the two
-  // switches move onto their own labeled rows.
-  function memberCard(r) {
-    let h = `<div class="gm-card${r.disabled ? ' is-disabled' : ''}` +
-      `${selecting && selected.has(r.channel_id) ? ' sel' : ''}"` +
-      ` data-health="${rowHealthClass(r)}" data-cid="${r.channel_id}">`;
-
-    h += '<div class="gm-top">';
-    if (selecting && !r.disabled) {
-      h += `<input type="checkbox" class="gm-check" data-sel="${r.channel_id}"` +
-        `${selected.has(r.channel_id) ? ' checked' : ''} aria-label="Select ${escHtml(r.channel_name)}">`;
-    }
-    const dim = rowDims(r);
-    h += `${logoHtml(r)}<div class="gm-headline">` +
-      (isGame ? `<span class="gm-order">${r.order}.</span> ` : '') +
-      `<a href="/channels/${r.channel_id}" class="gm-name gd-name-link${dim ? ' dim' : ''}">${escHtml(r.channel_name)}</a>`;
-    if (isGame) h += gameStar(r);
-    h += bestStar(r);
-    if (fieldOn('account')) {
-      h += `<div class="gm-acct"><span class="acct-dot" style="background:${escHtml(r.account_color || '')}"></span>` +
-        `${escHtml(r.account_name || 'Account')}</div>`;
-    }
-    h += '</div>';
-    if (fieldOn('status')) h += `<span class="gm-status">${statusBadgeOwn(r)}</span>`;
-    h += '</div>';
-
-    // Same pills, same copy and same order as the desktop name cell: both ask the one
-    // gatherer, so there is one authority for what a member is flagged for.
-    const flags = [disabledBadge(r)];
-    if (isGame && gameSubLine(r)) flags.push(`<span class="gd-note">${escHtml(gameSubLine(r))}</span>`);
-    flags.push(...cardFlags(r));
-    if (flags.some(Boolean)) h += `<div class="gm-flags">${flags.join('')}</div>`;
-
-    h += statLine(r);
-    if (G.hasChannel) h += `<div class="gm-parts">${partRow(r, 'rec')}${partRow(r, 'test')}</div>`;
-
-    // "Info", not "Stream profile": three things on this page are within a word of each
-    // other - the stream profile, the recording profile and the test profile - and only
-    // this one is a per-channel disclosure rather than a setting.
-    h += '<div class="gm-acts">' +
-      (canExpand(r)
-        ? `<button class="btn" data-expand="${r.channel_id}">${expanded.has(r.channel_id) ? 'Hide info' : 'Info'}</button>`
-        : '') +
-      `<a href="/channels/${r.channel_id}" class="btn">Details</a>` +
-      `<button class="btn btn-icon" data-rowmenu="${r.channel_id}" aria-label="More actions">${icon('more')}</button>` +
-      '</div>';
-    if (expanded.has(r.channel_id)) h += `<div class="gm-drawer">${drawer(r)}</div>`;
-    return h + '</div>';
-  }
-
-  // The row switch of a channel on several accounts, on a card: the count sits beside the
-  // label, where the table hangs it under the switch.
-  function streamPartRow(st, which) {
-    const n = partTotal(st, which);
-    const on = partCount(st, which);
-    const mixed = on > 0 && on < n;
-    const label = COL_LABEL[which];
-    return `<label class="gm-part tip-plain" data-tip="${streamPartTip(st, which)}">` +
-      `<span class="gm-part-lbl">${escHtml(label)}` +
-      (mixed ? ` <span class="gm-part-count">${on} of ${n}</span>` : '') + `</span>` +
-      `<span class="switch${mixed ? ' mixed' : ''}"><input type="checkbox" data-spart="${which}" data-skey="${st.lead.channel_id}"` +
-      `${on === n ? ' checked' : ''} aria-label="${escHtml(label)} for every copy of ${escHtml(st.named.channel_name)}">` +
-      `<span class="knob"></span></span></label>`;
-  }
-
-  const scoreBit = (r) => {
-    const sc = rowScore(r);
-    return sc === null ? '<span class="text-muted">no score</span>'
-      : `<span class="hb-text ${healthBandCss(sc)}">${icon('health-score')}${sc}</span>`;
-  };
-
-  // One account inside a card's opened Info: the same facts as the table's line, stacked.
-  function copyCard(r, st) {
-    const twice = accountsOf(st).some(rows => rows.length > 1 && rows.includes(r));
-    const t = r.last_test;
-    const tested = r.covered && r.covered.kind === 'covered';
-    const bits = [scoreBit(r), t && t.tested_at
-      ? `checked ${escHtml(fmtAgo(new Date(t.tested_at + 'Z')))}${tested ? ` on ${escHtml(r.covered.account_name)}` : ''}`
-      : '<span class="text-muted">never checked</span>'];
-    return `<div class="gm-copy" data-copy="${r.channel_id}">` +
-      `<div class="gm-copy-top">${accountPill({ name: r.account_name || 'Account', color: r.account_color })}` +
-      `<a href="/channels/${r.channel_id}" class="gd-name-link gm-copy-name">${escHtml(r.channel_name)}</a>` +
-      `<span class="gm-status">${statusBadgeOwn(r)}</span></div>` +
-      (twice ? `<div class="gd-name-sub"><span class="gd-dup">DUP</span></div>` : '') +
-      ([usedFirstNote(r, st)].concat(copyFlags(r, st)).some(Boolean)
-        ? `<div class="gm-flags">${[usedFirstNote(r, st)].concat(copyFlags(r, st)).join('')}</div>` : '') +
-      `<div class="gm-stats num">${bits.join('<span class="gm-sep">&middot;</span>')}</div>` +
-      (G.hasChannel ? `<div class="gm-parts">${partRow(r, 'rec')}${partRow(r, 'test')}</div>` : '') +
-      `<div class="gm-acts"><a href="/channels/${r.channel_id}" class="btn">Details</a>` +
-      `<button class="btn btn-icon" data-rowmenu="${r.channel_id}" aria-label="More actions for this account's copy">${icon('more')}</button></div>` +
-      `</div>`;
-  }
-
-  function otherCard(c) {
-    return `<div class="gm-copy" data-other="${c.channel_id}">` +
-      `<div class="gm-copy-top">${accountPill({ name: c.account_name || 'Account', color: c.account_color })}` +
-      `<a href="/channels/${c.channel_id}" class="gd-name-link gm-copy-name">${escHtml(c.channel_name)}</a>${backupNote()}</div>` +
-      `<div class="gm-stats num">${scoreBit(c)}</div>` +
-      `<div class="gm-parts"><label class="gm-part tip-plain" data-tip="${backupTip()}">` +
-      `<span class="gm-part-lbl">Recording <span class="gm-part-count">as an auto backup</span></span>` +
-      `<span class="switch"><input type="checkbox" data-apart="rec" data-acid="${c.channel_id}" checked aria-label="${backupLabel(c)}">` +
-      `<span class="knob"></span></span></label></div>` +
-      `<div class="gm-acts"><a href="/channels/${c.channel_id}" class="btn">Details</a></div>` +
-      `</div>`;
-  }
-
-  function copiesCards(st) {
-    if (linesOf(st).length < 2) return '';
-    return `<div class="gm-copies"><div class="gm-copies-h">On your accounts</div>` +
-      linesSorted(st).map(x => (st.rows.includes(x) ? copyCard(x, st) : otherCard(x))).join('') + `</div>`;
-  }
-
-  // One channel, one card: memberCard() with the stream's name, its accounts and, for a
-  // channel on several of them, the row switches.
-  function streamCard(st) {
-    const r = st.lead;
-    if (!FOLD) return memberCard(r);
-    const rows = pickable(st);
-    const allSel = rows.length > 0 && rows.every(x => selected.has(x.channel_id));
-    let h = `<div class="gm-card${r.disabled ? ' is-disabled' : ''}${selecting && allSel ? ' sel' : ''}"` +
-      ` data-health="${rowHealthClass(r)}" data-cid="${r.channel_id}">`;
-    h += '<div class="gm-top">';
-    if (selecting && rows.length) {
-      h += `<input type="checkbox" class="gm-check" data-ssel="${r.channel_id}"${allSel ? ' checked' : ''}` +
-        ` aria-label="Select ${escHtml(st.named.channel_name)}">`;
-    }
-    h += `${logoHtml(st.named)}<div class="gm-headline">` +
-      `<a href="/channels/${st.named.channel_id}" class="gm-name gd-name-link${rowDims(r) ? ' dim' : ''}">${escHtml(st.named.channel_name)}</a>`;
-    h += bestStar(r);
-    h += nameSubLine(st);
-    if (fieldOn('account')) h += `<div class="gd-accts gm-accts">${accountPills(st)}</div>`;
-    h += '</div>';
-    if (fieldOn('status')) h += `<span class="gm-status">${streamStatusBadge(st)}</span>`;
-    h += '</div>';
-
-    const flags = [disabledBadge(r)].concat(cardFlags(r, st)).filter(Boolean);
-    if (flags.length) h += `<div class="gm-flags">${flags.join('')}</div>`;
-
-    h += statLine(r);
-    if (G.hasChannel) {
-      h += `<div class="gm-parts">${st.rows.length > 1
-        ? streamPartRow(st, 'rec') + streamPartRow(st, 'test') : partRow(r, 'rec') + partRow(r, 'test')}</div>`;
-    }
-    const open = expanded.has(r.channel_id);
-    const more = linesOf(st).length > 1;
-    h += '<div class="gm-acts">' +
-      (canOpen(st)
-        ? `<button class="btn" data-expand="${r.channel_id}">${open ? (more ? 'Hide accounts' : 'Hide info') : (more ? 'Accounts and info' : 'Info')}</button>`
-        : '') +
-      `<a href="/channels/${st.named.channel_id}" class="btn">Details</a>` +
-      `<button class="btn btn-icon" data-rowmenu="${r.channel_id}" aria-label="More actions">${icon('more')}</button>` +
-      '</div>';
-    // Cards drawn for room on a desktop are as wide as the table's drawer, so the accounts
-    // keep their one-line form there; a phone gets them stacked. Decided from the card's own
-    // width, like cards-for-room itself (nothing is measured under jsdom, which gets the
-    // stacked form).
-    const lines = !isPhone() && channelsCard().clientWidth >= 940;
-    if (open) h += `<div class="gm-drawer">${lines ? copiesBlock(st) : copiesCards(st)}${canExpand(r) ? drawer(r) : ''}</div>`;
-    return h + '</div>';
-  }
-
-  function renderCards() {
-    const list = visibleStreams();
-    settleExpanded(list);
-    byId('gd-list').innerHTML = list.length
-      ? list.map(streamCard).join('')
-      : '<div class="empty-state">No channels match.</div>';
+    return `<div class="row-sub pc-only">${bits.join(' &middot; ')}</div>`;
   }
 
   // The card head's count and the header sentence count channels; the rows behind them are
@@ -1895,6 +1640,8 @@
     const shown = visibleStreams().length;
     const cnt = byId('gd-chan-count');
     cnt.textContent = (phone && shown !== total) ? `${shown} of ${total}` : total;
+    const tabCount = byId('gd-tab-count');
+    if (tabCount) tabCount.textContent = total;
     const multi = streams.filter(st => st.rows.length > 1).length;
     if (FOLD && ROWS.length !== total) {
       cnt.classList.add('tip-plain');
@@ -1909,380 +1656,137 @@
     if (lead) lead.textContent = counted(total, 'channel');
   }
 
-  // CARDS FOR ROOM (dev/changelog/1345): the phone arrangement, taken in a desktop window
-  // too narrow for the table. The table is drawn first and measured; if its box has to
-  // scroll sideways - a contained sideways drag is not an acceptable answer at any width -
-  // the cards are drawn in its place and the card says so. Decided from the box's own
-  // width, not the viewport: the sidebar, the window and the user's column setup all
-  // decide it together, and only the box knows the answer. Measured on every draw and on
-  // resize, so a wider window gets its table back. Nothing is measured under jsdom
-  // (clientWidth is 0 there), which keeps the suite on the desktop drawing.
-  let cardsForRoom = false;
-  const channelsCard = () => document.querySelector('[data-section="channels"]');
-  const tableOverflows = () => {
-    const wrap = channelsCard().querySelector('.table-scroll');
-    return !!wrap && wrap.clientWidth > 0 && wrap.scrollWidth > wrap.clientWidth + 1;
-  };
-  // Only a real transition has side effects: renderList() measures on every draw, and a
-  // draw that lands in the same mode must not close a sheet or drop a selection.
-  function setCardsForRoom(on) {
-    channelsCard().classList.toggle('gd-cards-for-room', on);
-    if (on === cardsForRoom) return;
-    cardsForRoom = on;
-    if (!on) closeSheet();
-    const bar = byId('gd-phonebar') || channelsCard().querySelector('.gd-phonebar');
-    const old = bar && bar.querySelector('.gd-room-note');
-    if (old) old.remove();
-    if (on && bar) {
-      bar.insertAdjacentHTML('beforeend', '<span class="gd-room-note tip-plain" data-tip="The table of ' +
-        'channels does not fit this window - it would need a sideways scroll - so each channel ' +
-        'is a card instead. Widen the window, or turn columns off, and the table comes back, ' +
-        'with the bulk actions that need it.">' +
-        'Cards: the table does not fit this window</span>');
-    }
-  }
-
-  // The single entry point every caller uses. Which of the two drawings runs is decided
-  // by the breakpoint, and above it by whether the table fits; the one that is not drawn
-  // is emptied rather than left holding a stale second copy of the list.
+  // The single entry point every caller uses: the table, which is also the phone's cards
+  // (.pcard), so there is one drawing and one updater.
   function renderList() {
-    let phone = isPhone();
-    if (phone) {
-      setCardsForRoom(false);
-      byId('gd-thead').innerHTML = '';
-      byId('gd-tbody').innerHTML = '';
-      renderCards();
-    } else {
-      // The table is drawn with the cards class off so its box measures the real room;
-      // all of this lands in one task, so a window that needs cards never paints the table.
-      channelsCard().classList.remove('gd-cards-for-room');
-      byId('gd-list').innerHTML = '';
-      renderTable();
-      const over = tableOverflows();
-      if (over) {
-        byId('gd-thead').innerHTML = '';
-        byId('gd-tbody').innerHTML = '';
-        renderCards();
-        phone = true;
-      }
-      setCardsForRoom(over);
-    }
-    // The count reads plain until something is filtering, and only then says what it is
-    // out of - a permanent "6 of 6" is noise. On a desktop the bulk bar's own
-    // "Showing N of M" already answers it, so the head stays the total there.
-    renderCounts(phone);
-    renderChipsRow();
+    renderTable();
+    renderCounts(isPhone());
+    renderQuick();
+    renderStats();
+    renderFormatCard();
     syncSelection();
   }
 
-  // ── The phone's chrome: three chips, four sheets, one bottom bar ──────────
-  // A sheet IS a modal - style.css turns `.modal-panel` into a bottom sheet at this width
-  // (DESIGN.md 9.6), so there is no second overlay component here: no bespoke scrim, no
-  // second scroll lock, no second Escape handler. util.js owns all of it.
-  let sheetEl = null;
-  let sheetRedraw = null;
-  // `redraw` is held here rather than read back off the DOM for the same reason the row
-  // state is: a sheet's body is rewritten on every tap, and a handler found by querying
-  // the document afterwards is a second source of truth for which sheet is open.
-  function sheet(overlay, redraw) {
-    sheetEl = overlay;
-    sheetRedraw = redraw || null;
-    return overlay;
-  }
-  function closeSheet() {
-    if (sheetEl && sheetEl.closeModal) sheetEl.closeModal();
-    sheetEl = null;
-    sheetRedraw = null;
-  }
-
-  const SORTS = [
-    ['name', 'Name'], ['score', 'Health score'], ['status', 'Status'],
-    ['rec', 'Recording'], ['test', 'Health check'], ['res', 'Format'], ['bitrate', 'Bitrate'],
-  ];
-  const sortLabel = () => (SORTS.find(([k]) => k === sortKey) || SORTS[0])[1];
-
-  function renderChipsRow() {
-    const sortChip = byId('gd-chip-sort');
-    if (!sortChip) return;
-    // The sortable column headers go away with the table, so this chip is the only thing
-    // left saying what the list is ordered by and in which direction (DESIGN.md 9.4).
-    sortChip.innerHTML = `Sort: ${escHtml(sortLabel())} ` +
-      `<span class="gm-dir">${icon(sortDir < 0 ? 'sort-desc' : 'sort-asc')}</span>`;
-    // The desktop draws one chip per active filter; at this width they collapse into the
-    // count on this one chip, which is what replaces being able to see them all at once.
-    const n = filterBar.count();
-    const filterChip = byId('gd-chip-filter');
-    filterChip.innerHTML = n ? `Filters <span class="gm-count">${n}</span>` : 'Filters';
-    filterChip.className = `chip${n ? ' active' : ''}`;
-    const selectChip = byId('gd-chip-select');
-    if (selectChip) {
-      selectChip.textContent = selecting ? 'Done' : 'Select';
-      selectChip.className = `chip${selecting ? ' active' : ''}`;
-    }
-  }
-
+  // ── A phone's selection mode and Fields ────────────────────────────────────
+  // A checkbox on every card costs a tap target on every row for something most visits never
+  // use, so on a phone selecting is a mode the Select chip turns on (mockup 34's M3, kept in
+  // mockup 88). The desktop's checkbox column is always there and ignores it.
   function setSelecting(on) {
     selecting = on;
     // Leaving the mode clears the selection rather than leaving it armed and invisible.
     if (!on) selected.clear();
+    const chip = byId('gd-chip-select');
+    if (chip) {
+      chip.textContent = on ? 'Done' : 'Select';
+      chip.classList.toggle('active', on);
+    }
     renderList();
   }
 
-  // A sheet row. The shared `.sheet-act` (style.css), so the accounts pages and this one
-  // draw one component; `.gm-tick` is what a row uses to say it is the active choice,
-  // which is what a menu would have used a check column for. `danger` is the same
-  // destructive-red the overflow sheet already gives a cloned kebab item.
-  const sheetRow = (attrs, label, mark, danger) =>
-    `<button class="sheet-act${danger ? ' danger' : ''}" ${attrs}><span>${escHtml(label)}</span>` +
-    `${mark ? `<span class="gm-tick">${mark}</span>` : ''}</button>`;
-
-  // Every field is bidirectional: tapping the one already active flips its direction.
-  function openSort() {
-    const body = document.createElement('div');
-    const draw = () => {
-      body.innerHTML = SORTS.map(([k, label]) => sheetRow(
-        `data-sortpick="${k}"`, label,
-        sortKey === k ? (sortDir < 0 ? 'High to low' : 'Low to high') : '')).join('');
-    };
-    draw();
-    return sheet(buildModal({
-      title: 'Sort by', body,
-      footer: [{ label: 'Close', class: 'btn', onClick: (c) => c() }],
-    }), draw);
+  // Fields: which facts each phone card names under its name. The same visibility set as the
+  // desktop's Columns, so a field hidden here is hidden there too.
+  function renderFieldsMenu() {
+    const menu = byId('gd-fields-menu');
+    if (!menu) return;
+    menu.innerHTML = '<div class="pop-title">Under each name</div>' + PICKABLE_FIELDS().map(k =>
+      `<button type="button" class="menu-item" data-fieldpick="${k}" role="menuitemcheckbox" aria-checked="${fieldOn(k)}">` +
+      `${icon(fieldOn(k) ? 'ok' : 'add')} ${escHtml(COL_LABEL[k])}</button>`).join('') +
+      '<div class="pop-note">The same set as Columns on a desktop.</div>';
   }
 
-  // The desktop's + Filter popover plus the field picker, in one sheet. A popover that
-  // has to be drilled into is a bad control on a phone, so this stays a sheet - but it is
-  // drawn from the same FILTER_DIMS registry and writes the same state, so the two can
-  // never disagree about what is on. The chip's count is what replaces seeing the chips.
-  function openFilters() {
-    const body = document.createElement('div');
-    const draw = () => {
-      let h = '';
-      FILTER_DIMS.forEach(d => {
-        if (d.available && !d.available()) return;
-        const vals = typeof d.values === 'function' ? d.values() : d.values;
-        if (!vals.length) return;
-        // Each value carries the bar's own is / is-not control beside it, so "is not" can
-        // be set on a phone as well as seen there (dev/changelog/1207).
-        h += `<div class="gm-sheet-sec">${escHtml(d.label)}</div>` +
-          vals.map(o => {
-            const op = filterBar.opOf(d.k, o.v);
-            return `<div class="gm-fval">${sheetRow(
-              `data-fpick="${escHtml(d.k)}" data-fpickval="${escHtml(o.v)}"`,
-              o.label, op === 'is' ? icon('ok') : '')}${filterBar.opHtml(d.k, o.v, o.label)}</div>`;
-          }).join('');
-      });
-      // What the desktop Columns popover is at this width. DESIGN.md 9.4's 2026-07-30
-      // amendment allows a phone a field-VISIBILITY list but never the popover: a card
-      // line is not a table track, so there is no header to slide off and nothing to
-      // reorder. The set is the shared `colState`, so a field hidden here is hidden on the
-      // desktop too - which is the point for anyone with a single account.
-      h += '<div class="gm-sheet-sec">Fields on each card</div>' +
-        PICKABLE_FIELDS().map(k =>
-          sheetRow(`data-fieldpick="${k}"`, COL_LABEL[k], fieldOn(k) ? icon('ok') : '')).join('');
-      body.innerHTML = h;
-    };
-    draw();
-    return sheet(buildModal({
-      title: 'Filters', body,
-      footer: [
-        { label: 'Clear all', class: 'btn', onClick: () => { filterBar.clear(); afterFilterChange(); } },
-        { label: 'Done', class: 'btn btn-primary', onClick: (c) => c() },
-      ],
-    }), draw);
+  // ── Sort (design/standard.md 4.15) ─────────────────────────────────────────
+  // A table's headers are a second way in, through set(). Untested channels sort last either way.
+  const SORT_KEYS = [
+    ...(isGame ? [{ k: 'order', label: 'Order', start: 1, up: 'first to last', down: 'last to first' }] : []),
+    { k: 'name', label: 'Name', start: 1, up: 'A to Z', down: 'Z to A' },
+    { k: 'score', label: 'Health score', start: -1, up: 'lowest first', down: 'highest first' },
+    { k: 'status', label: 'Status', start: 1, up: 'A to Z', down: 'Z to A' },
+    ...(G.hasChannel ? [
+      { k: 'rec', label: 'Recording', start: -1, up: 'off first', down: 'on first' },
+      { k: 'test', label: 'Health check', start: -1, up: 'off first', down: 'on first' },
+    ] : []),
+    { k: 'res', label: 'Format', start: -1, up: 'smallest first', down: 'largest first' },
+    { k: 'bitrate', label: 'Bitrate', start: -1, up: 'lowest first', down: 'highest first' },
+    { k: 'account', label: 'Account', start: 1, up: 'A to Z', down: 'Z to A' },
+    { k: 'tested', label: 'Last checked', start: -1, up: 'oldest first', down: 'newest first' },
+  ];
+  const SORT_EXTRA = { fps: 'FPS', audio: 'Audio', framePct: 'Frames', drops: 'Drops', epg: 'EPG id' };
+  Object.entries(SORT_EXTRA).forEach(([k, label]) => SORT_KEYS.push(
+    { k, label, start: -1, up: 'lowest first', down: 'highest first' }));
+  const sortMenu = createSortMenu({
+    btnEl: byId('gd-sort-btn'), menuEl: byId('gd-sort-menu'), keys: SORT_KEYS,
+    state: { k: sortKey, dir: sortDir },
+    onChange: ({ k, dir }) => { sortKey = k; sortDir = dir; closeMenus(); renderList(); },
+  });
+
+  // ── The quick filters on the list bar (design/standard.md 4.12) ───────────
+  // Beside + Filter, each with its count; they AND with it. Counted in channels, as the list is.
+  let quick = 'all';
+  const QUICK = [
+    ['all', 'All', () => true],
+    ...(G.hasChannel ? [['rec', 'Recording on', (st) => partCount(st, 'rec') > 0]] : []),
+    ['failed', 'Failed', (st) => filterStatus(st.lead) === 'FAIL'],
+    ['unchecked', 'Not checked', (st) => !st.lead.last_test],
+  ];
+  const quickMatch = (st) => (QUICK.find(([k]) => k === quick) || QUICK[0])[2](st);
+  function renderQuick() {
+    const host = byId('gd-quick');
+    if (!host) return;
+    const streams = allStreams();
+    host.innerHTML = QUICK.map(([k, label, test]) => {
+      const n = streams.filter(test).length;
+      return `<button type="button" class="chip${quick === k ? ' active' : ''}" data-quick="${k}" aria-pressed="${quick === k}">` +
+        `${escHtml(label)} <span class="chip-n">${n}</span></button>`;
+    }).join('');
   }
 
-  // The sheet behind it, the desktop chips and the chip's count all update on every tap,
-  // so a filter cannot be left on invisibly - and the popover is redrawn too, because a
-  // breakpoint change must not land on a control still showing the state it had before.
-  // `fromBar` is set when the bar itself made the change and has already redrawn.
-  function afterFilterChange(fromBar) {
-    if (sheetRedraw) sheetRedraw();
-    if (!fromBar) filterBar.render();
-    renderList();
-  }
-
-  // The sort sheet redraws in place too, so the direction line under the active field
-  // moves as you tap rather than only once the sheet is dismissed.
-  function afterSortChange() {
-    if (sheetRedraw) sheetRedraw();
-    renderList();
-  }
-
-  // The overflow sheet is built from the desktop kebab's OWN children, exactly as
-  // static/js/accounts.js does: the action list is Jinja-rendered once and read from there,
-  // so a phone cannot be missing an action the desktop offers. The two header buttons that
-  // do not fit the bar are prepended.
-  function openOverflow() {
-    const body = document.createElement('div');
-    const extra = Array.from(document.querySelectorAll('[data-section="channels"] .card-head-actions .btn'))
-      .filter(el => el.dataset.act === 'suggest' || el.tagName === 'A');
-    const render = (el) => {
-      if (el.classList.contains('sep')) return '<div class="sheet-sep"></div>';
-      const label = escHtml(el.textContent.trim());
-      if (el.tagName === 'A') return `<a class="sheet-act" href="${escHtml(el.getAttribute('href'))}">${label}</a>`;
-      return `<button class="sheet-act${el.classList.contains('danger') ? ' danger' : ''}"` +
-        ` data-act="${escHtml(el.dataset.act || '')}"${el.disabled ? ' disabled' : ''}>${label}</button>`;
-    };
-    const kebab = byId('gd-kebab');
-    body.innerHTML = extra.map(render).join('') +
-      (extra.length ? '<div class="sheet-sep"></div>' : '') +
-      (kebab ? Array.from(kebab.children).map(render).join('') : '');
-    const overlay = sheet(buildModal({
-      title: 'More actions', body,
-      footer: [{ label: 'Close', class: 'btn', onClick: (c) => c() }],
-    }));
-    body.addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-act]');
-      if (!btn || btn.disabled) return;
-      // Close first: the sheet's markup goes with it, and the action then runs against a
-      // document holding exactly one copy of everything.
-      closeSheet();
-      pageAction(btn.dataset.act, btn);
-    });
-    return overlay;
-  }
-
-  // Which of the current selection the server already flagged missing (r.lifecycle,
-  // set by group_detail_rows() from the same lifecycle lookup the banner counts from) -
-  // the set openDeleteMissingSelected() acts on and the bulk sheet uses to decide
-  // whether that row is worth offering at all.
-  function selectedMissingIds() {
-    return selectedVisibleIds().filter((id) => {
-      const r = rowById(id);
-      return r && r.lifecycle === 'missing';
-    });
-  }
-
-  // The bulk verbs, as a sheet rather than the desktop's two dropdown buttons. Same
-  // `data-bulk` values, so they reach the same one route and the same one writer.
-  function openBulkSheet() {
-    const n = selectedCount();
-    const body = document.createElement('div');
-    const forN = (dir) => `Turn ${dir} for ${counted(n, 'channel')}`;
+  // ── The big numbers (design/standard.md 4.6) ───────────────────────────────
+  // Every one the page produces: the group's health, how many work, how many record, its format.
+  function renderStats() {
+    const host = byId('gd-stats');
+    if (!host || isGame) return;
+    const streams = allStreams();
+    const n = streams.length;
+    const failed = streams.filter(st => filterStatus(st.lead) === 'FAIL').length;
+    const unchecked = streams.filter(st => !st.lead.last_test).length;
+    const works = streams.filter(st => ['PASS', 'WARN'].includes(filterStatus(st.lead))).length;
+    const tile = (ic, tone, label, value, sub, opts = {}) =>
+      `<div class="mtile${opts.warn ? ' warn' : ''}"${opts.quick ? ` data-quick="${opts.quick}"` : ''}${opts.tip ? ` data-tip="${opts.tip}"` : ''}>` +
+      `${iconTile(ic, tone)}<div class="m-k">${escHtml(label)}</div><div class="m-v">${value}</div><div class="m-s">${sub}</div></div>`;
     let h = '';
     if (G.hasChannel) {
-      h += `<div class="gm-sheet-sec">${escHtml(COL_LABEL.rec)}</div>` +
-        sheetRow('data-bulk="rec:on"', forN('on')) + sheetRow('data-bulk="rec:off"', forN('off')) +
-        `<div class="gm-sheet-sec">${escHtml(COL_LABEL.test)}</div>` +
-        sheetRow('data-bulk="test:on"', forN('on')) + sheetRow('data-bulk="test:off"', forN('off'));
-    }
-    h += '<div class="gm-sheet-sec">Health check run</div>' +
-      sheetRow('data-act="test-selected"', `Test the ${n} selected now`);
-    if (isGame) {
-      h += `<div class="gm-sheet-sec">This ${escHtml(ONE)}</div>` +
-        sheetRow('data-act="remove-game-selected"', `Remove ${counted(n, 'channel')} from this ${escHtml(ONE)}…`, null, true);
-    }
-    // Counted the way removeSelected() acts - the visible selection - so the row and the
-    // confirm behind it name the same number.
-    const removable = channelsIn(selectableVisible().filter(r => selected.has(r.channel_id)));
-    if (G.hasChannel && !G.isSystem && removable) {
-      h += '<div class="gm-sheet-sec">Group</div>' +
-        sheetRow('data-act="remove-selected"', `Remove ${counted(removable, 'channel')} from group…`, null, true);
-    }
-    // Deleting a channel is unrelated to group/check membership - it is the same
-    // permanent action the kebab's own "Delete missing channels..." runs group-wide,
-    // scoped here to just the selection (dev/changelog/653, dev/changelog/772's
-    // channel_ids path). Only offered when the selection actually contains one, so the
-    // row never dead-ends into "None of the selected channels are missing."
-    const missingIds = selectedMissingIds();
-    if (missingIds.length) {
-      h += '<div class="gm-sheet-sec">Missing channels</div>' +
-        sheetRow('data-act="delete-missing-selected"',
-          `Delete ${counted(missingIds.length, 'missing channel')}…`, null, true);
-    }
-    body.innerHTML = h;
-    return sheet(buildModal({
-      title: `Apply to ${n} selected`, body,
-      footer: [{ label: 'Cancel', class: 'btn', onClick: (c) => c() }],
-    }));
-  }
-
-  // ── The sticky bottom bar and its reveal ─────────────────────────────────
-  // Two states in ONE bar: the group's own actions, and - in selection mode - the verbs
-  // that act on the selection. A phone has no room for two stacked bars, and a bar that
-  // changes what it acts on is exactly what the Select chip announces.
-  //
-  // The group's actions are CLONED from the Jinja-rendered inline `.gd-ab-actions` rather
-  // than re-rendered here. The accounts page shares its primary between its two bars
-  // through one macro for the same reason: the guide button's label changes with state,
-  // and two copies of a control that changes is two controls that can disagree.
-  function renderBottomBar() {
-    const bar = byId('gd-bottombar');
-    if (!bar) return;
-    if (selecting) {
-      const n = selectedCount();
-      const hidden = hiddenSelectedCount();
-      bar.innerHTML = `<span class="gm-selcount">${n} selected${hidden ? ` (${hidden} more not shown)` : ''}</span>` +
-        '<button class="btn" data-act="select-all-visible">All</button>' +
-        `<button class="btn btn-primary" data-act="bulk-sheet"${n ? '' : ' disabled'}>Actions ${icon('move-up')}</button>` +
-        `<button class="btn btn-icon" data-act="select-done" aria-label="Leave selection mode">${icon('close')}</button>`;
+      const hs = G.groupHealth;
+      h += tile('health-score', 'green', 'Group health', hs === null || hs === undefined ? '<span class="text-faint">-</span>' : hs,
+        hs === null || hs === undefined ? 'Record once from it to score it' : 'Weighted to the channels recordings use');
     } else {
-      bar.innerHTML = '';
-      const inline = byId('gd-inline-actions');
-      if (inline) {
-        Array.from(inline.children).forEach(el => {
-          // The kebab is not cloned: it would duplicate `id="gd-kebab"` into the document,
-          // and a menu anchored to a bottom-pinned button would open downward off screen
-          // anyway. Its contents are what the overflow sheet reads.
-          if (el.classList.contains('menu-wrap')) return;
-          // A control the inline bar drops at this width is not smuggled into the sticky
-          // one. Cloning all of them put five buttons in a 375px bar, which scrolled
-          // sideways with two reachable and three found only by swiping a bar nothing says
-          // is scrollable. `.mobile-actbar`'s `flex: 1` cannot divide a fixed width among
-          // an unbounded number of buttons, so the fix is the number, not the CSS.
-          if (el.classList.contains('gd-phone-hide')) return;
-          const copy = el.cloneNode(true);
-          // .btn-sm is the size for a row of controls inside a card; .mobile-actbar's own
-          // rule gives its buttons full size, which is what a phone's primary surface
-          // wants (DESIGN.md 3.5).
-          copy.classList.remove('btn-sm');
-          bar.appendChild(copy);
-        });
-      }
-      const more = document.createElement('button');
-      more.className = 'btn btn-icon';
-      more.dataset.act = 'overflow';
-      more.setAttribute('aria-label', 'More actions');
-      more.innerHTML = icon('more');
-      bar.appendChild(more);
+      h += tile('channel', 'blue', 'Channels', n, 'Each counted once');
     }
-    syncBar();
+    h += tile('ok', 'green', 'Work', works, `${failed} failed &middot; ${unchecked} not checked`,
+      { warn: failed > 0, quick: failed ? 'failed' : null,
+        tip: 'Channels whose latest test played, a warning included.&#10;Click to show the ones that failed.' });
+    if (G.hasChannel) {
+      const rec = streams.filter(st => partCount(st, 'rec') > 0).length;
+      h += tile('record', 'red', 'Recording on', `${rec} <small>of ${n}</small>`, 'The channels a recording may use',
+        { quick: 'rec', tip: 'Click to show them.' });
+      const strategy = strategyValue();
+      const fmt = groupStrategyManagesFormat(strategy) ? (G.lockLabel || G.referenceLabel) : null;
+      h += tile('locked', 'violet', G.lockLabel && strategy === 'manual' ? 'Format, locked' : 'Format',
+        fmt ? escHtml(fmt) : '<span class="text-faint">-</span>', escHtml(groupStrategyLabel(strategy)));
+    } else {
+      h += tile('failed', 'amber', 'Failed', failed, 'Their latest test did not play', { warn: failed > 0, quick: 'failed' });
+    }
+    host.innerHTML = h;
   }
 
-  // Lifted from static/js/account-detail.js, including both of its fallbacks: with no
-  // inline bar and with no IntersectionObserver the sticky bar SHOWS, because a fallback
-  // that hid it could strand the page's primary action off screen with no way to reach it.
-  //
-  // The one addition is the `selecting` clause: in selection mode the bar carries verbs
-  // that exist nowhere else on the page, so it must not hide itself just because the user
-  // happens to be scrolled to the top.
-  let inlineOffScreen = false;
-  function setBar(on) {
-    const bar = byId('gd-bottombar');
-    if (!bar) return;
-    bar.classList.toggle('on', on);
-    bar.setAttribute('aria-hidden', on ? 'false' : 'true');
-    document.body.classList.toggle('actbar-on', on);
-  }
-  function syncBar() { setBar(selecting || inlineOffScreen); }
-
-  function initBarReveal() {
-    const inline = byId('gd-inline-actionbar');
-    if (!inline || typeof IntersectionObserver === 'undefined') {
-      inlineOffScreen = true;
-      syncBar();
-      return;
-    }
-    const observer = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => { inlineOffScreen = !entry.isIntersecting; });
-      syncBar();
-    }, { threshold: 0 });
-    observer.observe(inline);
-    // A live observer toggling a bar that belongs to a page you have left is how a fixed
-    // control ends up floating over the wrong page.
-    window.addEventListener('pagehide', () => observer.disconnect());
+  // The Format card under the list: the setting's own words (settingItems()), which say where
+  // the format came from, then a line on what happens to a channel in another one.
+  function renderFormatCard() {
+    const host = byId('gd-format-card');
+    if (!host) return;
+    const rows = settingItems().filter(it => it.focus === 'format');
+    host.innerHTML = rows.map(it => `<div class="gd-fmt-row tip-plain" data-tip="${escHtml(it.label)}.&#10;${escHtml(it.tip || '')}">` +
+      `<span class="gd-fmt-k">${escHtml(it.label)}</span><span class="gd-fmt-v">${escHtml(it.value)}</span></div>`).join('') +
+      '<p class="gd-fmt-note">A channel in another format stays in the group, and a recording passes over it.</p>';
   }
 
   // ── Summary + settings bar ────────────────────────────────────────────────
@@ -2363,7 +1867,7 @@
     track.innerHTML = segs || '<div class="stackbar-seg untested" style="flex:1"></div>';
     track.className = 'stackbar tip-plain';
     track.setAttribute('data-tip',
-      `Last run results.&#10;The most recent run of "${G.jobName || 'this check'}": ` +
+      `Latest results.&#10;The most recent run of "${G.jobName || 'this check'}": ` +
       `${c.tested_count} of ${TOTAL} tested - ${c.pass_count} passed, ${c.warn_count} warned, ${c.fail_count} failed` +
       (untested ? `, ${untested} not tested` : '') + '.' +
       (other ? `&#10;${counted(other, 'channel')} in the list ${other === 1 ? 'shows' : 'show'} the result of another test - another check, a single test or a recording's pre-check - so ${other === 1 ? 'its row' : 'their rows'} can differ from this bar.` : ''));
@@ -2791,14 +2295,16 @@
   // answer without showing it (dev/changelog/898).
   // The EPG banner's Compare schedules: the What's On card, which the user may have hidden
   // with Customize sections - said, rather than a button that scrolls to nothing.
+  // A banner sits above the tabs, so its button opens the tab its target is on first.
+  function goTab(id) {
+    const strip = byId('gd-tabs');
+    if (strip && strip.tabsSelect) strip.tabsSelect(id, false);
+  }
+
   function showScheduleCard() {
     const card = byId('sched-card');
     if (!card) return;
-    if (getComputedStyle(card).display === 'none') {
-      showToast("The What's On card is hidden on this page. Customize sections shows it again.",
-        { type: 'info' });
-      return;
-    }
+    goTab('whatson');
     card.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
@@ -2831,16 +2337,12 @@
     }
     searchTerm = '';
     const box = byId('gd-search');
-    if (box) {
-      box.value = '';
-      byId('gd-search-wrap').classList.remove('has-text');
-    }
-    // apply() redraws the chips, the phone's sheet and the list from the one state. The
-    // Columns popover is not on that path - it is built once and rebuilt on demand - so a
-    // field revealed here has to put its own checkbox back in agreement.
+    if (box) box.value = '';
+    quick = 'all';
+    // apply() redraws the chips and the list from the one state; the column it turned on put
+    // its own checkbox back in agreement through the picker.
     filterBar.apply();
     if (revealed) {
-      buildColMenu();
       // Turning a column on is a stored preference this button changed on the user's
       // behalf, and a display setting that moves with nothing said is the silence this app
       // exists to refuse. It stays on afterwards, like any other column: the Columns menu
@@ -2848,6 +2350,7 @@
       showToast('Filtered the member list, and turned on the EPG id column so you can see ' +
         'which member carries which. Turn it back off under Columns.');
     }
+    goTab('channels');
     const card = document.querySelector('[data-section="channels"]');
     if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -3034,6 +2537,16 @@
   // it: without it, being a member of THIS group would itself count as "in a group" and
   // block every row, since only group_id carries the exemption for the group the request
   // is already scoped to. The server intersects the two rather than letting either win.
+  // Which of the selection the server already flagged missing (r.lifecycle, from the lookup the
+  // banner counts from): what openDeleteMissingSelected() acts on, and whether the bulk bar
+  // offers it at all.
+  function selectedMissingIds() {
+    return selectedVisibleIds().filter((id) => {
+      const r = rowById(id);
+      return r && r.lifecycle === 'missing';
+    });
+  }
+
   function openDeleteMissingSelected() {
     const ids = selectedMissingIds();
     if (!ids.length) { showToast('None of the selected channels are missing.', { type: 'error' }); return; }
@@ -3489,7 +3002,7 @@
     const r = rowById(cid);
     if (!r) return;
     const st = streamOfRow(cid);
-    const oneCopy = !!trigger.closest('.gd-copies, .gm-copies');
+    const oneCopy = !!trigger.closest('.gd-copies');
     const items = [];
     if (isGame) {
       // A game's page (mockup 77): no group to edit, so Preview, a test of this one channel as
@@ -3524,6 +3037,12 @@
       if (last.length) items.push({ sep: true }, ...last);
     }
 
+    const pick = (act) => (act === 'remove-stream' ? askRemove(st.rows) : rowAction(act, r));
+    // A phone's menu is a sheet from the bottom (design/standard.md 4.26).
+    if (isPhone()) {
+      openMenuSheet(items, { title: (st ? st.named : r).channel_name, onAct: pick });
+      return;
+    }
     const menu = document.createElement('div');
     menu.className = 'menu open gd-rowmenu';
     menu.innerHTML = items.map(it => it.sep ? '<div class="sep"></div>' :
@@ -3542,8 +3061,7 @@
         e.preventDefault();
         e.stopPropagation();
         dismiss();
-        if (b.dataset.rowact === 'remove-stream') askRemove(st.rows);
-        else rowAction(b.dataset.rowact, r);
+        pick(b.dataset.rowact);
         return;
       }
       dismiss();
@@ -3656,27 +3174,12 @@
 
   function pageAction(act, el) {
     switch (act) {
-      // The phone's chrome. Every one of these is a rearrangement of a control the desktop
-      // already has, so none of them reaches a route of its own.
-      case 'overflow': openOverflow(); return;
-      // The overflow sheet's copy carries only data-act, so the kebab's own row names the group.
       case 'preview':
         previewFrom(el && el.dataset.feed ? el : document.querySelector('#gd-kebab [data-act="preview"]'));
         return;
-      case 'bulk-sheet': openBulkSheet(); return;
-      case 'select-done': setSelecting(false); return;
-      case 'select-all-visible': {
-        const vis = selectableVisible();
-        // The one button toggles, because on a phone there is no header checkbox showing
-        // an indeterminate state to explain a one-way "All".
-        const all = vis.length > 0 && vis.every(r => selected.has(r.channel_id));
-        vis.forEach(r => { if (all) selected.delete(r.channel_id); else selected.add(r.channel_id); });
-        renderList();
-        return;
-      }
-      case 'test-selected': closeSheet(); byId('gd-test-selected').click(); return;
-      case 'delete-missing-selected': closeSheet(); openDeleteMissingSelected(); return;
-      case 'remove-selected': closeSheet(); removeSelected(); return;
+      case 'test-selected': byId('gd-test-selected').click(); return;
+      case 'delete-missing-selected': openDeleteMissingSelected(); return;
+      case 'remove-selected': removeSelected(); return;
       case 'settings': openSettingsModal(el && el.dataset.focus); return;
       case 'keep-group':
         // Clearing a delete date loses nothing, so it asks nothing (dev/changelog/1839).
@@ -3796,7 +3299,7 @@
       // league page's Record and Manage recording, and Make a channel group, each the
       // function those surfaces already use (game-channels.js).
       case 'run-game-check': openGameCheck(G.eventId); return;
-      case 'remove-game-selected': closeSheet(); removeFromThisGame(selectableVisible().filter(r => selected.has(r.channel_id))); return;
+      case 'remove-game-selected': removeFromThisGame(selectableVisible().filter(r => selected.has(r.channel_id))); return;
       case 'record': gameRecord(el, () => location.reload()); return;
       case 'edit-rec': gameEditRecording(el); return;
       case 'cancel-rec': gameCancelRecording(el, () => location.reload()); return;
@@ -4190,13 +3693,14 @@
   }
 
   function syncSelection() {
-    // Before the guard: the sticky bar carries the group's own actions even when there is
-    // nothing selectable, so it is not conditional on there being bulk verbs.
-    renderBottomBar();
     const n = selectedCount();
     const hidden = hiddenSelectedCount();
-    byId('gd-sel-count').textContent = `${n} selected` + (hidden ? ` (${hidden} more not shown)` : '');
-    byId('gd-clear-selection').style.display = (n || hidden) ? '' : 'none';
+    // The bulk bar is there while anything is ticked (design/standard.md 4.13), and on a phone
+    // while the Select chip has the mode on, so Select all is reachable before the first tick.
+    byId('gd-bulk').hidden = !(n || hidden || selecting);
+    byId('gd-sel-count').textContent = `${counted(n, 'channel')} selected` + (hidden ? ` (${hidden} more not shown)` : '');
+    const missing = byId('gd-delete-missing-selected');
+    if (missing) missing.hidden = !selectedMissingIds().length;
     // Not dimmed while a check runs: Test selected then offers to wait in line (runOrWait(),
     // dev/changelog/1900).
     const btn = byId('gd-test-selected');
@@ -4263,7 +3767,7 @@
         if (typeof data.in_guide === 'boolean' && data.in_guide !== G.inGuide) {
           G.inGuide = data.in_guide;
           const guideBtn = document.querySelector('[data-act="guide-toggle"]');
-          if (guideBtn) guideBtn.textContent = G.inGuide ? 'Remove from Guide' : '+ Add to Guide';
+          if (guideBtn) guideBtn.textContent = G.inGuide ? 'Remove from the TV Guide' : 'Add to the TV Guide';
         }
         // Drop selections for channels no longer in the table, and keep a selected channel whole.
         settleSelection();
@@ -4319,7 +3823,7 @@
   // first frame of this region; the two must move together.
   function updateActionBarMsg(isMine) {
     if (!isMine) return;
-    const el = document.querySelector('#gd-inline-actionbar .gd-ab-msg');
+    const el = byId('gd-check-msg');
     if (!el) return;
     const s = testerStatus;
     el.textContent = (s.current_phase || 'testing') === 'waiting'
@@ -4434,71 +3938,52 @@
     if (rowMenuBtn) { e.preventDefault(); openRowMenu(Number(rowMenuBtn.dataset.rowmenu), rowMenuBtn); return; }
 
     const expandBtn = e.target.closest('[data-expand]');
-    if (expandBtn) {
+    // A plain click on the name opens the row; Ctrl, Cmd or a middle-click keeps the link's
+    // own address, the channel's page, as a real link does.
+    if (expandBtn && !(e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1)) {
+      e.preventDefault();
       const id = Number(expandBtn.dataset.expand);
       if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
       renderList();
       return;
     }
 
-    const sortTh = e.target.closest('[data-sort]');
-    if (sortTh) {
-      const k = sortTh.dataset.sort;
-      if (sortKey === k) sortDir *= -1;
-      else { sortKey = k; sortDir = (k === 'name') ? 1 : -1; }
+    const sortTh = e.target.closest('th[data-sort]');
+    if (sortTh) { sortMenu.set(sortTh.dataset.sort); return; }
+
+    const quickChip = e.target.closest('[data-quick]');
+    if (quickChip) {
+      e.preventDefault();
+      quick = quickChip.dataset.quick === quick && quick !== 'all' ? 'all' : quickChip.dataset.quick;
       renderList();
       return;
     }
 
-    // ── The phone's chips and sheet rows ───────────────────────────────────
-    const chip = e.target.closest('#gd-chip-sort, #gd-chip-filter, #gd-chip-select');
-    if (chip) {
-      e.preventDefault();
-      if (chip.id === 'gd-chip-sort') openSort();
-      else if (chip.id === 'gd-chip-filter') openFilters();
-      else setSelecting(!selecting);
-      return;
-    }
-
-    const sortPick = e.target.closest('[data-sortpick]');
-    if (sortPick) {
-      e.preventDefault();
-      const k = sortPick.dataset.sortpick;
-      if (sortKey === k) sortDir *= -1;
-      else { sortKey = k; sortDir = (k === 'name') ? 1 : -1; }
-      afterSortChange();
-      return;
-    }
-
-    // Every filter row in the sheet, whichever dimension it belongs to. Tapping the value
-    // already on turns it off, which is the only way a sheet row can be un-chosen - there
-    // is no "All accounts" row to go back to.
-    const fPick = e.target.closest('[data-fpick]');
-    if (fPick) {
-      e.preventDefault();
-      filterBar.toggle(fPick.dataset.fpick, fPick.dataset.fpickval);
-      afterFilterChange();
-      return;
-    }
-    // The is / is-not control beside a sheet row. Scoped to the sheet: the desktop
-    // popover's copy is the bar's own to handle.
-    const fOp = e.target.closest('.gm-fval [data-fop]');
-    if (fOp) {
-      e.preventDefault();
-      filterBar.toggle(fOp.dataset.fdim, fOp.dataset.fval, fOp.dataset.fop);
-      afterFilterChange();
-      return;
-    }
+    if (e.target.closest('#gd-chip-select')) { e.preventDefault(); setSelecting(!selecting); return; }
 
     const fieldPick = e.target.closest('[data-fieldpick]');
     if (fieldPick) {
       e.preventDefault();
       const k = fieldPick.dataset.fieldpick;
       toggleField(k, !fieldOn(k));
-      // The desktop Columns popover reads the same `colState`, so it is rebuilt here as
-      // well: two pickers over one set must never disagree about what is on.
-      buildColMenu();
-      afterFilterChange();
+      renderFieldsMenu();
+      renderList();
+      return;
+    }
+
+    const openAct = e.target.closest('[data-openact]');
+    if (openAct) {
+      e.preventDefault();
+      const r = rowById(Number(openAct.dataset.cid));
+      if (r) rowAction(openAct.dataset.openact, r);
+      return;
+    }
+
+    const tabGo = e.target.closest('[data-tab-go]');
+    if (tabGo && byId('gd-tabs') && byId('gd-tabs').tabsSelect) {
+      e.preventDefault();
+      byId('gd-tabs').tabsSelect(tabGo.dataset.tabGo, false);
+      window.scrollTo(0, 0);
       return;
     }
 
@@ -4507,9 +3992,7 @@
       e.preventDefault();
       const [which, dir] = bulk.dataset.bulk.split(':');
       closeMenus();
-      // The same values from the desktop dropdown and from the phone's Actions sheet, so
-      // both reach the one bulk route and therefore the one writer.
-      closeSheet();
+      // The one bulk route, and therefore the one writer.
       bulkPart(which, dir === 'on');
       return;
     }
@@ -4517,17 +4000,9 @@
     const act = e.target.closest('[data-act]');
     if (act) { e.preventDefault(); pageAction(act.dataset.act, act); return; }
 
-    if (e.target.id === 'gd-search-clear') {
-      byId('gd-search').value = '';
-      searchTerm = '';
-      byId('gd-search-wrap').classList.remove('has-text');
-      renderList();
-      return;
-    }
-
     // Row-expand fallback, deliberately LAST: every real action inside the row (the
-    // name link, the checkbox, Details, the kebab) is claimed above, so whatever is
-    // left over is dead space and opens the profile drawer.
+    // checkbox, a switch, the menu) is claimed above, and the name opens the row through
+    // data-expand, so whatever is left over is dead space and opens the row too.
     //
     // `label.switch` has to be excluded by name. A .switch paints its .knob over its own
     // input (`position: absolute; inset: 0`, declared after it), so a real click lands on
@@ -4536,8 +4011,7 @@
     // the tbody before the label's forwarded activation could reach the live input: the
     // row expanded, the switch sprang back, and nothing was ever posted.
     const row = e.target.closest('.gd-row');
-    if (row && !row.classList.contains('no-profile') &&
-        !e.target.closest('a, button, input, label.switch')) {
+    if (row && !e.target.closest('a, button, input, label.switch')) {
       const id = Number(row.dataset.cid);
       if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
       renderList();
@@ -4579,14 +4053,12 @@
   if (searchInput) {
     searchInput.addEventListener('input', () => {
       searchTerm = searchInput.value;
-      byId('gd-search-wrap').classList.toggle('has-text', !!searchTerm);
       renderList();
     });
     searchInput.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !searchInput.value) return;
       searchInput.value = '';
       searchTerm = '';
-      byId('gd-search-wrap').classList.remove('has-text');
       renderList();
     });
   }
@@ -4638,7 +4110,6 @@
   // is the same thing the in-page chips do when they pass no focus.
   const settingsFocus = new URLSearchParams(window.location.search).get('settings');
 
-  buildColMenu();
   renderSettingsBar();
   renderSummary();
   renderDeleteBanner();
@@ -4646,38 +4117,32 @@
   renderDupBanner();
   renderStrandedBanner();
   renderMissingBanner();
+  renderFieldsMenu();
   renderList();
-  initBarReveal();
   pollStatus();
   if (settingsFocus) openSettingsModal(settingsFocus);
 
-  // Crossing the breakpoint redraws everything that branches on it. Without this a phone
-  // rotated to landscape - or a desktop window dragged narrow - keeps whichever drawing it
-  // booted with, and the one on screen is then rendered by rules meant for the other.
-  // Selection mode is a phone concept and does not survive leaving it.
+  // The tabs (design/standard.md 4.5): each its own address (?tab=), the back button going to
+  // the one before. A tab not on screen is hidden, never torn down, so its state survives.
+  const tabStrip = byId('gd-tabs');
+  if (tabStrip) {
+    initTabs(tabStrip, {
+      param: 'tab',
+      onSelect: (id) => {
+        document.querySelectorAll('[data-tab-panel]').forEach(p => { p.hidden = p.dataset.tabPanel !== id; });
+        // What's on's grid measures its room when it draws; one drawn while hidden measures 0.
+        if (id === 'whatson') window.dispatchEvent(new Event('resize'));
+      },
+    });
+  }
+
+  // Crossing the breakpoint redraws what branches on it: selection is a phone's mode and does
+  // not survive leaving it.
   const onBreakpointChange = () => {
-    if (!isPhone() && selecting) { selecting = false; selected.clear(); }
-    closeSheet();
+    if (!isPhone() && selecting) setSelecting(false);
     renderSettingsBar();
     renderList();
   };
   if (MOBILE_MQ.addEventListener) MOBILE_MQ.addEventListener('change', onBreakpointChange);
   else if (MOBILE_MQ.addListener) MOBILE_MQ.addListener(onBreakpointChange);
-  // Within the desktop arrangement the room changes without the breakpoint moving, and
-  // whether the table fits is re-decided from it (cards for room, above).
-  let resizeTimer = null;
-  window.addEventListener('resize', () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (!isPhone()) renderList(); }, 120);
-  });
-  // The fit is measured in whatever face is on screen at the time. Inter is
-  // `font-display: swap`, so a first draw made before it arrives is measured in the fallback,
-  // and the table then grows past its box when Inter lands - 43px at 1280px, with nothing
-  // re-deciding (dev/changelog/1503). Re-decide when a font finishes loading: a table that
-  // now overflows becomes cards, and cards drawn for room get their chance at the table.
-  if (document.fonts && document.fonts.addEventListener) {
-    document.fonts.addEventListener('loadingdone', () => {
-      if (!isPhone() && (cardsForRoom || tableOverflows())) renderList();
-    });
-  }
 })();

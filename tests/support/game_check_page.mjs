@@ -122,7 +122,8 @@ result.done = await run('done', {
     obs.stars = Array.from(c.d.querySelectorAll('#gd-tbody .gd-best')).map((el) => Number(el.closest('tr').dataset.cid));
     obs.sub_a = text(row(A).querySelector('.gd-namewrap .gd-sub'));
     obs.source_b = text(row(B).querySelector('td .gd-sub a'));
-    obs.tested_c = text(row(C).querySelector('td:nth-last-child(2)'));
+    // Last checked is the last column; after it come the menu and the phone card's chips cell.
+    obs.tested_c = text(row(C).querySelector('td:nth-last-child(3)'));
     obs.legend = text(c.d.getElementById('gd-sum-legend'));
     obs.label = text(c.d.getElementById('gd-sum-lbl-run'));
     obs.plan = text(c.d.getElementById('gd-sum-plan'));

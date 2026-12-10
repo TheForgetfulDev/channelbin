@@ -51,7 +51,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # The action group, which is the region the buttons live in. Matched rather than the whole
 # page so a "Test now" elsewhere on the page cannot make a missing one look present.
-_ACTIONS_RE = re.compile(r'<div class="gd-ab-actions" id="gd-inline-actions">(.*?)</div>',
+_ACTIONS_RE = re.compile(r'<span class="gd-main-act" id="gd-inline-actions">(.*?)</span>',
                          re.S)
 
 

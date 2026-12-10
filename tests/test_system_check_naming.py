@@ -134,11 +134,11 @@ class OtherSurfacesTests(unittest.TestCase):
 
     def test_group_page_explains_it_and_does_not_claim_a_user_created_it(self):
         body = self.t.client.get(f'/channel-groups/{_system_group().id}').get_data(as_text=True)
-        lead = body[body.index('class="gd-sub-lead"'):]
+        lead = body[body.index('class="page-lede"'):]
         lead = lead[:lead.index('</p>')]
         self.assertIn(SYSTEM_CHECK_SENTENCE, lead)
-        dates = body[body.index('class="gd-dates"'):]
-        dates = dates[:dates.index('</div>')]
+        dates = body[body.index('class="gd-tab-dates"'):]
+        dates = dates[:dates.index('</p>')]
         self.assertIn('Made by ChannelBin', dates)
         self.assertNotIn('Created', dates)
 
