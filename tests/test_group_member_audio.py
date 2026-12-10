@@ -98,7 +98,7 @@ class AudioColumnTests(unittest.TestCase):
         js = _read('static/js/group-detail.js')
         cards = js[js.index('const CARD_FIELDS ='):js.index('const PICKABLE_FIELDS =')]
         self.assertIn("'audio'", cards)
-        stat = _fn('  function statLine(r)', '  // The status band down a card')
+        stat = _fn('  function statLine(r)', '  // The single entry point every caller uses')
         self.assertIn("k === 'audio'", stat)
 
 
@@ -155,14 +155,14 @@ class AudioFilterTests(unittest.TestCase):
         dev/changelog/767 deleted."""
         tpl = _read('templates/channels/group_detail.html')
         block = tpl[tpl.index('id="gd-filter-chips"'):
-                    tpl.index('<span class="menu-wrap gd-phone-hide">')]
+                    tpl.index('<div class="list-bar-r">')]
         self.assertNotIn('<select', block)
         self.assertEqual(block.count('data-menu'), 1)
 
     def test_the_filter_tooltip_names_audio(self):
         """UI text describing behavior is part of the change surface."""
         tpl = _read('templates/channels/group_detail.html')
-        tip = tpl[tpl.index('data-tip="Filter.'):tpl.index('&#43; Filter</button>')]
+        tip = tpl[tpl.index('data-tip="Filter.'):tpl.index("{{ icon('add') }} Filter</button>")]
         self.assertIn('audio', tip)
 
     def test_the_dimensions_read_the_fields_and_never_the_summary_string(self):

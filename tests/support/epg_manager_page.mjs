@@ -210,7 +210,7 @@ await record('channels', async (go) => {
   box.checked = true;
   box.dispatchEvent(new c.window.Event('change', { bubbles: true }));
   await c.settle();
-  const bar = c.$('.em-bulkbar');
+  const bar = c.$('.bulk-bar');
   c.click(c.$('[data-act="use-selected"]'));
   await c.settle();
   const modal = c.modal();

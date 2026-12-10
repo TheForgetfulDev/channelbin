@@ -95,11 +95,11 @@ class GroupTimelineScopeTests(unittest.TestCase):
         html = self.client.get(path).get_data(as_text=True)
         start = html.find('ch-timeline-log')
         self.assertNotEqual(start, -1, f'{path} rendered no timeline at all')
-        # Bounded at the padding div that closes the last card: the modals and the
+        # Bounded at the Settings tab, which follows Activity's: the modals and the
         # Channels table's JSON blob below it name every member, so an unbounded slice
         # would report a channel as "in the timeline" purely for being on the page.
-        end = html.find('gm-botpad', start)
-        self.assertNotEqual(end, -1, f'{path} rendered no end-of-sections marker')
+        end = html.find('data-tab-panel="settings"', start)
+        self.assertNotEqual(end, -1, f'{path} rendered no end-of-tab marker')
         return html[start:end]
 
     def _group_page(self):
@@ -180,7 +180,7 @@ class GroupTimelineWithoutChecksTests(unittest.TestCase):
         html = self.client.get(f'/channel-groups/{self.grp.id}').get_data(as_text=True)
         start = html.find('ch-timeline-log')
         self.assertNotEqual(start, -1, 'the group has a recording, so it has a timeline')
-        timeline = html[start:html.find('gm-botpad', start)]
+        timeline = html[start:html.find('data-tab-panel="settings"', start)]
         self.assertIn('own rec', timeline)
         self.assertNotIn('Health Test', timeline)
 

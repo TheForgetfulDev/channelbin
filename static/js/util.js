@@ -2323,6 +2323,14 @@ function testStatusLabel(t) {
   return 'FAIL';
 }
 
+// duplicated from app/fmt_utils.py::TEST_RESULT_WORDS - a row drawn in JS has no Jinja.
+// testStatusLabel()'s key in the words a person reads, sentence case (dev/changelog/1968).
+const TEST_RESULT_WORDS = { PASS: 'Pass', WARN: 'Warn', FAIL: 'Fail', CANCELLED: 'Cancelled', WAITING: 'Waiting' };
+function testStatusWord(t) {
+  const k = testStatusLabel(t);
+  return TEST_RESULT_WORDS[k] || k;
+}
+
 // The provider-removed badge for a row carrying the server's `lifecycle`/`lifecycle_date`
 // pair (app/accounts.py::lifecycle_states_for_channels). '' for any other state, so a caller
 // can concatenate it unconditionally.

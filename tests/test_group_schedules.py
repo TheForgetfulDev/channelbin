@@ -78,8 +78,7 @@ class OneCheckPerGroupTests(_Base):
 
     def test_the_sections_no_longer_carry_a_linked_card(self):
         self.assertNotIn('linked', GROUP_DETAIL_SECTIONS)
-        self.assertEqual(('summary', 'settings', 'channels', 'whatson', 'activity'),
-                         GROUP_DETAIL_SECTIONS)
+        self.assertEqual(('stats', 'channels', 'check', 'format'), GROUP_DETAIL_SECTIONS)
 
     def test_a_group_page_names_its_one_check(self):
         grp, job, _ = self._pair(job_name='Nightly quick')

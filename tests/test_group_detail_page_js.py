@@ -96,6 +96,13 @@ def _observe():
         db.session.flush()
         plain = make_group(name='Plain feeds', members=plain_chs, in_guide=True,
                            disabled=[plain_chs[2].id])
+        # Status starts off (it repeats Score, dev/changelog/1968); these pages are a person's
+        # who turned it on, so the status cell's notes can be read.
+        from app.database import UserPref
+        from app.routes.channel_groups import GROUP_DETAIL_COLUMNS, GROUP_DETAIL_COLUMNS_OFF
+        db.session.add(UserPref(key='group_detail_columns_check', value=json.dumps({
+            'order': list(GROUP_DETAIL_COLUMNS['check']),
+            'hidden': [k for k in GROUP_DETAIL_COLUMNS_OFF if k != 'status']})))
         db.session.commit()
         meta = {}
         for key, grp in (('sched', sched), ('stuck', stuck), ('fold', fold), ('plain', plain)):
@@ -300,7 +307,7 @@ class OneRowPerChannelTests(unittest.TestCase):
         self.assertEqual(fox['test'], {'mixed': False, 'checked': True})
         zed = self.obs['list']['zed']
         self.assertTrue(zed['plain'] and not zed['spart'], 'a channel with one row keeps its plain switches')
-        self.assertTrue(zed['caret'], 'a row with an auto backup opens')
+        self.assertTrue(zed['caret'], 'a row opens from its name')
 
     def test_only_a_second_row_on_one_account_is_a_duplicate(self):
         o = self.obs['list']
@@ -356,9 +363,9 @@ class OneRowPerChannelTests(unittest.TestCase):
 
     def test_selection_is_counted_in_channels(self):
         o = self.obs['select_channel']
-        self.assertEqual(o['count'], '1 selected')
+        self.assertEqual(o['count'], '1 channel selected')
         self.assertEqual(o['test_btn'], 'Test selected (1)')
-        self.assertEqual(o['all'], '4 selected')
+        self.assertEqual(o['all'], '4 channels selected')
         self.assertIn('4 channels are removed from this group.', o['dialog']['body'])
 
     def test_the_banners_show_and_dialog_reach_only_the_repeated_rows(self):
@@ -387,7 +394,7 @@ class OneRowPerChannelTests(unittest.TestCase):
         selected before one more copy of it joined the group is still one selected channel,
         and Remove sends all three rows."""
         o = self.changes['selection_follows_the_channel']
-        self.assertEqual(o['count'], '1 selected')
+        self.assertEqual(o['count'], '1 channel selected')
         self.assertIs(o['box'], True)
         self.assertEqual([sorted(ids) for ids in o['removed']],
                          [sorted([self.ids['fox_a'], self.ids['fox_b'], self.ids['fox_c']])])
@@ -410,16 +417,36 @@ class OneRowPerChannelTests(unittest.TestCase):
             self.assertNotIn('guide', body.lower())
             self.assertIn('in your channel list', body)
 
-    def test_the_phones_cards_fold_the_same_way(self):
+    def test_the_phones_cards_are_the_tables_own_rows(self):
+        """A phone draws the table's rows as cards (.pcard, design/standard.md 4.10,
+        dev/changelog/1968): the same names in the same order, the check's word and Records as
+        the card's chips, the facts on one line under the name, and the opened row carrying the
+        two switches, Test, Preview and Channel page. Selecting is a mode that puts a checkbox
+        before each logo and shows the bulk bar."""
         o = self.phone['cards']
+        self.assertNotIn('threw', o)
         self.assertEqual(o['names'], ['Apex Solo', 'FOX 1 HD', 'News', 'Zed TV'])
         self.assertEqual(o['count'], '4')
-        self.assertEqual(o['sort_chip'], 'Sort: Name')
-        self.assertEqual(o['fox']['parts'], ['Recording 2 of 3', 'Health check'])
-        self.assertEqual(o['fox']['mixed'], 1)
-        self.assertEqual(o['fox']['open'], 'Accounts and info')
-        self.assertEqual([(c['account'], c['notes'], c['switches']) for c in o['copies']],
-                         [('Attic', [], 2), ('Basement', ['used first'], 2), ('Cellar', ['auto backup'], 1)])
+        self.assertEqual(o['sort_btn'], 'Name, A to Z')
+        self.assertEqual(o['select_chip'], 'Select')
+        self.assertIn('Records', o['fox']['chips'])
+        self.assertTrue(o['fox']['line'], 'a phone card names its facts under the name')
+        self.assertEqual(o['open_parts'], ['Recording', 'Health check'])
+        self.assertEqual(o['open_acts'], ['Test', 'Preview', 'Channel page'])
+        self.assertEqual([c['account'] for c in o['copies']], ['Attic', 'Basement', 'Cellar'])
+        self.assertEqual(o['picks'], 4)
+        self.assertIs(o['bulk_shown'], True)
+
+    def test_a_quick_chip_filters_the_list_it_counts(self):
+        """The list bar's quick chips (design/standard.md 4.12, dev/changelog/1968) narrow the
+        list to what their count says: a chip lit over an unchanged list says a filter is on
+        when none is."""
+        o = self.phone['quick']
+        self.assertNotIn('threw', o)
+        counts = {c.rsplit(' ', 1)[0]: int(c.rsplit(' ', 1)[1]) for c in o['chips']}
+        self.assertEqual(len(o['unchecked']), counts['Not checked'])
+        self.assertTrue(o['active'].startswith('Not checked'))
+        self.assertEqual(len(o['rec']), counts['Recording on'])
 
 
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')
@@ -473,8 +500,8 @@ class GroupPageStateTests(unittest.TestCase):
         "Remove from Guide", which then tried to add it."""
         o = self.obs['plain']['left_guide']
         self.assertNotIn('threw', o)
-        self.assertEqual(o['before'], 'Remove from Guide')
-        self.assertEqual(o['after'], '+ Add to Guide')
+        self.assertEqual(o['before'], 'Remove from the TV Guide')
+        self.assertEqual(o['after'], 'Add to the TV Guide')
 
     def test_the_rows_say_whether_the_group_is_in_the_guide(self):
         t = make_test_app()
@@ -494,9 +521,9 @@ class GroupPageStateTests(unittest.TestCase):
         on the ones in view and Test selected on all of them."""
         o = self.obs['fold_hidden_selection']['count_and_test']
         self.assertNotIn('threw', o)
-        self.assertEqual(o['all'], '4 selected')
+        self.assertEqual(o['all'], '4 channels selected')
         self.assertEqual(o['names'], ['Zed TV'])
-        self.assertEqual(o['count'], '1 selected (3 more not shown)')
+        self.assertEqual(o['count'], '1 channel selected (3 more not shown)')
         self.assertEqual(o['test_btn'], 'Test selected (1)')
         self.assertTrue(o['clear_shown'])
         sent = [p for p in o['posts'] if p['url'].endswith('/test-selected')]

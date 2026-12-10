@@ -265,8 +265,8 @@
   const columns = () => [{ k: 'num', label: '#' }, { k: 'name', label: 'Channel' }]
     .concat(picker.shown().map((k) => ({ k, label: COLS[k] }))).concat([{ k: 'acts', label: '' }]);
 
-  // duplicated from static/js/group-detail.js - the group page's cards-for-room decision
-  // (dev/changelog/1503): a desktop window the table does not fit gets the phone's cards, with a
+  // duplicated from the group page's cards-for-room decision before dev/changelog/1968, which
+  // replaced it there with the table's own cards (dev/changelog/1503): a desktop window the table does not fit gets the phone's cards, with a
   // note saying why, rather than a table scrolling sideways inside its box.
   const tableOverflows = () => {
     const wrap = byId('ct-card').querySelector('.table-scroll');
@@ -340,8 +340,8 @@
   }
 
   // The phone's two sheets: a sheet is a modal, which style.css makes a bottom sheet at this width.
-  // duplicated from static/js/group-detail.js - its openSort()/openFilters() are wired to that
-  // page's own state and selection, so they cannot be called from here
+  // duplicated from the group page's sheets before dev/changelog/1968 - they were wired to that
+  // page's own state and selection, so they could not be called from here
   let sheetRedraw = null;
   const sheetRow = (attrs, label, mark) => `<button class="sheet-act" type="button" ${attrs}><span>${escHtml(label)}</span>${mark ? `<span class="gm-tick">${mark}</span>` : ''}</button>`;
   function openSheet(title, draw, onClick, footer) {

@@ -1501,8 +1501,10 @@ def toggle_job_channel_enabled(job_id, channel_id):
 
 @channel_tests_bp.app_template_filter('test_status_label')
 def test_status_label_filter(t):
-    """Jinja access to the one PASS/WARN/FAIL/CANCELLED/WAITING derivation."""
-    return _test_status_label(t)
+    """The one PASS/WARN/FAIL/CANCELLED/WAITING derivation, in the words a person reads
+    (fmt_utils.TEST_RESULT_WORDS, sentence case)."""
+    from ..fmt_utils import test_result_word
+    return test_result_word(_test_status_label(t))
 
 
 @channel_tests_bp.app_template_filter('test_status_badge')

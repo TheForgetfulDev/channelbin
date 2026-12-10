@@ -507,9 +507,7 @@ class PreviewButtonTests(_FeedPreview):
         html = self.client.get(f'/channel-groups/{group.id}').get_data(as_text=True)
         fid = feed.feed_id_for_group(group.id)
         buttons = [b for b in self._buttons(html) if f'data-feed="{fid}"' in b[1]]
-        self.assertEqual(len(buttons), 2, 'the bar button and the phone sheet\'s kebab row')
-        self.assertIn('gd-phone-hide', buttons[0][0])
-        self.assertIn('gd-phone-only', buttons[1][0])
+        self.assertEqual(len(buttons), 1, 'one Preview, in the header at every width (dev/changelog/1968)')
         self.assertIn('js/live-preview.js', html)
 
     def test_a_group_nobody_records_from_has_no_preview(self):

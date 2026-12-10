@@ -313,7 +313,7 @@ class EtaOnThePagesTests(unittest.TestCase):
         self._live_run(eta_seconds=780)
         html = self.client.get('/channel-groups/1').get_data(as_text=True)
         self.assertIn('id="gd-hs-eta"', html)
-        self.assertIn('Est. remaining', html)
+        self.assertIn('<div class="hero-stat-lbl">Left</div>', html)
 
 
 if __name__ == '__main__':

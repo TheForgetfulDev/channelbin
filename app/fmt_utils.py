@@ -115,6 +115,24 @@ def rec_status_label(status, waiting=False):
 # strings live here once and the two Python surfaces import them.
 #
 # The placeholder is '-', not an em dash, per CLAUDE.md's em-dash ban.
+# A health check's result in words: the one derivation's labels (routes/channel_tests.py::
+# _test_status_label, PASS/WARN/FAIL/CANCELLED/WAITING) are keys, and these are what a person
+# reads, in sentence case like the recording words above (dev/changelog/1968). The JS half is
+# util.js::testStatusWord().
+TEST_RESULT_WORDS = {
+    'PASS': 'Pass',
+    'WARN': 'Warn',
+    'FAIL': 'Fail',
+    'CANCELLED': 'Cancelled',
+    'WAITING': 'Waiting',
+}
+
+
+def test_result_word(label):
+    """The word for a test result label, the label itself for one the table does not name."""
+    return TEST_RESULT_WORDS.get(label, label)
+
+
 PROFILE_NONE = '-'
 
 CHROMA_TIP = ('Chroma subsampling. 4:2:2 keeps more color detail than the usual 4:2:0; '

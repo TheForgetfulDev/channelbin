@@ -735,7 +735,7 @@
     const chips = CH_FILTERS.map(([k, label, tip]) => `<button type="button" class="chip${k === f ? ' active' : ''} tip-plain" data-chfilter="${k}" data-tip="${escHtml(tip)}">${label} <span class="cnt">${n(counts[k])}</span></button>`).join('');
     const selN = STATE.sel.size;
     const useOpts = a.sources.map((s) => `<option value="${s}">${escHtml(srcName(s))}</option>`).join('');
-    const bulk = `<div class="em-bulkbar"${selN ? '' : ' hidden'}>
+    const bulk = `<div class="bulk-bar"${selN ? '' : ' hidden'}>
         <span><strong>${n(selN)}</strong> selected</span>
         <select id="em-use-src" aria-label="Source to use">${useOpts}</select>
         <button type="button" class="btn btn-sm btn-primary" data-act="use-selected">Use it for these</button>
@@ -752,7 +752,7 @@
       <div class="em-ch-tools"><div class="chips">${chips}</div>
         <div class="search-wrap"><input type="search" class="search" id="em-ch-q" value="${escHtml(STATE.chQ)}" placeholder="Channel name" aria-label="Search channels"></div></div>
       <p class="card-note">Sources by number: ${a.sources.map((sid, i) => `<strong>${i + 1}</strong> ${escHtml(srcName(sid))}`).join(', ')}.</p>
-      ${table}${bulk}`);
+      ${bulk}${table}`);
   }
 
   // ── How far ahead ──────────────────────────────────────────────────────────
