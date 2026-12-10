@@ -1,14 +1,14 @@
 {% extends "base.html" %}
+{% from "_macros.html" import page_head %}
 {% block title %}TV Guide - ChannelBin{% endblock %}
 
 {% block content %}
-<div class="page-head">
-  <h1>TV Guide</h1>
+{% call page_head('TV Guide') %}
   <a href="#" id="btn-manual-record" class="btn btn-primary"
      title="Schedule a one-off recording for something not yet in your TV Guide - e.g. a program with no EPG data, or a stream from an account you haven't added to ChannelBin yet.">
     + Add Manual Recording
   </a>
-</div>
+{% endcall %}
 
 <div class="empty-state">
   {% if reason == 'no_accounts' %}

@@ -31,7 +31,7 @@ class AiMcpPageConformanceTests(unittest.TestCase):
 
     def test_the_shell_is_the_iptv_output_pages(self):
         for needle in ('class="page-head"', '<h1>AI MCP <span class="badge b-sched tip-plain beta-mark"',
-                       'class="page-about"', 'class="gd-statezone" id="ai-state"',
+                       'data-about-open', 'class="gd-statezone" id="ai-state"',
                        'class="gd-sections" id="ai-sections"', 'notice-banner notice-banner-warn of-banner',
                        'class="tabs of-tabs"', 'id="ai-key"', 'id="ai-connect"', 'id="ai-history"',
                        'id="ai-reads"'):

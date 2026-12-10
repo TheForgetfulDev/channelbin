@@ -78,7 +78,7 @@ class PageChromeTests(_PageTestCase):
         return self.t.client.get(PAGE_URL).get_data(as_text=True)
 
     def test_it_has_an_about_this_page(self):
-        self.assertIn('class="page-about"', self.body())
+        self.assertIn('data-about-open', self.body())
 
     def test_no_account_banner_is_absent_while_there_is_an_account(self):
         self.assertNotIn('id="cs-no-accounts"', self.body())

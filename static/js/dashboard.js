@@ -817,7 +817,7 @@ document.addEventListener('change', e => {
 const REGIONS = {
   accounts: ['.dash-sec[data-sec="accounts"]', '#dash-setup'],
   health: ['.dash-sec[data-sec="health"]'],
-  recordings: ['#dash-sub', '.dash-pulse', '#dash-timeline',
+  recordings: ['#dash-sub', '.stat-row', '#dash-timeline',
                '.dash-sec[data-sec="live"]', '.dash-sec[data-sec="upcoming"]', '#dash-setup'],
   // Redrawn on its feed signature and minute tick (__applyFeedSignature), and after a play
   // is moved from it (play-move.js).
@@ -932,7 +932,7 @@ window.__applyAccountSync = (sig) => {
    true while nothing changes. Skipped in a background tab for the accounts tick's reason;
    there is no section check because the tiles are always shown. */
 window.__applyRecordingSignature = (sig) => {
-  const pulse = document.querySelector('.dash-pulse');
+  const pulse = document.querySelector('.stat-row');
   if (!pulse || typeof sig !== 'string') return;
   if (sig !== pulse.dataset.recSig) { requestRefresh('recordings'); return; }
   if (document.hidden) return;

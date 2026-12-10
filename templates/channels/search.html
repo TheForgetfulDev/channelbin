@@ -34,8 +34,7 @@
    came, which is the one thing DESIGN.md 4 reserves it for. The head is an h1 alone,
    which is what 3.10 expects of a page whose actions all live in its own toolbar
    (dev/changelog/810, 811). #}
-<div class="page-head">
-  <h1>Search</h1>
+{% call m.page_head('Search') %}
   {# Phone only (CSS): the two whole-database cleanups below are page-level actions
      rather than search controls, so at 375 they are overflow behind this rather than
      two danger buttons competing with the search box for the top of the screen
@@ -45,13 +44,13 @@
   <button class="page-kebab" id="page-kebab" type="button"
           aria-label="Channel list actions">{{ icon('more') }}</button>
   {% endif %}
-</div>
-{% call m.page_about() %}
-  Search through your channels, or through your TV Guide for the programs on them: Search
-  Channels lists channels, and Search Programs (EPG) lists each showing. From here you can add
-  channels to your TV Guide, put them in a group or run a health check on them, or schedule
-  recordings directly without doing any of that. Use the filters to narrow the list down, and
-  use Search in to change what your text is matched against.
+  {% call m.page_about('Search') %}
+    Search through your channels, or through your TV Guide for the programs on them: Search
+    Channels lists channels, and Search Programs (EPG) lists each showing. From here you can add
+    channels to your TV Guide, put them in a group or run a health check on them, or schedule
+    recordings directly without doing any of that. Use the filters to narrow the list down, and
+    use Search in to change what your text is matched against.
+  {% endcall %}
 {% endcall %}
 
 {% if not has_accounts %}

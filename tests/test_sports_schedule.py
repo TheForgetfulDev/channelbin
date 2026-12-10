@@ -101,7 +101,7 @@ class NothingFollowedTests(SportsCase):
         """The About panel said the schedule was "not matched to your guide listings yet" long
         after matching shipped (dev/changelog/1500)."""
         text = self.client.get('/sports').get_data(as_text=True)
-        about = text[text.index('class="page-about"'):text.index('id="sports-body"')]
+        about = text[text.index('<template data-about-text'):text.index('id="sports-body"')]
         self.assertNotIn('not matched', about)
         self.assertIn('checks each event against your', about)
         self.assertIn('{sports:league}', about)

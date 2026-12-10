@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from '_macros.html' import csrf_field, secret_reveal_btn, page_about %}
+{% from '_macros.html' import page_head, csrf_field, secret_reveal_btn, page_about %}
 {% block title %}Add Account - ChannelBin{% endblock %}
 
 {#  Add an account (DESIGN.md §17.1, §17.4).
@@ -15,15 +15,14 @@
     endpoint returns an account password (§17.4). #}
 
 {% block content %}
-<div class="page-head">
-  <h1>Add Account</h1>
-</div>
-{% call page_about() %}
-  Add your IPTV account(s) here. ChannelBin syncs each account's channel list and guide data
-  on a schedule. Once synced, you'll be able to start testing your channels, recording
-  programs, creating channel groups, etc. If you have multiple different credentials for the
-  same backend provider, or multiple different EPG sources that you want to use for one
-  account, you can add those details to this account after it has been created.
+{% call page_head('Add Account') %}
+  {% call page_about('Add Account') %}
+    Add your IPTV account(s) here. ChannelBin syncs each account's channel list and guide data
+    on a schedule. Once synced, you'll be able to start testing your channels, recording
+    programs, creating channel groups, etc. If you have multiple different credentials for the
+    same backend provider, or multiple different EPG sources that you want to use for one
+    account, you can add those details to this account after it has been created.
+  {% endcall %}
 {% endcall %}
 
 <div class="form-card acct-add">

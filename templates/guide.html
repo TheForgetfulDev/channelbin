@@ -1,14 +1,13 @@
 {% extends "base.html" %}
-{% from '_macros.html' import csrf_field, record_dialog_config %}
+{% from '_macros.html' import page_head, csrf_field, record_dialog_config %}
 {% block title %}TV Guide - ChannelBin{% endblock %}
 
 {% block content %}
 {# DESIGN.md 12.1: the day count is generated from sync.epg_days_ahead - no visible string
    may carry a typed day number. Manage channels is the primary (it is the common
    destination) and sits rightmost; Add manual recording is secondary and carries no + glyph. #}
-<div class="page-head">
-  <h1>TV Guide <span class="sub">{{ guide_window_days }}-day program grid</span></h1>
-  <div class="guide-head-actions">
+{% set head_extra %}<span class="sub">{{ guide_window_days }}-day program grid</span>{% endset %}
+{% call page_head('TV Guide', extra=head_extra) %}
   <a href="#" id="btn-manual-record" class="btn"
      title="Schedule a one-off recording for something not yet in your TV Guide - e.g. a program with no EPG data, or a stream from an account you haven't added to ChannelBin yet.">
     Add manual recording
@@ -18,8 +17,7 @@
      the user found and removed the chip (dev/changelog/1276). Each row says whether it is
      already in the guide, and "Status: In your guide" narrows to them in one click. #}
   <a href="{{ url_for('channels.channel_browser') }}" class="btn btn-primary">Manage channels</a>
-  </div>
-</div>
+{% endcall %}
 
 {# Toolbar (DESIGN.md 12.2). `toolbar` is load-bearing, not decorative: the --ctl-h control
    height token is scoped to that container (style.css, DESIGN.md 3.5), so every control on

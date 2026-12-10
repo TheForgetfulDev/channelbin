@@ -17,7 +17,7 @@
   JS upgrades this markup, it is never required to calm it down.
 
   Everything generic (.card, .btn, .badge, .page-head, .sec-head, .modal) is in
-  style.css, alongside this page's own promoted components (.dash-pulse/.mtile,
+  style.css, alongside this page's own promoted components (.stat-row/.mtile,
   .dash-head/.drow, .tl-*, .cz-*). Nothing page-local is needed, so there is no
   <style> block here at all.
 #}
@@ -49,26 +49,22 @@
 {% endmacro %}
 
 {% block content %}
-<div class="page-head">
-  <h1>Live Dashboard
-    <span class="sub" id="dash-sub">
+{% set head_extra %}<span class="sub" id="dash-sub">
       {%- if live -%}
         {{ live | length }} recording{{ '' if live | length == 1 else 's' }} in progress,
         {{ upcoming | length }} scheduled
       {%- else -%}
         nothing in progress
       {%- endif -%}
-    </span>
-  </h1>
-  <div class="card-head-actions">
+    </span>{% endset %}
+{% call m.page_head('Live Dashboard', extra=head_extra) %}
     {# Server-rendered as the settled state, per the rule that initial markup must
        equal "nothing wrong" - dashboard.js turns it green on open and amber on drop. #}
     <span class="badge b-abort" id="sse-status"
           data-tip="Whether this page is receiving live activity updates.">Connecting</span>
     <button class="btn btn-sm" id="btn-customize"
             data-tip="Choose which sections appear on this page,&#10;and what order they appear in.">Customize</button>
-  </div>
-</div>
+{% endcall %}
 
 {# The timeline's data, as one blob rather than a second endpoint - it is the same
    rows this render already read. GUIDE_CONFIG's pattern. #}
@@ -116,7 +112,7 @@
     header count, these tiles, the timeline blob and the two record sections - when they
     differ. It rides on the tiles because they are always shown and always swapped
     (dev/changelog/1143). -#}
-<div class="dash-pulse" data-rec-sig="{{ rec_sig }}">
+<div class="stat-row" data-rec-sig="{{ rec_sig }}">
   {% for m in metrics %}
   <div class="mtile{% if m.cls %} {{ m.cls }}{% endif %}"{% if m.tip %} data-tip="{{ m.tip }}"{% endif %}
        {% if m.href %}data-href="{{ m.href }}"{% endif %}>

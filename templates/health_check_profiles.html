@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import page_head %}
 {% block title %}Health Check Profiles - ChannelBin{% endblock %}
 
 {#  Health Check Profiles list (dev/changelog/356, redesigned dev/changelog/864).
@@ -14,12 +15,10 @@
     fallback here, or the list, the line and the modal drift apart. #}
 
 {% block content %}
-<div class="page-head">
-  <h1>Health Check Profiles
-    <span class="sub">{{ profiles | length }} profile{{ 's' if profiles | length != 1 else '' }}</span>
-  </h1>
+{% set head_extra %}<span class="sub">{{ profiles | length }} profile{{ 's' if profiles | length != 1 else '' }}</span>{% endset %}
+{% call page_head('Health Check Profiles', extra=head_extra) %}
   <button class="btn btn-primary" id="hcp-add">+ Add Profile</button>
-</div>
+{% endcall %}
 
 {% if not profiles %}
 <div class="empty-state">

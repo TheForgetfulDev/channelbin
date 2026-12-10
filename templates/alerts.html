@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_about %}
+{% from "_macros.html" import page_head, page_about %}
 {% block title %}Alerts - ChannelBin{% endblock %}
 
 {#  Alert center (dev/changelog/446).
@@ -75,11 +75,8 @@
 }
 </style>
 
-<div class="page-head">
-  <h1>Alerts
-    <span class="sub" id="al-unread">{{ unread_count }} unread</span>
-  </h1>
-  <div class="card-head-actions">
+{% set head_extra %}<span class="sub" id="al-unread">{{ unread_count }} unread</span>{% endset %}
+{% call page_head('Alerts', extra=head_extra) %}
     <button class="btn btn-sm" id="al-read-all">Mark all read</button>
     <span class="menu-wrap">
       <button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
@@ -95,17 +92,16 @@
         <button class="menu-item danger" id="al-dismiss-all">Dismiss all read</button>
       </div>
     </span>
-  </div>
-</div>
-{% call page_about() %}Active alerts are problems that are still true right now. Each one clears
-  itself once it is fixed, so it has no Dismiss. Some wait a little to be sure the fix holds:
-  a recording's "not capturing" alert stays until its stream has kept coming for
-  {{ early_fail_window }} s, which is how ChannelBin tells the channel from a provider's short
-  placeholder clip. Alerts that cleared themselves in the last day stay under Cleared recently,
-  so one that came and went while you were away is still here to read.
-  Past alerts already happened and stay until you dismiss them. Things only worth knowing, like a group's format moving or a provider adding
-  channels, are shown on that group or account instead. Dismissing an alert only hides it here -
-  it is never what deletes a recording or a log line.{% endcall %}
+  {% call page_about('Alerts') %}Active alerts are problems that are still true right now. Each one clears
+    itself once it is fixed, so it has no Dismiss. Some wait a little to be sure the fix holds:
+    a recording's "not capturing" alert stays until its stream has kept coming for
+    {{ early_fail_window }} s, which is how ChannelBin tells the channel from a provider's short
+    placeholder clip. Alerts that cleared themselves in the last day stay under Cleared recently,
+    so one that came and went while you were away is still here to read.
+    Past alerts already happened and stay until you dismiss them. Things only worth knowing, like a group's format moving or a provider adding
+    channels, are shown on that group or account instead. Dismissing an alert only hides it here -
+    it is never what deletes a recording or a log line.{% endcall %}
+{% endcall %}
 
 {# `link` is passed in rather than read from `alert_links`: a Jinja macro does not see the
    template's render context, so reaching for it here would resolve to Undefined and every

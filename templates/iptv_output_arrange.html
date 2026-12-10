@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import beta_mark, page_about %}
+{% from "_macros.html" import page_head, beta_mark, page_about %}
 {% block title %}Channels on the IPTV output - ChannelBin{% endblock %}
 
 {#  Channels on the IPTV output (mockup 76, dev/docs/DESIGN-output-feed.md 16.10,
@@ -27,17 +27,14 @@
 {% block content %}
 {% set who = login.name if login else '' %}
 {% set for_all = ' (arrange for Everyone to do this)' if login else '' %}
-<div class="page-head">
-  <h1>Channels on the IPTV output {{ beta_mark('IPTV Output') }}</h1>
-  <div class="oa-headbtns">
-    <a class="btn" href="{{ url_for('iptv_output.page') }}">{{ icon('back') }} IPTV Output</a>
+{% set head_extra %}{{ beta_mark('IPTV Output') }}{% endset %}
+{% call page_head('Channels on the IPTV output', extra=head_extra, back=(url_for('iptv_output.page'), 'IPTV Output')) %}
     <button class="btn btn-primary" data-act="cat-new">{{ icon('add') }} New category</button>
-  </div>
-</div>
-{% call page_about() %}
-  <p>This is the list an IPTV player gets from ChannelBin, in the order it gets it: the categories from top to bottom, and the channels inside each. Its channels are the ones in your <a href="{{ url_for('guide.guide') }}">TV Guide</a>, and ChannelBin's own sports, Up next and picture-in-picture channels. Open a category to change its channels: turn one off or on, preview it, rename it, move it. The arrows on a category's row move the category itself, and Sort categories by can keep them in order by name or date instead. A category's switch hides the whole category from players. A category with the search icon is filled by a search you saved: channels join and leave it by themselves, and New category makes one.</p>
-  <p>Arranging for Everyone sets it for every login. Pick a login to change it for that login only. It keeps following Everyone except where you changed it, and each change can be put back by itself. An IPTV player picks up a change the next time it refreshes its channel list.</p>
-  <p>Channel numbers count from 1 down this list, counting only what is sent. A league's numbered sports channels are one row and move together. ChannelBin names its own channels, so those keep their names; their categories can be renamed.</p>
+  {% call page_about('Channels on the IPTV output') %}
+    <p>This is the list an IPTV player gets from ChannelBin, in the order it gets it: the categories from top to bottom, and the channels inside each. Its channels are the ones in your <a href="{{ url_for('guide.guide') }}">TV Guide</a>, and ChannelBin's own sports, Up next and picture-in-picture channels. Open a category to change its channels: turn one off or on, preview it, rename it, move it. The arrows on a category's row move the category itself, and Sort categories by can keep them in order by name or date instead. A category's switch hides the whole category from players. A category with the search icon is filled by a search you saved: channels join and leave it by themselves, and New category makes one.</p>
+    <p>Arranging for Everyone sets it for every login. Pick a login to change it for that login only. It keeps following Everyone except where you changed it, and each change can be put back by itself. An IPTV player picks up a change the next time it refreshes its channel list.</p>
+    <p>Channel numbers count from 1 down this list, counting only what is sent. A league's numbered sports channels are one row and move together. ChannelBin names its own channels, so those keep their names; their categories can be renamed.</p>
+  {% endcall %}
 {% endcall %}
 
 <div class="gd-statezone" id="oa-bar">

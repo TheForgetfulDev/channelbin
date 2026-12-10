@@ -79,10 +79,7 @@
 {%- endmacro %}
 
 {% block content %}
-<div class="page-head">
-  <h1>Accounts</h1>
-  <a href="{{ url_for('accounts.accounts_list') }}" class="btn">{{ icon('back') }} All Accounts</a>
-</div>
+{{ m.page_head('Accounts', back=(url_for('accounts.accounts_list'), 'All Accounts')) }}
 
 {# ── Header ─────────────────────────────────────────────────────────────── #}
 <div class="gd-head" id="acct-head">

@@ -92,15 +92,38 @@
 
 {# ── App design-system macros (DESIGN.md section 3) ── #}
 
-{# What a page is for (3.21), directly under its .page-head. Rendered closed and never opened
-   by the server: a returning user should not scroll past it on every visit, and the one
-   visible line is how a new user finds it. A native <details>, so it needs no script and the
-   browser's find-in-page still reaches the text. #}
-{% macro page_about() -%}
-<details class="page-about">
-  <summary>{{ icon('about') }}<span>About this page</span>{{ icon('expand', 'pa-caret') }}</summary>
-  <div class="page-about-body">{{ caller() }}</div>
-</details>
+{# The page header (design/standard.md 4.1), the same markup on every page: the title, with
+   whatever sits beside it (`extra`: a beta mark, a live count), the optional one line under
+   it saying what the page is for (`lede`), and on the right the caller's block - the page's
+   main action first, then its other actions and its About button (page_about()).
+   `back` is (url, label) for a detail page's back link above the title. #}
+{% macro page_head(title, extra=none, lede=none, back=none, id=none) -%}
+<div class="page-head"{% if id %} id="{{ id }}"{% endif %}>
+  <div class="ph-main">
+    {%- if back %}<a class="ph-back" href="{{ back[0] }}">{{ icon('back') }}{{ back[1] }}</a>{% endif %}
+    <h1>{{ title }}{% if extra %} {{ extra }}{% endif %}</h1>
+    {%- if lede %}<p class="page-lede">{{ lede }}</p>{% endif %}
+  </div>
+  {%- if caller is defined %}
+  <div class="ph-acts">{{ caller() }}</div>
+  {%- endif %}
+</div>
+{%- endmacro %}
+
+{# What a page is for (design/standard.md 4.2): the About button, called inside page_head()'s
+   block, and the text it opens in a dialog that stays until the person closes it. The text
+   waits in a <template> so it is part of the page's own render; util.js opens it through
+   buildModal(), wired by delegation so a page that swaps its header keeps the button working. #}
+{% macro page_about(title) -%}
+<button type="button" class="btn" data-about-open aria-label="About {{ title }}">{{ icon('about') }}<span class="pa-label">About</span></button>
+<template data-about-text data-title="About {{ title }}">{{ caller() }}</template>
+{%- endmacro %}
+
+{# A small icon on a colored tile (design/standard.md 2.4): a card's heading, a big number, an
+   empty state. `tone` is one of blue, green, violet, amber, teal, rose, red - what kind of
+   thing it is about, never how it is doing. util.js::iconTile() draws the same markup. #}
+{% macro icon_tile(name, tone) -%}
+<span class="icon-tile it-{{ tone }}" aria-hidden="true">{{ icon(name) }}</span>
 {%- endmacro %}
 
 {# Status badge (3.4): cls = b-live/b-done/b-sched/b-fail/b-abort/b-concat/b-paused/

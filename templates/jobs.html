@@ -69,13 +69,11 @@
 .jb-legend span { display: inline-flex; align-items: center; gap: 6px; }
 </style>
 
-<div class="page-head">
-  <h1>Scheduled Jobs
-    <span class="sub" id="jb-count">{{ jobs | length }} job{{ '' if jobs | length == 1 else 's' }}</span>
-  </h1>
-</div>
-{% call page_about() %}Everything the scheduler will do on its own, read from its live state rather
-  than from a stored list - so what is here is what will run.{% endcall %}
+{% set head_extra %}<span class="sub" id="jb-count">{{ jobs | length }} job{{ '' if jobs | length == 1 else 's' }}</span>{% endset %}
+{% call m.page_head('Scheduled Jobs', extra=head_extra) %}
+  {% call page_about('Scheduled Jobs') %}Everything the scheduler will do on its own, read from its live state rather
+    than from a stored list - so what is here is what will run.{% endcall %}
+{% endcall %}
 
 {# The one region static/js/jobs.js swaps for a fresh render (dev/changelog/1164). It holds
    the empty state too, so a page that opened with no jobs picks up the first one. #}

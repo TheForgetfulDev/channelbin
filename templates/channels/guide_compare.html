@@ -45,17 +45,16 @@
 .gc-outside td { opacity: .6; }
 </style>
 
-<div class="page-head">
-  <h1>Compare guide sources <span class="sub">{{ channel.name }}</span></h1>
-  <a href="{{ url_for('channels.channel_detail', channel_id=channel.id) }}" class="btn">{{ icon('back') }} {{ channel.name }}</a>
-</div>
-{% call page_about() %}
-  What each guide this channel's account reads lists for it, from now on, lined up by start
-  time. Two listings are the same program when they start within five minutes of each other
-  and their titles match, or name one program two ways: one guide's episode title is the
-  other's title, one title holds every word of the other, or the same title is spelled
-  differently. A listing that is only the channel's own name is not counted as a program.
-  Nothing here changes which guide the channel uses.
+{% set head_extra %}<span class="sub">{{ channel.name }}</span>{% endset %}
+{% call m.page_head('Compare guide sources', extra=head_extra, back=(url_for('channels.channel_detail', channel_id=channel.id), channel.name)) %}
+  {% call page_about('Compare guide sources') %}
+    What each guide this channel's account reads lists for it, from now on, lined up by start
+    time. Two listings are the same program when they start within five minutes of each other
+    and their titles match, or name one program two ways: one guide's episode title is the
+    other's title, one title holds every word of the other, or the same title is spelled
+    differently. A listing that is only the channel's own name is not counted as a program.
+    Nothing here changes which guide the channel uses.
+  {% endcall %}
 {% endcall %}
 
 {% if not active_source %}

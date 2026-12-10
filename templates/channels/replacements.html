@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_about %}
+{% from "_macros.html" import page_head, page_about %}
 {% block title %}Replacements - ChannelBin{% endblock %}
 
 {#  Replacements (DESIGN-channel-successors.md section 9, mockup 66 approved in
@@ -10,15 +10,14 @@
     number of queries (tests/test_scaling_pages.py). #}
 
 {% block content %}
-<div class="page-head">
-  <h1>Replacements</h1>
-</div>
-{% call page_about() %}
-  Channels in your groups that their account's last sync did not list. When a playlist changes
-  source or a provider renumbers its channels, every channel comes back as a new row, and your
-  groups stay on the old ones. Each one here is matched to a listed channel carrying the same
-  stream. Nothing changes until you accept, and the old channel is kept with its recordings and
-  tests.
+{% call page_head('Replacements') %}
+  {% call page_about('Replacements') %}
+    Channels in your groups that their account's last sync did not list. When a playlist changes
+    source or a provider renumbers its channels, every channel comes back as a new row, and your
+    groups stay on the old ones. Each one here is matched to a listed channel carrying the same
+    stream. Nothing changes until you accept, and the old channel is kept with its recordings and
+    tests.
+  {% endcall %}
 {% endcall %}
 
 <div id="rs-main">

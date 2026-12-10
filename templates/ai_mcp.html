@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import beta_mark, page_about, history_chips %}
+{% from "_macros.html" import page_head, beta_mark, page_about, history_chips %}
 {% block title %}AI MCP - ChannelBin{% endblock %}
 
 {#  The MCP server's own page under Setup (mockup 70, dev/changelog/1815), on the IPTV Output
@@ -9,13 +9,13 @@
     the page only in the answer that generated it. #}
 
 {% block content %}
-<div class="page-head">
-  <h1>AI MCP {{ beta_mark('AI MCP') }}</h1>
-</div>
-{% call page_about() %}
-  <p>Connect an AI app you already use, like Claude or LM Studio, and ask it about your ChannelBin in plain words: "why did last night's recording fail?", "is ESPN working on any of my accounts?", "when is the Rangers game on?" The AI app asks, and ChannelBin answers from its own records. ChannelBin has no AI of its own and sends nothing anywhere by itself.</p>
-  <p>The AI app can only read. It cannot schedule, cancel or change anything, and it never sees your IPTV provider logins, passwords or stream addresses.</p>
-  <p>This works through MCP, the standard way AI apps connect to other programs. It is off until you turn it on, and nothing of it is loaded until then.</p>
+{% set head_extra %}{{ beta_mark('AI MCP') }}{% endset %}
+{% call page_head('AI MCP', extra=head_extra) %}
+  {% call page_about('AI MCP') %}
+    <p>Connect an AI app you already use, like Claude or LM Studio, and ask it about your ChannelBin in plain words: "why did last night's recording fail?", "is ESPN working on any of my accounts?", "when is the Rangers game on?" The AI app asks, and ChannelBin answers from its own records. ChannelBin has no AI of its own and sends nothing anywhere by itself.</p>
+    <p>The AI app can only read. It cannot schedule, cancel or change anything, and it never sees your IPTV provider logins, passwords or stream addresses.</p>
+    <p>This works through MCP, the standard way AI apps connect to other programs. It is off until you turn it on, and nothing of it is loaded until then.</p>
+  {% endcall %}
 {% endcall %}
 
 <div class="gd-statezone" id="ai-state" data-on="{{ '1' if on else '' }}" data-has-key="{{ '1' if has_key else '' }}" data-loaded="{{ '1' if loaded else '' }}">

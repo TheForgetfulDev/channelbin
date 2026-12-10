@@ -22,10 +22,8 @@
 {% set who = login.name if login else '' %}
 {% set for_all = ' (arrange for Everyone to do this)' if login else '' %}
 {% set lock = ('Set for Everyone: pick Everyone in Arranging for to change it. The arrows here give ' ~ who ~ ' an order of its own.') if login else '' %}
-<div class="page-head">
-  <h1>Channels on the IPTV output {{ beta_mark('IPTV Output') }}</h1>
-  <a class="btn" href="{{ url_for('iptv_output.arrange_page', login=login.id if login else none) }}">{{ icon('back') }} Channels on the IPTV output</a>
-</div>
+{% set head_extra %}{{ beta_mark('IPTV Output') }}{% endset %}
+{{ m.page_head('Channels on the IPTV output', extra=head_extra, back=(url_for('iptv_output.arrange_page', login=login.id if login else none), 'Channels on the IPTV output')) }}
 <div class="gd-head">
   <div class="gd-head-main">
     <div class="gd-title"><h2>{{ c.name }}</h2>

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Recordings - ChannelBin{% endblock %}
 
-{% from "_macros.html" import status_badge, channel_pill, csrf_field, record_dialog_config %}
+{% from "_macros.html" import page_head, status_badge, channel_pill, csrf_field, record_dialog_config %}
 
 {# Schedule recording asks how: a .menu on desktop, the same three links as tiles in the
    phone's bottom sheet (static/js/recordings.js). In the header and on the empty page. #}
@@ -17,19 +17,17 @@
 {% endmacro %}
 
 {% block content %}
-<div class="page-head">
-  {#- data-rec-sig is the recording signature this render was read at; static/js/recordings.js
-      compares /api/nav-status's recording_signature against it and swaps this count and the
-      list when they differ. It sits here because this span is on the empty page too
-      (dev/changelog/1144). -#}
-  <h1>Recordings <span class="sub" id="rec-sub" data-rec-sig="{{ rec_sig }}">{{ total }} total{% if live_now %} · {{ live_now }} recording now{% endif %}</span></h1>
+{#- data-rec-sig is the recording signature this render was read at; static/js/recordings.js
+    compares /api/nav-status's recording_signature against it and swaps this count and the
+    list when they differ. It sits here because this span is on the empty page too
+    (dev/changelog/1144). -#}
+{% set head_extra %}<span class="sub" id="rec-sub" data-rec-sig="{{ rec_sig }}">{{ total }} total{% if live_now %} · {{ live_now }} recording now{% endif %}</span>{% endset %}
+{% call page_head('Recordings', extra=head_extra) %}
   {# The same pair at every width (DESIGN.md 9.3, amended 2026-10-31): the rules that
      schedule by themselves, and a one-off recording. #}
-  <div class="card-head-actions">
     <a href="{{ url_for('auto_rules.rules_page') }}" class="btn btn-primary">Auto-record <span class="arw">{{ icon('forward') }}</span></a>
     {{ schedule_menu() }}
-  </div>
-</div>
+{% endcall %}
 
 {% if total == 0 %}
   <div class="empty-state">

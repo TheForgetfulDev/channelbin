@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import page_head %}
 {% block title %}Logs - ChannelBin{% endblock %}
 
 {# The log region fills the viewport and the page itself does not scroll
@@ -178,11 +179,8 @@ body.on-logs .main {
 </style>
 
 <div class="logs-page">
-  <div class="page-head">
-    <h1>Logs
-      {%- if log_path %} <span class="sub" data-tip="Every line below is tailed from this file.">{{ log_path }}</span>{% endif %}
-    </h1>
-    <div class="card-head-actions">
+  {% set head_extra %}{%- if log_path %} <span class="sub" data-tip="Every line below is tailed from this file.">{{ log_path }}</span>{% endif %}{% endset %}
+  {% call page_head('Logs', extra=head_extra) %}
       {# Server-rendered as the state before any JS has run, per the rule that
          initial markup must equal "nothing active" - logs.js moves it to Live
          once the stream is actually open. #}
@@ -192,8 +190,7 @@ body.on-logs .main {
               data-tip="Copies only the rows the active filters leave visible.&#10;Copying hidden rows would hand back something other than what is on screen.">Copy</button>
       <button id="btn-clear" class="btn btn-sm" type="button"
               data-tip="Empties the view only. Nothing on disk is deleted.">Clear view</button>
-    </div>
-  </div>
+  {% endcall %}
 
   {# Every row on this page is tailed from logging.file, and that setting has no default -
      so an install that never set one shows an empty page with nothing wrong and nothing

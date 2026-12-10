@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from '_macros.html' import beta_mark, check_waiting as check_waiting_notice, csrf_field, record_dialog_config %}
+{% from '_macros.html' import page_head, beta_mark, check_waiting as check_waiting_notice, csrf_field, record_dialog_config %}
 {% from '_game_record.html' import game_record_controls %}
 {% block title %}{{ game }} - Health check - ChannelBin{% endblock %}
 
@@ -25,10 +25,8 @@
 {% block content %}
 {% set p = head.pass %}
 {% set c = head.counts %}
-<div class="page-head">
-  <h1>Sports Schedules {{ beta_mark('Sports Schedules') }}</h1>
-  <a href="{{ league_url }}" class="btn">{{ icon('back') }} {{ league.name if league else 'All Leagues' }}</a>
-</div>
+{% set head_extra %}{{ beta_mark('Sports Schedules') }}{% endset %}
+{{ page_head('Sports Schedules', extra=head_extra, back=(league_url, league.name if league else 'All Leagues')) }}
 
 <div class="gd-head">
   <div class="gd-head-main">
