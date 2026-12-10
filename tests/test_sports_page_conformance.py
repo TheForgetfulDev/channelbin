@@ -201,6 +201,24 @@ class GamesCardContainerTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(self._enclosing(css, found[0]), ['.ev-card', '@media (min-width: 961px)'])
 
+    def _phone_rule(self, css, selector):
+        """The declarations of `selector`'s rule in the phone media query."""
+        for m in re.finditer(r'(?m)^\s*' + re.escape(selector) + r'\s*\{([^}]*)\}', css):
+            if self._enclosing(css, m.end(1)) == [selector, '@media (max-width: 960px)']:
+                return ' '.join(m.group(1).split())
+        self.fail(f'no {selector} rule in the phone media query')
+
+    def test_phone_cards_take_the_columns_width(self):
+        """dev/changelog/1974: the desktop grid's align-items: start reached the phone's flex
+        column, so each card was sized to its content and the folded-games line, all no-wrap text,
+        set the games card 548px wide on a 375px phone."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, 'static', 'css', 'style.css')) as f:
+            css = f.read()
+        self.assertIn('align-items: stretch', self._phone_rule(css, '.lg-cols'))
+        self.assertIn('white-space: normal', self._phone_rule(css, '.fold-row b'))
+        self.assertIn('display: none', self._phone_rule(css, '.fold-names'))
+
 
 if __name__ == '__main__':
     unittest.main()
