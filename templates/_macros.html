@@ -114,6 +114,12 @@
    block, and the text it opens in a dialog that stays until the person closes it. The text
    waits in a <template> so it is part of the page's own render; util.js opens it through
    buildModal(), wired by delegation so a page that swaps its header keeps the button working. #}
+{# Customize this page beside About (design/standard.md 4.1, 4.4): an icon button on a phone,
+   as About is. `act` is the data-act the page's script opens its layout on. #}
+{% macro customize_btn(act='sections', id='gd-customize', hidden=false) -%}
+<button type="button" class="btn" id="{{ id }}" data-act="{{ act }}" aria-label="Customize this page" data-tip="Customize this page.&#10;Move a card up or down, or hide it. A desktop and a phone each keep their own layout."{{ ' hidden' if hidden }}>{{ icon('layout') }}<span class="pa-label">Customize</span></button>
+{%- endmacro %}
+
 {% macro page_about(title) -%}
 <button type="button" class="btn" data-about-open aria-label="About {{ title }}">{{ icon('about') }}<span class="pa-label">About</span></button>
 <template data-about-text data-title="About {{ title }}">{{ caller() }}</template>

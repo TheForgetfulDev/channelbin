@@ -28,15 +28,9 @@
 #schanged:disabled { opacity: .5; cursor: default; }
 #schanged:disabled:hover { color: var(--text-muted); }
 
-/* ── Basic | Advanced (DESIGN.md 15.9) ────────────────────────────────────
-   A view switch, not an action, so it sits at the right end of the bar. It wraps
-   two buttons, so they are sized to --ctl-h minus its own border (DESIGN.md 3.5). */
-.tierseg { display: inline-flex; margin-left: auto; height: var(--ctl-h); padding: 2px;
-  border: 1px solid var(--border); border-radius: 999px; background: var(--bg1); }
-.tierseg-opt { height: calc(var(--ctl-h) - 6px); padding: 0 14px; border: none; border-radius: 999px;
-  background: none; font: inherit; font-size: var(--fs-sm); font-weight: 600; color: var(--text-muted); cursor: pointer; }
-.tierseg-opt:hover { color: var(--text); }
-.tierseg-opt.on { background: var(--accent-soft); color: var(--accent-text); }
+/* Basic | Advanced (DESIGN.md 15.9) is the shared .tierseg in style.css. Here it sits at the
+   right end of the bar, a view switch rather than an action. */
+.set-page .tierseg { margin-left: auto; }
 /* Before settings.js has run, the stamped view alone decides, so a Basic page never
    paints all of its advanced rows and then collapses them. */
 .set-page[data-view="basic"]:not(.ready) .frow[data-tier="advanced"] { display: none; }

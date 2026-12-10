@@ -751,7 +751,7 @@ class OnDemandRouteWindowModeTests(unittest.TestCase):
 
     def test_group_page_sends_no_use_window_opinion_for_an_unscheduled_check(self):
         """The same fact end to end: the group page's GROUP_DETAIL blob is what actually
-        reaches openSettingsModal, so the null has to survive the render."""
+        reaches the Settings tab's schedule fields, so the null has to survive the render."""
         chan = seed.make_channel(self.account, name='Blob chan')
         group = seed.make_group(name='Blob group', members=[chan])
         db.session.commit()

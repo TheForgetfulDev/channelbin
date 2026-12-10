@@ -131,6 +131,7 @@
       {% endif %}
     </div>
   </span>
+  {{ m.customize_btn(hidden=tab != 'channels') }}
   {% call m.page_about('a channel group' if is_stored else 'the automatic health check') %}
   {% if is_stored %}
   <p>The channels in this group, by name, so nothing moves when you flip a switch. A recording
@@ -303,32 +304,29 @@
 </div>
 
 <div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
-  {#- A chip per setting, each opening the one Settings dialog on its own block. The chip carries
-      the value; the tooltip carries the explanation. #}
-  <section class="card">
+  {#- One list, Basic and Advanced at its top, a band per subject (design/standard.md 4.14). Its
+      rows are drawn by group-detail.js::renderSettingsTab(), its one updater; the view a person
+      last opened is stamped here so a Basic list never paints its advanced rows first. #}
+  <section class="card setlist" id="gd-settings" data-view="{{ settings_view }}">
     <div class="card-head">
       <h2>{{ m.icon_tile('nav-settings', 'blue') }}Settings</h2>
-      <div class="card-head-actions">
-        <button class="btn btn-sm" data-act="settings">Edit settings</button>
-      </div>
+      <p class="card-note">A change is saved as you make it.</p>
     </div>
-    <div class="card-body">
-      <div class="gd-setbar" id="gd-setbar"></div>
-      {#- The same two lines, in the same formats, as the channel and account pages. The automatic
-          group is made at first start, so it does not claim a person made it (dev/changelog/1289). #}
-      <p class="gd-tab-dates">
-        {% if is_system %}Made by ChannelBin {{ group.created_at | local_date }}{% else %}Added {{ group.created_at | local_date }}{% endif %}
-        &middot; Updated {{ group.updated_at | local_time }}
-        {%- if cloned_from %} &middot;
-        {% if cloned_from.detail_url %}Cloned from <a href="{{ cloned_from.detail_url }}">{{ cloned_from.name }}</a>{% else %}Cloned from {{ cloned_from.name }} (deleted){% endif %}
-        {%- endif %}
-      </p>
-    </div>
+    <div id="gd-settings-body"></div>
+    {#- The same two lines, in the same formats, as the channel and account pages. The automatic
+        group is made at first start, so it does not claim a person made it (dev/changelog/1289). #}
+    <p class="set-foot">
+      {% if is_system %}Made by ChannelBin {{ group.created_at | local_date }}{% else %}Added {{ group.created_at | local_date }}{% endif %}
+      &middot; Updated {{ group.updated_at | local_time }}
+      {%- if cloned_from %} &middot;
+      {% if cloned_from.detail_url %}Cloned from <a href="{{ cloned_from.detail_url }}">{{ cloned_from.name }}</a>{% else %}Cloned from {{ cloned_from.name }} (deleted){% endif %}
+      {%- endif %}
+    </p>
   </section>
 </div>
 
-{#- The one-off or recurring schedule picker; the Settings dialog moves it into its own body so
-    there is exactly one copy of these inputs on the page. #}
+{#- The one-off or recurring schedule picker; the Settings tab mounts it under its Schedule row
+    so there is exactly one copy of these inputs on the page. #}
 <template id="gd-schedule-fields">
   {{ m.recur_schedule_fields('gdsched', 'Start Time', window_label) }}
 </template>
@@ -355,6 +353,7 @@ window.GROUP_DETAIL = {
   colKey: {{ col_key | tojson }},
   sections: {{ sections | tojson }},
   sectionPref: {{ section_pref | tojson }},
+  sectionPrefPhone: {{ section_pref_phone | tojson }},
   columns: {{ columns | tojson }},
   columnsOff: {{ columns_off | tojson }},
   columnPref: {{ column_pref | tojson }},
@@ -381,6 +380,7 @@ window.GROUP_DETAIL = {
   resolutionOptions: {{ resolution_options | tojson }},
   fpsOptions: {{ fps_options | tojson }},
   schedule: {{ schedule | tojson }},
+  settingsView: {{ settings_view | tojson }},
   profiles: [{% for p in health_check_profiles %}{ id: {{ p.id }}, name: {{ p.name | tojson }} }{{ ',' if not loop.last }}{% endfor %}],
   profileId: {{ job.profile_id | tojson }},
   profileName: {{ (job.profile.name if job.profile else 'Default settings') | tojson }},

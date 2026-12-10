@@ -400,14 +400,15 @@ class SurfacesTests(Case):
 
     def test_the_group_page_script_draws_every_state_and_saves_through_the_route(self):
         """group-detail.js has no jsdom harness, so it is read as source: its banner names every
-        state delete_status() can give, and Settings writes the date only through /delete-at."""
+        state delete_status() can give, and the Settings tab writes the date only through
+        /delete-at (dev/changelog/1969)."""
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, 'static', 'js', 'group-detail.js'), encoding='utf-8') as fh:
             src = fh.read()
-        body = src[src.index('function renderDeleteBanner'):src.index('function deleteBlockHtml')]
+        body = src[src.index('function renderDeleteBanner'):src.index('function renderBanners')]
         for state in ('set', DELETE_WAIT_RECORDING, DELETE_WAIT_CHECK, DELETE_HELD, DELETE_CLEAR):
             self.assertIn(f"ds.state === '{state}'", body, state)
-        self.assertIn("api('delete-at')", src[src.index('function saveSettings'):])
+        self.assertIn("api('delete-at')", src[src.index('function saveDelete'):])
         self.assertIn("case 'keep-group':", src)
 
     def test_the_sweep_is_scheduled_only_while_a_group_has_a_date(self):

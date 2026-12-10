@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from '_macros.html' import page_head, icon_tile, beta_mark, check_waiting as check_waiting_notice, csrf_field, record_dialog_config %}
+{% from '_macros.html' import page_head, customize_btn, icon_tile, beta_mark, check_waiting as check_waiting_notice, csrf_field, record_dialog_config %}
 {% from '_game_record.html' import game_record_controls %}
 {% block title %}{{ game }} - Health check - ChannelBin{% endblock %}
 {% block trail_name %}{{ game }}{% endblock %}
@@ -54,6 +54,7 @@ The channels carrying this {{ one }}: {{ payload.total }}, in the order a record
       <a class="menu-item" href="{{ league_url }}">{{ league.name if league else 'All Leagues' }} {{ icon('forward') }}</a>
     </div>
   </span>
+  {{ customize_btn() }}
 {% endcall %}
 
 <div class="gd-statezone">
@@ -129,6 +130,7 @@ window.GROUP_DETAIL = {
   colKey: 'game',
   sections: {{ sections | tojson }},
   sectionPref: {{ section_pref | tojson }},
+  sectionPrefPhone: {{ section_pref_phone | tojson }},
   columns: {{ columns | tojson }},
   columnsOff: {{ columns_off | tojson }},
   columnPref: {{ column_pref | tojson }},

@@ -1729,12 +1729,12 @@ function renderSettingChips(host, items, { phone = false, act = 'settings' } = {
     + '</button>').join('');
 }
 
-// ── Section layout ("Customize sections") control ───────────────────────────────────
+// ── Section layout ("Customize this page") ──────────────────────────────────────────
 // Persisted show/hide + move-up/move-down over a page's sections, shared by the channel,
-// account and group detail pages (three near-identical ~78-line copies before this). A
+// account, rule, league and group pages (three near-identical ~78-line copies before this). A
 // generated [data-section] stylesheet reorders/hides sections, so no page DOM is ever
 // rebuilt and every other script's references to those nodes stay valid.
-//   initSectionLayout({ config, saveUrl, names, note })
+//   initSectionLayout({ config, saveUrl, names, note, perDevice, barBefore })
 // config: the page's boot object - reads config.sections (every valid key, in the
 // server-side default order) and config.sectionPref ({order, hidden} or null/undefined).
 // saveUrl: the page's own POST endpoint for the pref (pages build this differently - a
@@ -1744,33 +1744,47 @@ function renderSettingChips(host, items, { phone = false, act = 'settings' } = {
 // than rendering "undefined".
 // note: extra HTML appended after the modal's fixed intro sentence, for whatever a page
 // needs to say beyond "this is saved server-side" (e.g. which sections always show).
-// Returns { open } - open() shows the "Customize sections" modal.
-function initSectionLayout({ config, saveUrl, names, note = '' }) {
-  let secState = (config.sectionPref && Array.isArray(config.sectionPref.order))
-    ? { order: config.sectionPref.order.slice(), hidden: (config.sectionPref.hidden || []).slice() }
-    : { order: config.sections.slice(), hidden: [] };
-  // A layout saved before a section existed puts that section at its server-side default
-  // index, not at the end - appending would bury every new section below the last one for
-  // anyone who had ever saved a layout.
-  config.sections.forEach((s, i) => { if (!secState.order.includes(s)) secState.order.splice(i, 0, s); });
-  secState.order = secState.order.filter((s) => config.sections.includes(s));
-
-  const secStyle = document.createElement('style');
-  document.head.appendChild(secStyle);
+// perDevice: the rebuilt form (design/standard.md 4.4, dev/changelog/1969). A desktop and a
+// phone each keep their own layout - the phone's in config.sectionPrefPhone, saved to
+// `${saveUrl}_phone` - each applied under its own media query, and open() arranges the
+// cards in place: a bar before `barBefore` (Reset to default, Done) and a strip of tools on
+// each card. Without it, one layout and the "Customize sections" modal, as before.
+// Returns { open, close, redraw }.
+function initSectionLayout({ config, saveUrl, names, note = '', perDevice = false, barBefore = null }) {
+  const settle = (pref) => {
+    const st = (pref && Array.isArray(pref.order))
+      ? { order: pref.order.slice(), hidden: (pref.hidden || []).slice() }
+      : { order: config.sections.slice(), hidden: [] };
+    // A layout saved before a section existed puts that section at its server-side default
+    // index, not at the end - appending would bury every new section below the last one for
+    // anyone who had ever saved a layout.
+    config.sections.forEach((s, i) => { if (!st.order.includes(s)) st.order.splice(i, 0, s); });
+    st.order = st.order.filter((s) => config.sections.includes(s));
+    return st;
+  };
+  const states = { desk: settle(config.sectionPref) };
+  if (perDevice) states.phone = settle(config.sectionPrefPhone);
+  const urls = { desk: saveUrl, phone: `${saveUrl}_phone` };
+  const styles = {};
+  Object.keys(states).forEach((d) => { styles[d] = document.createElement('style'); document.head.appendChild(styles[d]); });
+  const name = (s) => escHtml(names[s] || s);
 
   function applySections() {
-    secStyle.textContent = secState.order.map((s, i) =>
-      `[data-section="${s}"] { order: ${i + 1}; ${secState.hidden.includes(s) ? 'display: none;' : ''} }`
-    ).join('\n');
+    const rules = (st) => st.order.map((s, i) =>
+      `[data-section="${s}"] { order: ${i + 1}; ${st.hidden.includes(s) ? 'display: none;' : ''} }`).join('\n');
+    if (!perDevice) { styles.desk.textContent = rules(states.desk); return; }
+    styles.desk.textContent = `@media (min-width: 961px) {\n${rules(states.desk)}\n}`;
+    styles.phone.textContent = `@media (max-width: 960px) {\n${rules(states.phone)}\n}`;
   }
 
-  function saveSections() {
-    jsonFetch(saveUrl, {
-      method: 'POST', body: JSON.stringify({ value: secState }),
+  function saveSections(d = 'desk') {
+    jsonFetch(urls[d], {
+      method: 'POST', body: JSON.stringify({ value: states[d] }),
     }).catch(() => showToast('Could not save the section layout.', { type: 'error' }));
   }
 
-  function open() {
+  function openModal() {
+    const secState = states.desk;
     const body = document.createElement('div');
     const draw = () => {
       body.innerHTML =
@@ -1778,7 +1792,7 @@ function initSectionLayout({ config, saveUrl, names, note = '' }) {
         `server, so it follows you across browsers. ${note}</p>` +
         secState.order.map((s, i) =>
           `<div class="seclayout-row"><label><input type="checkbox" data-sec="${s}"` +
-          `${secState.hidden.includes(s) ? '' : ' checked'}> ${escHtml(names[s] || s)}</label>` +
+          `${secState.hidden.includes(s) ? '' : ' checked'}> ${name(s)}</label>` +
           `<span class="seclayout-mv"><button data-secup="${s}"${i === 0 ? ' disabled' : ''} aria-label="Move up">${icon('move-up')}</button>` +
           `<button data-secdn="${s}"${i === secState.order.length - 1 ? ' disabled' : ''} aria-label="Move down">${icon('move-down')}</button></span></div>`
         ).join('');
@@ -1806,7 +1820,8 @@ function initSectionLayout({ config, saveUrl, names, note = '' }) {
       body,
       footer: [
         { label: 'Reset', class: 'btn', onClick: () => {
-          secState = { order: config.sections.slice(), hidden: [] };
+          secState.order = config.sections.slice();
+          secState.hidden = [];
           applySections(); saveSections(); draw();
           return false;
         } },
@@ -1815,8 +1830,101 @@ function initSectionLayout({ config, saveUrl, names, note = '' }) {
     });
   }
 
+  // ── Arranging in place (perDevice) ──
+  // `editing` is the device being arranged, decided by the width on screen, so a phone never
+  // moves the desktop's cards and the other way round.
+  let editing = null;
+  let bar = null;
+  const device = () => (isPhone() ? 'phone' : 'desk');
+  const cards = () => Array.from(document.querySelectorAll('[data-section]'))
+    .filter((el) => config.sections.includes(el.dataset.section));
+
+  function drawArranging() {
+    const st = states[editing];
+    const shown = st.order.filter((s) => !st.hidden.includes(s));
+    const phone = editing === 'phone';
+    const hiddenList = st.hidden.length
+      ? `<span class="cb-hidden">Hidden: ${st.order.filter((s) => st.hidden.includes(s)).map((s) =>
+        `<button type="button" class="btn btn-sm" data-secshow="${s}">${icon('reveal')}${name(s)}</button>`).join('')}</span>`
+      : '';
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'customize-bar';
+      bar.setAttribute('role', 'region');
+      bar.setAttribute('aria-label', 'Customize this page');
+      barBefore.parentNode.insertBefore(bar, barBefore);
+    }
+    bar.innerHTML = iconTile('layout', 'blue') +
+      `<div class="cb-t"><b>${phone ? 'This arranges your mobile view. Your desktop view keeps its own layout.'
+        : 'This arranges your desktop view. Your mobile view keeps its own layout.'}</b>` +
+      `<span>Move a card up or down, or hide it.</span>${hiddenList}</div>` +
+      '<div class="cb-acts"><button type="button" class="btn btn-sm" data-custreset>' +
+      `${icon('refresh')}Reset to default</button>` +
+      '<button type="button" class="btn btn-sm btn-primary" data-custdone>Done</button></div>';
+    cards().forEach((el) => {
+      const s = el.dataset.section;
+      let tools = el.querySelector(':scope > .sec-tools');
+      if (!tools) {
+        tools = document.createElement('div');
+        tools.className = 'sec-tools';
+        el.insertBefore(tools, el.firstChild);
+      }
+      const i = shown.indexOf(s);
+      tools.innerHTML = `<b>${name(s)}</b>` +
+        `<button type="button" class="btn btn-sm btn-icon" data-secmove="${s}|-1" aria-label="Move ${name(s)} up"${i <= 0 ? ' disabled' : ''}>${icon('move-up')}</button>` +
+        `<button type="button" class="btn btn-sm btn-icon" data-secmove="${s}|1" aria-label="Move ${name(s)} down"${i < 0 || i === shown.length - 1 ? ' disabled' : ''}>${icon('move-down')}</button>` +
+        `<button type="button" class="btn btn-sm btn-icon" data-sechide="${s}" aria-label="Hide ${name(s)}" data-tip="Hide it">${icon('conceal')}</button>`;
+    });
+  }
+
+  function stopArranging() {
+    editing = null;
+    document.body.classList.remove('customizing');
+    if (bar) { bar.remove(); bar = null; }
+    document.querySelectorAll('[data-section] > .sec-tools').forEach((el) => el.remove());
+  }
+
+  function startArranging() {
+    if (editing) { stopArranging(); return; }
+    editing = device();
+    document.body.classList.add('customizing');
+    drawArranging();
+    if (bar.scrollIntoView) bar.scrollIntoView({ block: 'nearest' });
+  }
+
+  function changed() { applySections(); saveSections(editing); drawArranging(); }
+
+  if (perDevice) {
+    document.addEventListener('click', (e) => {
+      if (!editing) return;
+      const b = e.target.closest('[data-secmove],[data-sechide],[data-secshow],[data-custreset],[data-custdone]');
+      if (!b || b.disabled) return;
+      const st = states[editing];
+      if (b.hasAttribute('data-custdone')) { stopArranging(); return; }
+      if (b.hasAttribute('data-custreset')) { states[editing] = { order: config.sections.slice(), hidden: [] }; changed(); return; }
+      if (b.dataset.sechide) { st.hidden = st.hidden.concat([b.dataset.sechide]); changed(); return; }
+      if (b.dataset.secshow) { st.hidden = st.hidden.filter((x) => x !== b.dataset.secshow); changed(); return; }
+      // Up or down past the next card on screen: a hidden card between them is no place to stop.
+      const [s, step] = b.dataset.secmove.split('|');
+      const shown = st.order.filter((x) => !st.hidden.includes(x));
+      const other = shown[shown.indexOf(s) + Number(step)];
+      if (!other) return;
+      const i = st.order.indexOf(s);
+      const j = st.order.indexOf(other);
+      [st.order[i], st.order[j]] = [st.order[j], st.order[i]];
+      changed();
+    });
+    // Crossing the breakpoint while arranging arranges the device now on screen.
+    const onDevice = () => { if (editing && editing !== device()) { editing = device(); drawArranging(); } };
+    if (MOBILE_MQ.addEventListener) MOBILE_MQ.addEventListener('change', onDevice);
+    else if (MOBILE_MQ.addListener) MOBILE_MQ.addListener(onDevice);
+  }
+
   applySections();
-  return { open };
+  // redraw(): a page that rewrites a card's insides whole (the group page's big numbers) puts
+  // the card's tool strip back with it.
+  return { open: perDevice ? startArranging : openModal, close: stopArranging,
+    redraw: () => { if (editing) drawArranging(); } };
 }
 
 // ── Delete-recording confirm body ────────────────────────────────────────────────────
@@ -1902,6 +2010,37 @@ function fieldRow(o) {
     `<div class="gd-field-left"><div class="gd-field-lbl">${o.label || ''}</div>` +
     `<div class="gd-field-meta">${o.meta || ''}</div></div>` +
     (o.control ? `<div class="gd-field-ctl${o.wide ? ' wide' : ''}">${o.control}</div>` : '') + '</div>';
+}
+
+// One row of a Settings list (design/standard.md 4.14): the field_shell macro's markup
+// (`.frow`) drawn in JS, for a list a script builds. Its name, what it does, its default, its
+// Advanced tag, and the control on the right with "Changed from default" under it while
+// `changed`. `desc` is HTML the caller has escaped; `label` and `def` are text.
+//   o: { id?, label, desc?, def?, tier: 'basic' | 'advanced', changed?, control?, full?, sub?, hide? }
+function settingRow(o) {
+  const cls = `frow${o.full ? ' full' : ''}${o.sub ? ' sub' : ''}`;
+  return `<div class="${cls}" data-tier="${o.tier === 'advanced' ? 'advanced' : 'basic'}"` +
+    `${o.id ? ` data-frow="${escHtml(o.id)}"` : ''}${o.changed ? ' data-changed="true"' : ''}${o.hide ? ' hidden' : ''}>` +
+    `<div class="fl"><div class="fl-label"><span class="fl-name">${escHtml(o.label || '')}</span>` +
+    `${o.tier === 'advanced' ? ' <span class="tier-badge">Advanced</span>' : ''}</div>` +
+    (o.desc ? `<div class="fl-desc">${o.desc}</div>` : '') +
+    (o.def != null ? `<div class="fl-default">Default: <code>${escHtml(o.def)}</code></div>` : '') + '</div>' +
+    (o.full ? '' : `<div class="fr-side"><div class="fr-ctl">${o.control || ''}</div>` +
+      (o.def != null ? '<div class="fr-changed">Changed from default</div>' : '') + '</div>') +
+    '</div>';
+}
+
+// The top of a Settings list: Basic settings and Advanced settings, then what the view shows
+// (design/standard.md 6.2). `nAdv` is how many rows only Advanced shows. Each button carries
+// data-tier-set; the page keeps which one is open, for that page only.
+function settingsTierBar(view, nAdv) {
+  const adv = view === 'advanced';
+  const opt = (v, label) => `<button type="button" class="tierseg-opt${(v === 'advanced') === adv ? ' on' : ''}"` +
+    ` data-tier-set="${v}" role="radio" aria-checked="${(v === 'advanced') === adv}">${label}</button>`;
+  const note = adv ? 'All related settings.'
+    : `The most common settings people change.${nAdv ? ` ${nAdv} more ${nAdv === 1 ? 'is' : 'are'} in Advanced.` : ''}`;
+  return '<div class="set-note"><div class="tierseg" role="radiogroup" aria-label="Which settings to show">' +
+    `${opt('basic', 'Basic settings')}${opt('advanced', 'Advanced settings')}</div><span>${note}</span></div>`;
 }
 
 // Swatches-plus-custom-hex color picker, shared by the account and tag modals

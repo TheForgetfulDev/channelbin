@@ -1005,6 +1005,9 @@ def _format_option_sets(group_format):
 # numbers, the channels, and the two small cards under them. What's on, Activity and Settings
 # are tabs of their own (dev/changelog/1968), so they are not arranged.
 GROUP_DETAIL_SECTIONS = ('stats', 'channels', 'check', 'format')
+# Which view of the Settings tab is open, Basic or Advanced, kept for this page alone
+# (design/standard.md 4.14, dev/changelog/1969).
+GROUP_SETTINGS_VIEW_PREF = 'group_detail_settings_view'
 
 # Optional Channels-table columns, per facet. Structural columns (select, the logo,
 # Channel, the menu) are never user-hideable and are not listed here.
@@ -1811,6 +1814,8 @@ def build_group_detail_context(group):
     col_key = 'check' if is_stored else 'system'
     sec_pref = db.session.get(UserPref, f'group_detail_sections_{sec_key}')
     col_pref = db.session.get(UserPref, f'group_detail_columns_{col_key}')
+    view_pref = db.session.get(UserPref, GROUP_SETTINGS_VIEW_PREF)
+    from .recordings import read_section_pref
 
     # Clone-provenance note (dev/changelog/501): a one-time "created from" pointer, not a
     # live pairing. The source may since have been deleted, converted or renamed, so the
@@ -1886,6 +1891,9 @@ def build_group_detail_context(group):
         'sec_key': sec_key,
         'col_key': col_key,
         'section_pref': json.loads(sec_pref.value) if sec_pref and sec_pref.value else None,
+        # A phone keeps a layout of its own (design/standard.md 4.4, dev/changelog/1969).
+        'section_pref_phone': read_section_pref(f'group_detail_sections_{sec_key}_phone'),
+        'settings_view': 'advanced' if view_pref and view_pref.value == '"advanced"' else 'basic',
         'column_pref': json.loads(col_pref.value) if col_pref and col_pref.value else None,
         'sections': sections,
         'columns': list(GROUP_DETAIL_COLUMNS[col_key]),

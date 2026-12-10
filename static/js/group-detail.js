@@ -215,13 +215,13 @@
   // The cards of the Channels tab (a game's page: its last check and its channels).
   const SEC_NAMES = { stats: 'Big numbers', channels: 'Channels', check: 'Health check',
                       format: 'Format', summary: 'Last check' };
-  const secStateName = { both: 'channel group', check: 'automatic health check', game: "game's health check" }[G.secKey];
+  // Arranged in place, a desktop and a phone each keeping their own (design/standard.md 4.4).
   const sectionLayout = initSectionLayout({
     config: G,
     saveUrl: `/api/user-prefs/group_detail_sections_${G.secKey}`,
     names: SEC_NAMES,
-    note: `These picks apply to <strong>${escHtml(secStateName)}</strong> pages only - the other ` +
-      'states keep their own layout. The header, the warnings and the tabs always show.',
+    perDevice: true,
+    barBefore: byId('gd-sections'),
   });
 
   // ── Column layout, persisted server-side (DESIGN.md 3.11) ─────────────────
@@ -1745,6 +1745,9 @@
   function renderStats() {
     const host = byId('gd-stats');
     if (!host || isGame) return;
+    // Its innerHTML is rewritten below, Customize's tool strip with it, so the strip is put
+    // back after (initSectionLayout's redraw() does nothing while nobody is arranging).
+    requestAnimationFrame(() => sectionLayout.redraw());
     const streams = allStreams();
     const n = streams.length;
     const failed = streams.filter(st => filterStatus(st.lead) === 'FAIL').length;
@@ -1778,12 +1781,12 @@
     host.innerHTML = h;
   }
 
-  // The Format card under the list: the setting's own words (settingItems()), which say where
+  // The Format card under the list: the setting's own words (formatItems()), which say where
   // the format came from, then a line on what happens to a channel in another one.
   function renderFormatCard() {
     const host = byId('gd-format-card');
     if (!host) return;
-    const rows = settingItems().filter(it => it.focus === 'format');
+    const rows = formatItems();
     host.innerHTML = rows.map(it => `<div class="gd-fmt-row tip-plain" data-tip="${escHtml(it.label)}.&#10;${escHtml(it.tip || '')}">` +
       `<span class="gd-fmt-k">${escHtml(it.label)}</span><span class="gd-fmt-v">${escHtml(it.value)}</span></div>`).join('') +
       '<p class="gd-fmt-note">A channel in another format stays in the group, and a recording passes over it.</p>';
@@ -1879,7 +1882,7 @@
       (other ? `<span class="stackbar-key text-muted">${counted(other, 'channel')} from another test</span>` : '');
   }
 
-  function settingItems() {
+  function formatItems() {
     const items = [];
     if (G.hasChannel) {
       const strategy = strategyValue();
@@ -1930,61 +1933,6 @@
           focus: 'format', label: 'Group format', value: shown || 'Any', sub, tip,
         });
       }
-    }
-    if (G.hasChannel && G.defaultProfile) {
-      const dp = G.defaultProfile;
-      items.push({
-        focus: 'recording', label: 'Recording profile',
-        value: dp.profile_name || 'None',
-        tip: dp.profile_name
-          ? `Recording a show from this group's TV Guide row starts with ${dp.profile_name} ` +
-            'selected. You can still pick another profile for each recording.'
-          : 'No group default. Recording a show from this group\'s TV Guide row starts with ' +
-            'the default profile of the member it would record from, if that channel has one.',
-      });
-    }
-    // Where the guide row's listings come from. A stale pin says so rather than reading
-    // "Automatic", which would hide that the setting the user made is no longer in force.
-    if (G.hasChannel && G.guideListings) {
-      const gl = G.guideListings;
-      items.push({
-        focus: 'guide', label: 'Guide listings',
-        value: gl.channel_name || 'Automatic',
-        sub: gl.stale ? 'pinned channel left the group' : '',
-        tip: gl.channel_name
-          ? `This group's TV Guide row shows ${gl.channel_name}'s listings first, whichever ` +
-            'member it records from. Other members fill any time those listings do not cover.'
-          : 'This group\'s TV Guide row shows the listings of the member it would record ' +
-            'from, and other members fill any time those listings do not cover.' +
-            (gl.stale ? ' The channel you pinned is no longer in this group, so the pin is ' +
-              'ignored.' : ''),
-      });
-    }
-    // Never conditional on the schedule's value: a check with no schedule still gets a
-    // chip, it just reads "None" rather than disappearing.
-    items.push({
-      focus: 'check', label: 'Schedule',
-      value: (G.schedule && G.schedule.label) || 'None',
-      tip: 'When this health check re-tests its channels: nothing automatic, a single run at a set time, or a recurring day and time. A channel several of your accounts carry is tested once. Times use your configured timezone.',
-    });
-    items.push({
-      focus: 'check', label: 'Test profile',
-      value: G.profileName || 'Default settings',
-      tip: 'How long each channel is watched and how strict the pass thresholds are. Profiles are edited under Health Check Profiles.',
-    });
-    // Only while a delete date is set, so a group without one reads as it always has. The
-    // Settings block is there either way (dev/changelog/1839).
-    const ds = G.deleteStatus;
-    if (G.hasChannel && ds) {
-      items.push({
-        focus: 'delete', label: 'Delete date',
-        value: !ds.due ? ds.at : (ds.state === 'clear' ? 'Due now' : (ds.state === 'scheduled' ? 'Kept' : 'Waiting')),
-        sub: ds.due ? `due ${ds.at}` : '',
-        tip: !ds.due
-          ? `This group and its health check are deleted ${ds.at}. Its channels stay as they are.`
-          : (ds.state === 'clear' ? `It was due ${ds.at}, and is deleted within a few minutes.`
-            : `It was due ${ds.at}. The banner above says what it is waiting on.`),
-      });
     }
     return items;
   }
@@ -2037,41 +1985,6 @@
     el.innerHTML = `<div class="notice-banner-body"><div class="notice-banner-title">${title}</div>` +
       (sub ? `<div class="notice-banner-sub">${sub}</div>` : '') + `</div>${actions}`;
     el.style.display = '';
-  }
-
-  // The Settings dialog's Delete date block. Its two controls are read by saveSettings().
-  function deleteBlockHtml(focus) {
-    const at = G.deleteAt ? dateToTzInputValue(new Date(`${G.deleteAt}Z`), displayTz()) : '';
-    const rules = (G.autoRules || []).length
-      ? `<p><strong>${G.autoRules.length === 1 ? 'The auto-record rule' : 'The auto-record rules'} ` +
-        `${G.autoRules.map((n) => `"${escHtml(n)}"`).join(', ')} ${G.autoRules.length === 1 ? 'names' : 'name'} this group.` +
-        '</strong> Once the group is gone it records nothing from it, and the rule\'s page says the group no longer exists.</p>'
-      : '';
-    return `<fieldset class="gd-fset${focus === 'delete' ? ' hi' : ''}"><div class="gd-fset-head">Delete date</div>` +
-      fieldRow({
-        label: 'Delete this group on a date',
-        meta: '<p>Deletes this group and its health check at the time you pick. Its channels stay as they are, in ' +
-          'their other groups and in the guide.</p><p>A health check or a recording from the group that is running ' +
-          'then is let finish first. A recording from it scheduled for later keeps the group until you decide, since ' +
-          `deleting it would cancel that recording. Nothing moves the date but you.</p>` +
-          (G.inGuide ? '<p>This group is in the TV Guide; its row goes with it.</p>' : '') + rules,
-        control: `<label class="switch"><input type="checkbox" id="gd-del"${G.deleteAt ? ' checked' : ''}>` +
-          '<span class="knob"></span></label>',
-      }) +
-      fieldRow({
-        sub: true, id: 'gd-del-at', hide: !G.deleteAt, label: 'Delete on',
-        meta: 'In your display time zone.',
-        control: `<input type="datetime-local" id="gd-del-at" value="${escHtml(at)}">`,
-      }) +
-      '</fieldset>';
-  }
-
-  // The chips and their phone form are util.js renderSettingChips(), shared with an
-  // auto-record rule's page; settingItems() above is what this page puts in them.
-  function renderSettingsBar() {
-    // A game's page has no Settings card: its check has no schedule or profile of its own.
-    if (!byId('gd-setbar')) return;
-    renderSettingChips(byId('gd-setbar'), settingItems(), { phone: isPhone() });
   }
 
   // ── Warning banners (DESIGN-channel-groups-model.md §16) ──────────────────
@@ -2362,6 +2275,7 @@
     }).then(data => {
       WARN.muted = data.muted;
       renderBanners();
+      syncWarnSwitches();
       showToast('Hidden for this group. Turn it back on under Settings > Warnings - nothing ' +
         'about the group itself has changed.');
     }).catch(err => showToast(err.message || 'Could not hide that warning.', { type: 'error' }));
@@ -2561,27 +2475,33 @@
     });
   }
 
-  // ── Settings modal ────────────────────────────────────────────────────────
-  // One modal behind every settings chip, laid out like the real Settings page
-  // (label + description on the left, control on the right). Each block commits
-  // through its own endpoint, so a Save never bundles two unrelated writes.
+  // ── The Settings tab (design/standard.md 4.14) ────────────────────────────
+  // One list in one card: Basic and Advanced at its top, a band per subject, a row per
+  // setting with its default and, once it differs, "Changed from default". Every control saves
+  // the moment it changes, through its own endpoint, so one failing never takes another with
+  // it; a failed save puts the control back and says why. Nothing here reloads the page: a
+  // save redraws what it moves (the banners, the Format card, the health check's card).
+  // Basic is the strategy, the schedule and the recording profile (mockup 88's picks, each
+  // a setting most people change, DESIGN.md 15.9); everything else is Advanced.
 
-  // fieldRow() lives in util.js - see the note there. Do not re-declare it here.
+  // fieldRow() lives in util.js and is the dialogs' row; this list draws util.js settingRow().
 
-  // ── The Format block ──────────────────────────────────────────────────────
-  // Redrawn on every strategy change (the help text, the Pinned format control and the
-  // bucket table's winner marker all move with it), so it lives in its own container -
-  // the Health check fieldset below hosts the mounted schedule fields and must never be
-  // rebuilt underneath them.
-  //
-  // The bucket table comes from the server (GET /format-plan) through format-plan.js.
-  // The approved mockup reimplemented the whole bucket engine in JS because a mockup has
-  // no server; the shipped page must not, or the table and the lock can disagree about
-  // which format won.
-
-  // The live pick, so Save can tell a real change from a no-op and the redraw can render
-  // what the user chose rather than what is stored.
+  // The bucket table comes from the server (GET /format-plan) through format-plan.js. The
+  // approved mockup reimplemented the whole bucket engine in JS because a mockup has no
+  // server; the shipped page must not, or the table and the lock can disagree about which
+  // format won.
   const fmtEdit = { strategy: null, pin: null, plan: null, planState: 'loading' };
+  const DEFAULT_STRATEGY = 'highest_score';
+  let setView = G.settingsView === 'advanced' ? 'advanced' : 'basic';
+  // What the schedule was when last saved, so a change that lands back on it posts nothing:
+  // a reschedule resumes a paused check, is refused while the check runs, and puts a skipped
+  // run back (dev/changelog/1928).
+  let schedSaved = null;
+  let gdSched = null;
+  let schedTimer = null;
+  let delTimer = null;
+  // The newest strategy pick: an older save resolving after it must not undo it.
+  let strategySeq = 0;
 
   // How many members have a measured format at all. The format summary needs it to tell
   // "measures a different format, so it is skipped" apart from "never tested, so it is
@@ -2596,276 +2516,270 @@
     return fmtEdit.plan ? fmtEdit.plan.rank_measured : null;
   }
 
-  function drawFormatBlock(host, focus) {
+  const switchHtml = (attrs, on) => `<label class="switch"><input type="checkbox" ${attrs}${on ? ' checked' : ''}>` +
+    '<span class="knob"></span></label>';
+  const setBlock = (key, title, tier, rows) => `<div class="set-block" data-set-block="${key}" data-tier="${tier}">` +
+    `<div class="band"><span class="band-name">${escHtml(title)}</span><span class="band-n"></span></div>${rows}</div>`;
+
+  // The Format band's rows. Redrawn on every strategy change (the help text, the Pinned
+  // format row and the bucket table's winner marker all move with it), so it has a host of its
+  // own - the Health check band hosts the mounted schedule fields and is never rebuilt.
+  function drawFormatBlock() {
+    const host = byId('gd-set-format');
+    if (!host) return;
     // Settings edits a group that already records; the walkthrough is what promotes one
     // (dev/changelog/1077). On a group no member of which has Recording on, a strategy
-    // dropdown would promise "Records from N of M members" for a group that records from
-    // nobody - which is exactly what it used to do - so the block says the state in one
-    // sentence and offers the one door. The server refuses a format write on such a
-    // group with `needs_promotion`, so this is the convenience and not the gate.
+    // picker would promise "Records from N of M members" for a group that records from
+    // nobody, so the row says the state in one sentence and offers the one door. The server
+    // refuses a format write on such a group with `needs_promotion`, so this is the
+    // convenience and not the gate.
     if (needsPromotion()) {
-      host.innerHTML = `<fieldset class="gd-fset${focus === 'format' ? ' hi' : ''}">` +
-        '<div class="gd-fset-head">Format</div>' +
-        // One row, in the slot the real strategy picker occupies: the sentence on the
-        // left, the one door on the right. Not `full` - that is the no-control shape, and
-        // it leaves a button stranded in a 220px column at the left edge (fieldRow's own
-        // note in util.js says so).
-        fieldRow({
-          label: 'Format strategy',
-          meta: 'No member of this group is switched on for recording, so it is a health ' +
-            'check and has no format to choose yet. Setting up recording asks which format ' +
-            'the group should be and which members it may record from, in one step.',
-          control: '<button type="button" class="btn btn-primary btn-sm" id="gd-setup-recording">' +
-            'Set up recording&hellip;</button>',
-        }) +
-        '</fieldset>';
+      host.innerHTML = settingRow({
+        id: 'strategy', tier: 'basic', label: 'Format strategy',
+        desc: 'No channel in this group is switched on for recording, so it is a health check and has no ' +
+          'format to choose yet. Setting up recording asks which format the group should be and which ' +
+          'channels it may record from, in one step.',
+        control: '<button type="button" class="btn btn-primary btn-sm" id="gd-setup-recording">Set up recording&hellip;</button>',
+      });
+      syncTierBar();
       return;
     }
     const strategy = fmtEdit.strategy;
     const manages = groupStrategyManagesFormat(strategy);
-    // The format the group's DATA points at, never its lock. `G.lockLabel ||
-    // G.referenceLabel` was used here and labelled "Healthiest member's format" with the
-    // group's existing lock - on a group locked to 3840x2160 @ 50 it offered that back
-    // while the healthiest member measured 1920x1080 @ 50 (dev/changelog/890).
+    // The format the group's DATA points at, never its lock: "Healthiest member's format"
+    // offered back the group's own lock once while the healthiest member measured another
+    // (dev/changelog/890).
     const derived = G.derivedReferenceLabel || null;
     const plan = fmtEdit.plan;
-    let h = `<fieldset class="gd-fset${focus === 'format' ? ' hi' : ''}">` +
-      '<div class="gd-fset-head">Format</div>';
-
     const opts = fmtEdit.planState === 'loading'
       ? '<option>Loading&hellip;</option>'
       : GROUP_FORMAT_STRATEGIES.map(([key]) =>
         `<option value="${key}"${key === strategy ? ' selected' : ''}>` +
         `${escHtml(formatPlanOptionLabel(plan, key, derived))}</option>`).join('');
-    h += fieldRow({
-      wide: true,
-      label: 'Format strategy',
-      meta: 'Which video format this group should be. Unlike picking a format once, this is ' +
-        're-evaluated after every health check run, so the format follows the data.' +
-        // `.none` colors the sentence as a warning for the one value that enforces
-        // nothing - it is the one thing about this control a user can get wrong quietly.
-        `<div class="gd-strategy-help${manages ? '' : ' none'}">` +
-        `${escHtml(groupStrategyHelp(strategy))}</div>`,
-      control: `<select id="gd-strategy"${fmtEdit.planState === 'loading' ? ' disabled' : ''}>` +
-        `${opts}</select>`,
+    let h = settingRow({
+      id: 'strategy', tier: 'basic', label: 'Format strategy',
+      desc: 'Which video format this group records in, so a recording never changes format partway. ' +
+        'Re-chosen after every health check run, so the format follows the data.' +
+        // `.none` colors the sentence as a warning for the one value that enforces nothing:
+        // the one thing about this control a person can get wrong quietly.
+        `<div class="gd-strategy-help${manages ? '' : ' none'}">${escHtml(groupStrategyHelp(strategy))}</div>`,
+      def: groupStrategyLabel(DEFAULT_STRATEGY), changed: strategy !== DEFAULT_STRATEGY,
+      control: `<select id="gd-strategy" aria-label="Format strategy"${fmtEdit.planState === 'loading' ? ' disabled' : ''}>${opts}</select>`,
     });
-
-    // `manual` is the one value that needs a second control. Without it the strategy
-    // could be set to "Pinned format" with no way to say to what.
+    // `manual` is the one value that needs a second control: without it the strategy could be
+    // set to "Pinned format" with no way to say to what.
     if (strategy === 'manual') {
-      h += fieldRow({
-        wide: true,
-        label: 'Pinned format',
-        meta: 'The format this group is locked to. Nothing moves it - not a health check ' +
-          'run, not a provider change.',
+      h += settingRow({
+        id: 'pin', tier: 'basic', sub: true, label: 'Pinned format',
+        desc: 'The format this group is locked to. Nothing moves it: not a health check run, not a provider change.',
         control: formatPlanPinSelect('gd-pin', plan, fmtEdit.pin),
       });
     }
-
-    h += fieldRow({
-      full: true,
-      label: '',
-      meta: escHtml(formatPlanSummary(plan, strategy, fmtEdit.pin, derived, ROW_TOTAL,
-                                      measuredMemberCount())) +
+    // The sentence that summarizes the whole three-layer story, kept where the choice is made
+    // rather than only in the design doc.
+    h += settingRow({
+      tier: 'basic', full: true, label: 'What it means today',
+      desc: escHtml(formatPlanSummary(plan, strategy, fmtEdit.pin, derived, ROW_TOTAL, measuredMemberCount())) +
         (manages && fmtEdit.planState === 'ready'
-          ? `<div class="cg-auto-details">${formatPlanTable(plan, strategy, fmtEdit.pin, derived)}</div>`
-          : '') +
+          ? `<div class="cg-auto-details">${formatPlanTable(plan, strategy, fmtEdit.pin, derived)}</div>` : '') +
         (fmtEdit.planState === 'error'
-          ? '<p class="text-muted">The measured formats could not be loaded, so the table ' +
-            'below is unavailable. The strategy itself still saves.</p>'
-          : ''),
+          ? '<p class="text-muted">The measured formats could not be loaded, so the table is unavailable. ' +
+            'The strategy itself still saves.</p>' : '') +
+        '<p><strong>Format lock filters, health score ranks.</strong> The lock protects you within one ' +
+        'recording; the strategy chooses between recordings.' +
+        (manages ? ' Nothing is switched off for you: a channel whose format does not match is passed over ' +
+          'when a recording picks one, keeps its switches as you set them, and is picked again by itself ' +
+          'once its format matches.' : '') + '</p>',
     });
-
-    // The sentence that summarizes the whole three-layer story, kept where the choice is
-    // made rather than only in the design doc.
-    h += fieldRow({
-      full: true,
-      label: '',
-      meta: '<strong>Format lock filters, health score ranks.</strong> The lock protects you ' +
-        'within one recording; the strategy chooses between recordings.',
-    });
-
-    if (manages) {
-      h += '</fieldset><fieldset class="gd-fset">' +
-        '<div class="gd-fset-head">Members that do not match</div>';
-      h += fieldRow({
-        full: true,
-        label: '',
-        meta: 'Nothing is switched off for you. A member whose format does not match is ' +
-          'skipped when a recording picks a member, keeps its switches exactly as you set ' +
-          'them, and becomes eligible again by itself if its format changes back.',
-      });
-    }
-    host.innerHTML = h + '</fieldset>';
+    host.innerHTML = h;
+    syncTierBar();
   }
 
-  function openSettingsModal(focus) {
-    const body = document.createElement('div');
-    let h = '';
+  // The schedule's own row under Schedule: the one-off or recurring picker, and a line saying
+  // when what is on screen is not saved yet (a run with no time picked).
+  function schedWait(msg) {
+    const el = byId('gd-sched-wait');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  }
 
-    if (G.hasChannel) {
-      h += '<div id="gd-fmt-block"></div>';
-    }
-
-    {
-      const s = G.schedule || { mode: 'manual' };
-      h += `<fieldset class="gd-fset${focus === 'check' ? ' hi' : ''}"><div class="gd-fset-head">Health check</div>`;
-      h += fieldRow({
-        label: 'Schedule',
-        meta: '<p><strong>None</strong> means no automatic schedule - run it yourself from Test now. ' +
-          '<strong>One time</strong> runs once at a date and time you pick. <strong>Recurring</strong> ' +
-          'repeats on a day and time.</p><p>Runs are queued, so a check never competes with a recording ' +
-          'for the same feed.</p>',
-        control: `<select id="gd-sched-mode">` +
+  function renderSettingsTab() {
+    const host = byId('gd-settings-body');
+    if (!host) return;
+    const s = G.schedule || { mode: 'manual' };
+    let h = settingsTierBar(setView, 0);
+    if (G.hasChannel) h += setBlock('format', 'Format', 'basic', '<div id="gd-set-format"></div>');
+    h += setBlock('check', 'Health check', 'basic',
+      settingRow({
+        id: 'sched', tier: 'basic', label: 'Schedule',
+        desc: 'When this group\'s channels are tested: no automatic run (start it yourself from Test now), ' +
+          'once at a date and time, or on a day and time each week. Runs are queued, so a check never ' +
+          'competes with a recording for the same feed.',
+        def: 'None', changed: s.mode !== 'manual',
+        control: '<select id="gd-sched-mode" aria-label="Schedule">' +
           `<option value="manual"${s.mode === 'manual' ? ' selected' : ''}>None</option>` +
           `<option value="once"${s.mode === 'once' ? ' selected' : ''}>One time</option>` +
           `<option value="recur"${s.mode === 'recur' ? ' selected' : ''}>Recurring</option></select>`,
-      });
-      h += `<div class="gd-field sub" id="gd-sched-fields"></div>`;
-      h += fieldRow({
-        label: 'Test profile',
-        meta: 'How long each channel is watched and how strict the pass thresholds are. Longer profiles ' +
-          'catch stalls a short one misses, at the cost of a longer run. Profiles themselves are edited ' +
-          `under <a href="${escHtml(G.profilesUrl)}" target="_blank" rel="noopener">Health Check Profiles</a>.`,
-        control: `<select id="gd-profile"><option value="">Default settings</option>` +
-          G.profiles.map(p => `<option value="${p.id}"${p.id === G.profileId ? ' selected' : ''}>${escHtml(p.name)}</option>`).join('') +
+      }) +
+      settingRow({
+        id: 'sched-when', tier: 'basic', sub: true, label: 'When', hide: s.mode === 'manual',
+        desc: 'In your display time zone. <span class="text-warning" id="gd-sched-wait" hidden></span>',
+        control: '<div id="gd-sched-fields"></div>',
+      }) +
+      settingRow({
+        id: 'profile', tier: 'advanced', label: 'Test profile',
+        desc: 'How long each channel is watched and how strict the pass thresholds are. Longer profiles catch ' +
+          `stalls a short one misses, at the cost of a longer run. Profiles are edited under <a href="${escHtml(G.profilesUrl)}">` +
+          'Health check profiles</a>.',
+        def: 'Default settings', changed: G.profileId != null,
+        control: '<select id="gd-profile" aria-label="Test profile"><option value="">Default settings</option>' +
+          G.profiles.map((p) => `<option value="${p.id}"${p.id === G.profileId ? ' selected' : ''}>${escHtml(p.name)}</option>`).join('') +
           '</select>',
-      });
-      h += '</fieldset>';
-    }
-
+      }));
     if (G.hasChannel && G.defaultProfile) {
       const dp = G.defaultProfile;
-      h += `<fieldset class="gd-fset${focus === 'recording' ? ' hi' : ''}"><div class="gd-fset-head">Recording</div>`;
-      h += fieldRow({
-        label: 'Default recording profile',
-        meta: '<p>Pre-selected when you record a show from this group\'s TV Guide row or from ' +
-          'Search. You can still change it for each recording.</p><p><strong>None</strong> falls ' +
-          'back to the default profile of the member the group would record from, if it has one. ' +
-          `Profiles themselves are edited under <a href="${escHtml(G.recordingProfilesUrl)}" ` +
-          'target="_blank" rel="noopener">Recording Profiles</a>.</p>',
-        control: '<select id="gd-rec-profile"><option value="">None</option>' +
-          G.recordingProfiles.map(p => `<option value="${p.id}"` +
-            `${p.id === dp.profile_id ? ' selected' : ''}>${escHtml(p.name)}</option>`).join('') +
+      h += setBlock('recording', 'Recording', 'basic', settingRow({
+        id: 'rec-profile', tier: 'basic', label: 'Default recording profile',
+        desc: 'Picked first when you record a show from this group\'s TV Guide row or from Search; you can still ' +
+          'change it for each recording. None falls back to the default profile of the channel the group would ' +
+          `record from. Profiles are edited under <a href="${escHtml(G.recordingProfilesUrl)}">Recording profiles</a>.`,
+        def: 'None', changed: dp.profile_id != null,
+        control: '<select id="gd-rec-profile" aria-label="Default recording profile"><option value="">None</option>' +
+          G.recordingProfiles.map((p) => `<option value="${p.id}"${p.id === dp.profile_id ? ' selected' : ''}>${escHtml(p.name)}</option>`).join('') +
           '</select>',
-      });
-      h += '</fieldset>';
+      }));
     }
-
     if (G.hasChannel && G.guideListings) {
       const gl = G.guideListings;
       const members = ROWS.slice().sort((a, b) => a.channel_name.localeCompare(b.channel_name));
-      h += `<fieldset class="gd-fset${focus === 'guide' ? ' hi' : ''}"><div class="gd-fset-head">TV Guide</div>`;
-      h += fieldRow({
-        wide: true,
-        label: 'Guide listings from',
-        meta: '<p><strong>Automatic</strong> shows the listings of the member this group would ' +
-          'record from. Pick a member when another one carries more days of guide data, or ' +
-          'better data.</p><p>This only changes what the TV Guide row shows. Which member ' +
-          'records is still chosen by format and health score, and any time the chosen ' +
-          'listings do not cover is filled from the other members.</p>' +
-          (gl.stale ? '<p class="text-muted">The channel you pinned is no longer in this ' +
-            'group, so the row is back on automatic until you pick again.</p>' : ''),
-        control: '<select id="gd-listings"><option value="">Automatic</option>' +
-          members.map(r => `<option value="${r.channel_id}"` +
-            `${r.channel_id === gl.channel_id ? ' selected' : ''}>` +
-            `${escHtml(r.channel_name)}${r.account_name ? ` (${escHtml(r.account_name)})` : ''}` +
-            '</option>').join('') + '</select>',
-      });
-      h += '</fieldset>';
+      h += setBlock('guide', 'TV Guide', 'advanced', settingRow({
+        id: 'listings', tier: 'advanced', label: 'Guide listings from',
+        desc: 'Which channel\'s listings the group\'s TV Guide row shows. Automatic takes the channel the group ' +
+          'would record from; pick another when it carries more days of guide data, or better data. This only ' +
+          'changes what the row shows, and any time the chosen listings miss is filled from the other channels.' +
+          (gl.stale ? ' <span class="text-warning" id="gd-listings-stale">The channel you picked is no longer in this group, ' +
+            'so the row is back on Automatic until you pick again.</span>' : ''),
+        def: 'Automatic', changed: gl.channel_id != null || !!gl.stale,
+        control: '<select id="gd-listings" aria-label="Guide listings from">' +
+          // A stale pin is still stored, so Automatic has to be a change that clears it.
+          (gl.stale ? '<option value="stale" selected>The channel you picked (no longer here)</option>' : '') +
+          '<option value="">Automatic</option>' +
+          members.map((r) => `<option value="${r.channel_id}"${r.channel_id === gl.channel_id ? ' selected' : ''}>` +
+            `${escHtml(r.channel_name)}${r.account_name ? ` (${escHtml(r.account_name)})` : ''}</option>`).join('') +
+          '</select>',
+      }));
     }
-
-    // The re-entry point for every warning the user dismissed. Without one, "Hide this
-    // warning" is a one-way door - and there are four of them, so this block is built
-    // from a list rather than written out four times.
+    // The way back for every warning hidden from its banner. Without it, "Hide this warning"
+    // is a one-way door - and there are four of them, so the band is built from the list.
     if (G.hasChannel && WARN) {
       const muted = new Set(WARN.muted || []);
-      h += '<fieldset class="gd-fset"><div class="gd-fset-head">Warnings</div>';
-      h += WARN_SETTINGS.map(([kind, label, meta]) => fieldRow({
-        label: escHtml(label),
-        meta: escHtml(meta) + (muted.has(kind)
-          ? '<p class="text-muted">Currently off - you hid this warning for this group.</p>' : ''),
-        control: `<label class="switch"><input type="checkbox" data-warn="${kind}"` +
-          `${muted.has(kind) ? '' : ' checked'}><span class="knob"></span></label>`,
-      })).join('');
-      h += '</fieldset>';
+      h += setBlock('warnings', 'Warnings', 'advanced', WARN_SETTINGS.map(([kind, label, meta]) => settingRow({
+        id: `warn-${kind}`, tier: 'advanced', label, desc: escHtml(meta), def: 'On', changed: muted.has(kind),
+        control: switchHtml(`data-warn="${kind}" aria-label="${escHtml(label)}"`, !muted.has(kind)),
+      })).join(''));
     }
+    if (G.hasChannel) {
+      const at = G.deleteAt ? dateToTzInputValue(new Date(`${G.deleteAt}Z`), displayTz()) : '';
+      const rules = (G.autoRules || []).length
+        ? ` ${G.autoRules.length === 1 ? 'The auto-record rule' : 'The auto-record rules'} ` +
+          `${G.autoRules.map((n) => `"${escHtml(n)}"`).join(', ')} ${G.autoRules.length === 1 ? 'names' : 'name'} this group; ` +
+          'once it is gone, it records nothing from it.'
+        : '';
+      h += setBlock('delete', 'Delete date', 'advanced',
+        settingRow({
+          id: 'del', tier: 'advanced', label: 'Delete this group on a date',
+          desc: 'For a group made for one event. The group and its health check go at the time you pick; its channels ' +
+            'stay as they are. A check or a recording from it running then is let finish first, and a recording from ' +
+            `it scheduled for later keeps the group until you decide.${G.inGuide ? ' Its TV Guide row goes with it.' : ''}${rules}`,
+          def: 'Off', changed: !!G.deleteAt,
+          control: switchHtml('id="gd-del" aria-label="Delete this group on a date"', !!G.deleteAt),
+        }) +
+        settingRow({
+          id: 'del-at', tier: 'advanced', sub: true, label: 'Delete on', hide: !G.deleteAt,
+          desc: 'In your display time zone. <span class="text-warning" id="gd-del-wait" hidden>Pick when to delete it.</span>',
+          control: `<input type="datetime-local" id="gd-del-at" aria-label="Delete on" value="${escHtml(at)}">`,
+        }));
+    }
+    host.innerHTML = h;
+    syncTierBar();
 
-    if (G.hasChannel) h += deleteBlockHtml(focus);
-
-    body.innerHTML = h;
-    body.addEventListener('change', (e) => {
-      if (e.target.id !== 'gd-del') return;
-      body.querySelector('[data-frow="gd-del-at"]').style.display = e.target.checked ? '' : 'none';
-    });
-
-    const fmtHost = body.querySelector('#gd-fmt-block');
-    if (fmtHost && needsPromotion()) {
-      drawFormatBlock(fmtHost, focus);
-      // The one door: close this modal and open the walkthrough, which completes the
-      // promotion in one request and reloads the page.
-      fmtHost.addEventListener('click', (e) => {
-        if (e.target.closest('#gd-setup-recording')) { modal.closeModal(); openWalkthrough('manual'); }
-      });
-    } else if (fmtHost) {
+    if (G.hasChannel && !needsPromotion()) {
       fmtEdit.strategy = strategyValue();
       fmtEdit.pin = G.lockLabel || G.referenceLabel || null;
       fmtEdit.plan = null;
       fmtEdit.planState = 'loading';
-      drawFormatBlock(fmtHost, focus);
       fetchFormatPlan(G.groupId)
-        .then(plan => { fmtEdit.plan = plan; fmtEdit.planState = 'ready'; })
+        .then((plan) => { fmtEdit.plan = plan; fmtEdit.planState = 'ready'; })
         .catch(() => { fmtEdit.planState = 'error'; })
-        // Redrawn either way: leaving the picker stuck on "Loading..." because the plan
-        // failed would make the whole setting unreachable over a table that is only ever
-        // an explanation of it.
-        .then(() => { if (body.isConnected) drawFormatBlock(fmtHost, focus); });
-      body.addEventListener('change', (e) => {
-        if (e.target.id === 'gd-strategy') {
-          fmtEdit.strategy = e.target.value;
-          if (fmtEdit.strategy === 'manual' && !fmtEdit.pin) {
-            fmtEdit.pin = (fmtEdit.plan && fmtEdit.plan.buckets && fmtEdit.plan.buckets.length)
-              ? fmtEdit.plan.buckets[0].label : null;
-          }
-          drawFormatBlock(fmtHost, focus);
-        } else if (e.target.id === 'gd-pin') {
-          fmtEdit.pin = e.target.value;
-          drawFormatBlock(fmtHost, focus);
-        }
-      });
+        // Redrawn either way: a picker stuck on "Loading..." because the plan failed would
+        // make the setting unreachable over a table that only explains it.
+        .then(drawFormatBlock);
     }
+    drawFormatBlock();
 
-    // Move the shared recur/one-off picker into the modal via mountScheduleFields
-    // (static/js/schedule-fields.js) rather than wiring its inputs by hand here - one
-    // copy of that recur/one-off logic, shared with check-modal.js's schedule block.
-    const schedHost = body.querySelector('#gd-sched-fields');
-    let gdSched = null;
-    if (schedHost) {
-      gdSched = mountScheduleFields({
-        host: schedHost, templateId: 'gd-schedule-fields', prefix: 'gdsched',      });
-      const s = G.schedule || { mode: 'manual' };
-      gdSched.prefill({
-        oneoff_value: s.oneoff_value, oneoff_utc: s.oneoff_utc,
-        recur_day: s.recur_day, recur_time: s.recur_time,
-        use_window: s.use_window,
-      });
-      gdSched.setMode(s.mode);
-      // What the dialog opened on. Save posts the schedule only when it differs: a
-      // reschedule resumes a paused check, is refused while the check runs, and puts a
-      // skipped run back (dev/changelog/1928).
-      gdSched.opened = { mode: s.mode, payload: JSON.stringify(gdSched.payload()) };
-      body.querySelector('#gd-sched-mode').addEventListener('change', (e) => gdSched.setMode(e.target.value));
-    }
-
-    const modal = buildModal({
-      title: 'Settings',
-      body,
-      panelClass: 'modal-xwide',
-      footer: [
-        { label: 'Cancel', class: 'btn' },
-        { label: 'Save', class: 'btn btn-primary', onClick: (close) => { saveSettings(body, close, gdSched); return false; } },
-      ],
+    // The shared one-off or recurring picker (static/js/schedule-fields.js), one copy of that
+    // logic, shared with check-modal.js's schedule block.
+    gdSched = mountScheduleFields({ host: byId('gd-sched-fields'), templateId: 'gd-schedule-fields', prefix: 'gdsched' });
+    gdSched.prefill({
+      oneoff_value: s.oneoff_value, oneoff_utc: s.oneoff_utc,
+      recur_day: s.recur_day, recur_time: s.recur_time, use_window: s.use_window,
     });
+    gdSched.setMode(s.mode === 'manual' ? 'recur' : s.mode);
+    schedSaved = { mode: s.mode, payload: s.mode === 'manual' ? null : JSON.stringify(gdSched.payload()) };
+    // Typing a time fires on every keystroke, so a save waits for a pause in it.
+    gdSched.onChange(() => { clearTimeout(schedTimer); schedTimer = setTimeout(saveSchedule, 700); });
+  }
+
+  // Basic or Advanced: which rows show, the band counts, and the line under the switch.
+  function syncTierBar() {
+    const card = byId('gd-settings');
+    if (!card) return;
+    card.dataset.view = setView;
+    const rowsOf = (el) => Array.from(el.querySelectorAll('.frow:not(.full):not(.sub)'));
+    const nAdv = rowsOf(card).filter((r) => r.dataset.tier === 'advanced').length;
+    const note = card.querySelector('.set-note');
+    if (note) note.outerHTML = settingsTierBar(setView, nAdv);
+    card.querySelectorAll('.set-block').forEach((b) => {
+      const all = rowsOf(b).length;
+      const basic = rowsOf(b).filter((r) => r.dataset.tier !== 'advanced').length;
+      const n = b.querySelector('.band-n');
+      if (n) n.textContent = setView === 'advanced' || basic === all ? counted(all, 'setting') : `${basic} of ${all}`;
+    });
+  }
+
+  function setTierView(view, keep) {
+    setView = view === 'advanced' ? 'advanced' : 'basic';
+    syncTierBar();
+    if (!keep) return;
+    jsonFetch('/api/user-prefs/group_detail_settings_view', { method: 'POST', body: JSON.stringify({ value: setView }) })
+      .catch(() => showToast('Could not keep that view for next time.', { type: 'error' }));
+  }
+
+  // The tab, scrolled to one band and lit up a moment: the Format card's link, the delete
+  // banner's Change date, the menu's Schedule health check and ?settings=<block>. A band that
+  // only Advanced shows opens Advanced for this visit, without keeping it.
+  function openSettings(focus) {
+    const strip = byId('gd-tabs');
+    if (strip && strip.tabsSelect) strip.tabsSelect('settings', false);
+    const block = focus && document.querySelector(`[data-set-block="${focus === 'schedule' ? 'check' : focus}"]`);
+    if (!block) return;
+    if (block.dataset.tier === 'advanced' && setView !== 'advanced') setTierView('advanced', false);
+    block.classList.add('hi');
+    if (block.scrollIntoView) block.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    setTimeout(() => block.classList.remove('hi'), 2400);
+  }
+
+  const markChanged = (id, on) => {
+    const row = document.querySelector(`#gd-settings [data-frow="${id}"]`);
+    if (row) row.toggleAttribute('data-changed', !!on);
+  };
+
+  // One save: its own request, a toast naming what was saved, and the reason when it was not.
+  function saveSetting(url, body, what) {
+    return jsonFetch(url, { method: 'POST', body: JSON.stringify(body || {}) })
+      .then((res) => { showToast(`${what} saved.`); return res; })
+      .catch((e) => { showToast(e.message || `Could not save ${what.toLowerCase()}.`, { type: 'error' }); throw e; });
   }
 
   // "1920x1080 @ 60" back into the {resolution, fps} pair the /format endpoint takes.
@@ -2877,110 +2791,187 @@
     return m ? { resolution: m[1], fps: Number(m[2]) } : null;
   }
 
-  // Each block is its own request - the strategy, the pinned lock, the warnings, the
-  // schedule and the profile are five different endpoints, and one failing must not
-  // silently swallow the others.
-  let settingsSaving = false;
-  function saveSettings(body, close, gdSched) {
-    if (settingsSaving) return;   // one save per click
-    const reqs = [];
-    if (G.hasChannel && body.querySelector('#gd-fmt-block')) {
-      // Pinning is ONE request: /format sets the `manual` strategy along with the lock,
-      // because writing a pin by hand is what choosing manual means (dev/changelog/762).
-      // This used to be /format chained to /format-strategy, and a failed second request
-      // left the pin stranded under the old strategy - filtering members forever while
-      // this card named a strategy that follows the data instead. A group nobody records
-      // from has no strategy control at all (drawFormatBlock), so nothing to write.
-      if (needsPromotion()) {
-        // nothing - the walkthrough is the only format writer for this group
-      } else if (fmtEdit.strategy === 'manual') {
-        const pin = parseFormatLabel(fmtEdit.pin);
-        if (!pin) {
-          showToast('Pick a format to pin, or choose a strategy that follows the data.',
-                    { type: 'error' });
-          return;
-        }
-        reqs.push(jsonFetch(api('format'), { method: 'POST', body: JSON.stringify(pin) }));
-      } else if (fmtEdit.strategy !== strategyValue()) {
-        reqs.push(jsonFetch(api('format-strategy'), {
-          method: 'POST', body: JSON.stringify({ strategy: fmtEdit.strategy }),
-        }));
-      }
-
-      const recProfileEl = body.querySelector('#gd-rec-profile');
-      if (recProfileEl && G.defaultProfile) {
-        const picked = recProfileEl.value ? Number(recProfileEl.value) : null;
-        if (picked !== G.defaultProfile.profile_id) {
-          reqs.push(jsonFetch(api('default-profile'),
-                              { method: 'POST', body: JSON.stringify({ profile_id: picked }) }));
-        }
-      }
-
-      const listingsEl = body.querySelector('#gd-listings');
-      if (listingsEl && G.guideListings) {
-        const picked = listingsEl.value ? Number(listingsEl.value) : null;
-        // A stale pin is still stored, so choosing Automatic over it is a real change.
-        if (picked !== G.guideListings.channel_id || G.guideListings.stale) {
-          reqs.push(jsonFetch(api('guide-listings'),
-                              { method: 'POST', body: JSON.stringify({ channel_id: picked }) }));
-        }
-      }
-
-      const warnEls = Array.from(body.querySelectorAll('[data-warn]'));
-      if (warnEls.length) {
-        const muted = new Set((WARN && WARN.muted) || []);
-        const changed = warnEls.filter(el => muted.has(el.dataset.warn) === el.checked);
-        if (changed.length) {
-          const payload = {};
-          changed.forEach(el => { payload[el.dataset.warn] = el.checked; });
-          reqs.push(jsonFetch(api('warnings'),
-                              { method: 'POST', body: JSON.stringify({ warnings: payload }) }));
-        }
-      }
-    }
-    {
-      const profileId = body.querySelector('#gd-profile').value || null;
-      if (String(profileId) !== String(G.profileId === null ? '' : G.profileId)) {
-        reqs.push(jsonFetch(jobApi('profile'), { method: 'POST', body: JSON.stringify({ profile_id: profileId }) }));
-      }
-      const mode = body.querySelector('#gd-sched-mode').value;
-      const cur = (G.schedule || {}).mode;
-      if (mode === 'manual') {
-        if (cur !== 'manual') reqs.push(jsonFetch(jobApi('unschedule'), { method: 'POST' }));
-      } else {
-        // gdSched.payload() (schedule-fields.js) is the single author of the once/recur/
-        // window shape - hand-reading the day/time/window inputs here would be a second
-        // copy of exactly the branching that file exists to centralize.
-        const p = gdSched.payload();
-        if (p && p.error) { showToast(p.error, { type: 'error' }); return; }
-        const opened = gdSched.opened || {};
-        if (mode !== opened.mode || JSON.stringify(p) !== opened.payload) {
-          reqs.push(jsonFetch(jobApi('reschedule'), { method: 'POST', body: JSON.stringify(p) }));
-        }
-      }
-    }
-    const delEl = body.querySelector('#gd-del');
-    if (delEl) {
-      const raw = body.querySelector('#gd-del-at').value;
-      if (delEl.checked && !raw) {
-        showToast('Pick when to delete it, or turn off Delete this group on a date.', { type: 'error' });
+  // Pinning is ONE request: /format sets the `manual` strategy along with the lock, because
+  // writing a pin by hand is what choosing manual means (dev/changelog/762). Choosing Pinned
+  // format pins the group's format as it stands (its lock, else the format its data points at,
+  // else the one the plan ranks first), and the Pinned format row changes it.
+  function saveStrategy(strategy, pin) {
+    let req;
+    const seq = ++strategySeq;
+    if (strategy === 'manual') {
+      const p = parseFormatLabel(pin);
+      if (!p) {
+        showToast(fmtEdit.planState === 'error'
+          ? 'The measured formats could not be loaded, so there is no format to pin. Try again in a moment.'
+          : 'No channel has a measured format to pin yet. Run a health check first, or pick a strategy that follows the data.',
+        { type: 'error' });
+        drawFormatBlock();
         return;
       }
-      const want = delEl.checked ? tzInputValueToDate(raw, displayTz()) : null;
-      const have = G.deleteAt ? new Date(`${G.deleteAt}Z`) : null;
-      // Compared to the minute: the field holds no seconds, and a stored date is never moved by
-      // a Save that changed something else.
-      const minute = (d) => (d ? Math.floor(d.getTime() / 60000) : null);
-      if (minute(want) !== minute(have)) {
-        reqs.push(jsonFetch(api('delete-at'), {
-          method: 'POST', body: JSON.stringify({ delete_at: want ? want.toISOString() : null }),
-        }));
-      }
+      req = saveSetting(api('format'), p, 'Pinned format');
+    } else {
+      req = saveSetting(api('format-strategy'), { strategy }, 'Format strategy');
     }
-    settingsSaving = true;
-    Promise.all(reqs)
-      .then(() => { close(); reloading = true; location.reload(); })
-      .catch((e) => { settingsSaving = false; showToast(e.message || 'Could not save settings.', { type: 'error' }); });
+    req.then(() => {
+      if (seq !== strategySeq) return;
+      fmtEdit.strategy = strategy;
+      fmtEdit.pin = pin;
+      if (WARN) WARN.strategy = strategy;
+      if (strategy === 'manual') G.lockLabel = pin;
+      renderFormatCard();
+      refreshRows();
+    }).catch(() => {}).then(() => { if (seq === strategySeq) drawFormatBlock(); });
+  }
+
+  function saveSchedule() {
+    const mode = byId('gd-sched-mode').value;
+    let req;
+    let payload = null;
+    if (mode === 'manual') {
+      clearTimeout(schedTimer);
+      schedWait('');
+      if (schedSaved.mode === 'manual') return;
+      req = saveSetting(jobApi('unschedule'), null, 'Schedule');
+    } else {
+      // gdSched.payload() (schedule-fields.js) is the single author of the once/recur/window
+      // shape - hand-reading the inputs here would be a second copy of that branching.
+      const p = gdSched.payload();
+      if (p && p.error) { schedWait(`Not saved yet: ${p.error}`); return; }
+      schedWait('');
+      payload = JSON.stringify(p);
+      if (mode === schedSaved.mode && payload === schedSaved.payload) return;
+      req = saveSetting(jobApi('reschedule'), p, 'Schedule');
+    }
+    req.then(() => {
+      schedSaved = { mode, payload };
+      G.schedule = Object.assign({}, G.schedule || {}, { mode });
+      markChanged('sched', mode !== 'manual');
+      // The check's card, the main button and the menu say when it runs next, and the server
+      // is what knows; their own renders are swapped in rather than rebuilt here.
+      swapFromServer(['#gd-check-card', '#gd-inline-actions', '#gd-kebab']).then(renderSummary)
+        .catch((e) => console.warn('group-detail: the check card could not be redrawn', e));
+      // Which channels a recurring check covers moves with it: the "not monitored" banner
+      // and notes are re-decided with the rows.
+      refreshRows();
+    }).catch((e) => {
+      if (mode === 'manual' && schedSaved.mode !== 'manual') {
+        // Refused (a running check): the picker goes back to the schedule still saved.
+        byId('gd-sched-mode').value = schedSaved.mode;
+        const row = document.querySelector('[data-frow="sched-when"]');
+        if (row) row.hidden = false;
+        gdSched.setMode(schedSaved.mode);
+        return;
+      }
+      schedWait(`Not saved: ${(e && e.message) || 'the schedule could not be saved.'}`);
+    });
+  }
+
+  function saveDelete() {
+    const on = byId('gd-del').checked;
+    const raw = byId('gd-del-at').value;
+    byId('gd-del-wait').hidden = !(on && !raw);
+    if (on && !raw) return;
+    const want = on ? tzInputValueToDate(raw, displayTz()) : null;
+    const have = G.deleteAt ? new Date(`${G.deleteAt}Z`) : null;
+    // Compared to the minute: the field holds no seconds.
+    const minute = (d) => (d ? Math.floor(d.getTime() / 60000) : null);
+    if (minute(want) === minute(have)) return;
+    saveSetting(api('delete-at'), { delete_at: want ? want.toISOString() : null }, 'Delete date')
+      .then((res) => {
+        G.deleteAt = want ? want.toISOString().slice(0, 19) : null;
+        G.deleteStatus = res.status;
+        markChanged('del', !!G.deleteAt);
+        renderDeleteBanner();
+      })
+      .catch(() => {
+        const field = byId('gd-del-at');
+        if (document.activeElement === field) return;
+        byId('gd-del').checked = !!G.deleteAt;
+        field.value = G.deleteAt ? dateToTzInputValue(new Date(`${G.deleteAt}Z`), displayTz()) : '';
+        document.querySelector('[data-frow="del-at"]').hidden = !G.deleteAt;
+      });
+  }
+
+  // The warning switches follow the banners' own Hide this warning, which writes the same list.
+  function syncWarnSwitches() {
+    const muted = new Set((WARN && WARN.muted) || []);
+    document.querySelectorAll('#gd-settings [data-warn]').forEach((el) => {
+      el.checked = !muted.has(el.dataset.warn);
+      markChanged(`warn-${el.dataset.warn}`, muted.has(el.dataset.warn));
+    });
+  }
+
+  function onSettingsChange(e) {
+    const t = e.target;
+    if (t.id === 'gd-strategy') {
+      let pin = fmtEdit.pin;
+      if (t.value === 'manual' && !pin) {
+        pin = (fmtEdit.plan && fmtEdit.plan.buckets && fmtEdit.plan.buckets.length) ? fmtEdit.plan.buckets[0].label : null;
+      }
+      saveStrategy(t.value, pin);
+    } else if (t.id === 'gd-pin') {
+      saveStrategy('manual', t.value);
+    } else if (t.id === 'gd-sched-mode') {
+      const row = document.querySelector('[data-frow="sched-when"]');
+      if (row) row.hidden = t.value === 'manual';
+      // Moving the picker fires its own change, which saves.
+      if (t.value !== 'manual') gdSched.setMode(t.value);
+      else saveSchedule();
+    } else if (t.id === 'gd-profile') {
+      const picked = t.value || null;
+      saveSetting(jobApi('profile'), { profile_id: picked }, 'Test profile')
+        .then(() => { G.profileId = picked ? Number(picked) : null; markChanged('profile', !!picked); })
+        .catch(() => { t.value = G.profileId == null ? '' : String(G.profileId); });
+    } else if (t.id === 'gd-rec-profile') {
+      const picked = t.value ? Number(t.value) : null;
+      saveSetting(api('default-profile'), { profile_id: picked }, 'Default recording profile')
+        .then(() => {
+          G.defaultProfile.profile_id = picked;
+          G.defaultProfile.profile_name = picked ? t.options[t.selectedIndex].text : null;
+          markChanged('rec-profile', picked != null);
+        })
+        .catch(() => { t.value = G.defaultProfile.profile_id == null ? '' : String(G.defaultProfile.profile_id); });
+    } else if (t.id === 'gd-listings') {
+      if (t.value === 'stale') return;
+      const picked = t.value ? Number(t.value) : null;
+      saveSetting(api('guide-listings'), { channel_id: picked }, 'Guide listings')
+        .then(() => {
+          G.guideListings = Object.assign({}, G.guideListings, { channel_id: picked, stale: false });
+          const stale = byId('gd-listings-stale');
+          if (stale) stale.remove();
+          const opt = t.querySelector('option[value="stale"]');
+          if (opt) opt.remove();
+          markChanged('listings', picked != null);
+        })
+        .catch(() => {
+          const gl = G.guideListings;
+          t.value = gl.stale ? 'stale' : (gl.channel_id == null ? '' : String(gl.channel_id));
+        });
+    } else if (t.dataset.warn) {
+      const kind = t.dataset.warn;
+      saveSetting(api('warnings'), { warnings: { [kind]: t.checked } }, 'Warning')
+        .then((data) => { WARN.muted = data.muted; renderBanners(); syncWarnSwitches(); })
+        .catch(() => { t.checked = !t.checked; });
+    } else if (t.id === 'gd-del') {
+      const row = document.querySelector('[data-frow="del-at"]');
+      if (row) row.hidden = !t.checked;
+      saveDelete();
+    } else if (t.id === 'gd-del-at') {
+      clearTimeout(delTimer);
+      delTimer = setTimeout(saveDelete, 900);
+    }
+  }
+
+  const settingsCard = byId('gd-settings');
+  if (settingsCard) {
+    settingsCard.addEventListener('change', onSettingsChange);
+    settingsCard.addEventListener('click', (e) => {
+      const tier = e.target.closest('[data-tier-set]');
+      if (tier) { setTierView(tier.dataset.tierSet, true); return; }
+      // The one door for a group nobody records from: the walkthrough completes the
+      // promotion in one request and reloads the page.
+      if (e.target.closest('#gd-setup-recording')) openWalkthrough('manual');
+    });
   }
 
   // ── Row + page actions ────────────────────────────────────────────────────
@@ -3180,7 +3171,7 @@
       case 'test-selected': byId('gd-test-selected').click(); return;
       case 'delete-missing-selected': openDeleteMissingSelected(); return;
       case 'remove-selected': removeSelected(); return;
-      case 'settings': openSettingsModal(el && el.dataset.focus); return;
+      case 'settings': openSettings(el && el.dataset.focus); return;
       case 'keep-group':
         // Clearing a delete date loses nothing, so it asks nothing (dev/changelog/1839).
         postAndReload(api('delete-at'), 'POST', { delete_at: null });
@@ -3192,8 +3183,11 @@
       // argument, so it must not be collapsed into the no-id-named case above.
       case 'review-epg': reviewMembers('epg', el.dataset.epg); return;
       case 'compare-schedules': showScheduleCard(); return;
-      case 'schedule': openSettingsModal('check'); return;
-      case 'sections': sectionLayout.open(); return;
+      case 'schedule': openSettings('check'); return;
+      case 'sections':
+        if (byId('gd-tabs') && byId('gd-tabs').tabsSelect) byId('gd-tabs').tabsSelect('channels', false);
+        sectionLayout.open();
+        return;
       case 'dedup': openDedup(); return;
       case 'delete-missing': openDeleteMissing(); return;
       // No 'create-group' case: promoting a health check into a channel group was the
@@ -3754,6 +3748,7 @@
         // is no longer locked to.
         G.referenceLabel = data.reference_label;
         G.lockLabel = data.lock_label;
+        if (fmtEdit.strategy !== 'manual') fmtEdit.pin = G.lockLabel || data.reference_label || fmtEdit.pin;
         // Moves for the same reason and is a different value: the format the data alone
         // points at, which is what "Healthiest member's format" follows.
         G.derivedReferenceLabel = data.derived_reference_label;
@@ -3774,7 +3769,8 @@
         renderList();
         renderSummary();
         renderBanners();
-        renderSettingsBar();
+        renderFormatCard();
+        syncWarnSwitches();
         renderDupBanner();
         renderStrandedBanner();
         renderMissingBanner();
@@ -4103,14 +4099,13 @@
 
   // ── Start ─────────────────────────────────────────────────────────────────
 
-  // `?settings=<key>` opens the Settings modal on that block, so a surface with no room
-  // for a settings control of its own - the groups list kebab's `Schedule health check`
-  // - can link at one instead of growing a second copy of this modal
-  // (dev/changelog/1078). An unknown key opens Settings with nothing highlighted, which
-  // is the same thing the in-page chips do when they pass no focus.
+  // `?settings=<block>` opens the Settings tab on that block, so a surface with no room for
+  // a settings control of its own - the groups list kebab's `Schedule health check` - can
+  // link at one instead of growing a second copy of it (dev/changelog/1078). An unknown
+  // block opens the tab with nothing lit.
   const settingsFocus = new URLSearchParams(window.location.search).get('settings');
 
-  renderSettingsBar();
+  renderSettingsTab();
   renderSummary();
   renderDeleteBanner();
   renderBanners();
@@ -4120,7 +4115,6 @@
   renderFieldsMenu();
   renderList();
   pollStatus();
-  if (settingsFocus) openSettingsModal(settingsFocus);
 
   // The tabs (design/standard.md 4.5): each its own address (?tab=), the back button going to
   // the one before. A tab not on screen is hidden, never torn down, so its state survives.
@@ -4132,15 +4126,19 @@
         document.querySelectorAll('[data-tab-panel]').forEach(p => { p.hidden = p.dataset.tabPanel !== id; });
         // What's on's grid measures its room when it draws; one drawn while hidden measures 0.
         if (id === 'whatson') window.dispatchEvent(new Event('resize'));
+        // Customize arranges the Channels tab's cards, so it shows on that tab alone.
+        const cust = byId('gd-customize');
+        if (cust) cust.hidden = id !== 'channels';
+        if (id !== 'channels') sectionLayout.close();
       },
     });
   }
+  if (settingsFocus) openSettings(settingsFocus);
 
   // Crossing the breakpoint redraws what branches on it: selection is a phone's mode and does
   // not survive leaving it.
   const onBreakpointChange = () => {
     if (!isPhone() && selecting) setSelecting(false);
-    renderSettingsBar();
     renderList();
   };
   if (MOBILE_MQ.addEventListener) MOBILE_MQ.addEventListener('change', onBreakpointChange);

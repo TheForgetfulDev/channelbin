@@ -417,17 +417,19 @@ result.fold_phone = await run('fold', {
     obs.rec = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-name-link')).map(text);
   },
 }, true);
-// The Settings dialog's Save (dev/changelog/1928). A Save ends in a reload, so each gets a
-// page of its own.
+// The Settings tab: a change is saved as it is made (dev/changelog/1928, 1969). A schedule
+// waits for a pause in the typing before it saves, so a scenario waits past it.
+const pause = () => new Promise((r) => setTimeout(r, 800));
 const openSettings = async (c) => {
-  c.click(c.d.querySelector('[data-act="settings"]'));
+  c.click(c.d.querySelector('#gd-kebab [data-act="settings"]'));
   await c.settle();
 };
 result.settings_untouched = await run('sched', {
   save: async (c, obs) => {
     await openSettings(c);
     obs.mode = c.d.querySelector('#gd-sched-mode').value;
-    await c.confirm();
+    await pause();
+    await c.settle();
   },
 });
 result.settings_other_day = await run('sched', {
@@ -436,9 +438,111 @@ result.settings_other_day = await run('sched', {
     const day = c.d.querySelector('#gdsched-recur-day');
     day.value = String((Number(day.value) + 1) % 7);
     day.dispatchEvent(new c.w.Event('change', { bubbles: true }));
-    await c.confirm();
+    await pause();
+    await c.settle();
+    obs.changed = c.d.querySelector('[data-frow="sched"]').hasAttribute('data-changed');
   },
 });
+// jsdom computes no CSS, so the list's rule is read here: in Basic, an advanced row or block
+// is not drawn (style.css .setlist[data-view="basic"]).
+const shownRows = (c) => {
+  const basic = c.d.getElementById('gd-settings').dataset.view === 'basic';
+  const off = (r) => r.dataset.tier === 'advanced' || r.closest('.set-block').dataset.tier === 'advanced';
+  return Array.from(c.d.querySelectorAll('#gd-settings .frow:not(.full)'))
+    .filter((r) => !r.hidden && !(basic && off(r)))
+    .map((r) => text(r.querySelector('.fl-name')));
+};
+result.settings_tab = await run('sched', {
+  view: async (c, obs) => {
+    const panels = c.d.querySelectorAll('.modal-panel').length;
+    await openSettings(c);
+    obs.dialogs_opened = c.d.querySelectorAll('.modal-panel').length - panels;
+    const card = c.d.getElementById('gd-settings');
+    obs.tab = text(c.d.querySelector('#gd-tabs .tab.active'));
+    obs.panel_shown = !c.d.querySelector('[data-tab-panel="settings"]').hidden;
+    obs.view = card.dataset.view;
+    obs.blocks = Array.from(card.querySelectorAll('.set-block')).map((b) => [b.dataset.setBlock, b.dataset.tier, text(b.querySelector('.band-name')), text(b.querySelector('.band-n'))]);
+    obs.basic_rows = shownRows(c);
+    obs.note = text(card.querySelector('.set-note > span'));
+    obs.tags = Array.from(card.querySelectorAll('.frow .tier-badge')).map((t) => text(t.closest('.frow').querySelector('.fl-name')));
+    c.click(card.querySelector('[data-tier-set="advanced"]'));
+    await c.settle();
+    obs.view_after = card.dataset.view;
+    obs.advanced_rows = shownRows(c);
+    obs.note_after = text(card.querySelector('.set-note > span'));
+  },
+  warning: async (c, obs) => {
+    const sw = c.d.querySelector('#gd-settings [data-warn="epg"]');
+    sw.checked = false;
+    sw.dispatchEvent(new c.w.Event('change', { bubbles: true }));
+    await c.settle();
+  },
+  rec_profile: async (c, obs) => {
+    const sel = c.d.getElementById('gd-rec-profile');
+    obs.present = !!sel;
+    if (!sel || sel.options.length < 2) return;
+    c.queued.push({ match: '/default-profile', status: 400, body: { error: 'That recording profile no longer exists' } });
+    sel.value = sel.options[1].value;
+    sel.dispatchEvent(new c.w.Event('change', { bubbles: true }));
+    await c.settle();
+    obs.after_refusal = sel.value;
+    obs.toast = text(c.d.querySelector('.toast'));
+  },
+  refused_none: async (c, obs) => {
+    c.queued.push({ match: '/unschedule', status: 409, body: { error: 'The check is running; stop it first.' } });
+    const sel = c.d.getElementById('gd-sched-mode');
+    sel.value = 'manual';
+    sel.dispatchEvent(new c.w.Event('change', { bubbles: true }));
+    await c.settle();
+    await pause();
+    await c.settle();
+    obs.mode = sel.value;
+    obs.when_shown = !c.d.querySelector('[data-frow="sched-when"]').hidden;
+  },
+  delete_focus: async (c, obs) => {
+    c.click(c.d.querySelector('[data-tier-set="basic"]'));
+    await c.settle();
+    const b = c.d.createElement('button');
+    b.dataset.act = 'settings';
+    b.dataset.focus = 'delete';
+    c.d.getElementById('gd-inline-actions').appendChild(b);
+    c.click(b);
+    await c.settle();
+    obs.view = c.d.getElementById('gd-settings').dataset.view;
+    obs.lit = Array.from(c.d.querySelectorAll('.set-block.hi')).map((x) => x.dataset.setBlock);
+    const sw = c.d.getElementById('gd-del');
+    sw.checked = true;
+    sw.dispatchEvent(new c.w.Event('change', { bubbles: true }));
+    await c.settle();
+    obs.date_row_shown = !c.d.querySelector('[data-frow="del-at"]').hidden;
+    obs.waiting = !c.d.getElementById('gd-del-wait').hidden;
+  },
+});
+// Customize this page: in place, a desktop and a phone each with their own layout.
+const customize = async (c, obs) => {
+  c.click(c.d.getElementById('gd-customize'));
+  await c.settle();
+  const bar = c.d.querySelector('.customize-bar');
+  obs.bar = bar ? text(bar.querySelector('.cb-t b')) : null;
+  obs.buttons = bar ? Array.from(bar.querySelectorAll('.cb-acts .btn')).map(text) : [];
+  obs.tools = Array.from(c.d.querySelectorAll('[data-section] > .sec-tools b')).map(text);
+  // A quick chip redraws the list and the big numbers whole; their strip has to come back.
+  c.click(c.d.querySelector('#gd-quick [data-quick="rec"]'));
+  await c.settle();
+  await new Promise((r) => setTimeout(r, 60));
+  obs.tools_after_redraw = Array.from(c.d.querySelectorAll('[data-section] > .sec-tools b')).map(text);
+  c.click(c.d.querySelector('#gd-quick [data-quick="rec"]'));
+  await c.settle();
+  c.click(c.d.querySelector('[data-section="format"] [data-sechide]'));
+  await c.settle();
+  obs.hidden_list = Array.from(c.d.querySelectorAll('.customize-bar [data-secshow]')).map(text);
+  c.click(c.d.querySelector('.customize-bar [data-custdone]'));
+  await c.settle();
+  obs.bar_after = !!c.d.querySelector('.customize-bar');
+  obs.tools_after = c.d.querySelectorAll('.sec-tools').length;
+};
+result.customize_desktop = await run('sched', { arrange: customize });
+result.customize_phone = await run('sched', { arrange: customize }, true);
 
 // A group in the guide with no schedule: Recording off on its third channel.
 const P = META.plain.channel_ids;

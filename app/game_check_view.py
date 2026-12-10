@@ -115,6 +115,7 @@ def page_context(event, cfg: dict, now: datetime) -> dict:
         'columns': COLUMNS, 'columns_off': COLUMNS_OFF,
         'column_pref': json.loads(col_pref.value) if col_pref and col_pref.value else None,
         'sections': SECTIONS, 'section_pref': read_section_pref('group_detail_sections_game'),
+        'section_pref_phone': read_section_pref('group_detail_sections_game_phone'),
         'league_url': url_for('sports.league_page', league_id=league.id) if league else url_for('sports.sports_page'),
         # A check of this game waiting for the tester (app/check_line.py, dev/changelog/1900).
         'check_waiting': check_line.page_view(check_line.for_event(event.id)),
