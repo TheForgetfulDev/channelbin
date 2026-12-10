@@ -5575,7 +5575,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .lp-n { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: var(--fs-sm); }
   .lp-dot { position: absolute; top: 8px; right: 8px; }
   .lp-add { margin-top: 0; }
-  .lg-cols { display: flex; flex-direction: column; gap: 14px; }
+  /* Every card the column's width: the desktop grid's align-items: start would size each to its
+     content, and a no-wrap line inside set the games card 548px wide (dev/changelog/1974). */
+  .lg-cols { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
   .lg-col { display: contents; }
   /* The event row as the phone card (4.10): when on top, the event under it with Record on the
      right, then where it is on across the card. */
@@ -5588,7 +5590,10 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .ev-row > .row-check { grid-area: check; }
   .ev-row > .row-acts { grid-area: acts; }
   .ev-card > .ev-note { padding: 0 14px 4px; }
+  /* No room for the folded games' names: the count wraps and Show stays on its right. */
   .fold-row { padding: 11px 14px; }
+  .fold-row b { white-space: normal; flex: 1; min-width: 0; }
+  .fold-names { display: none; }
 }
 
 /* The list bar (4.12): search, filter chips with counts, + Filter, then sort and Columns. */
