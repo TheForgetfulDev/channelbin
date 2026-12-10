@@ -9,24 +9,25 @@
     the time navigation, the day picker and the Layout popover are the guide's, not copies.
 
     The chips and the Layout button carry no `tip-plain`: a tooltip needs only `data-tip`,
-    and the class cancels `.tip`'s underline, which none of them has. #}
-{% from '_macros.html' import csrf_field %}
-<div class="card" data-section="whatson" id="sched-card">
-  <div class="card-head">
-    <h2>What's On</h2>
-    <div class="card-head-actions"><span class="text-muted small" id="sched-head-count"></span>
-      <a href="{{ url_for('epg_manager.epg_manager', group_id=group.id) }}" class="btn btn-sm tip-plain"
-         data-tip="EPG Manager&#10;The similarity scan's result for this group's schedules: which other ids across the whole guide carry the same programs, and how each copy compares.">EPG Manager {{ icon('forward') }}</a></div>
-  </div>
-  <div class="card-body">
-    <p class="page-intro sched-intro">Every EPG schedule this group's channels carry, lined up
-      under the one the TV Guide shows for the group. A program that is not the same as the
-      guide's is tinted by how it differs.</p>
-    <div class="sched-summary" id="sched-summary"></div>
+    and the class cancels `.tip`'s underline, which none of them has.
 
-    <div class="toolbar guide-toolbar guide-card-toolbar sched-toolbar" id="guide-toolbar">
+    In the redesign's look (design/standard.md 4.7, 4.12; mockup 88's What's on,
+    dev/changelog/1970): one card, its heading and note, the list bar, the summary, the grid
+    flush to the card's edges, and the counts and legend in its foot. The grid itself stays the
+    TV Guide's until the guide's own design round. #}
+{% from '_macros.html' import csrf_field, icon_tile %}
+<section class="card band-list" data-section="whatson" id="sched-card">
+  <div class="card-head">
+    <h2>{{ icon_tile('airings', 'blue') }}What's on <span class="cnt" id="sched-head-count"></span></h2>
+    <div class="card-head-actions">
+      <a href="{{ url_for('epg_manager.epg_manager', group_id=group.id) }}" class="card-foot-link tip-plain"
+         data-tip="EPG manager&#10;The similarity scan's result for this group's schedules: which other ids across the whole guide carry the same programs, and how each copy compares.">EPG manager {{ icon('forward') }}</a></div>
+    <p class="card-note">Every schedule this group's channels carry, lined up under the one the
+      TV Guide shows for the group. A program that is not the guide's is tinted by how it differs.</p>
+  </div>
+
+    <div class="toolbar list-bar guide-toolbar guide-card-toolbar sched-toolbar" id="guide-toolbar">
       <div class="guide-cluster guide-cluster-when">
-        <span class="guide-cluster-label">When</span>
         <div class="timenav" id="guide-timenav">
           <button type="button" data-nav="-1440" class="tip-plain"
                   data-tip="Back one day&#10;Scrolls the grid 24 hours earlier.">&laquo; 24h</button>
@@ -48,20 +49,18 @@
       </div>
 
       <div class="guide-cluster sched-cluster">
-        <span class="guide-cluster-label">Channels</span>
         <div class="chips sched-chips" id="sched-chan">
           <button type="button" class="chip active" data-chan="all"
-                  data-tip="All channels&#10;Every channel in the group, whether or not its Recording switch is on."><span class="sched-long">All</span><span class="sched-short">All</span></button>
+                  data-tip="All channels&#10;Every channel in the group, whether or not its Recording switch is on.">All channels</button>
           <button type="button" class="chip" data-chan="rec"
-                  data-tip="Recording on&#10;Only channels whose Recording switch is on - the ones a recording from this group can use. The EPG banner counts these."><span class="sched-long">Recording on</span><span class="sched-short">Rec on</span></button>
+                  data-tip="Recording on&#10;Only channels whose Recording switch is on - the ones a recording from this group can use. The EPG banner counts these.">Recording on</button>
         </div>
       </div>
 
       <div class="guide-cluster sched-cluster">
-        <span class="guide-cluster-label">Show</span>
         <div class="chips sched-chips" id="sched-show">
           <button type="button" class="chip active" data-show="all"
-                  data-tip="Every schedule&#10;Every distinct schedule, under the guide's.">All</button>
+                  data-tip="Every schedule&#10;Every distinct schedule, under the guide's.">Every schedule</button>
           <button type="button" class="chip" data-show="same"
                   data-tip="Same as the guide&#10;Only schedules carrying the guide's programs: identical, or identical apart from descriptions.">Same</button>
           <button type="button" class="chip" data-show="different"
@@ -100,6 +99,7 @@
         </div>
       </div>
     </div>
+    <div class="sched-summary" id="sched-summary"></div>
 
     {# The header track stays INSIDE .guide-program-area, as on the channel page's card:
        a card's header sticking to the viewport would detach it from its own card. #}
@@ -116,12 +116,14 @@
     {# A sibling of the grid: the guide row stays, the note says why nothing is under it. #}
     <div class="guide-empty" id="sched-empty" hidden></div>
 
-    <div class="guide-statusbar">
+    <p class="card-note sched-noid" id="sched-noid" hidden></p>
+
+    {#- The foot (4.7): what is on screen, the tints' legend, and the rest of a long list. #}
+    <div class="card-foot sched-foot">
       <span id="sched-counts"></span>
       <div class="guide-sb-legend" id="sched-legend"></div>
+      <button type="button" class="btn btn-sm" id="sched-more" hidden></button>
     </div>
-    <p class="card-note" id="sched-noid" hidden></p>
 
     {% with profiles=recording_profiles %}{% include "_record_modal.html" %}{% endwith %}
-  </div>
-</div>
+</section>

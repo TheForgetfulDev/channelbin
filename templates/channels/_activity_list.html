@@ -1,0 +1,80 @@
+{#  An Activity timeline as rows in its card (design/standard.md 4.9; mockup 88's Activity):
+    each row's chip, then what happened over one line of detail, then when. First drawn by a
+    channel group's page (dev/changelog/1970); the channel page keeps _timeline.html, the
+    dot-and-line form, until it is rebuilt. Both read the entries the routes build
+    (_build_group_timeline, _build_channel_timeline) and share the tone table
+    (_timeline_kinds.html) and the score breakdown (_timeline_breakdown.html), so a new kind
+    of entry is taught to each renderer once.
+
+    Context in: entries (as _timeline.html documents them), show_source, and optionally
+    in_progress_test_id. A test or a recording carries its own status as the chip; every
+    other entry is a Change, or a Problem when its kind is a failure, so the label that
+    names it is the row's name and is never cut short inside a chip. #}
+{% from 'channels/_timeline_kinds.html' import ch_dot %}
+{% import '_macros.html' as am %}
+<ul class="act-list">
+  {% for entry in entries %}
+  {% set test_in_progress = entry.kind == 'test' and in_progress_test_id is defined
+                             and in_progress_test_id and entry.obj.id == in_progress_test_id %}
+  {% set tone = ch_dot.get(entry.obj.event_type if entry.kind in ('recording_event', 'channel_event', 'group_event') else '', 'neutral') %}
+  {% set src %}{% if show_source and entry.source %}{% if entry.source_url %}<a href="{{ entry.source_url }}">{{ entry.source }}</a>{% else %}{{ entry.source }}{% endif %}{% endif %}{% endset %}
+  <li class="act-row">
+    <span class="act-lead">
+      {%- if entry.kind == 'test' %}
+        {%- if test_in_progress %}{{ am.status_badge('b-running', 'Running') }}
+        {%- else %}{{ am.status_badge(entry.obj | test_status_badge, entry.obj | test_status_label) }}{% endif %}
+      {%- elif entry.kind == 'recording' %}
+        {{- am.status_badge(entry.obj.status | rec_status_badge, entry.obj.status | rec_status_label(entry.obj.postprocess_waiting_since)) }}
+      {%- elif entry.kind == 'copy_observation' %}
+        {{- am.status_badge('b-neutral', 'From a copy') }}
+      {%- elif tone in ('failed', 'aborted') %}
+        {{- am.status_badge('b-warn', 'Problem') }}
+      {%- else %}
+        {{- am.status_badge('b-neutral', 'Change') }}
+      {%- endif -%}
+    </span>
+    <div class="row-main">
+      {% if entry.kind == 'test' %}
+      <div class="row-name">{% if src | trim %}{{ src }}{% else %}Health test{% endif %}</div>
+      <div class="row-sub">
+        {% if src | trim %}<span>Health test</span>{% endif %}
+        <span>score {{ entry.obj.quality_score if entry.obj.quality_score is not none else '-' }}
+          {{ icon('forward') }} lifetime {{ entry.obj.lifetime_score_after if entry.obj.lifetime_score_after is not none else '-' }}</span>
+        {#- Which run produced that score: a group gathers several checks and the pre-recording
+            checks its own recordings ran (dev/changelog/790). #}
+        {% if entry.run_label %}<span>{{ entry.run_label }}</span>{% endif %}
+      {% elif entry.kind == 'recording' %}
+      <div class="row-name"><a href="{{ url_for('recordings.recording_detail', recording_id=entry.obj.id) }}">{{ entry.obj.name }}</a></div>
+      <div class="row-sub">
+        <span>Recording</span>
+        {% if src | trim %}<span>on {{ src }}</span>{% endif %}
+        {% if entry.obj.health_quality_score is not none %}<span>score {{ entry.obj.health_quality_score }}</span>{% endif %}
+      {% elif entry.kind == 'copy_observation' %}
+      <div class="row-name">Counted from another copy of this stream</div>
+      <div class="row-sub">
+        <span>{{ entry.label }}</span>
+        <a href="{{ url_for('channels.channel_detail', channel_id=entry.copy_channel_id) }}">Open that copy</a>
+      {% else %}
+      <div class="row-name">{{ entry.obj.event_type | event_label }}</div>
+      <div class="row-sub">
+        {% if src | trim %}<span>{{ src }}</span>{% elif entry.kind == 'group_event' %}<span>The group</span>{% endif %}
+        {% if entry.obj.detail %}<span>{{ entry.obj.detail }}</span>{% endif %}
+      {% endif %}
+        {#- Whose fact it was (dev/changelog/1883). #}
+        {% if entry.scope %}<span class="tip" data-tip="{{ entry.scope.long }}.">about {{ entry.scope.short }}</span>{% endif %}
+        {#- Rolled back past this observation: the row says so rather than disagree with the
+            score in silence (app/health_recompute.py, dev/changelog/895). #}
+        {% if entry.excluded %}{{ am.not_counted_badge('Not counted') }}{% endif %}
+        {% if entry.correction_excluded and not entry.excluded %}{{ am.not_counted_badge('Correction not counted', "This recording's post-process quality correction", false) }}{% endif %}
+      </div>
+      {% if entry.channel_links %}
+      <div class="row-note">
+        {% for l in entry.channel_links %}<span><a href="{{ url_for('channels.channel_detail', channel_id=l.channel.id) }}">{{ l.channel.name }}</a>{% if l.account %} · <a href="{{ url_for('accounts.account_detail', account_id=l.account.id) }}">{{ l.account.name }}</a>{% endif %}</span>{% endfor %}
+      </div>
+      {% endif %}
+      {% include 'channels/_timeline_breakdown.html' %}
+    </div>
+    <span class="act-when">{{ entry.ts | local_time }}</span>
+  </li>
+  {% endfor %}
+</ul>

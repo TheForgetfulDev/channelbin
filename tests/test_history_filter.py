@@ -175,11 +175,11 @@ class GroupPageTests(unittest.TestCase):
         html = self.t.client.get(f'/channel-groups/{self.group.id}').get_data(as_text=True)
         got = [(k, ' '.join(t), a) for k, t, a, _h in chips(html, 'gd-activity')]
         # The group's own creation is a group event too, so Changes carries at least one.
-        self.assertEqual(got[0], ('all', f'All {html.count("ch-timeline-row")}', True))
+        self.assertEqual(got[0], ('all', f'All {html.count('class="act-row"')}', True))
         self.assertEqual(got[1][:2], ('recordings', 'Recordings 1'))
         self.assertEqual(got[2][0], 'changes')
         narrowed = self.t.client.get(f'/channel-groups/{self.group.id}?hist=recordings').get_data(as_text=True)
-        self.assertEqual(narrowed.count('ch-timeline-row'), 1)
+        self.assertEqual(narrowed.count('class="act-row"'), 1)
         self.assertIn('<span>Recording</span>', narrowed.split('id="gd-activity"', 1)[1])
 
 

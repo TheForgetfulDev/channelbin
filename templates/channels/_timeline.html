@@ -18,44 +18,7 @@
                           against right now; optional, undefined on any caller that
                           hasn't computed it.
    The .ch-timeline-* / .ch-breakdown* / .tl-dot* classes live in static/css/style.css. #}
-{# CHANNEL_GROUP_FORMAT_MISMATCH/_RESOLVED are neutral: a format change is a log line, not a
-   warning (dev/changelog/925). Under an automatic strategy moving between formats is the
-   point, and the event does not record which strategy was in force, so it cannot be
-   colored by one. #}
-{% set ch_dot = {
-  'test:COMPLETED': 'done', 'test:FAILED': 'failed', 'test:CANCELLED': 'neutral',
-  'test:IN_PROGRESS': 'start',
-  'recording:COMPLETED': 'done', 'recording:FAILED': 'failed', 'recording:ABORTED': 'aborted',
-  'recording:IN_PROGRESS': 'start', 'recording:PAUSED': 'paused',
-  'recording:SCHEDULED': 'scheduled', 'recording:CONCATENATING': 'neutral',
-  'CHANNEL_ADDED_TO_GUIDE': 'start', 'CHANNEL_REMOVED_FROM_GUIDE': 'stopped',
-  'CHANNEL_HEALTH_OVERRIDE_CHANGED': 'neutral',
-  'CHANNEL_FAILOVER_HEALTH_OBSERVATION': 'failed',
-  'CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION': 'aborted',
-  'CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION': 'failed',
-  'CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION': 'failed',
-  'CHANNEL_PLAY_HEALTH_OBSERVATION': 'failed',
-  'CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION': 'done',
-  'CHANNEL_GROUPED': 'start', 'CHANNEL_UNGROUPED': 'stopped',
-  'CHANNEL_GROUP_FORMAT_MISMATCH': 'neutral', 'CHANNEL_GROUP_FORMAT_RESOLVED': 'neutral',
-  'CHANNEL_URL_CHANGED': 'neutral', 'CHANNEL_HIDE_OVERRIDE_CHANGED': 'neutral',
-  'CHANNEL_HEALTH_ROLLBACK': 'neutral', 'CHANNEL_HEALTH_RECOMPUTED': 'neutral',
-  'CHANNEL_TEST_DELETED': 'neutral',
-  'CHANNEL_EPG_SOURCE_CHANGED': 'neutral', 'CHANNEL_EPG_KEY_CHANGED': 'neutral',
-  'CHANNEL_EPG_SOURCE_OVERRIDE_CHANGED': 'neutral', 'CHANNEL_EPG_FILL_CHANGED': 'neutral',
-  'CHANNEL_REPLACED': 'neutral', 'CHANNEL_HEALTH_HISTORY_CARRIED': 'neutral',
-  'CHANNEL_COPY_FORMAT_DIFFERS': 'failed', 'CHANNEL_AVOID_CHANGED': 'neutral',
-  'GROUP_MEMBER_SELECTED': 'start', 'GROUP_FAILOVER': 'aborted',
-  'RECORDING_FORMAT_OVERRIDE': 'failed',
-  'GROUP_MEMBER_PARTICIPATION': 'neutral', 'GROUP_FORMAT_STRATEGY_APPLIED': 'neutral',
-  'GROUP_CHECK_TARGETS_CHANGED': 'neutral', 'GROUP_FORMAT_STRATEGY_BLOCKED': 'failed',
-  'GROUP_WARNING_MUTED': 'neutral',
-  'GROUP_GUIDE_ADDED': 'start', 'GROUP_GUIDE_REMOVED': 'stopped',
-  'GROUP_GUIDE_BROKEN': 'failed', 'GROUP_GUIDE_LISTINGS_SET': 'neutral',
-  'GROUP_MEMBER_REPLACED': 'neutral',
-  'GROUP_DEFAULT_PROFILE_SET': 'neutral', 'GROUP_EXAMPLE_KEPT': 'neutral',
-  'OUTPUT_FEED_SWITCHED': 'neutral',
-} %}
+{% from 'channels/_timeline_kinds.html' import ch_dot %}
 {# Every event row is named by `event_label`, the one table of plain names in
    app/database.py (dev/changelog/1293). #}
 {% import '_macros.html' as tm %}
@@ -138,44 +101,7 @@
         {%- else %} {{ entry.source }}{% endif %}</span>
       {% endif %}
 
-      {% if entry.quality_breakdown or entry.correction_breakdown or entry.blend_breakdown %}
-      {# data-bd names the entry, so a page that swaps this log for a fresh render can
-         re-open the breakdowns that were open (channel-detail.js, dev/changelog/1158). #}
-      <details class="ch-breakdown" data-bd="{{ entry.kind }}:{{ entry.obj.id if entry.obj else '' }}">
-        <summary class="text-muted small" style="cursor:pointer;">Score breakdown</summary>
-        {% if entry.quality_breakdown %}
-        {% set qb = entry.quality_breakdown %}
-        <div class="ch-breakdown-row" style="margin-top:.4rem;"><b>Capture</b></div>
-        <div class="ch-breakdown-row"><b>Base:</b> {{ qb.base if qb.base is not none else '-' }}{% if qb.fail_floor_applied %} (fail floor {{ qb.fail_floor_value }} applied){% endif %}</div>
-        {% for p in qb.penalties %}
-        <div class="ch-breakdown-row">{{ p.detail or p.reason }} <b>{{ '%+.1f' | format(p.amount) }}</b></div>
-        {% endfor %}
-        <div class="ch-breakdown-row"><b>Result:</b> {{ qb.final }}</div>
-        {% endif %}
-        {% if entry.correction_breakdown %}
-        {# A second, independently-blended observation from postprocessing - the segment's
-           own stall/restart counters can be a clean 100 (above) while this one still dings
-           the score for timeline/near-empty damage the capture phase couldn't see yet
-           (app/health_score.py::apply_capture_quality_correction). #}
-        {% set cb = entry.correction_breakdown %}
-        <div class="ch-breakdown-row" style="margin-top:.4rem;"><b>Capture quality correction</b></div>
-        <div class="ch-breakdown-row"><b>Base:</b> {{ cb.base if cb.base is not none else '-' }}</div>
-        {% for p in cb.penalties %}
-        <div class="ch-breakdown-row">{{ p.detail or p.reason }} <b>{{ '%+.1f' | format(p.amount) }}</b></div>
-        {% endfor %}
-        <div class="ch-breakdown-row"><b>Result:</b> {{ cb.final }}</div>
-        {% endif %}
-        {% if entry.blend_breakdown %}
-        {% set bb = entry.blend_breakdown %}
-        <div class="ch-breakdown-row" style="margin-top:.4rem;"><b>Blend into lifetime score</b></div>
-        {% if bb.first_observation %}
-        <div class="ch-breakdown-row">First observation - score set directly to {{ bb.new_score | round(1) }}</div>
-        {% else %}
-        <div class="ch-breakdown-row">{# icon-ok: an arrow and a multiplication sign in a sentence #}{{ bb.old_score | round(1) }} → {{ bb.new_score | round(1) }} (half-life {{ bb.half_life_samples }} samples, decay {{ bb.decay | round(3) }}, effective α {{ bb.effective_alpha | round(3) }}, weight ×{{ bb.source_weight | round(2) }})</div>
-        {% endif %}
-        {% endif %}
-      </details>
-      {% endif %}
+      {% include 'channels/_timeline_breakdown.html' %}
     </div>
   </div>
   {% endfor %}

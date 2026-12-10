@@ -4,13 +4,22 @@
    its controls, as JSON. Called by tests/test_group_whats_on.py, which owns every assertion
    (dev/changelog/1324).
 
-   argv: <fixture dir> <repo root> <width>. The fixture dir holds page.html and epg.json. */
+   argv: <fixture dir> <repo root> <width> [many]. The fixture dir holds page.html and epg.json.
+   With `many`, the payload's schedules are copied under new ids until there are 15, past the
+   card's first 12, and the run reports the Show all button and what it does. */
 import fs from 'fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
-const [, , DIR, REPO, WIDTH] = process.argv;
+const [, , DIR, REPO, WIDTH, MANY] = process.argv;
 const PAGE = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const EPG = JSON.parse(fs.readFileSync(`${DIR}/epg.json`, 'utf8'));
+if (MANY === 'many') {
+  const rows = EPG.schedules.rows;
+  const extra = rows.filter((r) => !r.lead);
+  for (let i = 0; rows.length < 15; i += 1) {
+    rows.push({ ...extra[i % extra.length], epg_id: `copy${i}.us` });
+  }
+}
 const PHONE = Number(WIDTH) <= 960;
 
 const JS = ['util.js', 'guide.js', 'guide-schedules.js']
@@ -98,10 +107,24 @@ function snapshot() {
 
 const click = (sel) => doc.querySelector(sel).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 
+const more = () => {
+  const b = doc.getElementById('sched-more');
+  return b.hidden ? '' : b.textContent.trim();
+};
+
 (async () => {
   for (let i = 0; i < 5; i += 1) await tick();
   const out = { errors, phone: PHONE };
   out.boot = snapshot();
+  if (MANY === 'many') {
+    out.more = more();
+    click('#sched-more');
+    out.opened = { rows: doc.querySelectorAll('#guide-program-rows .guide-row').length, counts: snapshot().counts, more: more() };
+    click('#sched-more');
+    out.closed = { rows: doc.querySelectorAll('#guide-program-rows .guide-row').length, more: more() };
+    console.log(JSON.stringify(out));
+    process.exit(0);
+  }
 
   click('[data-chan="rec"]');
   out.rec = snapshot();

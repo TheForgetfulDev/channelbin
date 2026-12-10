@@ -1,0 +1,40 @@
+{#  An entry's score breakdown, shared by both timeline renderers (_timeline.html and
+    _activity_list.html); included inside their loop, so it reads `entry`. #}
+{% if entry.quality_breakdown or entry.correction_breakdown or entry.blend_breakdown %}
+{# data-bd names the entry, so a page that swaps this log for a fresh render can
+   re-open the breakdowns that were open (channel-detail.js, dev/changelog/1158). #}
+<details class="ch-breakdown" data-bd="{{ entry.kind }}:{{ entry.obj.id if entry.obj else '' }}">
+  <summary class="text-muted small" style="cursor:pointer;">Score breakdown</summary>
+  {% if entry.quality_breakdown %}
+  {% set qb = entry.quality_breakdown %}
+  <div class="ch-breakdown-row" style="margin-top:.4rem;"><b>Capture</b></div>
+  <div class="ch-breakdown-row"><b>Base:</b> {{ qb.base if qb.base is not none else '-' }}{% if qb.fail_floor_applied %} (fail floor {{ qb.fail_floor_value }} applied){% endif %}</div>
+  {% for p in qb.penalties %}
+  <div class="ch-breakdown-row">{{ p.detail or p.reason }} <b>{{ '%+.1f' | format(p.amount) }}</b></div>
+  {% endfor %}
+  <div class="ch-breakdown-row"><b>Result:</b> {{ qb.final }}</div>
+  {% endif %}
+  {% if entry.correction_breakdown %}
+  {# A second, independently-blended observation from postprocessing - the segment's
+     own stall/restart counters can be a clean 100 (above) while this one still dings
+     the score for timeline/near-empty damage the capture phase couldn't see yet
+     (app/health_score.py::apply_capture_quality_correction). #}
+  {% set cb = entry.correction_breakdown %}
+  <div class="ch-breakdown-row" style="margin-top:.4rem;"><b>Capture quality correction</b></div>
+  <div class="ch-breakdown-row"><b>Base:</b> {{ cb.base if cb.base is not none else '-' }}</div>
+  {% for p in cb.penalties %}
+  <div class="ch-breakdown-row">{{ p.detail or p.reason }} <b>{{ '%+.1f' | format(p.amount) }}</b></div>
+  {% endfor %}
+  <div class="ch-breakdown-row"><b>Result:</b> {{ cb.final }}</div>
+  {% endif %}
+  {% if entry.blend_breakdown %}
+  {% set bb = entry.blend_breakdown %}
+  <div class="ch-breakdown-row" style="margin-top:.4rem;"><b>Blend into lifetime score</b></div>
+  {% if bb.first_observation %}
+  <div class="ch-breakdown-row">First observation - score set directly to {{ bb.new_score | round(1) }}</div>
+  {% else %}
+  <div class="ch-breakdown-row">{# icon-ok: an arrow and a multiplication sign in a sentence #}{{ bb.old_score | round(1) }} → {{ bb.new_score | round(1) }} (half-life {{ bb.half_life_samples }} samples, decay {{ bb.decay | round(3) }}, effective α {{ bb.effective_alpha | round(3) }}, weight ×{{ bb.source_weight | round(2) }})</div>
+  {% endif %}
+  {% endif %}
+</details>
+{% endif %}

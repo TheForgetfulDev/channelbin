@@ -5418,6 +5418,26 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .row-chips .row-chip-n { font-size: var(--fs-sm); color: var(--text-muted); }
 /* The check bar (4.25): the last check's works, failed and not checked on one small bar. */
 .stackbar.sm { width: 120px; height: 6px; flex: none; gap: 0; }
+/* An Activity timeline as rows (4.9, a group's Activity tab, dev/changelog/1970): the chip,
+   what happened over its line of detail, and when, on fixed and fr tracks so the columns
+   line up row to row. The detail wraps rather than ending in "...": it is the reason a row
+   is there (CLAUDE.md, principle 1). */
+.act-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border-soft); }
+.act-row {
+  display: grid; grid-template-columns: 120px minmax(0, 1fr) 170px; align-items: start;
+  gap: 4px 16px; padding: 11px 18px; border-top: 1px solid var(--border-soft);
+}
+.act-row:first-child { border-top: none; }
+.act-lead { min-width: 0; padding-top: 1px; }
+.act-lead .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-row .row-sub { white-space: normal; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.act-row .row-sub .icon { width: 14px; height: 14px; vertical-align: -2px; }
+.act-row .row-note { flex-wrap: wrap; gap: 2px 12px; }
+.act-row .ch-breakdown { margin-top: 4px; }
+.act-when { color: var(--text-muted); font-size: var(--fs-md); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; padding-top: 1px; }
+.list-bar .rl-filter { margin: 0; }
+.act-per-page { width: auto; }
+.act-pager { margin-left: auto; display: inline-flex; gap: 8px; }
 @media (max-width: 1279px) and (min-width: 961px) {
   .band-row { grid-template-columns: 34px minmax(0, 1fr) 230px auto; }
   .stackbar.sm { width: 80px; }
@@ -5492,6 +5512,12 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .band-row .pc-desk { display: none; }
   .band-row .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   .band-row .row-note { margin-top: 4px; }
+  /* An Activity row on a phone: the chip and when on one line, what happened under them. */
+  .act-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "lead when" "main main"; gap: 6px 12px; padding: 12px 14px; }
+  .act-row > .act-lead { grid-area: lead; }
+  .act-row > .row-main { grid-area: main; }
+  .act-row > .act-when { grid-area: when; }
+  .act-row .row-name { white-space: normal; overflow-wrap: anywhere; }
   /* A big number's label and line wrap rather than end in "..." two to a row (mockup 88). */
   .mtile .m-k, .mtile .m-s { white-space: normal; overflow-wrap: anywhere; }
 }

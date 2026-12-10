@@ -1758,7 +1758,7 @@ def build_group_detail_context(group):
         _build_group_timeline(group),
         lambda e: history_filter.TIMELINE_KIND_BUCKETS.get(e['kind']),
         history_filter.TIMELINE_FILTERS, timeline_hist,
-        lambda key: url_for('channel_groups.group_detail', group_id=group.id,
+        lambda key: url_for('channel_groups.group_detail', group_id=group.id, tab='activity',
                             timeline_per_page=(per_page if per_page != '25' else None),
                             hist=(key if key != history_filter.ALL else None)))
     if per_page == 'all':

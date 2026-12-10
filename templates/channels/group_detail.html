@@ -262,44 +262,50 @@
 {% endif %}
 
 <div data-tab-panel="activity"{{ ' hidden' if tab != 'activity' }}>
-  <section class="card" id="gd-activity">
-    <div class="card-head"><h2>{{ m.icon_tile('time', 'teal') }}Activity</h2></div>
-    <div class="card-body">
+  {#- One card, its rows inside it (design/standard.md 3.3, 4.9; mockup 88's Activity). The
+      chips are links that carry the tab, so a reload or a new tab lands back here
+      (util.js::bindHistoryChips swaps this card in place on a plain click). #}
+  <section class="card band-list" id="gd-activity">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('time', 'teal') }}Activity <span class="cnt">{{ timeline_total or '' }}</span></h2>
       {#- What this list is scoped to, said rather than inferred (dev/changelog/790). #}
-      <p class="text-muted small">{{ timeline_scope }}</p>
-      {% if not timeline_total %}
-      <p class="text-muted small">No activity recorded for this group yet.</p>
-      {% else %}
+      <p class="card-note">{{ timeline_scope }}</p>
+    </div>
+    {% if not timeline_total %}
+    <div class="empty-state">{{ m.icon_tile('time', 'teal') }}<strong>No activity yet</strong>
+      <span>Health tests, recordings and changes to this group show here as they happen.</span></div>
+    {% else %}
+    <div class="toolbar list-bar">
       {{ m.history_chips(timeline_chips) }}
-      {% if not timeline_entries %}
-      <p class="card-note">Nothing here for that filter.</p>
-      {% else %}
-      <div class="test-history-controls">
-        <select class="form-control" style="width:auto"
+      <div class="list-bar-r">
+        <select class="form-control act-per-page" aria-label="How many a page"
                 {# nav-ok: per-page select #}
                 onchange="window.location.href = '{{ request.path }}?tab=activity&timeline_per_page=' + this.value + '{{ timeline_hist_qs }}'">
           {% for size in page_sizes %}
-          <option value="{{ size }}" {% if size == timeline_per_page %}selected{% endif %}>{{ 'All' if size == 'all' else size + ' per page' }}</option>
+          <option value="{{ size }}" {% if size == timeline_per_page %}selected{% endif %}>{{ 'All' if size == 'all' else size + ' a page' }}</option>
           {% endfor %}
         </select>
-        {% if timeline_pagination and timeline_pagination.pages > 1 %}
-        <div class="test-history-pagination">
-          {% if timeline_pagination.has_prev %}
-          <a href="{{ request.path }}?tab=activity&timeline_per_page={{ timeline_per_page }}&timeline_page={{ timeline_pagination.prev_num }}{{ timeline_hist_qs }}" class="btn btn-sm">{{ icon('back') }} Prev</a>
-          {% endif %}
-          <span class="text-muted small">Page {{ timeline_pagination.page }} of {{ timeline_pagination.pages }}</span>
-          {% if timeline_pagination.has_next %}
-          <a href="{{ request.path }}?tab=activity&timeline_per_page={{ timeline_per_page }}&timeline_page={{ timeline_pagination.next_num }}{{ timeline_hist_qs }}" class="btn btn-sm">Next {{ icon('forward') }}</a>
-          {% endif %}
-        </div>
-        {% endif %}
       </div>
-      {% set entries = timeline_entries %}
-      {% set show_source = true %}
-      {% include 'channels/_timeline.html' with context %}
-      {% endif %}
-      {% endif %}
     </div>
+    {% if not timeline_entries %}
+    <div class="empty-state">{{ m.icon_tile('time', 'teal') }}<strong>Nothing here for that filter</strong>
+      <span>Pick All to see everything.</span></div>
+    {% else %}
+    {% set entries = timeline_entries %}
+    {% set show_source = true %}
+    {% include 'channels/_activity_list.html' with context %}
+    {% endif %}
+    {% if timeline_pagination and timeline_pagination.pages > 1 %}
+    {#- Newest first, so the earlier page is the newer one. #}
+    <div class="card-foot">
+      <span>Page {{ timeline_pagination.page }} of {{ timeline_pagination.pages }} &middot; {{ timeline_pagination.total }} in all</span>
+      <span class="act-pager">
+        {% if timeline_pagination.has_prev %}<a href="{{ request.path }}?tab=activity&timeline_per_page={{ timeline_per_page }}&timeline_page={{ timeline_pagination.prev_num }}{{ timeline_hist_qs }}" class="btn btn-sm">{{ icon('back') }} Newer</a>{% endif %}
+        {% if timeline_pagination.has_next %}<a href="{{ request.path }}?tab=activity&timeline_per_page={{ timeline_per_page }}&timeline_page={{ timeline_pagination.next_num }}{{ timeline_hist_qs }}" class="btn btn-sm">Older {{ icon('forward') }}</a>{% endif %}
+      </span>
+    </div>
+    {% endif %}
+    {% endif %}
   </section>
 </div>
 
