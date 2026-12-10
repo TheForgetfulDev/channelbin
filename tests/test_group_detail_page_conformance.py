@@ -36,6 +36,7 @@ computes no layout.
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_group_detail_page_conformance
 """
+import json
 import os
 import re
 import sys
@@ -1541,6 +1542,111 @@ class RunProgressBarTests(unittest.TestCase):
         self.assertIn('${s.run_started_at}|${s.current_channel_id}|${s.current_test_started_at}', poll)
         self.assertIn('const otherMoved = otherSig !== otherTestSig;', poll)
         self.assertIn("(ownRunning || otherSig !== null) ? 3000 : 15000", poll)
+
+
+
+class SettingsTabAndCustomizeTests(unittest.TestCase):
+    """A group's Settings tab is one Settings list, and Customize this page arranges the cards
+    in place with a layout per device (design/standard.md 4.4 and 4.14, dev/changelog/1969).
+
+    The tab replaced a chip per setting opening one Settings dialog whose Save posted every
+    block and reloaded the page; the modal Customize replaced here stays on the five pages not
+    rebuilt yet. What the controls do is driven in jsdom (tests/test_group_detail_page_js.py);
+    this holds the structure."""
+
+    def setUp(self):
+        self.js = _read('static/js/group-detail.js')
+        self.util = _read('static/js/util.js')
+        self.css = _read('static/css/style.css')
+        self.tpl = _read('templates/channels/group_detail.html')
+
+    def test_the_tab_is_one_settings_list_with_the_view_stamped(self):
+        panel = self.tpl[self.tpl.index('data-tab-panel="settings"'):self.tpl.index('id="gd-schedule-fields"')]
+        self.assertIn('class="card setlist" id="gd-settings" data-view="{{ settings_view }}"', panel)
+        self.assertIn('A change is saved as you make it.', panel)
+        self.assertNotIn('gd-setbar', panel)
+        self.assertNotIn('Edit settings', panel)
+
+    def test_the_dialog_and_the_chips_are_gone(self):
+        for gone in ('openSettingsModal', 'saveSettings', 'renderSettingsBar', 'renderSettingChips(',
+                     'deleteBlockHtml', "title: 'Settings'"):
+            self.assertNotIn(gone, self.js, gone)
+
+    def test_each_control_saves_through_its_own_route_and_nothing_reloads(self):
+        tab = self.js[self.js.index('// ── The Settings tab'):self.js.index('// ── Row + page actions')]
+        for route in ("api('format')", "api('format-strategy')", "jobApi('reschedule')", "jobApi('unschedule')",
+                      "jobApi('profile')", "api('default-profile')", "api('guide-listings')",
+                      "api('warnings')", "api('delete-at')"):
+            self.assertIn(route, tab, route)
+        self.assertNotIn('location.reload', tab)
+        self.assertIn("addEventListener('change', onSettingsChange)", tab)
+
+    def test_rows_are_the_shared_settings_row_with_a_tier_each(self):
+        self.assertIn('function settingRow(o)', self.util)
+        self.assertIn('function settingsTierBar(view, nAdv)', self.util)
+        tab = self.js[self.js.index('function renderSettingsTab()'):self.js.index('function syncTierBar()')]
+        self.assertNotIn('fieldRow(', tab)
+        for call in re.findall(r'settingRow\(\{(.*?)\}\)', tab, re.S):
+            self.assertRegex(call, r"tier: '(basic|advanced)'")
+
+    def test_basic_and_advanced_words_are_the_standards(self):
+        self.assertIn("'Basic settings'", self.util)
+        self.assertIn("'Advanced settings'", self.util)
+        self.assertIn('`The most common settings people change.', self.util)
+        self.assertIn("'All related settings.'", self.util)
+
+    def test_the_view_switch_and_the_tag_are_shared_parts(self):
+        settings_page = _read('templates/settings.html')
+        self.assertNotRegex(settings_page, r'(?m)^\.tierseg \{')
+        self.assertRegex(self.css, r'(?m)^\.tierseg \{')
+        badge = self.css[self.css.index('.tier-badge {'):]
+        badge = badge[:badge.index('}')]
+        self.assertIn('var(--purple-soft)', badge)
+        self.assertIn('uppercase', badge)
+        self.assertIn('.setlist[data-view="basic"] .frow[data-tier="advanced"]', self.css)
+
+    def test_a_link_to_settings_opens_the_tab_on_its_block(self):
+        for act in ("case 'settings': openSettings(", "case 'schedule': openSettings('check')"):
+            self.assertIn(act, self.js)
+        self.assertIn('if (settingsFocus) openSettings(settingsFocus);', self.js)
+
+    def test_customize_is_per_device_and_in_place_here(self):
+        init = self.js[self.js.index('const sectionLayout = initSectionLayout({'):]
+        init = init[:init.index('});')]
+        self.assertIn('perDevice: true', init)
+        self.assertIn("barBefore: byId('gd-sections')", init)
+        self.assertIn('{{ m.customize_btn(', self.tpl)
+        self.assertIn('{{ customize_btn() }}', _read('templates/sports_game_check.html'))
+        fn = self.util[self.util.index('function initSectionLayout('):self.util.index('// ── Delete-recording confirm body')]
+        self.assertIn('`${saveUrl}_phone`', fn)
+        self.assertIn('@media (min-width: 961px)', fn)
+        self.assertIn('@media (max-width: 960px)', fn)
+        for words in ('This arranges your desktop view. Your mobile view keeps its own layout.',
+                      'This arranges your mobile view. Your desktop view keeps its own layout.',
+                      'Reset to default', 'Done'):
+            self.assertIn(words, fn)
+
+    def test_the_other_pages_keep_their_one_layout_and_dialog(self):
+        for page in ('static/js/channel-detail.js', 'static/js/account-detail.js',
+                     'static/js/rule-detail.js', 'static/js/sports.js'):
+            self.assertNotIn('perDevice', _read(page), page)
+
+    def test_the_route_stamps_the_view_and_the_phone_layout(self):
+        t = make_test_app()
+        try:
+            from app.database import UserPref
+            acc = make_account()
+            grp = make_group(name='Pref group', members=[make_channel(acc, name='One')])
+            db.session.add(UserPref(key='group_detail_settings_view', value=json.dumps('advanced')))
+            db.session.add(UserPref(key='group_detail_sections_both_phone',
+                                    value=json.dumps({'order': ['channels', 'stats', 'check', 'format'], 'hidden': ['format']})))
+            db.session.commit()
+            body = t.client.get(f'/channel-groups/{grp.id}').get_data(as_text=True)
+            self.assertIn('id="gd-settings" data-view="advanced"', body)
+            self.assertIn('settingsView: "advanced"', body)
+            self.assertIn('sectionPrefPhone: {"hidden": ["format"], "order": ["channels", "stats", "check", "format"]}', body)
+        finally:
+            t.cleanup()
 
 
 if __name__ == '__main__':

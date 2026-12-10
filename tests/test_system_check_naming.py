@@ -137,7 +137,7 @@ class OtherSurfacesTests(unittest.TestCase):
         lead = body[body.index('class="page-lede"'):]
         lead = lead[:lead.index('</p>')]
         self.assertIn(SYSTEM_CHECK_SENTENCE, lead)
-        dates = body[body.index('class="gd-tab-dates"'):]
+        dates = body[body.index('class="set-foot"'):]
         dates = dates[:dates.index('</p>')]
         self.assertIn('Made by ChannelBin', dates)
         self.assertNotIn('Created', dates)

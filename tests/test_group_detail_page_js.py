@@ -98,8 +98,9 @@ def _observe():
                            disabled=[plain_chs[2].id])
         # Status starts off (it repeats Score, dev/changelog/1968); these pages are a person's
         # who turned it on, so the status cell's notes can be read.
-        from app.database import UserPref
+        from app.database import RecordingProfile, UserPref
         from app.routes.channel_groups import GROUP_DETAIL_COLUMNS, GROUP_DETAIL_COLUMNS_OFF
+        db.session.add(RecordingProfile(name='Padded', pre_padding_minutes=5, post_padding_minutes=30))
         db.session.add(UserPref(key='group_detail_columns_check', value=json.dumps({
             'order': list(GROUP_DETAIL_COLUMNS['check']),
             'hidden': [k for k in GROUP_DETAIL_COLUMNS_OFF if k != 'status']})))
@@ -452,8 +453,8 @@ class OneRowPerChannelTests(unittest.TestCase):
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')
 @unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
 class GroupPageStateTests(unittest.TestCase):
-    """The Settings dialog's Save, the "not monitored" note, the guide button and the
-    selection count (dev/docs/BUGS.md 2026-12-07; dev/changelog/1928, 1931, 1932)."""
+    """The Settings tab's schedule, the "not monitored" note, the guide button and the
+    selection count (dev/docs/BUGS.md 2026-12-07; dev/changelog/1928, 1931, 1932, 1969)."""
 
     @classmethod
     def setUpClass(cls):
@@ -466,9 +467,10 @@ class GroupPageStateTests(unittest.TestCase):
         self.assertEqual(o['errors'], [])
         return o['posts']
 
-    def test_saving_settings_with_nothing_changed_does_not_post_the_schedule(self):
+    def test_opening_settings_and_changing_nothing_does_not_post_the_schedule(self):
         """Every Save re-posted /reschedule, which resumes a paused check, is refused while
-        the check runs and puts a skipped run back."""
+        the check runs and puts a skipped run back. The tab saves on change, so mounting the
+        schedule's fields must not read as one."""
         self.assertEqual(self.obs['settings_untouched']['save']['mode'], 'recur')
         posts = self._posts('settings_untouched', 'save')
         self.assertEqual([p['url'] for p in posts if 'schedule' in p['url']], [])
@@ -479,6 +481,7 @@ class GroupPageStateTests(unittest.TestCase):
         sent = [p for p in posts if p['url'].endswith('/reschedule')]
         self.assertEqual([p['url'] for p in sent], [f'/api/channel-tests/on-demand/{job}/reschedule'])
         self.assertTrue(sent[0]['body']['recurring'])
+        self.assertTrue(self.obs['settings_other_day']['save']['changed'])
 
     def test_the_not_monitored_note_is_on_the_rows_the_banner_counts(self):
         """The banner counted the rows with Recording on that no recurring check covers,
@@ -528,6 +531,148 @@ class GroupPageStateTests(unittest.TestCase):
         self.assertTrue(o['clear_shown'])
         sent = [p for p in o['posts'] if p['url'].endswith('/test-selected')]
         self.assertEqual([p['body']['channel_ids'] for p in sent], [[self.meta['fold']['ids']['zed']]])
+
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class SettingsTabTests(unittest.TestCase):
+    """A group's Settings tab (design/standard.md 4.14, dev/changelog/1969): one list, Basic
+    and Advanced at its top, a band per subject, each control saved the moment it changes.
+    It replaced a dialog whose Save posted every block at once and reloaded the page."""
+
+    @classmethod
+    def setUpClass(cls):
+        got = _observe()
+        cls.obs, cls.meta = got['obs'], got['meta']
+
+    def _o(self, scenario):
+        o = self.obs['settings_tab'][scenario]
+        self.assertNotIn('threw', o)
+        self.assertEqual(o['errors'], [])
+        return o
+
+    def test_settings_opens_the_tab_not_a_dialog(self):
+        o = self._o('view')
+        self.assertEqual(o['tab'], 'Settings')
+        self.assertTrue(o['panel_shown'])
+        self.assertEqual(o['dialogs_opened'], 0)
+
+    def test_basic_shows_the_common_settings_and_says_how_many_more(self):
+        o = self._o('view')
+        self.assertEqual(o['view'], 'basic')
+        # When is the schedule's own row, there while a schedule is set.
+        self.assertEqual(o['basic_rows'], ['Format strategy', 'Schedule', 'When', 'Default recording profile'])
+        self.assertEqual(o['note'], 'The most common settings people change. 7 more are in Advanced.')
+        blocks = {b[0]: b for b in o['blocks']}
+        self.assertEqual(list(blocks), ['format', 'check', 'recording', 'guide', 'warnings', 'delete'])
+        self.assertEqual(blocks['check'][3], '1 of 2')
+        # Counted once the Format band's rows are drawn, which is after the rest.
+        self.assertEqual(blocks['format'][3], '1 setting')
+        self.assertEqual([b[1] for b in o['blocks']],
+                         ['basic', 'basic', 'basic', 'advanced', 'advanced', 'advanced'])
+
+    def test_advanced_adds_every_row_in_place_each_tagged(self):
+        o = self._o('view')
+        self.assertEqual(o['view_after'], 'advanced')
+        self.assertEqual(o['advanced_rows'], [
+            'Format strategy', 'Schedule', 'When', 'Test profile', 'Default recording profile',
+            'Guide listings from', 'Warn about mismatched EPG data', 'Warn about mixed video formats',
+            'Warn when no member matches the group format', 'Warn about members no health check covers',
+            'Delete this group on a date'])
+        self.assertEqual(o['note_after'], 'All related settings.')
+        self.assertEqual(o['tags'], ['Test profile', 'Guide listings from', 'Warn about mismatched EPG data',
+                                     'Warn about mixed video formats',
+                                     'Warn when no member matches the group format',
+                                     'Warn about members no health check covers',
+                                     'Delete this group on a date', 'Delete on'])
+
+    def test_opening_advanced_is_kept_for_this_page(self):
+        posts = self._o('view')['posts']
+        self.assertEqual([(p['url'], p['body']) for p in posts],
+                         [('/api/user-prefs/group_detail_settings_view', {'value': 'advanced'})])
+
+    def test_a_warning_switch_saves_at_once(self):
+        gid = self.meta['sched']['group_id']
+        self.assertEqual([(p['url'], p['body']) for p in self._o('warning')['posts']],
+                         [(f'/api/channel-groups/{gid}/warnings', {'warnings': {'epg': False}})])
+
+    def test_a_refused_save_puts_the_control_back_and_says_why(self):
+        o = self._o('rec_profile')
+        self.assertTrue(o['present'])
+        self.assertEqual(o['after_refusal'], '')
+        self.assertIn('That recording profile no longer exists', o['toast'])
+
+    def test_a_link_to_an_advanced_block_opens_advanced_on_it_without_keeping_it(self):
+        o = self._o('delete_focus')
+        self.assertEqual(o['view'], 'advanced')
+        self.assertEqual(o['lit'], ['delete'])
+        self.assertFalse(any('settings_view' in p['url'] and p['body'] == {'value': 'advanced'}
+                             for p in o['posts']))
+
+    def test_a_refused_none_puts_the_saved_schedule_back(self):
+        """Choosing None while the check runs is refused; the picker must not go on reading
+        None over a schedule that is still saved."""
+        o = self._o('refused_none')
+        job = self.meta['sched']['job_id']
+        self.assertEqual([p['url'] for p in o['posts']], [f'/api/channel-tests/on-demand/{job}/unschedule'])
+        self.assertEqual(o['mode'], 'recur')
+        self.assertTrue(o['when_shown'])
+
+    def test_a_delete_date_waits_for_its_date(self):
+        o = self._o('delete_focus')
+        self.assertTrue(o['date_row_shown'])
+        self.assertTrue(o['waiting'])
+        self.assertFalse(any('delete-at' in p['url'] for p in o['posts']))
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class CustomizePerDeviceTests(unittest.TestCase):
+    """Customize this page arranges the cards in place, and a desktop and a phone each keep
+    their own layout (design/standard.md 4.4, dev/changelog/1969)."""
+
+    @classmethod
+    def setUpClass(cls):
+        got = _observe()
+        cls.obs = got['obs']
+
+    def _o(self, key):
+        o = self.obs[key]['arrange']
+        self.assertNotIn('threw', o)
+        self.assertEqual(o['errors'], [])
+        return o
+
+    def test_the_bar_says_which_view_it_arranges(self):
+        self.assertEqual(self._o('customize_desktop')['bar'],
+                         'This arranges your desktop view. Your mobile view keeps its own layout.')
+        self.assertEqual(self._o('customize_phone')['bar'],
+                         'This arranges your mobile view. Your desktop view keeps its own layout.')
+
+    def test_every_card_gets_its_tools_and_the_bar_its_two_buttons(self):
+        o = self._o('customize_desktop')
+        self.assertEqual(o['tools'], ['Big numbers', 'Channels', 'Health check', 'Format'])
+        self.assertEqual(o['buttons'], ['Reset to default', 'Done'])
+
+    def test_a_card_redrawn_whole_keeps_its_tools(self):
+        """The big numbers are rewritten whole on every list redraw, strip and all."""
+        o = self._o('customize_desktop')
+        self.assertEqual(o['tools_after_redraw'], o['tools'])
+
+    def test_a_hidden_card_is_named_in_the_bar_to_bring_back(self):
+        self.assertEqual(self._o('customize_desktop')['hidden_list'], ['Format'])
+
+    def test_each_device_saves_its_own_layout(self):
+        desk = [p['url'] for p in self._o('customize_desktop')['posts']]
+        phone = [p['url'] for p in self._o('customize_phone')['posts']]
+        self.assertEqual(desk, ['/api/user-prefs/group_detail_sections_both'])
+        self.assertEqual(phone, ['/api/user-prefs/group_detail_sections_both_phone'])
+        self.assertEqual(self._o('customize_phone')['posts'][0]['body']['value']['hidden'], ['format'])
+
+    def test_done_takes_the_bar_and_the_tools_away(self):
+        o = self._o('customize_desktop')
+        self.assertFalse(o['bar_after'])
+        self.assertEqual(o['tools_after'], 0)
 
 
 if __name__ == '__main__':
