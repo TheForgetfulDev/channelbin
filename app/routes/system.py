@@ -2,7 +2,7 @@ import os
 import threading
 import time
 
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, jsonify, redirect, render_template, request, url_for
 
 from ..config import load_config
 from ..config_backup import get_backup_dir
@@ -167,7 +167,8 @@ def _system_stats_dict():
 
     disk_complete = None
     same_drive = True
-    if mc.get('enabled') and mc.get('destination'):
+    move_dest = mc.get('destination') if mc.get('enabled') else None
+    if move_dest:
         dest = mc['destination']
         # Probed unconditionally rather than behind os.path.exists(dest), which is the
         # error-swallowing predicate app/fs_utils.py exists to replace: a stale mount
@@ -188,6 +189,10 @@ def _system_stats_dict():
         'disk_dvr': disk_dvr,
         'disk_complete': disk_complete if not same_drive else None,
         'same_drive': same_drive,
+        # A folder that could not be read, named, so a reader can say so instead of keeping
+        # the last numbers or taking a missing second disk for "the same drive".
+        'disk_dvr_unread': dvr_dir if disk_dvr is None else None,
+        'disk_complete_unread': move_dest if move_dest and disk_complete is None else None,
     }
     with _last_stats_lock:
         _last_stats.update(at=time.monotonic(), value=stats)
@@ -231,6 +236,13 @@ def maintenance():
         backup_enabled=backup_cfg.get('enabled', True),
         is_docker=bool(os.environ.get('CHANNELBIN_DOCKER')),
     )
+
+
+@system_bp.route('/system')
+def system_page():
+    """The System page opens on its first tab. Each tab keeps the address it had as a page of
+    its own (templates/_system_tabs.html, dev/changelog/1965)."""
+    return redirect(url_for('system.readiness_page'))
 
 
 @system_bp.route('/readiness')

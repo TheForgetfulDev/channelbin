@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_about %}
 {% import "_macros.html" as m %}
-{% block title %}Scheduled Jobs - ChannelBin{% endblock %}
+{% from "_system_tabs.html" import system_head with context %}
+{% block title %}Jobs - ChannelBin{% endblock %}
 
-{#  Scheduled jobs (dev/changelog/446).
+{#  Scheduled jobs (dev/changelog/446), the System page's Jobs tab since dev/changelog/1965.
 
     Converted against the generic components - DESIGN.md 3.2 (.tbl inside a
     .card, wrapped in .table-scroll, opted into the .tbl-cards phone reflow -
@@ -70,10 +70,7 @@
 </style>
 
 {% set head_extra %}<span class="sub" id="jb-count">{{ jobs | length }} job{{ '' if jobs | length == 1 else 's' }}</span>{% endset %}
-{% call m.page_head('Scheduled Jobs', extra=head_extra) %}
-  {% call page_about('Scheduled Jobs') %}Everything the scheduler will do on its own, read from its live state rather
-    than from a stored list - so what is here is what will run.{% endcall %}
-{% endcall %}
+{% call system_head('jobs', extra=head_extra) %}{% endcall %}
 
 {# The one region static/js/jobs.js swaps for a fresh render (dev/changelog/1164). It holds
    the empty state too, so a page that opened with no jobs picks up the first one. #}
@@ -90,7 +87,7 @@
   <span><span class="jb-dot green"></span> Nothing nearby</span>
 </div>
 <div class="card">
-  <div class="card-head"><h2>Jobs <span class="cnt">{{ jobs | length }}</span></h2></div>
+  <div class="card-head"><h2>{{ m.icon_tile('nav-jobs', 'violet') }}Jobs <span class="cnt">{{ jobs | length }}</span></h2></div>
   <div class="card-body table-scroll">
     <table class="tbl tbl-cards">
       <thead>

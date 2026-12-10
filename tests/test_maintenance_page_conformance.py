@@ -47,16 +47,15 @@ class MaintenancePageConformanceTests(unittest.TestCase):
     def test_the_page_renders(self):
         self.assertEqual(self.client.get('/maintenance').status_code, 200)
 
-    def test_page_has_exactly_one_h1_and_it_names_the_page(self):
-        """DESIGN.md 3.10, and 16.1's ruling that the page is called Maintenance.
-
-        The mockup's own h1 still read "System" - stale from before round 2 settled
-        the name - so the page title and the nav label agreeing is a real claim
-        rather than a formality.
+    def test_page_has_exactly_one_h1_and_the_tab_names_the_page(self):
+        """DESIGN.md 3.10, and 16.1's ruling that the page is called Maintenance. It is the
+        System page's Maintenance tab since dev/changelog/1965, so the heading is System and
+        the chosen tab, like the nav label, says Maintenance.
         """
         h1s = re.findall(r'<h1[^>]*>(.*?)</h1>', self.html, re.S)
-        self.assertEqual(len(h1s), 1)
-        self.assertIn('Maintenance', h1s[0])
+        self.assertEqual(h1s, ['System'])
+        self.assertIn('<a class="tab active" href="/maintenance" aria-current="page">Maintenance</a>',
+                      self.html)
 
     def test_the_cards_render_in_the_approved_order(self):
         """DESIGN.md 16.1: Storage, Index, Backup, Service, plus two later cards.

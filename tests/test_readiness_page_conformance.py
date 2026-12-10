@@ -38,7 +38,8 @@ class ReadinessPageConformanceTests(unittest.TestCase):
         has been read."""
         h1s = re.findall(r'<h1[^>]*>(.*?)</h1>', self.html, re.S)
         self.assertEqual(len(h1s), 1)
-        self.assertRegex(h1s[0], r'^Readiness check <span class="badge [^"]*" id="rd-head-pill"')
+        # The System page's Readiness tab (dev/changelog/1965): the heading is the page's.
+        self.assertRegex(h1s[0], r'^System <span class="badge [^"]*" id="rd-head-pill"')
 
     def test_the_first_paint_is_the_nothing_active_state(self):
         """Server-rendered initial state must equal the nothing-active state - JS may

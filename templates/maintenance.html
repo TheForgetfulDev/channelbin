@@ -1,5 +1,6 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_head, page_about %}
+{% from "_macros.html" import icon_tile %}
+{% from "_system_tabs.html" import system_head with context %}
 {% block title %}Maintenance - ChannelBin{% endblock %}
 
 {% block content %}
@@ -37,6 +38,9 @@
    masked the desktop bug rather than avoiding it. `maintenance.js` emits this
    class on the disk row; the two must change together. */
 .mrow.stacked { display: block; }
+/* A card reached by its address (the System page's disk tiles open #m-storage) lands under
+   the sticky top bar, not beneath it. */
+.card[id^="m-"] { scroll-margin-top: calc(var(--sticky-top) + 12px); }
 
 /* Support bundle card. The warning sits in its own `.mrow`, which is a flex
    container, so it needs an explicit full-width basis or it would shrink to its
@@ -117,12 +121,9 @@
 }
 </style>
 
-{# No back link: Maintenance is a sidebar destination of its own, so "<- Settings" pointed
-   sideways rather than back the way you came (DESIGN.md 4 / 16.1, dev/changelog/1277). #}
-{% call page_head('Maintenance') %}
-  {% call page_about('Maintenance') %}Backups, the support bundle, service control, the search indexes and
-    disk usage.{% endcall %}
-{% endcall %}
+{# No back link: Maintenance is a tab of the System page, reached from the System menu
+   (DESIGN.md 4 / 16.1, dev/changelog/1277, dev/changelog/1965). #}
+{% call system_head('maintenance') %}{% endcall %}
 
 {# Card order is DESIGN.md 16.1, settled at desktop round 2: Storage, Index,
    Backup, Service - the two you read first, then the two you act on. The
@@ -138,7 +139,7 @@
 
 <div class="card" id="m-storage">
   <div class="card-head">
-    <h2>Storage</h2>
+    <h2>{{ icon_tile('disk', 'teal') }}Storage</h2>
     <div class="card-head-actions">
       <button class="btn btn-sm" id="btn-refresh-storage">Refresh</button>
     </div>
@@ -149,14 +150,14 @@
 </div>
 
 <div class="card" id="m-tools">
-  <div class="card-head"><h2>External tools</h2></div>
+  <div class="card-head"><h2>{{ icon_tile('tools', 'teal') }}External tools</h2></div>
   <div class="card-body">
     <div id="tools-content"><div class="mrow"><span class="grow">Loading...</span></div></div>
   </div>
 </div>
 
 <div class="card" id="m-index">
-  <div class="card-head"><h2>Search index</h2></div>
+  <div class="card-head"><h2>{{ icon_tile('search', 'teal') }}Search index</h2></div>
   <div class="card-body">
     <div id="search-index-rows"><div class="mrow"><span class="grow">Loading...</span></div></div>
     <div class="mrow">
@@ -172,7 +173,7 @@
    /api/epg-manager/scan, the same rows as the Search index card above. The result itself
    is the EPG Manager page. #}
 <div class="card" id="m-epg">
-  <div class="card-head"><h2>EPG similarity scan</h2></div>
+  <div class="card-head"><h2>{{ icon_tile('nav-epg-manager', 'teal') }}EPG similarity scan</h2></div>
   <div class="card-body">
     <div id="epg-scan-card"><div class="mrow"><span class="grow">Loading...</span></div></div>
     <div class="mrow">
@@ -186,7 +187,7 @@
 
 <div class="card" id="m-backup">
   <div class="card-head">
-    <h2>Backup &amp; Restore</h2>
+    <h2>{{ icon_tile('backup', 'teal') }}Backup &amp; Restore</h2>
     <div class="card-head-actions">
       <span class="fl-default" id="backup-schedule-label"></span>
       <button class="btn btn-sm" id="btn-backup-now">Back up now</button>
@@ -211,7 +212,7 @@
 </div>
 
 <div class="card" id="m-bundle">
-  <div class="card-head"><h2>Support bundle</h2></div>
+  <div class="card-head"><h2>{{ icon_tile('support-bundle', 'teal') }}Support bundle</h2></div>
   <div class="card-body">
     <div class="mrow">
       <div class="notice notice-warn bundle-warning">ChannelBin makes every effort to
@@ -241,7 +242,7 @@
 </div>
 
 <div class="card" id="m-service">
-  <div class="card-head"><h2>Service control</h2></div>
+  <div class="card-head"><h2>{{ icon_tile('restart', 'teal') }}Service control</h2></div>
   <div class="card-body">
     <div class="mrow">
       {% if is_docker %}

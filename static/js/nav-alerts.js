@@ -7,7 +7,7 @@
                                          _unread_alert_summary). The Alerts page calls it
                                          with just the counts, so they move on a click.
      window.__applyIndicators(activity)  the recordings and jobs chips and their lists.
-     window.__applyStats(stats)          the box chip and its list.
+     window.__applyStats(stats)          the box chip, its list and the System page's numbers.
    Each chip exists twice (the desktop top bar and the phone's), so every write selects by
    class and reaches both. The open list is the one .pop-panel, rebuilt from the last payload
    whenever a poll changes what it would show, and never otherwise: its rows are links, and
@@ -290,10 +290,68 @@
     if (openKind === 'rec' || openKind === 'jobs') render();
   };
 
+  // The System page's number row (templates/_system_tabs.html), from the same reading as the
+  // chip, so a phone has the numbers its top bar does not show (design/standard.md §5.3).
+  // The line under a number stays short enough for a phone's tile; a disk's path, when there
+  // are two, is its label, and its tooltip names it too. Every reading is drawn each time,
+  // a missing one as a dash that says why, never left showing the last numbers.
+  const sysRow = () => document.querySelector('[data-sysnums]');
+  function sysNum(key, value, sub, cls, label = null, tip = null) {
+    const tile = sysRow().querySelector(`[data-sysnum="${key}"]`);
+    if (!tile) return;
+    tile.querySelector('.m-v').textContent = value;
+    tile.querySelector('.m-s').textContent = sub;
+    if (label !== null) tile.querySelector('.m-k').textContent = label;
+    if (tip !== null) tile.setAttribute('data-tip', tip);
+    tile.classList.toggle('warn', cls === 'v-warn');
+    tile.classList.toggle('bad', cls === 'v-bad');
+  }
+  const LIMITS = 'Amber at 70%, red at 85%.';
+  const DISK_LIMITS = 'Amber at 80% used, red at 90%.';
+  function sysDisk(key, what, disk, unread, label) {
+    if (disk) {
+      sysNum(key, fmtGb(disk.free_gb), `${disk.percent_used}% used`, tone(disk.percent_used, 80, 90), label,
+        `${what}: ${disk.path}\n${fmtGb(disk.free_gb)} free, ${disk.percent_used}% used.\n${DISK_LIMITS}`);
+    } else {
+      sysNum(key, '-', 'Could not read', 'v-bad', label,
+        `${what}${unread ? `: ${unread}` : ''}\nThe folder could not be read: a mount that has gone away, or no permission. Maintenance's Storage card says more.`);
+    }
+  }
+  function applySysNums(d) {
+    if (!sysRow()) return;
+    const cpu = d.cpu_percent !== null && d.cpu_percent !== undefined;
+    sysNum('cpu', cpu ? `${d.cpu_percent.toFixed(0)}%` : '-', cpu ? 'Right now' : 'Not measured',
+      cpu ? tone(d.cpu_percent, 70, 85) : '', null,
+      cpu ? `Read every few seconds.\n${LIMITS}` : 'This box cannot be measured: the psutil package is missing.');
+    sysNum('memory', d.memory ? `${d.memory.percent.toFixed(0)}%` : '-',
+      d.memory ? `${d.memory.used_gb} of ${d.memory.total_gb} GB` : 'Not measured',
+      d.memory ? tone(d.memory.percent, 70, 85) : '', null,
+      d.memory ? `${d.memory.used_gb} GB of ${d.memory.total_gb} GB in use, read every few seconds.\n${LIMITS}`
+        : 'This box cannot be measured: the psutil package is missing.');
+    // Two folders on two drives each get a tile named by its path; one drive is "Disk free".
+    const two = !!(d.disk_complete || d.disk_complete_unread);
+    sysDisk('disk', 'Where recordings are written', d.disk_dvr, d.disk_dvr_unread,
+      two && d.disk_dvr ? d.disk_dvr.path : (two ? d.disk_dvr_unread || 'Disk free' : 'Disk free'));
+    const second = sysRow().querySelector('[data-sysnum="disk2"]');
+    if (second) second.hidden = !two;
+    if (two) {
+      sysDisk('disk2', 'Where finished recordings are moved to', d.disk_complete, d.disk_complete_unread,
+        d.disk_complete ? d.disk_complete.path : d.disk_complete_unread);
+    }
+  }
+  // A disk tile opens Maintenance's Storage card; CPU and memory have no page about them.
+  const bindSysRow = () => bindNavClicks(sysRow(), (e) => {
+    const tile = e.target.closest('.mtile[data-href]');
+    return tile ? tile.dataset.href : null;
+  });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindSysRow);
+  else bindSysRow();
+
   // ---------- The box's numbers ----------
   window.__applyStats = (d) => {
     if (!d) return;
     stats = d;
+    applySysNums(d);
     if (d.cpu_percent !== null && d.cpu_percent !== undefined) {
       const cls = tone(d.cpu_percent, 70, 85);
       document.querySelectorAll('.chip-stats').forEach((el) => {

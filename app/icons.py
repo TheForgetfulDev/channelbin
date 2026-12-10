@@ -120,6 +120,15 @@ ICONS = {
     'pip': 'picture-in-picture-bottom-right',
     'swap-pictures': 'swap-vertical-variant',
     'category': 'folder-outline',
+
+    # The System page's numbers and Maintenance's card headings.
+    'cpu': 'chip',
+    'memory': 'memory',
+    'disk': 'harddisk',
+    'version': 'tag-outline',
+    'tools': 'tools',
+    'backup': 'backup-restore',
+    'support-bundle': 'zip-box-outline',
 }
 
 

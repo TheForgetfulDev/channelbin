@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_head %}
+{% from "_system_tabs.html" import system_head with context %}
 {% block title %}Logs - ChannelBin{% endblock %}
 
 {# The log region fills the viewport and the page itself does not scroll
@@ -7,7 +7,7 @@
    page's content - hence a body class rather than main_class. #}
 {% block body_class %}on-logs{% endblock %}
 
-{#  Log viewer (dev/changelog/447).
+{#  Log viewer (dev/changelog/447), the System page's Logs tab since dev/changelog/1965.
 
     DESIGN.md section 16 governs this page: 16.1 settles the fixed box and
     rule-plus-tint severity, 16.5 items 4 and 5 settle the phone treatment (the
@@ -48,6 +48,9 @@ body.on-logs .main {
   padding-bottom: 10px;
 }
 .logs-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* The box is what this tab is for: the filter bar's own top margin is the gap under the
+   System tabs, not both. */
+.logs-page > .tabs { margin-bottom: 0; }
 
 /* ══════════════════════════════════════════════════════════════════════════
    THE FILTER TOOLBAR
@@ -176,11 +179,20 @@ body.on-logs .main {
   .log-box { font-size: var(--fs-sm); }
   .btn-tobottom { right: 12px; bottom: 12px; }
 }
+/* A phone held sideways: on a 390px-tall screen the header, the System tabs and the filter
+   bar left the fixed box 8px (dev/changelog/1965). Here the page scrolls instead, and the box
+   is a screen of its own under them, between the two bars once scrolled to. */
+@media (max-width: 960px) and (max-height: 500px) {
+  body.on-logs .shell { height: auto; }
+  body.on-logs .main { overflow: visible; padding-bottom: calc(var(--shell-bottom) + 8px); }
+  .logs-page { flex: none; }
+  .log-wrap { flex: none; height: calc(100dvh - var(--topnav-h) - var(--shell-bottom) - 16px); }
+}
 </style>
 
 <div class="logs-page">
   {% set head_extra %}{%- if log_path %} <span class="sub" data-tip="Every line below is tailed from this file.">{{ log_path }}</span>{% endif %}{% endset %}
-  {% call page_head('Logs', extra=head_extra) %}
+  {% call system_head('logs', extra=head_extra) %}
       {# Server-rendered as the state before any JS has run, per the rule that
          initial markup must equal "nothing active" - logs.js moves it to Live
          once the stream is actually open. #}

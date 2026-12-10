@@ -1,0 +1,61 @@
+{#- The System page (design/standard.md §5.1, dev/changelog/1965): Readiness, Jobs, Logs and
+    Maintenance as the tabs of one page. Each tab is its own page at its own address, and the
+    tabs are links: each page's live updating (the log stream, the jobs refresh, the readiness
+    re-reads, the index and backup polls) runs only while its tab is the page on screen, and
+    an old bookmark lands on its tab. The System menu still lists all four, beside Alerts and
+    Settings, which are pages of their own.
+
+    Import it `with context`: the number row reads app_version. -#}
+{% from "_macros.html" import page_head, page_about, icon_tile %}
+
+{#- `tab` is the key of the tab on screen. `extra` sits beside the title, as page_head()'s does:
+    the open tab's own mark (Readiness' state, the log file, the job count). The caller's
+    block holds the open tab's buttons; About follows them. -#}
+{% macro system_head(tab, extra=none) -%}
+{%- set acts = caller() if caller is defined else '' -%}
+{% call page_head('System', extra=extra, lede='How this box is doing, what it will do on its own, and the tools to look after it.') %}
+  {{ acts }}
+  {% call page_about('System') %}
+    <p><b>Readiness</b> says whether this install can do what you would want it to: record,
+      convert, sync and notify. Anything it cannot do says why and what would fix it. The
+      checks that cost a process, a provider connection or a real message wait until you run
+      them.</p>
+    <p><b>Jobs</b> is everything the scheduler will do on its own, read from its live state,
+      so what is listed is what will run.</p>
+    <p><b>Logs</b> is the app's log file, live. Filter it by where a line came from, how
+      serious it is, or its words.</p>
+    <p><b>Maintenance</b> holds backups, the support bundle, restarting the service, the
+      search indexes and disk use.</p>
+    <p>The numbers under the tabs are this box's, read every few seconds, on every tab but Logs,
+      whose log box takes the room. On a desktop the top bar shows them too.</p>
+  {% endcall %}
+{% endcall %}
+<nav class="tabs" aria-label="System">
+  {%- for key, label, endpoint in [('readiness', 'Readiness', 'system.readiness_page'),
+                                   ('jobs', 'Jobs', 'jobs.jobs_page'),
+                                   ('logs', 'Logs', 'logs.logs_page'),
+                                   ('maintenance', 'Maintenance', 'system.maintenance')] %}
+  <a class="tab{% if key == tab %} active{% endif %}" href="{{ url_for(endpoint) }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}
+    {%- if key == 'readiness' %}
+    {#- Written by base.html's applyReadiness(), the one writer of the sidebar's Readiness
+        counts, from the same numbers: blocked in red, degraded in amber. -#}
+    <span class="count nav-count-ready-bad" style="display:none"></span><span class="count nav-count-ready-warn" style="display:none"></span>
+    {%- endif %}</a>
+  {%- endfor %}
+</nav>
+{#- The box's numbers (design/standard.md §5.3: a phone's only place for them). Filled by
+    nav-alerts.js::__applyStats from the nav-status poll the top bar's chip already reads, so
+    they have one writer and no poll of their own. Logs leaves them out: its log box is the
+    page and fills the screen. Each line under a number is short enough for a phone's tile;
+    the tooltip says the rest. -#}
+{%- if tab != 'logs' %}
+{%- set storage = url_for('system.maintenance') ~ '#m-storage' %}
+<div class="stat-row row-4" data-sysnums>
+  <div class="mtile" data-sysnum="cpu" data-tip="Read every few seconds.&#10;Amber at 70%, red at 85%.">{{ icon_tile('cpu', 'teal') }}<div class="m-k">CPU</div><div class="m-v">-</div><div class="m-s">Right now</div></div>
+  <div class="mtile" data-sysnum="memory" data-tip="Read every few seconds.&#10;Amber at 70%, red at 85%.">{{ icon_tile('memory', 'teal') }}<div class="m-k">Memory</div><div class="m-v">-</div><div class="m-s">-</div></div>
+  <div class="mtile" data-sysnum="disk" data-href="{{ storage }}" data-tip="Where recordings are written.&#10;Amber at 80% used, red at 90%.">{{ icon_tile('disk', 'teal') }}<div class="m-k">Disk free</div><div class="m-v">-</div><div class="m-s">-</div></div>
+  <div class="mtile" data-sysnum="disk2" data-href="{{ storage }}" data-tip="Where finished recordings are moved to.&#10;Amber at 80% used, red at 90%." hidden>{{ icon_tile('disk', 'teal') }}<div class="m-k">Disk free</div><div class="m-v">-</div><div class="m-s">-</div></div>
+  <div class="mtile" data-sysnum="version" data-tip="The version of ChannelBin running on this box.">{{ icon_tile('version', 'teal') }}<div class="m-k">Version</div><div class="m-v">v{{ app_version }}</div><div class="m-s">Running now</div></div>
+</div>
+{%- endif %}
+{%- endmacro %}
