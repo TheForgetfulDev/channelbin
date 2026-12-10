@@ -103,8 +103,8 @@ class IptvOutputScriptTests(FeedCase):
         self.assertEqual(self.obs['saved_field_shows_what_was_saved'], '5')
 
     def test_a_recent_plays_chip_swaps_its_card_and_moves_the_address(self):
-        self.assertEqual(self.obs['chip_fetch'], ['GET /iptv-output?plays=refused'])
-        self.assertEqual(self.obs['chip_address'], '/iptv-output?plays=refused')
+        self.assertEqual(self.obs['chip_fetch'], ['GET /iptv-output?tab=activity&plays=refused'])
+        self.assertEqual(self.obs['chip_address'], '/iptv-output?tab=activity&plays=refused')
 
     def test_stop_asks_then_posts(self):
         self.assertEqual(self.obs['stop_asks'], 'Stop this play?')

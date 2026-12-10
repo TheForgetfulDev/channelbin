@@ -238,7 +238,7 @@ class LoginRouteTests(_LoginCase):
         resp = self.client.get(f'/api/iptv-output/logins/{self.login.id}/password')
         self.assertEqual(resp.get_json()['password'], FRIEND_PASS)
         page = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('<h2>Logins <span class="cnt">2</span></h2>', page)
+        self.assertIn('Logins <span class="cnt">2</span></h2>', page)
         self.assertIn(FRIEND, page)
         self.assertNotIn(FRIEND_PASS, page)
 
@@ -377,7 +377,8 @@ class StartWrapperTests(_LoginCase):
         feed.flush_play_log()
         page = self.client.get('/iptv-output').get_data(as_text=True)
         recent = page[page.index('id="of-recent"'):]
-        self.assertIn(f'Login {FRIEND}', recent)
+        # The login has a column of its own (design/standard.md, the Activity tab).
+        self.assertIn(f'<td>{FRIEND}</td>', recent)
 
 
 def _stand_in_screens(case):
@@ -655,7 +656,7 @@ class LineupPageTests(_LineupCase):
         self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
         self.set_lineup([self.fid_alpha, self.fid_beta])
         page = self.client.get('/iptv-output').get_data(as_text=True)
-        logins = page[page.index('id="of-logins"'):page.index('id="of-watching"')]
+        logins = page[page.index('id="of-logins"'):page.index('<div data-tab-panel="pip"')]
         self.assertIn('1 channel<', logins)
         self.assertIn('1 more picked, not on the output now', logins)
         self.assertIn('data-act="login-channels"', logins)
@@ -830,12 +831,12 @@ class LineupExceptPageTests(_ExceptCase):
         self.switch(feed.KIND_CHANNEL, self.alpha.id, False)     # off the output, still a row
         self.set_except([self.fid_alpha, self.fid_beta, 999_998])
         page = self.client.get('/iptv-output').get_data(as_text=True)
-        logins = page[page.index('id="of-logins"'):page.index('id="of-watching"')]
+        logins = page[page.index('id="of-logins"'):page.index('<div data-tab-panel="pip"')]
         self.assertIn('>Everything but 2<', logins)
         self.assertNotIn('not on the output now', logins)
         self.set_except([999_998])                               # only a row since deleted
         page = self.client.get('/iptv-output').get_data(as_text=True)
-        logins = page[page.index('id="of-logins"'):page.index('id="of-watching"')]
+        logins = page[page.index('id="of-logins"'):page.index('<div data-tab-panel="pip"')]
         self.assertIn('>Everything<', logins)
 
 
@@ -959,13 +960,13 @@ class LeagueDialogTests(_LeagueCase):
     def test_the_logins_card_counts_a_league_left_out_as_one(self):
         self.set_except([self.pick, self.fid_beta])
         page = self.client.get('/iptv-output').get_data(as_text=True)
-        logins = page[page.index('id="of-logins"'):page.index('id="of-watching"')]
+        logins = page[page.index('id="of-logins"'):page.index('<div data-tab-panel="pip"')]
         self.assertIn('>Everything but 2<', logins)
 
     def test_the_logins_card_does_not_call_a_number_with_no_game_a_missing_pick(self):
         self.set_lineup([self.pick, self.fid_beta])
         page = self.client.get('/iptv-output').get_data(as_text=True)
-        logins = page[page.index('id="of-logins"'):page.index('id="of-watching"')]
+        logins = page[page.index('id="of-logins"'):page.index('<div data-tab-panel="pip"')]
         self.assertNotIn('not on the output now', logins)
 
 
@@ -1258,7 +1259,7 @@ class AccountsChangeTests(_AccountsCase):
 class AccountsPageTests(_AccountsCase):
     def logins_card(self):
         page = self.client.get('/iptv-output').get_data(as_text=True)
-        return page[page.index('id="of-logins"'):page.index('id="of-watching"')]
+        return page[page.index('id="of-logins"'):page.index('<div data-tab-panel="pip"')]
 
     def test_the_card_names_its_accounts_or_the_outputs(self):
         self.assertIn('Same as the output', self.logins_card())

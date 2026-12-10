@@ -1,4 +1,5 @@
-/* The IPTV Output page (templates/iptv_output.html, mockup 53, dev/changelog/1526).
+/* The IPTV Output page (templates/iptv_output.html, design/standard.md; first built from mockup
+   53, dev/changelog/1526). Its tabs are panels of one page, each its own address (?tab=).
 
    Every action posts, then the page's regions are swapped for the server's fresh render
    (swapFromServer), so the template stays the one renderer. What the swap would lose is held
@@ -10,16 +11,18 @@
    own included, and the Connect card shows the one picked at its top (dev/changelog/1781).
 
    Three sizes of swap. Turning the output on or off, the first login and the mode change which cards
-   exist, so they take everything. A switch or a stopped play takes the cards but not Settings,
+   exist, so they take every panel. A switch or a stopped play takes the cards but not Settings,
    and a saved number takes only the state bar, so a number being typed in another settings
    row is never replaced by the save of the one before it. */
 (() => {
-  const ALL = ['#of-state', '#of-sections'];
-  const CARDS = ['#of-state', '#of-connect', '#of-logins', '#of-watching', '#of-pip', '#of-channels', '#of-recent', '#of-accounts'];
+  const ALL = ['#of-state', '#of-panels'];
+  const CARDS = ['#of-state', '#of-stats', '#of-recent-short', '#of-watching', '#of-logins-short', '#of-accounts',
+    '#of-connect', '#of-logins', '#of-pip', '#of-watching-all', '#of-recent'];
   const STATE_ONLY = ['#of-state'];
   // What moves on its own. The settings rows are left out of the timer, so a number being typed
   // is never replaced under the person.
-  const LIVE = ['#of-state', '#of-logins', '#of-watching', '#of-recent', '#of-accounts'];
+  const LIVE = ['#of-state', '#of-stats', '#of-recent-short', '#of-watching', '#of-logins-short', '#of-accounts',
+    '#of-logins', '#of-watching-all', '#of-recent'];
   const LIVE_MS = 15 * 1000;
   const FIELD_URL = '/api/settings/field';
 
@@ -50,7 +53,19 @@
     $$('#of-connect [data-conn-login]').forEach((el) => { el.hidden = el.dataset.connLogin !== view.login; });
   }
 
-  const applyView = () => { applyTab(); applyLogin(); };
+  // What a swap blew away besides the Connect card's pick: the Settings tab's Basic and Advanced
+  // bar, the Customize strip on each card, and the tab strip's counts (the strip itself is never
+  // swapped, so its wiring stays).
+  function afterSwap(doc) {
+    drawTierBar();
+    if (sectionLayout) sectionLayout.redraw();
+    if (!doc) return;
+    $$('#of-tabs .tab').forEach((tab, i) => {
+      const fresh = $$('#of-tabs .tab', doc)[i];
+      if (fresh) tab.innerHTML = fresh.innerHTML;
+    });
+  }
+  const applyView = (doc) => { applyTab(); applyLogin(); afterSwap(doc); };
 
   /* ---- Swapping ---------------------------------------------------------------------------
      One after another: a timed swap fetched before an action's must never land after it and
@@ -130,6 +145,19 @@
     await post(FIELD_URL, { path: 'integrations.output_feed.enabled', value: to === 'on' });
     await refresh();
     if (to === 'on') showToast('The IPTV output is on.');
+    return true;
+  }
+
+  // The Settings tab's first row: the same as Turn on in the banner, and Turn off asks first.
+  async function powerSwitch(input) {
+    const to = input.checked ? 'on' : 'off';
+    let done = false;
+    try {
+      done = await setPower(to);
+    } catch (err) {
+      fail(err);
+    }
+    if (!done) input.checked = !input.checked;
   }
 
   async function setAccount(input) {
@@ -194,8 +222,13 @@
     }
     const mode = path.endsWith('.mode');
     try {
-      await post(FIELD_URL, { path, value });
+      const d = await post(FIELD_URL, { path, value });
       if (!box) el.value = value;
+      const row = el.closest('.frow');
+      if (row && typeof d.changed_from_default === 'boolean') {
+        if (d.changed_from_default) row.dataset.changed = 'true';
+        else delete row.dataset.changed;
+      }
       await refresh(mode ? ALL : STATE_ONLY);
       if (mode) {
         const said = {
@@ -318,7 +351,7 @@
       <label class="check-row"><input type="checkbox" id="of-l-direct"${checked(editing && tr.dataset.direct)}> <span>Plays straight from your IPTV provider at home
         <span class="text-muted">In redirect and mixed mode its IPTV player is sent to your provider's own stream, which hands it your provider login. Only for your own players. On the public port it always plays through ChannelBin.</span></span></label>
       <label class="check-row"><input type="checkbox" id="of-l-whole"${checked(editing && tr.dataset.whole)}> <span>Tell its IPTV player the whole reason a play is refused
-        <span class="text-muted">The reason can name your pages, settings and folders. Off, its player is told only what kind of refusal it was, and the whole reason is still under Recent plays. On the public port it is always told only the kind.</span></span></label>`;
+        <span class="text-muted">The reason can name your pages, settings and folders. Off, its player is told only what kind of refusal it was, and the whole reason is still on the Activity tab. On the public port it is always told only the kind.</span></span></label>`;
     const overlay = buildModal({
       title: editing ? `Change ${tr.dataset.name}'s login` : 'Add a login',
       body,
@@ -356,7 +389,7 @@
   }
 
   async function setLoginOn(input) {
-    const tr = input.closest('tr');
+    const tr = input.closest('[data-login]');
     const on = input.checked;
     try {
       const d = await post(`/api/iptv-output/logins/${tr.dataset.login}`, { enabled: on });
@@ -375,7 +408,7 @@
     const ok = await confirmModal({
       title: `Delete ${tr.dataset.name}'s login?`,
       message: `The username ${tr.dataset.user} stops working, and its IPTV player is refused the next time it asks for anything.`,
-      consequence: `Its lines in Recent plays stay.${tr.dataset.arranged ? ' The names, categories and orders arranged for it alone go.' : ''}${n ? ` ${players(n)} watching on it right now ${n === 1 ? 'is' : 'are'} cut.` : ''}${last ?' It is the last login, so the IPTV output is turned off too.' : ''} To stop it for a while instead, turn it off.`,
+      consequence: `Its plays on the Activity tab stay.${tr.dataset.arranged ? ' The names, categories and orders arranged for it alone go.' : ''}${n ? ` ${players(n)} watching on it right now ${n === 1 ? 'is' : 'are'} cut.` : ''}${last ?' It is the last login, so the IPTV output is turned off too.' : ''} To stop it for a while instead, turn it off.`,
       confirmLabel: 'Delete',
       danger: true,
     });
@@ -388,8 +421,8 @@
   }
 
   async function revealLogin(btn) {
-    const tr = btn.closest('tr');
-    const value = $('[data-secret-text]', tr);
+    const tr = btn.closest('[data-login]');
+    const value = $('[data-secret-text]', btn.closest('.of-pw'));
     const shown = btn.dataset.shown === '1';
     if (value.dataset.masked === undefined) value.dataset.masked = value.textContent;
     value.textContent = shown ? value.dataset.masked : await loginPassword(tr);
@@ -509,7 +542,7 @@
       + `<span>${escHtml(a.name)}${a.on_output ? '' : ' <span class="text-muted">Not one of the output\'s accounts</span>'}</span></label>`;
     const body = `<div>
       <label class="fp-radio"><input type="radio" name="of-la-mode" value="output"${d.own ? '' : ' checked'}> The IPTV output's accounts
-        <span class="text-muted">The ones switched on in the Accounts card, and whatever that list becomes later.</span></label>
+        <span class="text-muted">The ones switched on under Accounts it plays from, on the Overview, and whatever that list becomes later.</span></label>
       <label class="fp-radio"><input type="radio" name="of-la-mode" value="pick"${d.own ? ' checked' : ''}> Only the accounts I pick
         <span class="text-muted">These take the place of the output's list for this login, so one the output leaves out can be picked here. Its IPTV player does not list picture-in-picture channels: their pictures are shared by everyone watching and come from the output's accounts.</span></label>
       <div class="of-la-pick"${d.own ? '' : ' hidden'}>${d.accounts.map(rowHtml).join('') || '<p class="card-note">There are no accounts yet.</p>'}</div>
@@ -570,17 +603,18 @@
     else if (act === 'pip-clear') guarded(pipClear)(t.closest('tr'));
     else if (act === 'pip-remove') guarded(pipRemove)(t.closest('tr'));
     else if (act === 'login-add') openLoginForm(null);
-    else if (act === 'login-edit') openLoginForm(t.closest('tr'));
-    else if (act === 'login-delete') guarded(deleteLogin)(t.closest('tr'));
+    else if (act === 'login-edit') openLoginForm(t.closest('[data-login]'));
+    else if (act === 'login-delete') guarded(deleteLogin)(t.closest('[data-login]'));
     else if (act === 'login-reveal') guarded(revealLogin)(t);
-    else if (act === 'login-copy') guarded(copyLogin)(t.closest('tr'));
-    else if (act === 'login-channels') guarded(chooseChannels)(t.closest('tr'));
-    else if (act === 'login-accounts') guarded(chooseAccounts)(t.closest('tr'));
+    else if (act === 'login-copy') guarded(copyLogin)(t.closest('[data-login]'));
+    else if (act === 'login-channels') guarded(chooseChannels)(t.closest('[data-login]'));
+    else if (act === 'login-accounts') guarded(chooseAccounts)(t.closest('[data-login]'));
     else if (act === 'lockout-clear') guarded(clearLockout)(t);
   });
   document.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.dataset.act === 'account') setAccount(t);
+    if (t.dataset.act === 'power-switch') powerSwitch(t);
+    else if (t.dataset.act === 'account') setAccount(t);
     else if (t.dataset.act === 'held') setHeld(t);
     else if (t.dataset.act === 'pip-twin') pipTwin(t);
     else if (t.dataset.act === 'login-on') setLoginOn(t);
@@ -599,6 +633,60 @@
     window.history.replaceState(null, '', link.href);
     swap(['#of-recent']).catch(() => window.location.reload());
   });
+  /* ---- Basic and Advanced on the Settings tab (design/standard.md 4.14) ------------------- */
+  function drawTierBar() {
+    const card = $('#of-settings');
+    const bar = $('#of-tierbar');
+    if (!card || !bar) return;
+    const nAdv = $$('.frow[data-tier="advanced"]', card).length;
+    bar.outerHTML = settingsTierBar(card.dataset.view, nAdv).replace('class="set-note"', 'class="set-note" id="of-tierbar"');
+  }
+  document.addEventListener('click', (e) => {
+    const tier = e.target.closest('#of-settings [data-tier-set]');
+    if (!tier) return;
+    const card = $('#of-settings');
+    card.dataset.view = tier.dataset.tierSet === 'advanced' ? 'advanced' : 'basic';
+    drawTierBar();
+    jsonFetch(`/api/user-prefs/${card.dataset.tierPref}`, { method: 'POST', body: JSON.stringify({ value: card.dataset.view }) })
+      .catch(() => showToast('Could not keep that view for next time.', { type: 'error' }));
+  });
+
+  /* ---- The tabs and Customize this page (design/standard.md 4.4, 4.5) --------------------- */
+  const VIEW = window.IPTV_OUTPUT || null;
+  const FIRST_TAB = 'overview';
+  const sectionLayout = VIEW ? initSectionLayout({
+    config: { sections: VIEW.sections, sectionCols: VIEW.sectionCols, sectionPref: VIEW.sectionPref,
+      sectionPrefPhone: VIEW.sectionPrefPhone },
+    saveUrl: `/api/user-prefs/${VIEW.sectionsPrefKey}`,
+    names: VIEW.sectionNames,
+    perDevice: true,
+    barBefore: document.getElementById('of-customize-slot'),
+  }) : null;
+  const tabStrip = document.getElementById('of-tabs');
+  initTabs(tabStrip, {
+    param: 'tab',
+    onSelect: (id) => {
+      $$('[data-tab-panel]').forEach((p) => { p.hidden = p.dataset.tabPanel !== id; });
+      // Customize arranges the Overview's cards, so it shows on that tab alone.
+      const cust = document.getElementById('of-customize');
+      if (cust) cust.hidden = id !== FIRST_TAB;
+      if (id !== FIRST_TAB && sectionLayout) sectionLayout.close();
+    },
+  });
+  // A card's link to another tab (a card's foot, the header's On chip) chooses it in place.
+  document.addEventListener('click', (e) => {
+    const go = e.target.closest('[data-tab-go]');
+    if (!go || wantsNewTab(e) || !tabStrip || !tabStrip.tabsSelect) return;
+    e.preventDefault();
+    tabStrip.tabsSelect(go.dataset.tabGo, false);
+    window.scrollTo(0, 0);
+  });
+  // A big number opens what it counts.
+  bindNavClicks(document, (e) => {
+    const tile = e.target.closest('.mtile[data-href]');
+    return tile ? tile.dataset.href : null;
+  });
+
   setInterval(liveTick, LIVE_MS);
   document.addEventListener('visibilitychange', liveTick);
   applyView();

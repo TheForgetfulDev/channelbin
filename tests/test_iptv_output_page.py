@@ -32,7 +32,7 @@ SECRET = 'sofa-remote-42'
 def _region(html: str, element_id: str) -> str:
     """The markup of one card, from its id to the next card's."""
     start = html.index(f'id="{element_id}"')
-    nxt = re.search(r'<div class="card[^"]*" id="of-', html[start + 1:])
+    nxt = re.search(r'<(?:div|section) class="card[^"]*" id="of-', html[start + 1:])
     return html[start:start + 1 + nxt.start()] if nxt else html[start:]
 
 
@@ -58,26 +58,30 @@ class _PageCase(_Case):
 
 
 class PageStateTests(_PageCase):
-    def test_on_shows_every_card_and_the_action_bar(self):
+    def test_on_shows_every_card_and_its_numbers(self):
         html = self.page()
         self.assertIn('data-state="on"', html)
-        self.assertIn('3 channels on the output.', html)
-        self.assertIn('Nobody is watching.', html)
-        for card in ('of-connect', 'of-watching', 'of-channels', 'of-recent', 'of-accounts',
-                     'of-settings'):
+        self.assertIn('Channels on the output</div><div class="m-v">3</div>', html)
+        self.assertIn('Nobody is watching', html)
+        for card in ('of-stats', 'of-recent-short', 'of-watching', 'of-logins-short', 'of-accounts',
+                     'of-connect', 'of-logins', 'of-pip', 'of-watching-all', 'of-recent', 'of-settings'):
             self.assertIn(f'id="{card}"', html)
-        self.assertNotIn(' inert', _region(html, 'of-channels').split('>')[0])
+        self.assertNotIn(' inert', html[html.index('id="of-stats"'):].split('>')[0])
+        # On is a chip in the header that opens the Settings tab, where it is turned off.
+        self.assertRegex(html, r'<a class="badge b-done tip-plain of-power" href="/iptv-output\?tab=settings" data-tab-go="settings"')
+        self.assertNotIn('data-act="power" data-to="off"', html)
 
     def test_off_is_a_banner_and_what_is_offered_goes_inert(self):
         self.t.sandbox_config(_cfg(password=SECRET, enabled=False))
         html = self.page()
         self.assertIn('The IPTV output is off', html)
         self.assertIn('data-act="power" data-to="on"', html)
-        self.assertNotIn('id="of-watching"', html)
+        self.assertNotIn('id="of-watching-all"', html)
+        self.assertIn('Nobody can watch while the IPTV output is off.', _region(html, 'of-watching'))
         self.assertIn('Channels it will offer', html)
         self.assertIn(' inert', _region(html, 'of-accounts').split('>')[0])
         # What it will offer can be arranged before anything reads it (16.10).
-        self.assertNotIn(' inert', _region(html, 'of-channels').split('>')[0])
+        self.assertNotIn(' inert', html[html.index('id="of-stats"'):].split('>')[0])
         # The logins can still be changed while the output is off.
         self.assertNotIn(' inert', _region(html, 'of-logins').split('>')[0])
         self.assertNotIn(' inert', _region(html, 'of-settings'))
@@ -92,19 +96,21 @@ class PageStateTests(_PageCase):
         self.assertIn('<button class="btn btn-primary" data-act="login-add">Add a login</button>', html)
         self.assertIn('id="of-logins"', html)
         self.assertNotIn('id="of-connect"', html)
-        self.assertNotIn('id="of-recent"', html)
+        # Its plays stay listed after the last login is deleted (deleteLogin's promise).
+        self.assertIn('id="of-recent"', html)
 
     def test_redirect_mode_says_what_it_cannot_see_and_offers_the_held_connections(self):
         self.t.sandbox_config(_cfg(password=SECRET, mode='redirect'))
         html = self.page()
-        self.assertIn('In redirect mode ChannelBin cannot see who is watching.', html)
+        self.assertIn('In redirect mode ChannelBin cannot see who is watching a channel sent '
+                      'straight to your provider.', _region(html, 'of-watching'))
         accounts = _region(html, 'of-accounts')
         self.assertIn('Recordings leave alone', accounts)
         self.assertIn('>The only one</option>', accounts)
         self.assertNotIn('Nothing records from this account', accounts)
         self.t.sandbox_config(_cfg(password=SECRET, mode='redirect', held_seats={str(self.account.id): 1}))
         self.assertEqual(_region(self.page(), 'of-accounts').count('Nothing records from this account'), 1)
-        self.assertNotIn('Current streams', accounts)
+        self.assertNotIn(' playing</span>', accounts)
         self.assertNotIn('IPTV players at once', _region(html, 'of-settings'))
 
     def test_the_menu_has_the_page_first_under_output(self):
@@ -236,7 +242,7 @@ class AddressNoticeHideTests(_PageCase):
         self.hide(view.ADDRESS_NOTICE_VERSION)
         connect = self.lan_page()
         self.assertNotIn("ChannelBin's address is not set.", connect)
-        self.assertEqual(connect.count('The address is the one this page was opened on'), 2)
+        self.assertEqual(connect.count('The address is the one this page was opened on'), 1)
         self.assertIn(f'<span class="v" data-copy-value>{self.LAN}</span>', connect)
 
     def test_a_new_version_shows_it_again(self):
@@ -286,7 +292,7 @@ class ChannelRowTests(_PageCase):
         plays = items[group]['plays']
         self.assertEqual(plays['text'], 'The best of 1 channel it can play right now, of 1 in the group')
         self.assertEqual(plays['channel']['name'], 'Member')
-        self.assertIn('>3 channels in ', _region(self.page(), 'of-channels'))
+        self.assertIn('Channels on the output</div><div class="m-v">3</div>', self.page())
 
     def test_taking_a_row_off_is_stored_evented_and_drawn(self):
         fid = feed.feed_id_for_channel(self.alpha.id)
@@ -297,8 +303,8 @@ class ChannelRowTests(_PageCase):
         self.assertNotIn('Alpha', [s['name'] for s in self.streams()])
         html = self.page()
         self.assertEqual(self.items()['Alpha']['status'], 'off')
-        self.assertIn('<span class="sk">Hidden</span><span class="sv tip-plain" data-tip="Channels players do not get because their switch is off, or their category is hidden.">1 channel</span>', html)
-        self.assertIn('2 channels on the output.', html)
+        self.assertIn('1 category · 1 hidden</div>', html)
+        self.assertIn('Channels on the output</div><div class="m-v">2</div>', html)
         back = self.post(f'/api/iptv-output/rows/{fid}', {'on': True}).get_json()
         self.assertTrue(back['on'])
         self.assertIn('Alpha', [s['name'] for s in self.streams()])
@@ -331,7 +337,50 @@ class BlockedAccountTests(_PageCase):
             items = self.items()
         self.assertEqual(items['Alpha']['status'], 'problem')
         self.assertIn('Nothing to play: its account is blocked right now.', items['Alpha']['why'])
-        self.assertRegex(html, r'<span class="sk">Cannot play</span><span class="sv text-warning tip-plain"[^>]*>2 channels</span>')
+        self.assertIn('<div class="m-v">2</div><div class="m-s">2 can\'t play · 0 low score</div>', html)
+        self.assertRegex(html, r'<div class="mtile warn tip-plain"[^>]*>[^\n]*Needs attention')
+
+
+class NeedsAttentionTests(_PageCase):
+    """The Overview's fourth number (dev/changelog/1978): the channels a
+    player gets that cannot play right now, and those that would play from a channel whose
+    health score is in the failing band (health_bands.failing_threshold). No dev/docs/BUGS.md
+    entry: a feature."""
+
+    def test_a_channel_scoring_in_the_failing_band_needs_attention(self):
+        html = self.page()
+        self.assertIn('<div class="m-v">0</div><div class="m-s">Every channel can play</div>', html)
+        self.assertNotRegex(html, r'<div class="mtile warn')
+        type(self.alpha).query.filter_by(id=self.alpha.id).update({'health_score': 20.0})
+        db.session.commit()
+        html = self.page()
+        self.assertIn('<div class="m-v">1</div><div class="m-s">0 can\'t play · 1 low score</div>', html)
+        self.assertRegex(html, r'<div class="mtile warn tip-plain"[^>]*>[^\n]*Needs attention')
+
+    def test_a_channel_never_measured_or_above_the_band_is_not_low(self):
+        type(self.alpha).query.filter_by(id=self.alpha.id).update({'health_score': 50.0})
+        db.session.commit()
+        self.assertIn('<div class="m-s">Every channel can play</div>', self.page())
+        type(self.alpha).query.filter_by(id=self.alpha.id).update({'health_score': None})
+        db.session.commit()
+        self.assertIn('<div class="m-s">Every channel can play</div>', self.page())
+
+    def test_the_score_is_the_one_every_page_shows_with_its_manual_adjustment(self):
+        Channel = type(self.alpha)
+        Channel.query.filter_by(id=self.alpha.id).update({'health_score': 40.0, 'manual_health_adjustment': 30})
+        db.session.commit()
+        self.assertIn('<div class="m-s">Every channel can play</div>', self.page())
+        Channel.query.filter_by(id=self.alpha.id).update({'health_score': 70.0, 'manual_health_adjustment': -40})
+        db.session.commit()
+        self.assertIn('0 can\'t play · 1 low score</div>', self.page())
+
+    def test_a_channel_that_cannot_play_is_never_also_counted_low(self):
+        type(self.alpha).query.filter_by(id=self.alpha.id).update({'health_score': 5.0})
+        db.session.commit()
+        with mock.patch('app.channel_groups.blocked_account_ids_now',
+                        return_value=frozenset({self.account.id})):
+            html = self.page()
+        self.assertIn('2 can\'t play · 0 low score</div>', html)
 
 
 class WatchingTests(_PageCase):
@@ -345,11 +394,13 @@ class WatchingTests(_PageCase):
                                 stop_time=now + timedelta(minutes=80)))
         db.session.commit()
         self.session(feed.feed_id_for_channel(self.alpha.id))
-        watching = _region(self.page(), 'of-watching')
+        html = self.page()
+        watching = _region(html, 'of-watching-all')
         self.assertIn('192.168.1.23', watching)
         self.assertIn('Evening News', watching)
         self.assertNotIn('Later Show', watching)
-        self.assertIn('1 IPTV player watching.', self.page())
+        self.assertIn('192.168.1.23', _region(html, 'of-watching'))
+        self.assertIn('Watching now</div><div class="m-v">1</div>', html)
 
     def test_at_the_limit_the_page_says_the_next_one_is_refused(self):
         self.t.sandbox_config(_cfg(password=SECRET, max_viewers=1))
@@ -361,7 +412,7 @@ class WatchingTests(_PageCase):
         s = self.session(feed.feed_id_for_channel(self.alpha.id))
         s.failovers.append(('Alpha', 'Beta', feed.REASON_FFMPEG_EXITED))
         s.failovers.append(('Beta', 'Gamma', feed.REASON_CONNECT_TIMEOUT))
-        watching = _region(self.page(), 'of-watching')
+        watching = _region(self.page(), 'of-watching-all')
         self.assertIn('Moved to another channel 2 times', watching)
         self.assertIn('&#34;Alpha&#34; stopped delivering.', watching)
         self.assertIn('&#34;Beta&#34; sent nothing in time.', watching)
@@ -428,9 +479,9 @@ class WatchingTests(_PageCase):
 
     def test_a_play_on_less_reserve_than_set_says_so_while_it_plays(self):
         s = self.session(feed.feed_id_for_channel(self.alpha.id))
-        self.assertNotIn('went out sooner than', _region(self.page(), 'of-watching'))
+        self.assertNotIn('went out sooner than', _region(self.page(), 'of-watching-all'))
         s.ring.released_early = 5 * 1024 * 1024
-        watching = _region(self.page(), 'of-watching')
+        watching = _region(self.page(), 'of-watching-all')
         self.assertIn('5.0 MB went out sooner than', watching)
         self.assertIn('buffer was nearly full', watching)
 
@@ -455,8 +506,8 @@ class AccountTests(_PageCase):
         alpha = self.items()['Alpha']
         self.assertEqual(alpha['status'], 'unlisted')
         self.assertEqual(alpha['plays']['text'], 'Not on the output: its account is switched off under '
-                                                 'Accounts it may play from, on the IPTV Output page.')
-        self.assertIn('1 channel on the output.', html)
+                                                 'Accounts it plays from, on the IPTV Output page\'s Overview.')
+        self.assertIn('Channels on the output</div><div class="m-v">1</div>', html)
 
     def test_every_account_on_again_is_stored_as_the_empty_list(self):
         self.allow(self.account, False)

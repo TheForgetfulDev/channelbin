@@ -323,8 +323,7 @@ class HiddenCategoryTests(_SortCase):
         self.ok(f'/categories/{self.cat("News").id}/hidden', hidden=True)
         db.session.remove()
         page = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertRegex(page, r'<span class="sk">Hidden</span><span class="sv tip-plain"[^>]*>\d+ channels?</span>')
-        self.assertNotIn('>0 channels</span></div>\n        <div class="srow"><span class="sk">Cannot play', page)
+        self.assertRegex(page, r'Hidden: [1-9]\d* channels?, off the output')
         news = self.client.get(f'/iptv-output/arrange/{self.cat("News").id}').get_data(as_text=True)
         items = json.loads(news.split('id="ct-boot">')[1].split('</script>')[0])['items']
         self.assertTrue(items)

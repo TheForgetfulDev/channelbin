@@ -266,7 +266,7 @@ class LoginSwitchRouteTests(_TwoLogins):
 
     def test_the_page_draws_one_card_for_every_login_and_a_picker(self):
         html = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('<h2>Logins <span class="cnt">2</span></h2>', html)
+        self.assertIn('Logins <span class="cnt">2</span></h2>', html)
         self.assertNotIn('Logins for other users', html)
         self.assertIn('id="of-conn-login"', html)
         self.assertIn(f'data-conn-login="{self.kim.id}"', html)

@@ -193,26 +193,45 @@ def _status(rows: list, lead_view: dict) -> tuple:
                              else STATUS_WORDS[STATUS_UNLISTED][2])
 
 
-def channel_counts(rows: list, facts: dict) -> dict:
+def _low_score(group: list, failing_below) -> bool:
+    """Whether an item a player gets would play from a channel whose health score is under
+    `failing_below` (health_bands.failing_threshold()): the channel itself, or the member a
+    group would pick right now (FeedRow.plays). The score is the one every page shows, the
+    manual adjustment included (channel_groups.effective_score). A channel never measured has
+    no score and is not low."""
+    from .channel_groups import effective_score
+    if failing_below is None:
+        return False
+    for row in group:
+        ch = row.plays if row.offered else None
+        if ch is not None and ch.health_score is not None and effective_score(ch) < failing_below:
+            return True
+    return False
+
+
+def channel_counts(rows: list, facts: dict, failing_below=None) -> dict:
     """What a list of catalog rows sends, counted as Channels on the IPTV output counts it
     (16.10), for its chips and line and for the IPTV Output page's summary alike: `listed`, the
     channel numbers a player lists (a league's numbers and a swapped copy each count), in
     `categories` (by id: two sent under one name are two), `by_search` of them in a category a
     search fills, and over the items a page shows as one
-    row, `all` of them, the `hidden` ones (Off the output or Category hidden) and the `problem` ones
-    (Cannot play). `facts` is {feed id: RowFacts.view()}."""
+    row, `all` of them, the `hidden` ones (Off the output or Category hidden), the `problem` ones
+    (Cannot play) and the `low_score` ones (sent and playable, from a channel scoring under
+    `failing_below`; never also counted as a problem). `facts` is {feed id: RowFacts.view()}."""
     items = {}
     for row in rows:
         # A search's channels share their category's one item, and each is a row of its own.
         own_row = not row.item_id or row.kind in output_feed.DYNAMIC_KINDS
         items.setdefault(('row', output_feed.lineup_key(row.feed_id)) if own_row else row.item_id, []).append(row)
     statuses = [_status(group, facts[group[0].feed_id])[0] for group in items.values()]
+    low_score = sum(1 for st, group in zip(statuses, items.values())
+                    if st == STATUS_IN and _low_score(group, failing_below))
     offered = [r for r in rows if r.offered]
     listed, categories = len(offered), len({r.category_id for r in offered})
     by_search = sum(1 for r in offered if r.kind in output_feed.DYNAMIC_KINDS)
     counts = {'all': len(statuses), 'listed': listed, 'categories': categories, 'by_search': by_search,
               'hidden': sum(1 for st in statuses if st in (STATUS_OFF, STATUS_CATHID)),
-              'problem': sum(1 for st in statuses if st == STATUS_PROBLEM)}
+              'problem': sum(1 for st in statuses if st == STATUS_PROBLEM), 'low_score': low_score}
     counts['words'] = {
         'listed': f"{counted(listed, 'channel')} in {counted(categories, 'category', 'categories')}",
         # A search's channels are counted apart from the TV Guide's and ChannelBin's own (17.14).

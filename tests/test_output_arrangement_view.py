@@ -124,8 +124,8 @@ class OutputCardTests(_Case):
         output_arrangement.set_hidden(self.news, True)
         db.session.remove()
         page = self.t.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('>1 channel in 1 category</span>', page)
-        self.assertIn('<span class="sk">Hidden</span><span class="sv tip-plain" data-tip="Channels players do not get because their switch is off, or their category is hidden.">2 channels</span>', page)
+        self.assertIn('Players get 1 channel in 1 category:', page)
+        self.assertIn('Hidden: 2 channels, off the output', page)
         self.assertEqual(self.ctx()['counts']['hidden'], 2)
 
     def test_a_picture_in_picture_channel_and_its_swapped_copy_count_once_on_both_pages(self):
@@ -138,7 +138,7 @@ class OutputCardTests(_Case):
         db.session.remove()
         page = self.t.client.get('/iptv-output').get_data(as_text=True)
         self.assertEqual(self.ctx()['counts']['hidden'], 2)
-        self.assertIn('<span class="sk">Hidden</span><span class="sv tip-plain" data-tip="Channels players do not get because their switch is off, or their category is hidden.">2 channels</span>', page)
+        self.assertIn('Hidden: 2 channels, off the output', page)
 
     def test_a_left_out_channel_in_a_hidden_category_is_not_counted_hidden(self):
         other = make_account('Other')
@@ -148,7 +148,7 @@ class OutputCardTests(_Case):
         db.session.remove()
         page = self.t.client.get('/iptv-output').get_data(as_text=True)
         self.assertEqual(self.ctx()['counts']['hidden'], 1)
-        self.assertIn('data-tip="Channels players do not get because their switch is off, or their category is hidden.">1 channel</span>', page)
+        self.assertIn('Hidden: 1 channel, off the output', page)
 
 
 if __name__ == '__main__':

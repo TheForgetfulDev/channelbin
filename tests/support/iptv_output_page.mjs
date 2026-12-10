@@ -286,7 +286,8 @@ mark = requests.length;
 intervals[0].fn();
 await wait(40);
 out.tick_fetches = since(mark);
-await click(d.querySelector('[data-act="power"]'));
+// Turned off from the Settings tab's first row, which asks first, as Turn off always has.
+await flip(d.querySelector('[data-act="power-switch"]'));
 out.power_asks = modal() ? modal().querySelector('.modal-body').textContent.trim() : '';
 mark = requests.length;
 intervals[0].fn();

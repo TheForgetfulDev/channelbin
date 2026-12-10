@@ -3590,7 +3590,8 @@ class MixedModeRouteTests(_Relay):
         html = unescape(self.client.get('/iptv-output').get_data(as_text=True))
         self.assertIn('In mixed mode channel groups, sports channels, Up next channels and every play on a login that does not play straight from your provider go through ChannelBin', html)
         self.assertIn('Recordings leave alone', html)
-        self.assertIn('Current streams', html)
+        # How many play from each account through ChannelBin, under its name on the Overview.
+        self.assertIn(' playing</span>', html)
         self.assertIn('<option value="mixed" selected>', html)
         dash = self.client.get('/').get_data(as_text=True)
         self.assertIn('REDIRECTED', dash)

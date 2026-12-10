@@ -1443,8 +1443,8 @@ class LeagueRowTests(_Case):
         self.assertIn('2 numbered sports channels that move together', card)
         # The card and the bar count what a player lists: both numbers and the team's channel.
         page = self.client.get('/iptv-output').get_data(as_text=True)
-        self.assertIn('Channels on the output <span class="cnt">3</span>', page)
-        self.assertIn('>3 channels on the output.', page)
+        self.assertIn('Channels on the output</div><div class="m-v">3</div>', page)
+        self.assertIn('<a class="tab" href="/iptv-output/arrange">Channels <span class="count">3</span></a>', page)
 
     def test_with_nothing_near_it_names_the_next_game_and_its_channel(self):
         e = self.event(BEARS, GULLS, self.now + timedelta(hours=6))

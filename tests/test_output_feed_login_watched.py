@@ -54,7 +54,7 @@ class _WatchedCase(FeedCase):
 
     def logins_card(self):
         page = self.client.get('/iptv-output').get_data(as_text=True)
-        return page[page.index('id="of-logins"'):page.index('id="of-watching"')]
+        return page[page.index('id="of-logins"'):page.index('<div data-tab-panel="pip"')]
 
 
 class WriteTests(_WatchedCase):
