@@ -442,6 +442,25 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
     const out = ACTS[t.dataset.act](t);
     if (!(out instanceof Promise)) apply();
   });
+  // A row's menu on a phone is the bottom sheet (design/standard.md 4.26), copied from the row's
+  // own .menu so the two never offer different actions; a pick runs on the row's own item.
+  // Capture phase, so util.js's handler does not open the dropdown as well.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.oa-catrow .row-menu [data-menu]');
+    if (!btn || !isPhone()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeMenus();
+    openMenuSheet(btn.parentElement.querySelector('.menu'), {
+      title: rowOf(btn).dataset.name,
+      onAct: (act, copy, original) => {
+        const t = original || copy;
+        if (!ACTS[act] || !rowOf(t)) return;
+        const out = ACTS[act](t);
+        if (!(out instanceof Promise)) apply();
+      },
+    });
+  }, true);
   // A click on a category's row outside its own controls opens its page, as a link would.
   bindNavClicks(document, (e) => {
     const row = e.target.closest('.oa-catrow .band-row[data-href]');

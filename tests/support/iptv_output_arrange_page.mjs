@@ -244,4 +244,20 @@ out.show_param = {
   rows: Array.from(d2.querySelectorAll('#oa-list .oa-catrow')).filter((r) => !r.hidden).map((r) => r.dataset.name),
 };
 
+/* On a phone a row's menu is the bottom sheet, and a pick in it acts on that row. */
+dom2.window.MOBILE_MQ = { matches: true, addEventListener() {}, removeEventListener() {} };
+const sportsRow = d2.querySelector('#oa-list .oa-catrow[data-name="Sports"]');
+sportsRow.querySelector('.row-menu [data-menu]').dispatchEvent(new dom2.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+await wait();
+const sheet = d2.querySelector('.modal .acct-sheet');
+out.phone_sheet = {
+  title: (d2.querySelector('.modal .modal-head h2') || { textContent: '' }).textContent.trim(),
+  items: sheet ? Array.from(sheet.querySelectorAll('.sheet-act')).map((b) => b.textContent.trim()) : [],
+  dropdown_open: !!d2.querySelector('.menu.open, .menu.show'),
+};
+const rename = sheet && Array.from(sheet.querySelectorAll('.sheet-act')).find((b) => b.textContent.trim() === 'Rename');
+if (rename) rename.dispatchEvent(new dom2.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+await wait();
+out.phone_sheet.after_pick = (d2.querySelector('.modal .modal-head h2') || { textContent: '' }).textContent.trim();
+
 console.log(JSON.stringify(out));

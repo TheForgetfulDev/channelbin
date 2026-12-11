@@ -105,6 +105,15 @@ class ArrangeScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['sports_by_name_desc'], ['Echo', 'Bravo'])
         self.assertEqual(self.obs['sorted_header'], 'name')
 
+    def test_a_rows_menu_on_a_phone_is_the_bottom_sheet(self):
+        """design/standard.md 4.26: on a phone a row's menu is the sheet, built from the row's own
+        menu, and a pick acts on that row (dev/docs/BUGS.md 2026-12-10 @ 07:08:21 PM, dev/changelog/1981)."""
+        sheet = self.obs['phone_sheet']
+        self.assertEqual(sheet['title'], 'Sports')
+        self.assertEqual(sheet['items'][:2], ['Open', 'Rename'])
+        self.assertFalse(sheet['dropdown_open'])
+        self.assertEqual(sheet['after_pick'], 'Rename Sports')
+
     def test_show_in_the_address_opens_the_page_on_its_chip(self):
         self.assertEqual(self.obs['show_param'], {'active': ['hidden'], 'rows': ['Sports', 'ChannelBin']})
 

@@ -104,7 +104,7 @@ _ORIGIN_TEXT = {
 #: What a category's row says it is, in a few words, ahead of its counts (design/standard.md 4.9).
 _ORIGIN_WORDS = {ORIGIN_SEARCH: 'Filled by a search', ORIGIN_MADE: 'Made by you', ORIGIN_CHANNELBIN: "ChannelBin's own",
                  ORIGIN_UNCATEGORIZED: 'Arrived with no category', ORIGIN_LEAGUE: "A league's channels",
-                 ORIGIN_PROVIDER: "From your IPTV provider", ORIGIN_NOBODY: 'No longer sent'}
+                 ORIGIN_PROVIDER: "From your IPTV provider", ORIGIN_NOBODY: 'Kept from before'}
 _ORIGIN_ICON = {ORIGIN_SEARCH: 'search', ORIGIN_MADE: 'layout', ORIGIN_CHANNELBIN: 'nav-iptv-output', ORIGIN_UNCATEGORIZED: 'channel',
                 ORIGIN_LEAGUE: 'nav-sports', ORIGIN_PROVIDER: 'channel', ORIGIN_NOBODY: 'channel'}
 

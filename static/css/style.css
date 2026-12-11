@@ -5288,6 +5288,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .of-conn { flex-wrap: wrap; gap: 4px 10px; }
   .of-conn .k { flex-basis: 100%; }
   .of-num, .of-sw { width: auto; }
+  /* A category's line on a phone wraps rather than losing its counts to "...". */
+  .oa-catrow .row-sub, .oa-catrow .row-sub > span { white-space: normal; }
+  .oa-for { white-space: nowrap; }
   /* A category's found channels on a phone: the cards take the card's width. */
   .oa-hits { padding: 0 0 10px; }
   .oa-hits > .card-note { padding: 0 14px; }
