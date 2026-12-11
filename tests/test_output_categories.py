@@ -277,6 +277,18 @@ class AProviderDropsACategoryTests(_CategoriesCase):
         self.assertEqual(self.boot(sport)['Charlie']['refiled'], 'Sports')
         self.assertNotIn('data-act="cat-forget"', page, 'something is still in it')
 
+    def test_several_no_longer_sent_are_one_notice(self):
+        """Several categories no provider sends are one notice naming them, so they never push
+        the list bar off the first screen (dev/changelog/1981); each row's badge keeps its own."""
+        Channel.query.filter(Channel.category_name == 'News').update({'category_name': 'Headlines'})
+        db.session.commit()
+        output_arrangement.reconcile()
+        page = self.page()
+        self.assertEqual(page.count('data-gone="'), 1)
+        self.assertIn('<strong>2 categories are no longer sent: News, Sport.</strong>', page)
+        self.assertEqual(page.count('>No longer sent</span>'), 2)
+        self.assertIn('<span>Kept from before</span>', page, 'the row line does not repeat its badge')
+
     def test_the_notice_never_says_players_see_one_they_are_not_sent(self):
         Channel.query.filter(Channel.name == 'Charlie').update({'on_output': False})
         db.session.commit()

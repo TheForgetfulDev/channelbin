@@ -46,9 +46,13 @@
     {% if unrecorded %}
     <div class="notice notice-warn"><div><strong>{{ unrecorded }} channel{{ ' has' if unrecorded == 1 else 's have' }} no place recorded on the output.</strong> Something that added {{ 'it' if unrecorded == 1 else 'them' }} did not record where {{ 'it goes' if unrecorded == 1 else 'they go' }}, which is a bug in ChannelBin. Until then {{ 'it is' if unrecorded == 1 else 'they are' }} listed at the end of the category {{ 'it arrives' if unrecorded == 1 else 'they arrive' }} in. Any change you save records {{ 'it' if unrecorded == 1 else 'them' }} too.</div><div class="notice-btns"><button class="btn btn-sm" data-act="record">Record {{ 'its place' if unrecorded == 1 else 'their places' }}</button></div></div>
     {% endif %}
-    {% for c in gone %}
+    {% if gone | length == 1 %}{% set c = gone[0] %}
     <div class="notice notice-warn" data-gone="{{ c.id }}"><div><strong>{{ c.gone_text }}</strong> Nothing moved: {% if c.sent %}what is in it stays in it, and players still see it as "{{ c.name }}".{% elif c.held %}what is in it stays in it, though none of it is on the output right now, so players are not sent it.{% else %}it is empty, and you can forget it from its menu.{% endif %}</div></div>
-    {% endfor %}
+    {% elif gone %}
+    {#- One notice for several, so they never push the list off the first screen; each row's
+        No longer sent badge says the rest in its tooltip. #}
+    <div class="notice notice-warn" data-gone="{{ gone | map(attribute='id') | join(' ') }}"><div><strong>{{ gone | length }} categories are no longer sent: {{ gone | map(attribute='name') | join(', ') }}.</strong> Your IPTV provider sends no category by those names, and no league is called that. Nothing moved: what is in each stays in it, players still see the ones with something on the output, and an empty one can be forgotten from its menu.</div></div>
+    {% endif %}
     {% if login_notice %}
     <div class="notice notice-info"><div><strong>Arranging for {{ who }}.</strong> {{ login_notice.msg }}</div>
       {%- if login_notice.has_own %}<div class="notice-btns">{% if login_notice.own_cat_order %}<button class="btn btn-sm" data-act="back-cats">Use Everyone's category order</button>{% endif %}<button class="btn btn-sm" data-act="back-all">Put everything back</button></div>{% endif %}</div>
