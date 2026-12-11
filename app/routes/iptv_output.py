@@ -72,13 +72,15 @@ def arrange_category_page(category_id):
     (16.10, dev/changelog/1867); `?login=<id>` as on the list. A category that is gone is a 404."""
     from ..output_arrangement_view import category_context
     from .recordings import read_section_pref
-    ctx = category_context(load_config(), category_id, request.args.get('login', type=int))
+    cfg = load_config()
+    ctx = category_context(cfg, category_id, request.args.get('login', type=int))
     if ctx is None:
         abort(404)
     pref = DYNAMIC_COLUMNS_PREF if ctx['category']['dynamic'] else CATEGORY_COLUMNS_PREF
     ctx['boot']['columns'] = read_section_pref(pref)
     ctx['boot']['columns_pref'] = pref
-    return render_template('iptv_output_category.html', **ctx)
+    return render_template('iptv_output_category.html', **ctx,
+                           **output_feed_view.head_context(cfg, ctx['sent_everyone']))
 
 
 def _login_of(data):

@@ -12,7 +12,7 @@ import { fakeLayout } from './jsdom_layout.mjs';
 const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const URL_ = fs.readFileSync(`${DIR}/url.txt`, 'utf8').trim();
-const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'iptv-output-category.js']
+const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'sort-menu.js', 'iptv-output-category.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
@@ -58,6 +58,14 @@ function open(phone, html = HTML) {
 
 const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
 const count = (hay, needle) => hay.split(needle).length - 1;
+// What one width shows of an element: the other width's parts taken out (.pc-only is a phone's,
+// .pc-desk a desktop's, design/standard.md 4.10).
+const shown = (el, phone) => {
+  if (!el) return '';
+  const c = el.cloneNode(true);
+  c.querySelectorAll(phone ? '.pc-desk, .menu' : '.pc-only').forEach((x) => x.remove());
+  return text(c);
+};
 const out = {};
 {
   const { d, errors } = open(false);
@@ -65,21 +73,21 @@ const out = {};
   const rows = Array.from(d.querySelectorAll('#ct-tbody tr'));
   out.heads = Array.from(d.querySelectorAll('#ct-thead th')).map((th) => th.textContent.trim());
   out.names = rows.map((r) => r.querySelector('.gd-c-name').querySelector('a, span').textContent.trim());
-  out.name_cells = rows.map((r) => text(r.querySelector('.gd-c-name')));
+  out.name_cells = rows.map((r) => shown(r.querySelector('.gd-c-name'), false));
   out.menus = rows.map((r) => Array.from(r.querySelectorAll('.menu .menu-item')).map((b) => b.textContent.trim()));
   out.count = text(d.getElementById('ct-count'));
-  out.cards_on_desktop = d.querySelectorAll('#ct-list .gm-card').length;
   out.has_check_card = !!d.getElementById('ct-check');
   out.has_bar_card = !!d.getElementById('ct-barcard');
 }
 {
   const { d, errors } = open(true);
   out.phone_errors = errors;
-  const cards = Array.from(d.querySelectorAll('#ct-list .gm-card'));
-  out.phone_cards = cards.map((c) => text(c.querySelector('.gm-name')));
-  out.phone_lines = cards.map((c) => text(c.querySelector('.gm-stats')));
-  out.phone_group_says = cards.map((c) => count(text(c), 'Channel group'));
-  out.phone_menus = cards.map((c) => Array.from(c.querySelectorAll('.menu .menu-item')).map((b) => b.textContent.trim()));
+  // The table's own rows are the cards: what a card shows is its .pc-* cells.
+  const cards = Array.from(d.querySelectorAll('#ct-tbody tr'));
+  out.phone_cards = cards.map((c) => text(c.querySelector('td.pc-main .row-name')));
+  out.phone_lines = cards.map((c) => text(c.querySelector('td.pc-main .row-sub.pc-only')));
+  out.phone_group_says = cards.map((c) => count(['td.pc-main', 'td.pc-chips'].map((q) => shown(c.querySelector(q), true)).join(' '), 'Channel group'));
+  out.phone_menus = cards.map((c) => Array.from(c.querySelectorAll('td.pc-menu .menu .menu-item')).map((b) => b.textContent.trim()));
 }
 {
   /* The check is running, so the page polls. A poll leaves, a change is saved and its refresh

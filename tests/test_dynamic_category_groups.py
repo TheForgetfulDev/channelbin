@@ -74,7 +74,7 @@ class SearchMatchTests(_GroupCase):
         dc.refresh([cat_id], DYNAMIC_TRIGGER_SYNC)
         self.assertIsNone(self.group_member(cat_id, self.hbo_id))
         html = self.client.get(f'/iptv-output/arrange/{cat_id}').get_data(as_text=True)
-        self.assertIn('Only the ones you add.', html)
+        self.assertIn('>Only the ones you add<', html)
         folded = self.make('Folded')
         self.assertIn('is listed as its group',
                       self.client.get(f'/iptv-output/arrange/{folded}').get_data(as_text=True))

@@ -2815,7 +2815,6 @@ body.customizing [data-section] { position: relative; outline: 2px dashed var(--
    popover triggers) are gone: one + Filter chip builds a chip per active filter
    instead, and it is the shared component, so it needs no rules here (DESIGN.md 3.11,
    dev/changelog/767). */
-.gd-bulkbar { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; padding: 8px 0 10px; }
 .gd-table { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 /* Headers may wrap: "HEALTH CHECK" held to one line is 30px wider than the 74px switch
    column under it, and that air was part of what pushed a three-member table past a 1440px
@@ -2834,7 +2833,6 @@ body.customizing [data-section] { position: relative; outline: 2px dashed var(--
 .gd-table td.gd-c-name { white-space: normal; min-width: 150px; }
 .gd-table td.gd-c-status .gd-sub { white-space: normal; }
 .gd-table tr.gd-row { cursor: pointer; }
-.gd-table tr.gd-row.no-profile { cursor: default; }
 .gd-table tr.gd-row:hover td { background: var(--bg2); }
 .gd-empty { padding: 1.4rem; text-align: center; color: var(--text-muted); }
 .gd-sub { font-size: var(--fs-xs); color: var(--text-faint); margin-top: 1px; }
@@ -2932,8 +2930,6 @@ th.gd-c-part { text-align: center; }
   /* Below the type scale's floor on purpose - the caption has to fit a 52x30px placeholder. */
   font-size: 8px; color: var(--text-faint); text-align: center;
 }
-.gd-c-acts { text-align: right; }
-.gd-rowacts { display: inline-flex; gap: 5px; }
 /* Disabled member: the row dims, the pill explaining why does not (DESIGN.md 14.4). */
 .gd-row.is-disabled .acct-dot { opacity: .4; }
 .gd-row.is-disabled .badge { opacity: 1; }
@@ -3089,25 +3085,9 @@ th.gd-c-part { text-align: center; }
 .gd-field-meta .opt-line strong { display: block; color: var(--text); }
 
 /* ══════════════════════════════════════════════════════════════════════════
-   THE MEMBER LIST AT PHONE WIDTH (dev/mockups/34-group-detail-mobile.html,
-   approved round 2.1; ported per DESIGN-channel-groups-model.md §17,
-   dev/changelog/758)
-
-   The desktop list is a nine-column table and cannot survive 375px; below 960 the
-   same rows draw as one card each. ONE module renders both - group-detail.js keys
-   off matchMedia and only the DRAWING differs, so the state, the filters, the
-   sorting and the write paths have exactly one implementation.
-
-   Nothing here is a second component set: the card holds the app's own .switch,
-   .badge, .btn, .chip, .toolbar, .statlist and .modal-panel (a bottom sheet at this
-   width for free). What is authored is the card itself, which the app has no
-   equivalent of.
+   A DETAIL PAGE'S STATUS ZONE ON A PHONE (from the member list at phone width,
+   dev/mockups/34-group-detail-mobile.html, dev/changelog/758).
    ══════════════════════════════════════════════════════════════════════════ */
-
-/* The IPTV output category page's phone regions (the group page's arrangement before
-   dev/changelog/1968), off by default so the server-rendered state at any width is the
-   "nothing active" one. */
-.gm-list, .gd-phonebar { display: none; }
 
 /* R5: on a phone the status bar and the group's own actions come BEFORE the warning
    banners. Measured at 375px with two banners firing, the bar started 1,022px down the
@@ -3121,106 +3101,8 @@ th.gd-c-part { text-align: center; }
   .gd-statezone { display: flex; flex-direction: column; }
   /* Equal `order` keeps source order, so the bar still precedes its own error line. */
   .gd-statezone > .gd-actionbar, .gd-statezone > .gd-action-error { order: -1; }
-
-  /* The IPTV output's category page (templates/iptv_output_category.html) still draws its phone
-     as cards and sheets, from the group page's arrangement before dev/changelog/1968, until its
-     own rebuild: the table and its bulk bar hide below 960, and its cards and chip row show. */
-  #ct-card .table-scroll,
-  #ct-card .gd-bulkbar,
-  .gd-phone-hide { display: none; }
-  .gd-phonebar { display: flex; }
-  .gm-list { display: flex; flex-direction: column; gap: 10px; }
 }
 
-/* The card and the sheets' own pieces, at every width: inert until a `.gm-list` is shown,
-   which the ≤960px block above does on a phone and the cards-for-room class below does in
-   a desktop window the table does not fit. */
-/* The card. A grid-free stack on purpose: nothing here depends on two containers
-   resolving a track to the same width, which is the defect class that slid the desktop
-   list's header labels off their columns (CLAUDE.md, the list-grid rule). */
-.gm-card {
-  background: var(--bg2); border: 1px solid var(--border-soft); border-left: none;
-  border-radius: var(--radius); padding: 10px 12px 10px calc(12px + var(--edge-w));
-  position: relative; overflow: hidden;
-  /* The status band, copied in shape from .grp-item and the recordings rows - a
-     3px inset bar clipped by this card's own overflow:hidden, so it follows the
-     rounded corner instead of fading out partway around it like a real border-left
-     of mismatched width does (measured, dev/changelog/878). Same data-health
-     attribute and the same five tokens those two use, because a third spelling of
-     one convention is how they drift. */
-}
-.gm-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--edge-w); background: var(--border-soft); }
-.gm-card[data-health="st-ok"]::before   { background: var(--ok); }
-.gm-card[data-health="st-warn"]::before { background: var(--warn); }
-.gm-card[data-health="st-bad"]::before  { background: var(--bad); }
-.gm-card[data-health="st-run"]::before  { background: var(--accent); }
-.gm-card[data-health="st-none"]::before { background: var(--text-faint); }
-/* Selection repaints the other three edges only - the left one carries status, and a
-   selected card still has to say whether its feed is passing. */
-.gm-card.sel {
-  background: var(--accent-soft);
-  border-top-color: var(--accent); border-right-color: var(--accent); border-bottom-color: var(--accent);
-}
-/* Only the system group, whose membership is computed and which therefore has no
-   participation switches to explain itself with (DECIDED 3). */
-.gm-card.is-disabled { opacity: .4; }
-.gm-card.is-disabled .gm-name { text-decoration: line-through; }
-
-.gm-top { display: flex; align-items: flex-start; gap: 9px; }
-/* DESIGN.md 9.4: the name takes the full line and wraps, never truncated. min-width:0
-   on the flex child is what actually lets it wrap instead of forcing the row wider
-   than the phone. */
-.gm-headline { flex: 1; min-width: 0; }
-.gm-name { display: inline; font-weight: 600; word-break: break-word; }
-.gm-flags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
-.gm-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px; font-size: var(--fs-sm); color: var(--text-muted); }
-.gm-sep { color: var(--text-faint); }
-
-/* The active-filter count inside the Filters chip. Deliberately not .badge, which is
-   an uppercase 2px/10px standalone pill - inside a --ctl-h chip it reads as a second
-   control rather than as a number on the first. */
-.gm-count {
-  display: inline-block; min-width: 16px; padding: 0 4px; margin-left: 4px;
-  border-radius: 999px; background: var(--accent-solid); color: var(--on-solid);
-  font-size: var(--fs-2xs); text-align: center;
-}
-/* On the active chip, which is the same fill, the count turns to the chip's own white. */
-.chip.active .gm-count { background: var(--on-solid); color: var(--accent-solid); }
-/* The sort direction caret on the Sort chip. The sortable column headers go away with
-   the table, so this chip is the only thing left saying how the list is ordered. */
-.gm-dir { color: var(--text-muted); }
-
-/* Section headings inside a bottom sheet; the rows themselves are the shared
-   .sheet-act. */
-.gm-sheet-sec {
-  font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .06em;
-  color: var(--text-faint); margin: 12px 0 2px;
-}
-.gm-sheet-sec:first-child { margin-top: 0; }
-.gm-tick { color: var(--accent-text); font-size: var(--fs-sm); flex: 0 0 auto; }
-/* A Filters-sheet value row with the filter bar's is / is-not control beside it. The
-   row's rule moves to the wrapper so it runs under the control too, and the control is
-   sized for a thumb rather than a pointer, as the channel search's sheet does. */
-.gm-fval { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border-soft); }
-.gm-fval:last-child { border-bottom: none; }
-.gm-fval .sheet-act { border-bottom: none; flex: 1 1 auto; min-width: 0; }
-.gm-fval .tri button { height: 32px; padding: 0 10px; font-size: var(--fs-sm); }
-
-
-/* CARDS FOR ROOM (dev/changelog/1345), the IPTV output category page's: the phone
-   arrangement in a desktop window too narrow for its table. iptv-output-category.js draws
-   the table, measures its box, and sets this class on the card when it would scroll
-   sideways; the display rules are duplicated from the 960px block above - a media query and
-   a class cannot share one prelude - and change together. */
-.gd-cards-for-room .table-scroll,
-.gd-cards-for-room .gd-bulkbar,
-.gd-cards-for-room .gd-phone-hide { display: none; }
-.gd-cards-for-room .gd-phonebar { display: flex; }
-.gd-cards-for-room .gm-list { display: flex; flex-direction: column; gap: 10px; }
-/* Its Select chip needs its phone's bottom bar, so it is not offered here. */
-.gd-cards-for-room #gd-chip-select { display: none; }
-
-.gd-room-note { margin-left: auto; font-size: var(--fs-sm); color: var(--text-muted); }
 
 /* ── Responsive ────────────────────────────────────────────────────── */
 @media (max-width: 960px) {
@@ -5146,38 +5028,42 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .oa-prev td.oa-num { width: 1%; white-space: nowrap; font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-muted); }
 .oa-prev td.oa-kind { color: var(--text-muted); }
 .oa-real { color: var(--text-faint); font-size: var(--fs-sm); }
-/* A category page's "Players get them by" (iptv_output_category.html, until its rebuild): its key
-   and the button that names and flips its direction, kept together. */
-.oa-order { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.oa-order select.form-control { min-width: 9rem; }
-.oa-dir { height: var(--ctl-h); white-space: nowrap; }
+/* A category page's "Players get them by": its words and its Sort button, kept together. */
+.oa-order { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.oa-order-k { color: var(--text-muted); font-size: var(--fs-md); }
 /* "Arranging for": Everyone or one login (16.6, dev/changelog/1804). */
 .oa-for { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--fs-md); }
 .oa-for select.form-control { width: auto; min-width: 11rem; height: var(--ctl-h); }
 
-/* A category's own page (templates/iptv_output_category.html): the channel group page's Channels
-   card (.gd-table, .gd-row, .gd-namecell, .gd-sub, .gd-bulkbar, .gd-phonebar, .gm-list, .gm-card,
-   the + Filter bar and the Columns popover). What these add: the channel number narrow and mono,
-   "What it is" and "Plays from" wrapping as the sentences they are, and the switch as narrow as
-   itself. */
+/* A category's own page (templates/iptv_output_category.html, design/standard.md 4.5,
+   dev/changelog/1982): under the IPTV Output page's header and tabs, the category's head (back to
+   the list, its name and badges over one line, then what is done to the category itself), the
+   notes on the state it is in, then its cards. */
+.oc-head { margin: 4px 0 16px; }
+.oc-row { display: flex; align-items: flex-start; gap: 10px 16px; flex-wrap: wrap; }
+.oc-main { flex: 1 1 320px; min-width: 0; }
+.oc-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; font-size: var(--fs-xl); font-weight: 650; }
+.oc-lede { margin: 4px 0 0; color: var(--text-muted); font-size: var(--fs-md); }
+.oc-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.oc-notes > .notice { margin: 0 0 12px; }
+/* The channels across the page and the small cards in one line under them, as many to a line
+   as fit (design/standard.md 3.4: a second column never squeezes a table). */
+.gd-sections.oc-grid { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); margin-top: 0; }
+.gd-grid > .oc-small { grid-column: auto; }
+/* The table: the number narrow and mono, "What it is" and "Plays from" wrapping as the sentences
+   they are, the switch as narrow as itself, and a row's buttons kept on one line. */
 .gd-table td.ct-num { width: 1%; font-family: var(--font-mono); color: var(--text-muted); }
 .gd-table td.ct-what, .gd-table td.ct-plays { white-space: normal; min-width: 160px; }
 .gd-table td.ct-sw { width: 1%; }
-.ct-shown { margin-left: auto; }
+.ct-rowacts { display: inline-flex; align-items: center; gap: 5px; }
 .ct-plays .ch-pill { margin-left: 6px; vertical-align: baseline; }
 .ct-plays .ch-pill:first-child { margin-left: 0; }
-/* A phone card kept to two lines: the number, the name and the menu, then the facts, with the
-   badges under them. The number slot is one width, --cnum-w, set from the widest number in the
-   list as a length in rem (a ch would resolve in each line's own font). */
-.ct-list { gap: 6px; }
-.ct-card { padding: 8px 8px 8px calc(10px + var(--edge-w)); }
-.ct-card .gm-top { align-items: flex-start; gap: 6px; }
-.ct-card .gm-name { font-size: var(--fs-md); }
-.ct-card .gm-stats { margin-top: 3px; gap: 5px; padding-left: calc(var(--cnum-w, 2ch) + 6px); }
-.ct-card .gm-flags { margin-top: 5px; padding-left: calc(var(--cnum-w, 2ch) + 6px); }
-.ct-card .gm-flags:empty { display: none; }
-.ct-card .menu-wrap .btn-icon { padding: 4px 8px; margin-top: -3px; }
-.ct-cnum { flex: 0 0 var(--cnum-w, 2ch); padding-top: 2px; font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text-faint); }
+/* History: what changed over why, when, then the button that lists its channels. */
+.act-row.hist-row { grid-template-columns: minmax(0, 1fr) 190px 32px; grid-template-areas: "main when btn"; align-items: start; }
+.hist-row > .row-main { grid-area: main; }
+.hist-row > .act-when { grid-area: when; }
+.hist-row > .hist-btn { grid-area: btn; }
+.hist-rows { margin-top: 6px; }
 
 /* Sized by its longest choice, and the choices are short (output_feed_view._held_choices). */
 .of-held { width: auto; max-width: 100%; }
@@ -5293,6 +5179,11 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .oa-for { white-space: nowrap; }
   /* A category's found channels on a phone: the cards take the card's width. */
   .oa-hits { padding: 0 0 10px; }
+  /* A category's page: its actions start under its name, and History's when goes under what
+     changed. */
+  .oc-acts { justify-content: flex-start; }
+  .act-row.hist-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main btn" "when btn"; }
+  .hist-row > .act-when { text-align: left; }
   .oa-hits > .card-note { padding: 0 14px; }
   /* The login picker takes the bar's width, so a long login name is not cut. */
   .oa-for { width: 100%; }
@@ -5301,11 +5192,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .of-addr { flex-direction: column; }
 }
 .of-conn-pane .of-conn:last-of-type { border-bottom: none; }
-/* On a narrow phone a category page's card padding is the gutter: the card body's on top of the
-   page's left a wide empty strip down the left. */
-@media (max-width: 480px) {
-  #ct-card > .card-body { padding-left: 6px; padding-right: 6px; }
-}
 
 /* ── List parts of the redesign (design/standard.md 4.8 to 4.12, 4.15, 4.22; first built
    by Recordings, dev/changelog/1966) ──────────────────────────────────────────────────

@@ -32,7 +32,7 @@ from .health_bands import failing_threshold
 from .output_arrangement import (NAME_MAX, Arrangement, category_name, item_sorts_of, logins_with_own,
                                  renamable, sent_names_now, source_key)
 from .output_feed_view import (KIND_TEXT, RowFacts, channel_url_maker, feed_state, numbered_summary,
-                               seen_sessions)
+                               page_logo, seen_sessions)
 from .tz_utils import format_local
 
 #: Where a channel stands on the output (_status()), each named: sent and playable, sent and a
@@ -118,16 +118,29 @@ DIRECTION_WORDS = {OUTPUT_SORT_NAME: {'1': 'A to Z', '-1': 'Z to A'},
                    OUTPUT_SORT_ADDED: {'1': 'Oldest first', '-1': 'Newest first'},
                    OUTPUT_SORT_CHANGED: {'1': 'Oldest first', '-1': 'Newest first'},
                    OUTPUT_SORT_SCORE: {'1': 'Worst first', '-1': 'Best first'}}
-#: The categories' Sort as static/js/sort-menu.js draws it (design/standard.md 4.15): each key,
-#: the way it starts and the words for each way, Manual with none, as it has no direction.
-_CATEGORY_SORT_MENU = [
-    {'k': OUTPUT_SORT_MANUAL, 'label': CATEGORY_SORT_WORDS[OUTPUT_SORT_MANUAL], 'fixed': True},
-    {'k': OUTPUT_SORT_NAME, 'label': CATEGORY_SORT_WORDS[OUTPUT_SORT_NAME], 'start': 1, 'up': 'A to Z', 'down': 'Z to A'},
-    {'k': OUTPUT_SORT_ADDED, 'label': CATEGORY_SORT_WORDS[OUTPUT_SORT_ADDED], 'start': -1,
-     'up': 'oldest first', 'down': 'newest first'},
-    {'k': OUTPUT_SORT_CHANGED, 'label': CATEGORY_SORT_WORDS[OUTPUT_SORT_CHANGED], 'start': -1,
-     'up': 'oldest first', 'down': 'newest first'},
-]
+#: The keys whose first pick puts the most recent or the best first.
+_STARTS_HIGH = (OUTPUT_SORT_ADDED, OUTPUT_SORT_CHANGED, OUTPUT_SORT_SCORE)
+
+
+def _sort_menu(keys: dict) -> list:
+    """A stored order as static/js/sort-menu.js draws it (design/standard.md 4.15): each key, the
+    way it starts and the words for each way; Manual and the provider's order are fixed, as they
+    have no direction."""
+    def way(words):
+        return words if words[:2] in ('A ', 'Z ') else words[0].lower() + words[1:]
+    menu = []
+    for k, label in keys.items():
+        dirs = DIRECTION_WORDS.get(k)
+        if dirs is None:
+            menu.append({'k': k, 'label': label, 'fixed': True})
+        else:
+            menu.append({'k': k, 'label': label, 'start': -1 if k in _STARTS_HIGH else 1,
+                         'up': way(dirs['1']), 'down': way(dirs['-1'])})
+    return menu
+
+
+#: The categories' Sort.
+_CATEGORY_SORT_MENU = _sort_menu(CATEGORY_SORT_WORDS)
 assert [m['k'] for m in _CATEGORY_SORT_MENU] == list(CATEGORY_SORT_WORDS)
 
 #: The short name of what a row is, for the category page's What it is filter.
@@ -908,7 +921,7 @@ def _build(cfg: dict, login_id=None) -> dict:
     drawn = (channel_counts([r for r in rows if r.feed_id not in past], facts, failing_below=failing_below)
              if past else None)
     return {'arr': arr, 'login_row': login, 'who': who, 'login_missing': login_missing, 'ctx': ctx,
-            'drawn_counts': drawn,
+            'drawn_counts': drawn, 'by_feed': {r.feed_id: r for r in rows},
             'categories': views, 'unrecorded': unrecorded, 'sent_everyone': sent_everyone,
             'counts': channel_counts(rows, facts, failing_below=failing_below)}
 
@@ -937,7 +950,7 @@ def _sort_view(keys: dict, key: str, direction: int) -> dict:
     (none for Manual and the provider's order, which have no direction)."""
     dirs = DIRECTION_WORDS.get(key)
     return {'keys': [[k, w] for k, w in keys.items()], 'key': key, 'dir': direction,
-            'dir_words': dirs[str(direction)] if dirs else ''}
+            'dir_words': dirs[str(direction)] if dirs else '', 'menu': _sort_menu(keys)}
 
 
 def _page_common(build: dict) -> dict:
@@ -971,6 +984,16 @@ def arrange_context(cfg: dict, login_id=None) -> dict:
                 sent_everyone=build['sent_everyone'],
                 cat_sort=_sort_view(CATEGORY_SORT_WORDS, sort, direction), cat_sort_menu=_CATEGORY_SORT_MENU,
                 status_words=STATUS_WORDS)
+
+
+def _with_logos(items: list, build: dict) -> list:
+    """`items` with the logo tile each leads with on a category's page (design/standard.md
+    4.22), from its feed row; a channel this login is not sent has no row here, and shows its
+    initials. Only for the one category on screen: the list page draws no logos."""
+    rows = build['by_feed']
+    for it in items:
+        it['lead'] = page_logo(rows.get(it['feed_id']), it['name'])
+    return items
 
 
 def category_context(cfg: dict, category_id: int, login_id=None):
@@ -1011,12 +1034,13 @@ def category_context(cfg: dict, category_id: int, login_id=None):
     boot = {'category': {k: view[k] for k in ('id', 'name', 'everyone_name', 'source', 'made', 'dynamic', 'hidden',
                                               'renamed', 'renamed_all', 'own_name', 'own_order', 'first',
                                               'last', 'forgettable', 'held', 'login_held', 'gone')},
-            'items': view['items'], 'item_sort': item_sort,
+            'items': _with_logos(view['items'], build), 'item_sort': item_sort,
             'categories': [{'id': c['id'], 'name': c['name']} for c in views],
             'login': common['login'], 'name_max': NAME_MAX,
             'status_words': {k: list(v) for k, v in STATUS_WORDS.items()}}
     return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note=sort_note, boot=boot,
-                fills=None, history=None, bar=None, check=None, window_label='')
+                fills=None, history=None, bar=None, check=None, window_label='',
+                sent_everyone=build['sent_everyone'])
 
 
 def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> dict:
@@ -1057,7 +1081,7 @@ def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> di
     boot = {'category': {k: view[k] for k in ('id', 'name', 'everyone_name', 'source', 'made', 'dynamic', 'hidden',
                                               'renamed', 'renamed_all', 'own_name', 'own_order', 'first',
                                               'last', 'forgettable', 'held', 'login_held', 'gone')},
-            'items': items, 'item_sort': item_sort,
+            'items': _with_logos(items, build), 'item_sort': item_sort,
             'categories': [{'id': c['id'], 'name': c['name']} for c in views],
             'login': common['login'], 'name_max': NAME_MAX,
             'status_words': {k: list(v) for k, v in DYNAMIC_STATUS_WORDS.items()},
@@ -1068,7 +1092,7 @@ def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> di
                                              'check_profiles')} if check else None)}
     return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note='', boot=boot, fills=fills,
                 history=_history_view(cat, ctx), bar=bar, check=check,
-                window_label=check['window_label'] if check else '')
+                window_label=check['window_label'] if check else '', sent_everyone=build['sent_everyone'])
 
 
 def _category_badge(view: dict, login) -> dict:
