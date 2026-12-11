@@ -2,12 +2,12 @@
 {# _record_modal.html calls csrf_field() unqualified, so it has to be in this template's namespace. #}
 {% from "_macros.html" import page_head, page_about, beta_mark, csrf_field, record_dialog_config, icon_tile, customize_btn, league_mark %}
 {% from '_game_times.html' import game_times_rows %}
-{% from '_sports_parts.html' import league_picker, event_days %}
+{% from '_sports_parts.html' import league_picker, event_days, providers_card %}
 {% block title %}Sports - ChannelBin{% endblock %}
 
 {#  The Sports page (design/standard.md, the Sports rebuild): the league picker on the left, then
     two tabs, Events (every followed league's events this week, a band a day, with the big
-    numbers, Recording soon and Between seasons) and Settings (Defaults for every league). Every
+    numbers, Recording soon, Between seasons and Matches by provider) and Settings (Defaults for every league). Every
     value comes from sports_view.all_context(), a fixed number of queries however many leagues
     there are. static/js/sports.js swaps the regions it lists after an action and on a timer,
     card by card, so a card moved to the other column stays there. #}
@@ -34,7 +34,8 @@
     counting. An event channel with no listings is read by its name.</p>
     <ul>
       <li><strong>Events</strong>: this week's events, how many your guide lists, what is recording soon,
-      and the leagues with nothing this week.</li>
+      the leagues with nothing this week, and how many of the events each of your IPTV providers found,
+      and from which guide.</li>
       <li><strong>Settings</strong>: which time an event goes by, which channels are checked before it, and
       the quality it is recorded and played at, for every league that does not choose its own.</li>
     </ul>
@@ -80,7 +81,7 @@
 
 <div data-tab-panel="events"{{ ' hidden' if tab != 'events' }}>
 {#- The cards a person arranges with Customize this page (design/standard.md 4.4): the big numbers
-    across the top, the events in the main column, two small cards beside them. -#}
+    across the top, the events in the main column, three small cards beside them. -#}
 <div class="lg-cols" id="sp-layout">
   <div class="stat-row row-4" id="sp-stats" data-section="stats">
     {%- for ic, tone, v, k, s in stats %}
@@ -154,6 +155,7 @@
     {%- endif %}
   </section>
   {%- endset %}{% set _ = cards.update({'quiet': card}) %}
+  {%- set card %}{{ providers_card(providers, 'events') }}{%- endset %}{% set _ = cards.update({'providers': card}) %}
   {#- Each card in the column it sits in on a desktop, the person's own when moved (layout_at), so
       the page never opens in one arrangement and moves to another. -#}
   {%- for col in ('main', 'side') %}

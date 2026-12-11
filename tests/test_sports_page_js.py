@@ -74,7 +74,7 @@ class SportsPageScriptTests(unittest.TestCase):
     def test_customize_arranges_the_events_tab_in_two_columns(self):
         self.assertTrue(self.obs['configured'])
         self.assertTrue(self.obs['customize']['bar'])
-        self.assertEqual(sorted(self.obs['customize']['across']), ['events', 'quiet', 'soon'])
+        self.assertEqual(sorted(self.obs['customize']['across']), ['events', 'providers', 'quiet', 'soon'])
 
     def test_the_picker_sorts_by_name_and_keeps_it(self):
         self.assertEqual(self.obs['by_name'], ['alpha league', 'middle league', 'quiet league', 'zebra league'])

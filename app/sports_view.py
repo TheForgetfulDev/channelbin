@@ -77,9 +77,9 @@ TAB_LOG = 'log'
 TABS = (TAB_GAMES, TAB_TEAMS, TAB_SETTINGS, TAB_MATCHING, TAB_LOG)
 #: The cards of a league's Games tab a person arranges (design/standard.md 4.4), with the column
 #: each starts in: the big numbers across the top, the games, then the side column.
-LAYOUT = ('stats', 'games', 'setsum', 'autocheck', 'guidecheck', 'about')
+LAYOUT = ('stats', 'games', 'setsum', 'autocheck', 'guidecheck', 'providers', 'about')
 LAYOUT_COLS = {'stats': 'top', 'games': 'main', 'setsum': 'side', 'autocheck': 'side',
-               'guidecheck': 'side', 'about': 'side'}
+               'guidecheck': 'side', 'providers': 'side', 'about': 'side'}
 LAYOUT_PREF_KEY = 'sports_league_layout'
 
 
@@ -917,6 +917,8 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES
                                   len(all_events), one, many, now, tz, h24),
         'match_waiting': bool(state and (state.match_note or '').startswith(('Waiting', 'The last run'))),
         'matching': _matching_context(league, now, cfg, one),
+        # The games the list holds before its In your guide filter: the All chip's count.
+        'providers': providers_card([e.id for e in shown], one, many),
         'picked_teams': picked_teams, 'scope': scope,
         'mine_total': len(mine), 'all_total': len(all_events),
         'follow_text': _follow_text(league, person, teams, many) if person else 'Nothing',
@@ -930,7 +932,8 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES
         'feed': feed,
         'can_change_teams': _can_change_teams(person, all_events),
         'layout_names': {'stats': 'Big numbers', 'games': many.capitalize(), 'setsum': 'Settings',
-                         'autocheck': 'Automatic health checks', 'guidecheck': 'Last guide check', 'about': 'This league'},
+                         'autocheck': 'Automatic health checks', 'guidecheck': 'Last guide check',
+                         'providers': PROVIDERS_TITLE, 'about': 'This league'},
         'league_url': f'https://www.thesportsdb.com/league/{league.tsdb_id}',
     }
 
@@ -938,16 +941,56 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES
 # The Sports page: every followed league at once (design/standard.md, the Sports rebuild)
 # ---------------------------------------------------------------------------
 
+#: The Matches by provider card's title, on both pages and in Customize this page.
+PROVIDERS_TITLE = 'Matches by provider'
+#: Its lines that are not a guide source, by sports_match.provider_counts()'s keys.
+PROVIDER_LINE_WORDS = {sports_match.LINE_NAMES: 'Channel names',
+                       sports_match.LINE_UNLISTED: 'Listings no longer in the guide',
+                       sports_match.LINE_NO_SOURCE: 'Listings with no guide source'}
+#: Each line's icon and tile color: a guide source's, then the two others by key.
+PROVIDER_SOURCE_LOOK = ('nav-epg-manager', 'blue')
+PROVIDER_LINE_LOOK = {sports_match.LINE_NAMES: ('channel', 'violet'),
+                      sports_match.LINE_UNLISTED: ('nav-epg-manager', 'amber'),
+                      sports_match.LINE_NO_SOURCE: ('nav-epg-manager', 'amber')}
+
+
+def providers_card(event_ids: list, one: str, many: str) -> dict:
+    """Matches by provider (sports_match.provider_counts()): for each provider, how many of the
+    page's events its accounts found and on how many channels, then a line per guide source the
+    listings came from and one for the channel names read. A provider that found nothing says so,
+    which is the question the card answers for a provider just added (dev/changelog/1991).
+    {'rows', 'total'}."""
+    total = len(set(event_ids))
+    rows = []
+    for p in sports_match.provider_counts(event_ids):
+        accounts = p['accounts']
+        if accounts == [p['name']]:
+            note = ''
+        elif len(accounts) <= 2:
+            note = join_labels(accounts)
+        else:
+            note = f'{len(accounts)} accounts'
+        lines = [{'name': PROVIDER_LINE_WORDS.get(ln['key'], ln['name']),
+                  'look': PROVIDER_LINE_LOOK.get(ln['key'], PROVIDER_SOURCE_LOOK),
+                  'sub': f"{counted(ln['events'], one, many)} on {counted(ln['channels'], 'channel')}"}
+                 for ln in p['lines']]
+        rows.append({'name': p['name'], 'note': note, 'tip': join_labels(accounts),
+                     'count': f"{p['events']} of {total}", 'lines': lines,
+                     'none': (f"Nothing found: no listing or channel name on "
+                              f"{'its accounts' if len(accounts) > 1 else 'this account'} names one of these {many}.")})
+    return {'rows': rows, 'total': total}
+
+
 #: The Sports page's tabs, each its own address through ?tab=.
 ALL_TAB_EVENTS = 'events'
 ALL_TABS = (ALL_TAB_EVENTS, TAB_SETTINGS)
 #: The cards of its Events tab a person arranges (design/standard.md 4.4), with the column each
 #: starts in: the big numbers across the top, the events, then the side column.
-ALL_LAYOUT = ('stats', 'events', 'soon', 'quiet')
-ALL_LAYOUT_COLS = {'stats': 'top', 'events': 'main', 'soon': 'side', 'quiet': 'side'}
+ALL_LAYOUT = ('stats', 'events', 'soon', 'quiet', 'providers')
+ALL_LAYOUT_COLS = {'stats': 'top', 'events': 'main', 'soon': 'side', 'quiet': 'side', 'providers': 'side'}
 ALL_LAYOUT_PREF_KEY = 'sports_page_layout'
 ALL_LAYOUT_NAMES = {'stats': 'Big numbers', 'events': 'Events this week', 'soon': 'Recording soon',
-                    'quiet': 'Between seasons'}
+                    'quiet': 'Between seasons', 'providers': PROVIDERS_TITLE}
 #: Which view of the Sports page's Settings tab is open, kept for that page alone.
 ALL_SETTINGS_VIEW_PREF = 'sports_settings_view'
 #: The recordings Recording soon lists; its count says how many there are in all.
@@ -1113,6 +1156,7 @@ def all_context(games: str = GAMES_ALL, every: bool = False, tab: str = ALL_TAB_
         'unknown': unknown,
         'marks': marks, 'soon': _recording_soon({lg.name: marks[lg.id] for lg in leagues}, now, tz, h24),
         'quiet': quiet, 'picker': picker_context(None, cfg, now, tz),
+        'providers': providers_card(ids, 'event', 'events'),
         'times': default_times_card(leagues, rules, h24),
     }
 
@@ -2819,4 +2863,5 @@ def _unlinked_note(rec):
             f'None of the {nearby} {league.name} events around then matched its listing.')
     return (f'{lead} A match needs the league and both teams, or for a race the series and the date, in the '
             f'title or episode name. The description is read only for a game whose title names the league '
-            f'and no team, and then only its first sentence.{cut}')
+            f'and no team, and then only its first sentence, or its first line when that line is the two '
+            f'teams alone.{cut}')

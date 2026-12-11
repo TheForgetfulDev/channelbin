@@ -271,9 +271,10 @@ class PagerScriptTests(unittest.TestCase):
     def test_each_link_swaps_only_its_card_from_the_new_address(self):
         self.assertTrue(self.obs['games_next_prevented'])
         self.assertEqual(self.obs['games_next']['url'], f'{self.base}?every=1')
-        # The big numbers and the automatic checks' card read the list shown too.
+        # The big numbers, the automatic checks' card and Matches by provider read the list shown too.
         self.assertEqual(self.obs['games_next']['swaps'],
-                         [{'selectors': ['#sp-stats', '#sp-games', '#sp-autosum'], 'url': f'{self.base}?every=1'}])
+                         [{'selectors': ['#sp-stats', '#sp-games', '#sp-autosum', '#sp-providers'],
+                           'url': f'{self.base}?every=1'}])
         self.assertTrue(self.obs['feed_rest_prevented'])
         # The tab the link asks for stays out of the bar: the page is on whichever tab it is on.
         self.assertEqual(self.obs['feed_rest']['url'], f'{self.base}?every=1&feed_every=1')
