@@ -303,7 +303,7 @@ RESERVE_RING_SHARE = 0.75
 #: changing channel, and each would end the other's play in turn.
 SWITCH_GRACE_SECONDS = 5.0
 _SWITCH_POLL = 0.05
-#: How many ended sessions and redirects are kept for the dashboard and the bundle.
+#: How many ended sessions and redirects are kept for the support bundle.
 _KEEP_ENDED = 20
 #: The key of a queued play line that names its login's row id, for the login's watch totals
 #: (_add_watched). Not a column of OutputFeedPlay, which keeps the username as it was.

@@ -282,7 +282,7 @@ def _series(trend, account_id, column):
 def rows_context(cfg, accounts):
     """What a page needs to draw the account ROWS' second line, and nothing more.
 
-    The Dashboard shows `row_signal` on each of its account rows but none of the windowed
+    Home shows `row_compact` on each of its account rows but none of the windowed
     section, so it takes this instead of `section_context()` below: the ledger readers
     (`windowed_stats`, `trend`) answer a question that page does not ask, and their queries
     would be paid for on the app's landing page on every load (dev/changelog/1063).

@@ -1489,7 +1489,7 @@ class PageTests(_Case):
         self.assertNotIn('data-team="0"', html)
         self.assertNotIn(f'data-team="{BEARS}"', html)
 
-    def test_the_dashboard_lists_a_refused_play_with_its_reason(self):
+    def test_a_refused_play_is_listed_with_its_reason(self):
         # Nothing on is not refused any more (it gets the waiting screen); a game listed only
         # where the output may not play from still is.
         row = self.team_on(BEARS)
@@ -1498,12 +1498,9 @@ class PageTests(_Case):
         db.session.commit()
         self.t.sandbox_config(_feed_cfg(accounts=[self.account.id + 50]))
         self.assertEqual(self.play(feed.SPORTS_FEED_BASE + row.id).status_code, 409)
-        html = self.client.get('/').get_data(as_text=True)
-        self.assertIn('REFUSED', html)
-        self.assertIn('not allowed to serve from', html)
-        self.t.sandbox_config(_feed_cfg(mode='proxy', accounts=[self.account.id + 50]))
-        html = self.client.get('/').get_data(as_text=True)
-        self.assertIn('not allowed to serve from', html)
+        # The refusal and its reason, which IPTV Output's Recent plays lists; Home lists live
+        # plays only (dev/changelog/1992).
+        self.assertIn('not allowed to serve from', feed.recent_refused()[0]['message'])
         self.assertEqual(feed.bundle_facts()['recent_refused'][0]['feed_id'], feed.SPORTS_FEED_BASE + row.id)
 
 

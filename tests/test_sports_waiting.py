@@ -139,10 +139,9 @@ class WaitingScreenTests(_Waiting):
         self.assertIn('Waiting screen', html)
         self.assertIn('Waiting for Harborview Gulls at Ironvale Bears', html)
         self.assertIn('Not counted against the limit', html)
+        # Home draws IPTV Output's own Watching now row (dev/changelog/1992).
         dash = self.client.get('/').get_data(as_text=True)
-        self.assertIn('WAITING SCREEN', dash)
-        self.assertIn('waiting for Harborview Gulls at Ironvale Bears', dash)
-        self.assertIn('not counted against the limit', dash)
+        self.assertIn('>Waiting screen</span>', dash)
 
     def test_a_play_that_only_watched_the_screen_says_so_in_recent_plays(self):
         resp = self.play()
@@ -506,8 +505,7 @@ class RedirectModeWaitingTests(_Waiting):
         self.assertIn("The plays it can see are listed here: its own pictures (a sports channel's waiting screen", html)
         self.assertIn('stops when the game comes on', html)
         dash = self.client.get('/').get_data(as_text=True)
-        self.assertIn('WAITING SCREEN', dash)
-        self.assertIn('it stops when the game comes on', dash)
+        self.assertIn('>Waiting screen</span>', dash)
 
 
 class MixedModeWaitingTests(_Waiting):

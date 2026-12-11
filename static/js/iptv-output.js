@@ -191,23 +191,6 @@
     }
   }
 
-  async function stopPlay(btn) {
-    const ok = await confirmModal({
-      title: 'Stop this play?',
-      message: `The IPTV player at ${btn.dataset.client} stops playing ${btn.dataset.name} and its connection is free again.`,
-      consequence: 'Nothing stops the player from tuning in again. To keep it off a channel, hide the channel.',
-      confirmLabel: 'Stop',
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await post(`/api/iptv-output/plays/${encodeURIComponent(btn.dataset.id)}/stop`);
-    } catch (err) {
-      fail(err);
-    }
-    refresh(CARDS);
-  }
-
   // The Settings card: each row saves its own key through the Settings page's own route,
   // which is the one validator of these keys.
   async function saveSetting(el) {
@@ -593,7 +576,7 @@
     else if (act === 'reveal') guarded(revealAddress)(t);
     else if (act === 'power') guarded(setPower)(t.dataset.to);
     else if (act === 'sections') { if (sectionLayout) sectionLayout.open(); }
-    else if (act === 'stop') stopPlay(t);
+    else if (act === 'stop') stopPlay(t).then((asked) => { if (asked) refresh(CARDS); });
     else if (act === 'move-play') movePlay(t).then((asked) => { if (asked) refresh(CARDS); });
     else if (act === 'preview') previewFrom(t);
     else if (act === 'tab') { view.tab = t.dataset.tab; applyTab(); }

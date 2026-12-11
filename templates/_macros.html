@@ -202,9 +202,7 @@
   {%- endif %}
 {%- endmacro %}
 
-{# The account list row's left edge (§17.2: sync status and nothing else). Shared with the
-   dashboard's Account sync status section so the two surfaces cannot color the same status
-   two different ways. No trailing else that quietly becomes home for the next status
+{# The account list row's left edge (§17.2: sync status and nothing else). No trailing else that quietly becomes home for the next status
    somebody adds (CLAUDE.md, "states are enumerated") - an unknown status gets the neutral
    "nothing known" edge deliberately. #}
 {% macro account_edge_class(status) -%}
@@ -256,8 +254,8 @@
   {%- endif %}
 {%- endmacro %}
 
-{# "When does this sync next", in the one spelling both the Accounts list and the
-   Dashboard's Account sync status section use. Four states, each named: auto-sync turned
+{# "When does this sync next", in the one spelling both the Accounts list and Home's
+   account rows use. Four states, each named: auto-sync turned
    off, a sync running now, a scheduled time, and nothing scheduled. The dashboard drew a
    bare "-" for the first of those, which reads as "nothing scheduled" when the truth is
    "this account never syncs on its own" - a state the single-pane-of-glass page was the

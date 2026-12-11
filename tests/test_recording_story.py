@@ -225,10 +225,7 @@ class DashboardFinishedRecordingTests(_Base):
         page = self.t.client.get('/').get_data(as_text=True)
         blob = re.search(r'<script type="application/json" id="dash-timeline">(.*?)</script>',
                          page, re.S).group(1)
-        tiles = {k.strip(): (re.sub(r'<[^>]+>', '', v).strip(), s.strip()) for k, v, s in
-                 re.findall(r'<div class="m-k">(.*?)</div>\s*<div class="m-v">(.*?)</div>'
-                            r'\s*<div class="m-s">(.*?)</div>', page, re.S)}
-        return json.loads(blob), tiles
+        return json.loads(blob), None
 
     def _stall(self, rec, minutes_ago):
         db.session.add(RecordingEvent(recording_id=rec.id, event_type=STALL_DETECTED,
@@ -253,20 +250,6 @@ class DashboardFinishedRecordingTests(_Base):
         db.session.commit()
         timeline, _ = self._dash()
         self.assertNotIn(rec.id, [r['id'] for r in timeline['recordings']])
-
-    def test_the_stall_tile_counts_the_last_hour_whatever_the_recording_is_doing_now(self):
-        """dev/docs/BUGS.md 2026-10-22 09:04:46 PM."""
-        rec = self._finished(total_stall_count=6)
-        for m in (5, 12, 20, 30):
-            self._stall(rec, m)
-        self._stall(rec, 70)   # outside the hour: not this hour's stall
-        _, tiles = self._dash()
-        self.assertEqual(tiles['Stalls, 60 min'], ('4', 'on 1 recording'))
-
-    def test_the_error_tile_says_it_counts_log_errors(self):
-        _, tiles = self._dash()
-        self.assertIn('Errors, 60 min', tiles)
-        self.assertNotIn('Errors, last hour', tiles)
 
 
 @unittest.skipUnless(HAVE_NODE, 'node and node_modules/jsdom are required')

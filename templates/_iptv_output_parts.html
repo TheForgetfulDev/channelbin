@@ -1,12 +1,33 @@
 {#- The IPTV Output page's header and tab strip, shared by the page (templates/iptv_output.html)
     and its Channels tab, which is a page of its own at /iptv-output/arrange so its address and
     its categories' addresses keep working (design/standard.md 4.5, dev/changelog/1980). -#}
+{% from "_macros.html" import logo_tile %}
 
 {#- The On chip beside the title: a link to the Settings tab, where the output is turned off. -#}
 {% macro output_power(is_on, is_off) -%}
 {%- if is_on %}<a class="badge b-done tip-plain of-power" href="{{ url_for('iptv_output.page', tab='settings') }}" data-tab-go="settings" data-tip="The IPTV output is on.&#10;Turn it off on the Settings tab.">On</a>
 {%- elif is_off %}<a class="badge b-fail tip-plain of-power" href="{{ url_for('iptv_output.page', tab='settings') }}" data-tab-go="settings" data-tip="The IPTV output is off.&#10;Turn it on here or on the Settings tab.">Off</a>
 {%- else %}<a class="badge b-warn tip-plain of-power" href="{{ url_for('iptv_output.page', tab='logins') }}" data-tab-go="logins" data-tip="The IPTV output is not set up yet.&#10;Add a login on the Logins tab, then turn it on.">Not set up</a>{% endif %}
+{%- endmacro %}
+
+{#- A play's menu, its status chip and its row in Watching now: the IPTV Output page's Overview
+    and Home draw the same row (design/standard.md 4.9), so the two cannot disagree. -#}
+{% macro play_menu(s) -%}
+<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ s.name }}">{{ icon('more') }}</button>
+  <div class="menu pop-left">{% if s.move_offered %}<button class="menu-item" data-act="move-play" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}" data-channel="{{ s.channel_name }}">Move to another channel</button>{% elif s.move_why %}<button class="menu-item" disabled>{{ s.move_why }}</button>{% endif %}<button class="menu-item danger" data-act="stop" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}">Stop this play</button></div></span>
+{%- endmacro %}
+
+{% macro play_status(s) -%}
+{% if s.starting %}<span class="badge b-sched tip-plain" data-tip="The stream has been asked for and nothing has reached the IPTV player yet.">Connecting</span>{% elif s.showing %}<span class="badge b-running tip-plain" data-tip="An Up next channel: ChannelBin's own picture of the coming games.">Up next</span>{% elif s.on_card %}<span class="badge b-sched tip-plain" data-tip="The picture-in-picture channel has nothing to play right now, so the IPTV player is shown a card saying why.">Card</span>{% elif s.waiting %}<span class="badge b-sched tip-plain" data-tip="The sports channel has no game to play right now, so the IPTV player is shown what is on next.">Waiting screen</span>{% else %}<span class="badge b-running"><span class="pulse"></span>Watching</span>{% endif %}
+{%- endmacro %}
+
+{% macro watching_row(s) -%}
+<div class="band-row side-row">
+  <div class="row-lead">{{ logo_tile(s.lead.logo_url, s.lead.initials, 'sm') }}</div>
+  <div class="row-main"><div class="row-name">{% if s.row_url %}<a class="row-open" href="{{ s.row_url }}">{{ s.name }}</a>{% else %}{{ s.name }}{% endif %}</div>
+    <div class="row-sub">{{ s.client }}{% if s.login %} · {{ s.login }}{% endif %}{% if s.channel_name and not (s.showing or s.on_card or s.waiting) %} · {{ s.channel_name }}{% endif %} · {{ '-' if s.starting else s.elapsed }}</div></div>
+  <div class="row-acts">{{ play_status(s) }}{{ play_menu(s) }}</div>
+</div>
 {%- endmacro %}
 
 {% macro output_lede() %}Serve your channels to IPTV players like TiviMate, the way any IPTV provider would.{% endmacro %}

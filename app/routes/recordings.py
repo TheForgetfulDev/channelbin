@@ -4381,6 +4381,16 @@ def local_time_only_filter(dt):
     return format_local(dt, 'time')
 
 
+@recordings_bp.app_template_filter('local_clock')
+def local_clock_filter(dt):
+    """The clock ('9:30 PM') when it falls today, else with its weekday ('Fri 9:30 PM'): a line
+    that says when, where the date would be noise (Home's rows)."""
+    from ..tz_utils import get_display_tz, to_local
+    tz = get_display_tz()
+    same_day = to_local(dt, tz).date() == to_local(datetime.utcnow(), tz).date()
+    return format_local(dt, 'clock' if same_day else 'weekday_time', tz=tz)
+
+
 @recordings_bp.app_template_filter('duration')
 def duration_filter(seconds, with_seconds=False):
     if seconds is None:

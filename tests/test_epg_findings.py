@@ -23,6 +23,7 @@ No network - every feed is a local byte string (CLAUDE.md §Testing).
   python3 -m unittest tests.test_epg_findings
 """
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -356,8 +357,11 @@ class SurfaceTests(_Fixture):
                                   found_at=datetime.utcnow()))
         db.session.commit()
         html = self.client.get('/').get_data(as_text=True)
-        self.assertIn('Alpha: 1 channel with no guide matches a name in B.', html)
-        self.assertIn(f'/accounts/{self.acct.id}#acct-sources-head', html)
+        # Home lists them in a dialog opened from the Accounts card's foot (mockup 92).
+        self.assertIn('Guide findings on 1 account</button>', html)
+        found = json.loads(re.search(r'id="dash-findings">(.*?)</script>', html, re.S).group(1))
+        self.assertEqual([{'account': 'Alpha', 'text': '1 channel with no guide matches a name in B',
+                           'url': f'/accounts/{self.acct.id}#acct-sources-head'}], found)
         self.assertNotIn('better than', html)
 
     def test_the_dashboard_counts_an_id_read_through_two_guides_once(self):

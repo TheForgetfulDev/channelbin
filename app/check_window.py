@@ -390,3 +390,77 @@ def window_plan(ct_cfg: dict) -> dict:
         days[d] = {'checks': day_entries, 'total_seconds': sum(e['seconds'] for e in day_entries)}
 
     return {'window_seconds': window_seconds, 'days': days, 'categories': categories}
+
+
+def next_occurrence(ct_cfg: dict, now_utc: datetime):
+    """(start_utc, end_utc) of the window occurrence containing now_utc, else of the next one
+    to open: the window as it stands for "what runs tonight"."""
+    occ = occurrence_containing(ct_cfg, now_utc)
+    if occ is not None:
+        return occ
+    start_t, end_t = window_bounds(ct_cfg)
+    local_now = to_local(now_utc)
+    day = local_now.date()
+    if local_now.time() >= start_t:
+        day += timedelta(days=1)
+    start = to_naive_utc(datetime.combine(day, start_t))
+    return start, start + timedelta(seconds=_window_length_seconds(start_t, end_t))
+
+
+#: How long check_seconds() keeps a settings' estimate. Home renders on every region swap, about
+#: once a minute, and an estimate counts a check's provider streams (three queries for a group's,
+#: dev/changelog/1992); one ten minutes old is still the dashed estimate it says it is.
+ESTIMATE_KEEP_SECONDS = 600
+_estimates = {}
+
+
+def check_seconds(jobs, ct_cfg: dict) -> dict:
+    """{job id: (seconds, runs)}: how long a run of each check takes, the average of its last
+    successful runs as Jobs shows it (database.get_job_duration_estimates; a run stopped short is
+    FAILED and left out), else its settings' estimate, with runs 0. One query for the averages;
+    an estimate is kept ESTIMATE_KEEP_SECONDS."""
+    from .database import get_job_duration_estimates
+    averages = get_job_duration_estimates({f'od_job_{j.id}' for j in jobs})
+    now = datetime.utcnow()
+    out = {}
+    for j in jobs:
+        avg, runs = averages.get(f'od_job_{j.id}', (None, 0))
+        if avg:
+            out[j.id] = (int(avg), runs)
+            continue
+        kept = _estimates.get(j.id)
+        if kept is None or kept[0] < now:
+            kept = _estimates[j.id] = (now + timedelta(seconds=ESTIMATE_KEEP_SECONDS),
+                                       estimate_job_seconds(j, ct_cfg))
+        out[j.id] = (kept[1], 0)
+    return out
+
+
+def tonight_plan(ct_cfg: dict, now_utc: datetime, dispatch_next=None, busy_until=None) -> dict:
+    """Where each window check of the current or next window would run: the dispatcher's own
+    order (due_jobs()), one at a time, each starting at the first dispatch tick after the one
+    before it ends and none once the window has closed, each as long as check_seconds() says. A
+    projection, not a promise: a check that runs long moves every one after it.
+
+    `dispatch_next` is hc_window_dispatch's next run (naive UTC), which sets where its ticks
+    fall; without it they fall on the window's start. `busy_until` is when a check running now
+    should end. Returns {'start', 'end', 'label', 'checks': [{'job', 'start', 'stop', 'seconds',
+    'runs'}]}."""
+    start, end = next_occurrence(ct_cfg, now_utc)
+    jobs = due_jobs(start)
+    seconds = check_seconds(jobs, ct_cfg)
+    minutes = int((ct_cfg.get('window') or {}).get('dispatch_interval_minutes', 5) or 5)
+    tick = timedelta(minutes=max(1, minutes))
+    anchor = dispatch_next or start
+    free = max(now_utc, start, busy_until or start)
+    checks = []
+    for job in jobs:
+        # The first tick at or after `free`: ticks fall on anchor + k * tick, k any integer.
+        at = anchor + -((anchor - free) // tick) * tick
+        if at >= end:
+            break
+        secs, runs = seconds[job.id]
+        stop = at + timedelta(seconds=secs)
+        checks.append({'job': job, 'start': at, 'stop': stop, 'seconds': secs, 'runs': runs})
+        free = stop
+    return {'start': start, 'end': end, 'label': format_window_label(ct_cfg), 'checks': checks}
