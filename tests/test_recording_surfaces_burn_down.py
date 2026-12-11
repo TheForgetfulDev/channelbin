@@ -288,7 +288,7 @@ class DashboardPostCaptureTests(unittest.TestCase):
 
     def _row(self, rid):
         html = self.t.client.get('/').get_data(as_text=True)
-        return re.search(rf'id="card-{rid}".*?</div>', html, re.S).group(0)
+        return re.search(rf'id="card-{rid}".*?<div class="row-acts">', html, re.S).group(0)
 
     def test_no_capture_clocks_on_a_post_capture_row(self):
         for rec in (self.join, self.check):

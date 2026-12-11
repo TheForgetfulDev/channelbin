@@ -12,11 +12,11 @@ from sqlalchemy.orm import selectinload
 
 from .. import db
 from ..database import (
-    Recording, RecordingEvent, Account, EpgSource, STALL_DETECTED,
+    Recording, Account, EpgSource,
     REC_STATUS_COMPLETED, REC_STATUS_FAILED, REC_STATUS_ABORTED,
     REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED, REC_STATUS_RETRYING,
     REC_STATUS_CONCATENATING, REC_STATUS_ANALYZING, REC_STATUS_CONVERTING,
-    WINDOW_OPEN_STATUSES, ACCOUNT_STATUS_ERROR, ACCOUNT_STATUS_SYNCING,
+    WINDOW_OPEN_STATUSES, ACCOUNT_STATUS_SYNCING,
 )
 from .. import events as ev
 from .. import account_stats_view, setup_steps
@@ -24,20 +24,12 @@ from ..config import load_config
 from ..tz_utils import UTC, get_display_tz, is_24h, to_local, to_naive_utc, format_local, relative
 from ..accounts import get_sync_progress, next_sync_map, sync_signature
 from .channel_tests import get_active_run_summary, schedule_phrase
-from ..fmt_utils import REC_STATUS_DISPLAY, counted, initials, rec_is_waiting, rec_status_display
+from ..fmt_utils import counted, initials, rec_is_waiting, rec_status_display
 from ..logo_cache import resolve_logo_url
 from ..recording_story import partial_note, stopped_early_note
 
 dashboard_bp = Blueprint('dashboard', __name__)
 log = logging.getLogger(__name__)
-
-# The dashboard's recording rows reuse the one status vocabulary rather than a second copy,
-# so the two surfaces cannot silently color - or name - the same status two different ways
-# (CLAUDE.md: "one flag, one meaning; states are enumerated"). The label half was left
-# behind here for as long as the table existed, which is why the template printed the raw
-# enum and the Dashboard said CONCATENATING where every other page said JOINING
-# (dev/changelog/961).
-REC_ROW_STATUS_CLASS = {status: row[1] for status, row in REC_STATUS_DISPLAY.items()}
 
 # ── The machine-readable half of a background-task row ───────────────────────
 # `label` and `detail` on a task are display text: they are reworded whenever the wording
@@ -55,50 +47,29 @@ BG_KIND_MAINTENANCE = 'maintenance'
 BG_KIND_EPG_SCAN = 'epg_scan'
 
 
-# ── DESIGN.md 16.1/16.2: the sections, their order, and their one jump-off ───
-# The order and the enabled set are USER state, stored in one /api/user-prefs row and read
-# back here so the first paint is already correct - JS may upgrade the server's markup, it
-# must never be required to calm it down (CLAUDE.md, Frontend rendering).
-#
-# Each section carries exactly one action and it is a forward jump-off naming its page
-# (16.2). A section with no entry renders no control, so a section added later cannot
-# silently inherit somebody else's page.
+# ── Home's cards and how a person arranges them (design/standard.md 4.4, mockup 92) ───
+# Customize this page keeps a layout per device under HOME_LAYOUT_PREF (and its `_phone`
+# twin), read here so the first paint is already the person's arrangement. The order below is
+# each column's own; the big numbers sit across the top.
+HOME_LAYOUT_PREF = 'home_layout'
+HOME_SECTIONS = ('stats', 'watching', 'recordings', 'timeline', 'accounts', 'health')
+HOME_COLS = {'stats': 'top', 'watching': 'main', 'recordings': 'main', 'timeline': 'main',
+             'accounts': 'side', 'health': 'side'}
+HOME_NAMES = {'stats': 'Big numbers', 'watching': 'Watching now', 'recordings': 'Recordings',
+              'timeline': 'Timeline', 'accounts': 'Accounts', 'health': 'Health check'}
+# Only while the IPTV output is on: off, Watching now has no card and no place in Customize.
+HOME_FEED_SECTION = 'watching'
+
+# The Dashboard's layout before Home (one list for every device, {'order', 'on'}), read only to
+# carry the cards a person had hidden over to Home until they arrange Home themselves. The order
+# is not carried: Home starts on mockup 92's order (dev/changelog/1992). "live" and
+# "upcoming" are Home's one Recordings card, hidden only when both were.
 DASHBOARD_SECTIONS_PREF = 'dashboard_sections'
+_CARRIED = {'timeline': ('timeline',), 'watching': ('viewers',), 'accounts': ('accounts',),
+            'health': ('health',), 'recordings': ('live', 'upcoming')}
 
-DASHBOARD_SECTIONS = {
-    'timeline': {'label': 'Timeline',
-                 'hint': 'Recordings and scheduled jobs on one time axis.',
-                 'to': 'Jobs', 'endpoint': 'jobs.jobs_page'},
-    'live': {'label': 'Recordings in progress',
-             'hint': 'Capturing or finishing right now.',
-             'to': 'Recordings', 'endpoint': 'recordings.index'},
-    'upcoming': {'label': 'Upcoming recordings',
-                 'hint': 'Scheduled, not started yet.',
-                 'to': 'Recordings', 'endpoint': 'recordings.index'},
-    'accounts': {'label': 'Account sync status',
-                 'hint': 'Channel counts, last and next sync, sync errors.',
-                 'to': 'Accounts', 'endpoint': 'accounts.accounts_list'},
-    'health': {'label': 'Channel health check',
-               'hint': 'Progress of a running health check run.',
-               'to': 'Groups', 'endpoint': 'channel_groups.groups_page'},
-    # Only while the output feed is on: the view leaves it out of the defs it renders and
-    # offers in Customize otherwise, so a module that is off has no card and no toggle
-    # (DESIGN-output-feed.md 12).
-    'viewers': {'label': 'Watching now',
-                'hint': 'IPTV players playing through the IPTV output, and how the last sessions ended.',
-                'to': 'Settings', 'endpoint': 'settings.settings'},
-}
-DASHBOARD_FEED_SECTION = 'viewers'
-
-# `upcoming` starts OFF because the timeline above it already answers "what is booked and
-# when" - leaving both on ships the same recordings twice. One toggle in Customize brings
-# it back. Everything else is on.
-DASHBOARD_SECTION_ORDER = ['timeline', 'live', 'upcoming', 'accounts', 'health', 'viewers']
-DASHBOARD_SECTION_ON = {'timeline': True, 'live': True, 'upcoming': False,
-                        'accounts': True, 'health': True, 'viewers': True}
-
-# Every status the Dashboard's two recording sections render - which is every status that is
-# not an outcome. recording_signature() reads the same set, so the page and the signature it
+# Every status Home's three lists of recordings render - which is every status that is not an
+# outcome. recording_signature() reads the same set, so the page and the signature it
 # re-renders on cannot disagree about which rows exist.
 DASHBOARD_REC_STATUSES = (*WINDOW_OPEN_STATUSES, REC_STATUS_CONCATENATING,
                           REC_STATUS_ANALYZING, REC_STATUS_CONVERTING, REC_STATUS_SCHEDULED)
@@ -135,99 +106,82 @@ def recording_signature() -> str:
     return f'{total}|{len(rows)}|{digest}'
 
 
-#: How long an ended play stays on Watching now after it ended, and a refused one after its
-#: last try. The Dashboard shows what is happening right now; the IPTV Output page's Recent
-#: plays keeps the history. A player retries a refused play about every half minute, so a
-#: refusal that is still going on stays listed (dev/changelog/1948).
-FEED_RECENT_SECONDS = 60
-
-
-def feed_rows(fcfg: dict, now: datetime) -> dict:
-    """Watching now's plays at `now` (naive UTC), for an output feed that is on: the live
-    ones this mode relays, the ended and refused ones of the last FEED_RECENT_SECONDS, and
-    the redirected tune-ins, which ChannelBin never sees end. feed_signature() is built from
-    this same answer, so the page and the trigger that re-renders it cannot disagree."""
-    from .. import output_feed
-    mode = output_feed.mode_of(fcfg)
-    cutoff = now - timedelta(seconds=FEED_RECENT_SECONDS)
-    # In redirect mode the plays ChannelBin sees are its own pictures (a waiting screen, an
-    # Up next channel) and every play on a login not sent straight to the provider
-    # (output_feed.seen_in_mode).
-    live = [s for s in output_feed.live_sessions() if output_feed.seen_in_mode(s, mode)]
-    # Two reads of the sessions: a play that ended between them is already in `live`, where
-    # it renders as ended, and is not drawn a second time.
-    live_ids = {s.id for s in live}
-    return {
-        'mode': mode,
-        'live': live,
-        'ended': [s for s in output_feed.recent_ended()
-                  if s.id not in live_ids and s.ended_at is not None
-                  and s.ended_at >= cutoff][:5],
-        # Proxy mode redirects nothing; a tune-in kept from before a change of mode is still
-        # on the IPTV Output page's Recent plays.
-        'redirects': (output_feed.recent_redirects()[:5]
-                      if output_feed.redirects_some(fcfg) else []),
-        'refused': [r for r in output_feed.recent_refused() if r['at'] >= cutoff][:5],
-    }
-
-
-def feed_signature(rows: dict) -> str:
+def feed_signature(sessions, mode: str) -> str:
     """A short string that changes whenever Watching now's rows change: a play starts, ends,
-    changes state or channel, or an ended or refused one ages out of feed_rows(). Read from
-    memory, no database. /api/nav-status carries it and the Dashboard renders the one its rows
-    were read at. A refused play's last try and count are left out, and its rows are keyed
-    in a fixed order rather than the newest-first order they render in, since a player
-    retrying every half minute would otherwise re-render the section on every poll; the
-    minute tick keeps those and the elapsed times current."""
-    key = (rows['mode'],
-           [(s.id, s.state, s.channel_id, len(s.failovers)) for s in rows['live']],
-           [s.id for s in rows['ended']],
-           [(r['at'], r['feed_id'], r['feed_login']) for r in rows['redirects']],
-           sorted((r['feed_id'], r['message'], r['feed_login']) for r in rows['refused']))
+    or changes state, channel or how often it moved. Read from memory, no database.
+    /api/nav-status carries it and Home renders the one its rows were read at; the minute tick
+    keeps each play's elapsed time current."""
+    key = (mode, sorted((s.id, s.state, s.channel_id, len(s.failovers)) for s in sessions))
     return hashlib.blake2s(repr(key).encode(), digest_size=8).hexdigest()
 
 
 def current_feed_signature(cfg=None) -> str:
-    """feed_signature() of the rows Watching now would render now, '' while the output feed
-    is off (the section is not on the page then)."""
+    """feed_signature() of the plays Watching now would show now, '' while the IPTV output is
+    off (Home has no Watching now then)."""
     from .. import output_feed
+    from ..output_feed_view import STATE_ON, seen_sessions
     fcfg = output_feed.feed_config(cfg)
     if not output_feed.is_enabled(fcfg):
         return ''
-    return feed_signature(feed_rows(fcfg, datetime.utcnow()))
+    return feed_signature(seen_sessions(fcfg, STATE_ON), output_feed.mode_of(fcfg))
 
 
-def _section_state():
-    """(order, enabled_map) for the dashboard's sections, from the user's stored prefs.
-
-    One /api/user-prefs row holds both. It is user-written JSON, so anything that is not the
-    shape this expects falls back to the defaults rather than being allowed to 500 a page it
-    only arranges. Unknown keys are dropped and missing ones appended in their default
-    position, so adding a section later cannot strand a user on a stored order that predates
-    it - the new section simply appears.
-    """
+def _carried_layout():
+    """The layout Home starts on for a person who has not arranged it yet: mockup 92's order,
+    with the cards they had hidden on the Dashboard hidden (_CARRIED), or None when they never
+    arranged the Dashboard either. Stored JSON a person's browser wrote, so a value of any
+    other shape counts as never arranged."""
     from ..database import UserPref
-
     pref = db.session.get(UserPref, DASHBOARD_SECTIONS_PREF)
     try:
         stored = json.loads(pref.value) if pref and pref.value else None
     except ValueError:
-        log.warning('Stored dashboard section prefs are not valid JSON - using defaults.')
-        stored = None
-    if not isinstance(stored, dict):
-        return list(DASHBOARD_SECTION_ORDER), dict(DASHBOARD_SECTION_ON)
+        log.warning('The stored Dashboard layout is not valid JSON - Home starts on its own.')
+        return None
+    on = stored.get('on') if isinstance(stored, dict) else None
+    if not isinstance(on, dict):
+        return None
+    hidden = [card for card, old in _CARRIED.items()
+              if all(key in on and not on[key] for key in old)]
+    return {'order': list(HOME_SECTIONS), 'hidden': hidden}
 
-    raw_order = stored.get('order')
-    order = [k for k in raw_order if k in DASHBOARD_SECTIONS] if isinstance(raw_order, list) else []
-    order += [k for k in DASHBOARD_SECTION_ORDER if k not in order]
 
-    raw_on = stored.get('on')
-    on = dict(DASHBOARD_SECTION_ON)
-    if isinstance(raw_on, dict):
-        for key in DASHBOARD_SECTIONS:
-            if key in raw_on:
-                on[key] = bool(raw_on[key])
-    return order, on
+def home_layout(sections) -> dict:
+    """Everything Customize this page and the first paint need: each device's stored layout
+    (or the carried one), the column each card sits in on a desktop, and each device's order
+    and hidden cards settled the way util.js::initSectionLayout settles them, so the page is
+    drawn as it will stay and no card moves or vanishes once the script runs."""
+    from .recordings import read_section_pref
+    from ..sports_view import layout_columns
+    carried = None
+    prefs = {}
+    for device, key in (('desk', HOME_LAYOUT_PREF), ('phone', HOME_LAYOUT_PREF + '_phone')):
+        pref = read_section_pref(key)
+        if pref is None:
+            if carried is None:
+                carried = _carried_layout() or {}
+            pref = carried or None
+        prefs[device] = pref
+
+    def settle(pref):
+        # duplicated from static/js/util.js::initSectionLayout's settle() - the server draws
+        # the first paint the script would otherwise rearrange.
+        order = [s for s in (pref or {}).get('order') or [] if s in sections]
+        for i, s in enumerate(sections):
+            if s not in order:
+                order.insert(i, s)
+        hidden = [s for s in (pref or {}).get('hidden') or [] if s in sections]
+        return {'order': order, 'hidden': hidden}
+
+    cols = {k: HOME_COLS[k] for k in sections}
+    return {
+        'sections': list(sections), 'cols': cols,
+        'names': {k: HOME_NAMES[k] for k in sections},
+        'key': HOME_LAYOUT_PREF,
+        'pref': prefs['desk'], 'pref_phone': prefs['phone'],
+        'at': layout_columns(prefs['desk'], cols),
+        'desk': settle(prefs['desk']), 'phone': settle(prefs['phone']),
+    }
 
 
 def _converting_detail(r):
@@ -279,18 +233,6 @@ def _analyzing_detail(r):
     return f'{r.name} - {", ".join(analysis_progress_parts(prog))}'
 
 
-# ── DESIGN.md 16.1: the metric strip ────────────────────────────────────────
-# The strip is why this page is not just a list. Every tile is DERIVED from state the page
-# already holds - nothing here is hardcoded, and nothing is measured specially for it. That
-# is deliberate and load-bearing: what the tiles show is expected to change once someone has
-# lived with them, and it stays a one-function edit only while every value is derived.
-
-# How far back "errors, last hour" looks, and how much of the log it is willing to read to
-# answer. The cap is what keeps this a bounded read on a page with a scaling test: a busy
-# hour can outrun it, in which case the tile undercounts rather than reading a 200MB file.
-_ERROR_WINDOW = timedelta(hours=1)
-_ERROR_SCAN_LINES = 4000
-
 # How far back the timeline reaches for recordings that have already finished, so one that
 # stalled and ended a few minutes ago is still on the axis rather than gone from the page the
 # moment it completed (dev/changelog/1270).
@@ -311,130 +253,74 @@ def recently_finished(now):
             .order_by(Recording.start_time).all())
 
 
-def _stalls_last_hour(recordings, now):
-    """(stalls, recordings that had one) in the last hour, from the STALL_DETECTED events of
-    the recordings handed in - the ones under way or finished inside TIMELINE_BACK, which is
-    every recording that can have a stall that recent. Counted from the events rather than
-    from a recording's running total, so a stall from three hours into a long capture is not
-    counted as this hour's, and a recording that finished a minute ago still is."""
-    ids = [r.id for r in recordings if r.started_at]
-    if not ids:
-        return 0, 0
-    stalls, recs = (db.session.query(func.count(RecordingEvent.id),
-                                     func.count(func.distinct(RecordingEvent.recording_id)))
-                    .filter(RecordingEvent.recording_id.in_(ids),
-                            RecordingEvent.event_type == STALL_DETECTED,
-                            RecordingEvent.timestamp >= now - _ERROR_WINDOW)
-                    .one())
-    return stalls or 0, recs or 0
+# ── Home's three lists of recordings (mockup 92): work in progress only ──────
+# Every status a row can be in is named in exactly one list, so a status added later lands in
+# none until it is placed. A finished, failed or cancelled recording is on Recordings, not here.
+HOME_UNDER_WAY = WINDOW_OPEN_STATUSES
+HOME_FINISHING = (REC_STATUS_CONCATENATING, REC_STATUS_ANALYZING, REC_STATUS_CONVERTING)
+#: How many of the scheduled recordings Coming up lists; a link opens the rest on Recordings.
+HOME_COMING_ROWS = 3
 
 
-def _recent_error_counts(now):
-    """(errors, criticals, lines_seen) in the last hour, from the tail of the log file.
-
-    Returns (None, None, 0) when there is no readable log - the tile then says so rather
-    than claiming zero errors, which is the one wrong answer here (a missing log is not a
-    quiet hour).
-    """
-    from .logs import _log_file_path, _parse_lines, _tail_lines
-
-    path = _log_file_path()
-    if not path or not os.path.isfile(path):
-        return None, None, 0
-    try:
-        records = _parse_lines(_tail_lines(path, _ERROR_SCAN_LINES))
-    except OSError as exc:
-        log.warning('Could not read the log file for the dashboard error tile: %s', exc)
-        return None, None, 0
-
-    cutoff = (now - _ERROR_WINDOW).strftime('%Y-%m-%d %H:%M:%S')
-    errors = crits = seen = 0
-    for rec in records:
-        # String comparison, not parsing: the format is fixed-width and lexically ordered,
-        # so this avoids building 4000 datetimes to answer one count. A record's ts carries
-        # a ',mmm' the cutoff does not, which makes a record ON the cutoff second sort after
-        # it - i.e. in-window, which is the right side to round toward.
-        if rec['ts'] < cutoff:
-            continue
-        seen += 1
-        if rec['level'] == 'CRITICAL':
-            crits += 1
-            errors += 1
-        elif rec['level'] == 'ERROR':
-            errors += 1
-    return errors, crits, seen
+def _attention():
+    """Needs attention's two counts, each with the page that has the detail: the unread alerts
+    the bell counts (errors and warnings, never INFO, design/standard.md 4.16) and the
+    Readiness tasks the sidebar's Readiness count counts (capabilities blocked or degraded).
+    Both are reads the nav poll already makes. Called before the route loads any row: with a
+    cold cache, nav_summary() evaluates Readiness, whose write probe rolls the session back
+    and would expire every row already loaded."""
+    from .alerts import _unread_severity_counts
+    from ..readiness import nav_summary
+    counts = _unread_severity_counts()
+    ready = nav_summary()
+    alerts = counts['error_count'] + counts['warn_count']
+    tasks = (ready.get('blocked') or 0) + (ready.get('degraded') or 0)
+    out = []
+    if alerts:
+        out.append({'n': alerts, 'text': counted(alerts, 'alert'), 'href': url_for('alerts.alert_center')})
+    if tasks:
+        out.append({'n': tasks, 'text': counted(tasks, 'Readiness task'),
+                    'href': url_for('system.readiness_page')})
+    return out
 
 
-def _metric_tiles(recordings, accounts, now, finished=()):
-    """The six tiles of DESIGN.md 16.1's metric strip, each derived from data already read.
-
-    `cls` is one of '', 'ok', 'warn', 'bad' and drives the tile's left rule and value color.
-    """
+def _big_numbers(live, finishing, coming, now, attention):
+    """Home's four big numbers (design/standard.md 4.6, mockup 92), each one the app produces:
+    what is recording, the next recording, what needs attention and the recordings' disk."""
     from ..fmt_utils import fmt_bytes
-    from .recordings import time_ago_filter
     from .system import DVR_DIR_ROLE, _disk_bytes, disk_level, disk_used_pct
-
-    capturing = [r for r in recordings if r.status == REC_STATUS_IN_PROGRESS]
-    # "Finishing" is the umbrella for the three post-capture phases - joining, checking,
-    # converting. It used to be "converting", which is also the badge for the third phase
-    # alone, so a tile reading "1 converting" sat over a row badged JOINING
-    # (dev/changelog/1247). The same word labels the timeline legend and the HA sensor.
-    finishing = [r for r in recordings
-                 if r.status in (REC_STATUS_CONVERTING, REC_STATUS_CONCATENATING,
-                                 REC_STATUS_ANALYZING)]
-    scheduled = [r for r in recordings if r.status == REC_STATUS_SCHEDULED]
 
     dvr_dir = load_config()['recording']['dvr_output_dir']
     disk_total, disk_free = _disk_bytes(dvr_dir, DVR_DIR_ROLE)
     used_pct = disk_used_pct(disk_total, disk_free)
-
-    err_accounts = [a for a in accounts if a.status == ACCOUNT_STATUS_ERROR]
-    synced = [a.last_sync_at for a in accounts if a.last_sync_at]
-    oldest_sync = min(synced) if synced else None
-
-    # logging's %(asctime)s writes SYSTEM-local wall clock, not UTC and not the configured
-    # display timezone, so the cutoff is datetime.now() rather than utcnow().
-    errors, crits, log_lines = _recent_error_counts(datetime.now())
-
-    stalls, stalled_recs = _stalls_last_hour(list(recordings) + list(finished), now)
-    nxt = scheduled[0] if scheduled else None
-
+    nxt = coming[0] if coming else None
+    need = sum(a['n'] for a in attention)
     return [
-        {'key': 'Capturing now', 'value': str(len(capturing)),
-         'sub': f'{len(finishing)} finishing' if finishing else 'nothing finishing',
-         'cls': 'ok' if capturing else ''},
-        {'key': 'Next recording',
-         'value': relative(nxt.start_time, style='compact', now=now) if nxt else None,
-         'sub': (nxt.channel.name if nxt and nxt.channel else nxt.name) if nxt else 'nothing scheduled',
-         'cls': '', 'tip': nxt.name if nxt else None,
-         # Deliberate exception to "never fill a tile with a per-record number" above -
-         # this tile already names one specific recording, so linking it through is a
-         # click-target fix (dev/changelog/666), not a new per-record fact.
+        {'key': 'recording', 'icon': 'record', 'tone': 'red', 'label': 'Recording now',
+         'value': str(len(live)),
+         'sub': f'{len(finishing)} finishing' if finishing else 'Nothing finishing',
+         'tip': 'Recordings under way: capturing, retrying or paused.\n'
+                'Under it, how many are joining, checking or converting.',
+         'scroll': 'h-recordings'},
+        {'key': 'next', 'icon': 'time', 'tone': 'red', 'label': 'Next recording',
+         'value': relative(nxt.start_time, style='compact', now=now).removeprefix('in ') if nxt else '-',
+         'sub': f'On {nxt.group.name if nxt.group else nxt.channel.name if nxt.channel else nxt.name}'
+                if nxt else 'Nothing scheduled',
+         'tip': nxt.name if nxt else None,
          'href': url_for('recordings.recording_detail', recording_id=nxt.id) if nxt else None},
-        {'key': 'Disk free', 'value': fmt_bytes(disk_free) if disk_free is not None else None,
+        {'key': 'attention', 'icon': 'warning', 'tone': 'amber', 'label': 'Needs attention',
+         'value': str(need), 'links': attention, 'sub': None if attention else 'All clear',
+         'cls': 'warn' if attention else '',
+         'tip': ('Alerts you have not read, and Readiness tasks not done.\n'
+                 'Each line under the number opens its page.') if attention
+                else 'No unread alerts, and nothing left to do on Readiness.',
+         'href': attention[0]['href'] if attention else None},
+        {'key': 'disk', 'icon': 'disk', 'tone': 'teal', 'label': 'Disk free',
+         'value': fmt_bytes(disk_free) if disk_free is not None else '-',
          'sub': f'{used_pct}% used on {dvr_dir}' if used_pct is not None else f'{dvr_dir} is not mounted',
-         'cls': disk_level(used_pct) or ''},
-        # Both tiles name what they count. "Errors 0" beside a recording that had just
-        # stalled six times read as the app saying nothing went wrong: a stall is logged as
-        # a warning, not an error, and the stall tile counted only what was capturing at
-        # that moment (dev/changelog/1270). "60 min" rather than "last hour" because the
-        # longer key was cut to "LOG ERRORS, LAS..." at 1280 (dev/changelog/1292).
-        {'key': 'Errors, 60 min',
-         'value': None if errors is None else str(errors),
-         'sub': ('no readable log file' if errors is None
-                 else f'{crits} critical' if crits else f'{log_lines} log lines'),
-         'cls': '' if errors is None else 'bad' if crits else 'warn' if errors else 'ok',
-         'tip': ('ERROR and CRITICAL lines ChannelBin wrote to its log in the last hour.\n'
-                 'A stall is a warning, not an error - the stall tile counts those.')},
-        {'key': 'Stalls, 60 min', 'value': str(stalls),
-         'sub': f'on {counted(stalled_recs, "recording")}' if stalls else 'none',
-         'cls': 'bad' if stalls > 5 else 'warn' if stalls else 'ok',
-         'tip': ('Times a stream stopped delivering video in the last hour, on any recording - '
-                 'capturing now or already finished. Each recording\'s page says what '
-                 'happened and what ChannelBin did about it.')},
-        {'key': 'Accounts', 'value': f'{len(accounts) - len(err_accounts)} of {len(accounts)}',
-         'sub': 'never synced' if oldest_sync is None else f'oldest sync {time_ago_filter(oldest_sync)}',
-         'cls': 'bad' if err_accounts else 'ok'},
+         'cls': disk_level(used_pct) or '',
+         'tip': 'Where recordings are written.\nAmber at 80% used, red at 90%.',
+         'href': url_for('system.maintenance') + '#m-storage'},
     ]
 
 
@@ -644,12 +530,87 @@ def _epg_finding_lines(accounts) -> list[dict]:
     return lines
 
 
+def _check_runs(cfg, now, health_check) -> dict:
+    """The health checks still to run, each with where it would run: the window's checks from
+    check_window.tonight_plan() (the dispatcher's order and ticks) and every other scheduled
+    check at its own time, each as long as check_window.check_seconds() says. Read from the
+    scheduler's registered jobs, never a second schedule of its own. {'window': the plan's
+    start, end and label, 'runs': [{'job', 'start', 'stop', 'seconds', 'runs', 'window'}] by
+    start}."""
+    import re
+    from ..check_window import check_seconds, tonight_plan
+    from ..database import OnDemandTestJob, OD_JOB_STATUS_SCHEDULED
+    ct_cfg = cfg.get('channel_testing', {})
+    from ..scheduler import get_scheduler, scheduler_is_live
+    dispatch_next, timed = None, {}
+    try:
+        scheduler = get_scheduler()
+        if scheduler and scheduler_is_live():
+            for job in scheduler.get_jobs():
+                if job.next_run_time is None:
+                    continue
+                if job.id == 'hc_window_dispatch':
+                    dispatch_next = to_naive_utc(job.next_run_time)
+                m = re.match(r'^od_job_(?:retry_)?(\d+)$', job.id)
+                if m:
+                    at = to_naive_utc(job.next_run_time)
+                    timed[int(m.group(1))] = min(at, timed.get(int(m.group(1)), at))
+    except Exception as exc:                              # noqa: BLE001 - logged; the card says less
+        log.warning('Home could not read the scheduler for the next health checks: %s', exc)
+    busy = (now + timedelta(seconds=health_check['eta_seconds'])
+            if health_check and health_check.get('eta_seconds') else None)
+    plan = tonight_plan(ct_cfg, now, dispatch_next=dispatch_next, busy_until=busy)
+    runs = [dict(c, window=True) for c in plan['checks']]
+    jobs = (OnDemandTestJob.query.filter(OnDemandTestJob.id.in_(list(timed)),
+                                         OnDemandTestJob.status == OD_JOB_STATUS_SCHEDULED).all()
+            if timed else [])
+    seconds = check_seconds(jobs, ct_cfg)
+    for job in jobs:
+        secs, n = seconds[job.id]
+        at = timed[job.id]
+        runs.append({'job': job, 'start': at, 'stop': at + timedelta(seconds=secs),
+                     'seconds': secs, 'runs': n, 'window': False})
+    runs.sort(key=lambda r: r['start'])
+    return {'window': plan, 'runs': runs}
+
+
+def _next_check_words(checks, now, guide_check) -> str:
+    """What the Health check card says while nothing runs (mockup 92): the next check, when and
+    for about how long, then the window's others. With none scheduled, the TV Guide check's own
+    schedule sentence, so an install whose guide check is off says so (dev/changelog/1289)."""
+    from ..fmt_utils import fmt_duration_phrase, join_labels
+    runs = [r for r in checks['runs'] if r['start'] >= now]
+    if not runs:
+        if guide_check and guide_check[1]:
+            return f'"{guide_check[0]}" tests the channels in your TV Guide {guide_check[1]}.'
+        if guide_check:
+            return f'"{guide_check[0]}" has no schedule, so nothing tests your TV Guide channels on its own.'
+        return 'No health check is scheduled. Test now on a channel\'s page checks it once.'
+    tz, h24 = get_display_tz(), is_24h()
+    today = to_local(now, tz).date()
+
+    def when(dt):
+        style = 'clock' if to_local(dt, tz).date() == today else 'weekday_time'
+        return format_local(dt, style, tz=tz, h24=h24)
+
+    first = runs[0]
+    words = (f'Next: {first["job"].name}, at {when(first["start"])} '
+             f'({relative(first["start"], style="compact", now=now)}), '
+             f'for {fmt_duration_phrase(first["seconds"])}.')
+    rest = [r['job'].name for r in runs[1:] if r['window']]
+    if rest:
+        words += f' Then {join_labels(rest)}, in the health check window, {checks["window"]["label"]}.'
+    return words
+
+
 @dashboard_bp.route('/')
 def dashboard():
     # Read before the rows: a change landing between the two then makes the next poll
     # re-render once more, where the other order would leave that change unseen.
+    from .alerts import alert_signature
     rec_sig = recording_signature()
     sync_sig = sync_signature()
+    alert_sig = alert_signature()
     # Before any row this page renders: its Readiness write probe rolls back the session,
     # which would expire every loaded row and reload each one lazily (app/setup_steps.py).
     # After the two signatures, so a change landing in between re-renders the banner too.
@@ -657,73 +618,86 @@ def dashboard():
         setup = setup_steps.evaluate()
     except Exception as exc:                              # noqa: BLE001 - logged; never break the page
         # The banner is a pointer, not the page: a Readiness context that cannot be built
-        # costs the banner, never the dashboard under it. nav_summary() makes the same call.
-        log.warning('dashboard: setup steps could not be read, banner left out: %s', exc)
+        # costs the banner, never the page under it. nav_summary() makes the same call.
+        log.warning('Home: setup steps could not be read, banner left out: %s', exc)
         setup = None
-    # selectinload segments: the active-card template counts `rec.segments | length` per
-    # non-scheduled row, which is a lazy per-row load (N+1) without this - one batched query
-    # instead. Guarded by test_scaling_pages::test_dashboard_page.
+    # After setup's own evaluation, which warms the Readiness cache, and before any row.
+    attention = _attention()
+    # selectinload segments: a row's line sums its segments' bytes, which is a lazy per-row
+    # load (N+1) without this - one batched query instead. Guarded by
+    # test_scaling_pages::test_dashboard_page.
     active = Recording.query.options(selectinload(Recording.segments)).filter(
         Recording.status.in_(DASHBOARD_REC_STATUSES)
     ).order_by(Recording.start_time).all()
     accounts = Account.query.order_by(Account.created_at).all()
     finished = recently_finished(datetime.utcnow())
-    # The account rows' second line (DESIGN.md 16.1): the same macros /accounts draws, from
-    # the same numbers, so the two pages cannot disagree about an account's health. Rows
-    # only - the windowed Usage section stays on /accounts (dev/changelog/1063). Unlike
-    # section_context() this commits nothing, so it does not have to run before the queries
-    # above; see its docstring.
+    # The account rows' health line: the same numbers and macros /accounts draws, so the two
+    # pages cannot disagree about an account's health. Rows only - the windowed Usage section
+    # stays on /accounts (dev/changelog/1063). This commits nothing, so it does not have to run
+    # before the queries above.
     cfg = load_config()
     acct_stats = account_stats_view.rows_context(cfg, accounts)
     epg_findings = _epg_finding_lines(accounts)
     health_check = get_active_run_summary()
-    # What the Channel health section says while nothing runs: when the guide's own check
-    # next tests anything. It used to send a new user to Channel Groups to start one, beside
-    # a health check that already existed (dev/changelog/1289).
-    guide_check = None
-    if health_check is None:
-        from ..database import OnDemandTestJob
-        sys_job = OnDemandTestJob.query.filter_by(is_system=True).first()
-        if sys_job is not None:
-            guide_check = (sys_job.name,
-                           schedule_phrase(sys_job, cfg.get('channel_testing', {})))
     now = datetime.utcnow()
+    guide_check = None
+    from ..database import OnDemandTestJob
+    sys_job = OnDemandTestJob.query.filter_by(is_system=True).first()
+    if sys_job is not None:
+        guide_check = (sys_job.name, schedule_phrase(sys_job, cfg.get('channel_testing', {})))
+    checks = _check_runs(cfg, now, health_check)
 
-    # The two record sections are cut from the ONE query above rather than re-queried, so a
-    # section's head count and the rows under it cannot come from two computations
-    # (DESIGN.md 16.6).
-    live = [r for r in active if r.status != REC_STATUS_SCHEDULED]
-    upcoming = [r for r in active if r.status == REC_STATUS_SCHEDULED]
+    # The three lists are cut from the ONE query above rather than re-queried, so a band's
+    # count and the rows under it cannot come from two computations.
+    live = [r for r in active if r.status in HOME_UNDER_WAY]
+    finishing = [r for r in active if r.status in HOME_FINISHING]
+    coming = [r for r in active if r.status == REC_STATUS_SCHEDULED]
 
-    order, enabled = _section_state()
+    from .. import connection_limits as connlim
     from .. import output_feed
     feed_cfg = output_feed.feed_config(cfg)
-    section_defs = dict(DASHBOARD_SECTIONS)
-    if output_feed.is_enabled(feed_cfg):
-        rows = feed_rows(feed_cfg, now)
-        feed = {'mode': rows['mode'], 'signature': feed_signature(rows),
-                'live': [s.to_dict() for s in rows['live']],
-                'ended': [s.to_dict() for s in rows['ended']],
-                'redirects': rows['redirects'], 'refused': rows['refused']}
-        # Named as the IPTV Output page names them: the guide row and its kind, never the
-        # label the logs use (dev/changelog/1746).
-        from ..output_feed_view import play_names
-        feed['names'], feed['games'] = play_names(
-            cfg, feed['live'] + feed['ended'] + feed['redirects'] + feed['refused'])
-    else:
-        feed = None
-        section_defs.pop(DASHBOARD_FEED_SECTION, None)
-        order = [k for k in order if k != DASHBOARD_FEED_SECTION]
+    feed_on = output_feed.is_enabled(feed_cfg)
+    watching, feed_sig = [], ''
+    if feed_on:
+        from ..output_feed_view import STATE_ON, seen_sessions, watching_rows
+        feed_sig = feed_signature(seen_sessions(feed_cfg, STATE_ON), output_feed.mode_of(feed_cfg))
+        watching = watching_rows(cfg)
+    sections = [k for k in HOME_SECTIONS if feed_on or k != HOME_FEED_SECTION]
+
+    # A row names its group when it records one, else its channel, as the top bar's list does;
+    # each a pure function of loaded columns (channel and group are joined loads).
+    acct_name = {a.id: a.name for a in accounts}
+    rec_where = {}
+    for r in active:
+        if r.group is not None:
+            rec_where[r.id] = {'name': r.group.name, 'logo': '', 'initials': initials(r.group.name),
+                               'url': url_for('channel_groups.group_detail', group_id=r.group.id),
+                               'account': ''}
+        elif r.channel is not None:
+            rec_where[r.id] = {'name': r.channel.name, 'logo': resolve_logo_url(r.channel),
+                               'initials': initials(r.channel.name),
+                               'url': url_for('channels.channel_detail', channel_id=r.channel.id),
+                               'account': acct_name.get(r.channel.account_id, '')}
+        else:
+            rec_where[r.id] = {'name': '', 'logo': '', 'initials': initials(r.name), 'url': '',
+                               'account': ''}
 
     return render_template(
         'dashboard.html',
-        recordings=active, accounts=accounts, health_check=health_check,
-        guide_check=guide_check, feed=feed,
+        accounts=accounts, health_check=health_check, guide_check=guide_check,
+        next_check_words=_next_check_words(checks, now, guide_check),
+        feed_on=feed_on, watching=watching, feed_sig=feed_sig,
+        feed_mode=output_feed.mode_of(feed_cfg) if feed_on else '',
         acct_stats=acct_stats, epg_findings=epg_findings,
         next_sync=next_sync_map(accounts),
-        live=live, upcoming=upcoming, now=now, live_stats=_live_row_stats(live, now),
-        postcapture_cells=_postcapture_row_cells(live),
-        rec_status_class=REC_ROW_STATUS_CLASS,
+        in_use=connlim.holder_counts(),
+        limits=connlim.limits_for_accounts(
+            accounts, cfg.get('accounts', {}).get('default_max_connections', 1)),
+        live=live, finishing=finishing, coming=coming[:HOME_COMING_ROWS],
+        coming_total=len(coming), now=now,
+        live_stats=_live_row_stats(live, now),
+        postcapture_cells=_postcapture_row_cells(finishing),
+        rec_where=rec_where,
         # Per row rather than through the rec_status_label filter, because the parked
         # derivation needs a second column off the row. Built from the rows already
         # loaded - a dict build, no query (tests/test_scaling_pages.py::test_dashboard_page).
@@ -731,18 +705,16 @@ def dashboard():
             r.status, waiting=bool(r.postprocess_waiting_since))[3] for r in active},
         rec_waiting_ids={r.id for r in active
                          if rec_is_waiting(r.status, r.postprocess_waiting_since)},
-        section_defs=section_defs, section_order=order, section_on=enabled,
-        section_pref_key=DASHBOARD_SECTIONS_PREF,
+        layout=home_layout(sections),
         # The signals dashboard.js swaps its self-refreshing regions on. Each signature is the
         # same one /api/nav-status carries, so the comparison is between two readings of one
         # function rather than between a page and a lookalike. The health kind is handed over
         # for the same reason the status labels above are: a client decision keyed on a
         # string the server owns.
-        sync_sig=sync_sig,
-        rec_sig=rec_sig,
+        sync_sig=sync_sig, rec_sig=rec_sig, alert_sig=alert_sig,
         setup=setup,
         bg_health_kind=BG_KIND_HEALTH_CHECK,
-        metrics=_metric_tiles(active, accounts, now, finished),
+        big_numbers=_big_numbers(live, finishing, coming, now, attention),
         timeline=_timeline_payload(active, accounts, now, finished),
     )
 

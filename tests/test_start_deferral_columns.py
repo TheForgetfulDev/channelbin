@@ -296,8 +296,7 @@ class RenderTests(_Case):
         rid = self._scheduled(name='Held Show')
         self._wait_on_slot(rid)
         html = self.client.get('/').get_data(as_text=True)
-        self.assertIn('<span class="d-k">Waiting for</span>'
-                      'a connection slot on &#34;One Slot&#34;', html)
+        self.assertIn('Waiting for a connection slot on &#34;One Slot&#34;', html)
 
 
 if __name__ == '__main__':

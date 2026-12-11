@@ -9,7 +9,7 @@ import { fakeLayout } from './jsdom_layout.mjs';
 
 const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/page.html`, 'utf8');
-const JS = ['util.js', 'iptv-output.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const JS = ['util.js', 'play-move.js', 'iptv-output.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const PASSWORD = 'p&w=1';
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
@@ -59,8 +59,7 @@ w.fetch = (url, opts = {}) => {
   if (method === 'POST' && path.startsWith('/api/iptv-output/rows/')) return json(200, { success: true, name: 'x', on: body.on, cut: body.on ? 0 : 1 });
   return json(200, { success: true });
 };
-w.eval(JS[0]);
-w.eval(JS[1]);
+JS.forEach((src) => w.eval(src));
 
 const click = async (el) => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await wait(); };
 const change = async (el) => { el.dispatchEvent(new w.Event('change', { bubbles: true })); await wait(); };

@@ -396,7 +396,7 @@ class DashboardRowCellTests(unittest.TestCase):
             rec_id = rec.id
         html = self.client.get('/').get_data(as_text=True)
         start = html.index(f'id="card-{rec_id}"')
-        return html[start:html.index('</div>', start)], rec_id
+        return html[start:html.index('<div class="row-acts">', start)], rec_id
 
     def test_a_parked_row_drops_the_frozen_countdown(self):
         row, rec_id = self._row_html()
@@ -404,13 +404,13 @@ class DashboardRowCellTests(unittest.TestCase):
         self.assertNotIn(f'conv-eta-{rec_id}', row,
                          'the parked cell must not carry the id dashboard.js writes an ETA '
                          'into - the missing element is what keeps the handler out of it')
-        self.assertNotIn('12 min', row)
+        self.assertNotIn('12m', row)
 
     def test_a_parked_row_says_what_it_is_paused_at_and_waiting_on(self):
         row, _ = self._row_html()
         self.assertIn('Paused at', row)
         self.assertIn('40%', row)
-        self.assertIn('Waiting on', row)
+        self.assertIn('waiting on', row)
         self.assertIn(BLOCKER, row)
 
     def test_a_parked_row_still_reports_the_bytes_already_written(self):
@@ -419,20 +419,12 @@ class DashboardRowCellTests(unittest.TestCase):
         self.assertIn(f'conv-bytes-{rec_id}', row)
         self.assertIn('1.2 MB', row)
 
-    def test_a_parked_row_sorts_on_no_remaining(self):
-        """The sort value mirrors the cell. Leaving the stored ETA in data-remaining would
-        order the Remaining column by a number that is nowhere on the row."""
-        row, _ = self._row_html()
-        self.assertIn('data-remaining=""', row)
-
     def test_an_unparked_converting_row_still_counts_down(self):
         row, rec_id = self._row_html(parked=False)
-        self.assertIn('Time left', row)
         self.assertIn(f'conv-eta-{rec_id}', row)
-        self.assertIn('12 min', row)
-        self.assertIn('Complete', row)
-        self.assertNotIn('Waiting on', row)
-        self.assertIn('data-remaining="720"', row)
+        self.assertIn('~12m left', row)
+        self.assertIn('converted', row)
+        self.assertNotIn('waiting on', row)
 
 
 if __name__ == '__main__':

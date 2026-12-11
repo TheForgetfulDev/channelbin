@@ -446,11 +446,11 @@ class WatchingTests(_PageCase):
         feed._note_refused(feed.feed_id_for_channel(self.alpha.id), f'channel {self.alpha.id} (Alpha)',
                            '192.168.1.24', f'Nothing to play for channel {self.alpha.id} (Alpha): its account is off.')
         html = self.client.get('/').get_data(as_text=True)
-        self.assertIn('<span class="d-name">Game feeds</span>', html)
-        self.assertIn('Channel group &middot; playing Alpha', html)
-        self.assertIn('<span class="d-name">Beta</span>', html)
-        self.assertIn('<span class="d-name">Alpha</span>', html)
-        self.assertIn('Nothing to play: its account is off.', html)
+        # Home draws this page's own row (_iptv_output_parts.html::watching_row); the ended
+        # and refused plays are on Recent plays, not Home (dev/changelog/1992).
+        card = re.search(r'id="h-watching".*?</section>', html, re.S).group(0)
+        self.assertRegex(card, r'class="row-open" href="[^"]+">Game feeds</a>')
+        self.assertNotIn('Nothing to play', card)
         for label in (f'group {self.group.id} (', f'channel {self.beta.id} (', f'channel {self.alpha.id} ('):
             self.assertNotIn(label, html)
 

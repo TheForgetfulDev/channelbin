@@ -1,16 +1,14 @@
-/* Live Dashboard - DESIGN.md section 16 (approved 2026-08-03).
-   Reference mockups dev/mockups/29-ops-desktop.html + 30-ops-mobile.html;
-   rollout dev/changelog/445.
+/* Home (design/standard.md, mockup 92, built by dev/changelog/1992).
 
-   WHAT THIS FILE DOES NOT DO: compose the page. templates/dashboard.html is the one
-   composer for #dash-sections (16.6). This file owns three things and nothing else -
-   the timeline (which has no server-rendered counterpart, because every bar is
-   positioned in pixels against a scale only the client knows the viewport for),
-   the Customize modal (which MOVES and HIDES the server's .dash-sec nodes rather
-   than rebuilding them), and the SSE cell patches this page has always done.
+   WHAT THIS FILE DOES NOT DO: compose the page. templates/dashboard.html is the one composer
+   of every region. This file owns the timeline (which has no server-rendered counterpart,
+   because every bar is positioned in pixels against a scale only the client knows the viewport
+   for), the SSE cell patches inside the recording rows, the running health check's 3s poll,
+   and the swaps that keep each region current; Customize this page is util.js's
+   initSectionLayout, which MOVES and HIDES the server's cards rather than rebuilding them.
 
-   escHtml/fmtDur/fmtBytes/connectSSE/buildModal/jsonFetch and the time-axis scale
-   constants all come from util.js, loaded in base.html <head>. */
+   escHtml/fmtDur/fmtBytes/connectSSE/buildModal/jsonFetch and the time-axis scale constants
+   all come from util.js, loaded in base.html <head>. */
 
 'use strict';
 
@@ -23,61 +21,46 @@ function setEl(id, val) {
 
 
 // ── SSE: recording cells ─────────────────────────────────────────────────────
-// Carried over unchanged in structure. Only the cell ids it writes changed, because
-// 16's row shows three stats where the old card showed seven; setEl on a missing id
-// is a no-op, so a status whose row does not render a given stat simply skips it.
+// setEl on a missing id is a no-op, so a status whose line does not show a given number
+// simply skips it.
+
+function setBar(rid, pct) {
+  const bar = document.querySelector(`#card-${rid} .row-progress > i`);
+  if (bar) bar.style.width = `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`;
+}
 
 function handleSnapshot(rid, d) {
   setEl(`elapsed-${rid}`,   fmtDur(d.elapsed_seconds));
-  setEl(`remaining-${rid}`, fmtDur(d.remaining_seconds));
+  if (d.remaining_seconds != null) setEl(`remaining-${rid}`, `in ${fmtDur(d.remaining_seconds)}`);
   setEl(`bytes-${rid}`,     fmtBytes(d.total_bytes));
 
-  // Stalls has no column of its own on a row, so its warning rides on the byte count
-  // it explains - the same rule the server-rendered markup follows. Re-applied here
-  // because a live row can cross the threshold without the page reloading.
+  // Stalls have no place of their own on a row, so their warning rides on the byte count
+  // they explain - the same rule the server-rendered markup follows. Re-applied here because
+  // a live row can cross the threshold without the page reloading.
   const bytesCell = document.getElementById(`bytes-cell-${rid}`);
-  if (bytesCell && d.stall_count != null) bytesCell.classList.toggle('warn', d.stall_count > 5);
+  if (bytesCell && d.stall_count != null) bytesCell.classList.toggle('text-warning', d.stall_count > 5);
 
-  const row = document.getElementById(`card-${rid}`);
-  if (row && d.elapsed_seconds != null && d.remaining_seconds != null) {
+  if (d.elapsed_seconds != null && d.remaining_seconds != null) {
     const total = d.elapsed_seconds + d.remaining_seconds;
-    const pct = total > 0 ? Math.min(100, (d.elapsed_seconds / total) * 100) : 0;
-    row.style.setProperty('--pct', `${pct.toFixed(1)}%`);
-  }
-  // Keeps a click-to-sort by Elapsed/Remaining/Recorded reading CURRENT numbers rather
-  // than the values the page happened to render at, since this cell ticks every second
-  // and the sort only re-reads it on click.
-  if (row) {
-    if (d.elapsed_seconds != null) row.dataset.elapsed = d.elapsed_seconds;
-    if (d.remaining_seconds != null) row.dataset.remaining = d.remaining_seconds;
-    if (d.total_bytes != null) row.dataset.recorded = d.total_bytes;
+    setBar(rid, total > 0 ? (d.elapsed_seconds / total) * 100 : 0);
   }
 }
 
 function handleConversionProgress(rid, d) {
   if (d.out_size != null) setEl(`conv-bytes-${rid}`, fmtBytes(d.out_size));
   setEl(`conv-pct-${rid}`, d.pct != null ? `${Math.round(d.pct)}%` : DASH);
-  // A parked row renders no conv-eta element at all - the template puts "Waiting on" in
-  // that cell instead, because an ETA measured before the encoder was stopped is a clock
-  // that has stopped (dev/changelog/1053). setEl no-ops on the missing id, which is the
-  // point: the absence is the guard, so there is no flag here to get wrong. Park and
-  // unpark both arrive as status frames, and handleStatus re-renders the row set for them.
+  // A parked row renders no conv-eta element at all - the template says what it waits on
+  // instead, because an ETA measured before the encoder was stopped is a clock that has
+  // stopped (dev/changelog/1053). setEl no-ops on the missing id, which is the point: the
+  // absence is the guard, so there is no flag here to get wrong.
   setEl(`conv-eta-${rid}`, d.eta_seconds != null ? `~${fmtDur(d.eta_seconds)} left` : 'estimating...');
-  const row = document.getElementById(`card-${rid}`);
-  if (row && d.pct != null) row.style.setProperty('--pct', `${d.pct.toFixed(1)}%`);
-  // Same freshness rule as handleSnapshot, for a converting row's Complete/Time
-  // left/Written slot in those same three sort columns.
-  if (row) {
-    if (d.pct != null) row.dataset.elapsed = d.pct;
-    if (d.eta_seconds != null) row.dataset.remaining = d.eta_seconds;
-    if (d.out_size != null) row.dataset.recorded = d.out_size;
-  }
+  if (d.pct != null) setBar(rid, d.pct);
 }
 
 function handleEvent(rid, eventType, d) {
   if (d && d.stall_count !== undefined) {
     const cell = document.getElementById(`bytes-cell-${rid}`);
-    if (cell) cell.classList.toggle('warn', d.stall_count > 5);
+    if (cell) cell.classList.toggle('text-warning', d.stall_count > 5);
   }
 }
 
@@ -95,13 +78,11 @@ const _askedFor = new Map();
 //
 // Acts only on a CHANGE from what the row shows: CONVERSION_PROGRESS and STATS_SNAPSHOT
 // repeat the current status every tick. A change relabels the badge at once and asks for
-// the recording regions to be re-rendered, which is how a row moves between sections and
-// its server-rendered cells catch up with the new phase. This used to reload the whole
-// page 3s later, losing the timeline's scroll, every sort and this SSE connection
-// (dev/changelog/1143).
-// The word comes from util.js's recStatusLabel - the server's own table (app/fmt_utils.py),
-// served to every page by base.html. A status the table does not name is not a status this
-// page can relabel, so the frame is left alone rather than badged from its raw enum.
+// the recording regions to be re-rendered, which is how a row moves between bands and its
+// server-rendered line catches up with the new phase (dev/changelog/1143).
+// The word comes from util.js's recStatusLabel - the server's own table (app/fmt_utils.py).
+// A status the table does not name is not a status this page can relabel, so the frame is
+// left alone rather than badged from its raw enum.
 function handleStatus(rid, d) {
   const label = recStatusLabel(d.status);
   if (label === null) return;
@@ -123,7 +104,7 @@ function handleStatus(rid, d) {
     const parked = recWaitingLabel();
     badge.textContent = (waiting && parked) ? parked : label;
   }
-  if (d.status === statusVocab('REC_STATUS').COMPLETED) row.style.setProperty('--pct', '100%');
+  if (d.status === statusVocab('REC_STATUS').COMPLETED) setBar(rid, 100);
   const ask = `${d.status}|${waiting ? 1 : 0}`;
   if (_askedFor.get(rid) === ask) return;
   _askedFor.set(rid, ask);
@@ -134,14 +115,14 @@ function connect() {
   const statusEl = document.getElementById('sse-status');
   const setStatus = (cls, html, tip) => {
     if (!statusEl) return;
-    statusEl.className = `badge ${cls}`;
+    statusEl.className = `badge tip-plain ${cls}`;
     statusEl.innerHTML = html;
     statusEl.setAttribute('data-tip', tip);
   };
   connectSSE('/api/stream', {
     onOpen() {
       setStatus('b-done', '<span class="pulse"></span>Live',
-        'This page is receiving live activity updates over SSE.');
+        'This page updates itself as things happen.');
     },
     onMessage(e) {
       let msg;
@@ -164,23 +145,23 @@ function connect() {
     },
     onError() {
       setStatus('b-warn', 'Reconnecting',
-        'The activity stream dropped. Numbers below may be stale until it reconnects.');
+        'The live updates stopped.\nNumbers on this page may be out of date until they come back.');
     },
   });
 }
 
-/* ── Channel health check card (polling, not SSE - channel_tester has no pub/sub) ──
+/* ── The Health check card (polling, not SSE - channel_tester has no pub/sub) ──
 
    TWO WRITERS, ON TWO SCALES, AND THEY DO NOT OVERLAP. The 3s poll below writes CELLS
-   INSIDE the card by id and nothing else. The card itself - whether the section holds a
-   row at all - is written only by the health region's swap (refreshRegions), the same way the template
-   owns a recording row while SSE patches its cells.
+   INSIDE the running check's row by id and nothing else. The card itself - whether it holds a
+   row at all - is written only by the health region's swap (refreshRegions), the same way the
+   template owns a recording row while SSE patches its cells.
 
-   The widget is startable more than once because the section it lives in is swapped out
-   from under it: every start after the first has to find either its own live poll (and
-   leave it alone) or a fresh card (and adopt it). Both timers are stoppable for the same
-   reason - a poll left running against a card that has been replaced is the second writer
-   the rule above exists to prevent, and it would keep asking the server forever. */
+   The widget is startable more than once because the card it lives in is swapped out from
+   under it: every start after the first has to find either its own live poll (and leave it
+   alone) or a fresh row (and adopt it). Both timers are stoppable for the same reason - a poll
+   left running against a row that has been replaced is the second writer the rule above
+   exists to prevent, and it would keep asking the server forever. */
 
 let _hcRunStartedAt = null;
 let _hcPolling = false;
@@ -194,45 +175,44 @@ function stopHealthCheckWidget() {
 
 function pollHealthCheck() {
   // Checked before the request and again after it: a swap can land during the round trip,
-  // and a chain that outlives its own card must not schedule another turn.
+  // and a chain that outlives its own row must not schedule another turn.
   if (!_hcPolling || !document.getElementById('hc-card')) { stopHealthCheckWidget(); return; }
   fetch('/api/channel-tests/active-run')
     .then(r => r.json())
     .then(data => {
       if (!_hcPolling || !document.getElementById('hc-card')) { stopHealthCheckWidget(); return; }
       if (!data || data.active === false) {
-        // The run is over. The badge says so immediately - the poll is what learns this
-        // first, ~15s before the nav-status hook could - and then the section is swapped
-        // for its server render, which is the empty state. This used to reload the whole
-        // page instead, which threw away the timeline's scroll position, every section's
-        // sort and the SSE connection to whatever was still recording, to refresh one
-        // row (dev/changelog/1082).
+        // The run is over. The chip says so at once - the poll learns it first, ~15s before
+        // the nav-status hook could - and then the card is swapped for its server render,
+        // which says what runs next (dev/changelog/1082).
         const badge = document.getElementById('hc-status-badge');
-        if (badge) { badge.textContent = 'FINISHED'; badge.className = 'badge b-done'; }
+        if (badge) { badge.textContent = 'Finished'; badge.className = 'badge b-done'; }
         stopHealthCheckWidget();
         requestRefresh('health');
         return;
       }
 
-      // A DIFFERENT run than the one this card was drawn for: the previous one finished
-      // and another started inside a single turn of this poll, so the nav hook saw a
-      // health check both times and had nothing to react to. Without this the cells below
-      // would keep counting under the finished run's name and link - the reload this
-      // replaced could not hit it, because it rebuilt the whole page (dev/changelog/1082).
-      // The live chain keeps running and adopts the swapped-in card by id.
+      // A DIFFERENT run than the one this row was drawn for: the previous one finished and
+      // another started inside a single turn of this poll, so the nav hook saw a health check
+      // both times and had nothing to react to (dev/changelog/1082). The live chain keeps
+      // running and adopts the swapped-in row by id.
       if (_hcRunStartedAt && data.run_started_at !== _hcRunStartedAt) requestRefresh('health');
 
-      setEl('hc-progress-text', `${data.completed_channels} / ${data.total_channels}`);
-      const row = document.getElementById('hc-card');
-      if (row) {
+      setEl('hc-progress-text', `${data.completed_channels} of ${data.total_channels} channels`);
+      const bar = document.getElementById('hc-bar');
+      if (bar) {
         const pct = data.total_channels > 0
           ? Math.min(100, (data.completed_channels / data.total_channels) * 100) : 0;
-        row.style.setProperty('--pct', `${pct.toFixed(1)}%`);
+        bar.style.width = `${pct.toFixed(1)}%`;
       }
-      setEl('hc-results', `${data.pass_count}P ${data.warn_count}W ${data.fail_count}F`);
+      const results = document.getElementById('hc-results');
+      if (results) {
+        results.textContent = `${data.pass_count} work · ${counted(data.warn_count, 'warning')} · ${data.fail_count} failed`;
+        results.classList.toggle('text-warning', data.fail_count > 0);
+      }
       // A magnitude, not a countdown - the server re-estimates about once per channel, so
-      // this holds still between samples while the elapsed ticker above it keeps moving.
-      // Blank until a channel has finished, because until then nothing has been measured.
+      // this holds still between samples while the elapsed ticker keeps moving. Blank until
+      // a channel has finished, because until then nothing has been measured.
       setEl('hc-eta', data.eta_seconds != null ? `~${fmtDur(data.eta_seconds, false)} left` : '');
       _hcRunStartedAt = data.run_started_at;
 
@@ -243,9 +223,9 @@ function pollHealthCheck() {
 
 function startHealthCheckWidget() {
   if (!document.getElementById('hc-card')) { stopHealthCheckWidget(); return; }
-  // Already polling: the card was swapped for another card (a second run started, or the
-  // section simply re-rendered), and the live chain adopts it by id on its next turn.
-  // Starting a second one here is how the card ends up with two writers.
+  // Already polling: the row was swapped for another (a second run started, or the card
+  // simply re-rendered), and the live chain adopts it by id on its next turn. Starting a
+  // second one here is how the row ends up with two writers.
   if (_hcPolling) return;
 
   _hcElapsedTimer = setInterval(() => {
@@ -626,239 +606,120 @@ document.addEventListener('click', e => {
   });
 });
 
-/* ── Row/tile navigation - the same NO_NAV pattern index.html's recordings list
-   and accounts.js already use (§17.5 item 6): the actions cell and anything
-   tooltip-bearing are a row's dead zone, everything else navigates. .mtile has no
-   interactive descendant to guard against - its own [data-tip] is the tile's own
-   attribute, not a nested one, so it is handled as a direct click-through. ── */
-const ROW_NO_NAV = '.c-actions, [data-tip]';
+/* ── Rows and big numbers that open something ─────────────────────────────────
+   A row opens its page (design/standard.md 4.9) through bindNavClicks, so Ctrl/Cmd/middle-
+   click open a new tab like a link; a link, button or menu inside it does its own thing, and
+   anything tooltip-bearing is the row's dead zone, so a phone's tap that reads a tooltip does
+   not leave the page. A big number with data-href opens it; Recording now scrolls to its card. */
+const ROW_NO_NAV = 'a, button, .menu-wrap, [data-tip]';
 bindNavClicks(document, e => {
   const tile = e.target.closest('.mtile[data-href]');
-  if (tile) return tile.dataset.href;
-  const row = e.target.closest('.drow[data-href]');
+  if (tile && !e.target.closest('a')) return tile.dataset.href;
+  const row = e.target.closest('#h-layout .band-row[data-href]');
   return row && !e.target.closest(ROW_NO_NAV) ? row.dataset.href : null;
 });
-
-/* ── Sortable dash-head columns ───────────────────────────────────────────────
-   Clicking a column header sorts that SECTION's own .dash-rows (live, upcoming and
-   accounts each sort independently) via util.js's sortChildren, the same helper and
-   pattern index.html's recordings list and group-detail.js's member table use.
-   name/status compare as strings; every other column is a number staged on the row by
-   the template (or kept live by the SSE handlers above), with a missing value sorting
-   to the end regardless of direction - the group-detail.js member table's convention.
-
-   The chosen sort is held per SECTION KEY rather than in each section's own closure,
-   because two of these sections are swapped for a fresh server render while the page is
-   open. A closure goes with the nodes it was bound to, so the user's sort would silently
-   revert to server order on the first refresh - the frontend rule that a rebuild re-applies
-   every piece of active state (dev/changelog/1082). */
-const DASH_SORT_STRING = new Set(['name', 'status']);
-const DASH_SORT = new Map();
-
-function dashSortValue(row, key, dir) {
-  const raw = row.dataset[key];
-  if (DASH_SORT_STRING.has(key)) return raw || '';
-  if (raw === undefined || raw === '') return dir === 'asc' ? Infinity : -Infinity;
-  return parseFloat(raw);
-}
-
-function wireDashSec(sec) {
-  const secKey = sec.dataset.sec;
-  const headers = Array.from(sec.querySelectorAll('.dash-head .sortable'));
-  const rows = sec.querySelector('.dash-rows');
-  if (!headers.length || !rows) return;
-  const apply = () => {
-    const state = DASH_SORT.get(secKey);
-    if (!state) return;  // unsorted - the server's order, which is a real state
-    sortChildren(rows, '.drow', row => dashSortValue(row, state.key, state.dir), state.dir);
-    headers.forEach(h => {
-      const active = h.dataset.sort === state.key;
-      h.classList.toggle('sorted', active);
-      h.querySelector('.sort-ind').innerHTML = active ? ' ' + icon(state.dir === 'desc' ? 'sort-desc' : 'sort-asc') : '';
-    });
-  };
-  headers.forEach(h => {
-    h.addEventListener('click', () => {
-      const key = h.dataset.sort;
-      const state = DASH_SORT.get(secKey);
-      DASH_SORT.set(secKey, (state && state.key === key)
-        ? { key, dir: state.dir === 'asc' ? 'desc' : 'asc' }
-        : { key, dir: DASH_SORT_STRING.has(key) ? 'asc' : 'desc' });
-      apply();
-    });
-  });
-  // A no-op on the first wire and the whole point of the second: a section swapped in
-  // after the user sorted it arrives in server order and is re-sorted here.
-  apply();
-}
-
-function wireDashSort() {
-  document.querySelectorAll('.dash-sec').forEach(wireDashSec);
-}
-
-/* ═══════════════════════════════════════════════════════════════════════════
-   CUSTOMIZE  (16.1: the section set and their order are user-controlled)
-
-   This MOVES and HIDES the sections the server already rendered - it never rebuilds
-   #dash-sections. That is what keeps the "one composer per region" rule honest and
-   what stops a reorder from wiping every live SSE value on the page.
-   ═══════════════════════════════════════════════════════════════════════════ */
-
-const SEC = { key: '', order: [], on: {}, defs: {} };
-
-function applySections() {
-  const host = document.getElementById('dash-sections');
-  const none = document.getElementById('dash-none');
-  if (!host) return;
-  const wanted = SEC.order.map(k => host.querySelector(`.dash-sec[data-sec="${k}"]`)).filter(Boolean);
-  wanted.forEach(el => { el.hidden = !SEC.on[el.dataset.sec]; });
-  // Moved only when out of order. Re-appending is a move, not a re-render - the nodes and
-  // their live values are the same objects - but a browser drops the scroll offset of
-  // everything inside a node it moves, and this runs after every section swap: moving the
-  // timeline in place snapped it back to the start once a minute (dev/docs/BUGS.md
-  // 2026-09-26 @ 09:07:32 PM). A real reorder still moves, and puts the scroll back.
-  const current = Array.from(host.children).filter(el => el.classList.contains('dash-sec'));
-  if (!wanted.every((el, i) => current[i] === el)) {
-    wanted.forEach(el => host.insertBefore(el, none));
-    const sc = document.getElementById('tl-scroll');
-    if (sc && TL.scrollLeft !== null) sc.scrollLeft = TL.scrollLeft;
-  }
-  if (none) none.hidden = SEC.order.some(k => SEC.on[k]);
-}
-
-function saveSections() {
-  jsonFetch(`/api/user-prefs/${SEC.key}`, {
-    method: 'POST',
-    body: JSON.stringify({ value: { order: SEC.order, on: SEC.on } }),
-  }).catch(() => {});
-}
-
-function customizeBody() {
-  return SEC.order.map((k, i) => {
-    const d = SEC.defs[k];
-    return `<div class="cz-row${SEC.on[k] ? '' : ' off'}" data-k="${k}">
-      <label class="switch"><input type="checkbox" data-cz-on="${k}"${SEC.on[k] ? ' checked' : ''}><span class="knob"></span></label>
-      <span class="cz-name">${escHtml(d.label)}<small>${escHtml(d.hint)}</small></span>
-      <span class="cz-move">
-        <button type="button" data-cz-up="${k}"${i === 0 ? ' disabled' : ''} aria-label="Move up">${icon('move-up')}</button>
-        <button type="button" data-cz-down="${k}"${i === SEC.order.length - 1 ? ' disabled' : ''} aria-label="Move down">${icon('move-down')}</button>
-      </span></div>`;
-  }).join('');
-}
-
-let _czModal = null;
-
-function refreshCustomize() {
-  if (!_czModal) return;
-  const body = _czModal.querySelector('.modal-body');
-  if (body) body.innerHTML = customizeBody();
-}
-
-// Delegated, because the modal body is rebuilt on every change - per-element handlers
-// would be lost the moment a row moved.
 document.addEventListener('click', e => {
-  const up = e.target.closest('[data-cz-up]');
-  const down = e.target.closest('[data-cz-down]');
-  const k = up ? up.dataset.czUp : down ? down.dataset.czDown : null;
-  if (!k) return;
-  const i = SEC.order.indexOf(k);
-  const j = up ? i - 1 : i + 1;
-  if (j < 0 || j >= SEC.order.length) return;
-  [SEC.order[i], SEC.order[j]] = [SEC.order[j], SEC.order[i]];
-  refreshCustomize();
-  applySections();
-  saveSections();
-  showToast(`Moved ${SEC.defs[k].label} ${up ? 'up' : 'down'}.`);
+  const tile = e.target.closest('.mtile[data-scroll]');
+  if (!tile) return;
+  const card = document.getElementById(tile.dataset.scroll);
+  if (card && card.scrollIntoView) card.scrollIntoView({ block: 'start', behavior: 'smooth' });
 });
 
-document.addEventListener('change', e => {
-  const t = e.target.closest('[data-cz-on]');
-  if (!t) return;
-  const k = t.dataset.czOn;
-  SEC.on[k] = !SEC.on[k];
-  refreshCustomize();
-  applySections();
-  saveSections();
-  showToast(`${SEC.defs[k].label} ${SEC.on[k] ? 'shown' : 'hidden'}.`);
+/* Watching now's two actions, play-move.js's, as on IPTV Output. A phone's row menu is a sheet
+   from the bottom (design/standard.md 4.26). */
+document.addEventListener('click', e => {
+  const move = e.target.closest('#h-watching [data-act="move-play"]');
+  if (move) { closeMenus(); movePlay(move).then(asked => { if (asked) requestRefresh('viewers'); }); return; }
+  const stop = e.target.closest('#h-watching [data-act="stop"]');
+  if (stop) { closeMenus(); stopPlay(stop).then(asked => { if (asked) requestRefresh('viewers'); }); return; }
+  const btn = e.target.closest('#h-watching .row-acts [data-menu]');
+  if (!btn || !isPhone()) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const menu = btn.closest('.menu-wrap').querySelector('.menu');
+  openMenuSheet(menu, {
+    title: btn.getAttribute('aria-label').replace('More actions for ', ''),
+    onAct: item => {
+      if (!item || !item.dataset) return;
+      const run = item.dataset.act === 'move-play' ? movePlay : item.dataset.act === 'stop' ? stopPlay : null;
+      if (run) run(item).then(asked => { if (asked) requestRefresh('viewers'); });
+    },
+  });
+}, true);
+
+/* The guide findings, one button in the Accounts card's foot (mockup 92): what the EPG
+   sources' last check found for each account, each opening that account's EPG sources. */
+document.addEventListener('click', e => {
+  if (!e.target.closest('#h-findings')) return;
+  const findings = readBootJson('dash-findings', []);
+  buildModal({
+    title: 'Guide findings', panelClass: 'modal-xwide',
+    body: `<p class="page-intro">What the EPG sources' last check found that you may want to act on.
+      Each account's EPG sources card has the detail.</p>
+      <div class="card band-list">${findings.map(f => `<div class="band-row side-row">
+        <div class="row-lead"></div>
+        <div class="row-main"><div class="row-name">${escHtml(f.account)}</div><div class="row-sub">${escHtml(f.text)}</div></div>
+        <div class="row-acts"><a class="btn btn-sm" href="${escHtml(f.url)}">EPG sources ${icon('forward')}</a></div></div>`).join('')}</div>`,
+    footer: [{ label: 'Close', class: 'btn btn-primary' }],
+  });
 });
 
 /* ═══════════════════════════════════════════════════════════════════════════
    REGIONS THAT KEEP THEMSELVES CURRENT  (the 2026-08-11 call: polling for the
    row sets, SSE only for the cells inside live rows)
 
-   A page left open goes stale three ways. The accounts rows say "Synced 4m ago" an
-   hour later and never notice a sync starting, finishing or failing; the health
-   section is rendered empty unless the page happened to load DURING a run
-   (dev/changelog/1001, 1082); and a recording that starts stays under Upcoming as
-   Scheduled while the tiles keep their counts, because SSE can only write cells into
-   rows that are already on the page (dev/changelog/1143).
+   A page left open goes stale three ways. The accounts rows say "synced 4m ago" an hour
+   later and never notice a sync starting, finishing or failing; the health card shows a run
+   only if the page happened to load during it (dev/changelog/1001, 1082); and a recording
+   that starts stays under Coming up while the big numbers keep their counts, because SSE can
+   only write cells into rows that are already on the page (dev/changelog/1143).
 
-   ONE WRITER PER REGION, several triggers into it - the shape accounts.js uses. The
-   writer is refreshRegions(), which asks the server for a fresh copy of the page and
-   swaps the requested regions in whole, so the template stays the only thing that
-   knows what a row looks like. It never patches a cell from JSON, and nothing else
-   replaces these nodes: Customize MOVES and HIDES them, the SSE handlers write cells
-   inside the recording rows (ids are stable across a swap, so they keep landing), and
-   renderTimeline owns #tl - the swap replaces only the data blob it draws from.
+   ONE WRITER PER REGION, several triggers into it - the shape accounts.js uses. The writer is
+   refreshRegions(), which asks the server for a fresh copy of the page and swaps the requested
+   regions in whole, so the template stays the only thing that knows what a row looks like.
+   Each region is a card swapped by its own id, never a column, so a card Customize moved
+   stays where it is. renderTimeline owns #tl - the swap replaces only the data blob it draws
+   from.
 
-   The baseline every trigger compares against is READ BACK OUT OF THE DOM - the
-   signatures the regions were rendered at, and whether a health card is on the page -
-   rather than remembered from the first payload. The server-rendered markup is the
-   ground truth about what the user is looking at, so there is no stored flag to drift
-   out of step with it, and a change in the gap between the render and the first poll
-   is caught rather than missed.
+   The baseline every trigger compares against is READ BACK OUT OF THE DOM - the signatures the
+   regions were rendered at, and whether a health check's row is on the page - rather than
+   remembered from the first payload.
    ═══════════════════════════════════════════════════════════════════════════ */
 
-// What each refresh key swaps. `recordings` is five nodes because one change moves all
-// of them: a start takes a row out of Upcoming, puts one in progress, changes the
-// "Capturing now" tile and the header's count, and recolors a bar on the timeline.
-// #dash-setup rides on both: an account's first sync and a first recording are each a
-// setup step, and either one moves the banner on.
+// What each refresh key swaps. `recordings` moves several nodes at once: a start takes a row
+// out of Coming up, puts one under Recording now, changes the big numbers and recolors a bar
+// on the timeline. #dash-setup rides on it and on accounts: an account's first sync and a
+// first recording are each a setup step.
 const REGIONS = {
-  accounts: ['.dash-sec[data-sec="accounts"]', '#dash-setup'],
-  health: ['.dash-sec[data-sec="health"]'],
-  recordings: ['#dash-sub', '.stat-row', '#dash-timeline',
-               '.dash-sec[data-sec="live"]', '.dash-sec[data-sec="upcoming"]', '#dash-setup'],
-  // Redrawn on its feed signature and minute tick (__applyFeedSignature), and after a play
-  // is moved from it (play-move.js).
-  viewers: ['.dash-sec[data-sec="viewers"]'],
+  accounts: ['#h-accounts', '#dash-setup'],
+  health: ['#h-health'],
+  // Needs attention's alerts ride on it too: one key per node, so two swaps of the big numbers
+  // are never in flight at once (ui.md, one writer per region).
+  recordings: ['#h-stats', '#dash-timeline', '#h-recordings', '#dash-setup'],
+  // Redrawn on its feed signature and minute tick, and after a play is moved or stopped.
+  viewers: ['#h-watching'],
 };
 const RERENDER_MS = 60 * 1000;
 
 const _swapping = new Set();
-// Keys asked for while their own swap was in flight. The page that swap fetched may
-// predate the change that asked - an SSE status frame can arrive before its commit is
-// readable - so it runs once more when it lands rather than waiting a whole nav poll.
+// Keys asked for while their own swap was in flight. The page that swap fetched may predate
+// the change that asked - an SSE status frame can arrive before its commit is readable - so it
+// runs once more when it lands rather than waiting a whole nav poll.
 const _rerun = new Set();
 const _sectionRenderedAt = new Map();
 
-const dashSec = key => document.querySelector(`.dash-sec[data-sec="${key}"]`);
+const card = key => document.querySelector(`#h-layout [data-section="${key}"]`);
 const healthCardPresent = () => Boolean(document.getElementById('hc-card'));
+let LAYOUT = null;
 
-// Everything a swap threw away that the user chose or this file holds outside the markup:
-// each swapped section's sort, the timeline's data (its scroll lives in TL.scrollLeft and
-// survives), and - once, below - the order/visibility Customize holds.
+// Everything a swap threw away that this file holds outside the markup: the timeline's data
+// (its scroll lives in TL.scrollLeft and survives) and the running check's poll.
 const AFTER_SWAP = {
-  accounts: () => { const sec = dashSec('accounts'); if (sec) wireDashSec(sec); },
-  health: () => {
-    const sec = dashSec('health');
-    if (sec) wireDashSec(sec);
-    // The fresh card (or the absence of one) decides whether the 3s poll runs; the
-    // widget adopts a card it is already polling rather than doubling up on it.
-    startHealthCheckWidget();
-  },
-  recordings: () => {
-    ['live', 'upcoming'].forEach(k => { const sec = dashSec(k); if (sec) wireDashSec(sec); });
-    readTimeline();
-    renderTimeline();
-  },
+  accounts: () => {},
+  health: () => startHealthCheckWidget(),
+  recordings: () => { readTimeline(); renderTimeline(); },
   viewers: () => {},
 };
-
-document.addEventListener('click', e => {
-  const el = e.target.closest('[data-act="move-play"]');
-  if (el) movePlay(el).then(asked => { if (asked) requestRefresh('viewers'); });
-});
 
 function refreshRegions(keys) {
   const todo = keys.filter(k => {
@@ -870,14 +731,16 @@ function refreshRegions(keys) {
   if (!todo.length) return;
   todo.forEach(k => _swapping.add(k));
   // One fetch for every region due at once, so the minute tick costs one render, not two.
-  swapFromServer(todo.flatMap(k => REGIONS[k]))
+  swapFromServer([...new Set(todo.flatMap(k => REGIONS[k]))])
     .then(() => {
       todo.forEach(k => { _sectionRenderedAt.set(k, Date.now()); AFTER_SWAP[k](); });
-      applySections();
+      // A swapped card loses the tool strip Customize put on it while arranging.
+      if (LAYOUT) LAYOUT.redraw();
+      allHidden();
     })
     .catch((err) => {
       todo.forEach(k => _rerun.delete(k));
-      console.warn(`Dashboard ${todo.join(', ')} refresh failed; the next poll retries.`, err);
+      console.warn(`Home ${todo.join(', ')} refresh failed; the next poll retries.`, err);
     })
     .finally(() => {
       todo.forEach(k => _swapping.delete(k));
@@ -901,58 +764,55 @@ function requestRefresh(key) {
 }
 
 const minuteDue = key => Date.now() - (_sectionRenderedAt.get(key) || 0) >= RERENDER_MS;
+const shown = el => Boolean(el) && getComputedStyle(el).display !== 'none';
 
-/* Two triggers, each covering what the other cannot - accounts.js's pair, for the same
-   two reasons: the signature moves when a sync starts, ends or fails, and the minute tick
-   is what stops "Synced 4m ago" and "in 23h 44m" drifting while nothing changes.
-
-   The tick is also the answer for the row's health signal line (dev/changelog/1063), and
-   that is worth stating rather than assuming: Avg score, Failing now and the band bar move
-   with HEALTH CHECKS, not with syncs, so the sync signature is structurally the wrong
-   trigger for them and only the tick covers them at all.
-
-   Skipped while the tab is in the background or the section is hidden in Customize, since
-   the tick is the only unconditional recurring cost here. Neither needs its own recovery:
-   the next nav poll after the tab or the section comes back finds a render older than a
-   minute and refreshes then. */
+/* Two triggers per region, each covering what the other cannot - accounts.js's pair, for the
+   same two reasons: the signature moves when the thing changes, and the minute tick is what
+   stops "synced 4m ago" and "in 23h 44m" drifting while nothing changes. The tick is also the
+   only trigger for an account's health line, which moves with health checks, not syncs
+   (dev/changelog/1063). Skipped while the tab is in the background or the card is hidden by
+   Customize, since the tick is the only unconditional recurring cost here: the next nav poll
+   after either comes back finds a render older than a minute and refreshes then. */
 window.__applyAccountSync = (sig) => {
-  const sec = dashSec('accounts');
+  const sec = card('accounts');
   if (!sec || typeof sig !== 'string') return;
   if (sig !== sec.dataset.syncSig) { requestRefresh('accounts'); return; }
-  if (document.hidden || sec.hidden) return;
+  if (document.hidden || !shown(sec)) return;
   if (minuteDue('accounts')) requestRefresh('accounts');
 };
 
-/* The recording regions' pair of triggers, for the accounts pair's two reasons.
-   /api/nav-status's recording_signature moves when a recording starts, ends, is scheduled
-   or edited from anywhere, or starts waiting on something (app/routes/dashboard.py
-   ::recording_signature) - the SSE trigger in handleStatus only hears about rows already
-   on the page, so a recording started from another tab reaches this page here. The minute
-   tick is what keeps "Starts in 5m", the Next recording tile and the header's counts
-   true while nothing changes. Skipped in a background tab for the accounts tick's reason;
-   there is no section check because the tiles are always shown. */
+/* The recording regions. /api/nav-status's recording_signature moves when a recording starts,
+   ends, is scheduled or edited from anywhere, or starts waiting on something
+   (app/routes/dashboard.py::recording_signature) - the SSE trigger in handleStatus only hears
+   about rows already on the page. The minute tick keeps "starts in 5m", Next recording and the
+   counts true while nothing changes. */
 window.__applyRecordingSignature = (sig) => {
-  const pulse = document.querySelector('.stat-row');
-  if (!pulse || typeof sig !== 'string') return;
-  if (sig !== pulse.dataset.recSig) { requestRefresh('recordings'); return; }
+  const stats = document.getElementById('h-stats');
+  if (!stats || typeof sig !== 'string') return;
+  if (sig !== stats.dataset.recSig) { requestRefresh('recordings'); return; }
   if (document.hidden) return;
   if (minuteDue('recordings')) requestRefresh('recordings');
 };
 
-/* Watching now's pair of triggers, for the accounts pair's two reasons. /api/nav-status's
-   feed_signature (app/routes/dashboard.py::feed_signature) moves when a play starts, ends,
-   changes channel or state, or an ended or refused play has been gone a minute, so the
-   section shows what is happening now without a reload. The minute tick keeps a live play's
-   Elapsed and a refused play's count and last try true, so it runs only while the section
-   lists something (dev/changelog/1948). An empty signature means the output was turned off:
-   the server renders no section then, and a swap only replaces a node both pages have, so
-   the section is taken off here or every poll would fetch the page again. */
+/* Needs attention counts the bell's unread alerts: a new alert, or one marked read from the
+   bell, moves the alert signature (dev/changelog/1131), and the big numbers are swapped. */
+window.__applyAlertSignature = (sig) => {
+  const stats = document.getElementById('h-stats');
+  if (!stats || typeof sig !== 'string') return;
+  if (sig !== stats.dataset.alertSig) requestRefresh('recordings');
+};
+
+/* Watching now. /api/nav-status's feed_signature moves when a play starts, ends, or changes
+   state or channel. The minute tick keeps a play's elapsed time true, so it runs only while
+   the card lists one. An empty signature means the IPTV output was turned off: the server
+   renders no card then, and a swap only replaces a node both pages have, so the card is taken
+   off here or every poll would fetch the page again. */
 window.__applyFeedSignature = (sig) => {
-  const sec = dashSec('viewers');
+  const sec = card('watching');
   if (!sec || typeof sig !== 'string') return;
-  if (sig === '') { sec.remove(); applySections(); return; }
+  if (sig === '') { sec.remove(); allHidden(); return; }
   if (sig !== sec.dataset.feedSig) { requestRefresh('viewers'); return; }
-  if (document.hidden || sec.hidden || !sec.querySelector('.drow')) return;
+  if (document.hidden || !shown(sec) || !sec.querySelector('.band-row')) return;
   if (minuteDue('viewers')) requestRefresh('viewers');
 };
 
@@ -962,13 +822,15 @@ window.__applyFeedSignature = (sig) => {
 const BG_HEALTH_KIND = readBootJson('dash-bg-health-kind');
 
 window.__applyBackgroundTasks = (bg) => {
-  if (!BG_HEALTH_KIND || !dashSec('health')) return;
+  if (!BG_HEALTH_KIND || !card('health')) return;
   const tasks = (bg && Array.isArray(bg.tasks)) ? bg.tasks : [];
   const running = tasks.some(t => t && t.kind === BG_HEALTH_KIND);
-  // The section already shows the truth on both edges, which is also what keeps this
-  // quiet on every steady poll and stops it racing the swap the 3s poll just asked for.
-  if (running === healthCardPresent()) return;
-  requestRefresh('health');
+  // The card already shows the truth on both edges, which is also what keeps this quiet on
+  // every steady poll and stops it racing the swap the 3s poll just asked for.
+  if (running !== healthCardPresent()) { requestRefresh('health'); return; }
+  // With nothing running, "Next: ..., (in 3h)" ages like any relative time, and a check that
+  // was put off moves: the minute tick, in a visible tab and a shown card only.
+  if (!running && !document.hidden && shown(card('health')) && minuteDue('health')) requestRefresh('health');
 };
 
 // The blob and the moment it was read, together - see TL.serverNow. Called at load and again
@@ -979,25 +841,36 @@ function readTimeline() {
   TL.readAt = Date.now();
 }
 
+// Every card hidden is a state Customize can reach, so it gets a real answer rather than a
+// blank page.
+function allHidden() {
+  const note = document.getElementById('h-allhidden');
+  if (!note) return;
+  const cards = [...document.querySelectorAll('#h-layout [data-section]')];
+  note.hidden = !cards.length || cards.some(shown);
+}
+
 function initDashboard() {
-  const prefs = readBootJson('dash-sections-pref');
-  if (prefs) {
-    SEC.key = prefs.key;
-    SEC.order = prefs.order;
-    SEC.on = prefs.on;
-    SEC.defs = prefs.defs;
-    const btn = document.getElementById('btn-customize');
-    if (btn) {
-      btn.addEventListener('click', () => {
-        _czModal = buildModal({
-          title: 'Customize this page',
-          body: customizeBody(),
-          footer: [{ label: 'Done', class: 'btn' }],
-          footNote: 'Saved against your user preferences, so it follows you between browsers.',
-          onClose: () => { _czModal = null; },
-        });
-      });
-    }
+  // Customize this page (design/standard.md 4.4): a desktop and a phone each their own layout,
+  // a desktop's in two columns. The server drew the first paint with the same rules
+  // (#h-layout-first), which this takes over from.
+  const cfg = readBootJson('dash-layout');
+  const host = document.getElementById('h-layout');
+  if (cfg && host) {
+    LAYOUT = initSectionLayout({
+      config: { sections: cfg.sections, sectionCols: cfg.cols, sectionPref: cfg.pref,
+        sectionPrefPhone: cfg.pref_phone },
+      saveUrl: `/api/user-prefs/${cfg.key}`,
+      names: cfg.names,
+      perDevice: true,
+      barBefore: host,
+    });
+    const first = document.getElementById('h-layout-first');
+    if (first) first.remove();
+    const btn = document.getElementById('h-customize');
+    if (btn) btn.addEventListener('click', () => LAYOUT.open());
+    document.addEventListener('click', () => setTimeout(allHidden, 0));
+    allHidden();
   }
 
   readTimeline();
@@ -1007,7 +880,6 @@ function initDashboard() {
   window.addEventListener('resize', renderTimeline);
   startTimelineClock();
 
-  wireDashSort();
   connect();
   startHealthCheckWidget();
   // The minute tick measures from the SERVER RENDER, not from the first swap, so a page

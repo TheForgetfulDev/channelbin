@@ -1,12 +1,12 @@
-/* Drives the REAL Live Dashboard in jsdom and prints what it observed as JSON. Called by
+/* Drives the REAL Home page in jsdom and prints what it observed as JSON. Called by
    tests/test_dashboard_section_refresh_js.py, which owns every assertion - this file only
    reports, so a failure reads as "the page did X" in Python rather than as a node exit
    code. Same shape as tests/support/accounts_page.mjs.
 
-   What it is for: the page keeps its sections current by swapping in a fresh server render
-   when base.html's /api/nav-status poll hands them a trigger - the accounts and health
-   sections (dev/changelog/1082), and the recording regions: the header count, the tiles,
-   the timeline blob and the two record sections (dev/changelog/1143). None of that is reachable from Python - a page whose hooks never
+   What it is for: the page keeps its cards current by swapping in a fresh server render
+   when base.html's /api/nav-status poll hands them a trigger - the Accounts and Health check
+   cards (dev/changelog/1082), and the recording regions: the big numbers, the timeline blob
+   and the Recordings card (dev/changelog/1143, 1992). None of that is reachable from Python - a page whose hooks never
    registered renders exactly the same markup, and a page that starts two health-check
    polls against one card renders the same markup too.
 
@@ -140,7 +140,23 @@ function boot(start, { serve = start } = {}) {
   window.scrollTo = () => {};
 
   const $ = (s) => document.querySelector(s);
-  const sec = (key) => $(`.dash-sec[data-sec="${key}"]`);
+  const CARD = { accounts: 'accounts', health: 'health', viewers: 'watching', live: 'recordings',
+                  upcoming: 'recordings', recordings: 'recordings' };
+  const sec = (key) => $(`#h-${CARD[key]}`);
+  // The rows under one band of the Recordings card: Recording now for 'live', Coming up for
+  // 'upcoming'.
+  const BAND = { live: 'Recording now', upcoming: 'Coming up' };
+  const bandRows = (key) => {
+    const card = $('#h-recordings');
+    const out = [];
+    let inBand = false;
+    if (!card) return out;
+    Array.from(card.children).forEach((el) => {
+      if (el.classList.contains('band')) inBand = el.querySelector('.band-name').textContent.trim() === BAND[key];
+      else if (inBand && el.classList.contains('band-row')) out.push(Number(el.dataset.id));
+    });
+    return out;
+  };
   const c = {
     window, document, server, sent, errors, navigations, warnings, $, sec, run,
     // Park every live chain on the endpoint and count them. Returns once each chain has
@@ -159,15 +175,13 @@ function boot(start, { serve = start } = {}) {
       stream.onmessage({ data: JSON.stringify(frame) });
       await c.settle();
     },
-    recSig: () => ($('.stat-row') || { dataset: {} }).dataset.recSig,
-    rowIds: (key) => Array.from(document.querySelectorAll(`.dash-sec[data-sec="${key}"] .drow`))
-      .map((r) => Number(r.dataset.id)),
+    recSig: () => ($('#h-stats') || { dataset: {} }).dataset.recSig,
+    rowIds: bandRows,
     tile: (label) => {
-      const t = Array.from(document.querySelectorAll('.stat-row .mtile'))
+      const t = Array.from(document.querySelectorAll('#h-stats .mtile'))
         .find((el) => el.querySelector('.m-k').textContent.trim() === label);
       return t ? t.querySelector('.m-v').textContent.trim() : null;
     },
-    headerSub: () => ($('#dash-sub') || { textContent: null }).textContent.trim(),
     barClass: (rid) => {
       const bar = $(`#tl .tl-bar[data-id="${rid}"]`);
       return bar ? bar.className : null;
@@ -184,21 +198,11 @@ function boot(start, { serve = start } = {}) {
       return el ? el.textContent.trim() : null;
     },
     hasCard: () => Boolean($('#hc-card')),
-    hcName: () => ($('#hc-card .d-name') || { textContent: null }).textContent,
+    hcName: () => ($('#hc-card .row-name') || { textContent: null }).textContent,
     badge: () => ($('#hc-status-badge') || { textContent: null }).textContent,
     hcCell: (id) => ($(`#${id}`) || { textContent: null }).textContent,
-    acctStatuses: () => Array.from(document.querySelectorAll('.dash-sec[data-sec="accounts"] .drow'))
-      .map((r) => `${r.dataset.name}:${r.dataset.status}`),
-    acctNames: () => Array.from(document.querySelectorAll('.dash-sec[data-sec="accounts"] .drow'))
-      .map((r) => r.dataset.name),
-    secOrder: () => Array.from(document.querySelectorAll('#dash-sections .dash-sec'))
-      .map((s) => s.dataset.sec),
-    sortedCol: (key) => {
-      const h = sec(key) && sec(key).querySelector('.dash-head .sortable.sorted');
-      const ic = h && h.querySelector('.sort-ind [data-icon]');
-      return h ? `${h.dataset.sort}:${ic ? ic.dataset.icon : ''}` : null;
-    },
-    sortHeader: (key, col) => sec(key).querySelector(`.dash-head .sortable[data-sort="${col}"]`),
+    acctStatuses: () => Array.from(document.querySelectorAll('#h-accounts .h-acct'))
+      .map((r) => `${r.querySelector('.row-name').textContent.trim().toLowerCase()}:${r.dataset.status}`),
   };
   return c;
 }
@@ -253,7 +257,6 @@ await record('sync_finished', async (start) => {
     otherSectionUntouched: c.sec('live') === otherBefore,
     syncSig: c.syncSig(),
     navSig: STATES.synced.nav.account_sync,
-    order: c.secOrder(),
   };
   // Converged: the next poll carries the signature the swapped-in section was rendered at.
   await c.poll();
@@ -261,46 +264,12 @@ await record('sync_finished', async (start) => {
   return after;
 });
 
-/* ── A sort the user picked survives the swap ────────────────────────── */
-await record('sort_survives', async (start) => {
-  const c = start('syncing');
-  await c.settle();
-  c.click(c.sortHeader('accounts', 'name'));
-  const sortedBefore = c.sortedCol('accounts');
-  const namesBefore = c.acctNames();
-  c.server.state = 'synced';
-  await c.poll();
-  return {
-    errors: c.errors,
-    sortedBefore,
-    namesBefore,
-    sortedAfter: c.sortedCol('accounts'),
-    namesAfter: c.acctNames(),
-    // The swapped-in headers are live too, not just re-labelled.
-    reversible: (() => {
-      c.click(c.sortHeader('accounts', 'name'));
-      return { sorted: c.sortedCol('accounts'), names: c.acctNames() };
-    })(),
-  };
-});
-
-/* ── An unsorted section stays in the server's order ─────────────────── */
-await record('unsorted_stays', async (start) => {
-  const c = start('syncing');
-  await c.settle();
-  const namesBefore = c.acctNames();
-  c.server.state = 'synced';
-  await c.poll();
-  return { errors: c.errors, namesBefore, namesAfter: c.acctNames(),
-           sorted: c.sortedCol('accounts') };
-});
-
 /* ── A health check starts after the page loaded ─────────────────────── */
 await record('check_starts', async (start) => {
   const c = start('idle');
   await c.settle();
   const before = { hasCard: c.hasCard(), runFetches: c.runFetches(),
-                   empty: Boolean(c.sec('health').querySelector('.dash-empty')) };
+                   empty: Boolean(c.sec('health').querySelector('.side-empty')) };
   c.server.state = 'checking';
   await c.poll();
   await c.settle();
@@ -313,7 +282,7 @@ await record('check_starts', async (start) => {
       badge: c.badge(),
       progress: c.hcCell('hc-progress-text'),
       results: c.hcCell('hc-results'),
-      empty: Boolean(c.sec('health').querySelector('.dash-empty')),
+      empty: Boolean(c.sec('health').querySelector('.side-empty')),
     },
     // The card's own poll is running now, and it is the only one: several nav polls
     // later the request count is still climbing at one chain's rate, not two.
@@ -372,7 +341,7 @@ await record('check_ends', async (start) => {
   const ended = {
     hasCard: c.hasCard(),
     pageFetches: c.pageFetches(),
-    empty: Boolean(c.sec('health').querySelector('.dash-empty')),
+    empty: Boolean(c.sec('health').querySelector('.side-empty')),
     navigations: c.navigations.length,
   };
   const stopped = c.runFetches();
@@ -420,8 +389,9 @@ await record('aged', async (start) => {
 await record('hidden_section', async (start) => {
   const c = start('synced');
   await c.settle();
+  // Hidden the way Customize hides a card: a display rule, not the attribute.
   const secEl = c.sec('accounts');
-  secEl.hidden = true;
+  secEl.style.display = 'none';
   const realNow = c.window.Date.now.bind(c.window.Date);
   c.window.Date.now = () => realNow() + 61 * 1000;
   await c.poll();
@@ -459,22 +429,22 @@ await record('rec_started_by_poll', async (start) => {
   const c = start('scheduled');
   await c.settle();
   const acctBefore = c.sec('accounts');
-  // Every node taken out of #dash-sections from here on. A browser drops the scroll offset
-  // of anything inside a node it moves, so the timeline section must never be among them
+  // Every card taken out of a column from here on. A browser drops the scroll offset of
+  // anything inside a node it moves, so the timeline card must never be among them
   // (dev/docs/BUGS.md 2026-09-26 @ 09:07:32 PM) - jsdom has no layout to show the scroll
   // itself snapping back, but it does see the move that causes it.
   const removed = [];
-  new c.window.MutationObserver((muts) => muts.forEach((m) => m.removedNodes.forEach((n) => {
-    if (n.dataset && n.dataset.sec) removed.push(n.dataset.sec);
-  }))).observe(c.$('#dash-sections'), { childList: true });
+  c.document.querySelectorAll('[data-layout-col]').forEach((col) => new c.window.MutationObserver(
+    (muts) => muts.forEach((m) => m.removedNodes.forEach((n) => {
+      if (n.dataset && n.dataset.section) removed.push(n.dataset.section);
+    }))).observe(col, { childList: true }));
   const before = { live: c.rowIds('live'), upcoming: c.rowIds('upcoming'),
-                   capturing: c.tile('Capturing now'), sub: c.headerSub(),
-                   bar: c.barClass(REC.soon) };
+                   capturing: c.tile('Recording now'), bar: c.barClass(REC.soon) };
   c.server.state = 'started';
   await c.poll();
   const after = {
     live: c.rowIds('live'), upcoming: c.rowIds('upcoming'),
-    capturing: c.tile('Capturing now'), sub: c.headerSub(), bar: c.barClass(REC.soon),
+    capturing: c.tile('Recording now'), bar: c.barClass(REC.soon),
     recSig: c.recSig(), navSig: STATES.started.nav.recording_signature,
     pageFetches: c.pageFetches(), accountsUntouched: c.sec('accounts') === acctBefore,
     removed: removed.slice(),
@@ -514,60 +484,24 @@ await record('rec_finished', async (start) => {
   await c.sse({ recording_id: REC.alpha, event: 'RECORDING_COMPLETE',
                 data: { status: 'COMPLETED' } });
   return { errors: c.errors, navigations: c.navigations, before, after: c.rowIds('live'),
-           capturing: c.tile('Capturing now') };
-});
-
-/* ── What the user chose survives the swap ───────────────────────────── */
-await record('rec_user_state', async (start) => {
-  const c = start('scheduled');
-  await c.settle();
-  c.click(c.sortHeader('live', 'name'));
-  const sortedBefore = c.rowIds('live');
-  // Hide the live section the way the Customize switch does it. The stub saves nothing, so
-  // the server keeps rendering the section shown, and only the client's re-apply after the
-  // swap can keep it hidden.
-  const sw = c.document.createElement('input');
-  sw.dataset.czOn = 'live';
-  c.document.body.appendChild(sw);
-  sw.dispatchEvent(new c.window.Event('change', { bubbles: true }));
-  const liveHiddenBefore = c.sec('live').hidden;
-  c.server.state = 'started';
-  await c.poll();
-  return {
-    errors: c.errors, sortedBefore, sortedAfter: c.rowIds('live'),
-    sortedCol: c.sortedCol('live'), liveHidden: c.sec('live').hidden,
-    liveHiddenBefore,
-  };
-});
-
-/* ── A Customize reorder still moves the sections ────────────────────── */
-await record('rec_reorder', async (start) => {
-  const c = start('scheduled');
-  await c.settle();
-  const before = c.secOrder();
-  const up = c.document.createElement('button');
-  up.dataset.czUp = 'live';
-  c.document.body.appendChild(up);
-  c.click(up);
-  await c.settle();
-  return { errors: c.errors, before, after: c.secOrder() };
+           capturing: c.tile('Recording now') };
 });
 
 /* ── Nothing changed, but "Starts in 5m" has aged ────────────────────── */
 await record('rec_minute_tick', async (start) => {
   const c = start('scheduled');
   await c.settle();
-  const pulse = c.$('.stat-row');
+  const pulse = c.$('#h-stats');
   const acct = c.sec('accounts');
   const realNow = c.window.Date.now.bind(c.window.Date);
   c.window.Date.now = () => realNow() + 61 * 1000;
   Object.defineProperty(c.document, 'hidden', { configurable: true, get: () => true });
   await c.poll();
-  const hiddenTab = { pageFetches: c.pageFetches(), replaced: c.$('.stat-row') !== pulse };
+  const hiddenTab = { pageFetches: c.pageFetches(), replaced: c.$('#h-stats') !== pulse };
   Object.defineProperty(c.document, 'hidden', { configurable: true, get: () => false });
   await c.poll();
   // One fetch carries both minute ticks - the accounts section's and this one.
-  const visibleTab = { pageFetches: c.pageFetches(), replaced: c.$('.stat-row') !== pulse,
+  const visibleTab = { pageFetches: c.pageFetches(), replaced: c.$('#h-stats') !== pulse,
                        accountsReplaced: c.sec('accounts') !== acct };
   return { errors: c.errors, hiddenTab, visibleTab };
 });
@@ -630,7 +564,7 @@ await record('feed_quiet_tick', async (start) => {
 await record('feed_refused_tick', async (start) => {
   const c = await feedTick(start, 'feed_refused');
   const viewers = c.sec('viewers');
-  const listsRefused = c.viewersText().includes('REFUSED');
+  const listsRefused = /refused/i.test(c.viewersText());
   await c.poll();
   return { errors: c.errors, listsRefused, replaced: c.sec('viewers') !== viewers };
 });

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import page_head, beta_mark, page_about, account_pill, preview_btn, icon_tile, logo_tile, customize_btn %}
-{% from "_iptv_output_parts.html" import output_power, output_lede, output_about, output_tabs %}
+{% from "_iptv_output_parts.html" import output_power, output_lede, output_about, output_tabs, play_menu, play_status, watching_row %}
 {% from "_macros.html" import field_shell with context %}
 {% block title %}IPTV Output - ChannelBin{% endblock %}
 
@@ -40,14 +40,6 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
   </div></span>
 {%- endmacro %}
 
-{% macro play_menu(s) -%}
-<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ s.name }}">{{ icon('more') }}</button>
-  <div class="menu pop-left">{% if s.move_offered %}<button class="menu-item" data-act="move-play" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}" data-channel="{{ s.channel_name }}">Move to another channel</button>{% elif s.move_why %}<button class="menu-item" disabled>{{ s.move_why }}</button>{% endif %}<button class="menu-item danger" data-act="stop" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}">Stop this play</button></div></span>
-{%- endmacro %}
-
-{% macro play_status(s) -%}
-{% if s.starting %}<span class="badge b-sched tip-plain" data-tip="The stream has been asked for and nothing has reached the IPTV player yet.">Connecting</span>{% elif s.showing %}<span class="badge b-running tip-plain" data-tip="An Up next channel: ChannelBin's own picture of the coming games.">Up next</span>{% elif s.on_card %}<span class="badge b-sched tip-plain" data-tip="The picture-in-picture channel has nothing to play right now, so the IPTV player is shown a card saying why.">Card</span>{% elif s.waiting %}<span class="badge b-sched tip-plain" data-tip="The sports channel has no game to play right now, so the IPTV player is shown what is on next.">Waiting screen</span>{% else %}<span class="badge b-running"><span class="pulse"></span>Watching</span>{% endif %}
-{%- endmacro %}
 
 {% macro number_setting(key, label, desc, tier) -%}
 {% call field_shell('integrations.output_feed.' ~ key, label, desc, tier=tier) %}<input type="number" min="{{ bounds[key][0] }}" max="{{ bounds[key][1] }}" value="{{ feedcfg.get(key) }}" data-setting-path="integrations.output_feed.{{ key }}" data-label="{{ label }}" aria-label="{{ label }}">{% endcall %}
@@ -113,14 +105,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
   <section class="card band-list" id="of-watching" data-section="watching">
     <div class="card-head"><h2>{{ icon_tile('play', 'green') }}Watching now{% if watching %} <span class="cnt">{{ watching | length }}</span>{% endif %}</h2></div>
     {%- if watching %}
-      {%- for s in watching %}
-      <div class="band-row side-row">
-        <div class="row-lead">{{ logo_tile(s.lead.logo_url, s.lead.initials, 'sm') }}</div>
-        <div class="row-main"><div class="row-name">{% if s.row_url %}<a class="row-open" href="{{ s.row_url }}">{{ s.name }}</a>{% else %}{{ s.name }}{% endif %}</div>
-          <div class="row-sub">{{ s.client }}{% if s.login %} · {{ s.login }}{% endif %}{% if s.channel_name and not (s.showing or s.on_card or s.waiting) %} · {{ s.channel_name }}{% endif %} · {{ '-' if s.starting else s.elapsed }}</div></div>
-        <div class="row-acts">{{ play_status(s) }}{{ play_menu(s) }}</div>
-      </div>
-      {%- endfor %}
+      {%- for s in watching %}{{ watching_row(s) }}{% endfor %}
     {%- else %}
     <p class="card-note side-empty">{% if not is_on %}Nobody can watch while the IPTV output is {{ 'off' if is_off else 'not set up' }}.{% elif redirect %}In redirect mode ChannelBin cannot see who is watching a channel sent straight to your provider. Those tune-ins are under Activity.{% elif mixed %}No IPTV player is watching a channel group or a sports channel. One shows up here the moment it plays one.{% else %}No IPTV player is watching. One shows up here the moment it plays a channel.{% endif %}</p>
     {%- endif %}

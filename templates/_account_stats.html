@@ -90,18 +90,21 @@
 <span class="a-bands"><span class="a-k" data-tip="{{ s.tips.bands }}">Health bands</span>{{ band_bar(cur, bands) }}</span>
 {%- endmacro %}
 
-{# The Dashboard row's second line. Deliberately a SUBSET of row_more above, not a second
-   version of it: the dashboard answers "does anything need me right now", so it carries
-   the two numbers and the band bar that move on their own, and leaves the four
-   configuration counts (In your groups, Recording in groups, Guide rows, With EPG) to /accounts,
-   where you go when you are asking what an account is set up to do. The Usage charts stay
-   off the dashboard entirely for the same reason (dev/changelog/1063). #}
-{% macro row_signal(cur, s, bands) -%}
-<span class="a-more a-more-2">
-  {{ stat_avg(cur, s, bands) }}
-  {{ stat_failing(cur, s) }}
+{# Home's account row's health line (mockup 92): the band bar, the average and how many are
+   failing, small, each word's definition in its tooltip. Deliberately a SUBSET of row_more
+   above, not a second version of it: Home answers "does anything need me right now", so it
+   carries what moves on its own and leaves the configuration counts to /accounts. The Usage
+   charts stay off Home for the same reason (dev/changelog/1063, 1992). #}
+{% macro row_compact(cur, s, bands) -%}
+{%- if cur.tested %}
+<span class="stackbar sm tip-plain" data-tip="{{ s.tips.bands }}&#10;{% for b in bands %}{{ b.name }}: {{ '{:,}'.format(cur.bands[b.key]) }}{% if not loop.last %}&#10;{% endif %}{% endfor %}">
+  {%- for b in bands if cur.bands[b.key] %}<span class="stackbar-seg {{ b.css }}" style="flex:{{ cur.bands[b.key] }}"></span>{% endfor -%}
 </span>
-<span class="a-bands"><span class="a-k" data-tip="{{ s.tips.bands }}">Health bands</span>{{ band_bar(cur, bands) }}</span>
+<span class="tip-plain" data-tip="{{ s.tips.avg }}">avg {% if cur.avg_score is none %}-{% else %}<span class="{{ cur.avg_score | health_css(bands) }} hb-text">{{ cur.avg_score | round | int }}</span>{% endif %}</span>
+<span class="tip-plain" data-tip="{{ s.failing_tip }}">{% if cur.failing %}<span class="hb-poor hb-text">{{ '{:,}'.format(cur.failing) }}</span>{% else %}0{% endif %} failing</span>
+{%- else %}
+<span class="text-faint">Not tested yet</span>
+{%- endif %}
 {%- endmacro %}
 
 {# A trend chart: stacked columns, one axis labeled under them, the peak marked. The

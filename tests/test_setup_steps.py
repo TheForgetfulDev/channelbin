@@ -231,7 +231,7 @@ class DashboardBannerTests(_Case):
 
     def test_a_later_steps_problem_gets_its_own_line_under_the_lead(self):
         html = self.get_dashboard(storage_dvr=result(readiness.PROBLEM, '/dvr is read-only'))
-        banner = html[html.index('<div id="dash-setup">'):html.index('class="stat-row"')]
+        banner = html[html.index('<div id="dash-setup">'):html.index('class="page-head"')]
         self.assertIn('Next: Add your IPTV account(s)', banner)
         self.assertIn('<div class="gs-b-also">Also needs you: step 2, Set up this machine to '
                       'record.</div>', banner)
@@ -242,7 +242,7 @@ class DashboardBannerTests(_Case):
         self.assertIn('class="gs-banner"', html)
         self.assertIn('Next: Add your IPTV account(s)', html)
         self.assertIn('Get started &middot; 1 of 4 done', html)
-        self.assertLess(html.index('class="gs-banner"'), html.index('class="stat-row"'))
+        self.assertLess(html.index('class="gs-banner"'), html.index('class="page-head"'))
 
     def test_the_bar_fills_from_the_left_by_the_done_count(self):
         """Round 3's fix (dev/changelog/1278): a new install's machine step is done, and a
@@ -253,7 +253,7 @@ class DashboardBannerTests(_Case):
 
     def test_the_banner_is_a_jump_off_with_no_dismiss(self):
         html = self.get_dashboard()
-        banner = html[html.index('<div id="dash-setup">'):html.index('class="stat-row"')]
+        banner = html[html.index('<div id="dash-setup">'):html.index('class="page-head"')]
         self.assertNotIn('<button', banner)
         link = re.search(r'<a class="btn gs-b-second" href="([^"]+)">Accounts <span class="arw">', banner)
         self.assertIsNotNone(link, banner)
@@ -262,7 +262,7 @@ class DashboardBannerTests(_Case):
     def test_get_started_is_the_banners_first_button(self):
         """Mockup 44 round 3: Get started is the primary, the lead step's page the second."""
         html = self.get_dashboard()
-        banner = html[html.index('<div id="dash-setup">'):html.index('class="stat-row"')]
+        banner = html[html.index('<div id="dash-setup">'):html.index('class="page-head"')]
         hrefs = re.findall(r'<a class="btn (gs-b-\w+)" href="([^"]+)">', banner)
         self.assertEqual(hrefs, [('gs-b-go', '/get-started'), ('gs-b-second', '/accounts')])
 

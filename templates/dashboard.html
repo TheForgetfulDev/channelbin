@@ -1,88 +1,101 @@
 {% extends "base.html" %}
 {% import '_macros.html' as m %}
 {% import '_account_stats.html' as st %}
+{% from "_macros.html" import page_head, page_about, customize_btn, icon_tile, logo_tile, status_badge %}
+{% from "_iptv_output_parts.html" import watching_row %}
 {% block title %}Home - ChannelBin{% endblock %}
 
 {#
-  Home (the Live Dashboard until dev/changelog/1964), DESIGN.md section 16 (approved 2026-08-03). Reference mockups
-  dev/mockups/29-ops-desktop.html + 30-ops-mobile.html; rollout dev/changelog/445.
+  Home, rebuilt from mockup 92 (dev/changelog/1985 to 1989, built by dev/changelog/1992):
+  design/standard.md's page header, four big numbers, then the cards a person arranges with
+  Customize this page - Watching now, Recordings and the Timeline in the main column, Accounts
+  and Health check beside them.
 
-  THIS TEMPLATE IS THE ONE COMPOSER FOR #dash-sections (16.6). dashboard.js never
-  rebuilds this region: Customize moves and hides the .dash-sec nodes below, and the
-  SSE handlers patch individual cells by id. A client-side re-render would wipe every
-  live value on each rebuild and would leave the page blank before its first fetch.
-
-  Section order and visibility come from the server (app/routes/dashboard.py
-  ::_section_state), so the first paint is already the arrangement the user chose -
-  JS upgrades this markup, it is never required to calm it down.
-
-  Everything generic (.card, .btn, .badge, .page-head, .sec-head, .modal) is in
-  style.css, alongside this page's own promoted components (.stat-row/.mtile,
-  .dash-head/.drow, .tl-*, .cz-*). Nothing page-local is needed, so there is no
-  <style> block here at all.
+  THIS TEMPLATE IS THE ONE COMPOSER of every region on the page. dashboard.js never rebuilds
+  one: Customize moves and hides the cards, the SSE handlers patch cells inside the recording
+  rows by id, and every region is swapped whole for its server render (swapFromServer) when
+  the nav poll's signatures or the minute tick say it moved. A client-side re-render would
+  wipe every live value on each rebuild and leave the page blank before its first fetch.
 #}
 
-{% macro sec_head(key, count=None) %}
-  {#- One head spelling for all five sections, the timeline included, or the
-      timeline's head and everything else's drift apart the moment one changes.
-      16.2: exactly one control, right-aligned, naming the page it goes to, with
-      the arrow as its OWN element so the destination name stays addressable to a
-      test (16.6 - a glyph baked into generated text is erased by the next
-      regeneration). -#}
-  {% set d = section_defs[key] %}
-  <div class="sec-head">
-    <h2>{{ d.label }}{% if count %} <span class="cnt">{{ count }}</span>{% endif %}</h2>
-    <span class="sec-actions">
-      <a class="btn btn-sm" href="{{ url_for(d.endpoint) }}">{{ d.to }} <span class="arw">{{ icon('forward') }}</span></a>
-    </span>
+{#- A recording's row (design/standard.md 4.9): its channel's logo, its name over where it is,
+    its line, and its status chip. The line is what the status is doing, and its ids are the
+    ones dashboard.js's SSE handlers write, so a live row keeps counting. Every status a row
+    can be in has its own branch; there is no trailing else. -#}
+{% macro rec_row(rec) %}
+{% set w = rec_where[rec.id] %}
+{% set ls = live_stats.get(rec.id) %}
+{% set waiting = rec.id in rec_waiting_ids %}
+<div class="band-row h-row" id="card-{{ rec.id }}" data-id="{{ rec.id }}" data-status="{{ rec.status }}"
+     data-waiting="{{ '1' if waiting else '' }}" data-href="{{ url_for('recordings.recording_detail', recording_id=rec.id) }}">
+  <div class="row-lead">{{ logo_tile(w.logo, w.initials) }}</div>
+  <div class="row-main">
+    <div class="row-name">{{ rec.name }}</div>
+    <div class="row-sub">{% if w.url %}<a class="row-link" href="{{ w.url }}">{{ w.name }}</a>{% else %}<span class="text-faint">Channel not recorded</span>{% endif %}{% if w.account %} · {{ w.account }}{% endif %}</div>
+    {%- if rec.status in (REC_STATUS.IN_PROGRESS, REC_STATUS.PAUSED, REC_STATUS.RETRYING) %}
+    {#- The window is open, so these clocks are current. Elapsed counts from the capture's
+        start, the time paused or waiting to retry included (dev/changelog/1247). -#}
+    {% set total = (rec.stop_time - rec.start_time).total_seconds() %}
+    <div class="row-note{% if rec.status != REC_STATUS.IN_PROGRESS %} warn{% endif %}">
+      <span class="row-progress"><i style="width: {{ '%.1f' | format([100, 100 * ls[0] / total] | min if ls and total > 0 else 0) }}%"></i></span>
+      <span class="tip-plain" data-tip="Since the capture started{% if rec.status != REC_STATUS.IN_PROGRESS %}, including the time it has been {{ 'paused' if rec.status == REC_STATUS.PAUSED else 'waiting to retry' }}{% endif %}."><span id="elapsed-{{ rec.id }}">{{ ls[0] | duration(true) if ls else '-' }}</span> of {{ rec.duration_seconds | duration }}</span>
+      {#- Stalls have no place of their own on a row, so their warning rides on the byte count
+          they explain. -#}
+      <span class="tip-plain{% if (rec.total_stall_count or 0) > 5 %} text-warning{% endif %}" id="bytes-cell-{{ rec.id }}" data-tip="What the capture has written so far."><span id="bytes-{{ rec.id }}">{{ ls[2] | filesize if ls else '-' }}</span></span>
+      <span class="tip-plain" data-tip="Until the scheduled stop time.">ends {{ rec.stop_time | local_clock }} (<span id="remaining-{{ rec.id }}">in {{ ls[1] | duration(true) if ls else '-' }}</span>)</span>
+    </div>
+    {%- elif rec.status == REC_STATUS.CONVERTING and waiting %}
+    {#- Parked: the encoder is stopped, so the line names what it is stopped FOR rather than
+        counting down. A stored ETA stops being true the instant the process is stopped
+        (dev/changelog/954). No conv-eta id on purpose: that is what keeps dashboard.js out of
+        it (dev/changelog/1053). -#}
+    <div class="row-note">
+      <span class="row-progress converting"><i style="width: {{ '%.1f' | format(rec.conversion_progress_pct or 0) }}%"></i></span>
+      <span>Paused at <span id="conv-pct-{{ rec.id }}">{% if rec.conversion_progress_pct is not none %}{{ rec.conversion_progress_pct | round(0) | int }}%{% else %}-{% endif %}</span></span>
+      <span class="tip-plain" data-tip="Waiting for &quot;{{ rec.postprocess_waiting_on_name }}&quot; to finish.&#10;Conversion resumes by itself once no recordings are active.">waiting on {{ rec.postprocess_waiting_on_name or 'another recording' }}</span>
+      <span><span id="conv-bytes-{{ rec.id }}">{{ (rec.conversion_out_size | filesize) if rec.conversion_out_size else '-' }}</span> written</span>
+    </div>
+    {%- elif rec.status == REC_STATUS.CONVERTING %}
+    <div class="row-note">
+      <span class="row-progress converting"><i style="width: {{ '%.1f' | format(rec.conversion_progress_pct or 0) }}%"></i></span>
+      <span><span id="conv-pct-{{ rec.id }}">{% if rec.conversion_progress_pct is not none %}{{ rec.conversion_progress_pct | round(0) | int }}%{% else %}-{% endif %}</span> converted</span>
+      <span id="conv-eta-{{ rec.id }}">{% if rec.conversion_eta_seconds is not none %}~{{ rec.conversion_eta_seconds | duration }} left{% else %}estimating...{% endif %}</span>
+      <span><span id="conv-bytes-{{ rec.id }}">{{ (rec.conversion_out_size | filesize) if rec.conversion_out_size else '-' }}</span> written</span>
+    </div>
+    {%- elif rec.status in (REC_STATUS.CONCATENATING, REC_STATUS.ANALYZING) %}
+    {#- The phase's own numbers, from the progress registries the Recordings list reads. These
+        rows are past their stop time, so a capture's clocks would read as current when they
+        are not (dev/changelog/1247). -#}
+    {% set cells = postcapture_cells.get(rec.id) or [] %}
+    <div class="row-note">
+      {%- for key, value, tip in cells %}
+      {%- if loop.first %}<span{% if tip %} class="tip-plain" data-tip="{{ tip }}"{% endif %}>{{ key }} {{ value }}</span>
+      {%- elif key == 'Captured' %}<span{% if tip %} class="tip-plain" data-tip="{{ tip }}"{% endif %}>{{ value | filesize }} captured</span>
+      {%- elif value != '-' %}<span{% if tip %} class="tip-plain" data-tip="{{ tip }}"{% endif %}>{{ value }}</span>{% endif %}
+      {%- endfor %}
+    </div>
+    {%- elif rec.status == REC_STATUS.SCHEDULED and rec.start_deferred_since %}
+    {#- A held start names what it waits for: "overdue" alone says it is late but not why
+        (dev/changelog/1141). -#}
+    <div class="row-note warn">
+      <span class="tip-plain" data-tip="Start held since {{ rec.start_deferred_since | local_time_sec }}.&#10;Starts by itself once that clears, if its window is still open.">Waiting for {{ rec.start_deferred_for or 'its start to clear' }}</span>
+      <span>was due {{ rec.start_time | local_clock }}</span>
+    </div>
+    {%- elif rec.status == REC_STATUS.SCHEDULED %}
+    <div class="row-note"><span>starts {{ rec.start_time | local_clock }} ({{ rec.start_time | time_until }})</span><span>{{ rec.duration_seconds | duration }} long</span></div>
+    {%- endif %}
   </div>
+  <div class="row-acts">{{ status_badge(rec.status | rec_status_badge, rec_status_text.get(rec.id, rec.status), pulse=rec.status == REC_STATUS.IN_PROGRESS, id='badge-' ~ rec.id) }}</div>
+</div>
 {% endmacro %}
 
-{#- A play named as the IPTV Output page names it: the guide row and its kind, with a sports
-    play's game (output_feed_view.play_names, dev/changelog/1746). The label is kept only for
-    a row no longer in the catalog. -#}
-{% macro play_name(p) %}{% set n = feed.names.get(p.feed_id) %}{{ n.name if n else p.label }}{% endmacro %}
-{% macro play_kind(p) %}{% set n = feed.names.get(p.feed_id) %}{% if n %}{{ n.kind_text }}{% if p.event_id is not none and feed.games.get(p.event_id) %}: {{ feed.games.get(p.event_id) }}{% endif %} &middot; {% endif %}{% endmacro %}
-
-{% macro empty(title, body) %}
-  <div class="dash-empty"><strong>{{ title }}</strong>{{ body }}</div>
-{% endmacro %}
+{% macro band(name, n, note='') %}<div class="band"><span class="band-name">{{ name }}</span>{% if note %}<span class="band-note">{{ note }}</span>{% endif %}<span class="band-n">{{ n }}</span></div>{% endmacro %}
 
 {% block content %}
-{% set head_extra %}<span class="sub" id="dash-sub">
-      {%- if live -%}
-        {{ live | length }} recording{{ '' if live | length == 1 else 's' }} in progress,
-        {{ upcoming | length }} scheduled
-      {%- else -%}
-        nothing in progress
-      {%- endif -%}
-    </span>{% endset %}
-{% call m.page_head('Home', extra=head_extra) %}
-    {# Server-rendered as the settled state, per the rule that initial markup must
-       equal "nothing wrong" - dashboard.js turns it green on open and amber on drop. #}
-    <span class="badge b-abort" id="sse-status"
-          data-tip="Whether this page is receiving live activity updates.">Connecting</span>
-    <button class="btn btn-sm" id="btn-customize"
-            data-tip="Choose which sections appear on this page,&#10;and what order they appear in.">Customize</button>
-{% endcall %}
-
-{# The timeline's data, as one blob rather than a second endpoint - it is the same
-   rows this render already read. GUIDE_CONFIG's pattern. #}
-<script type="application/json" id="dash-timeline">{{ timeline | tojson }}</script>
-<script type="application/json" id="dash-sections-pref">{{ {'key': section_pref_key, 'order': section_order, 'on': section_on, 'defs': section_defs} | tojson }}</script>
-{#- The status -> label table an SSE relabel needs is no longer emitted here: base.html
-    serves it to every page as the `rec-status-labels` meta tag, because the TV Guide needs
-    the same words and was spelling its own (dev/changelog/1083). -#}
-{#- Which background-task row means "a health check is running", from the server's own
-    vocabulary (app/routes/dashboard.py). dashboard.js swaps the health section when this
-    kind appears in or leaves /api/nav-status's task list, and keying that on the row's
-    display LABEL would break the moment somebody reworded it (dev/changelog/1082). -#}
-<script type="application/json" id="dash-bg-health-kind">{{ bg_health_kind | tojson }}</script>
-
-{#- The setup banner (DESIGN.md 16.2, app/setup_steps.py): read from the install on every
-    render, never dismissed, nothing stored. The wrapper is always drawn, empty once setup
-    is done, so dashboard.js's account and recording swaps can bring the banner in or take
-    it away - a first sync finishing moves it on without a reload. -#}
+{#- The setup banner (app/setup_steps.py): read from the install on every render, never
+    dismissed, nothing stored. Above the page header (design/standard.md 3.1). The wrapper is
+    always drawn, empty once setup is done, so dashboard.js's swaps can bring the banner in or
+    take it away - a first sync finishing moves it on without a reload. -#}
 <div id="dash-setup">
   {%- if setup and not setup.finished %}
   {% set lead = setup.lead %}
@@ -107,418 +120,186 @@
   {%- endif %}
 </div>
 
-{#- data-rec-sig is the recording signature this render was read at; dashboard.js compares
-    /api/nav-status's recording_signature against it and swaps the recording regions - the
-    header count, these tiles, the timeline blob and the two record sections - when they
-    differ. It rides on the tiles because they are always shown and always swapped
-    (dev/changelog/1143). -#}
-<div class="stat-row" data-rec-sig="{{ rec_sig }}">
-  {% for m in metrics %}
-  <div class="mtile{% if m.cls %} {{ m.cls }}{% endif %}"{% if m.tip %} data-tip="{{ m.tip }}"{% endif %}
-       {% if m.href %}data-href="{{ m.href }}"{% endif %}>
-    <div class="m-k">{{ m.key }}</div>
-    <div class="m-v">{{ m.value if m.value is not none else '-' }}</div>
-    <div class="m-s">{{ m.sub }}</div>
+{% call page_head('Home', lede='What ChannelBin is doing right now, and anything that needs you.') %}
+  {#- Server-rendered as Connecting: dashboard.js turns it to Live once the activity stream
+      opens and to Reconnecting when it drops. -#}
+  <span class="badge b-abort tip-plain" id="sse-status"
+        data-tip="Connecting to the live updates.&#10;This page updates itself as things happen once they start.">Connecting</span>
+  {{ customize_btn(id='h-customize', tip='Move a card up or down, to the other column, or hide it. A desktop and a phone each keep their own layout.') }}
+  {% call page_about('Home') %}
+    <p>Home is the one place that shows what ChannelBin is doing right now, and anything that needs you.</p>
+    <ul>
+      <li><strong>Needs attention</strong> counts the alerts you have not read and the Readiness tasks not done. Under the number, each opens the page with the detail.</li>
+      <li><strong>Watching now</strong> is who is watching through the IPTV output. <strong>Recordings</strong> is what is recording, finishing (joining, checking, converting) and coming up. A recording that has finished or failed is on the Recordings page, not here.</li>
+      <li>The <strong>Timeline</strong> draws the recordings and ChannelBin's own scheduled jobs on one time axis, 2 hours back and 12 ahead.</li>
+      <li><strong>Accounts</strong> shows each account's sync, the connections in use and the health of its tested channels; <strong>Health check</strong> what is checking channels now, or which check runs next.</li>
+    </ul>
+    <p>The page keeps itself current: the Live chip turns amber if the updates stop. Customize this page moves, hides and brings back each card, and a desktop and a phone each keep their own layout.</p>
+  {% endcall %}
+{% endcall %}
+
+{#- The timeline's data, as one blob rather than a second endpoint - it is the same rows this
+    render already read. GUIDE_CONFIG's pattern. -#}
+<script type="application/json" id="dash-timeline">{{ timeline | tojson }}</script>
+{#- Which background-task row means "a health check is running", from the server's own
+    vocabulary (app/routes/dashboard.py). Keyed on the row's kind, never its display label
+    (dev/changelog/1082). -#}
+<script type="application/json" id="dash-bg-health-kind">{{ bg_health_kind | tojson }}</script>
+<script type="application/json" id="dash-findings">{{ epg_findings | tojson }}</script>
+<script type="application/json" id="dash-layout">{{ {'sections': layout.sections, 'cols': layout.cols, 'names': layout.names, 'key': layout.key, 'pref': layout.pref, 'pref_phone': layout.pref_phone} | tojson }}</script>
+
+{#- The person's arrangement before any script runs, each device its own (design/standard.md
+    4.4): the same rules util.js::initSectionLayout writes, which dashboard.js takes over
+    from, so no card moves or vanishes once it does. -#}
+<style id="h-layout-first">
+@media (min-width: 961px) {
+{%- for s in layout.desk.order %} [data-section="{{ s }}"] { order: {{ loop.index }};{% if s in layout.desk.hidden %} display: none;{% endif %} }{% endfor %}
+}
+@media (max-width: 960px) {
+{%- for s in layout.phone.order %} [data-section="{{ s }}"] { order: {{ loop.index }};{% if s in layout.phone.hidden %} display: none;{% endif %} }{% endfor %}
+}
+</style>
+
+<div class="empty-state" id="h-allhidden" hidden>{{ icon_tile('layout', 'blue') }}<p><strong>Every card is hidden</strong></p><p class="text-muted small">Customize this page brings them back, one at a time.</p></div>
+
+<div class="lg-cols" id="h-layout">
+  {#- data-rec-sig and data-alert-sig are the recording and alert signatures this render was
+      read at; dashboard.js compares /api/nav-status's against them and swaps the regions that
+      moved (dev/changelog/1143). They ride on the big numbers because those are always drawn
+      and always swapped. -#}
+  <div class="stat-row row-4" id="h-stats" data-section="stats" data-rec-sig="{{ rec_sig }}" data-alert-sig="{{ alert_sig }}">
+    {%- for b in big_numbers %}
+    <div class="mtile{% if b.cls %} {{ b.cls }}{% endif %}{% if b.tip %} tip-plain{% endif %}" id="h-num-{{ b.key }}"
+         {%- if b.tip %} data-tip="{{ b.tip }}"{% endif %}{% if b.href %} data-href="{{ b.href }}"{% endif %}{% if b.scroll %} data-scroll="{{ b.scroll }}"{% endif %}>
+      {{ icon_tile(b.icon, b.tone) }}<div class="m-k">{{ b.label }}</div><div class="m-v">{{ b.value }}</div>
+      <div class="m-s">
+        {%- if b.links %}{% for a in b.links %}{% if not loop.first %}<span class="h-msep"> · </span>{% endif %}<a class="h-mlink" href="{{ a.href }}">{{ a.text }}</a>{% endfor %}
+        {%- else %}{{ b.sub }}{% endif -%}
+      </div>
+    </div>
+    {%- endfor %}
   </div>
-  {% endfor %}
-</div>
 
-<div id="dash-sections">
-{% for key in section_order %}
-  {#- data-sync-sig is what dashboard.js compares /api/nav-status's account_sync against to
-      know these rows have gone stale, exactly as #acct-live does on /accounts. It rides on
-      the section node itself because that node is what gets swapped, so the swapped-in copy
-      carries the signature it was rendered at rather than inheriting the old one.
-      data-feed-sig does the same for Watching now against feed_signature. -#}
-  <div class="dash-sec" data-sec="{{ key }}"{% if key == 'accounts' %} data-sync-sig="{{ sync_sig }}"{% elif key == 'viewers' and feed %} data-feed-sig="{{ feed.signature }}"{% endif %}{% if not section_on[key] %} hidden{% endif %}>
+  {%- set cards = {} %}
+  {%- if 'watching' in layout.sections %}
+  {%- set card %}
+  {#- Watching now: IPTV Output's own card rows (_iptv_output_parts.html::watching_row), so the
+      two pages say the same thing about a play. data-feed-sig is what dashboard.js compares
+      /api/nav-status's feed_signature against. -#}
+  <section class="card band-list" id="h-watching" data-section="watching" data-feed-sig="{{ feed_sig }}">
+    <div class="card-head"><h2>{{ icon_tile('play', 'green') }}Watching now{% if watching %} <span class="cnt">{{ watching | length }}</span>{% endif %}</h2></div>
+    {%- for s in watching %}{{ watching_row(s) }}{% endfor %}
+    {%- if not watching %}
+    <p class="card-note side-empty">{% if feed_mode == 'redirect' %}In redirect mode ChannelBin cannot see who is watching a channel sent straight to your provider. Those tune-ins are on IPTV Output's Activity tab.{% else %}No IPTV player is watching. One shows up here the moment it plays a channel.{% endif %}</p>
+    {%- endif %}
+    <div class="card-foot"><span>Through the IPTV output</span><a class="card-foot-link" href="{{ url_for('iptv_output.page') }}">IPTV Output {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'watching': card}) %}
+  {%- endif %}
 
-  {#- ── Timeline (16.3). Its body is drawn by dashboard.js from the blob above,
-        because every bar is positioned in pixels off a scale only the client
-        knows the viewport for. The head is server-rendered like every other. -#}
-  {% if key == 'timeline' %}
-    {{ sec_head(key) }}
+  {%- set card %}
+  <section class="card band-list" id="h-recordings" data-section="recordings">
+    <div class="card-head"><h2>{{ icon_tile('record', 'red') }}Recordings</h2></div>
+    {{ band('Recording now', live | length) }}
+    {%- for rec in live %}{{ rec_row(rec) }}{% endfor %}
+    {%- if not live %}<p class="card-note side-empty">Nothing recording right now. Schedule a recording from the TV Guide, or record a channel now from Search.</p>{% endif %}
+    {%- if finishing %}
+    {{ band('Finishing', finishing | length, 'joining, checking or converting') }}
+    {%- for rec in finishing %}{{ rec_row(rec) }}{% endfor %}
+    {%- endif %}
+    {{ band('Coming up', coming_total) }}
+    {%- for rec in coming %}{{ rec_row(rec) }}{% endfor %}
+    {%- if not coming %}<p class="card-note side-empty">Nothing scheduled. Anything you schedule from the TV Guide shows up here until it starts.</p>{% endif %}
+    {%- if coming_total > coming | length %}
+    <a class="fold-row more" href="{{ url_for('recordings.index') }}"><b>{{ coming_total - coming | length }} more coming up</b></a>
+    {%- endif %}
+    <div class="card-foot"><span>{{ live | length }} now · {{ finishing | length }} finishing · {{ coming_total }} coming up</span><a class="card-foot-link" href="{{ url_for('recordings.index') }}">Recordings {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'recordings': card}) %}
+
+  {%- set card %}
+  {#- The Timeline. Its body is drawn by dashboard.js from the blob above, because every bar is
+      positioned in pixels off a scale only the browser knows the viewport for. -#}
+  <section class="card band-list" id="h-timeline" data-section="timeline">
+    <div class="card-head"><h2>{{ icon_tile('timeline', 'blue') }}Timeline</h2></div>
     <div class="tl" id="tl"></div>
+    <div class="card-foot"><span>Recordings and ChannelBin's scheduled jobs, 2 hours back and 12 ahead</span><a class="card-foot-link" href="{{ url_for('jobs.jobs_page') }}">Jobs {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'timeline': card}) %}
 
-  {#- ── The two record sections. Both statuses render an explicit branch; there
-        is no trailing else, so a status added later cannot land in one silently. -#}
-  {% elif key in ('live', 'upcoming') %}
-    {% set rows = live if key == 'live' else upcoming %}
-    {{ sec_head(key, rows | length) }}
-    {% if not rows %}
-      {% if key == 'live' %}
-        {{ empty('Nothing recording right now',
-                 'Schedule a recording from the TV Guide, or record a channel now from Search.') }}
-      {% else %}
-        {{ empty('Nothing scheduled',
-                 'Anything you schedule from the TV Guide shows up here until it starts.') }}
-      {% endif %}
-    {% else %}
-      <div class="dash-head">
-        <span class="sortable" data-sort="name">Recording<span class="sort-ind"></span></span>
-        <span class="sortable" data-sort="status">Status<span class="sort-ind"></span></span>
-        {% if key == 'live' %}
-        <span class="sortable" data-sort="elapsed">Elapsed<span class="sort-ind"></span></span>
-        <span class="sortable" data-sort="remaining">Remaining<span class="sort-ind"></span></span>
-        <span class="sortable" data-sort="recorded">Recorded<span class="sort-ind"></span></span>
-        {% else %}
-        <span class="sortable" data-sort="starts">Starts<span class="sort-ind"></span></span>
-        <span class="sortable" data-sort="duration">Duration<span class="sort-ind"></span></span>
-        <span class="sortable" data-sort="starts">Start time<span class="sort-ind"></span></span>
-        {% endif %}
-        <span></span>
+  {%- set card %}
+  {#- data-sync-sig is what dashboard.js compares /api/nav-status's account_sync against to
+      know these rows have gone stale. It rides on the card itself because the card is what
+      gets swapped. -#}
+  <section class="card band-list" id="h-accounts" data-section="accounts" data-sync-sig="{{ sync_sig }}">
+    <div class="card-head"><h2>{{ icon_tile('nav-accounts', 'amber') }}Accounts{% if accounts %} <span class="cnt">{{ accounts | length }}</span>{% endif %}</h2></div>
+    {#- Channels in a group or the guide that their account's last sync did not list
+        (DESIGN-channel-successors.md section 9); the count is base.html's menu count. -#}
+    {%- if nav_replacements %}
+    <div class="notice notice-warn h-repl"><div>{{ '{:,}'.format(nav_replacements) }} channel{{ '' if nav_replacements == 1 else 's' }} in your groups or guide {{ 'was' if nav_replacements == 1 else 'were' }} not in {{ 'its' if nav_replacements == 1 else 'their' }} account's last sync. <a href="{{ url_for('replacements.review_page') }}">Replacements {{ icon('forward') }}</a></div></div>
+    {%- endif %}
+    {%- for acc in accounts %}
+    {% set cur = acct_stats.current[acc.id] %}
+    {% set limit = limits.get(acc.id) %}
+    <div class="band-row side-row h-acct" data-acct="{{ acc.id }}" data-status="{{ acc.status }}" data-href="{{ url_for('accounts.account_detail', account_id=acc.id) }}">
+      <div class="row-lead"><span class="color-dot" style="background: {{ acc.color }}"></span></div>
+      <div class="row-main">
+        <div class="row-name">{{ acc.name }}</div>
+        <div class="row-sub">
+          {%- if acc.last_error %}<span class="text-danger tip-plain" data-tip="{{ acc.last_error | truncate(300) }}">{{ acc.last_error | truncate(90) }}</span> · {% endif -%}
+          <span>{% if acc.last_sync_at %}synced {{ acc.last_sync_at | time_ago }}{% else %}never synced{% endif %}</span>
+          · <span>next {{ m.account_next_sync(acc, next_sync[acc.id]) }}</span>
+          · <span class="tip-plain" data-tip="{{ '{:,}'.format(acc.hidden_channel_count or 0) }} hidden.">{% if acc.channel_count %}{{ '{:,}'.format(acc.channel_count) }} channels{% else %}no channels imported{% endif %}</span>
+          {%- if limit %} · <span class="tip-plain" data-tip="Connections your IPTV provider lets this account use at once, and how many recordings, plays, previews and tests hold right now.">{{ in_use.get(acc.id, 0) }} of {{ limit }} in use</span>{% endif -%}
+        </div>
+        <div class="row-note">{{ st.row_compact(cur, acct_stats, health_bands) }}</div>
       </div>
-      <div class="dash-rows">
-        {% for rec in rows %}
-        {#- Server-rendered from live_stats, not left as '-' for JS to fill: only a
-            capturing recording emits STATS_SNAPSHOT, so a paused, retrying or
-            concatenating row would sit on dashes forever (dev/changelog/663). -#}
-        {% set st = live_stats.get(rec.id) %}
-        {#- Sort values mirror whatever this row's status branch actually renders into its
-            three stat cells below, so the column header's meaning always matches the
-            column's content for THIS row - dashboard.js keeps them fresh as SSE ticks
-            update the visible cells. -#}
-        <div class="drow{% if rec.status != REC_STATUS.SCHEDULED %} has-bar{% endif %} {{ rec_status_class.get(rec.status, 'st-abort') }}"
-             id="card-{{ rec.id }}" data-id="{{ rec.id }}" data-status="{{ rec.status }}"
-             data-waiting="{{ '1' if rec.id in rec_waiting_ids else '' }}"
-             data-name="{{ rec.name | lower }}"
-             data-href="{{ url_for('recordings.recording_detail', recording_id=rec.id) }}"
-             {%- if rec.status == REC_STATUS.SCHEDULED %}
-             data-starts="{{ (rec.start_time - now).total_seconds() }}"
-             data-duration="{{ rec.duration_seconds or 0 }}"
-             {%- elif rec.status in (REC_STATUS.CONCATENATING, REC_STATUS.ANALYZING) %}
-             {#- A post-capture row sorts on no elapsed or remaining: its cells show the
-                 phase's progress, which is not a clock (dev/changelog/1247). -#}
-             data-elapsed="" data-remaining="" data-recorded="{{ postcapture_cells[rec.id][2][1] if rec.id in postcapture_cells else '' }}"
-             {%- elif rec.status == REC_STATUS.CONVERTING %}
-             data-elapsed="{{ rec.conversion_progress_pct if rec.conversion_progress_pct is not none else '' }}"
-             {# A parked row sorts on no remaining, because it renders none: the stored
-                ETA stopped being true the moment the encoder was stopped, and sorting a
-                column by a number that is not on the row is the same lie one level down. #}
-             data-remaining="{{ '' if rec.id in rec_waiting_ids else (rec.conversion_eta_seconds if rec.conversion_eta_seconds is not none else '') }}"
-             data-recorded="{{ rec.conversion_out_size or 0 }}"
-             {%- else %}
-             data-elapsed="{{ st[0] if st else '' }}" data-remaining="{{ st[1] if st else '' }}" data-recorded="{{ st[2] if st else '' }}"
-             {%- endif %}
-             style="--pct:{{ (rec.conversion_progress_pct or 0) | round(1) if rec.status == REC_STATUS.CONVERTING else 0 }}%">
-          <span class="d-title">
-            <span class="d-name">{{ rec.name }}</span>
-            <span class="d-meta">
-              {%- if rec.channel %}{{ rec.channel.name }}{% endif -%}
-            </span>
-          </span>
-          <span class="d-cell d-badge">
-            {#- Class and text both come from the Recordings list's own table, so this
-                page cannot say CONCATENATING where that list says JOINING
-                (dev/changelog/961), or color a status differently (dev/changelog/1212). -#}
-            {{ m.status_badge(rec.status | rec_status_badge, rec_status_text.get(rec.id, rec.status), id='badge-' ~ rec.id) }}
-          </span>
+      <div class="row-acts">{{ m.account_status_badge(acc.status) }}</div>
+    </div>
+    {%- endfor %}
+    {%- if not accounts %}
+    <p class="card-note side-empty">No accounts yet. Add an IPTV account to import channels and program data.</p>
+    {%- endif %}
+    <div class="card-foot">
+      {%- if epg_findings %}<button type="button" class="btn btn-sm" id="h-findings">Guide findings on {{ epg_findings | length }} account{{ '' if epg_findings | length == 1 else 's' }}</button>{% endif %}
+      <a class="card-foot-link" href="{{ url_for('accounts.accounts_list') }}">Accounts {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'accounts': card}) %}
 
-          {#- Three stats per row, and WHICH three depends on the status. The full
-              per-status stat set is unchanged from what this page has always shown;
-              what changed is that a row has room for three of them, so the rest
-              (stalls, failures, downtime, segments) moved into the tap/hover detail.
-              dashboard.js's SSE handlers write these ids. -#}
-          {% if rec.status == REC_STATUS.SCHEDULED and rec.start_deferred_since %}
-            {#- A held start: the middle cell names what it is waiting for instead of the
-                duration, the way a parked conversion's does. "Overdue by N min" alone says
-                the start is late but not why (dev/changelog/1141). -#}
-            <span class="d-cell"><span class="d-k">Starts</span>{{ rec.start_time | time_until }}</span>
-            <span class="d-cell" data-tip="Start held since {{ rec.start_deferred_since | local_time_sec }}.&#10;Starts by itself once that clears, if its window is still open."><span class="d-k">Waiting for</span>{{ rec.start_deferred_for or '-' }}</span>
-            <span class="d-cell"><span class="d-k">Start time</span>{{ rec.start_time | local_time }}</span>
-          {% elif rec.status == REC_STATUS.SCHEDULED %}
-            <span class="d-cell"><span class="d-k">Starts</span>{{ rec.start_time | time_until }}</span>
-            <span class="d-cell"><span class="d-k">Duration</span>{{ rec.duration_seconds | duration }}</span>
-            <span class="d-cell"><span class="d-k">Start time</span>{{ rec.start_time | local_time }}</span>
-          {% elif rec.status == REC_STATUS.CONVERTING and rec.id in rec_waiting_ids %}
-            {#- Parked: the encoder is stopped, so the middle cell names what it is stopped
-                FOR instead of counting down. A stored ETA stops being true the instant the
-                process is SIGSTOPped, and a stopped clock is the thing that misleads - the
-                detail page drops it for the same reason (dev/changelog/954) and the
-                Recordings list reads "paused at 40% - waiting on X". The other two cells
-                keep their running meaning: progress and bytes on disk are both still facts.
-                No conv-eta element on purpose - that is what keeps dashboard.js out of this
-                cell, rather than a flag it could get wrong (dev/changelog/1053). -#}
-            <span class="d-cell"><span class="d-k">Paused at</span><span id="conv-pct-{{ rec.id }}">{% if rec.conversion_progress_pct is not none %}{{ rec.conversion_progress_pct | round(0) | int }}%{% else %}-{% endif %}</span></span>
-            <span class="d-cell" data-tip="Waiting for &quot;{{ rec.postprocess_waiting_on_name }}&quot; to finish.&#10;Conversion resumes by itself once no recordings are active."><span class="d-k">Waiting on</span>{{ rec.postprocess_waiting_on_name or 'another recording' }}</span>
-            <span class="d-cell"><span class="d-k">Written</span><span id="conv-bytes-{{ rec.id }}">{{ (rec.conversion_out_size | filesize) if rec.conversion_out_size else '-' }}</span></span>
-          {% elif rec.status == REC_STATUS.CONVERTING %}
-            <span class="d-cell"><span class="d-k">Complete</span><span id="conv-pct-{{ rec.id }}">{% if rec.conversion_progress_pct is not none %}{{ rec.conversion_progress_pct | round(0) | int }}%{% else %}-{% endif %}</span></span>
-            <span class="d-cell"><span class="d-k">Time left</span><span id="conv-eta-{{ rec.id }}">{% if rec.conversion_eta_seconds is not none %}~{{ (rec.conversion_eta_seconds // 60) }} min{% else %}estimating...{% endif %}</span></span>
-            <span class="d-cell"><span class="d-k">Written</span><span id="conv-bytes-{{ rec.id }}">{{ (rec.conversion_out_size | filesize) if rec.conversion_out_size else '-' }}</span></span>
-          {% elif rec.id in postcapture_cells %}
-            {#- JOINING and ANALYZING: the phase's own numbers, from the same progress
-                registries the Recordings list reads. These rows are past their stop time,
-                so Elapsed/Remaining would show capture-era numbers under labels that read
-                as current (dev/changelog/1247). No elapsed-/remaining- ids on purpose, which
-                is what keeps dashboard.js's capture-row handlers out of these cells. -#}
-            {% for key, value, tip in postcapture_cells[rec.id] %}
-            <span class="d-cell{% if tip %} tip-plain" data-tip="{{ tip }}{% endif %}"><span class="d-k">{{ key }}</span>{{ (value | filesize) if key == 'Captured' else value }}</span>
-            {% endfor %}
-          {% else %}
-            {#- Capturing, paused or retrying: the window is open, so these clocks are
-                current. Each says which clock it is (dev/changelog/1247). -#}
-            <span class="d-cell tip-plain" data-tip="Since the capture started{% if rec.status != REC_STATUS.IN_PROGRESS %}, including the time it has been {{ 'paused' if rec.status == REC_STATUS.PAUSED else 'waiting to retry' }}{% endif %}."><span class="d-k">Elapsed</span><span id="elapsed-{{ rec.id }}">{{ st[0] | duration(true) if st else '-' }}</span></span>
-            <span class="d-cell tip-plain" data-tip="Until the scheduled stop time."><span class="d-k">Remaining</span><span id="remaining-{{ rec.id }}">{{ st[1] | duration(true) if st else '-' }}</span></span>
-            {#- Stalls has no column of its own on a row, so its warning is carried
-                by the byte count it explains. Nothing else re-colors a row cell. -#}
-            <span class="d-cell{% if rec.total_stall_count > 5 %} warn{% endif %}" id="bytes-cell-{{ rec.id }}">
-              <span class="d-k">Recorded</span><span id="bytes-{{ rec.id }}">{{ st[2] | filesize if st else '-' }}</span></span>
-          {% endif %}
+  {%- set card %}
+  <section class="card band-list" id="h-health" data-section="health">
+    <div class="card-head"><h2>{{ icon_tile('health-check', 'green') }}Health check{% if health_check %} <span class="cnt">1</span>{% endif %}</h2></div>
+    {%- if health_check %}
+    {% set hc = health_check %}
+    <div class="band-row side-row" id="hc-card" data-href="{{ hc.detail_url }}">
+      <div class="row-lead">{{ icon_tile('health-check', 'green') }}</div>
+      <div class="row-main">
+        <div class="row-name">{{ hc.name }}</div>
+        <div class="row-sub">{% if hc.kind == 'on_demand' %}On demand{% elif hc.kind == 'pre_check' %}Pre-check{% elif hc.kind == 'stream_check' %}Stream check{% elif hc.kind == 'game_check' %}Game check{% elif hc.kind == 'guide' %}Guide channels{% else %}{{ hc.kind }}{% endif %} · running for <span id="hc-elapsed">-</span></div>
+        <div class="row-note">
+          <span class="row-progress converting"><i id="hc-bar" style="width: {{ ((hc.completed_channels / hc.total_channels * 100) | int) if hc.total_channels else 0 }}%"></i></span>
+          <span id="hc-progress-text">{{ hc.completed_channels }} of {{ hc.total_channels }} channels</span>
+          <span id="hc-results"{% if hc.fail_count %} class="text-warning"{% endif %}>{{ hc.pass_count }} work · {{ hc.warn_count }} {{ 'warning' if hc.warn_count == 1 else 'warnings' }} · {{ hc.fail_count }} failed</span>
+          <span id="hc-eta">{{ ('~' ~ (hc.eta_seconds | duration) ~ ' left') if hc.eta_seconds else '' }}</span>
+        </div>
+      </div>
+      {#- b-running: a health check running is not an alarm (dev/changelog/816). -#}
+      <div class="row-acts">{{ status_badge('b-running', 'Running', pulse=true, id='hc-status-badge') }}</div>
+    </div>
+    {%- else %}
+    <p class="card-note side-empty">No health check is running. {{ next_check_words }}</p>
+    {%- endif %}
+    <div class="card-foot"><span>A running check shows here, with how far it has got</span><a class="card-foot-link" href="{{ url_for('channel_groups.groups_page') }}">Channel groups {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'health': card}) %}
 
-          <span class="c-actions">
-            <a class="btn btn-sm" href="{{ url_for('recordings.recording_detail', recording_id=rec.id) }}">Details</a>
-          </span>
-        </div>
-        {% endfor %}
-      </div>
-    {% endif %}
-
-  {#- ── Account sync status -#}
-  {% elif key == 'accounts' %}
-    {{ sec_head(key, accounts | length) }}
-    {% if not accounts %}
-      {{ empty('No accounts yet', 'Add an IPTV account to import channels and program data.') }}
-    {% else %}
-      <div class="dash-head">
-        <span class="sortable" data-sort="name">Account<span class="sort-ind"></span></span>
-        <span class="sortable" data-sort="status">Status<span class="sort-ind"></span></span>
-        <span class="sortable" data-sort="channels">Channels<span class="sort-ind"></span></span>
-        <span class="sortable" data-sort="lastsync">Last sync<span class="sort-ind"></span></span>
-        <span class="sortable" data-sort="nextsync">Next sync<span class="sort-ind"></span></span>
-        <span></span>
-      </div>
-      <div class="dash-rows">
-        {% for acc in accounts %}
-        <div class="drow {{ m.account_edge_class(acc.status) }}" data-acct="{{ acc.id }}"
-             data-name="{{ acc.name | lower }}" data-status="{{ acc.status }}"
-             data-channels="{{ acc.channel_count or 0 }}"
-             data-lastsync="{{ (now - acc.last_sync_at).total_seconds() if acc.last_sync_at else '' }}"
-             data-nextsync="{{ (next_sync[acc.id] - now).total_seconds() if next_sync[acc.id] else '' }}"
-             data-href="{{ url_for('accounts.account_detail', account_id=acc.id) }}">
-          <span class="d-title">
-            <span class="d-name">{{ acc.name }}</span>
-            <span class="d-meta{% if acc.last_error %} bad{% endif %}"
-                  {% if acc.last_error %}data-tip="{{ acc.last_error | truncate(300) }}"{% endif %}>
-              <span class="acct-dot" style="background: {{ acc.color }}"></span>
-              {%- if acc.last_error %}{{ acc.last_error | truncate(90) }}
-              {%- elif acc.channel_count %}{{ '{:,}'.format(acc.channel_count) }} channels
-              {%- else %}no channels imported{% endif -%}
-            </span>
-          </span>
-          <span class="d-cell d-badge">{{ m.account_status_badge(acc.status, tip=false) }}</span>
-          <span class="d-cell"><span class="d-k">Channels</span>{{ '{:,}'.format(acc.channel_count) if acc.channel_count else '-' }}{% if acc.hidden_channel_count %} <span class="text-faint">({{ '{:,}'.format(acc.hidden_channel_count) }} hidden)</span>{% endif %}</span>
-          <span class="d-cell"><span class="d-k">Last sync</span>{{ acc.last_sync_at | time_ago if acc.last_sync_at else 'never' }}</span>
-          <span class="d-cell"><span class="d-k">Next sync</span>{{ m.account_next_sync(acc, next_sync[acc.id]) }}</span>
-          <span class="c-actions">
-            <a class="btn btn-sm" href="{{ url_for('accounts.account_detail', account_id=acc.id) }}">Manage</a>
-          </span>
-          {# The same second line /accounts draws, trimmed to what moves on its own
-             (dev/changelog/1063). dashboard.js's ROW_NO_NAV already skips [data-tip], so
-             reading a definition here does not navigate the row. #}
-          {{ st.row_signal(acct_stats.current[acc.id], acct_stats, health_bands) }}
-        </div>
-        {% endfor %}
-      </div>
-      {#- What the EPG check found someone should act on (dev/changelog/1718): a page line,
-          never an alert. -#}
-      {% if epg_findings or nav_replacements %}
-      <div class="dash-findings">
-        {% for f in epg_findings %}<p>{{ f.account }}: {{ f.text }}. <a href="{{ f.url }}">EPG sources {{ icon('forward') }}</a></p>{% endfor %}
-        {#- Channels in a group or the guide that their account's last sync did not list
-            (DESIGN-channel-successors.md section 9); the count is base.html's menu count. -#}
-        {% if nav_replacements %}<p>{{ '{:,}'.format(nav_replacements) }} channel{{ '' if nav_replacements == 1 else 's' }} in your groups or guide {{ 'was' if nav_replacements == 1 else 'were' }} not in {{ 'its' if nav_replacements == 1 else 'their' }} account's last sync. <a href="{{ url_for('replacements.review_page') }}">Replacements {{ icon('forward') }}</a></p>{% endif %}
-      </div>
-      {% endif %}
-    {% endif %}
-
-  {#- ── Channel health check. One row when a run is active, else the empty state. -#}
-  {% elif key == 'health' %}
-    {{ sec_head(key, 1 if health_check else 0) }}
-    {% if not health_check %}
-      {% if guide_check and guide_check[1] %}
-      {{ empty('No health check running',
-               '"%s" tests the channels in your TV Guide %s.' % (guide_check[0], guide_check[1])) }}
-      {% elif guide_check %}
-      {{ empty('No health check running',
-               '"%s" has no schedule, so nothing tests your TV Guide channels on its own.' % guide_check[0]) }}
-      {% else %}
-      {{ empty('No health check running', 'Test now on a channel\'s page checks it once.') }}
-      {% endif %}
-    {% else %}
-      <div class="dash-head">
-        <span>Health check</span><span>Status</span><span>Elapsed</span>
-        <span>Channels</span><span>Results</span><span></span>
-      </div>
-      <div class="dash-rows">
-        <div class="drow has-bar" id="hc-card"
-             data-href="{{ health_check.detail_url }}"
-             style="--pct: {{ ((health_check.completed_channels / health_check.total_channels * 100) | int) if health_check.total_channels else 0 }}%">
-          <span class="d-title">
-            <span class="d-name">{{ health_check.name }}</span>
-            <span class="d-meta">{% if health_check.kind == 'on_demand' %}On demand{% elif health_check.kind == 'pre_check' %}Pre-check{% elif health_check.kind == 'stream_check' %}Stream check{% elif health_check.kind == 'game_check' %}Game check{% elif health_check.kind == 'guide' %}Guide channels{% else %}{{ health_check.kind }}{% endif %}</span>
-          </span>
-          <span class="d-cell d-badge">{# b-running: a health check running is not an alarm (dev/changelog/816). #}{{ m.status_badge('b-running', 'RUNNING', pulse=true, id='hc-status-badge') }}</span>
-          {#- The estimate rides in the Elapsed cell rather than taking a seventh column:
-              .dash-head and .drow share ONE grid rule across all three sections, so a new
-              track would have to be filled by recordings and accounts too, and at <=960px
-              the stat cells are hand-placed three to a row. It belongs beside Elapsed
-              anyway - they are the same clock. -#}
-          <span class="d-cell"><span class="d-k">Elapsed</span><span id="hc-elapsed">-</span>
-            <span class="d-sub" id="hc-eta">{{ ('~' ~ (health_check.eta_seconds | duration) ~ ' left') if health_check.eta_seconds else '' }}</span></span>
-          <span class="d-cell"><span class="d-k">Channels</span><span id="hc-progress-text">{{ health_check.completed_channels }} / {{ health_check.total_channels }}</span></span>
-          <span class="d-cell{% if health_check.fail_count %} warn{% endif %}"><span class="d-k">Results</span><span id="hc-results">{{ health_check.pass_count }}P {{ health_check.warn_count }}W {{ health_check.fail_count }}F</span></span>
-          <span class="c-actions">
-            <a class="btn btn-sm" href="{{ health_check.detail_url }}">Details</a>
-          </span>
-        </div>
-      </div>
-    {% endif %}
-
-  {#- ── Watching now: the output feed's IPTV players (DESIGN-output-feed.md 8). Rendered only
-        while the feed is on - the route leaves the key out of section_order otherwise.
-        Each row names what the IPTV player asked for, the channel actually playing and why a
-        session ended, so a cut is never a number nobody can explain. -#}
-  {% elif key == 'viewers' and feed %}
-    {{ sec_head(key, feed.live | length) }}
-    {% if feed.mode == 'redirect' %}
-      {% if not feed.redirects and not feed.refused and not feed.live %}
-        {{ empty('No IPTV player has tuned in yet',
-                 'In redirect mode the IPTV player plays straight from the provider, so ChannelBin sees each tune-in and never when it ends.') }}
-      {% elif feed.redirects or feed.live %}
-      <div class="dash-head">
-        <span>Tuned in</span><span>Played</span><span>When</span><span>IPTV player</span><span></span><span></span>
-      </div>
-      <div class="dash-rows">
-        {#- The redirect-mode plays ChannelBin can see: its own pictures, a sports channel's
-            waiting screen and an Up next channel, its own stream in this mode too
-            (dev/changelog/1534, 1614). -#}
-        {% for s in feed.live %}
-        <div class="drow st-live">
-          <span class="d-title">
-            <span class="d-name">{{ play_name(s) }}</span>
-            {%- if s.showing %}
-            <span class="d-meta">{{ play_kind(s) }}ChannelBin's own picture of the coming games</span>
-            {%- elif s.on_card %}
-            <span class="d-meta">{{ play_kind(s) }}on its card{% if s.card_text %}: {{ s.card_text }}{% endif %}</span>
-            {%- elif s.waiting %}
-            <span class="d-meta">{{ play_kind(s) }}on the waiting screen{% if s.waiting_for %}, waiting for {{ s.waiting_for }}{% endif %} &middot; it stops when the game comes on</span>
-            {%- endif %}
-          </span>
-          <span class="d-cell d-badge">{% if s.showing %}{{ m.status_badge('b-running', 'UP NEXT') }}{% elif s.on_card %}{{ m.status_badge('b-sched', 'CARD') }}{% elif s.waiting %}{{ m.status_badge('b-sched', 'WAITING SCREEN') }}{% endif %}</span>
-          <span class="d-cell"><span class="d-k">When</span>{{ s.started_at | local_time_only }}</span>
-          <span class="d-cell"><span class="d-k">IPTV player</span>{{ s.client }}{% if s.feed_login %}, login {{ s.feed_login }}{% endif %}</span>
-          <span class="d-cell"></span>
-          <span class="c-actions"></span>
-        </div>
-        {% endfor %}
-        {% for r in feed.redirects %}
-        <div class="drow" data-href="{{ url_for('channels.channel_detail', channel_id=r.channel_id) }}">
-          <span class="d-title">
-            <span class="d-name">{{ play_name(r) }}</span>
-            <span class="d-meta">{{ play_kind(r) }}{{ r.channel_name }}</span>
-          </span>
-          <span class="d-cell d-badge">{{ m.status_badge('b-sched', 'REDIRECTED') }}</span>
-          <span class="d-cell"><span class="d-k">When</span>{{ r.at | local_time_only }}</span>
-          <span class="d-cell"><span class="d-k">IPTV player</span>{{ r.client }}{% if r.feed_login %}, login {{ r.feed_login }}{% endif %}</span>
-          <span class="d-cell"></span>
-          <span class="c-actions"></span>
-        </div>
-        {% endfor %}
-      </div>
-      <div class="page-intro">ChannelBin cannot see when a redirected play ends, so these rows never close.</div>
-      {% endif %}
-    {% elif not feed.live and not feed.ended and not feed.refused and not feed.redirects %}
-      {{ empty('No IPTV player is watching',
-               'An IPTV player that has added this ChannelBin as an Xtream account shows up here when it plays a channel.') }}
-    {% elif feed.live or feed.ended or feed.redirects %}
-      <div class="dash-head">
-        <span>Watching</span><span>Status</span><span>Elapsed</span><span>Relayed</span><span>IPTV player</span><span></span>
-      </div>
-      <div class="dash-rows">
-        {% for s in feed.live + feed.ended %}
-        {#- A play of ChannelBin's own picture has no channel to link to. -#}
-        <div class="drow{{ ' st-live' if s.state != 'STOPPED' else '' }}"{% if s.channel_id is not none %} data-href="{{ url_for('channels.channel_detail', channel_id=s.channel_id) }}"{% endif %}>
-          <span class="d-title">
-            <span class="d-name">{{ play_name(s) }}</span>
-            <span class="d-meta">{{ play_kind(s) }}
-              {%- if s.showing %}ChannelBin's own picture of the coming games &middot; not counted against the limit
-              {%- elif s.waiting %}on the waiting screen{% if s.waiting_for %}, waiting for {{ s.waiting_for }}{% endif %} &middot; not counted against the limit
-              {%- elif s.on_card %}on its card{% if s.card_text %}: {{ s.card_text }}{% endif %} &middot; not counted against the limit
-              {%- elif s.state != 'STOPPED' %}playing {{ s.channel_name }}
-              {%- else %}{{ s.reason_text }}{% if s.detail %} {{ s.detail }}{% endif %}{% endif -%}
-              {%- if s.failovers %} &middot; moved {{ s.failovers | length }}x{% endif -%}
-            </span>
-          </span>
-          <span class="d-cell d-badge">
-            {%- if s.showing %}{{ m.status_badge('b-running', 'UP NEXT') }}
-            {%- elif s.waiting %}{{ m.status_badge('b-sched', 'WAITING SCREEN') }}
-            {%- elif s.on_card %}{{ m.status_badge('b-sched', 'CARD') }}
-            {%- elif s.state != 'STOPPED' %}{{ m.status_badge('b-running', 'WATCHING', pulse=true) }}
-            {%- else %}{{ m.status_badge('b-abort', 'ENDED') }}{% endif -%}
-          </span>
-          <span class="d-cell"><span class="d-k">Elapsed</span>{{ s.elapsed_seconds | duration }}</span>
-          <span class="d-cell"><span class="d-k">Relayed</span>{{ s.bytes_sent | filesize }}</span>
-          <span class="d-cell"><span class="d-k">IPTV player</span>{{ s.client }}{% if s.feed_login %}, login {{ s.feed_login }}{% endif %}</span>
-          <span class="c-actions">
-            {%- if s.move_offered or s.move_why %}<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-              <div class="menu pop-left">{% if s.move_offered %}<button class="menu-item" data-act="move-play" data-id="{{ s.session_id }}" data-client="{{ s.client }}" data-name="{{ play_name(s) }}" data-channel="{{ s.channel_name }}">Move to another channel</button>{% else %}<button class="menu-item" disabled>{{ s.move_why }}</button>{% endif %}</div></span>
-            {%- endif -%}
-          </span>
-        </div>
-        {% endfor %}
-        {#- Mixed mode: a plain channel's tune-in, sent straight to the provider (dev/changelog/1536). -#}
-        {% for r in feed.redirects %}
-        <div class="drow" data-href="{{ url_for('channels.channel_detail', channel_id=r.channel_id) }}">
-          <span class="d-title">
-            <span class="d-name">{{ play_name(r) }}</span>
-            <span class="d-meta">{{ play_kind(r) }}sent to {{ r.channel_name }} at {{ r.at | local_time_only }}</span>
-          </span>
-          <span class="d-cell d-badge">{{ m.status_badge('b-sched', 'REDIRECTED') }}</span>
-          <span class="d-cell"></span>
-          <span class="d-cell"></span>
-          <span class="d-cell"><span class="d-k">IPTV player</span>{{ r.client }}{% if r.feed_login %}, login {{ r.feed_login }}{% endif %}</span>
-          <span class="c-actions"></span>
-        </div>
-        {% endfor %}
-      </div>
-      {% if feed.redirects %}<div class="page-intro">In mixed mode a channel that is not a group or a sports channel plays straight from the provider, and ChannelBin cannot see when it ends.</div>{% endif %}
-    {% endif %}
-    {#- Plays that were refused, each with its reason. An IPTV player retries about every half
-        minute, so a standing reason is one row with a count. -#}
-    {% if feed.refused %}
-      <div class="dash-rows">
-        {% for r in feed.refused %}
-        <div class="drow">
-          <span class="d-title">
-            <span class="d-name">{{ play_name(r) }}</span>
-            <span class="d-meta">{{ play_kind(r) }}{{ r.message | replace(' for ' ~ r.label, '') }}{% if r.count > 1 %} &middot; asked {{ r.count }} times{% endif %}{% if feed.mode != 'redirect' %} &middot; last at {{ r.at | local_time_only }}{% endif %}</span>
-          </span>
-          <span class="d-cell d-badge">{{ m.status_badge('b-abort', 'REFUSED') }}</span>
-          {#- The cells sit under the mode's own column heads, which differ. -#}
-          {% if feed.mode == 'redirect' %}
-          <span class="d-cell"><span class="d-k">When</span>{{ r.at | local_time_only }}</span>
-          <span class="d-cell"><span class="d-k">IPTV player</span>{{ r.client }}{% if r.feed_login %}, login {{ r.feed_login }}{% endif %}</span>
-          <span class="d-cell"></span>
-          {% else %}
-          <span class="d-cell"></span>
-          <span class="d-cell"></span>
-          <span class="d-cell"><span class="d-k">IPTV player</span>{{ r.client }}{% if r.feed_login %}, login {{ r.feed_login }}{% endif %}</span>
-          {% endif %}
-          <span class="c-actions"></span>
-        </div>
-        {% endfor %}
-      </div>
-    {% endif %}
-  {% endif %}
-
+  {#- Each card in the column it sits in on a desktop, the person's own when moved (layout.at),
+      so the page never opens in one arrangement and moves to another. -#}
+  {%- for col in ('main', 'side') %}
+  <div class="lg-col" data-layout-col="{{ col }}">
+    {%- for key in layout.sections if layout.at[key] == col %}{{ cards[key] }}{% endfor %}
   </div>
-{% endfor %}
-
-  {#- Turning every section off is a state Customize can reach, so it gets a real
-      answer rather than a blank page. dashboard.js shows and hides this. -#}
-  <div class="dash-empty dash-none" id="dash-none" hidden>
-    <strong>Every section is hidden</strong>Use <b>Customize</b> in the header to turn at least one back on.
-  </div>
+  {%- endfor %}
 </div>
 {% endblock %}
 

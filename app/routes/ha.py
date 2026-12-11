@@ -53,9 +53,9 @@ def ping():
 
 def _recording_summary():
     """capturing/converting counts, the capturing recordings and the next scheduled one,
-    from one query - the same statuses dashboard.py::_metric_tiles reads, recomputed here
-    rather than calling it directly since that function returns HTML-formatted tile strings,
-    not JSON. Recording.channel is lazy='joined', so reading its name per capturing row
+    from one query - the statuses Home's Recording now and Next recording read
+    (dashboard.py::_big_numbers), recomputed here since Home builds display strings, not
+    JSON. Recording.channel is lazy='joined', so reading its name per capturing row
     costs no query of its own (tests/test_ha_api.py::CapturingListQueryCountTests).
 
     converting_count is the POST-CAPTURE total - recordings being joined, checked or

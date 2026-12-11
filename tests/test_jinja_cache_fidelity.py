@@ -44,24 +44,15 @@ _PAGES = ('/', '/guide', '/channels', '/accounts', '/settings', '/alerts')
 #     benchmark database written and deleted in a scratch dir mid-run took it from 24.0 GB
 #     to 23.9 GB and the failure claimed the bytecode cache had changed the markup
 #     (dev/changelog/724). Frozen in _render_pages rather than normalized here - see there.
-#   * `/`'s "Errors, last hour" tile counts lines in the log file that
-#     app/routes/dashboard.py::_recent_error_counts reads. That path resolves through a
-#     runtime load_config(), which make_test_app overrides cannot reach (CLAUDE.md
-#     ##Testing), so it reads the REAL log - a live file that grows on its own between the
-#     two renders. It caught this test out for real: under a sharded run the two renders sat
-#     far enough apart that the tile moved 122 -> 123 and the test failed claiming the
-#     bytecode cache had changed the markup (dev/changelog/583).
 #   * `/` names the DVR directory, which is each test app's own temp dir since the sandboxed
 #     config.yaml carries it (dev/changelog/1130), so the two apps print different paths.
 _CSRF = re.compile(r'(csrf[-_]token"[^>]*?(?:content|value)=")[^"]*"')
 _DASH_NOW = re.compile(r'("now":\s*)\d+')
-_LOG_LINES = re.compile(r'\d+ log lines')
 
 
 def _normalize(html):
     html = _CSRF.sub(r'\1TOKEN"', html)
-    html = _DASH_NOW.sub(r'\1NOW', html)
-    return _LOG_LINES.sub('N log lines', html)
+    return _DASH_NOW.sub(r'\1NOW', html)
 
 
 class JinjaCacheFidelityTests(unittest.TestCase):

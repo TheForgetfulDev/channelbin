@@ -129,6 +129,9 @@ ICONS = {
     'tools': 'tools',
     'backup': 'backup-restore',
     'support-bundle': 'zip-box-outline',
+
+    # Home's Timeline card heading (mockup 92).
+    'timeline': 'chart-timeline-variant',
 }
 
 

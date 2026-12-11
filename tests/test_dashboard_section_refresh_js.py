@@ -1,6 +1,7 @@
-"""Tier 0 - the Live Dashboard's self-refreshing regions, in a real DOM.
+"""Tier 0 - Home's self-refreshing regions, in a real DOM (the Live Dashboard until
+dev/changelog/1992, which rebuilt it from mockup 92 and kept every trigger below).
 
-Two of the Dashboard's five sections used to go stale on a page left open: the accounts
+Two of the Dashboard's sections used to go stale on a page left open: the accounts
 rows said "Synced 4m ago" an hour later and never noticed a sync start, finish or fail,
 and the health section only ever came alive if the page happened to load DURING a run,
 because startHealthCheckWidget() returned at once when the server had rendered no
@@ -11,7 +12,6 @@ because startHealthCheckWidget() returned at once when the server had rendered n
       shows fetches nothing.
   (b) A sync signature that differs from the one the accounts section was rendered at
       swaps that section, and only that section, and then converges.
-  (c) A sort the user picked survives the swap, and the swapped-in headers still sort.
   (d) A health check that starts after page load puts the card on the page and starts its
       poll; repeated nav polls during the run never start a second poll chain.
   (e) A run that ends is noticed by the card's own poll, which restores the empty state
@@ -20,19 +20,18 @@ because startHealthCheckWidget() returned at once when the server had rendered n
   (g) An unchanged signature still refreshes once the render is a minute old, in a
       visible tab and a visible section only.
 
-The recording regions - the header count, the tiles, the timeline blob and the live and
-upcoming sections - used to be load-once: a recording that started while the page was
+The recording regions - the big numbers, the timeline blob and the Recordings card - used to
+be load-once: a recording that started while the page was
 open stayed under Upcoming as Scheduled, and one that ended reloaded the whole page 3s
 later. They now follow the nav poll's recording_signature and the rows' own SSE status
 frames (dev/changelog/1143; dev/docs/BUGS.md 2026-09-26 @ 08:50:16 PM). Invariants:
 
   (h) The page renders the signature the poll reports, and an agreeing payload fetches
       nothing.
-  (i) A recording that starts moves from Upcoming to in progress, and the tiles, header
-      count and timeline follow - in one fetch, with no reload, leaving the accounts
+  (i) A recording that starts moves from Coming up to Recording now, and the big numbers
+      and timeline follow - in one fetch, with no reload, leaving the accounts
       section alone - then converges. Its own SSE frame does the same without a poll.
   (j) A recording that finishes leaves the live section without a reload.
-  (k) A sort the user picked and a section hidden in Customize survive the swap.
   (l) An unchanged signature refreshes them once a minute in a visible tab, in the same
       fetch as the accounts section's tick.
 
@@ -43,12 +42,11 @@ still. It now follows the nav poll's feed_signature and a minute tick (dev/docs/
 
   (m) The section renders the signature the poll reports, and an agreeing payload fetches
       nothing.
-  (n) A play that ends redraws the section with its end, leaving the recording sections
-      alone, and a minute later it leaves the section, both without a reload; then it
-      converges.
-  (o) An unchanged signature redraws it once a minute while it lists a play (a live one, or
-      a refused one whose count and last try move), in a visible tab only, and not at all
-      when it lists nothing.
+  (n) A play that ends leaves the card, leaving the recording sections alone, without a
+      reload; then it converges. Home lists live plays only: an ended or refused one is on
+      IPTV Output's Recent plays (mockup 92).
+  (o) An unchanged signature redraws it once a minute while it lists a play, in a visible tab
+      only, and not at all when it lists nothing.
   (p) The output turned off takes the section off the page, and no poll fetches the page
       for it again.
 
@@ -78,6 +76,7 @@ from app.database import (  # noqa: E402
 from app.routes.dashboard import BG_KIND_HEALTH_CHECK  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
+from tests.support.output_feed import ensure_login  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS = os.path.join(REPO, 'tests', 'support', 'dashboard_sections.mjs')
@@ -216,6 +215,7 @@ def _observe():
         # Watching now, with the accounts and recordings held at `finished`: the output
         # feed on, one play live, then ended, then ended over a minute ago.
         t.sandbox_config({'integrations': {'output_feed': {'enabled': True}}})
+        ensure_login('tv', 'tv')
         ch = seed.make_channel(db.session.get(Account, zulu_id), name='Feed ch', in_guide=True)
         db.session.commit()
         play = feed.RelaySession(
@@ -310,11 +310,6 @@ class SyncFinishedTests(_Base, unittest.TestCase):
         (dev/changelog/1143)."""
         self.assertTrue(self.obs['otherSectionUntouched'])
 
-    def test_the_section_keeps_its_place_in_the_customize_order(self):
-        self.assertEqual(self.obs['order'][0], 'timeline')
-        self.assertIn('accounts', self.obs['order'])
-        self.assertEqual(len(self.obs['order']), len(set(self.obs['order'])))
-
     def test_the_section_takes_the_new_signature_and_then_settles(self):
         self.assertEqual(self.obs['syncSig'], self.obs['navSig'])
         self.assertEqual(self.obs['pageFetchesAfterNextPoll'], 1)
@@ -337,35 +332,6 @@ class SetupFollowsRecordingTests(_Base, unittest.TestCase):
         self.assertEqual(self.obs['pageFetches'], 1)
 
 
-class SortTests(_Base, unittest.TestCase):
-    SCENARIO = 'sort_survives'
-
-    def test_the_sort_was_actually_applied_before_the_swap(self):
-        self.assertEqual(self.obs['sortedBefore'], 'name:sort-asc')
-        self.assertEqual(self.obs['namesBefore'], ['alpha', 'zulu'])
-
-    def test_the_sort_survives_the_swap(self):
-        """A rebuild re-applies every piece of active state. The sort lived in a closure
-        bound to the old headers, so it silently reverted to the server's order."""
-        self.assertEqual(self.obs['sortedAfter'], 'name:sort-asc')
-        self.assertEqual(self.obs['namesAfter'], ['alpha', 'zulu'])
-
-    def test_the_swapped_in_headers_still_sort(self):
-        self.assertEqual(self.obs['reversible']['sorted'], 'name:sort-desc')
-        self.assertEqual(self.obs['reversible']['names'], ['zulu', 'alpha'])
-
-
-class UnsortedTests(_Base, unittest.TestCase):
-    SCENARIO = 'unsorted_stays'
-
-    def test_an_unsorted_section_stays_in_the_servers_order(self):
-        """Unsorted is a real state, not a missing one: nothing may invent a sort for a
-        user who never picked one."""
-        self.assertEqual(self.obs['namesBefore'], ['zulu', 'alpha'])
-        self.assertEqual(self.obs['namesAfter'], ['zulu', 'alpha'])
-        self.assertIsNone(self.obs['sorted'])
-
-
 class CheckStartsTests(_Base, unittest.TestCase):
     SCENARIO = 'check_starts'
 
@@ -381,10 +347,10 @@ class CheckStartsTests(_Base, unittest.TestCase):
 
     def test_the_fresh_card_starts_its_own_poll(self):
         self.assertTrue(self.obs['pollingAfterStart'])
-        self.assertEqual(self.obs['after']['progress'], '1 / 4')
+        self.assertEqual(self.obs['after']['progress'], '1 of 4 channels')
 
     def test_the_card_shows_the_running_badge_not_a_finished_one(self):
-        self.assertIn('RUNNING', self.obs['after']['badge'])
+        self.assertIn('Running', self.obs['after']['badge'])
 
 
 class OnePollChainTests(_Base, unittest.TestCase):
@@ -410,14 +376,14 @@ class RunChangesTests(_Base, unittest.TestCase):
 
     def test_the_card_started_on_the_first_run(self):
         self.assertEqual(self.obs['first']['name'], 'Nightly')
-        self.assertEqual(self.obs['first']['progress'], '1 / 4')
+        self.assertEqual(self.obs['first']['progress'], '1 of 4 channels')
 
     def test_a_second_run_replaces_the_card_rather_than_counting_under_the_old_name(self):
         """The nav payload carries a health check at both readings, so the background hook
         has no edge to react to; only the card's own poll can tell the runs apart. Without
         this the cells would keep updating under the finished run's name and link."""
         self.assertEqual(self.obs['second']['name'], 'Weekend sweep')
-        self.assertEqual(self.obs['second']['progress'], '2 / 3')
+        self.assertEqual(self.obs['second']['progress'], '2 of 3 channels')
         self.assertEqual(self.obs['pageFetches'], 1)
         self.assertTrue(self.obs['hasCard'])
 
@@ -432,7 +398,7 @@ class CheckEndsTests(_Base, unittest.TestCase):
 
     def test_the_page_opened_mid_run(self):
         self.assertTrue(self.obs['running']['hasCard'])
-        self.assertIn('RUNNING', self.obs['running']['badge'])
+        self.assertIn('Running', self.obs['running']['badge'])
 
     def test_the_finished_run_restores_the_empty_state(self):
         self.assertFalse(self.obs['ended']['hasCard'])
@@ -441,7 +407,7 @@ class CheckEndsTests(_Base, unittest.TestCase):
 
     def test_it_does_not_reload_the_page(self):
         """The finished run used to trigger location.reload(), which threw away the
-        timeline's scroll position, every section's sort and the SSE connection to
+        timeline's scroll position and the SSE connection to
         whatever was still recording, to refresh one row."""
         self.assertEqual(self.obs['ended']['navigations'], 0)
 
@@ -565,7 +531,7 @@ class PayloadContractTests(unittest.TestCase):
             db.session.commit()
             expected = sync_signature()
         html = self.client.get('/').get_data(as_text=True)
-        self.assertIn(f'data-sec="accounts" data-sync-sig="{expected}"', html)
+        self.assertIn(f'data-section="accounts" data-sync-sig="{expected}"', html)
 
 
 if __name__ == '__main__':
@@ -593,7 +559,7 @@ class RecordingBootTests(_Base, unittest.TestCase):
 
 class RecordingStartedByPollTests(_Base, unittest.TestCase):
     """The defect: a recording that started while / was open stayed under Upcoming as
-    Scheduled, the live section kept its empty state and the tiles kept their counts."""
+    Scheduled, the live section kept its empty state and the big numbers kept their counts."""
     SCENARIO = 'rec_started_by_poll'
 
     def test_the_row_moves_from_upcoming_to_in_progress(self):
@@ -603,11 +569,9 @@ class RecordingStartedByPollTests(_Base, unittest.TestCase):
         self.assertIn(soon, self.obs['after']['live'])
         self.assertEqual(self.obs['after']['upcoming'], [])
 
-    def test_the_tiles_and_the_header_count_follow(self):
+    def test_the_big_numbers_follow(self):
         self.assertEqual(self.obs['before']['capturing'], '2')
         self.assertEqual(self.obs['after']['capturing'], '3')
-        self.assertNotEqual(self.obs['before']['sub'], self.obs['after']['sub'])
-        self.assertIn('3 recordings in progress', self.obs['after']['sub'])
 
     def test_the_timeline_redraws_from_the_fresh_blob(self):
         self.assertIn('scheduled', self.obs['before']['bar'])
@@ -618,12 +582,11 @@ class RecordingStartedByPollTests(_Base, unittest.TestCase):
         self.assertEqual(self.obs['navigations'], [])
         self.assertTrue(self.obs['after']['accountsUntouched'])
 
-    def test_the_timeline_section_is_never_moved(self):
-        """Only the swapped sections leave the container. Re-inserting the timeline to
-        re-apply the Customize order snapped its scroll back to the start after every swap
-        (dev/docs/BUGS.md 2026-09-26 @ 09:07:32 PM)."""
+    def test_the_timeline_card_is_never_moved(self):
+        """Only the swapped cards leave their column. Re-inserting the timeline snapped its
+        scroll back to the start after every swap (dev/docs/BUGS.md 2026-09-26 @ 09:07:32 PM)."""
         self.assertNotIn('timeline', self.obs['after']['removed'])
-        self.assertTrue(set(self.obs['after']['removed']) <= {'live', 'upcoming'},
+        self.assertTrue(set(self.obs['after']['removed']) <= {'recordings'},
                         self.obs['after']['removed'])
 
     def test_it_converges(self):
@@ -652,29 +615,6 @@ class RecordingFinishedTests(_Base, unittest.TestCase):
         self.assertEqual(len(self.obs['after']), 2)
         self.assertEqual(self.obs['capturing'], '2')
         self.assertEqual(self.obs['navigations'], [])
-
-
-class RecordingUserStateTests(_Base, unittest.TestCase):
-    SCENARIO = 'rec_user_state'
-
-    def test_the_sort_survives_and_takes_in_the_new_row(self):
-        # The server's own order is Zeta, Alpha, Mid (by start time).
-        self.assertEqual(self.obs['sortedBefore'], [_REC['alpha'], _REC['zeta']])
-        self.assertEqual(self.obs['sortedAfter'], [_REC['alpha'], _REC['soon'], _REC['zeta']])
-        self.assertEqual(self.obs['sortedCol'], 'name:sort-asc')
-
-    def test_a_section_hidden_in_customize_stays_hidden(self):
-        self.assertTrue(self.obs['liveHiddenBefore'])
-        self.assertTrue(self.obs['liveHidden'])
-
-
-class ReorderTests(_Base, unittest.TestCase):
-    SCENARIO = 'rec_reorder'
-
-    def test_a_customize_move_still_reorders(self):
-        """The move is skipped only when the order already matches."""
-        i = self.obs['before'].index('live')
-        self.assertEqual(self.obs['after'][i - 1], 'live')
 
 
 class RecordingMinuteTickTests(_Base, unittest.TestCase):
@@ -711,23 +651,19 @@ class FeedPlayEndsTests(_Base, unittest.TestCase):
     SCENARIO = 'feed_ends'
 
     def test_the_page_opened_on_a_live_play(self):
-        self.assertIn('WATCHING', self.obs['before'])
+        self.assertIn('Watching', self.obs['before'])
 
-    def test_its_end_is_drawn_without_a_reload(self):
+    def test_its_end_takes_it_off_the_card_without_a_reload(self):
         self.assertEqual(self.obs['ended']['pageFetches'], 1)
         self.assertTrue(self.obs['ended']['replaced'])
-        self.assertIn('ENDED', self.obs['ended']['text'])
-        self.assertNotIn('WATCHING', self.obs['ended']['text'])
+        self.assertIn('No IPTV player is watching', self.obs['ended']['text'])
         self.assertTrue(self.obs['ended']['liveUntouched'])
         self.assertEqual(self.obs['navigations'], [])
 
-    def test_a_minute_later_it_leaves_the_section(self):
-        self.assertEqual(self.obs['gone']['pageFetches'], 2)
-        self.assertNotIn('ENDED', self.obs['gone']['text'])
-        self.assertIn('No IPTV player is watching', self.obs['gone']['text'])
-
     def test_it_converges(self):
-        self.assertEqual(self.obs['pageFetchesAfterNextPoll'], 2)
+        """The play's end aging out moves nothing Home shows, so no poll fetches again."""
+        self.assertEqual(self.obs['gone']['pageFetches'], 1)
+        self.assertEqual(self.obs['pageFetchesAfterNextPoll'], 1)
 
 
 class FeedMinuteTickTests(_Base, unittest.TestCase):
@@ -750,13 +686,13 @@ class FeedNoTickWhenNothingIsListedTests(_Base, unittest.TestCase):
 
 
 class FeedRefusedTickTests(_Base, unittest.TestCase):
-    """A refused play a player keeps retrying stays listed, and its "asked N times" and
-    "last at" move with no live play to start the tick."""
+    """Home lists live plays only (mockup 92): a refused play is on IPTV Output's Recent
+    plays, so a card listing nothing is not redrawn on the tick for it."""
     SCENARIO = 'feed_refused_tick'
 
-    def test_a_section_listing_a_refused_play_is_redrawn_on_the_tick(self):
-        self.assertTrue(self.obs['listsRefused'])
-        self.assertTrue(self.obs['replaced'])
+    def test_a_refused_play_is_not_on_home(self):
+        self.assertFalse(self.obs['listsRefused'])
+        self.assertFalse(self.obs['replaced'])
 
 
 class FeedTurnedOffTests(_Base, unittest.TestCase):

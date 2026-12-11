@@ -430,8 +430,8 @@ class NextSyncDisplayTests(unittest.TestCase):
         with mock.patch.object(sched, 'next_sync_attempts',
                                return_value={self.account.id: retry_at}):
             html = self.t.client.get('/').get_data(as_text=True)
-        self.assertIn('Next sync', html)
-        self.assertNotIn('data-nextsync=""', html)
+        self.assertRegex(html, r'next in [23]h \d+m')
+        self.assertNotIn('overdue', html)
 
 
 class OverdueAlertTests(unittest.TestCase):

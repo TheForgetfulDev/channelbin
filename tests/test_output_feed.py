@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import re
 import time
 import unittest
 from datetime import datetime, timedelta
@@ -3406,14 +3407,11 @@ class RedirectModeTests(_FeedCase):
         self.assertEqual(resp.headers['Location'], b.stream_url)
         self.assertEqual(feed.live_sessions(), [], 'nothing flows through ChannelBin')
         self.assertEqual([r['channel_id'] for r in feed.recent_redirects()], [b.id, a.id])
-        # The dashboard's redirect branch renders the tune-ins and says what it cannot see.
+        # Home's Watching now says what it cannot see; the tune-ins are on IPTV Output's
+        # Activity tab (mockup 92, dev/changelog/1992).
         html = self.client.get('/').get_data(as_text=True)
-        self.assertIn('REDIRECTED', html)
-        # Named as the IPTV Output page names it, never by its log label (dev/changelog/1746).
-        self.assertIn('<span class="d-name">G</span>', html)
-        self.assertIn('Channel group &middot; B<', html)
+        self.assertIn('In redirect mode ChannelBin cannot see who is watching', html)
         self.assertNotIn('group ' + str(group.id) + ' (G)', html)
-        self.assertIn('cannot see when a redirected play ends', html)
 
     def test_held_seats_are_subtracted_where_a_connection_is_taken(self):
         self.t.sandbox_config(_feed_cfg(mode='redirect', held_seats={str(self.account.id): 1}))
@@ -3593,9 +3591,8 @@ class MixedModeRouteTests(_Relay):
         # How many play from each account through ChannelBin, under its name on the Overview.
         self.assertIn(' playing</span>', html)
         self.assertIn('<option value="mixed" selected>', html)
-        dash = self.client.get('/').get_data(as_text=True)
-        self.assertIn('REDIRECTED', dash)
-        self.assertIn('sent to Plain', dash)
+        # A redirected tune-in is on IPTV Output's Activity tab, not Home (dev/changelog/1992).
+        self.assertNotIn('sent to Plain', self.client.get('/').get_data(as_text=True))
         from app.readiness import Context, _check_output_feed
         self.assertIn('groups and sports channels relayed through ChannelBin',
                       _check_output_feed(Context()).found)
@@ -3646,7 +3643,7 @@ class ReadinessCheckTests(_FeedCase):
 
 
 class DashboardAndBundleTests(_FeedCase):
-    def test_the_dashboard_lists_a_live_viewer_and_the_last_ends(self):
+    def test_home_lists_the_live_viewer_and_leaves_the_ended_one_to_recent_plays(self):
         ch = make_channel(self.account, name='Alpha', in_guide=True)
         db.session.commit()
         session = feed.RelaySession(
@@ -3661,11 +3658,12 @@ class DashboardAndBundleTests(_FeedCase):
         with feed._lock:
             feed._sessions.update({'s1': session, 's0': ended})
         html = self.client.get('/').get_data(as_text=True)
-        self.assertIn('data-sec="viewers"', html)
-        self.assertIn('WATCHING', html)
-        self.assertIn('10.0.0.9', html)
-        self.assertIn(feed.REASON_TEXT[feed.REASON_PREEMPTED], html)
-        self.assertIn('recording 7 took the connection', html)
+        self.assertIn('id="h-watching"', html)
+        card = re.search(r'id="h-watching".*?</section>', html, re.S).group(0)
+        self.assertEqual(card.count('class="band-row side-row"'), 1)
+        self.assertIn('>Connecting</span>', card)
+        self.assertIn('10.0.0.9', card)
+        self.assertNotIn('recording 7 took the connection', html)
 
     def test_an_ended_plays_elapsed_stops_at_its_end(self):
         """dev/docs/BUGS.md 2026-12-07 @ 08:18:21 PM: an ended play's Elapsed was the time
@@ -3699,10 +3697,11 @@ class DashboardAndBundleTests(_FeedCase):
 
 
 class DashboardRightNowTests(_FeedCase):
-    """dev/docs/BUGS.md 2026-12-07 @ 08:18:21 PM: Watching now kept the last five ended plays
-    however old they were and never redrew itself. An ended play stays a minute after it
-    ended and a refused one a minute after its last try, and /api/nav-status carries a
-    signature that moves when either ages out, so the page follows without a reload."""
+    """Home's Watching now is IPTV Output's own card: the plays live now, each named and
+    badged as that page does it (mockup 92, dev/changelog/1992). An ended or refused play is on
+    IPTV Output's Recent plays, not here. /api/nav-status carries a signature that moves when a
+    play starts or ends, so the card follows without a reload (dev/docs/BUGS.md 2026-12-07 @
+    08:18:21 PM, where a play that had ended long ago stayed listed)."""
 
     def setUp(self):
         super().setUp()
@@ -3726,73 +3725,46 @@ class DashboardRightNowTests(_FeedCase):
 
     def _viewers(self):
         html = self.client.get('/').get_data(as_text=True)
-        return html[html.index('data-sec="viewers"'):]
+        return re.search(r'<section class="card band-list" id="h-watching".*?</section>', html, re.S).group(0)
 
     def _sig(self):
         return self.client.get('/api/nav-status').get_json()['feed_signature']
 
-    def test_an_ended_play_leaves_a_minute_after_it_ended(self):
-        self._ended('fresh', 30, 'ended half a minute ago')
-        self._ended('stale', 61, 'ended over a minute ago')
+    def test_a_live_play_is_listed_and_an_ended_one_is_not(self):
+        self._session('live')
+        self._ended('fresh', 5, 'ended a moment ago')
         viewers = self._viewers()
-        self.assertIn('ended half a minute ago', viewers)
-        self.assertNotIn('ended over a minute ago', viewers)
+        self.assertEqual(viewers.count('class="band-row side-row"'), 1)
+        self.assertIn('Watching', viewers)
+        self.assertNotIn('ended a moment ago', viewers)
 
-    def test_a_refused_play_leaves_a_minute_after_its_last_try(self):
+    def test_a_refused_play_is_not_listed(self):
         fid = feed.feed_id_for_channel(self.ch.id)
         feed._note_refused(fid, 'channel 1 (Alpha)', '10.0.0.9', 'Refused still trying.')
-        feed._note_refused(fid, 'channel 1 (Alpha)', '10.0.0.9', 'Refused gave up.')
-        with feed._lock:
-            for row in feed._refused.values():
-                if row['message'] == 'Refused gave up.':
-                    row['at'] = datetime.utcnow() - timedelta(seconds=61)
         viewers = self._viewers()
-        self.assertIn('Refused still trying.', viewers)
-        self.assertNotIn('Refused gave up.', viewers)
-
-    def test_nothing_from_the_last_minute_is_the_empty_state(self):
-        self._ended('stale', 61, 'ended over a minute ago')
-        self.assertIn('No IPTV player is watching', self._viewers())
+        self.assertNotIn('Refused still trying.', viewers)
+        self.assertIn('No IPTV player is watching', viewers)
 
     def test_the_page_carries_the_signature_the_poll_reports(self):
         self._session('live')
         html = self.client.get('/').get_data(as_text=True)
         self.assertIn(f'data-feed-sig="{self._sig()}"', html)
 
-    def test_the_signature_moves_when_a_play_ends_and_when_it_ages_out(self):
+    def test_the_signature_moves_when_a_play_ends(self):
         live = self._session('live')
         steady = self._sig()
         self.assertEqual(self._sig(), steady)
         self.assertTrue(feed._finish(live, feed.REASON_CLIENT_GONE))
-        ended = self._sig()
-        self.assertNotEqual(ended, steady)
-        live.ended_at = datetime.utcnow() - timedelta(seconds=61)
-        self.assertNotEqual(self._sig(), ended)
+        self.assertNotEqual(self._sig(), steady)
 
     def test_a_player_retrying_a_refused_play_does_not_move_it(self):
         """A player retries about every half minute; a signature that moved with each try
-        would redraw the section on every poll."""
+        would redraw the card on every poll."""
         fid = feed.feed_id_for_channel(self.ch.id)
         feed._note_refused(fid, 'channel 1 (Alpha)', '10.0.0.9', 'Refused.')
         first = self._sig()
         feed._note_refused(fid, 'channel 1 (Alpha)', '10.0.0.9', 'Refused.')
         self.assertEqual(self._sig(), first)
-
-    def test_two_players_retrying_out_of_step_do_not_move_it(self):
-        """The rows render newest try first, so two refusals retried in turn swap places on
-        every try; the signature must not follow that order."""
-        fid = feed.feed_id_for_channel(self.ch.id)
-        feed._note_refused(fid, 'channel 1 (Alpha)', '10.0.0.9', 'Refused one.')
-        feed._note_refused(fid, 'channel 1 (Alpha)', '10.0.0.8', 'Refused two.')
-        first = self._sig()
-        feed._note_refused(fid, 'channel 1 (Alpha)', '10.0.0.9', 'Refused one.')
-        self.assertEqual(self._sig(), first)
-
-    def test_a_play_that_ends_between_the_two_reads_is_drawn_once(self):
-        play = self._ended('raced', 5, 'ended while the page was read')
-        with mock.patch.object(feed, 'live_sessions', return_value=[play]):
-            viewers = self._viewers()
-        self.assertEqual(viewers.count('ended while the page was read'), 1)
 
     def test_the_signature_is_empty_while_the_feed_is_off(self):
         self.t.sandbox_config(_feed_cfg(enabled=False))

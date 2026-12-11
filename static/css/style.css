@@ -3322,8 +3322,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 
 /* ── Section head (16.2) ─────────────────────────────────────────────
    .sec-head already exists above as the hybrid list's bare divider row.
-   These are ADDITIVE - a head that carries no <h2> and no .sec-actions is
-   unchanged by them, which is what keeps that page working. */
+   This is ADDITIVE - a head that carries no <h2> is unchanged by it, which is
+   what keeps that page working. */
 .sec-head h2 {
   font-size: var(--fs-sm); font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
   color: var(--text-muted); margin: 0; display: flex; align-items: center; gap: 8px;
@@ -3331,36 +3331,19 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
      its action off the row or wrapping it underneath. */
   min-width: 0;
 }
-/* 16.2: exactly ONE control per section head, right-aligned, and it is a forward
-   jump-off naming a page. Right-aligned is the only placement that survives the
-   section being reordered. */
-.sec-head .sec-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-.sec-head .sec-actions .btn { flex: 0 0 auto; white-space: nowrap; }
 /* The trailing arrow is what separates a navigation button from an action button
    wearing the same pill, so it has to carry at a glance - it is the deliverable,
    not decoration. font-weight alone does NOT work: U+2192 is not in the UI font,
    so it comes from a fallback that ships no bold face and the browser has nothing
    to synthesize from. Size and -webkit-text-stroke are the two levers that do
    work, so both are used. Do not "tidy" this back to font-weight (16.6). */
-.sec-head .sec-actions .btn .arw, .gs-banner .btn .arw, .gs-acts .btn .arw, .gs-half .btn .arw,
+.gs-banner .btn .arw, .gs-acts .btn .arw, .gs-half .btn .arw,
 .gs-run-step .btn .arw {
   margin-left: 2px; font-size: 1.25em; line-height: 1;
   opacity: 1; -webkit-text-stroke: .6px currentColor;
   /* The glyph sits high in its em box; this drops it onto the text baseline. */
   position: relative; top: .5px;
 }
-.dash-sec { margin-top: 22px; }
-.dash-sec:first-child { margin-top: 16px; }
-.dash-sec > .sec-head { margin: 0 2px 10px; }
-
-/* The empty state (3.14), one spelling for every dashboard section. */
-.dash-empty {
-  padding: 34px 20px; text-align: center; color: var(--text-muted);
-  font-size: var(--fs-lg); line-height: 1.55;
-  background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius);
-}
-.dash-empty strong { display: block; color: var(--text); font-size: var(--fs-base); font-weight: 600; margin-bottom: 5px; }
-
 /* ── The setup banner (16.2, mockup 44) ──────────────────────────────
    Solid accent on purpose: on a new install it is the only thing on the page worth
    reading. Shown from app/setup_steps.py's reading of the install and from nothing
@@ -3512,8 +3495,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 }
 .mtile:has(> .icon-tile) { grid-template-columns: auto minmax(0, 1fr); }
 .mtile > .icon-tile { grid-row: span 3; align-self: start; }
-.mtile[data-href] { cursor: pointer; }
-.mtile[data-href]:hover { background: var(--bg2); }
+.mtile[data-href], .mtile[data-scroll] { cursor: pointer; }
+.mtile[data-href]:hover, .mtile[data-scroll]:hover { background: var(--bg2); }
 .mtile.warn { border-color: rgba(var(--warn-rgb), .45); background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg1); }
 .mtile.bad { border-color: rgba(var(--bad-rgb), .45); background: linear-gradient(var(--bad-soft), var(--bad-soft)), var(--bg1); }
 .mtile .m-v {
@@ -3532,120 +3515,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-/* ── The section row ─────────────────────────────────────────────────
-   Built on the hybrid list's anatomy but with its OWN track list, under its
-   own class: .list-head above is the hybrid list's grid, and borrowing the
-   name would silently give these rows that page's column widths.
-
-   Per CLAUDE.md's CSS rule the header and each row are separate grid containers,
-   so they share ONE rule and use only tracks that resolve identically in every
-   container - fixed lengths and fr. No auto/max-content/fit-content here, ever. */
-.dash-head, .dash-rows .drow {
-  display: grid; grid-template-columns: 1fr 8.5rem 7rem 7rem 6.5rem 5.5rem;
-  gap: 0 var(--cell-gap); align-items: center;
-}
-.dash-head {
-  padding: 0 18px 7px; font-size: var(--fs-xs); font-weight: 600; letter-spacing: .07em;
-  text-transform: uppercase; color: var(--text-faint);
-}
-.dash-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Clickable column headers (mirrors .list-head's own rule, the hybrid list). */
-.dash-head .sortable { cursor: pointer; }
-.dash-head .sortable:hover { color: var(--text-muted); }
-.dash-head .sorted { color: var(--accent-text); }
-.dash-rows { display: flex; flex-direction: column; gap: 6px; }
-/* The EPG findings someone should act on, under the account rows (dev/changelog/1718). */
-.dash-findings { display: flex; flex-direction: column; gap: 4px; margin: 10px 2px 0; font-size: var(--fs-sm); color: var(--text-muted); }
-.dash-findings p { margin: 0; }
-.dash-rows .drow {
-  background: var(--bg1); border: 1px solid var(--border-soft); border-left: none; border-radius: var(--radius);
-  position: relative; overflow: hidden;
-  padding: var(--row-pad); box-shadow: var(--shadow-row); cursor: pointer;
-  /* Left-edge health indicator (mirrors .row.st-* / .arow.st-*): a 3px inset bar
-     (::before below), clipped by this row's own overflow:hidden so it follows the
-     rounded corner instead of fading out partway around it like a real border-left of
-     mismatched width does (measured, dev/changelog/878). padding-left reserves the
-     bar's width so the tracks don't shift between the head and the rows. Defaults to
-     the same neutral tone as the other three sides - only a row with a matching status
-     class (below) draws a real color, so a status this page doesn't classify (the
-     health check row) is visually unchanged. */
-  padding-left: calc(16px + var(--edge-w));
-}
-.dash-rows .drow::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--edge-w); background: var(--border-soft); }
-.dash-rows .drow:hover { background: var(--bg2); }
-/* Every recording status this page shows is named explicitly (CLAUDE.md, "states are
-   enumerated") - same class names and colors as the hybrid list's `.row.st-*`, so the
-   two surfaces cannot color a status two different ways. */
-.drow.st-sched::before  { background: var(--accent); }
-.drow.st-live::before   { background: var(--live); }
-.drow.st-paused::before { background: var(--purple); }
-.drow.st-retry::before  { background: var(--warn); }
-.drow.st-concat::before { background: var(--warn); }
-.drow.st-done::before   { background: var(--ok); }
-.drow.st-fail::before   { background: var(--bad); }
-.drow.st-abort::before  { background: var(--text-faint); }
-/* Account rows - same class names and colors as the Accounts list's `.arow.st-*`. */
-.drow.st-ok::before   { background: var(--ok); }
-.drow.st-sync::before { background: var(--accent); }
-.drow.st-bad::before  { background: var(--bad); }
-.drow.st-none::before { background: var(--text-faint); }
-.drow .d-title { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.drow .d-name { font-size: var(--fs-base); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.drow .d-meta {
-  font-size: var(--fs-sm); color: var(--text-muted); display: flex; align-items: center; gap: 8px;
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.drow .d-meta.bad { color: var(--bad); }
-.drow .d-cell {
-  font-size: var(--fs-md); font-family: var(--font-mono); font-variant-numeric: tabular-nums;
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.drow .d-cell .d-k {
-  display: block; font-family: var(--font); font-size: var(--fs-xs); text-transform: uppercase;
-  letter-spacing: .06em; color: var(--text-faint); margin-bottom: 1px;
-}
-/* A second, quieter value under a cell's main one - the health check row's estimated
-   time remaining under its elapsed. It lives inside the cell rather than in a column of
-   its own because .dash-head and .dash-rows .drow share ONE grid rule above: a seventh
-   track added for one section would have to be filled by the other two, and at <=960px
-   the stat cells are placed three to a row by hand. */
-.drow .d-cell .d-sub {
-  display: block; font-family: var(--font); font-size: var(--fs-xs);
-  color: var(--text-faint); margin-top: 1px;
-}
-.drow .d-cell.ok { color: var(--ok); }
-.drow .d-cell.warn { color: var(--warn); }
-.drow .d-cell.bad { color: var(--bad); }
-/* The trailing cell MUST keep its own class even when it holds only a button - an
-   unclassed spacer takes the default grid order and shifts every header label off
-   its column. */
-.dash-rows .drow .c-actions { display: flex; justify-content: flex-end; }
-/* Progress is a hairline under the row rather than a bar taking a row of its own:
-   at this density a 4px bar per row doubles the list's height. */
-.dash-rows .drow.has-bar { position: relative; overflow: hidden; }
-.dash-rows .drow.has-bar::after {
-  content: ""; position: absolute; left: 0; bottom: 0; height: 2px;
-  width: var(--pct, 0%); background: var(--ok);
-}
-.dash-rows .drow.has-bar.warn::after { background: var(--warn); }
-
-/* ── Customize (16.1: the section set and order are user-controlled) ── */
-.cz-row { display: flex; align-items: center; gap: 10px; padding: 9px 2px; border-bottom: 1px solid var(--border-soft); }
-.cz-row:last-child { border-bottom: none; }
-.cz-row .cz-name { flex: 1 1 auto; min-width: 0; font-size: var(--fs-lg); }
-.cz-row .cz-name small { display: block; color: var(--text-muted); font-size: var(--fs-sm); margin-top: 1px; }
-.cz-row.off .cz-name { color: var(--text-faint); }
-.cz-move { display: flex; gap: 4px; }
-.cz-move button {
-  font: inherit; font-size: var(--fs-sm); line-height: 1; padding: 5px 8px; cursor: pointer;
-  background: var(--bg2); color: var(--text-muted); border: 1px solid var(--border); border-radius: var(--radius-sm);
-}
-.cz-move button:hover:not(:disabled) { background: var(--bg3); color: var(--text); }
-.cz-move button:disabled { opacity: .3; cursor: default; }
-/* Turning every section off is a state these controls can reach, so it needs a
-   real answer rather than a blank page. */
-.dash-none { margin-top: 18px; }
-
 /* ── The timeline (16.3) ─────────────────────────────────────────────
    Bars are positioned in PIXELS off the window's start at a fixed
    pixels-per-minute, so the lanes and the axis share one coordinate space and
@@ -3656,9 +3525,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    painted above the axis, and the box that clips it is the SCROLLER. Padding the
    card clears the wrong overflow and the label vanishes with no error (16.6).
    Grep .tl, .tl-track and .tl-now.lbl together before changing any of the three. */
+/* Inside Home's Timeline card, which is the box (mockup 92). */
 .tl {
-  background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius);
-  padding: 6px 0 10px; box-shadow: var(--shadow-row); position: relative; overflow: hidden;
+  padding: 0 0 10px; position: relative; overflow: hidden;
   --tl-pad: 16px;
 }
 /* Horizontal only, and overscroll-behavior-x so a swipe running off the end does
@@ -3786,8 +3655,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    cells become the card's stats grid, so a stat this page stops rendering cannot
    survive on the phone. */
 @media (max-width: 960px) {
-  /* Two up. Only the first two tiles are above the fold, so the ORDER of
-     _metric_tiles() is doing more work here than it does on desktop. */
+  /* Two up. Only the first two tiles are above the fold, so the ORDER of a page's big
+     numbers is doing more work here than it does on desktop. */
   .stat-row { grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px; }
   .gs-banner { padding: 16px; margin-bottom: 16px; }
   .gs-b-title { font-size: var(--fs-xl); }
@@ -3798,37 +3667,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .gs-run-step .btn { grid-column: 2; justify-self: start; margin-top: 6px; }
   .mtile { padding: 12px 14px; }
   .mtile .m-v { font-size: var(--fs-2xl); }
-
-  .dash-head { display: none; }
-  /* 9.4's row-becomes-a-card. The SAME six children re-place themselves onto a
-     3-column grid - no wrapper element and no second markup, so a stat this page
-     stops rendering cannot survive here. Explicit grid-column/grid-row rather
-     than named areas because the three stat cells share one class and only
-     auto-placement can spread them across a row without numbering them. */
-  .dash-rows .drow {
-    grid-template-columns: 1fr 1fr 1fr;
-    /* left pad keeps the status bar's --edge-w reservation (see .dash-rows .drow) */
-    gap: 7px 10px; padding: 11px 12px 11px calc(10px + var(--edge-w)); align-items: start;
-  }
-  /* Row 1: the name takes two columns and wraps rather than truncating (9.4
-     forbids squeezing it); the action sits beside it. */
-  .drow .d-title { grid-column: 1 / 3; grid-row: 1; }
-  .drow .d-name { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
-  .drow .d-meta { white-space: normal; overflow: visible; text-overflow: clip; }
-  /* Beats the hybrid list's unscoped `.c-actions { grid-area: kebab }` in
-     this same breakpoint, which names an area this grid does not have. */
-  .dash-rows .drow .c-actions { grid-column: 3; grid-row: 1; justify-self: end; align-self: start; }
-  /* Row 2: the badge on its own line rather than in a column of its own - a lone
-     badge beside a two-line name leaves a hole. */
-  .drow .d-badge { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
-  /* Row 3: the three stat cells, auto-placed one per column. */
-  .drow .d-cell:not(.d-badge) { grid-row: 3; }
-  /* Rows 4-5: the account row's health signal line (dev/changelog/1063). Numbered
-     explicitly like everything else in this breakpoint - with rows 1-3 already claimed by
-     name, auto-placement is the one thing here that would decide its own position, and it
-     has to stay under the stats rather than beside them. */
-  .drow .a-more { grid-row: 4; }
-  .drow .a-bands { grid-row: 5; }
 
   /* 16.5 item 3: the bar drops the channel name and keeps the title. Two labels
      in an 89px bar means neither is readable, and the one that must survive is
@@ -3843,8 +3681,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    Built on the hybrid list's anatomy but under its OWN class names: .list-head /
    .rows .row above IS that page's six-track grid, and its ≤960px block assigns
    grid-template-areas to .c-title / .c-actions globally - borrowing the names would
-   silently import both. Same call the dashboard's section rows made (.dash-head /
-   .dash-rows .drow, and the note above them).
+   silently import both.
 
    ONE markup, both breakpoints: the seven-track row reflows to §17.5 item 1's card at
    ≤960px. Per CLAUDE.md's CSS rule the head and each row are SEPARATE grid containers,
@@ -4047,17 +3884,12 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    content-sized track would walk these out of line from row to row (CLAUDE.md list-grid
    rule). Both span the row's full width under its own cells.
 
-   Unscoped on purpose: the Accounts list row (.arow) and the Dashboard's account row
-   (.drow) both carry this line from the same macros, and scoping it to .acct-rows would
-   have meant a second copy of these rules for the dashboard (dev/changelog/1063). Both
-   hosts are grids, which is all `grid-column: 1 / -1` needs. */
+   Home's account rows draw the compact form of the same numbers instead
+   (_account_stats.html::row_compact, dev/changelog/1992). */
 .a-more {
   grid-column: 1 / -1; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px var(--cell-gap);
   margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border-soft);
 }
-/* The dashboard's shorter line - two cells, not six (templates/_account_stats.html
-   row_signal). A track count, not a different component. */
-.a-more.a-more-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .a-bands {
   grid-column: 1 / -1; display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 12px;
   align-items: start; margin-top: 8px;
@@ -5398,6 +5230,24 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    the name over one line, a chip on the right. The name is the row's link. */
 .band-row.side-row { grid-template-columns: 26px minmax(0, 1fr) auto; }
 .band-row.side-row > .row-acts { grid-column: 3; }
+/* Home's rows (design/standard.md 4.9, mockup 92): the band row with no check column - a
+   recording's logo, its name over its line, its status chip. An account's row leads with its
+   color, and its health bar is the small one. */
+.band-row.h-row { grid-template-columns: 34px minmax(0, 1fr) auto; }
+.band-row.h-row > .row-acts { grid-column: 3; }
+.h-acct .row-lead { display: grid; place-items: center; height: 20px; }
+.h-acct .stackbar.sm { width: 90px; }
+.band-list > .h-repl { margin: 0 18px 12px; }
+.band + .card-note.side-empty { padding-top: 11px; }
+/* A big number's links (4.6, Home's Needs attention): under the number, each thing it counts
+   opens its own page. The line wraps only between the links, never inside one, and each link's
+   hit area reaches past its text so a thumb finds it. */
+.mtile .m-s:has(> a.h-mlink) { white-space: normal; overflow: visible; }
+.mtile .m-s a.h-mlink {
+  display: inline-block; padding: 6px 0; margin: -6px 0; color: var(--accent-hover);
+  font-weight: 600; text-decoration: none; white-space: nowrap;
+}
+.mtile .m-s a.h-mlink:hover { text-decoration: underline; }
 .side-row .row-sub { white-space: normal; }
 .side-row .row-open { color: inherit; text-decoration: none; }
 .side-row .row-open:hover { text-decoration: underline; }
@@ -5560,6 +5410,12 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .band-row .pc-desk { display: none; }
   .band-row .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   .band-row .row-note { margin-top: 4px; }
+  /* A big number's links run under its icon on a phone, one to a line, each tall enough to
+     tap without covering the other. */
+  .mtile:has(a.h-mlink) > .icon-tile { grid-row: span 2; }
+  .mtile .m-s:has(> a.h-mlink) { grid-column: 1 / -1; line-height: 28px; margin-top: 0; }
+  .mtile .m-s a.h-mlink { display: block; width: max-content; padding: 0; margin: 0; }
+  .mtile .m-s .h-msep { display: none; }
   /* An Activity row on a phone: the chip and when on one line, what happened under them. */
   .act-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "lead when" "main main"; gap: 6px 12px; padding: 12px 14px; }
   .act-row > .act-lead { grid-area: lead; }

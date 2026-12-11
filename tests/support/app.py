@@ -392,6 +392,7 @@ def reset_module_globals():
     import app.public_listener as public_listener
     import app.proxy_trust as proxy_trust
     import app.channel_search as channel_search
+    import app.check_window as check_window
     import app.channel_tester as channel_tester
     import app.concatenator as concatenator
     import app.config as config
@@ -413,6 +414,8 @@ def reset_module_globals():
     import app.examples as examples
     import app.toolchain as toolchain
 
+    # A check's kept estimate is the last module's database's, not this one's.
+    check_window._estimates.clear()
     # A game the sweep looked at in one module must not be skipped as already looked at in the next.
     game_auto_check.forget_looks()
     # A start or stop that raised in one module must not count as a retry in the next.
