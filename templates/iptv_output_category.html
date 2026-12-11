@@ -53,7 +53,6 @@
         {%- if c.hidden %} {{ badge('b-warn', 'Hidden', 'Hidden from IPTV players. Its channels keep their own switches.') }}{% endif %}
         {%- if c.gone %} {{ badge('b-warn', c.gone, c.gone_text) }}{% endif %}
         {%- if c.shares_name %} {{ badge('b-warn', 'Shares a name', 'Another category is sent under this name too, so an IPTV player shows two folders it cannot tell apart. Rename one of them.') }}{% endif %}</h2>
-      <p class="oc-lede">{{ lead }}</p>
     </div>
     <div class="oc-acts">
       {% if logins %}
@@ -86,6 +85,7 @@
         </div></span>
     </div>
   </div>
+  <p class="oc-lede">{{ lead }}</p>
 </div>
 
 {#- The state the category is in, under its head (design/standard.md 3.1). #}

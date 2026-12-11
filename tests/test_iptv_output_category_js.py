@@ -178,6 +178,17 @@ class CategoryScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['phone_bravo_chips'], '')
         self.assertEqual(self.obs['phone_sort_menu'][:2], ['As players get themfirst to last', 'Channel'])
 
+    def test_a_phone_opens_a_menu_as_the_bottom_sheet(self):
+        """dev/docs/BUGS.md 2026-12-10 @ 08:03:29 PM: a row's menu and the category's own opened as
+        a small popover on a phone, where every menu is the bottom sheet (design/standard.md 4.26),
+        and a pick from the sheet runs on the row."""
+        self.assertEqual(self.obs['phone_sheet_title'], 'Bravo')
+        self.assertEqual(self.obs['phone_sheet'][:2], ['Turn off for players', 'Preview'])
+        self.assertFalse(self.obs['phone_dropdown_open'])
+        self.assertEqual(self.obs['phone_sheet_preview'], [f"channel:{self.obs['ids']['Bravo_channel']}"])
+        self.assertEqual(self.obs['phone_head_sheet_title'], 'Sports')
+        self.assertIn('Hide from players', self.obs['phone_head_sheet'])
+
 
 @unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
 class SearchedCategoryScriptTests(unittest.TestCase):

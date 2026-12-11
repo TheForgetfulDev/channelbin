@@ -264,7 +264,9 @@ class _AllCase(unittest.TestCase):
         self.t = make_test_app(csrf=False)
         self.addCleanup(self.t.cleanup)
         self.t.sandbox_config({'display': {'timezone': 'America/New_York', 'time_format': '12h'}})
-        now = datetime.utcnow()
+        # Anchored at 15:00 UTC, so tomorrow's five hours of events fall on one Eastern day whatever
+        # the hour of the run (dev/docs/BUGS.md 2026-12-10 @ 08:12:52 PM).
+        now = datetime.utcnow().replace(hour=15, minute=0, second=0, microsecond=0)
         self.leagues = {}
         for n, (name, sport, follow) in enumerate((('Gull League', 'American Football', 0), ('Pretend Racing', 'Motorsport', 0),
                                                    ('Quiet League', 'Ice Hockey', 0), ('Unfollowed League', 'Basketball', None),
@@ -283,7 +285,8 @@ class _AllCase(unittest.TestCase):
         game('Gull League', 8002, now + timedelta(days=2, hours=1))
         db.session.add(SportsEvent(tsdb_id=8003, league_id=self.leagues['Pretend Racing'].id, name='Pretend 500',
                                    start_at=now + timedelta(days=1, hours=2), local_date=(now + timedelta(days=1)).date()))
-        game('Quiet League', 8004, now + timedelta(days=21))
+        # Its next game at the edge of what the schedule covers, which counts from the real clock.
+        game('Quiet League', 8004, datetime.utcnow() + timedelta(days=21))
         game('Unfollowed League', 8005, now + timedelta(days=1, hours=3))
         game('Team League', 8006, now + timedelta(days=1, hours=4))
         game('Team League', 8007, now + timedelta(days=1, hours=5), home=(301, 'Owls'), away=(302, 'Hawks'))

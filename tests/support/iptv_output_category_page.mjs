@@ -182,7 +182,7 @@ const out = {};
 {
   /* A phone: the same rows are the cards; what a card shows is its .pc-* cells, and inside them
      what is not .pc-desk. */
-  const { d, errors } = open(true);
+  const { w, d, errors, requests } = open(true);
   out.phone_errors = errors;
   const rows = Array.from(d.querySelectorAll('#ct-tbody tr'));
   const seen = (el) => {
@@ -199,5 +199,19 @@ const out = {};
   out.phone_charlie_badge = seen(rows[1].querySelector('td.pc-chips'));
   out.phone_bravo_chips = seen(rows[0].querySelector('td.pc-chips'));
   out.phone_sort_menu = Array.from(d.querySelectorAll('#ct-sort-menu .sort-key')).map((b) => b.textContent.trim());
+  /* A row's menu and the category's own open as the bottom sheet, and a pick runs on the row. */
+  const tap = async (el) => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true })); await wait(); };
+  await tap(rows[0].querySelector('td.pc-menu [data-menu]'));
+  const sheet = () => d.querySelector('.modal');
+  out.phone_sheet_title = sheet() ? sheet().querySelector('.modal-head h2').textContent.trim() : '';
+  out.phone_sheet = sheet() ? Array.from(sheet().querySelectorAll('.sheet-act')).map((b) => b.textContent.trim()) : [];
+  out.phone_dropdown_open = !!d.querySelector('.menu.open, .menu.show');
+  const mark = requests.length;
+  const prev = sheet() && Array.from(sheet().querySelectorAll('.sheet-act')).find((b) => b.textContent.trim() === 'Preview');
+  if (prev) await tap(prev);
+  out.phone_sheet_preview = requests.slice(mark).map((r) => r.path);
+  await tap(d.querySelector('#ct-head .oc-acts > .menu-wrap > [data-menu]'));
+  out.phone_head_sheet_title = sheet() ? sheet().querySelector('.modal-head h2').textContent.trim() : '';
+  out.phone_head_sheet = sheet() ? Array.from(sheet().querySelectorAll('.sheet-act')).map((b) => b.textContent.trim()) : [];
 }
 console.log(JSON.stringify(out));

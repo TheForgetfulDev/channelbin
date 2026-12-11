@@ -299,7 +299,7 @@
       if (c.k === 'lead') return '<th class="row-lead"></th>';
       const on = st.sort === c.k;
       const tip = `${COL_TIPS[c.k] ? `${COL_TIPS[c.k]} ` : ''}Click to sort by it; click again to reverse.`;
-      return `<th class="sortable${on ? ' sorted' : ''}" data-act="sort" data-k="${c.k}" data-tip="${escHtml(`${c.label}.\n${tip}`)}">${escHtml(c.label)}<span class="arr">${on ? ` ${icon(st.dir < 0 ? 'sort-desc' : 'sort-asc')}` : ''}</span></th>`;
+      return `<th class="sortable${on ? ' sorted' : ''}${c.k === 'num' ? ' ct-num' : ''}" data-act="sort" data-k="${c.k}" data-tip="${escHtml(`${c.label}.\n${tip}`)}">${escHtml(c.label)}<span class="arr">${on ? ` ${icon(st.dir < 0 ? 'sort-desc' : 'sort-asc')}` : ''}</span></th>`;
     }).join('')}</tr>`;
     // A channel players are not sent is dimmed, never hidden (design/standard.md 4.9).
     byId('ct-tbody').innerHTML = cut.length
@@ -910,6 +910,26 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
       setOn(Number(t.dataset.id), t.checked, t);
     }
   });
+  // A row's menu and the category's own are the bottom sheet on a phone (design/standard.md
+  // 4.26), copied from the .menu beside the button so the two never offer different actions; a
+  // pick runs on the original item. Capture phase, so util.js does not open the dropdown as well.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('#ct-tbody td.pc-menu [data-menu], #ct-head .oc-acts > .menu-wrap > [data-menu]');
+    if (!btn || !isPhone()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeMenus();
+    const tr = btn.closest('tr[data-row]');
+    const r = tr ? B.items.find((x) => String(x.feed_id) === tr.dataset.row) : null;
+    openMenuSheet(btn.parentElement.querySelector('.menu'), {
+      title: r ? r.name : cat().name,
+      onAct: (act, copy, original) => {
+        if (!ACTS[act]) return;
+        const out = ACTS[act](original || copy);
+        if (!(out instanceof Promise)) fill();
+      },
+    });
+  }, true);
   const q = byId('ct-q');
   if (q) q.addEventListener('input', () => { st.q = q.value; st.more = PAGE; fill(); });
   if (bar) bar.render();
