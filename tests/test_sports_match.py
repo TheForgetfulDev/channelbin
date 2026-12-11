@@ -335,6 +335,64 @@ class DescriptionOpeningTests(MatchCase):
         self.assertEqual([(g['title'], g['channels']) for g in got], [('Live: PFL Football', 1)])
 
 
+class DescriptionLineTests(MatchCase):
+    """A team channel that names its game only on the description's first line, `Washington Capitals at
+    Seattle Kraken`, under the title `NHL Hockey`: every NHL team channel's listing on one of prod's
+    accounts on 2026-12-11 (dev/changelog/1991). Each shape is a real row's, with
+    the pretend league's teams."""
+
+    BLURB = '\nLive PHL action with the Harborview Lightning (11-11-0) at the Ironvale Blackhawks (11-10-1).'
+
+    def described(self, description, title='PHL Hockey', **kw):
+        return self.row(title, description=description, **kw)
+
+    def test_the_first_line_names_the_game(self):
+        event = self.game(12, 11, league=self.hockey)
+        self.trust(self.hockey)
+        self.described('Harborview Lightning at Ironvale Blackhawks' + self.BLURB)
+        self.run_match()
+        (m,) = self.matches(event)
+        self.assertEqual(m.strength, SPORTS_MATCH_STRONG)
+        self.assertEqual(m.reason, "Matched on the league named in the listing, both teams by name in its "
+                                   "description's first line, at the listed time.")
+
+    def test_the_shapes_a_line_takes(self):
+        cases = ['Harborview Lightning @ Ironvale Blackhawks' + self.BLURB,
+                 'Ironvale Blackhawks vs. Harborview Lightning' + self.BLURB,
+                 'Harborview Lightning (11-11-0) at Ironvale Blackhawks (11-10-1)' + self.BLURB,
+                 'Harborview Lightning at Ironvale Blackhawks from Ironvale Arena.',
+                 'Ironvale Blackhawks v Harborview Lightning.',
+                 'Harborview Lightning at Ironvale Blackhawks']
+        for i, description in enumerate(cases):
+            with self.subTest(description):
+                when = KICKOFF + timedelta(days=7 * i)
+                event = self.game(12, 11, league=self.hockey, start=when, tsdb_id=800 + i)
+                self.described(description, start=when)
+                self.run_match(now=NOW + timedelta(days=7 * i))
+                self.assertEqual(len(self.matches(event)), 1)
+
+    def test_a_line_saying_more_than_the_game_is_not_read(self):
+        event = self.game(12, 11, league=self.hockey)
+        self.described('Harborview Lightning at Ironvale Blackhawks: the rivalry renewed' + self.BLURB)
+        self.described('Classic: Harborview Lightning at Ironvale Blackhawks' + self.BLURB)
+        self.described('Harborview Lightning at Ironvale Blackhawks tonight on PSN' + self.BLURB)
+        self.described('Best of Harborview Lightning at Ironvale Blackhawks' + self.BLURB)
+        self.run_match()
+        self.assertEqual(self.matches(event), [])
+
+    def test_only_the_first_line_is_read(self):
+        event = self.game(12, 11, league=self.hockey)
+        self.described('Hockey tonight.\nHarborview Lightning at Ironvale Blackhawks')
+        self.run_match()
+        self.assertEqual(self.matches(event), [])
+
+    def test_a_title_that_does_not_name_the_league_does_not_read_it(self):
+        event = self.game(12, 11, league=self.hockey)
+        self.described('Harborview Lightning at Ironvale Blackhawks' + self.BLURB, title='Hockey Night')
+        self.run_match()
+        self.assertEqual(self.matches(event), [])
+
+
 class FalseMatchTests(MatchCase):
     """Every false match in the investigation came from city names with no league in the text."""
 

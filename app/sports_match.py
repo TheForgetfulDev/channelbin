@@ -540,37 +540,73 @@ _OPENING = re.compile(
 _OPENING_RANKING = re.compile(r'\bNo\.?\s*\d+\s*', re.IGNORECASE)
 _OPENING_ASIDE = re.compile(r'\([^)]*\d[^)]*\)')
 _OPENING_MAX_WORDS = 6
+#: A description whose first line is the matchup, `Washington Capitals at Seattle Kraken`, with the
+#: sentence about it on the next line: every NHL team channel's listing on one of prod's accounts on
+#: 2026-12-11, under the title `NHL Hockey` (dev/changelog/1991). The line may end in a venue and a
+#: period (`New York Knicks at Charlotte Hornets from Spectrum Center.`, `San Jose Sharks v Los
+#: Angeles Kings.`); each side must then be one of the two teams' names exactly (_teams_in_opening).
+_OPENING_LINE = re.compile(r'^\s*(?P<a>[^,;:!?@]+?)\s+(?:at|@|vs\.?|v\.?)\s+(?P<b>[^,;:!?@]+?)'
+                           r'(?:\s+(?:from|at)\s+[^,;:!?@]+?)?\.?\s*$', re.IGNORECASE)
+#: How a description named the game, as a match's reason says it (_judge_matchup).
+OPENING_SENTENCE = 'sentence'
+OPENING_LINE = 'line'
+OPENING_WORDS = {OPENING_SENTENCE: "in its description's first sentence", OPENING_LINE: "in its description's first line"}
+
+
+def _flat(text: str) -> str:
+    return ' '.join(_OPENING_ASIDE.sub(' ', _OPENING_RANKING.sub(' ', text)).split())
 
 
 def _opening_teams(lt: LeagueText, row) -> tuple | None:
-    """(first team's text, second team's text), normalized, from the description's opening clause,
-    or None. Read only for a row whose title or sub-title names the league in its text and names no
-    team or city of it: on two of prod's accounts every local station's game was named only there
-    (DESIGN-sports-data.md 6.7). Every wide false match in the investigation came from reading the
-    whole description, so nothing past the opening clause is read, the league is never taken from
-    it, and a tied category alone is not enough (the same sentence opens a film's description)."""
+    """(first team's text, second team's text, how), the two normalized, from the description's
+    opening clause (`how` OPENING_SENTENCE) or from a first line that is the matchup alone
+    (OPENING_LINE), or None. Read only for a row whose title or sub-title names the league in its
+    text and names no team or city of it: on two of prod's accounts every local station's game was
+    named only there (DESIGN-sports-data.md 6.7). Every wide false match in the investigation came
+    from reading the whole description, so nothing past the opening clause or the first line is
+    read, the league is never taken from it, and a tied category alone is not enough (the same
+    sentence opens a film's description)."""
     if not row.opening or lt.evidence(row.text, None) != 'text':
-        return None
-    flat = ' '.join(_OPENING_ASIDE.sub(' ', _OPENING_RANKING.sub(' ', row.opening)).split())
-    m = _OPENING.match(flat)
-    if m is None or len(m['a'].split()) > _OPENING_MAX_WORDS:
         return None
     if any(_has(row.text, n) for n in lt.every_name) or any(
             t.city and _has(row.text, t.city) for t in lt.teams.values()):
         return None
-    a, b = normalize(m['a']), normalize(' '.join(m['b'].split()[:_OPENING_MAX_WORDS]))
-    return (a, b) if a and b else None
+    m = _OPENING.match(_flat(row.opening))
+    if m is not None and len(m['a'].split()) <= _OPENING_MAX_WORDS:
+        a, b = normalize(m['a']), normalize(' '.join(m['b'].split()[:_OPENING_MAX_WORDS]))
+        return (a, b, OPENING_SENTENCE) if a and b else None
+    m = _OPENING_LINE.match(_flat(row.opening.split('\n', 1)[0]))
+    if m is None or max(len(m['a'].split()), len(m['b'].split())) > _OPENING_MAX_WORDS:
+        return None
+    a, b = normalize(m['a']), normalize(m['b'])
+    return (a, b, OPENING_LINE) if a and b else None
 
 
 def _teams_in_opening(opening: tuple, home: TeamText, away: TeamText, lt: LeagueText) -> tuple:
-    """(how home is named, how away is named) when the opening clause's two teams are these two,
-    in either order (it puts the home team first, but not always), else (None, None)."""
-    a, b = opening
+    """(how home is named, how away is named) when the opening clause's or line's two teams are these
+    two, in either order (a sentence puts the home team first, but not always, and a line puts it
+    second), else (None, None). A sentence's side names its team among other words (`the No. 5
+    Ironvale Bears`); a line's side is the team's name or its city and nothing else, so a line saying
+    more than the game is not read as one."""
+    a, b, how = opening
+    if how == OPENING_SENTENCE:
+        named = _team_in
+    elif how == OPENING_LINE:
+        named = _team_alone
+    else:
+        raise ValueError(f'unknown opening form {how!r}')
     for first, second in ((a, b), (b, a)):
-        got_home, got_away = _team_in(first, home, lt), _team_in(second, away, lt)
+        got_home, got_away = named(first, home, lt), named(second, away, lt)
         if got_home is not None and got_away is not None:
             return got_home, got_away
     return None, None
+
+
+def _team_alone(text: str, team: TeamText, _lt: LeagueText) -> str | None:
+    """'name' or 'city' when the normalized `text` is exactly one of the team's names or its city."""
+    if text in team.names:
+        return 'name'
+    return 'city' if team.city and text == team.city else None
 
 
 def _marked_live(title: str | None) -> bool:
@@ -684,7 +720,7 @@ def _identify_matchups(lt: LeagueText, events: list, rows: list) -> dict:
     """{event id: [(row, league evidence, home, away, from the description)]}: the rows that are each
     game, before strength. A row with two candidate games of the same pair goes to the nearer (NHL
     home-and-home series). A row whose title and sub-title name no game is read for the
-    description's opening clause (_opening_teams)."""
+    description's opening clause or first line (_opening_teams)."""
     pairs = defaultdict(list)
     for e in events:
         pairs[frozenset((e.home_team_id, e.away_team_id))].append(e)
@@ -696,12 +732,12 @@ def _identify_matchups(lt: LeagueText, events: list, rows: list) -> dict:
         if league is None:
             continue
         found = _row_games(lt, pairs, row, lambda home, away: (_team_in(row.text, home, lt), _team_in(row.text, away, lt)))
-        described = False
+        described = ''
         if not found:
             opening = _opening_teams(lt, row)
             if opening is not None:
                 found = _row_games(lt, pairs, row, lambda home, away: _teams_in_opening(opening, home, away, lt))
-                described = True
+                described = opening[2]
         for event_id, got_home, got_away in found:
             out[event_id].append((row, league, got_home, got_away, described))
     return out
@@ -933,7 +969,7 @@ def _judge_matchup(event, lt: LeagueText, hits: list, trusted: bool, now: dateti
             strength = SPORTS_MATCH_WEAK
             evidence = 'the teams by city' if home == away == 'city' else 'one team by name and one by city'
         if described:
-            evidence += " in its description's first sentence"
+            evidence += ' ' + OPENING_WORDS[described]
         where = 'the league named in the listing' if league == 'text' else f'its category, {row.category}'
         if checked and AGREE < abs(delta) <= OFF_LIMIT:
             if delta < timedelta(0) and -delta <= EARLY_CARRY:
@@ -2448,6 +2484,91 @@ def name_counts(event_ids: list) -> dict:
             .group_by(per_stream.c.event_id).all())
     return {event_id: {'channels': int(kept or 0), 'live': int(live or 0), 'wrong': int(wrong or 0)}
             for event_id, kept, live, wrong in rows}
+
+
+#: provider_counts()'s line for the matches read from a channel's name, which have no guide listing.
+LINE_NAMES = 'names'
+#: Its line for a guide match whose listing is no longer in the guide: one a run has not marked gone
+#: yet, or one that had already aired when its listing left, which a run never marks gone.
+LINE_UNLISTED = 'unlisted'
+#: Its line for a guide match on a listing stored with no source: one imported before guide sources
+#: existed (DESIGN-epg-sources.md 4).
+LINE_NO_SOURCE = 'no_source'
+
+
+def provider_counts(event_ids: list) -> list:
+    """Where the games `event_ids` were found, by provider and then by guide source: the Matches by
+    provider card on the Sports page and a league's page. A provider is an account's Provider, or
+    the account itself when it is on none, and every one with an account is listed, one that found
+    nothing included, so a provider with no match says so rather than going missing.
+
+    Each is {'name', 'accounts' (names), 'events', 'channels', 'lines'}, and each line
+    {'key', 'name', 'events', 'channels'}: a guide source by its id, LINE_NAMES for the matches read
+    from a channel's name, LINE_UNLISTED for a guide match whose listing is no longer in the guide,
+    LINE_NO_SOURCE for one on a listing stored with no source. A guide match's source is the source
+    of the listing it was made on (EPGEntry.source_id), found by channel and stop time on
+    ix_epg_entries_channel_stop: the start is compared as text joined to nothing, so the planner
+    can never take ix_epg_entries_start_stop instead, which holds every channel's listing of the
+    slot and read them all for each match (12.7 s against 4 ms on 480,000 listings). The
+    matches counted are game_counts()' and name_counts()' together: not gone, not marked wrong, on
+    a channel not hidden. Channels are provider streams (stream_key()), so one stream on four
+    accounts of a provider is one channel; a stream counts on each line it was found on, so the
+    lines can add up to more than their provider. Providers by name, then each one's sources by
+    name, then the no-source, unlisted and names lines. Three small queries, and two per 900 games,
+    one per kind of match so each reads its own index of sports_matches."""
+    from .database import EpgSource, Provider
+    providers = dict(db.session.query(Provider.id, Provider.name).all())
+    group_of, groups = {}, {}
+    for aid, name, pid in db.session.query(Account.id, Account.name, Account.provider_id).order_by(Account.name):
+        key = ('provider', pid) if pid in providers else ('account', aid)
+        group_of[aid] = key
+        group = groups.setdefault(key, {'name': providers[pid] if key[0] == 'provider' else name,
+                                        'accounts': [], 'events': set(), 'channels': set(), 'lines': {}})
+        group['accounts'].append(name)
+    # NULL when no listing is left, 0 when the listing has no source.
+    source = (db.session.query(db.func.max(db.func.coalesce(EPGEntry.source_id, 0)))
+              .filter(EPGEntry.channel_id == SportsMatch.channel_id,
+                      EPGEntry.stop_time == SportsMatch.program_stop_time,
+                      EPGEntry.start_time.op('||')('') == SportsMatch.program_start_time)
+              .correlate(SportsMatch).scalar_subquery())
+    for chunk in chunked(sorted(set(event_ids)), 900):
+        for kind, which in ((SPORTS_MATCH_KIND_GUIDE, source), (SPORTS_MATCH_KIND_CHANNEL_NAME, db.null())):
+            rows = (db.session.query(SportsMatch.event_id, Channel.account_id, stream_key(), which)
+                    .join(Channel, Channel.id == SportsMatch.channel_id)
+                    .filter(SportsMatch.event_id.in_(chunk), SportsMatch.kind == kind,
+                            SportsMatch.gone_since.is_(None), SportsMatch.rejected_at.is_(None), _offered()))
+            for event_id, account_id, stream, source_id in rows:
+                group = groups.get(group_of.get(account_id))
+                if group is None:
+                    continue
+                if kind == SPORTS_MATCH_KIND_CHANNEL_NAME:
+                    line = LINE_NAMES
+                elif source_id is None:
+                    line = LINE_UNLISTED
+                elif source_id == 0:
+                    line = LINE_NO_SOURCE
+                else:
+                    line = source_id
+                _count_line(group, line, event_id, stream)
+    ids = sorted({k for g in groups.values() for k in g['lines'] if isinstance(k, int)})
+    names = dict(db.session.query(EpgSource.id, EpgSource.name).filter(EpgSource.id.in_(ids)).all()) if ids else {}
+    order = {LINE_NO_SOURCE: 1, LINE_UNLISTED: 2, LINE_NAMES: 3}
+    out = []
+    for group in sorted(groups.values(), key=lambda g: g['name'].casefold()):
+        lines = [{'key': k, 'name': names.get(k, f'Guide source {k}') if isinstance(k, int) else '',
+                  'events': len(ev), 'channels': len(ch)} for k, (ev, ch) in group['lines'].items()]
+        lines.sort(key=lambda ln: (order.get(ln['key'], 0), ln['name'].casefold()))
+        out.append({'name': group['name'], 'accounts': group['accounts'], 'events': len(group['events']),
+                    'channels': len(group['channels']), 'lines': lines})
+    return out
+
+
+def _count_line(group: dict, line, event_id: int, stream: int):
+    group['events'].add(event_id)
+    group['channels'].add(stream)
+    got = group['lines'].setdefault(line, (set(), set()))
+    got[0].add(event_id)
+    got[1].add(stream)
 
 
 def _name_why(reason: str) -> str:

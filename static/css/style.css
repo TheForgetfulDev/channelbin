@@ -5215,6 +5215,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 }
 .band-name { font-weight: 700; }
 .band-n { margin-left: auto; color: var(--text-muted); font-size: var(--fs-md); font-weight: 400; }
+.band-note { color: var(--text-muted); font-size: var(--fs-md); }
 .tbl tr.band-head > th { padding: 0; border-bottom: none; }
 /* Under :where() so the phone card's own padding wins over them without a fight. */
 .band-list :where(.tbl) th:first-child, .band-list :where(.tbl) td:first-child { padding-left: 18px; }
@@ -5402,6 +5403,13 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .side-row .row-open:hover { text-decoration: underline; }
 .card > .side-note { padding: 0 18px 10px; }
 .card > .side-empty { padding: 0 18px 14px; }
+/* A small card's row that states a count and opens nothing (Matches by provider): no pointer, no
+   hover, and an icon tile at the 26px lead's size. */
+.band-row.side-fact { cursor: default; }
+.band-row.side-fact:hover { background: none; }
+.side-fact > .row-lead > .icon-tile { width: 26px; height: 26px; }
+.side-fact > .row-lead > .icon-tile .icon { width: 15px; height: 15px; }
+.band + .prov-none { padding-top: 10px; }
 /* A league's Settings tab: the game time rows and the automatic health checks as one list. */
 .setlist .sp-block-note { padding: 10px 18px 0; }
 .setlist .sp-standing { margin: 0 18px 14px; }

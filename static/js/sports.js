@@ -27,12 +27,12 @@
   // other column keeps its place (outerHTML replaces a node where it stands).
   const REGIONS = ON_LEAGUE
     ? ['#sp-head', '#sp-notices', '#lp-all', '#lp-tiles', '#sp-stats', '#sp-games', '#sp-setsum', '#sp-autosum',
-       '#sp-guidecheck', '#sp-about', '#sp-settings', '#sp-feed', '#sp-matching', '#sp-updates']
+       '#sp-guidecheck', '#sp-providers', '#sp-about', '#sp-settings', '#sp-feed', '#sp-matching', '#sp-updates']
     : ['#sp-head', '#sp-notices', '#lp-all', '#lp-tiles', '#sp-stats', '#sp-games', '#sp-soon', '#sp-quiet',
-       '#sp-settings'];
+       '#sp-providers', '#sp-settings'];
   // The cards that read a games link's address (?games=, ?every=, ?scope=): the games, and what
   // counts them.
-  const GAMES_REGIONS = ON_LEAGUE ? ['#sp-stats', '#sp-games', '#sp-autosum'] : ['#sp-stats', '#sp-games'];
+  const GAMES_REGIONS = ON_LEAGUE ? ['#sp-stats', '#sp-games', '#sp-autosum', '#sp-providers'] : ['#sp-stats', '#sp-games'];
 
   // Swaps run one after another. A timed swap fetched before an action's must never land after
   // it and put back what the action just changed.

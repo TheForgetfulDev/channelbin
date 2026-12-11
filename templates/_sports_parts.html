@@ -1,7 +1,7 @@
 {#- The parts of the Sports pages (design/standard.md 4.23, 4.24, dev/changelog/1971): the league
     picker and an event's row, drawn the same wherever they appear. static/js/sports.js swaps
     them from the server, so these are their one renderer. -#}
-{% from '_macros.html' import league_mark, preview_btn %}
+{% from '_macros.html' import league_mark, preview_btn, icon_tile %}
 {% from '_game_summary.html' import game_summary with context %}
 {% from '_game_record.html' import game_record_controls %}
 
@@ -79,6 +79,33 @@
     </div></span>
   </div>
 </div>
+{%- endmacro %}
+
+{#- Matches by provider (sports_view.providers_card()): a band per provider saying how many of the
+    page's events its accounts found, and under it a row per guide source and one for the channel
+    names read. The rows open nothing: they are counts, and a source has no page of its own. -#}
+{% macro providers_card(pc, many) -%}
+<section class="card band-list" id="sp-providers" data-section="providers">
+  <div class="card-head"><h2>{{ icon_tile('nav-accounts', 'teal') }}Matches by provider</h2></div>
+  <p class="card-note side-note">How many of the {{ many }} listed here each provider found, in your guide or in a channel's name, and which guide each came from.</p>
+  {%- if not pc.rows %}
+  <p class="card-note side-empty">No accounts yet.</p>
+  {%- elif not pc.total %}
+  <p class="card-note side-empty">No {{ many }} listed here to look for.</p>
+  {%- else %}
+  {%- for p in pc.rows %}
+  <div class="band"><span class="band-name">{{ p.name }}</span>{% if p.note %}<span class="band-note{{ ' tip-plain' if p.note != p.tip }}"{% if p.note != p.tip %} data-tip="{{ p.tip }}"{% endif %}>{{ p.note }}</span>{% endif %}<span class="band-n">{{ p.count }}</span></div>
+  {%- for ln in p.lines %}
+  <div class="band-row side-row side-fact">
+    <div class="row-lead">{{ icon_tile(ln.look[0], ln.look[1]) }}</div>
+    <div class="row-main"><div class="row-name">{{ ln.name }}</div><div class="row-sub">{{ ln.sub }}</div></div>
+  </div>
+  {%- else %}
+  <p class="card-note side-empty prov-none">{{ p.none }}</p>
+  {%- endfor %}
+  {%- endfor %}
+  {%- endif %}
+</section>
 {%- endmacro %}
 
 {#- A list of events as a band a day (4.8). `days` is sports_view._day_bands(); a day with games in

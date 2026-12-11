@@ -2,7 +2,7 @@
 {# _record_modal.html calls csrf_field() unqualified, so it has to be in this template's namespace. #}
 {% from '_macros.html' import page_head, page_about, beta_mark, csrf_field, preview_btn, record_dialog_config, icon_tile, customize_btn, league_mark %}
 {% from '_game_times.html' import game_times_rows %}
-{% from '_sports_parts.html' import league_picker, event_days %}
+{% from '_sports_parts.html' import league_picker, event_days, providers_card %}
 {% block title %}{{ league.name }} - Sports - ChannelBin{% endblock %}
 {% block trail_name %}{{ league.name }}{% endblock %}
 
@@ -46,7 +46,9 @@
     <p>A league's page lists its {{ many }} from TheSportsDB, soonest first, with where each one is on in
     your guide: the channels carrying it live, the ones carrying it at another time, and how they did on
     their last health check. Record a {{ one }} from its row, or open its menu for its listings, the
-    channel a recording would use, a health check of its channels and a channel group made from them.</p>
+    channel a recording would use, a health check of its channels and a channel group made from them.
+    Matches by provider, beside them, says how many of them each of your IPTV providers found, and from
+    which guide.</p>
     <ul>
       <li><strong>Teams on the output</strong>: the sports channels this league gets on your IPTV output, one for a team
       or numbered channels that carry every {{ one }} in the league. Each has a guide of its {{ many }} from TheSportsDB
@@ -90,7 +92,7 @@
 
 <div data-tab-panel="games"{{ ' hidden' if tab != 'games' }}>
 {#- The cards a person arranges with Customize this page (design/standard.md 4.4): the big numbers
-    across the top, the games in the main column, four small cards beside them. -#}
+    across the top, the games in the main column, five small cards beside them. -#}
 <div class="lg-cols" id="sp-layout">
   <div class="stat-row row-4" id="sp-stats" data-section="stats">
     {%- for ic, tone, v, k, s in stats %}
@@ -171,6 +173,7 @@
     <div class="card-foot"><a class="card-foot-link" href="{{ tab_urls.matching }}" data-tab-go="matching">Guide matching {{ icon('forward') }}</a></div>
   </section>
   {%- endset %}{% set _ = cards.update({'guidecheck': card}) %}
+  {%- set card %}{{ providers_card(providers, many) }}{%- endset %}{% set _ = cards.update({'providers': card}) %}
   {%- set card %}
 
   <section class="card" id="sp-about" data-section="about">

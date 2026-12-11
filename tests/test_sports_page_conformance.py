@@ -119,9 +119,9 @@ class LayoutTests(_Case):
         main = self.region(games, 'data-layout-col="main"', 'data-layout-col="side"')
         self.assertIn('data-section="games"', main)
         side = games[games.index('data-layout-col="side"'):]
-        self.assertEqual(re.findall(r'data-section="(\w+)"', side), ['setsum', 'autocheck', 'guidecheck', 'about'])
+        self.assertEqual(re.findall(r'data-section="(\w+)"', side), ['setsum', 'autocheck', 'guidecheck', 'providers', 'about'])
         self.assertIn('sectionCols: {"about": "side", "autocheck": "side", "games": "main", "guidecheck": "side", '
-                      '"setsum": "side", "stats": "top"}', html)
+                      '"providers": "side", "setsum": "side", "stats": "top"}', html)
 
     def test_the_games_are_a_band_list_of_days_with_no_table_or_pages(self):
         html = self.page()
@@ -157,7 +157,7 @@ class LayoutTests(_Case):
         main = self.region(games, 'data-layout-col="main"', 'data-layout-col="side"')
         self.assertEqual(re.findall(r'data-section="(\w+)"', main), ['games', 'about'])
         side = games[games.index('data-layout-col="side"'):]
-        self.assertEqual(re.findall(r'data-section="(\w+)"', side), ['setsum', 'autocheck', 'guidecheck'])
+        self.assertEqual(re.findall(r'data-section="(\w+)"', side), ['setsum', 'autocheck', 'guidecheck', 'providers'])
 
 
 class SettingsTabTests(_Case):
@@ -356,8 +356,9 @@ class AllPageLayoutTests(_AllCase):
         main = self.region(events, 'data-layout-col="main"', 'data-layout-col="side"')
         self.assertEqual(re.findall(r'data-section="(\w+)"', main), ['events'])
         side = events[events.index('data-layout-col="side"'):]
-        self.assertEqual(re.findall(r'data-section="(\w+)"', side), ['soon', 'quiet'])
-        self.assertIn('sectionCols: {"events": "main", "quiet": "side", "soon": "side", "stats": "top"}', html)
+        self.assertEqual(re.findall(r'data-section="(\w+)"', side), ['soon', 'quiet', 'providers'])
+        self.assertIn('sectionCols: {"events": "main", "providers": "side", "quiet": "side", "soon": "side", '
+                      '"stats": "top"}', html)
         self.assertIn('sectionsPrefKey: "sports_page_layout"', html)
 
     def test_a_card_the_person_moved_is_drawn_in_its_column(self):
