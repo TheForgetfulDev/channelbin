@@ -4877,7 +4877,10 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    they are, the switch as narrow as itself, and a row's buttons kept on one line. */
 .gd-table td.ct-num { width: 1%; font-family: var(--font-mono); color: var(--text-muted); }
 .gd-table th.ct-num { white-space: nowrap; }
-.gd-table td.ct-what, .gd-table td.ct-plays { white-space: normal; min-width: 160px; }
+.gd-table td.ct-what { white-space: normal; min-width: 160px; }
+/* A category a search fills has an account pill alone here and seven other columns beside it: 160px
+   pushed its table 39px past the card at 1280. The pill's own width is the floor (it never wraps). */
+.gd-table td.ct-plays { white-space: normal; min-width: 100px; }
 .gd-table td.ct-sw { width: 1%; }
 .ct-rowacts { display: inline-flex; align-items: center; gap: 5px; }
 .ct-plays .ch-pill { margin-left: 6px; vertical-align: baseline; }
