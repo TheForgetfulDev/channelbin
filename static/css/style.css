@@ -2281,10 +2281,14 @@ body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
 
 /* ── Modal anatomy (DESIGN.md 3.12; built by util.js buildModal) ───── */
 .modal-panel {
-  position: relative; z-index: 1; width: 100%; max-width: 560px; max-height: 90vh;
+  position: relative; z-index: 1; width: 100%; max-width: 820px; max-height: 90vh;
   background: var(--bg1); border: 1px solid var(--border); border-radius: var(--radius);
   box-shadow: var(--shadow-dialog); display: flex; flex-direction: column;
 }
+/* The one narrower width (design/standard.md 4.3): a confirm (util.js::confirmModal) or
+   About - a sentence or two and at most a couple of buttons, where 820px would read as
+   mostly empty space. Everything else takes the 820px default above. */
+.modal-panel.modal-narrow { max-width: 560px; }
 /* A dialog (design/standard.md 4.3): a title (with an icon tile for About), a body, then a
    foot with Cancel and the action named by its verb, the action on the right. */
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 8px; }
@@ -2310,12 +2314,11 @@ body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
    record/edit modal is built that way today; measured at 375px, where skipping this left
    .modal-foot hanging 6px below the panel's own 85vh box. */
 .modal-panel > form { display: flex; flex-direction: column; min-height: 0; }
-/* flex-wrap: wrap because .modal-panel's width is capped at 560px regardless of viewport
-   (below), so a footer with 3+ buttons (the alert banner's "Show details" modal is the case
-   that found this: Mark as read / a link button / Ignore future alerts like this / View all)
-   can overflow that fixed width even on a wide desktop screen, not only on a narrow one.
-   Wrapping is a no-op for the common 1-2 button footer - it only engages once content
-   actually overflows a row. */
+/* flex-wrap: wrap because a dialog's width is fixed regardless of viewport (below), so a
+   footer with 3+ buttons (the alert banner's "Show details" modal is the case that found
+   this: Mark as read / a link button / Ignore future alerts like this / View all) can
+   overflow even a wide panel, worst on the narrow .modal-narrow class. Wrapping is a no-op
+   for the common 1-2 button footer - it only engages once content actually overflows a row. */
 .modal-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; padding: 12px 20px 18px; border-top: 1px solid var(--border-soft); }
 /* text-width-ok: a flex item wraps on its max-content width, so an uncapped note takes the
    whole footer row and pushes the buttons onto a second line (dev/changelog/1501). */
@@ -2968,10 +2971,6 @@ th.gd-c-part { text-align: center; }
 .ar-about select { flex: 1 1 180px; min-width: 0; }
 
 /* ── Settings modal: the real Settings page anatomy ────────────────── */
-.modal-panel.modal-wide { max-width: 680px; }
-/* One width step above modal-wide: for a panel carrying a channel table, or a settings form
-   dense enough that modal-wide cramps its field descriptions (the group Settings modal). */
-.modal-panel.modal-xwide { max-width: 820px; }
 /* min-width: 0 overrides the browser's UA default of min-width: min-content on <fieldset> -
    without it the fieldset refuses to shrink below its content's intrinsic width no matter
    what its flex/grid container specifies, even though overflow:hidden is already set here
@@ -4362,7 +4361,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 }
 
 /* ── The group-create flow (static/js/group-create-flow.js) ─────────────────
-   Three screens in one .modal-xwide panel. Everything else these screens draw is an
+   Three screens in one panel at the app's 820px default. Everything else these screens draw is an
    existing component - .gd-fset, .gd-field, .notice, .btn, .color-dot - so what lives
    here is only what had no home: the read-only list of picked channels, the two
    descriptions of what a group is for, and this modal's prose type.
@@ -4583,7 +4582,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 /* The listings dialog: a section per kind of listing (dev/changelog/1845), each holding one closed
    group per wording, the expand caret turned a quarter when open (the Readiness rows' pattern),
    Wrong match on a group and on each channel. A row is a provider stream with a pill per account
-   carrying it (dev/changelog/1879), so the panel is wider than .modal-xwide, which was too narrow
+   carrying it (dev/changelog/1879), so the panel is wider than the app's 820px default, which was too narrow
    for what each row carries. */
 .modal-panel.sp-listings-dialog { max-width: 1100px; }
 .sp-dialog-body { min-height: 2rem; }

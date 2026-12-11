@@ -1587,6 +1587,7 @@ function confirmModal({ title, message, consequence = '', list = null, confirmLa
     const overlay = buildModal({
       title,
       body,
+      panelClass: 'modal-narrow',
       footer: [
         { label: 'Cancel', class: 'btn' },
         {

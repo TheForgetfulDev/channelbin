@@ -70,7 +70,7 @@
      windowSettingsUrl - where the maintenance window's hours are configured, opened in a
                      new tab from the maintenance-window line.
      panelClass    - width class for the panel, for a caller opening this as one screen of
-                     a wider flow. Defaults to modal-wide as before.
+                     a flow with its own width class. Defaults to the app's own default.
      onDone()      - called after a successful create; call sites reload
 */
 
@@ -446,7 +446,7 @@ function openCreateCheckModal(opts) {
 
   const modal = buildModal({
     title: opts.modalTitle || 'Add a health check schedule',
-    panelClass: opts.panelClass || 'modal-wide',
+    panelClass: opts.panelClass,
     body,
     footer: [
       // A caller that opens this as the last step of a longer flow gets a way BACK rather

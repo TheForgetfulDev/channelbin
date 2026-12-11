@@ -22,7 +22,7 @@
 <style>
 /* ══════════════════════════════════════════════════════════════════════════
    Hide Rules. Generic components (.page-head, .card, .tbl, .table-scroll, .btn, .menu,
-   .switch, .badge, .stat-row/.mtile, .clone-type-choice/.clone-type-opt, .modal-wide)
+   .switch, .badge, .stat-row/.mtile, .clone-type-choice/.clone-type-opt, .modal-panel)
    come from style.css; what lives here is specific to this page only, per DESIGN.md
    ("a class styled only in one page's <style> block must never be reused elsewhere").
    ══════════════════════════════════════════════════════════════════════════ */
@@ -73,11 +73,19 @@
 .cat-list-scroll table.tbl thead th { position: sticky; top: 0; background: var(--bg1); z-index: 1; }
 .tbl .cat-check-cell { width: 30px; }
 .tbl .cat-name-cell { max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tbl .cat-actions-cell { width: 1%; white-space: nowrap; text-align: right; }
 .cat-empty { padding: 18px 4px; color: var(--text-muted); font-size: var(--fs-md); }
 
 .picker-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .picker-toolbar .cat-search { flex: 1 1 200px; }
 .picker-toolbar .picked-count { color: var(--text-muted); font-size: var(--fs-sm); white-space: nowrap; }
+
+/* Above every control in the picker, never between them and the list - how many hidden
+   categories the list left out. */
+.picker-left-out { color: var(--text-muted); font-size: var(--fs-sm); margin-bottom: 10px; }
+
+/* Grouped view's own Sort (the groups themselves, separate from each group's column sort). */
+.picker-group-sort-row { margin-bottom: 10px; }
 
 /* Grouped-by-prefix view */
 .cat-group { border: 1px solid var(--border-soft); border-radius: var(--radius-sm); margin-bottom: 8px; overflow: hidden; }
@@ -193,5 +201,8 @@ window.HIDE_RULES_CONFIG = {
   totals: {{ totals_json | tojson }},
 };
 </script>
+{# The Grouped view's own Sort button (design/standard.md 4.15), separate from the column
+   sort inside each group. #}
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/hide-rules.js') }}"></script>
 {% endblock %}

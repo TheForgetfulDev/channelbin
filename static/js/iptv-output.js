@@ -461,7 +461,6 @@
       <p class="card-note">Their IPTV player shows the change the next time it loads its channel list. A play of a channel you take out is cut now.</p></div>`;
     const overlay = buildModal({
       title: `Channels for ${tr.dataset.name}`,
-      panelClass: 'modal-xwide',
       body,
       footer: [
         { label: 'Cancel', class: 'btn' },
@@ -532,7 +531,6 @@
       <p class="card-note">Their IPTV player shows the change the next time it loads its channel list. A play from an account you take out is cut now. A recording still takes a connection from any of these plays when it needs one.</p></div>`;
     const overlay = buildModal({
       title: `Accounts for ${tr.dataset.name}`,
-      panelClass: 'modal-xwide',
       body,
       footer: [
         { label: 'Cancel', class: 'btn' },

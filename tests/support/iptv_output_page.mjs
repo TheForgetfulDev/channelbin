@@ -165,7 +165,7 @@ await luOpen();
 out.lu_fetch = since(mark);
 out.lu_initial = {
   title: modal().querySelector('.modal-head h2').textContent.trim(),
-  wide: modal().querySelector('.modal-panel').classList.contains('modal-xwide'),
+  wide: !modal().querySelector('.modal-panel').classList.contains('modal-narrow'),
   picked: luTicked(),
   pick_shown: !modal().querySelector('.of-lu-pick').hidden,
   n: modal().querySelector('.of-lu-n').textContent,
@@ -242,7 +242,7 @@ await laOpen();
 out.la_fetch = since(mark);
 out.la_initial = {
   title: modal().querySelector('.modal-head h2').textContent.trim(),
-  wide: modal().querySelector('.modal-panel').classList.contains('modal-xwide'),
+  wide: !modal().querySelector('.modal-panel').classList.contains('modal-narrow'),
   list_hidden: modal().querySelector('.of-la-pick').hidden,
   rows: Array.from(modal().querySelectorAll('.of-la-pick .check-row')).map((l) => l.textContent.replace(/\s+/g, ' ').trim()),
 };

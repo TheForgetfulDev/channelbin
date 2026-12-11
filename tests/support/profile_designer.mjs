@@ -86,7 +86,7 @@ function view(w) {
     picker: !!$(w, '#fd-pksearch'),
     profile_form: !!$(w, '#pm-name'),
     primary: ($(w, '.modal-foot .btn-primary') || {}).textContent || null,
-    xwide: !!$(w, '.modal-panel.modal-xwide.fd-modal'),
+    designerEmbedded: !!$(w, '.modal-panel.fd-modal'),
   };
 }
 

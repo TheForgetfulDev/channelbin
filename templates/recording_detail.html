@@ -2085,7 +2085,7 @@ window.onScheduleSaved = () => window.location.reload();
     closeMenus();
     let busy = false;
     const modal = buildModal({
-      title: 'Edit details', body: body(m), panelClass: 'modal-wide',
+      title: 'Edit details', body: body(m),
       footer: [
         { label: 'Cancel', class: 'btn', onClick: (close) => close() },
         { label: 'Save', class: 'btn btn-primary', onClick: () => { submit(); return false; } },

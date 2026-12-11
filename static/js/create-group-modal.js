@@ -437,7 +437,6 @@ function openCreateGroupModal(opts) {
       'again on their own if they start matching. Nothing is switched off.';
     buildModal({
       title: 'Create with mismatched channels?',
-      panelClass: 'modal-wide',
       body: `<p><strong>${n} channel${n === 1 ? '' : 's'} in this group ${n === 1 ? 'does' : 'do'} not match ` +
         'the group format.</strong></p>' + `<p class="text-muted">${outcome}</p>` +
         '<p class="text-muted">Removing them instead keeps the group clean, and they stay in the health ' +
@@ -465,7 +464,6 @@ function openCreateGroupModal(opts) {
 
   const modal = buildModal({
     title: `Clone "${opts.srcName}"`,
-    panelClass: 'modal-xwide',
     body,
     footNote: ' ',
     footer: [

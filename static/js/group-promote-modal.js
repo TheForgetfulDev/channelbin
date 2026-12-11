@@ -230,7 +230,6 @@ function openPromoteModal(opts) {
   const modal = buildModal({
     title: `Set up "${opts.groupName}" for recording`,
     body,
-    panelClass: 'modal-xwide',
     footer: [
       { label: 'Cancel', class: 'btn', onClick: (close) => close() },
       { label: 'Set it up', class: 'btn btn-primary', onClick: (close) => {

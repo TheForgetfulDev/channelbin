@@ -39,7 +39,7 @@ class LeagueAutoCheckScriptTests(unittest.TestCase):
     def test_the_leagues_dialog_opens_wide_on_off_with_the_rows_hidden(self):
         o = self.obs['opened']
         self.assertEqual(o['title'], 'Automatic health checks: PBL')
-        self.assertIn('modal-xwide', o['panel'])
+        self.assertNotIn('modal-narrow', o['panel'])
         self.assertEqual((o['uses'], o['use'], o['ownShown']), (['off', 'on'], 'off', False))
 
     def test_every_channel_is_a_choice_of_its_own_with_no_all_button(self):

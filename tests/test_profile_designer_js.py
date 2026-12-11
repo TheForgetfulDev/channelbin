@@ -61,7 +61,7 @@ class UseTemplateThenSaveTests(_Base, unittest.TestCase):
         self.assertTrue(self.obs['inStep']['designer'])
         self.assertFalse(self.obs['inStep']['profile_form'])
         self.assertEqual(self.obs['inStep']['title'], 'Filename template')
-        self.assertTrue(self.obs['inStep']['xwide'])
+        self.assertTrue(self.obs['inStep']['designerEmbedded'])
 
     def test_the_step_does_not_claim_to_save(self):
         self.assertEqual(self.obs['inStep']['primary'], 'Use template')
@@ -99,7 +99,7 @@ class EscapeLadderTests(_Base, unittest.TestCase):
     def test_escape_in_the_designer_returns_to_the_profile_not_closed(self):
         self.assertTrue(self.obs['profile']['profile_form'])
         self.assertEqual(self.obs['profile']['modals'], 1)
-        self.assertFalse(self.obs['profile']['xwide'])
+        self.assertFalse(self.obs['profile']['designerEmbedded'])
 
     def test_leaving_without_use_template_keeps_the_old_value(self):
         self.assertEqual(self.obs['hidden'], '{title} P')

@@ -179,7 +179,7 @@
 
     body.innerHTML = h;
 
-    const modal = buildModal({
+    buildModal({
       title: 'Settings',
       body,
       footer: [
@@ -187,7 +187,6 @@
         { label: 'Save', class: 'btn btn-primary', onClick: (close) => { saveSettings(body, close); return false; } },
       ],
     });
-    modal.querySelector('.modal-panel').classList.add('modal-wide');
   }
 
   // Each block is its own request - the profile, the pacing, the offset, the notes and the

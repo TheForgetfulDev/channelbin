@@ -172,7 +172,6 @@ function openTagModal(opts) {
 
   const modal = buildModal({
     title: tag ? `Edit "${tag.name}"` : 'Add a tag',
-    panelClass: 'modal-wide',
     body,
     footer: [
       { label: 'Cancel', class: 'btn', onClick: (c) => c() },

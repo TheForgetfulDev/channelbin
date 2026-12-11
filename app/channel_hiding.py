@@ -618,15 +618,33 @@ def preview(target: str, pattern: str, account_id=None, sample_limit=20) -> dict
 
 
 def category_list(account_id=None) -> list:
-    """Every provider category with its channel count, name-sorted. One GROUP BY, 1,719 rows
-    here - the list a person picks exact categories out of."""
+    """Every provider category with its channel count, name-sorted, and whether an *enabled*
+    category rule already hides it - the list a person picks categories out of, and the
+    picker's own authority for what to leave off it.
+
+    One GROUP BY (1,719 rows here) plus `resolve_rules()`'s one CTE - never a second GLOB
+    matcher in Python. A category whose only rule is disabled is not hidden: `resolve_rules()`
+    defaults to `load_rules(enabled_only=True)`, the same rule set `recompute()` acts on.
+    """
     scope = [] if account_id is None else [Channel.account_id == int(account_id)]
     rows = db.session.execute(
         select(Channel.account_id, Channel.category_name, func.count())
         .where(Channel.category_name.isnot(None), *scope)
         .group_by(Channel.account_id, Channel.category_name)
         .order_by(Channel.category_name)).all()
-    return [{'account_id': r[0], 'category_name': r[1], 'channel_count': r[2]} for r in rows]
+    resolved = resolve_rules()
+    exact_pairs, glob_pairs = resolved.category_exact_pairs, resolved.category_glob_pairs
+    out = []
+    for acc_id, category_name, count in rows:
+        if (acc_id, category_name) in exact_pairs or (None, category_name) in exact_pairs:
+            reason = HIDE_REASON_CATEGORY_EXACT
+        elif (acc_id, category_name) in glob_pairs:
+            reason = HIDE_REASON_CATEGORY_GLOB
+        else:
+            reason = None
+        out.append({'account_id': acc_id, 'category_name': category_name, 'channel_count': count,
+                    'hidden': reason is not None, 'hidden_reason': reason})
+    return out
 
 
 def refresh_rule_stats(rules=None) -> int:

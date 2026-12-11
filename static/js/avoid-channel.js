@@ -62,7 +62,6 @@ function openAvoidDialog(ctx) {
   const body = document.createElement('div');
   const modal = buildModal({
     title: move ? `Move off "${first.name}"` : `Remove ${what} from this ${one}`,
-    panelClass: 'modal-xwide',
     body,
     footer: [{ label: 'Cancel', class: 'btn' },
       { label: move ? 'Move' : 'Remove', class: move ? 'btn btn-primary' : 'btn btn-danger', onClick: (close) => submit(close) }],

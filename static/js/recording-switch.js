@@ -57,7 +57,6 @@
     const modal = buildModal({
       title: 'Switch channel',
       body,
-      panelClass: 'modal-wide',
       footer: [
         { label: 'Cancel', onClick: (close) => close() },
         { label: 'Switch', class: 'btn btn-primary', onClick: (close) => {

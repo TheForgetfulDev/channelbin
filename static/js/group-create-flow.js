@@ -60,9 +60,10 @@ const CG_USES = [
 ];
 
 /* One width for all three screens, so the flow is one box that changes contents rather
-   than three boxes of different sizes. .modal-xwide is an existing step in style.css, and
-   at the narrower one the last screen's longest option clipped inside its own control. */
-const CG_PANEL_CLASS = 'modal-xwide cg-flow';
+   than three boxes of different sizes - the app's 820px default, carried here only to name
+   it; at the narrower confirm width the last screen's longest option clipped inside its own
+   control. */
+const CG_PANEL_CLASS = 'cg-flow';
 
 /* The flow closes back onto the search page with the same rows still ticked - the common
    next move after grouping a search result is to group another one out of the same
