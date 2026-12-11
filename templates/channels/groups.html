@@ -43,17 +43,18 @@
 {% if c.state == 'running' %}
 <span class="badge b-running grp-when tip-plain" data-check-state="running" data-tip="Health check running now.&#10;Testing {{ c.channel_count }} channel{{ 's' if c.channel_count != 1 else '' }}{{ profile }}. Open the group for live results."><span class="pulse"></span>Running</span>
 {% elif c.state == 'cancelled' %}
-<span class="grp-when tip-plain" data-check-state="cancelled" data-tip="Health check cancelled.&#10;The last run was stopped before it finished, and nothing is scheduled. {{ ran }}{{ profile }}.">{{ icon('time') }}<span>Cancelled</span></span>
+<span class="grp-when tip-plain" data-check-state="cancelled" data-tip="Health check cancelled.&#10;The last run was stopped before it finished, and nothing is scheduled. {{ ran }}{{ profile }}.">{{ icon('time') }}<span>Health check cancelled</span></span>
 {% elif c.state == 'recur' %}
-<span class="grp-when tip-plain" data-check-state="recur" data-tip="Health check schedule.&#10;{{ c.recur_description }}. Next run {{ c.scheduled_et or 'unknown' }}{{ profile }}.">{{ icon('time') }}<span>{{ c.recur_description }}</span></span>
+<span class="grp-when tip-plain" data-check-state="recur" data-tip="Health check scheduled.&#10;{{ c.recur_description }}. Next run {{ c.scheduled_et or 'unknown' }}{{ profile }}.">{{ icon('time') }}<span>Health check scheduled</span></span>
 {% elif c.state == 'paused' %}
-{# The label carries "(Paused)" already - _recur_label() appends it - so nothing here
-   adds a second one (dev/docs/BUGS.md 2026-09-21 @ 08:04:00 AM ET). #}
-<span class="grp-when tip-plain" data-check-state="paused" data-tip="Health check paused.&#10;{{ c.recur_description }}. The recurrence is switched off, so it will not fire until you resume it{{ profile }}.">{{ icon('time') }}<span>{{ c.recur_description }}</span></span>
+{# The row says only the state; the schedule itself is in the tooltip, where a long label
+   cannot be cut off. The label carries "(Paused)" already - _recur_label() appends it - so
+   the tooltip adds no second one (dev/docs/BUGS.md 2026-09-21 @ 08:04:00 AM ET). #}
+<span class="grp-when tip-plain" data-check-state="paused" data-tip="Health check paused.&#10;{{ c.recur_description }}. The recurrence is switched off, so it will not fire until you resume it{{ profile }}.">{{ icon('time') }}<span>Health check paused</span></span>
 {% elif c.state == 'once' %}
-<span class="grp-when tip-plain" data-check-state="once" data-tip="One-time health check.&#10;It runs once, at {{ c.scheduled_et or 'an unknown time' }}, and then has no schedule{{ profile }}.">{{ icon('time') }}<span>One time, {{ c.scheduled_et or 'unknown' }}</span></span>
+<span class="grp-when tip-plain" data-check-state="once" data-tip="Health check scheduled once.&#10;It runs once, at {{ c.scheduled_et or 'an unknown time' }}, and then has no schedule{{ profile }}.">{{ icon('time') }}<span>Health check scheduled</span></span>
 {% elif c.state == 'none' %}
-<span class="grp-when tip-plain" data-check-state="none" data-tip="No health check schedule.&#10;This group carries a health check, but nothing is set to run it. {{ ran }}{{ profile }}. Schedule it from the group's Settings.">{{ icon('time') }}<span>No schedule</span></span>
+<span class="grp-when tip-plain" data-check-state="none" data-tip="Health check not scheduled.&#10;This group carries a health check, but nothing is set to run it. {{ ran }}{{ profile }}. Schedule it from the group's Settings.">{{ icon('time') }}<span>Health check not scheduled</span></span>
 {% else %}
 {# Not the rendering of any real state - every one is named above. Reachable only if a
    status is added to OD_JOB_STATUSES without a branch in _check_state(). #}
@@ -97,11 +98,10 @@
       {%- elif g.member_count %}<span class="pc-desk text-muted"> · Format not measured</span>{% endif %}
       {%- if g.format_warning %}{% set fw = g.format_warning %}{% set one = fw.offenders | length == 1 %} · <b class="text-danger tip-plain" data-tip="Mixed format.&#10;This group's format is pinned by hand to {{ fw.lock_label }}, and {{ fw.offenders | length }} channel{{ '' if one else 's' }} with Recording on {{ 'measures' if one else 'measure' }} something else. {% if fw.override %}No channel matches, so a recording runs from the highest-ranked one anyway{% else %}A recording skips {{ 'it' if one else 'them' }} until {{ 'it matches' if one else 'they match' }} again{% endif %}:{% for o in fw.offenders %}&#10;{{ o.name }} ({{ o.format }}){% endfor %}">Mixed format</b>{% endif %}
     </div>
-    {%- if g.delete or g.stranded or g.unmonitored_count %}
+    {%- if g.delete or g.stranded %}
     <div class="row-note warn pc-desk">
       {%- if g.delete %}<span class="tip-plain" data-tip="{% if g.delete.due %}Waiting to be deleted.&#10;It was due {{ g.delete.at }}. It is being deleted, or is waiting on a health check or recording from it; its page says which.{% else %}Deletes {{ g.delete.at }}.&#10;This group and its health check are deleted then. Its channels stay as they are.{% endif %}">{{ icon('time') }} {{ 'Waiting to delete' if g.delete.due else 'Deletes ' ~ g.delete.day }}</span>{% endif %}
       {%- if g.stranded %}{% set sn = g.stranded.count %}{% set sr = g.stranded.ready %}<span class="tip-plain" data-tip="{{ sn }} channel{{ '' if sn == 1 else 's' }} not in the last sync.&#10;{{ "Its account's" if sn == 1 else "Their accounts'" }} last sync did not list {{ 'it' if sn == 1 else 'them' }}. {% if sr %}{{ sr }} {{ 'has' if sr == 1 else 'have' }} a replacement waiting. Open Replacements to review.{% else %}No replacement found yet.{% endif %}">{{ icon('warning') }} {{ sn }} not in last sync</span>{% endif %}
-      {%- if g.unmonitored_count %}<span class="tip-plain" data-tip="{{ g.unmonitored_count }} not monitored.&#10;No recurring health check covers these channels, so format drift will not be re-checked automatically.">{{ icon('warning') }} {{ g.unmonitored_count }} not monitored</span>{% endif %}
     </div>
     {%- endif %}
   </div>
@@ -110,17 +110,16 @@
   <div class="row-check pc-desk">
     <div class="row-check-line tip-plain" data-tip="The group's last health check.&#10;{{ bar.works }} worked, {{ bar.failed }} failed, {{ bar.unchecked }} not checked{% if bar.total != 1 %}, of {{ bar.total }} channels{% endif %}.">
       <span class="stackbar sm">{% if bar.works %}<span class="stackbar-seg pass" style="flex: {{ bar.works }}"></span>{% endif %}{% if bar.failed %}<span class="stackbar-seg fail" style="flex: {{ bar.failed }}"></span>{% endif %}{% if bar.unchecked %}<span class="stackbar-seg untested" style="flex: {{ bar.unchecked }}"></span>{% endif %}</span>
-      <span class="row-check-n">{{ bar.works }} work{% if bar.failed %} · <b class="text-danger">{{ bar.failed }} failed</b>{% endif %}{% if bar.unchecked %} · {{ bar.unchecked }} not checked{% endif %}</span>
+      <span class="row-check-n">{{ bar.works }} work{% if bar.failed %} · <b class="text-danger">{{ bar.failed }} failed</b>{% endif %}</span>
     </div>
     <div class="row-check-when">{% if g.check %}{{ check_words(g.check) }}{% endif %}{% if g.inherited_check %}{{ coverage_words(g.inherited_check) }}{% endif %}</div>
   </div>
   <div class="row-chips pc-only">
     {%- if g.locked and g.reference_label %}<span class="badge b-neutral">{{ icon('locked') }} {{ g.reference_label }}</span>{% endif %}
     {%- if g.format_warning %}<span class="badge b-fail">Mixed format</span>{% endif %}
-    {%- if g.check and g.check.state == 'running' %}<span class="badge b-running"><span class="pulse"></span>Running</span>{% elif g.check %}<span class="row-chip-n">{{ icon('time') }} {% if g.check.state in ('recur', 'paused') %}{{ g.check.recur_description }}{% elif g.check.state == 'once' %}One time, {{ g.check.scheduled_et or 'unknown' }}{% elif g.check.state == 'cancelled' %}Cancelled{% elif g.check.state == 'none' %}No schedule{% else %}Unknown state{% endif %}</span>{% endif %}
+    {%- if g.check and g.check.state == 'running' %}<span class="badge b-running"><span class="pulse"></span>Running</span>{% elif g.check %}<span class="row-chip-n">{{ icon('time') }} {% if g.check.state in ('recur', 'once') %}Health check scheduled{% elif g.check.state == 'paused' %}Health check paused{% elif g.check.state == 'cancelled' %}Health check cancelled{% elif g.check.state == 'none' %}Health check not scheduled{% else %}Unknown state{% endif %}</span>{% endif %}
     {%- if g.delete %}<span class="badge b-warn">{{ 'Waiting to delete' if g.delete.due else 'Deletes ' ~ g.delete.day }}</span>{% endif %}
     {%- if g.stranded %}<span class="badge b-warn">{{ g.stranded.count }} not in last sync</span>{% endif %}
-    {%- if g.unmonitored_count %}<span class="badge b-warn">{{ g.unmonitored_count }} not monitored</span>{% endif %}
     {%- if bar.works or bar.failed %}<span class="row-chip-n">{{ bar.works }} work{% if bar.failed %}, <b class="text-danger">{{ bar.failed }} failed</b>{% endif %}</span>{% elif bar.total %}<span class="row-chip-n">Not checked yet</span>{% endif -%}
   </div>
   <div class="row-acts">
