@@ -1,7 +1,7 @@
-"""The page of one IPTV output category (static/js/iptv-output-category.js with filter-bar.js and
-column-picker.js), driven in jsdom over the page as the app rendered it
-(tests/support/iptv_output_category_page.mjs), per mockup 76, dev/docs/DESIGN-output-feed.md
-16.10, dev/changelog/1867. Throwaway temp SQLite DB - never the live dvr.db. No
+"""The page of one IPTV output category (static/js/iptv-output-category.js with filter-bar.js,
+column-picker.js and sort-menu.js), driven in jsdom over the page as the app rendered it
+(tests/support/iptv_output_category_page.mjs), per mockup 88, dev/docs/DESIGN-output-feed.md
+16.10, dev/changelog/1867, 1982. Throwaway temp SQLite DB - never the live dvr.db. No
 dev/docs/BUGS.md entry: a feature.
 
   python3 -m unittest tests.test_iptv_output_category_js
@@ -90,20 +90,28 @@ class CategoryScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['phone_errors'], [])
 
     def test_the_table(self):
-        """# and Channel, then Status, Score, Plays from, What it is and On the output, in the
-        order a player gets them, a channel not sent keeping its place with no number, so an
-        arrow's one place is one row (16.10)."""
-        self.assertEqual(self.obs['heads'], ['#', 'Channel', 'Status', 'Score', 'Plays from', 'What it is', 'On the output', ''])
+        """# and the logo, Channel, then Status, Score, Plays from, What it is and On the output, in
+        the order a player gets them, a channel not sent keeping its place with no number, so an
+        arrow's one place is one row (16.10). Each row leads with its logo tile (design/standard.md
+        4.22): these channels have none, so their initials."""
+        self.assertEqual(self.obs['heads'], ['#', '', 'Channel', 'Status', 'Score', 'Plays from', 'What it is', 'On the output', ''])
         self.assertEqual(self.obs['names'], ['Bravo', 'Charlie', 'Echo'])
+        self.assertEqual(self.obs['leads'], ['BRA', 'CHA', 'ECH'])
         self.assertEqual(self.obs['count'], '3')
         self.assertEqual(self.obs['statuses'], ['Included', 'Off the output', 'Included'])
-        self.assertEqual(self.obs['cards_on_desktop'], 0, 'one of the two drawings, never both')
         self.assertTrue(self.obs['arrows_live'])
 
     def test_a_header_sorts_and_the_arrows_wait(self):
         self.assertEqual(self.obs['by_status'], ['Bravo', 'Echo', 'Charlie'], 'Included before Off the output')
         self.assertEqual(self.obs['by_status_desc'], ['Charlie', 'Bravo', 'Echo'])
         self.assertEqual(self.obs['by_name_desc'], ['Echo', 'Charlie', 'Bravo'])
+
+    def test_sort_and_the_headers_are_one_order(self):
+        """design/standard.md 4.15: Sort names the order in words, and a header is a second way
+        in to the same order."""
+        self.assertEqual(self.obs['sort_menu_names'], ['Bravo', 'Charlie', 'Echo'])
+        self.assertEqual(self.obs['sort_menu_words'], 'Channel, A to Z')
+        self.assertEqual(self.obs['sort_menu_head'], 'name')
         self.assertTrue(self.obs['arrow_waits'])
         self.assertEqual(self.obs['arrow_wait_tip'], 'Sort by # and clear the search and filters to move channels.')
 
@@ -115,7 +123,7 @@ class CategoryScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['unfiltered'], ['Bravo', 'Charlie', 'Echo'])
 
     def test_columns_turn_off_and_are_kept_per_user(self):
-        self.assertEqual(self.obs['heads_without_score'], ['#', 'Channel', 'Status', 'Plays from', 'What it is', 'On the output', ''])
+        self.assertEqual(self.obs['heads_without_score'], ['#', '', 'Channel', 'Status', 'Plays from', 'What it is', 'On the output', ''])
         self.assertEqual(self.obs['column_save'], [self.post('/api/user-prefs/iptv_output_category_columns', {
             'value': {'order': ['status', 'score', 'plays', 'kind', 'output'], 'hidden': ['score']}})])
         self.assertEqual(self.obs['column_items'], ['Status', 'Score', 'Plays from', 'What it is', 'On the output'])
@@ -148,17 +156,27 @@ class CategoryScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['move_posts'][0], self.post(f"{API}/items/{i['Bravo']}/move", {'category': i['news'], 'place': 'bottom'}))
 
     def test_the_sort_and_hiding(self):
+        """Players get them by is the shared Sort (design/standard.md 4.15), the provider's order
+        and Manual having no direction."""
         i = self.obs['ids']
+        self.assertEqual(self.obs['order_words'], "In provider's order")
+        self.assertEqual(self.obs['order_keys'], ["In provider's order", 'Manual', 'Name', 'Date added', 'Health score'])
         self.assertEqual(self.obs['sort_posts'][0], self.post(f"{API}/categories/{i['sports']}/sort", {'sort': 'score', 'dir': -1}))
         self.assertIn('2 IPTV players watching a channel in it right now are cut.', self.obs['hide_confirm'])
         self.assertEqual(self.obs['hide_posts'][0], self.post(f"{API}/categories/{i['sports']}/hidden", {'hidden': True}))
 
-    def test_a_phone_gets_cards_and_the_sheets(self):
+    def test_a_phone_gets_the_rows_as_cards(self):
+        """design/standard.md 4.10: the table's own rows are the cards: the name with one line
+        under it, the status chip only when it is not Included, and the menu alone, which holds
+        the switch and Preview."""
         self.assertEqual(self.obs['phone_cards'], ['Bravo', 'Charlie', 'Echo'])
-        self.assertEqual(self.obs['phone_table_rows'], 0)
+        self.assertEqual(self.obs['phone_lines'][0], '#2 · Channel · Acct')
+        self.assertEqual(self.obs['phone_lines'][1], 'Not sent · Channel · Acct')
         self.assertEqual(self.obs['phone_menu'][:2], ['Turn off for players', 'Preview'])
+        self.assertEqual(self.obs['phone_menu_buttons'], ['More actions for Bravo'])
         self.assertEqual(self.obs['phone_charlie_badge'], 'Off the output')
-        self.assertEqual(self.obs['phone_sort_sheet'][:2], ['Channel numberLow to high', 'Channel'])
+        self.assertEqual(self.obs['phone_bravo_chips'], '')
+        self.assertEqual(self.obs['phone_sort_menu'][:2], ['As players get themfirst to last', 'Channel'])
 
 
 @unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
@@ -206,9 +224,8 @@ class SearchedCategoryScriptTests(unittest.TestCase):
 
     def test_the_table_lists_the_channel_and_the_group(self):
         self.assertEqual(self.obs['names'], ['Drama', 'HBO'])
-        self.assertEqual(self.obs['heads'], ['#', 'Channel', 'Status', 'Score', 'Format', 'Last checked',
+        self.assertEqual(self.obs['heads'], ['#', '', 'Channel', 'Status', 'Score', 'Format', 'Last checked',
                                              'Account', 'Since', ''])
-        self.assertEqual(self.obs['cards_on_desktop'], 0, 'one of the two drawings, never both')
         self.assertTrue(self.obs['has_check_card'] and self.obs['has_bar_card'])
         self.assertNotIn('Channel group', self.obs['name_cells'][0])
         self.assertIn('Channel group', self.obs['name_cells'][1], 'a group says so under its name')

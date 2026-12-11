@@ -709,7 +709,7 @@ class PageScriptTests(_Case):
         obs = self.obs
         # The delete ends by going to the list, which jsdom reports as navigation it does not do.
         self.assertEqual([e for e in obs['errors'] if 'navigation' not in e], [])
-        self.assertEqual(obs['heads'], ['#', 'Channel', 'Status', 'Score', 'Format', 'Last checked', 'Account', 'Since', ''])
+        self.assertEqual(obs['heads'], ['#', '', 'Channel', 'Status', 'Score', 'Format', 'Last checked', 'Account', 'Since', ''])
         self.assertEqual(obs['names'], ['Cinema', 'Action', 'Drama'])
         self.assertEqual(obs['statuses'], ['Included', 'Left out', 'No longer matches'])
         self.assertEqual(obs['numbers'], ['2', '-', '-'])

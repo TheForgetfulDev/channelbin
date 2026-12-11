@@ -1,6 +1,7 @@
 /* Drives the REAL page of one IPTV output category (static/js/iptv-output-category.js with
    filter-bar.js and column-picker.js over the markup the app rendered) in jsdom and prints what
-   it observed as JSON: a desktop pass over the table, then a phone pass over the cards. Called by
+   it observed as JSON: a desktop pass over the table, then a phone pass over the same rows, which
+   are the phone's cards (.pcard). Called by
    tests/test_iptv_output_category_js.py, which owns every assertion - this file only reports.
    Faked: fetch (every request recorded; a GET of the page answers the same render), layout
    (jsdom_layout.mjs) and, for the phone pass, matchMedia. */
@@ -11,7 +12,7 @@ import { fakeLayout } from './jsdom_layout.mjs';
 const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const URL_ = fs.readFileSync(`${DIR}/url.txt`, 'utf8').trim();
-const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'iptv-output-category.js']
+const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'sort-menu.js', 'iptv-output-category.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
@@ -63,7 +64,7 @@ const out = {};
   out.names = names();
   out.count = d.getElementById('ct-count').textContent;
   out.statuses = Array.from(d.querySelectorAll('#ct-tbody tr')).map((r) => r.querySelector('.badge')?.textContent.trim() || '');
-  out.cards_on_desktop = d.querySelectorAll('#ct-list .gm-card').length;
+  out.leads = Array.from(d.querySelectorAll('#ct-tbody tr td.pc-lead .logo-tile')).map((t) => t.textContent.trim());
   out.arrows_live = !tr('Bravo').querySelector('[data-act="item-down"]').disabled;
 
   /* A header sorts; while sorted by anything but # the arrows wait and say why. */
@@ -77,6 +78,13 @@ const out = {};
   await click(d.querySelector('#ct-thead th[data-k="name"]'));
   out.by_name_desc = names();
   await click(d.querySelector('#ct-thead th[data-k="num"]'));
+
+  /* Sort is the headers' other way in: one order, named on its button. */
+  await click(d.querySelector('#ct-sort-menu [data-sort-key="name"]'));
+  out.sort_menu_names = names();
+  out.sort_menu_words = d.getElementById('ct-sort-btn').textContent.trim();
+  out.sort_menu_head = d.querySelector('#ct-thead th.sorted').dataset.k;
+  await click(d.querySelector('#ct-sort-menu [data-sort-key="num"]'));
 
   /* The search, and the + Filter bar's Status. */
   type(d.getElementById('ct-q'), 'ech');
@@ -156,30 +164,40 @@ const out = {};
   out.move_posts = posts(mark);
 
   /* Players get them by: leaving the provider's order needs no confirm, a key posts its sort. */
+  out.order_words = d.getElementById('ct-order-btn').textContent.trim();
+  out.order_keys = Array.from(d.querySelectorAll('#ct-order-menu .sort-key')).map((b) => b.textContent.trim());
   mark = requests.length;
-  const order = d.getElementById('ct-order');
-  order.value = 'score';
-  await change(order);
+  await click(d.querySelector('#ct-order-menu [data-sort-key="score"]'));
+  await wait(40);
   out.sort_posts = posts(mark);
 
   /* Hiding the category from the bar's menu, with someone watching, asks first. */
   mark = requests.length;
-  await click(d.querySelector('#ct-bar .menu [data-act="cat-hide"]'));
+  await click(d.querySelector('#ct-head .menu [data-act="cat-hide"]'));
   out.hide_confirm = modal() ? modal().querySelector('.modal-body').textContent.replace(/\s+/g, ' ').trim() : '';
   await click(modalButton('Hide'));
   await wait(40);
   out.hide_posts = posts(mark);
 }
 {
-  /* A phone: one card per channel, its switch and Preview in its menu, and the Sort sheet. */
-  const { w, d, errors } = open(true);
+  /* A phone: the same rows are the cards; what a card shows is its .pc-* cells, and inside them
+     what is not .pc-desk. */
+  const { d, errors } = open(true);
   out.phone_errors = errors;
-  out.phone_cards = Array.from(d.querySelectorAll('#ct-list .gm-card .gm-name')).map((n) => n.textContent.trim());
-  out.phone_table_rows = d.querySelectorAll('#ct-tbody tr').length;
-  out.phone_menu = Array.from(d.querySelectorAll('#ct-list .gm-card')[0].querySelectorAll('.menu .menu-item')).map((b) => b.textContent.trim());
-  out.phone_charlie_badge = Array.from(d.querySelectorAll('#ct-list .gm-card'))[1].querySelector('.gm-flags').textContent.trim();
-  d.getElementById('ct-chip-sort').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
-  await wait();
-  out.phone_sort_sheet = Array.from(d.querySelectorAll('.modal .sheet-act')).map((b) => b.textContent.trim());
+  const rows = Array.from(d.querySelectorAll('#ct-tbody tr'));
+  const seen = (el) => {
+    const c = el.cloneNode(true);
+    c.querySelectorAll('.pc-desk').forEach((x) => x.remove());
+    return c.textContent.replace(/\s+/g, ' ').trim();
+  };
+  out.phone_cards = rows.map((r) => r.querySelector('td.pc-main .row-name').textContent.trim());
+  out.phone_lines = rows.map((r) => seen(r.querySelector('td.pc-main .row-sub.pc-only')));
+  out.phone_menu = Array.from(rows[0].querySelectorAll('td.pc-menu .menu .menu-item')).map((b) => b.textContent.trim());
+  const menuCell = rows[0].querySelector('td.pc-menu').cloneNode(true);
+  menuCell.querySelectorAll('.pc-desk, .menu').forEach((x) => x.remove());
+  out.phone_menu_buttons = Array.from(menuCell.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'));
+  out.phone_charlie_badge = seen(rows[1].querySelector('td.pc-chips'));
+  out.phone_bravo_chips = seen(rows[0].querySelector('td.pc-chips'));
+  out.phone_sort_menu = Array.from(d.querySelectorAll('#ct-sort-menu .sort-key')).map((b) => b.textContent.trim());
 }
 console.log(JSON.stringify(out));

@@ -123,8 +123,9 @@ class StatusEdgeTokenTests(unittest.TestCase):
         text = _read(STYLE)
         widths = self._BAR_RE.findall(text)
         # Seven until dev/changelog/1963, when a big number (.mtile) took the redesign's
-        # attention tint and border in place of its edge (design/standard.md 4.6).
-        self.assertGreaterEqual(len(widths), 6, 'the six status-edge hosts should still be here')
+        # attention tint and border in place of its edge (design/standard.md 4.6); six until
+        # dev/changelog/1982 deleted the last phone card that had one (.gm-card).
+        self.assertGreaterEqual(len(widths), 5, 'the five status-edge hosts should still be here')
         self.assertEqual(set(widths), {'var(--edge-w)'}, widths)
 
     def test_no_reservation_hand_sums_the_edge_back_in(self):
@@ -133,7 +134,7 @@ class StatusEdgeTokenTests(unittest.TestCase):
         will stop matching the bar the moment the token moves."""
         text = re.sub(r'/\*.*?\*/', '', _read(STYLE), flags=re.S)
         hosts = ('.rows .row', '.dash-rows .drow', '.acct-rows .arow', '.grp-item',
-                 '.gm-card', '.live-strip')
+                 '.live-strip')
         offenders = []
         for m in re.finditer(r'([^{}]+)\{([^{}]*)\}', text):
             prelude, body = m.group(1).strip(), m.group(2)

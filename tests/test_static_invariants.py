@@ -760,9 +760,8 @@ class CssClassDefinedTests(unittest.TestCase):
                           'rd-rfound', 'rd-ract', 'rd-muted', 'rd-detail', 'rd-dk', 'rd-dv',
                           'rd-comp', 'rd-progress', 'rd-bar', 'rd-intro',
                           # Columns tucked away for room on the channel search, and the
-                          # group page's cards-for-room note and wrapping name cell
-                          # (dev/changelog/1345, 1346).
-                          'col-tucked', 'cols-tucked', 'gd-room-note', 'gd-c-name')
+                          # group page's wrapping name cell (dev/changelog/1345, 1346).
+                          'col-tucked', 'cols-tucked', 'gd-c-name')
 
     # Markup a template writes that only a script ever shows: the Readiness link's nav
     # badges and rail pip in base.html, which applyReadiness() unhides. The scan above reads

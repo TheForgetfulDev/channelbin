@@ -14,9 +14,7 @@ edit would quietly undo:
   * The server renders the resting state: nothing found, nothing filtered.
   * Low score counts what players get from a channel scoring in the failing band, and the IPTV
     Output page's Needs attention number opens the tab on the chip that finds what it counts.
-  * A category's page is the channel group page's Channels card: a `.gd-table`, the + Filter bar,
-    the Columns popover, the phone's Sort and Filters chips, and a boot block its script draws
-    from.
+  * A category's page is tests/test_iptv_output_category_page_conformance.py's.
   * The IPTV Output page's card is a summary with the two buttons, and stays usable while there
     is no login.
   * The scripts ask nothing with the native dialogs and save only through jsonFetch.
@@ -208,57 +206,6 @@ class ListPageConformanceTests(_Case):
         self.assertIn('>Low score</span>', h.split('data-name="Bravo"')[1].split('</tr>')[0])
         page = self.t.client.get('/iptv-output').get_data(as_text=True)
         self.assertIn('data-href="/iptv-output/arrange?show=low"', page)
-
-
-class CategoryPageConformanceTests(_Case):
-    def page(self, source, login=None):
-        db.session.remove()
-        url = f'/iptv-output/arrange/{self.cat_id(source)}' + (f'?login={login}' if login else '')
-        return self.t.client.get(url)
-
-    def test_the_group_pages_channels_card(self):
-        h = self.page('Sports').get_data(as_text=True)
-        self.assertIn('<title>Sports - Channels on the IPTV output - ChannelBin</title>', h)
-        self.assertRegex(h, r'<a class="ph-back" href="/iptv-output/arrange">\s*<svg class="icon" data-icon="back"[^>]*>.*?</svg>\s*Channels on the IPTV output</a>')
-        self.assertIn('<div class="gd-title"><h2>Sports</h2>', h)
-        self.assertIn('<div class="card" data-section="channels" id="ct-card">', h)
-        self.assertIn('<table class="gd-table" id="ct-table">', h)
-        self.assertIn('<div class="chips gd-phone-hide" id="ct-chips">', h)
-        self.assertIn('<div class="menu" id="ct-colmenu">', h)
-        self.assertIn('<div class="toolbar gd-phonebar">', h)
-        self.assertIn('<div class="gm-list ct-list" id="ct-list">', h)
-        for script in ('filter-bar.js', 'column-picker.js', 'live-preview.js', 'iptv-output-category.js'):
-            self.assertIn(f'/static/js/{script}', h)
-        self.assertRegex(h, r'<select class="form-control" id="ct-order" data-was="provider" aria-label="Players get them by">')
-
-    def test_the_boot_block_carries_each_channels_facts(self):
-        h = self.page('Sports').get_data(as_text=True)
-        boot = json.loads(h.split('<script type="application/json" id="ct-boot">')[1].split('</script>')[0])
-        self.assertEqual([(r['name'], r['status'], r['num']) for r in boot['items']],
-                         [('Bravo', 'in', '2'), ('Charlie', 'off', '')])
-        bravo = boot['items'][0]
-        self.assertEqual(bravo['switch']['can'], True)
-        self.assertEqual(bravo['plays']['account']['name'], 'Acct')
-        self.assertEqual(len(bravo['previews']), 1)
-        self.assertEqual(boot['columns_pref'], 'iptv_output_category_columns')
-        self.assertEqual(sorted(boot['status_words']), ['cathid', 'in', 'off', 'problem', 'unlisted'])
-
-    def test_a_gone_category_is_not_found(self):
-        self.assertEqual(self.t.client.get('/iptv-output/arrange/9999').status_code, 404)
-
-    def test_an_empty_category_says_how_to_fill_it(self):
-        h = self.t.client.get(f'/iptv-output/arrange/{self.made}').get_data(as_text=True)
-        self.assertNotIn('id="ct-card"', h)
-        self.assertIn('Nothing is in it. Put a channel here from its menu', h)
-
-    def test_a_login_cannot_change_everyones_settings_here(self):
-        login = OutputFeedLogin.query.one().id
-        h = self.page('Sports', login).get_data(as_text=True)
-        self.assertIn('id="ct-order" data-was="provider" aria-label="Players get them by" disabled', h)
-        self.assertRegex(h, r'data-act="cat-hide" aria-disabled="true"')
-        boot = json.loads(h.split('id="ct-boot">')[1].split('</script>')[0])
-        self.assertFalse(boot['items'][0]['switch']['can'])
-        self.assertIn('Choose channels', boot['items'][0]['switch']['tip'])
 
 
 class OutputCardTests(_Case):

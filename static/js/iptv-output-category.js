@@ -1,12 +1,13 @@
-/* One category of the IPTV output (templates/iptv_output_category.html, mockup 76,
-   dev/docs/DESIGN-output-feed.md 16.10, dev/changelog/1867): its channels as the channel group
-   page's Channels card, a .gd-table whose headers sort, a Columns popover
-   (static/js/column-picker.js), the + Filter bar (static/js/filter-bar.js), and below 960px one
-   .gm-card per channel behind the Sort and Filters sheets.
+/* One category of the IPTV output (templates/iptv_output_category.html, mockup 88; first built
+   from mockup 76, dev/docs/DESIGN-output-feed.md 16.10, dev/changelog/1867): its channels as one
+   table that is the phone's cards too (.pcard, design/standard.md 4.10, 4.11), its headers and
+   Sort (static/js/sort-menu.js) a second way in to each other, a Columns popover
+   (static/js/column-picker.js) and the + Filter bar (static/js/filter-bar.js). Players get them
+   by, a setting of the order players get, is a second Sort in the category's head.
 
    Drawn from the boot block output_arrangement_view.category_context() writes. A change posts,
-   then the head, the bar and the boot block are read again from the server's render of the page
-   (swapFromServer), so the search, the filters and the sort a person set stay put.
+   then the head, the notes, the cards and the boot block are read again from the server's render
+   of the page (swapFromServer), so the search, the filters and the sort a person set stay put.
 
    "Arranging for" is in the address (?login=<id>); every write sends it as `login`.
 
@@ -44,13 +45,31 @@
     format: 'The picture its latest health check that passed measured: its height and frames a second.',
     checked: 'When a health check last measured it, whichever check that was, and whether it passed.',
   };
-  // A column's first click: highest first for a measurement, A to Z for the rest.
-  const DESC_FIRST = new Set(['score', 'format', 'checked']);
   const STATUS_RANK = { in: 0, problem: 1, unlisted: 2, cathid: 3, off: 4, under: 5, waiting: 6, leftout: 7, nomatch: 8 };
-  const HEALTH = { in: 'st-ok', problem: 'st-warn', unlisted: 'st-none', cathid: 'st-none', off: 'st-none',
-    under: 'st-warn', waiting: 'st-none', leftout: 'st-none', nomatch: 'st-none' };
+  // The table's order, a view of it: Sort's keys, each its first way round and the words for
+  // each way. A measurement starts highest first, the rest A to Z or oldest first.
+  const AZ = { start: 1, up: 'A to Z', down: 'Z to A' };
+  const SORT_KEYS = [
+    { k: 'num', label: 'As players get them', start: 1, up: 'first to last', down: 'last to first' },
+    { k: 'name', label: 'Channel', ...AZ },
+    { k: 'status', label: 'Status', start: 1, up: 'included first', down: 'included last' },
+    { k: 'score', label: 'Score', start: -1, up: 'lowest first', down: 'highest first' },
+  ].concat(DYNAMIC ? [
+    { k: 'format', label: 'Format', start: -1, up: 'lowest first', down: 'highest first' },
+    { k: 'checked', label: 'Last checked', start: -1, up: 'oldest first', down: 'newest first' },
+    { k: 'plays', label: 'Account', ...AZ },
+    { k: 'since', label: 'Since', start: 1, up: 'oldest first', down: 'newest first' },
+  ] : [
+    { k: 'plays', label: 'Plays from', ...AZ },
+    { k: 'kind', label: 'What it is', ...AZ },
+    { k: 'output', label: 'On the output', start: 1, up: 'on first', down: 'off first' },
+  ]);
 
   const st = { sort: 'num', dir: 1, q: '', more: PAGE };
+  const sortMenu = createSortMenu({
+    btnEl: byId('ct-sort-btn'), menuEl: byId('ct-sort-menu'), keys: SORT_KEYS, state: { k: 'num', dir: 1 },
+    onChange: (s) => { st.sort = s.k; st.dir = s.dir; st.more = PAGE; fill(); },
+  });
   const picker = createColumnPicker({
     menuEl: byId('ct-colmenu'), columns: Object.keys(COLS), labels: COLS, off: [],
     stored: B.columns, prefKey: B.columns_pref, onChange: () => fill(),
@@ -180,18 +199,40 @@
     return `<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for ${escHtml(r.name)}">${icon('more')}</button>
       <div class="menu pop-left">${m.join('')}</div></span>`;
   }
+  // The phone card's one line under the name (.pc-only): its number, score and what it is, and
+  // for a category a search fills its picture and last check, then the account a play comes from.
+  function phoneLine(r, subs) {
+    const line = [escHtml(r.num ? `#${r.num}` : 'Not sent')];
+    if (r.score != null) line.push(scoreHtml(r));
+    line.push(...[r.kind_text].concat(subs).map(escHtml));
+    if (DYNAMIC) {
+      if (r.format) line.push(formatHtml(r));
+      line.push(checkedHtml(r));
+    }
+    if (r.plays.account && r.status !== 'problem') line.push(escHtml(r.plays.account.name));
+    return `<div class="row-sub pc-only">${line.join(' &middot; ')}</div>`;
+  }
   function cell(r, k) {
     switch (k) {
       case 'num': return `<td class="ct-num">${escHtml(r.num || '-')}</td>`;
+      case 'lead': {
+        const l = r.lead || {};
+        return `<td class="row-lead pc-lead">${logoTile(l.logo_url, l.initials, 'sm')}</td>`;
+      }
       case 'name': {
         const { subs, flags } = notes(r);
-        // A channel group in a category a search fills says so under its name. Here and not
-        // in notes(): a phone's card already carries kind_text on its line, and would say it
-        // twice (dev/docs/BUGS.md 2026-12-04).
-        if (r.is_group) subs.unshift(r.kind_text);
+        // A channel group in a category a search fills says so under its name on a desktop; the
+        // phone's line says it once from kind_text, never twice (dev/docs/BUGS.md 2026-12-04).
+        const deskSubs = r.is_group ? [r.kind_text].concat(subs) : subs;
         const tip = r.tip ? ` tip-plain" data-tip="${escHtml(r.tip)}` : '';
         const name = r.url ? `<a class="gd-name-link${tip}" href="${escHtml(r.url)}">${escHtml(r.name)}</a>` : `<span class="${tip}">${escHtml(r.name)}</span>`;
-        return `<td class="gd-c-name"><div class="gd-namecell">${name}${flags.length ? `<span class="gd-flags">${flags.join('')}</span>` : ''}</div>${subs.map((s) => `<div class="gd-sub">${escHtml(s)}</div>`).join('')}</td>`;
+        return `<td class="gd-c-name row-main pc-main"><div class="gd-namecell row-name">${name}${flags.length ? `<span class="gd-flags pc-desk">${flags.join('')}</span>` : ''}</div>`
+          + `${deskSubs.map((s) => `<div class="gd-sub pc-desk">${escHtml(s)}</div>`).join('')}${phoneLine(r, subs)}</td>`;
+      }
+      case 'chips': {
+        // The phone card's chips: its status when it is not simply included, and its marks.
+        const { flags } = notes(r);
+        return `<td class="pc-chips pc-only">${r.status === 'in' ? '' : statusBadge(r)}${flags.join('')}</td>`;
       }
       case 'kind': return `<td class="ct-what text-muted">${escHtml(r.kind_text)}</td>`;
       case 'status': return `<td>${statusBadge(r)}</td>`;
@@ -206,29 +247,11 @@
         const why = stay ? ' data-tip="Sort by # and clear the search and filters to move channels."' : '';
         const arrows = r.id ? `<button class="btn btn-sm btn-icon${stay ? ' tip-plain' : ''}" data-act="item-up" data-id="${r.id}" aria-label="Move ${escHtml(r.name)} up"${r.first || stay ? ' disabled' : ''}${why}>${icon('move-up')}</button>
           <button class="btn btn-sm btn-icon${stay ? ' tip-plain' : ''}" data-act="item-down" data-id="${r.id}" aria-label="Move ${escHtml(r.name)} down"${r.last || stay ? ' disabled' : ''}${why}>${icon('move-down')}</button>` : '';
-        return `<td class="gd-c-acts"><span class="gd-rowacts">${previewBtn(r)}${arrows}${menuHtml(r)}</span></td>`;
+        // On a phone the card keeps its menu alone: the switch, Preview and the moves are in it.
+        return `<td class="row-menu pc-menu"><span class="ct-rowacts"><span class="pc-desk">${previewBtn(r)}${arrows}</span>${menuHtml(r)}</span></td>`;
       }
       default: throw new Error(`a column the page does not know: ${k}`);
     }
-  }
-  function card(r) {
-    const { subs, flags } = notes(r);
-    const line = (r.score != null ? [scoreHtml(r)] : []).concat([r.kind_text].concat(subs).map(escHtml));
-    if (DYNAMIC) {
-      if (r.format) line.push(formatHtml(r));
-      line.push(checkedHtml(r));
-    }
-    if (r.plays.account && r.status !== 'problem') line.push(escHtml(r.plays.account.name));
-    const marks = (r.status === 'in' ? '' : statusBadge(r)) + flags.join('');
-    return `<div class="gm-card ct-card" data-health="${HEALTH[r.status]}" data-row="${r.feed_id}">
-  <div class="gm-top">
-    <span class="ct-cnum">${escHtml(r.num || '-')}</span>
-    <div class="gm-headline">${r.url ? `<a class="gm-name gd-name-link" href="${escHtml(r.url)}">${escHtml(r.name)}</a>` : `<span class="gm-name">${escHtml(r.name)}</span>`}</div>
-    ${menuHtml(r)}
-  </div>
-  <div class="gm-stats">${line.join('<span class="gm-sep">&middot;</span>')}</div>
-  <div class="gm-flags">${marks}</div>
-</div>`;
   }
 
   /* ---- Drawing ----------------------------------------------------------------------------- */
@@ -262,127 +285,53 @@
       return c * st.dir || pos.get(a.r) - pos.get(b.r);
     }).map((x) => x.r);
   }
-  const columns = () => [{ k: 'num', label: '#' }, { k: 'name', label: 'Channel' }]
+  const columns = () => [{ k: 'num', label: '#' }, { k: 'lead', label: '' }, { k: 'name', label: 'Channel' }]
     .concat(picker.shown().map((k) => ({ k, label: COLS[k] }))).concat([{ k: 'acts', label: '' }]);
 
-  // duplicated from the group page's cards-for-room decision before dev/changelog/1968, which
-  // replaced it there with the table's own cards (dev/changelog/1503): a desktop window the table does not fit gets the phone's cards, with a
-  // note saying why, rather than a table scrolling sideways inside its box.
-  const tableOverflows = () => {
-    const wrap = byId('ct-card').querySelector('.table-scroll');
-    return !!wrap && wrap.clientWidth > 0 && wrap.scrollWidth > wrap.clientWidth + 1;
-  };
-  function setCardsForRoom(on) {
-    const cardEl = byId('ct-card');
-    cardEl.classList.toggle('gd-cards-for-room', on);
-    const bar = cardEl.querySelector('.gd-phonebar');
-    const old = bar.querySelector('.gd-room-note');
-    if (old) old.remove();
-    if (on) {
-      bar.insertAdjacentHTML('beforeend', '<span class="gd-room-note tip-plain" data-tip="The table of '
-        + 'channels does not fit this window - it would need a sideways scroll - so each channel is a card '
-        + 'instead. Widen the window, or turn columns off, and the table comes back.">'
-        + 'Cards: the table does not fit this window</span>');
-    }
-  }
-  function drawCards(cut) {
-    byId('ct-thead').innerHTML = '';
-    byId('ct-tbody').innerHTML = '';
-    const list = byId('ct-list');
-    const digits = Math.max(2, ...cut.map((r) => String(r.num || '-').length));
-    list.style.setProperty('--cnum-w', `calc(var(--fs-sm) * ${(digits * 0.62).toFixed(2)})`);
-    list.innerHTML = cut.length ? cut.map(card).join('') : '<div class="empty-state">No channels match.</div>';
-  }
-
+  // One drawing for a desktop and a phone alike: the table's own rows are the phone's cards.
   function fill() {
     if (!byId('ct-card')) return;
     const rows = visible();
     const cut = rows.slice(0, st.more);
-    if (isPhone()) {
-      setCardsForRoom(false);
-      drawCards(cut);
-    } else {
-      // Drawn with the cards class off, so its box measures the real room; all of it lands in
-      // one task, so a window that needs cards never paints the table.
-      byId('ct-card').classList.remove('gd-cards-for-room');
-      byId('ct-list').innerHTML = '';
-      const cols = columns();
-      byId('ct-thead').innerHTML = `<tr>${cols.map((c) => {
-        if (c.k === 'acts') return '<th class="gd-c-acts"></th>';
-        const on = st.sort === c.k;
-        const tip = `${COL_TIPS[c.k] ? `${COL_TIPS[c.k]} ` : ''}Click to sort by it; click again to reverse.`;
-        return `<th class="sortable${on ? ' sorted' : ''}" data-act="sort" data-k="${c.k}" data-tip="${escHtml(`${c.label}.\n${tip}`)}">${escHtml(c.label)}<span class="arr">${on ? ` ${icon(st.dir < 0 ? 'sort-desc' : 'sort-asc')}` : ''}</span></th>`;
-      }).join('')}</tr>`;
-      byId('ct-tbody').innerHTML = cut.length
-        ? cut.map((r) => `<tr class="gd-row no-profile" data-row="${r.feed_id}">${cols.map((c) => cell(r, c.k)).join('')}</tr>`).join('')
-        : `<tr><td colspan="${cols.length}" class="gd-empty">No channels match.</td></tr>`;
-      const over = tableOverflows();
-      if (over) drawCards(cut);
-      setCardsForRoom(over);
-    }
+    const cols = columns();
+    byId('ct-thead').innerHTML = `<tr>${cols.map((c) => {
+      if (c.k === 'acts') return '<th class="row-menu"></th>';
+      if (c.k === 'lead') return '<th class="row-lead"></th>';
+      const on = st.sort === c.k;
+      const tip = `${COL_TIPS[c.k] ? `${COL_TIPS[c.k]} ` : ''}Click to sort by it; click again to reverse.`;
+      return `<th class="sortable${on ? ' sorted' : ''}" data-act="sort" data-k="${c.k}" data-tip="${escHtml(`${c.label}.\n${tip}`)}">${escHtml(c.label)}<span class="arr">${on ? ` ${icon(st.dir < 0 ? 'sort-desc' : 'sort-asc')}` : ''}</span></th>`;
+    }).join('')}</tr>`;
+    // A channel players are not sent is dimmed, never hidden (design/standard.md 4.9).
+    byId('ct-tbody').innerHTML = cut.length
+      ? cut.map((r) => `<tr${r.sent ? '' : ' class="row-off"'} data-row="${r.feed_id}">${cols.map((c) => cell(r, c.k)).join('')}${cell(r, 'chips')}</tr>`).join('')
+      : `<tr><td colspan="${cols.length}" class="gd-empty pc-main">No channels match.</td></tr>`;
     const filtered = rows.length !== B.items.length;
     byId('ct-count').textContent = filtered ? `${rows.length} of ${B.items.length}` : String(B.items.length);
+    byId('ct-foot').toggleAttribute('hidden', cut.length === B.items.length);
     byId('ct-shown').textContent = `Showing ${cut.length} of ${rows.length}${filtered ? ` (${B.items.length} in all)` : ''}`;
     byId('ct-more').innerHTML = rows.length > cut.length
-      ? `<div class="rl-more"><button class="btn btn-sm" data-act="more">Show ${Math.min(PAGE, rows.length - cut.length)} more of ${rows.length - cut.length}</button></div>` : '';
-    const label = st.sort === 'num' ? '#' : st.sort === 'name' ? 'Channel' : COLS[st.sort];
-    byId('ct-chip-sort').innerHTML = `Sort: ${escHtml(label)} <span class="gm-dir">${icon(st.dir < 0 ? 'sort-desc' : 'sort-asc')}</span>`;
-    const n = bar ? bar.count() : 0;
-    const chip = byId('ct-chip-filter');
-    chip.innerHTML = n ? `Filters <span class="gm-count">${n}</span>` : 'Filters';
-    chip.className = `chip${n ? ' active' : ''}`;
-    if (sheetRedraw) sheetRedraw();
-  }
-  function sortBy(k) {
-    if (st.sort === k) st.dir = -st.dir;
-    else { st.sort = k; st.dir = DESC_FIRST.has(k) ? -1 : 1; }
-    st.more = PAGE;
+      ? `<button type="button" class="fold-row more" data-act="more">Show ${Math.min(PAGE, rows.length - cut.length)} more of ${rows.length - cut.length}</button>` : '';
   }
 
-  // The phone's two sheets: a sheet is a modal, which style.css makes a bottom sheet at this width.
-  // duplicated from the group page's sheets before dev/changelog/1968 - they were wired to that
-  // page's own state and selection, so they could not be called from here
-  let sheetRedraw = null;
-  const sheetRow = (attrs, label, mark) => `<button class="sheet-act" type="button" ${attrs}><span>${escHtml(label)}</span>${mark ? `<span class="gm-tick">${mark}</span>` : ''}</button>`;
-  function openSheet(title, draw, onClick, footer) {
-    const body = document.createElement('div');
-    const redraw = () => { body.innerHTML = draw(); };
-    redraw();
-    body.addEventListener('click', (e) => { if (onClick(e) !== false) { fill(); redraw(); } });
-    buildModal({ title, body, footer, onClose: () => { sheetRedraw = null; } });
-    sheetRedraw = redraw;
-  }
-  function openSortSheet() {
-    const keys = ['num', 'name'].concat(picker.shown());
-    openSheet('Sort by', () => keys.map((k) => sheetRow(`data-sortpick="${k}"`, k === 'num' ? 'Channel number' : k === 'name' ? 'Channel' : COLS[k],
-      st.sort === k ? (st.dir < 0 ? 'High to low' : 'Low to high') : '')).join(''),
-    (e) => { const b = e.target.closest('[data-sortpick]'); if (!b) return false; sortBy(b.dataset.sortpick); return true; },
-    [{ label: 'Close', class: 'btn', onClick: (c) => c() }]);
-  }
-  function openFilterSheet() {
-    if (!bar) return;
-    openSheet('Filters', () => {
-      let h = '';
-      DIMS.forEach((d) => {
-        if (d.available && !d.available()) return;
-        h += `<div class="gm-sheet-sec">${escHtml(d.label)}</div>${d.values().map((o) => {
-          const op = bar.opOf(d.k, o.v);
-          return `<div class="gm-fval">${sheetRow(`data-fpick="${escHtml(d.k)}" data-fpickval="${escHtml(o.v)}"`, o.label, op === 'is' ? icon('ok') : '')}${bar.opHtml(d.k, o.v, o.label)}</div>`;
-        }).join('')}`;
-      });
-      return `${h}<div class="gm-sheet-sec">Fields on each card</div><p class="text-muted small">Each card shows its score, what it is and the account a play comes from; its switch and Preview are in its menu. The Columns list a desktop has is not on a phone.</p>`;
-    }, (e) => {
-      const op = e.target.closest('[data-fop]');
-      const pick = e.target.closest('[data-fpick]');
-      if (op) bar.toggle(op.dataset.fdim, op.dataset.fval, op.dataset.fop);
-      else if (pick) bar.toggle(pick.dataset.fpick, pick.dataset.fpickval);
-      else return false;
-      bar.render();
-      return true;
-    }, [
-      { label: 'Clear all', class: 'btn', onClick: () => { bar.clear(); bar.render(); fill(); } },
-      { label: 'Done', class: 'btn btn-primary', onClick: (c) => c() },
-    ]);
+  // "Players get them by" (design/standard.md 4.15): a setting of the order players get, drawn
+  // again on a fresh node after every swap of the head, since a second createSortMenu() on the
+  // same menu would answer every pick twice.
+  function initItemSort() {
+    const wrap = byId('ct-order');
+    if (!wrap) return;
+    createSortMenu({
+      btnEl: byId('ct-order-btn'), menuEl: byId('ct-order-menu'),
+      keys: JSON.parse(wrap.dataset.keys),
+      state: { k: wrap.dataset.key, dir: Number(wrap.dataset.dir) || 1 },
+      // Leaving Manual asks first: the next return to Manual starts from the sorted order, not
+      // the one made by hand.
+      beforeChange: (next, was) => (was.k !== 'manual' || next.k === 'manual' ? true : confirmModal({
+        title: 'Sort these channels?',
+        message: 'Players get them in the new order. Picking Manual again later starts from the sorted order, not the order you made by hand.',
+        confirmLabel: 'Sort them',
+      })),
+      onChange: (s) => setItemSort(s.k, s.dir),
+    });
   }
 
   /* ---- Saving ------------------------------------------------------------------------------ */
@@ -403,11 +352,16 @@
   async function swapPage() {
     let doc;
     try {
-      doc = await swapFromServer(['.gd-head', '#ct-bar', '#ct-note', '#ct-fills', '#ct-barcard', '#ct-check', '#ct-history']);
+      doc = await swapFromServer(['#ct-head', '#ct-bar', '#ct-note', '#ct-fills', '#ct-barcard', '#ct-check', '#ct-history']);
     } catch (err) {
       followHref(null, listUrl());
       return;
     }
+    // The tab strip keeps its node (util.js's initTabs() wired it once); its counts are copied
+    // in from the fresh render.
+    const fresh = doc ? doc.querySelectorAll('#of-tabs .tab') : [];
+    document.querySelectorAll('#of-tabs .tab').forEach((tab, i) => { if (fresh[i]) tab.innerHTML = fresh[i].innerHTML; });
+    initItemSort();
     const next = readBootJson('ct-boot', null, doc);
     // The card itself exists only while the category holds something: a change that empties it
     // or fills an empty one is a fresh page.
@@ -574,20 +528,10 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
   }
 
   async function setItemSort(key, dir) {
-    const sel = byId('ct-order');
-    if (sel && sel.dataset.was === 'manual' && key !== 'manual') {
-      const ok = await confirmModal({
-        title: 'Sort these channels?',
-        message: 'Players get them in the new order. Picking Manual again later starts from the sorted order, not the order you made by hand.',
-        confirmLabel: 'Sort them',
-      });
-      if (!ok) { sel.value = 'manual'; return; }
-    }
-    const was = sel ? sel.dataset.was : '';
     const ok = await saved(catUrl('sort'), { sort: key, dir },
       key === 'manual' ? 'They keep the order they had, and the arrows move them by hand.' : 'Players get them in the new order.');
-    // A refused save leaves the stored order: the select says that one again.
-    if (!ok && sel && sel.isConnected && was) sel.value = was;
+    // A refused save leaves the stored order: the head is drawn again from the server's.
+    if (!ok) await refresh();
   }
 
   // A category a search fills: nothing in it was put there by hand, so nothing is asked about
@@ -900,10 +844,8 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
 
   /* ---- Events ------------------------------------------------------------------------------ */
   const ACTS = {
-    sort: (t) => sortBy(t.dataset.k),
+    sort: (t) => sortMenu.set(t.dataset.k),
     more: () => { st.more += PAGE; },
-    'ct-sortsheet': () => openSortSheet(),
-    'ct-filtersheet': () => openFilterSheet(),
     preview: (t) => previewFrom(t),
     'item-flip': (t) => {
       const r = B.items.find((x) => String(x.feed_id) === t.dataset.id);
@@ -949,7 +891,6 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
       watchCheck();
     }),
     'hist-open': (t) => toggleHistory(t),
-    'ct-order-dir': (t) => setItemSort(byId('ct-order').value, -Number(t.dataset.dir)),
   };
 
   document.addEventListener('click', (e) => {
@@ -965,8 +906,6 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
       const url = new URL(location.href);
       if (t.value) url.searchParams.set('login', t.value); else url.searchParams.delete('login');
       followHref(null, url.toString());
-    } else if (t.id === 'ct-order') {
-      setItemSort(t.value, t.value === 'score' || t.value === 'added' ? -1 : 1);
     } else if (t.dataset.act === 'item-on') {
       setOn(Number(t.dataset.id), t.checked, t);
     }
@@ -975,16 +914,6 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
   if (q) q.addEventListener('input', () => { st.q = q.value; st.more = PAGE; fill(); });
   if (bar) bar.render();
   watchCheck();
-  MOBILE_MQ.addEventListener('change', () => fill());
-  // Within the desktop arrangement the room changes without the breakpoint moving, and a font
-  // arriving late changes the table's width (dev/changelog/1503): either re-decides the fit.
-  let resizeTimer = null;
-  window.addEventListener('resize', () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (!isPhone()) fill(); }, 120);
-  });
-  if (document.fonts && document.fonts.addEventListener) {
-    document.fonts.addEventListener('loadingdone', () => { if (!isPhone()) fill(); });
-  }
+  initItemSort();
   fill();
 })();
