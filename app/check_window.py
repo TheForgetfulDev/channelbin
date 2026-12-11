@@ -125,20 +125,27 @@ def next_occurrence_start(ct_cfg: dict, job, now_utc: datetime) -> datetime:
     return to_naive_utc(datetime.combine(candidate_date, start_t))
 
 
-def estimate_job_seconds(job, ct_cfg: dict) -> int:
-    """n*duration + (n-1)*wait for testing job's channels, honoring any profile override.
+def estimate_terms(job, ct_cfg: dict) -> dict:
+    """What a check's settings say a run takes and why: {'seconds', 'channels', 'test_seconds',
+    'wait_seconds', 'profile'}, seconds being n*duration + (n-1)*wait over the tests a run makes,
+    honoring any profile override. 'profile' is the profile's name, None for the defaults.
     duplicated from static/js/check-modal.js::ccRunSeconds - the modal needs a live
     estimate without a round trip."""
     from . import check_owner
     from .channel_tester import resolve_health_check_settings
 
     n = check_owner.run_count(job)
-    if not n:
-        return 0
     settings = resolve_health_check_settings(ct_cfg, job.profile)
     duration = settings['test_duration_seconds']
     wait = settings['wait_between_channels_seconds']
-    return n * duration + (n - 1) * wait
+    return {'seconds': n * duration + (n - 1) * wait if n else 0, 'channels': n,
+            'test_seconds': duration, 'wait_seconds': wait,
+            'profile': job.profile.name if job.profile is not None else None}
+
+
+def estimate_job_seconds(job, ct_cfg: dict) -> int:
+    """estimate_terms()' seconds alone."""
+    return estimate_terms(job, ct_cfg)['seconds']
 
 
 def _day_matches(job, day_num: int) -> bool:
@@ -414,6 +421,16 @@ ESTIMATE_KEEP_SECONDS = 600
 _estimates = {}
 
 
+def kept_estimate(job, ct_cfg: dict) -> dict:
+    """estimate_terms() for `job`, kept ESTIMATE_KEEP_SECONDS."""
+    now = datetime.utcnow()
+    kept = _estimates.get(job.id)
+    if kept is None or kept[0] < now:
+        kept = _estimates[job.id] = (now + timedelta(seconds=ESTIMATE_KEEP_SECONDS),
+                                     estimate_terms(job, ct_cfg))
+    return kept[1]
+
+
 def check_seconds(jobs, ct_cfg: dict) -> dict:
     """{job id: (seconds, runs)}: how long a run of each check takes, the average of its last
     successful runs as Jobs shows it (database.get_job_duration_estimates; a run stopped short is
@@ -421,18 +438,10 @@ def check_seconds(jobs, ct_cfg: dict) -> dict:
     an estimate is kept ESTIMATE_KEEP_SECONDS."""
     from .database import get_job_duration_estimates
     averages = get_job_duration_estimates({f'od_job_{j.id}' for j in jobs})
-    now = datetime.utcnow()
     out = {}
     for j in jobs:
         avg, runs = averages.get(f'od_job_{j.id}', (None, 0))
-        if avg:
-            out[j.id] = (int(avg), runs)
-            continue
-        kept = _estimates.get(j.id)
-        if kept is None or kept[0] < now:
-            kept = _estimates[j.id] = (now + timedelta(seconds=ESTIMATE_KEEP_SECONDS),
-                                       estimate_job_seconds(j, ct_cfg))
-        out[j.id] = (kept[1], 0)
+        out[j.id] = (int(avg), runs) if avg else (kept_estimate(j, ct_cfg)['seconds'], 0)
     return out
 
 
@@ -445,7 +454,7 @@ def tonight_plan(ct_cfg: dict, now_utc: datetime, dispatch_next=None, busy_until
     `dispatch_next` is hc_window_dispatch's next run (naive UTC), which sets where its ticks
     fall; without it they fall on the window's start. `busy_until` is when a check running now
     should end. Returns {'start', 'end', 'label', 'checks': [{'job', 'start', 'stop', 'seconds',
-    'runs'}]}."""
+    'runs'}], 'left_over': [the jobs the window closes on before they start, in order]}."""
     start, end = next_occurrence(ct_cfg, now_utc)
     jobs = due_jobs(start)
     seconds = check_seconds(jobs, ct_cfg)
@@ -454,13 +463,15 @@ def tonight_plan(ct_cfg: dict, now_utc: datetime, dispatch_next=None, busy_until
     anchor = dispatch_next or start
     free = max(now_utc, start, busy_until or start)
     checks = []
-    for job in jobs:
+    for n, job in enumerate(jobs):
         # The first tick at or after `free`: ticks fall on anchor + k * tick, k any integer.
         at = anchor + -((anchor - free) // tick) * tick
         if at >= end:
-            break
+            return {'start': start, 'end': end, 'label': format_window_label(ct_cfg),
+                    'checks': checks, 'left_over': jobs[n:]}
         secs, runs = seconds[job.id]
         stop = at + timedelta(seconds=secs)
         checks.append({'job': job, 'start': at, 'stop': stop, 'seconds': secs, 'runs': runs})
         free = stop
-    return {'start': start, 'end': end, 'label': format_window_label(ct_cfg), 'checks': checks}
+    return {'start': start, 'end': end, 'label': format_window_label(ct_cfg), 'checks': checks,
+            'left_over': []}

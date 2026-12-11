@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import queue
+import re
 from datetime import datetime, timedelta
 
 from flask import Blueprint, render_template, Response, stream_with_context, jsonify, url_for
@@ -13,7 +14,6 @@ from sqlalchemy.orm import selectinload
 from .. import db
 from ..database import (
     Recording, Account, EpgSource,
-    REC_STATUS_COMPLETED, REC_STATUS_FAILED, REC_STATUS_ABORTED,
     REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED, REC_STATUS_RETRYING,
     REC_STATUS_CONCATENATING, REC_STATUS_ANALYZING, REC_STATUS_CONVERTING,
     WINDOW_OPEN_STATUSES, ACCOUNT_STATUS_SYNCING,
@@ -26,7 +26,6 @@ from ..accounts import get_sync_progress, next_sync_map, sync_signature
 from .channel_tests import get_active_run_summary, schedule_phrase
 from ..fmt_utils import counted, initials, rec_is_waiting, rec_status_display
 from ..logo_cache import resolve_logo_url
-from ..recording_story import partial_note, stopped_early_note
 
 dashboard_bp = Blueprint('dashboard', __name__)
 log = logging.getLogger(__name__)
@@ -233,26 +232,6 @@ def _analyzing_detail(r):
     return f'{r.name} - {", ".join(analysis_progress_parts(prog))}'
 
 
-# How far back the timeline reaches for recordings that have already finished, so one that
-# stalled and ended a few minutes ago is still on the axis rather than gone from the page the
-# moment it completed (dev/changelog/1270).
-# duplicated from static/js/dashboard.js TL_BACK_HOURS - the server picks the finished rows
-# the axis's back half can show, the browser draws the axis.
-TIMELINE_BACK = timedelta(hours=2)
-FINISHED_STATUSES = (REC_STATUS_COMPLETED, REC_STATUS_FAILED, REC_STATUS_ABORTED)
-
-
-def recently_finished(now):
-    """Recordings that captured something and whose window ended inside TIMELINE_BACK.
-    One query; segments come with them for partial_note()."""
-    return (Recording.query.options(selectinload(Recording.segments))
-            .filter(Recording.status.in_(FINISHED_STATUSES),
-                    Recording.started_at.isnot(None),
-                    Recording.stop_time > now - TIMELINE_BACK,
-                    Recording.start_time < now)
-            .order_by(Recording.start_time).all())
-
-
 # ── Home's three lists of recordings (mockup 92): work in progress only ──────
 # Every status a row can be in is named in exactly one list, so a status added later lands in
 # none until it is placed. A finished, failed or cancelled recording is on Recordings, not here.
@@ -324,22 +303,34 @@ def _big_numbers(live, finishing, coming, now, attention):
     ]
 
 
-# ── DESIGN.md 16.3/16.4: what the timeline is drawn from ────────────────────
+# ── The Timeline (mockup 92): recordings in progress and ChannelBin's own scheduled work ──
 
-def _timeline_payload(recordings, accounts, now, finished=()):
-    """Everything the timeline draws, as one JSON blob on the page (the GUIDE_CONFIG
-    pattern) rather than a second endpoint - it is the same data this render already read.
+#: A job is drawn on the Timeline when the Jobs page's average says a run takes this long or
+#: longer. The short ones that run all through the day (most syncs, the search index, cleanup)
+#: would bury the lane in slivers; Jobs lists every one.
+TIMELINE_JOB_MIN_SECONDS = 60
+# A health check's rows on the job list. The checks are drawn from _check_runs(), the plan the
+# Health check card words, so their job rows are read for the guard and the page alone.
+_CHECK_JOB_ID = re.compile(r'^od_(?:job_retry|job|window)_(\d+)$')
 
-    Times are epoch milliseconds UTC so the client does no timezone arithmetic; the labels
-    on the axis are formatted by the browser in the user's own zone.
 
-    Every job's runtime estimate, and the recording guard the scheduler will apply to it,
-    are `_build_job_list()`'s - the same numbers /jobs shows, so the two pages cannot
-    disagree about how long a job runs or whether it will yield (DESIGN.md 16.3, 16.4). A
-    job with no run history arrives with `est_seconds: None` and draws as an outline with
-    no length, never a number invented to make the bar legible.
+def _timeline_payload(recordings, accounts, now, checks=None, cfg=None):
+    """Everything the Timeline draws, as one JSON blob on the page (the GUIDE_CONFIG pattern)
+    rather than a second endpoint - it is the same data this render already read.
+
+    Times are epoch milliseconds UTC so the client does no timezone arithmetic; the labels on
+    the axis are formatted by the browser in the user's own zone.
+
+    `recordings` are the ones in progress only: a finished, failed or cancelled recording is on
+    Recordings, not here. `checks` is _check_runs()' answer: each health check where it would
+    run and for how long, with what its settings say a run takes beside it. `jobs` are the
+    other scheduled jobs whose Jobs-page average (`_build_job_list()`'s, so the two pages cannot
+    disagree) is TIMELINE_JOB_MIN_SECONDS or more, once per run inside the window, each with
+    the recording guard the scheduler applies to it (DESIGN.md 16.4); a job with no average is
+    left off, never drawn at an invented length.
     """
-    from .jobs import _build_job_list, TIMELINE_HORIZON_HOURS
+    from .jobs import _build_job_list, _check_group_url, _check_guard, TIMELINE_HORIZON_HOURS
+    from ..check_window import kept_estimate
 
     account_color = {a.id: a.color for a in accounts}
 
@@ -352,78 +343,89 @@ def _timeline_payload(recordings, accounts, now, finished=()):
             'id': r.id,
             'name': r.name,
             'status': r.status,
-            'channel': r.channel.name if r.channel else None,
+            # What the row under the card names: the group a recording records, else its channel.
+            'channel': r.group.name if r.group else r.channel.name if r.channel else None,
             'color': account_color.get(r.channel.account_id) if r.channel else None,
             'start': _ms(r.start_time),
             'end': _ms(r.stop_time),
             'url': f'/recordings/{r.id}',
-        })
-    # A finished row says how it went, since its bar no longer carries a live state: a
-    # partial file, stalls, a failure or a cancel each read differently from a clean one.
-    for r in finished:
-        if r.status == REC_STATUS_FAILED:
-            note, trouble = 'Failed - open the recording for why.', True
-        elif r.status == REC_STATUS_ABORTED:
-            note, trouble = 'Cancelled.', False
-        else:
-            partial = partial_note(r)
-            # The user's own Stop is said, and is not trouble (dev/changelog/1287).
-            stopped = stopped_early_note(r)
-            stalls = r.total_stall_count or 0
-            parts = ([f'Partial: {partial}'] if partial else []) + (
-                [stopped] if stopped else []) + (
-                [f'Finished after {counted(stalls, "stall")}.'] if stalls else [])
-            note = ' '.join(parts) or 'Finished cleanly.'
-            trouble = bool(partial or stalls)
-        rows.append({
-            'id': r.id,
-            'name': r.name,
-            'status': r.status,
-            'channel': r.channel.name if r.channel else None,
-            'color': account_color.get(r.channel.account_id) if r.channel else None,
-            'start': _ms(r.started_at or r.start_time),
-            'end': _ms(r.stop_time),
-            'url': f'/recordings/{r.id}',
-            'note': note,
-            'trouble': trouble,
+            'waiting': rec_is_waiting(r.status, r.postprocess_waiting_since),
+            'waiting_on': r.postprocess_waiting_on_name,
+            'stalls': r.total_stall_count or 0,
         })
 
+    check_rows = {}
     jobs = []
     for job in _build_job_list():
+        m = _CHECK_JOB_ID.match(job['id'])
+        if m:
+            check_rows.setdefault(int(m.group(1)), job)
+            continue
         if not job.get('next_run_utc'):
             continue
-        # The recording start/stop jobs are dropped, and ONLY those: they are the same
-        # recordings the lanes above already draw, so keeping them would put every
-        # scheduled capture on the page twice - once as a bar and once as a pip on the
-        # rail beneath it. Everything else is kept by default, so a job type added to
-        # _build_job_list later appears here rather than being silently missing.
+        # The recording start/stop jobs are the recordings the lanes above already draw.
         if job['id'].startswith(('start_', 'active_')):
             continue
-        # One mark per occurrence inside the window, not one per job: a 6-hour sync fires
-        # twice in 12 hours and a recording booked over the second run deferred it with
-        # nothing on the axis saying so (dev/changelog/1354). The later runs are the
-        # trigger's own, listed by _build_job_list for recording-guarded jobs only - the
-        # 5-minute probes would put 144 marks a day on the rail.
+        est = job.get('est_seconds')
+        if not est or est < TIMELINE_JOB_MIN_SECONDS:
+            continue
+        # One bar per occurrence inside the window, not one per job: a 6-hour job fires twice
+        # in 12 hours, and a recording booked over the second run defers it (dev/changelog/1354).
         occurrences = [job['next_run_utc']] + list(job.get('later_runs_utc') or [])
         for n, when in enumerate(occurrences):
+            start = _ms(datetime.fromisoformat(when))
             jobs.append({
                 'id': job['id'],
                 'name': job['display_name'],
-                'start': _ms(datetime.fromisoformat(when)),
+                'start': start,
+                'stop': start + int(est * 1000),
                 # 0 is the next run; a later one says "runs again" in its tooltip.
                 'occurrence': n,
-                'est_seconds': job['est_seconds'],
+                'est_seconds': est,
                 # /jobs' own sentence, so the tooltip and the table word it once.
                 'duration_line': job.get('duration_line'),
-                # None for a job no recording can defer - only those with one are eligible
-                # to be marked (16.4).
+                # None for a job no recording can defer (16.4).
                 'guard': job.get('recording_guard'),
                 'url': '/jobs',
+            })
+
+    work, window = [], None
+    if checks is not None:
+        ct_cfg = (cfg or load_config()).get('channel_testing', {})
+        plan = checks['window']
+        # The window's checks it closes on before they start are said, not silently left off.
+        window = {'start': _ms(plan['start']), 'end': _ms(plan['end']),
+                  'left_over': [j.name for j in plan.get('left_over', [])]}
+        for run in checks['runs']:
+            job = run['job']
+            row = check_rows.get(job.id) or {}
+            terms = kept_estimate(job, ct_cfg)
+            work.append({
+                'id': job.id,
+                'name': job.name,
+                'start': _ms(run['start']),
+                'stop': _ms(run['stop']),
+                'seconds': run['seconds'],
+                # How many runs the length is the average of; 0 while it is the settings'.
+                'runs': run['runs'],
+                'window': run['window'],
+                # A retry runs once, at its own time: the check's schedule is not when it runs.
+                'retry': run['retry'],
+                'schedule': None if run['window'] or run['retry'] else schedule_phrase(job, ct_cfg),
+                'est_seconds': terms['seconds'],
+                'channels': terms['channels'],
+                'test_seconds': terms['test_seconds'],
+                'wait_seconds': terms['wait_seconds'],
+                'profile': terms['profile'],
+                'guard': row.get('recording_guard') or _check_guard(ct_cfg, job),
+                'url': row.get('edit_url') or _check_group_url(job),
             })
 
     return {
         'now': _ms(now),
         'recordings': rows,
+        'checks': work,
+        'window': window,
         'jobs': jobs,
         # The axis's forward reach, so the client draws the window the occurrences above
         # were listed for rather than a constant of its own.
@@ -535,14 +537,14 @@ def _check_runs(cfg, now, health_check) -> dict:
     check_window.tonight_plan() (the dispatcher's order and ticks) and every other scheduled
     check at its own time, each as long as check_window.check_seconds() says. Read from the
     scheduler's registered jobs, never a second schedule of its own. {'window': the plan's
-    start, end and label, 'runs': [{'job', 'start', 'stop', 'seconds', 'runs', 'window'}] by
-    start}."""
-    import re
+    start, end, label and left_over, 'runs': [{'job', 'start', 'stop', 'seconds', 'runs',
+    'window', 'retry'}] by start}. A check put off past a recording has a one-off retry before
+    its usual time; the earlier of the two is its next run, and `retry` says which it is."""
     from ..check_window import check_seconds, tonight_plan
     from ..database import OnDemandTestJob, OD_JOB_STATUS_SCHEDULED
     ct_cfg = cfg.get('channel_testing', {})
     from ..scheduler import get_scheduler, scheduler_is_live
-    dispatch_next, timed = None, {}
+    dispatch_next, timed, retry = None, {}, set()
     try:
         scheduler = get_scheduler()
         if scheduler and scheduler_is_live():
@@ -551,16 +553,20 @@ def _check_runs(cfg, now, health_check) -> dict:
                     continue
                 if job.id == 'hc_window_dispatch':
                     dispatch_next = to_naive_utc(job.next_run_time)
-                m = re.match(r'^od_job_(?:retry_)?(\d+)$', job.id)
+                m = re.match(r'^od_job_(retry_)?(\d+)$', job.id)
                 if m:
-                    at = to_naive_utc(job.next_run_time)
-                    timed[int(m.group(1))] = min(at, timed.get(int(m.group(1)), at))
+                    at, jid = to_naive_utc(job.next_run_time), int(m.group(2))
+                    if jid not in timed or at < timed[jid]:
+                        timed[jid] = at
+                        retry.discard(jid)
+                        if m.group(1):
+                            retry.add(jid)
     except Exception as exc:                              # noqa: BLE001 - logged; the card says less
         log.warning('Home could not read the scheduler for the next health checks: %s', exc)
     busy = (now + timedelta(seconds=health_check['eta_seconds'])
             if health_check and health_check.get('eta_seconds') else None)
     plan = tonight_plan(ct_cfg, now, dispatch_next=dispatch_next, busy_until=busy)
-    runs = [dict(c, window=True) for c in plan['checks']]
+    runs = [dict(c, window=True, retry=False) for c in plan['checks']]
     jobs = (OnDemandTestJob.query.filter(OnDemandTestJob.id.in_(list(timed)),
                                          OnDemandTestJob.status == OD_JOB_STATUS_SCHEDULED).all()
             if timed else [])
@@ -569,7 +575,7 @@ def _check_runs(cfg, now, health_check) -> dict:
         secs, n = seconds[job.id]
         at = timed[job.id]
         runs.append({'job': job, 'start': at, 'stop': at + timedelta(seconds=secs),
-                     'seconds': secs, 'runs': n, 'window': False})
+                     'seconds': secs, 'runs': n, 'window': False, 'retry': job.id in retry})
     runs.sort(key=lambda r: r['start'])
     return {'window': plan, 'runs': runs}
 
@@ -600,6 +606,9 @@ def _next_check_words(checks, now, guide_check) -> str:
     rest = [r['job'].name for r in runs[1:] if r['window']]
     if rest:
         words += f' Then {join_labels(rest)}, in the health check window, {checks["window"]["label"]}.'
+    left = [j.name for j in checks['window'].get('left_over') or []]
+    if left:
+        words += f' The window closes before {join_labels(left)} can start.'
     return words
 
 
@@ -630,7 +639,6 @@ def dashboard():
         Recording.status.in_(DASHBOARD_REC_STATUSES)
     ).order_by(Recording.start_time).all()
     accounts = Account.query.order_by(Account.created_at).all()
-    finished = recently_finished(datetime.utcnow())
     # The account rows' health line: the same numbers and macros /accounts draws, so the two
     # pages cannot disagree about an account's health. Rows only - the windowed Usage section
     # stays on /accounts (dev/changelog/1063). This commits nothing, so it does not have to run
@@ -715,7 +723,7 @@ def dashboard():
         setup=setup,
         bg_health_kind=BG_KIND_HEALTH_CHECK,
         big_numbers=_big_numbers(live, finishing, coming, now, attention),
-        timeline=_timeline_payload(active, accounts, now, finished),
+        timeline=_timeline_payload(active, accounts, now, checks, cfg),
     )
 
 

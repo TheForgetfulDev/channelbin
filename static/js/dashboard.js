@@ -253,18 +253,12 @@ const HOUR = 60 * MIN;
 // Two hours back and twelve forward, the SAME window at both breakpoints. Back: far
 // enough that a capture which finished recently and is still converting is ON the
 // axis rather than missing from it - that row is on this page, so an axis that
-// cannot show it is lying by omission. Forward: far enough that every recurring job
-// the app schedules lands on it. The two surfaces differ only in how much is on
-// screen at once, which is the thing that actually differs between a phone and a
-// monitor (16.3).
+// cannot show it is lying by omission. Forward: far enough that tonight's health check
+// window and the next morning's recordings land on it. The two surfaces differ only in
+// how much is on screen at once, which is the thing that actually differs between a
+// phone and a monitor (16.3).
 const TL_BACK_HOURS = 2;
 const TL_FWD_HOURS = 12;
-
-// A job is drawn as a LENGTH when its estimated runtime is wide enough to read and
-// as a POINT when it is not - never inflated to a legible bar that lies about its
-// duration. In pixels rather than percent because with a scroller the window's width
-// is no longer what decides legibility; the scale is.
-const JOB_BAR_MIN_PX = 14;
 
 const TL = {
   data: null, start: 0, end: 0, width: 0, pxPerMin: 0,
@@ -291,43 +285,38 @@ const tlPx = t => (t - TL.start) / MIN * TL.pxPerMin;
 // BROWSER's timezone - five hours off from the guide-derived widgets on this same page for
 // anyone whose machine disagreed with the setting (dev/docs/BUGS.md 2026-08-14).
 const fmtClock = ms => fmtTimeTz(new Date(ms));
-
-function fmtUntil(ms) {
-  const d = ms - Date.now();
-  if (d <= 0) return 'now';
-  return `in ${fmtDur(d / 1000, false)}`;
+const tlDur = ms => fmtDur(Math.max(0, ms) / 1000, false);
+// Against the axis's own clock, which is the server's, like every time it draws.
+function tlRel(ms) {
+  const d = ms - TL.data.now;
+  if (Math.abs(d) < MIN) return 'now';
+  return d > 0 ? `in ${tlDur(d)}` : `${tlDur(-d)} ago`;
 }
 
 // A recording is drawn where it was RECORDED, not where it is converting: that is the
 // slot it occupied on the schedule.
 const recWindow = r => [r.start, r.end];
-// A job's window is its start plus its ESTIMATED runtime, so a job with no history
-// has a zero-length one. Never widened to a minimum here - the minimum is a drawing
-// concern and belongs in jobMark(), not in the arithmetic that decides whether this
-// job actually collides with a recording.
-const jobWindow = j => [j.start, j.start + (j.est_seconds || 0) * 1000];
 
-/* Why a job is worth flagging, as prose, or null.
+/* Why a health check or a job is worth flagging, as prose, or null.
 
    16.4: the timeline exists to surface a decision the app already makes in the dark.
    The scheduler defers a scheduled account sync or health check when a recording is
    capturing at fire time, or when one starts within the job's lead time - and the user
-   learns this afterwards, if at all. `job.guard` is that rule as _build_job_list() reads
+   learns this afterwards, if at all. `work.guard` is that rule as _build_job_list() reads
    it from config (routes/jobs.py::_recording_guard): which kind of job it is, whether the
    capturing guard applies, and the lead time in minutes (0 = off). The wording mirrors
    accounts.py's sync_conflicts, which already names the conflict AND its consequence.
 
    "Deferred", not "skipped": since dev/changelog/941 the occurrence is not dropped - the
-   scheduler queues one retry at the first gap long enough to finish the job in, which
-   appears on this same timeline as its own retry mark. A tooltip that still threatened
-   a skip would describe a behavior the backend no longer has. */
-function jobClash(job, recs) {
-  const g = job.guard;
-  // Only a job that has not fired yet. Both guards are evaluated by the scheduler AT
+   scheduler queues one retry at the first gap long enough to finish the job in. A tooltip
+   that still threatened a skip would describe a behavior the backend no longer has. */
+function jobClash(work, recs) {
+  const g = work.guard;
+  // Only work that has not started yet. Both guards are evaluated by the scheduler AT
   // FIRE TIME, so a run already under way cannot be deferred by them - saying otherwise
   // would put a warning on the axis that the code behind it would never produce.
-  if (!g || job.start <= TL.data.now) return null;
-  const [js] = jobWindow(job);
+  if (!g || work.start <= TL.data.now) return null;
+  const js = work.start;
   const REC = statusVocab('REC_STATUS');
   const retry = `It retries at the first gap long enough to finish in.`;
   for (const r of recs) {
@@ -356,9 +345,9 @@ function jobClash(job, recs) {
   return null;
 }
 
-// Every status the timeline can be handed, named explicitly. A trailing `: 'converting'`
-// used to absorb whatever was left, so PAUSED and RETRYING drew as blue conversion bars
-// the moment they reached this lane (dev/changelog/663). An unmapped status falls to
+// Every status the timeline can be handed, named explicitly: the ones Home lists, which are
+// work in progress only. A trailing `: 'converting'` once absorbed whatever was left, so PAUSED
+// and RETRYING drew as blue conversion bars (dev/changelog/663). An unmapped status falls to
 // `unknown`, which is visibly not any real state rather than impersonating one.
 const TL_BAR_CLASS = {
   IN_PROGRESS: 'live',
@@ -368,62 +357,125 @@ const TL_BAR_CLASS = {
   ANALYZING: 'converting',
   CONVERTING: 'converting',
   SCHEDULED: 'scheduled',
-  // Finished rows reach the axis's back half so a recording that just ended is not simply
-  // gone (dev/changelog/1270). A finished row that had trouble adds `trouble` (tlBar).
-  COMPLETED: 'done',
-  FAILED: 'failed',
-  ABORTED: 'done',
 };
+// What a bar's tooltip calls each of them, the same set named again.
+const TL_STATE_WORDS = {
+  IN_PROGRESS: 'Recording now',
+  PAUSED: 'Paused',
+  RETRYING: 'Retrying',
+  CONCATENATING: 'Finishing: joining its segments',
+  ANALYZING: 'Finishing: checking the file',
+  CONVERTING: 'Finishing: converting',
+  SCHEDULED: 'Scheduled',
+};
+
+// The copy: what it is, where and in what state, when (and how far off), then why.
+function recTip(r) {
+  const REC = statusVocab('REC_STATUS');
+  const [s, e] = recWindow(r);
+  const capturing = [REC.IN_PROGRESS, REC.RETRYING, REC.PAUSED].includes(r.status);
+  const state = r.waiting
+    ? `Finishing: waiting for ${r.waiting_on ? `"${r.waiting_on}"` : 'a recording'} to end`
+    : (TL_STATE_WORDS[r.status] || r.status);
+  const when = r.status === REC.SCHEDULED ? `${fmtClock(s)} to ${fmtClock(e)} (starts ${tlRel(s)})`
+    : capturing ? `${fmtClock(s)} to ${fmtClock(e)} (ends ${tlRel(e)})`
+      : `${fmtClock(s)} to ${fmtClock(e)}`;
+  const why = capturing && r.stalls ? `Stalled ${counted(r.stalls, 'time')} so far.` : '';
+  return [r.name, r.channel ? `${state} on ${r.channel}` : state, when, why].filter(Boolean).join('\n');
+}
+
+function tlSpan(s, e) {
+  const l = Math.max(0, tlPx(s));
+  const rt = Math.min(TL.width, tlPx(e));
+  return { l, w: Math.max(0, rt - l), clip: (tlPx(s) < 0 ? ' clip-l' : '') + (tlPx(e) > TL.width ? ' clip-r' : '') };
+}
 
 function tlBar(r, now) {
   const [s, e] = recWindow(r);
-  const l = Math.max(0, tlPx(s));
-  const rt = Math.min(TL.width, tlPx(e));
-  const cls = (TL_BAR_CLASS[r.status] || 'unknown') + (r.trouble ? ' trouble' : '');
+  const { l, w, clip } = tlSpan(s, e);
   // The fill is the captured share of THIS bar, so it is a percentage of the bar's own
   // visible width, not of the window.
   let fill = '';
-  if (r.status === statusVocab('REC_STATUS').IN_PROGRESS && e > s && rt > l) {
+  if (r.status === statusVocab('REC_STATUS').IN_PROGRESS && e > s && w > 0) {
     const done = (now - s) / (e - s) * 100;
-    const visible = (rt - l) / (tlPx(e) - tlPx(s));
+    const visible = w / (tlPx(e) - tlPx(s));
     fill = `<span class="tl-fill" style="width:${Math.max(0, Math.min(100, done / visible)).toFixed(2)}%"></span>`;
   }
-  const clip = (tlPx(s) < 0 ? ' clip-l' : '') + (tlPx(e) > TL.width ? ' clip-r' : '');
-  const tip = `${r.name}\n${r.channel || ''}\n${fmtClock(s)} - ${fmtClock(e)}${r.note ? `\n${r.note}` : ''}`;
-  return `<div class="tl-bar ${cls}${clip}" style="left:${l.toFixed(1)}px;width:${(rt - l).toFixed(1)}px"
-    data-id="${r.id}" data-tip="${escHtml(tip)}" data-sheet="rec">${fill}
+  return `<div class="tl-bar ${TL_BAR_CLASS[r.status] || 'unknown'}${clip}" style="left:${l.toFixed(1)}px;width:${w.toFixed(1)}px"
+    data-id="${r.id}" data-tip="${escHtml(recTip(r))}" data-sheet="rec" data-href="${escHtml(r.url)}">${fill}
     <span class="tl-name">${escHtml(r.name)}</span>
     <span class="tl-ch">${escHtml(r.channel || '')}</span></div>`;
 }
 
-// The server's sentence (routes/jobs.py, the one /jobs shows), so the two pages word an
-// estimate - or its absence - identically. None for a job with no history tracked at all.
-const jobDurationLine = j => j.duration_line || null;
+const tlWindowWords = w => `${fmtClock(w.start)} to ${fmtClock(w.end)}`;
 
-function jobMark(j, clash) {
-  const [s, e] = jobWindow(j);
-  const l = tlPx(s);
-  const w = Math.min(TL.width, tlPx(e)) - Math.max(0, l);
-  const bar = w >= JOB_BAR_MIN_PX;
-  const cls = ['tl-job', bar ? 'bar' : '', clash ? 'clash' : '', !j.est_seconds ? 'unknown' : '']
-    .filter(Boolean).join(' ');
-  const pos = bar
-    ? `left:${Math.max(0, l).toFixed(1)}px;width:${w.toFixed(1)}px`
-    : `left:${Math.max(0, Math.min(TL.width, l)).toFixed(1)}px`;
-  // The first mark is the job's next run; a later occurrence inside the window says so,
-  // since the same job is on the rail more than once (dev/changelog/1354).
-  const when = j.occurrence ? 'Runs again' : 'Next run';
-  const tip = [j.name, `${when} ${fmtClock(s)} (${fmtUntil(s)})`, jobDurationLine(j), clash]
-    .filter(Boolean).join('\n');
-  return `<span class="${cls}" style="${pos}" data-job="${escHtml(j.id)}"
-    data-tip="${escHtml(tip)}" data-sheet="job"><i></i></span>`;
+// A check's copy: what it is, when, how long and from what, its settings, and why it moves.
+function checkTip(c, clash) {
+  const win = TL.data.window;
+  const each = `${counted(c.channels, 'channel')}, ${c.test_seconds} s each and `
+    + `${c.wait_seconds} s between${c.profile ? ` (${c.profile})` : ''}`;
+  const sched = c.retry ? `Put off past a recording, it runs once at ${fmtClock(c.start)}`
+    : c.schedule ? c.schedule[0].toUpperCase() + c.schedule.slice(1) : `At ${fmtClock(c.start)}`;
+  const length = !c.channels && !c.runs ? 'It has no channels to test, so it ends as it starts.'
+    : c.runs ? `About ${tlDur(c.seconds * 1000)}, the average of its last ${counted(c.runs, 'run')}`
+      : `About ${tlDur(c.est_seconds * 1000)} by its settings: ${each}`;
+  return [c.name,
+    c.window ? `Tonight, about ${fmtClock(c.start)} to ${fmtClock(c.stop)}, in the health check window (${tlWindowWords(win)})`
+      : `${sched}, until about ${fmtClock(c.stop)}`,
+    length,
+    c.runs ? `Its settings say about ${tlDur(c.est_seconds * 1000)}: ${each}`
+      : c.channels ? 'It has not run yet. Once it has, its bar is as long as its runs take.' : '',
+    c.window ? 'Window checks run one at a time, so its start moves with the ones before it.' : '',
+    clash].filter(Boolean).join('\n');
 }
 
-// A job is the app's own work, which an install with nothing recorded still has - the count
-// line read as something the user had set up (dev/changelog/1292).
-const TL_COUNT_TIP = 'A job is ChannelBin\'s own scheduled work: account syncs, backups, '
-  + 'health checks and cleanup. They run whether or not anything is being recorded.\n'
-  + 'Jobs lists every one and when it runs next.';
+function jobTip(j, clash) {
+  // The first bar is the job's next run; a later one says so, since the same job is in the
+  // lane more than once (dev/changelog/1354). The duration is /jobs' own sentence.
+  const when = j.occurrence ? 'Runs again' : 'Next run';
+  return [j.name, `${when} at ${fmtClock(j.start)} (${tlRel(j.start)})`, j.duration_line, clash]
+    .filter(Boolean).join('\n');
+}
+
+function workBar(x, clash) {
+  const { l, w, clip } = tlSpan(x.start, x.stop);
+  const pos = `left:${l.toFixed(1)}px;width:${w.toFixed(1)}px`;
+  const warn = clash ? ' clash' : '';
+  if (x.kind === 'check') {
+    return `<div class="tl-bar check est${x.runs ? '' : ' bysettings'}${warn}${clip}" style="${pos}"
+      data-tip="${escHtml(checkTip(x, clash))}" data-sheet="check" data-href="${escHtml(x.url)}">
+      <span class="tl-name">${escHtml(x.name.replace(/ - health check$/, ''))}</span>
+      <span class="tl-ch">${escHtml(counted(x.channels, 'channel'))}</span></div>`;
+  }
+  return `<div class="tl-bar jobbar${warn}${clip}" style="${pos}"
+    data-tip="${escHtml(jobTip(x, clash))}" data-sheet="job" data-href="${escHtml(x.url)}">
+    <span class="tl-name">${escHtml(x.name)}</span></div>`;
+}
+
+// Greedy lane packing. Two things that overlap in time land in different lanes, which is the
+// whole point - an overlap is a real thing to see. A span is packed at least as wide as a short
+// bar draws, so two zero-length checks at one time do not land on one spot.
+const TL_BAR_MIN_MS = 5 * MIN;
+function tlPack(items, span) {
+  const wide = x => { const [s, e] = span(x); return [s, Math.max(e, s + TL_BAR_MIN_MS)]; };
+  const lanes = [];
+  items.slice().sort((a, b) => span(a)[0] - span(b)[0]).forEach(x => {
+    const [s, e] = wide(x);
+    let lane = lanes.find(L => L.every(o => { const [os, oe] = wide(o); return oe <= s || os >= e; }));
+    if (!lane) { lane = []; lanes.push(lane); }
+    lane.push(x);
+  });
+  return lanes;
+}
+
+const TL_COUNT_TIP = 'Of ChannelBin\'s own work, the health checks and the jobs that take a minute '
+  + 'or more are drawn, each as long as it usually runs. The short ones that run all through the '
+  + 'day (most account syncs, the search index, cleanup) are not.\n'
+  + 'Recordings that have finished or failed are on the Recordings page.\n'
+  + 'System, Jobs lists every job and when it runs next.';
+
+const TL_WINDOW_TIP = 'Scheduled checks run inside it, one at a time. A check still running when '
+  + 'it closes is stopped, and an alert names what was left over.';
 
 function renderTimeline() {
   const host = document.getElementById('tl');
@@ -437,55 +489,56 @@ function renderTimeline() {
   TL.width = Math.round((TL.end - TL.start) / MIN * TL.pxPerMin);
 
   // The timeline reads its data DIRECTLY, never through the section-visibility set:
-  // hiding the Upcoming rows must not empty the axis (16.6).
+  // hiding the Recordings card must not empty the axis (16.6).
   const recs = TL.data.recordings;
   const inWin = recs.filter(r => { const [s, e] = recWindow(r); return e > TL.start && s < TL.end; });
-  const jobsIn = TL.data.jobs.filter(j => {
-    const [s, e] = jobWindow(j);
-    return e >= TL.start && s <= TL.end;
-  });
-  // Split by side, so the count line can say "later" rather than an "outside it" that left a
-  // reader asking where (dev/changelog/1292).
-  const later = recs.filter(r => recWindow(r)[0] >= TL.end).length
-    + TL.data.jobs.filter(j => jobWindow(j)[0] > TL.end).length;
-  const earlier = (recs.length - inWin.length) + (TL.data.jobs.length - jobsIn.length) - later;
+  const workIn = x => x.stop > TL.start && x.start < TL.end;
+  const checks = (TL.data.checks || []).map(c => ({ ...c, kind: 'check' })).filter(workIn);
+  const jobs = (TL.data.jobs || []).map(j => ({ ...j, kind: 'job' })).filter(workIn);
+  const later = recs.filter(r => recWindow(r)[0] >= TL.end).length;
 
-  // Greedy lane packing. Two recordings that overlap in time land in different lanes,
-  // which is the whole point - an overlap is a real thing to see.
-  const lanes = [];
-  inWin.slice().sort((a, b) => a.start - b.start).forEach(r => {
-    const [s, e] = recWindow(r);
-    let lane = lanes.find(L => L.every(o => { const [os, oe] = recWindow(o); return oe <= s || os >= e; }));
-    if (!lane) { lane = []; lanes.push(lane); }
-    lane.push(r);
-  });
-
-  // One label per hour, all of them. A label centred within half its own width of an
-  // end of the track would hang off it and be unreachable at either extreme of the
-  // scroll, so those anchor to the edge instead - placement, not suppression.
+  // One label per hour. A label within half its own width of an end of the track would hang
+  // off it, so those anchor to the edge instead; the one under the NOW line would be crossed
+  // by it, so that one is left off and its grid line stays.
   const ticks = [];
   const grid = [];
+  const nowPx = tlPx(now);
   const first = new Date(TL.start);
   first.setMinutes(0, 0, 0);
   for (let t = first.getTime() + HOUR; t < TL.end; t += HOUR) {
     const px = tlPx(t);
     grid.push(`<i style="left:${px.toFixed(1)}px"></i>`);
+    if (Math.abs(px - nowPx) < 30) continue;
     const anchor = px < 30 ? ' first' : px > TL.width - 30 ? ' last' : '';
     ticks.push(`<span class="tl-tick${anchor}" style="left:${px.toFixed(1)}px">${escHtml(fmtClock(t))}</span>`);
   }
 
-  const clashes = jobsIn.map(j => jobClash(j, inWin));
-  const nClash = clashes.filter(Boolean).length;
-  const laneHtml = lanes.map(L => `<div class="tl-lane">${L.map(r => tlBar(r, now)).join('')}</div>`).join('')
+  const laneHtml = tlPack(inWin, recWindow).map(L => `<div class="tl-lane">${L.map(r => tlBar(r, now)).join('')}</div>`).join('')
     || '<div class="tl-lane"></div>';
-  // One rail, not lanes: jobs are points at this scale, so packing them into lanes
-  // would buy nothing and cost the eye a second row height to scan.
-  const railHtml = jobsIn.length
-    ? `<div class="tl-rail">${jobsIn.map((j, i) => jobMark(j, clashes[i])).join('')}</div>` : '';
-  const nowLeft = tlPx(now).toFixed(1);
-  const REC = statusVocab('REC_STATUS');
-  const counts = `${inWin.length} recording${inWin.length === 1 ? '' : 's'}, `
-               + `${jobsIn.length} job${jobsIn.length === 1 ? '' : 's'}`;
+  // The work lane: the health check window as a shaded span with its name in the lane's
+  // margin, and the checks and long jobs as bars on the same axis, packed into as many rows
+  // as their overlaps need.
+  const win = TL.data.window;
+  const winHtml = win && win.end > TL.start && win.start < TL.end
+    ? (() => {
+      const { l, w } = tlSpan(win.start, win.end);
+      const over = win.left_over && win.left_over.length
+        ? `\nIt closes before ${joinLabels(win.left_over)} can start, so ${win.left_over.length === 1 ? 'that one waits' : 'those wait'} for the next one.` : '';
+      return `<span class="tl-window" style="left:${l.toFixed(1)}px;width:${w.toFixed(1)}px"
+        data-tip="${escHtml(`The health check window, ${tlWindowWords(win)}.\n${TL_WINDOW_TIP}${over}`)}"><span class="tl-window-l">Health check window</span></span>`;
+    })() : '';
+  const work = tlPack([...checks, ...jobs], x => [x.start, x.stop]);
+  let nClash = 0;
+  const workLanes = (work.length ? work : [[]]).map(L => `<div class="tl-lane tl-wlane">${L.map(x => {
+    const clash = jobClash(x, inWin);
+    if (clash) nClash += 1;
+    return workBar(x, clash);
+  }).join('')}</div>`).join('');
+  const nowLeft = nowPx.toFixed(1);
+  const counts = `${counted(inWin.length, 'recording')}, ${counted(checks.length, 'health check')}`
+    + `${jobs.length ? `, ${counted(jobs.length, 'other job')}` : ''}`;
+  // A window check the window closes on is in no bar, so the line says it is missing.
+  const leftOver = (win && win.left_over) || [];
 
   // The axis row and the bars live inside ONE scroller, not two synced ones (16.3):
   // the guide needs two because its hour bar is sticky under a header; nothing here
@@ -500,7 +553,7 @@ function renderTimeline() {
           <div class="tl-grid">${grid.join('')}</div>
           <span class="tl-now" style="left:${nowLeft}px"></span>
           ${laneHtml}
-          ${railHtml}
+          <div class="tl-work">${winHtml}${workLanes}</div>
         </div>
       </div>
     </div>
@@ -509,14 +562,12 @@ function renderTimeline() {
       <span class="tl-key"><i class="live"></i>Recording</span>
       <span class="tl-key"><i class="converting"></i>Finishing</span>
       <span class="tl-key"><i class="scheduled"></i>Scheduled</span>
-      <span class="tl-key"><i class="done"></i>Finished</span>
-      ${inWin.some(r => r.trouble && r.status !== REC.FAILED)
-        ? '<span class="tl-key"><i class="trouble"></i>Finished with trouble</span>' : ''}
-      ${inWin.some(r => r.status === REC.FAILED) ? '<span class="tl-key"><i class="failed"></i>Failed</span>' : ''}
-      <span class="tl-key"><i class="job"></i>Job</span>
-      ${nClash ? '<span class="tl-key clash"><i class="jobclash"></i>Job that will be deferred</span>' : ''}
-      <span class="tl-off" data-tip="${escHtml(TL_COUNT_TIP)}">${escHtml(counts)} in this window${
-        later ? `, ${later} more later` : ''}${earlier ? `, ${earlier} earlier` : ''}</span>
+      <span class="tl-key"><i class="check"></i>Health check</span>
+      ${jobs.length ? '<span class="tl-key"><i class="jobbar"></i>Other job</span>' : ''}
+      ${nClash ? '<span class="tl-key clash"><i class="jobclash"></i>Will be deferred</span>' : ''}
+      <span class="tl-off tip-plain" data-tip="${escHtml(TL_COUNT_TIP)}">${escHtml(counts)} in this window${
+        later ? `, ${later} more later` : ''}${leftOver.length
+        ? `, ${escHtml(counted(leftOver.length, 'health check'))} the window closes on` : ''}</span>
     </div>`;
 
   wireScroller();
@@ -580,20 +631,20 @@ function startTimelineClock() {
 }
 
 /* A phone has no hover, so the desktop tooltip is not a design (16.5 item 1).
-   Tapping a bar or a job marker opens a bottom sheet carrying exactly what the
-   tooltip carries. The sheet is free: .modal-panel already becomes one at ≤960px,
+   Tapping a bar opens a bottom sheet carrying exactly what the tooltip carries, its Open
+   naming what it opens. The sheet is free: .modal-panel already becomes one at ≤960px,
    so this is buildModal(), not a second component. On desktop the hover tooltip
    already carries that same detail, so a click there goes straight to the item
    instead of showing a sheet only to make the reader tap Open a second time. */
-const sheetHref = el => (el.dataset.sheet === 'rec' ? `/recordings/${el.dataset.id}` : '/jobs');
+const TL_OPEN_LABEL = { rec: 'Open recording', check: 'Open the check', job: 'Open Jobs' };
 bindNavClicks(document, e => {
-  const el = e.target.closest('[data-sheet]');
-  return el && !isPhone() ? sheetHref(el) : null;
+  const el = e.target.closest('#tl [data-sheet]');
+  return el && !isPhone() ? el.dataset.href : null;
 });
 document.addEventListener('click', e => {
-  const el = e.target.closest('[data-sheet]');
+  const el = e.target.closest('#tl [data-sheet]');
   if (!el || !isPhone()) return;
-  const href = sheetHref(el);
+  const href = el.dataset.href;
   const lines = (el.getAttribute('data-tip') || '').split('\n').filter(Boolean);
   if (!lines.length) return;
   buildModal({
@@ -601,7 +652,7 @@ document.addEventListener('click', e => {
     body: lines.slice(1).map(l => `<p class="page-intro">${escHtml(l)}</p>`).join(''),
     footer: [
       { label: 'Close', class: 'btn' },
-      { label: 'Open', class: 'btn btn-primary', onClick: () => { location.href = href; return false; } },  // nav-ok: the phone sheet's Open button, a tap
+      { label: TL_OPEN_LABEL[el.dataset.sheet], class: 'btn btn-primary', onClick: () => { location.href = href; return false; } },  // nav-ok: the phone sheet's Open button, a tap
     ],
   });
 });

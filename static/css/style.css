@@ -3592,11 +3592,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 /* Window still open, nothing capturing inside it: PAUSED and RETRYING (TL_BAR_CLASS in
    dashboard.js). Amber, matching this state's colour everywhere else in the app. */
 .tl-bar.stalled    { background: var(--warn-soft); border-color: var(--warn); }
-/* Finished rows (dev/changelog/1270): green when clean, amber when the file came out
-   partial or stalled, red when the recording failed. */
-.tl-bar.done       { background: var(--ok-soft); border-color: var(--ok); }
-.tl-bar.done.trouble { background: var(--warn-soft); border-color: var(--warn); }
-.tl-bar.failed     { background: var(--bad-soft); border-color: var(--bad); }
 /* A status TL_BAR_CLASS does not name. Deliberately unlike every real state - a bar that
    silently borrowed one of their colours is the defect this replaced. */
 .tl-bar.unknown    { background: var(--bg3); border-style: dashed; border-color: var(--text-faint); }
@@ -3619,36 +3614,28 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .tl-key i.live { background: var(--bad-soft); border-color: var(--live); }
 .tl-key i.converting { background: var(--accent-soft); border-color: var(--accent); }
 .tl-key i.scheduled { background: var(--bg2); }
-.tl-key i.done { background: var(--ok-soft); border-color: var(--ok); }
-.tl-key i.trouble { background: var(--warn-soft); border-color: var(--warn); }
-.tl-key i.failed { background: var(--bad-soft); border-color: var(--bad); }
-.tl-key i.job { background: var(--accent); border-color: var(--accent); transform: rotate(45deg) scale(.8); }
-.tl-key i.jobclash { background: var(--warn-soft); border-color: var(--warn); transform: rotate(45deg) scale(.8); }
+.tl-key i.check { background: var(--tile-teal); border-color: var(--tile-teal-fg); }
+.tl-key i.jobbar { background: var(--bg2); border-color: var(--text-muted); }
+.tl-key i.jobclash { background: var(--warn-soft); border-color: var(--warn); }
 .tl-key.clash { color: var(--warn); }
 .tl-off { margin-left: auto; color: var(--text-faint); }
 
-/* The jobs rail: its own rail under the recording lanes rather than another lane,
-   because a job is a point at this scale and lane-packing points buys nothing.
-   Separated by a rule so it reads as a different KIND of thing. */
-.tl-rail { position: relative; height: 22px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border-soft); }
-/* The hit target is the whole 22px span; the diamond inside it is 9px. A 9px click
-   target would be unusable, and the tooltip is the entire point of drawing a job
-   this small. */
-.tl-job { position: absolute; top: 8px; bottom: 0; width: 16px; margin-left: -8px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
-.tl-job i { width: 9px; height: 9px; transform: rotate(45deg); border-radius: 1px; background: var(--accent); border: 1px solid var(--accent); }
-.tl-job:hover i { filter: brightness(1.3); }
-/* No running or finished state: a job under way is the nav chip's and the Dashboard's
-   activity section's to show, and a rail that drew it too would be a second updater for
-   one fact (dev/changelog/1354). */
-/* An estimate the app does not have is drawn as an OUTLINE, never as a length.
-   Guessing a width here would put a number on the axis that nothing backs (16.3). */
-.tl-job.unknown i { background: transparent; border-style: dotted; border-color: var(--text-muted); }
-.tl-job.clash i { background: var(--warn-soft); border-color: var(--warn); }
-/* Wide enough to read: drawn as a real bar on the same axis as the recordings
-   above it, so its length means what theirs does. */
-.tl-job.bar { width: auto; margin-left: 0; justify-content: flex-start; border-radius: var(--radius-sm); background: var(--accent-soft); border: 1px solid var(--accent); min-width: 4px; }
-.tl-job.bar i { display: none; }
-.tl-job.bar.clash { background: var(--warn-soft); border-color: var(--warn); }
+/* The work lane, under the recordings and set apart by a rule, since a check is a different
+   KIND of thing (mockup 92). The health check window is a shaded span with its name in the
+   lane's top margin, so no bar covers it; each check and each job that runs a minute or more
+   is a bar on the same axis, so its length means what a recording's does. A check's dotted
+   end says its length is an estimate, its dashed edge that the estimate is its settings'
+   until it has run; a job is drawn only once Jobs has an average for it. */
+.tl-work { position: relative; margin-top: 8px; padding-top: 20px; border-top: 1px dashed var(--border-soft); }
+.tl-wlane { height: 28px; }
+.tl-window { position: absolute; top: 0; bottom: 0; z-index: 1; background: var(--tile-teal); border-left: 1px dashed var(--tile-teal-fg); border-right: 1px dashed var(--tile-teal-fg); }
+.tl-window-l { position: absolute; top: 3px; left: 6px; font-size: var(--fs-2xs); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--tile-teal-fg); white-space: nowrap; }
+.tl-bar.check { background: var(--tile-teal); border-color: var(--tile-teal-fg); }
+.tl-bar.est { border-right-style: dotted; border-right-width: 2px; }
+.tl-bar.check.bysettings { border-style: dashed; }
+.tl-bar.jobbar { background: var(--bg2); border-color: var(--text-muted); }
+/* A check or a job a recording will defer (jobClash in dashboard.js). */
+.tl-bar.clash { background: var(--warn-soft); border-color: var(--warn); }
 
 /* ── Mobile (16.5) ───────────────────────────────────────────────────
    ONE markup, restyled - not a second set of elements. The desktop row's own
@@ -3673,6 +3660,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
      the one saying WHICH recording. The channel is in the tap sheet. */
   .tl-bar .tl-ch { display: none; }
   .tl-lane { height: 34px; }
+  .tl-wlane { height: 26px; }
 }
 
 /* ══ Accounts list (DESIGN.md §17.1/§17.2/§17.5) ══════════════════════════════

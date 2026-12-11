@@ -131,7 +131,7 @@
     <ul>
       <li><strong>Needs attention</strong> counts the alerts you have not read and the Readiness tasks not done. Under the number, each opens the page with the detail.</li>
       <li><strong>Watching now</strong> is who is watching through the IPTV output. <strong>Recordings</strong> is what is recording, finishing (joining, checking, converting) and coming up. A recording that has finished or failed is on the Recordings page, not here.</li>
-      <li>The <strong>Timeline</strong> draws the recordings and ChannelBin's own scheduled jobs on one time axis, 2 hours back and 12 ahead.</li>
+      <li>The <strong>Timeline</strong> draws the recordings and ChannelBin's own scheduled work (the health checks, and the jobs that take a minute or more) on one time axis, 2 hours back and 12 ahead, each as long as it usually runs.</li>
       <li><strong>Accounts</strong> shows each account's sync, the connections in use and the health of its tested channels; <strong>Health check</strong> what is checking channels now, or which check runs next.</li>
     </ul>
     <p>The page keeps itself current: the Live chip turns amber if the updates stop. Customize this page moves, hides and brings back each card, and a desktop and a phone each keep their own layout.</p>
@@ -223,7 +223,7 @@
   <section class="card band-list" id="h-timeline" data-section="timeline">
     <div class="card-head"><h2>{{ icon_tile('timeline', 'blue') }}Timeline</h2></div>
     <div class="tl" id="tl"></div>
-    <div class="card-foot"><span>Recordings and ChannelBin's scheduled jobs, 2 hours back and 12 ahead</span><a class="card-foot-link" href="{{ url_for('jobs.jobs_page') }}">Jobs {{ icon('forward') }}</a></div>
+    <div class="card-foot"><span>Recordings in progress and ChannelBin's scheduled work, 2 hours back and 12 ahead</span><a class="card-foot-link" href="{{ url_for('jobs.jobs_page') }}">Jobs {{ icon('forward') }}</a></div>
   </section>
   {%- endset %}{% set _ = cards.update({'timeline': card}) %}
 

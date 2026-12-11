@@ -7,7 +7,9 @@ unknown and missed half the deferrals it exists to show". Invariants:
       job id. The scan below fails when a new `_add_job` appears that this file has no
       sample for, so a new job kind cannot reach the page unnamed.
   (b) The Dashboard timeline carries the same runtime estimate /jobs shows, instead of
-      calling every job's runtime unknown.
+      calling every job's runtime unknown. On Home (mockup 92) a job is drawn only once
+      that estimate is a minute or more, and the health checks are drawn from the check
+      plan, each with the same guard.
   (c) A sync whose start falls inside a recording that is still SCHEDULED now is marked as
       deferred - it will be capturing when the sync fires, which is the guard's commonest
       case.
@@ -263,19 +265,30 @@ class HealthCheckRunHistoryTests(unittest.TestCase):
         self.assertEqual(JobRun.query.filter_by(job_id=f'od_job_{job_id}').count(), 0)
 
 
-class TimelinePayloadTests(unittest.TestCase):
-    """What _timeline_payload hands the page, per job - DESIGN.md 16.3 and 16.4."""
+def _sync_history(acc, minutes=2):
+    """A finished sync of `acc` that took `minutes`, so its job has a Jobs-page average."""
+    from app.database import AccountSyncLog
+    start = datetime(2026, 1, 1)
+    db.session.add(AccountSyncLog(account_id=acc.id, started_at=start,
+                                  completed_at=start + timedelta(minutes=minutes),
+                                  status='SUCCESS'))
 
-    def _payload_jobs(self, history):
+
+class TimelinePayloadTests(unittest.TestCase):
+    """What _timeline_payload hands the page, per job - DESIGN.md 16.3 and 16.4, and Home's
+    work lane (mockup 92): a job is drawn once its Jobs-page average is a minute or more."""
+
+    def _payload_jobs(self, maintenance_minutes):
         from app.routes.dashboard import _timeline_payload
         t = make_test_app()
         try:
             acc = seed.make_account(name='Acct')
+            _sync_history(acc)
             db.session.commit()
-            if history:
+            if maintenance_minutes is not None:
                 start = datetime(2026, 1, 1)
-                record_job_run('db_maintenance_daily', start, start + timedelta(minutes=3),
-                               JOB_RUN_SUCCESS)
+                record_job_run('db_maintenance_daily', start,
+                               start + timedelta(minutes=maintenance_minutes), JOB_RUN_SUCCESS)
             now = datetime.utcnow()
             jobs = [FakeJob('db_maintenance_daily', now + timedelta(hours=1)),
                     FakeJob(f'account_sync_{acc.id}', now + timedelta(hours=2)),
@@ -285,28 +298,31 @@ class TimelinePayloadTests(unittest.TestCase):
                     _guarded_config(sync_within=7):
                 payload = _timeline_payload([], [acc], now)
             return {j['id'].split('_')[0] if j['id'].startswith('account_sync_') else j['id']: j
-                    for j in payload['jobs']}
+                    for j in payload['jobs'] if not j['occurrence']}
         finally:
             t.cleanup()
 
-    def test_a_job_with_no_history_carries_no_invented_estimate(self):
-        """16.3: an outline with no length, never a placeholder number."""
-        job = self._payload_jobs(history=False)['db_maintenance_daily']
-        self.assertIsNone(job['est_seconds'])
-        self.assertIn('not known yet', job['duration_line'])
+    def test_a_job_with_no_history_is_left_off(self):
+        """16.3: never drawn at a length nothing backs."""
+        jobs = self._payload_jobs(maintenance_minutes=None)
+        self.assertNotIn('db_maintenance_daily', jobs)
+        self.assertNotIn('hc_window_dispatch', jobs, 'an untracked job was drawn')
 
-    def test_a_job_with_history_carries_its_estimate(self):
-        job = self._payload_jobs(history=True)['db_maintenance_daily']
+    def test_a_job_under_a_minute_is_left_off(self):
+        self.assertNotIn('db_maintenance_daily', self._payload_jobs(maintenance_minutes=0.5))
+
+    def test_a_job_with_history_carries_its_estimate_and_its_end(self):
+        job = self._payload_jobs(maintenance_minutes=3)['db_maintenance_daily']
         self.assertEqual(job['est_seconds'], 180)
+        self.assertEqual(job['stop'] - job['start'], 180 * 1000)
+        self.assertIn('average of the last 1 run', job['duration_line'])
 
     def test_the_guard_thresholds_come_from_config(self):
         """16.4: the marks describe what the scheduler will actually do."""
-        jobs = self._payload_jobs(history=False)
+        jobs = self._payload_jobs(maintenance_minutes=3)
         self.assertEqual(jobs['account']['guard'],
                          {'what': 'sync', 'active': True, 'within_minutes': 7})
         self.assertIsNone(jobs['db_maintenance_daily']['guard'])
-        self.assertIsNone(jobs['hc_window_dispatch']['duration_line'],
-                          'an untracked job claimed a runtime line')
 
 
 def _guarded_config(sync_within=5, check_within=10, sync_active=True):
@@ -326,8 +342,15 @@ def _guarded_config(sync_within=5, check_within=10, sync_active=True):
 
 
 def _timeline_tips(setup):
+    """Every tooltip _timeline_drawn() drew, in drawing order."""
+    return _timeline_drawn(setup)['tips']
+
+
+def _timeline_drawn(setup):
     """Render / with the scheduler stand-in `setup` builds, run the shipped timeline in
-    jsdom, and return every tooltip it drew, in drawing order."""
+    jsdom, and return what it drew (tests/support/dashboard_timeline.mjs's snapshot). The
+    stand-in counts as a live scheduler, so Home's check plan reads the checks' times off it
+    as it does in production."""
     t = make_test_app()
     tmp = tempfile.mkdtemp(prefix='timeline_jobs_')
     try:
@@ -335,7 +358,9 @@ def _timeline_tips(setup):
             jobs, patches = setup(datetime.utcnow())
             db.session.commit()
             with mock.patch.object(scheduler_mod, 'get_scheduler',
-                                   return_value=fake_scheduler(jobs)), patches:
+                                   return_value=fake_scheduler(jobs)), \
+                    mock.patch.object(scheduler_mod, 'scheduler_is_live', return_value=True), \
+                    patches:
                 html = t.app.test_client().get('/').get_data(as_text=True)
         with open(os.path.join(tmp, 'page.html'), 'w', encoding='utf-8') as fh:
             fh.write(html)
@@ -346,7 +371,7 @@ def _timeline_tips(setup):
         out = json.loads(proc.stdout)
         if out['errors']:
             raise AssertionError(out['errors'])
-        return out['initial']['tips']
+        return out['initial']
     finally:
         t.cleanup()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -361,9 +386,10 @@ class TimelineMarksTests(unittest.TestCase):
     def setUpClass(cls):
         def setup(now):
             acc = seed.make_account(name='Acct')
+            _sync_history(acc)
             ch = seed.make_channel(acc)
             # A recording booked across the sync's start (c), one starting just after the
-            # health check (d), and one starting just after the zero-lead-time sync (e).
+            # health check (d), and one the automatic check and a custom one both start in.
             seed.make_recording(status='SCHEDULED', name='Covers sync', channel_id=ch.id,
                                 start_time=now + timedelta(minutes=30),
                                 stop_time=now + timedelta(minutes=120))
@@ -373,7 +399,8 @@ class TimelineMarksTests(unittest.TestCase):
             seed.make_recording(status='SCHEDULED', name='Covers checks', channel_id=ch.id,
                                 start_time=now + timedelta(minutes=400),
                                 stop_time=now + timedelta(minutes=500))
-            custom = seed.make_test_job(name='Custom check', status='SCHEDULED')
+            custom = seed.make_test_job(name='Custom check', status='SCHEDULED', channels=[ch])
+            inside = seed.make_test_job(name='Custom inside', status='SCHEDULED')
             system = OnDemandTestJob.query.filter_by(is_system=True).first()
             system.status = 'SCHEDULED'
             db.session.flush()
@@ -384,24 +411,25 @@ class TimelineMarksTests(unittest.TestCase):
                 FakeJob(f'account_sync_{acc.id}', now + timedelta(minutes=60)),
                 FakeJob(f'od_job_{custom.id}', now + timedelta(minutes=240)),
                 FakeJob(f'od_job_{system.id}', now + timedelta(minutes=420)),
-                FakeJob(f'od_job_retry_{custom.id}', now + timedelta(minutes=430)),
+                FakeJob(f'od_job_{inside.id}', now + timedelta(minutes=430)),
+                # Put off past a recording: its one-off retry comes before its usual run.
+                FakeJob(f'od_job_retry_{inside.id}', now + timedelta(minutes=425)),
                 FakeJob('config_backup_daily', now + timedelta(minutes=600)),
             ]
-            cls.names = {'sync': 'Sync: Acct', 'custom': 'Health check: Custom check',
-                         'system': f'Health check: {system.name}', 'backup': 'Config Backup'}
+            cls.names = {'sync': 'Sync: Acct', 'custom': 'Custom check',
+                         'inside': 'Custom inside', 'system': system.name,
+                         'backup': 'Config Backup'}
             return jobs, _guarded_config(sync_within=0, check_within=10)
-        cls.tips = _timeline_tips(setup)
+        cls.drawn = _timeline_drawn(setup)
+        cls.tips = cls.drawn['tips']
 
     def marks(self, key):
-        """Every job mark named for `key`, in time order - a job's first tooltip line is its
-        name, then its next run."""
-        name = self.names[key]
-        return [tip for tip in self.tips
-                if tip.split('\n', 1)[0] == name and '\nNext run ' in tip]
+        """Every bar named for `key`, in time order - a bar's first tooltip line is its name."""
+        return [tip for tip in self.tips if tip.split('\n', 1)[0] == self.names[key]]
 
     def tip(self, key):
         marks = self.marks(key)
-        self.assertTrue(marks, f'no mark for {self.names[key]}: {self.tips}')
+        self.assertTrue(marks, f'no bar for {self.names[key]}: {self.tips}')
         return marks[0]
 
     def test_a_job_with_history_carries_the_estimate_jobs_shows(self):
@@ -422,13 +450,35 @@ class TimelineMarksTests(unittest.TestCase):
         self.assertIn('"Soon after check" starts within 10 minutes', tip)
 
     def test_the_capturing_guard_marks_only_the_automatic_check(self):
-        """(d) - the custom check's retry at +430m sits inside "Covers checks" too."""
+        """(d) - "Custom inside" starts inside "Covers checks" too."""
         self.assertIn('"Covers checks" will be recording then', self.tip('system'))
-        custom = self.marks('custom')
-        self.assertEqual(len(custom), 2, 'the custom check and its retry')
-        self.assertNotIn('Will be deferred', custom[1],
+        self.assertNotIn('Will be deferred', self.tip('inside'),
                          'a custom check was marked for the capturing guard')
 
+    def test_a_check_that_has_not_run_says_its_length_is_its_settings(self):
+        """Its bar's edge is dashed (.bysettings), its end dotted (.est), mockup 92."""
+        self.assertIn('It has not run yet.', self.tip('custom'))
+        checks = [c for c in self.drawn['barClasses'] if ' check ' in f' {c} ']
+        self.assertTrue(checks)
+        self.assertTrue(all('est' in c.split() and 'bysettings' in c.split() for c in checks),
+                        checks)
+
+    def test_a_retry_says_it_was_put_off_not_its_schedule(self):
+        """A check's bar is at its retry when that comes first, and says so."""
+        marks = self.marks('inside')
+        self.assertEqual(len(marks), 1, marks)
+        self.assertIn('Put off past a recording, it runs once at ', marks[0])
+
+    def test_a_check_with_no_channels_says_so_rather_than_a_zero_length(self):
+        tip = self.tip('inside')
+        self.assertIn('It has no channels to test', tip)
+        self.assertNotIn('0 channels', tip)
+
+    def test_the_legend_keys_what_is_drawn(self):
+        legend = self.drawn['legend']
+        for key in ('Recording', 'Finishing', 'Scheduled', 'Health check', 'Other job',
+                    'Will be deferred'):
+            self.assertIn(key, legend)
 
 
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')
@@ -440,6 +490,7 @@ class TimelineZeroLeadTimeTests(unittest.TestCase):
     def test_a_zero_lead_time_marks_nothing(self):
         def setup(now):
             acc = seed.make_account(name='Acct')
+            _sync_history(acc)
             ch = seed.make_channel(acc)
             seed.make_recording(status='SCHEDULED', name='Same moment', channel_id=ch.id,
                                 start_time=now + timedelta(minutes=60),
@@ -447,7 +498,7 @@ class TimelineZeroLeadTimeTests(unittest.TestCase):
             db.session.flush()
             return ([FakeJob(f'account_sync_{acc.id}', now + timedelta(minutes=60))],
                     _guarded_config(sync_within=0, sync_active=False))
-        # The hourly stand-in's later occurrences are on the rail too (dev/changelog/1354);
+        # The hourly stand-in's later occurrences are in the lane too (dev/changelog/1354);
         # the one at the recording's moment is the next run.
         tips = [tip for tip in _timeline_tips(setup)
                 if tip.startswith('Sync: Acct\nNext run ')]
@@ -456,15 +507,16 @@ class TimelineZeroLeadTimeTests(unittest.TestCase):
 
 
 class TimelineOccurrencesTests(unittest.TestCase):
-    """A recording-guarded job is on the rail once per occurrence inside the window, not
-    once per job (dev/changelog/1354): a 6-hour sync fires twice in 12 hours, and a
-    recording booked over the second run deferred it with nothing on the axis saying so."""
+    """A recording-guarded job is drawn once per occurrence inside the window, not once per
+    job (dev/changelog/1354): a 6-hour sync fires twice in 12 hours, and a recording booked
+    over the second run deferred it with nothing on the axis saying so."""
 
     def _payload(self, jobs, **guard):
         from app.routes.dashboard import _timeline_payload
         t = make_test_app()
         try:
             acc = seed.make_account(name='Acct')
+            _sync_history(acc)
             od = seed.make_test_job(name='Nightly', status='SCHEDULED', recurring=True,
                                     recur_day=0, recur_hour=2, recur_minute=0)
             db.session.commit()
@@ -489,28 +541,32 @@ class TimelineOccurrencesTests(unittest.TestCase):
         self.assertEqual(len({j['name'] for j in marks}), 1)
         self.assertTrue(all(j['guard'] for j in marks))
 
-    def test_a_probe_and_a_retry_get_one_mark_each(self):
-        """The 5-minute probes would put 144 marks a day on the rail; a retry is one run."""
+    def test_a_probe_is_left_off_and_a_retry_gets_one_bar(self):
+        """The 5-minute probes have no runtime to draw; a retry is one run, as long as its
+        base job's runs."""
         _now, payload = self._payload(lambda now, acc, od: [
             FakeJob('hc_window_dispatch', now + timedelta(minutes=5),
                      trigger=IntervalTrigger(minutes=5)),
             FakeJob(f'account_sync_retry_{acc.id}', now + timedelta(minutes=30))])
         ids = [j['id'] for j in payload['jobs']]
-        self.assertEqual(ids.count('hc_window_dispatch'), 1)
+        self.assertNotIn('hc_window_dispatch', ids)
         self.assertEqual(len([i for i in ids if i.startswith('account_sync_retry_')]), 1)
 
-    def test_a_daily_check_appears_once_when_its_next_run_is_the_only_one_in_reach(self):
-        """The later runs are the trigger's own: a daily cron's second run is a day out."""
+    def test_a_health_check_is_not_drawn_as_a_job(self):
+        """A check is drawn from the check plan, as long as its runs; its job row is not
+        drawn a second time."""
         from apscheduler.triggers.cron import CronTrigger
 
         def jobs(now, acc, od):
+            record_job_run(f'od_job_{od.id}', datetime(2026, 1, 1),
+                           datetime(2026, 1, 1, 0, 20), JOB_RUN_SUCCESS)
             trigger = CronTrigger(hour=2)
             first = trigger.get_next_fire_time(None, now.replace(tzinfo=timezone.utc))
             return [FakeJob(f'od_job_{od.id}',
                              first.astimezone(timezone.utc).replace(tzinfo=None),
                              trigger=trigger)]
         _now, payload = self._payload(jobs)
-        self.assertEqual(len([j for j in payload['jobs'] if j['id'].startswith('od_job_')]), 1)
+        self.assertEqual([j for j in payload['jobs'] if j['id'].startswith('od_')], [])
 
 
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')
@@ -523,6 +579,7 @@ class TimelineLaterOccurrenceMarksTests(unittest.TestCase):
     def setUpClass(cls):
         def setup(now):
             acc = seed.make_account(name='Acct')
+            _sync_history(acc)
             ch = seed.make_channel(acc)
             # Booked across the hourly sync's second occurrence (+120m), clear of its first.
             seed.make_recording(status='SCHEDULED', name='Covers second run', channel_id=ch.id,
@@ -533,7 +590,7 @@ class TimelineLaterOccurrenceMarksTests(unittest.TestCase):
                     _guarded_config(sync_within=0))
         cls.tips = [tip for tip in _timeline_tips(setup) if tip.startswith('Sync: Acct\n')]
 
-    def test_the_second_occurrence_is_on_the_rail_and_marked(self):
+    def test_the_second_occurrence_is_drawn_and_marked(self):
         again = [tip for tip in self.tips if '\nRuns again ' in tip]
         self.assertTrue(again, self.tips)
         self.assertIn('Will be deferred', again[0])
