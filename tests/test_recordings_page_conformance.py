@@ -58,6 +58,12 @@ class RecordingsPageTests(unittest.TestCase):
     def setUpClass(cls):
         cls.t = make_test_app()
         now = datetime.utcnow()
+
+        # A finished day's recordings at fixed UTC hours, so each lands on its own local day
+        # whatever the clock says when the suite runs (BUGS.md 2026-12-11).
+        def day(n, hour):
+            return (now - timedelta(days=n)).replace(hour=hour, minute=0, second=0, microsecond=0)
+
         acc = seed.make_account(name='Acct A')
         fox = seed.make_channel(acc, name='Fox Sports 1', logo_url='http://example.test/fox.png')
         nbc = seed.make_channel(acc, name='NBC Boston')
@@ -74,13 +80,13 @@ class RecordingsPageTests(unittest.TestCase):
                        start_time=now + timedelta(hours=2), stop_time=now + timedelta(hours=3)).id,
             'done': mk(status=REC_STATUS_COMPLETED, name='Old show', channel_id=nbc.id,
                        with_segment=True, health_quality_score=93, total_stall_count=2,
-                       start_time=now - timedelta(days=2), stop_time=now - timedelta(days=2) + timedelta(hours=1)).id,
+                       start_time=day(2, 17), stop_time=day(2, 18)).id,
             'failed': mk(status=REC_STATUS_FAILED, name='Dead feed', channel_id=nbc.id,
                          failure_reason='NO_VALID_SEGMENTS',
-                         start_time=now - timedelta(days=3), stop_time=now - timedelta(days=3) + timedelta(hours=1)).id,
+                         start_time=day(3, 17), stop_time=day(3, 18)).id,
             'cancelled': mk(status=REC_STATUS_ABORTED, name='Called off', channel_id=nbc.id,
                             cancel_reason='BEFORE_START',
-                            start_time=now - timedelta(days=3, hours=2), stop_time=now - timedelta(days=3, hours=1)).id,
+                            start_time=day(3, 15), stop_time=day(3, 16)).id,
             'old': mk(status=REC_STATUS_COMPLETED, name='Ancient show', channel_id=nbc.id,
                       with_segment=True,
                       start_time=now - timedelta(days=60), stop_time=now - timedelta(days=60) + timedelta(hours=1)).id,

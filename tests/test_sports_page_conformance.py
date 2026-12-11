@@ -403,7 +403,9 @@ class AllPageEventsTests(_AllCase):
         self.assertIn('href="/recordings"', soon)
         quiet = self.region(html, 'id="sp-quiet"', '</section>')
         self.assertIn('>Quiet League</a>', quiet)
-        self.assertRegex(quiet, r'<div class="row-sub">Next game \w{3} \w{3} \d+</div>')
+        # Three weeks out crosses into the next year from Dec 11 on, and a date in another year
+        # names its year (BUGS.md 2026-12-11).
+        self.assertRegex(quiet, r'<div class="row-sub">Next game (\w{3} \w{3} \d+|\w{3} \d+, \d{4})</div>')
         self.assertNotIn('Unfollowed League', quiet)
 
     def test_a_quiet_league_with_nothing_listed_says_so_in_full(self):
