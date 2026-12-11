@@ -547,7 +547,7 @@
     const modal = buildModal({
       title: `Play - ${name || recName()}`,
       body: player.el,
-      panelClass: 'modal-wide player-modal',
+      panelClass: 'player-modal',
       footer: [{ label: 'Download', class: 'btn', onClick: () => { if (info) startDownload(info); return false; } }],
       onClose: () => {
         closed = true;

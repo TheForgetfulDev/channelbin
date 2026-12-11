@@ -429,7 +429,6 @@
     const modal = buildModal({
       title: `Hosts for login ${el.dataset.login || ''}`,
       body,
-      panelClass: 'modal-wide',
       footer: [{ label: 'Close', class: 'btn' }],
       onClose: () => { hostsDialog = null; },
     });

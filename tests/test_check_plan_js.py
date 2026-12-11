@@ -39,7 +39,7 @@ class CheckPlanScriptTests(unittest.TestCase):
     def test_it_opens_wide_on_the_default_with_the_rows_hidden(self):
         o = self.obs['opened']
         self.assertEqual(o['title'], 'How far the check goes: NFL')
-        self.assertIn('modal-xwide', o['panel'])
+        self.assertNotIn('modal-narrow', o['panel'])
         self.assertEqual(o['use'], 'default')
         self.assertFalse(o['ownShown'])
         self.assertIn('Use the defaultUntil 2 work on different accounts, at most 6 checks.', o['text'])
@@ -94,7 +94,7 @@ class CheckPlanScriptTests(unittest.TestCase):
     def test_a_games_health_check_opens_on_its_leagues_own_choices(self):
         g = self.obs['game']
         self.assertEqual(g['title'], 'Health check: Gulls at Bears')
-        self.assertIn('modal-xwide', g['panel'])
+        self.assertNotIn('modal-narrow', g['panel'])
         self.assertEqual(g['values']['profile'], '7')
         self.assertEqual((g['values']['rule'], g['values']['count'], g['values']['max']), ('working', '3', '9'))
         self.assertIn("It opens on NFL's own settings for its check before a game.", g['text'])

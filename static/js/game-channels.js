@@ -474,7 +474,6 @@ async function openGameCheck(eventId) {
   };
   const overlay = buildModal({
     title: `Health check: ${setup.game}`,
-    panelClass: 'modal-xwide',
     body,
     footNote: ' ',
     footer: [
@@ -545,7 +544,6 @@ async function openCheckPlan(url, saveUrl, saved) {
   };
   const overlay = buildModal({
     title: `How far the check goes: ${s.league}`,
-    panelClass: 'modal-xwide',
     body,
     footNote: ' ',
     footer: [

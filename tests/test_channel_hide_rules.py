@@ -765,6 +765,35 @@ class RuleApiTests(_RuleTestCase):
         cats = {c['category_name']: c['channel_count'] for c in resp.get_json()['categories']}
         self.assertEqual(cats, {'AR| News': 2, 'UK| News': 1})
 
+    def _cat_states(self):
+        resp = self.client.get(f'{self.BASE}/categories')
+        return {c['category_name']: (c['hidden'], c['hidden_reason']) for c in resp.get_json()['categories']}
+
+    def test_with_no_rules_no_category_is_hidden(self):
+        self.assertEqual(self._cat_states(), {'AR| News': (False, None), 'UK| News': (False, None)})
+
+    def test_an_exact_category_rule_hides_only_that_category(self):
+        self._create(target=HIDE_TARGET_CATEGORY_EXACT, pattern='UK| News')
+        self.assertEqual(self._cat_states(), {'AR| News': (False, None),
+                                              'UK| News': (True, HIDE_TARGET_CATEGORY_EXACT)})
+
+    def test_a_category_glob_rule_hides_what_it_matches(self):
+        self._create(target=HIDE_TARGET_CATEGORY_GLOB, pattern='AR|*')
+        self.assertEqual(self._cat_states(), {'AR| News': (True, HIDE_TARGET_CATEGORY_GLOB),
+                                              'UK| News': (False, None)})
+
+    def test_a_disabled_rule_does_not_hide_its_category(self):
+        """A category whose only rule is turned off is still listed - it is not hidden."""
+        rule_id = self._create(target=HIDE_TARGET_CATEGORY_EXACT, pattern='UK| News').get_json()['rule']['id']
+        self.client.patch(f'{self.BASE}/{rule_id}', json={'enabled': False})
+        self.assertEqual(self._cat_states()['UK| News'], (False, None))
+
+    def test_a_name_rule_never_hides_a_category(self):
+        """Out of scope: a name_glob rule hides channels, not whole categories, even one
+        that happens to hide every channel in a category."""
+        self._create(target=HIDE_TARGET_NAME_GLOB, pattern='AR|*')
+        self.assertEqual(self._cat_states()['AR| News'], (False, None))
+
     def test_listing_returns_the_rules_with_their_counts(self):
         self._create(pattern='AR|*')
         body = self.client.get(self.BASE).get_json()

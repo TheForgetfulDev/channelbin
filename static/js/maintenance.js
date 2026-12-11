@@ -109,7 +109,6 @@
     const modal = buildModal({
       title: `Diff - ${filename}`,
       body: `${restartNote}<p class="diff-empty">Loading...</p>`,
-      panelClass: 'modal-wide',
       footer: [
         { label: 'Cancel', class: 'btn' },
         {

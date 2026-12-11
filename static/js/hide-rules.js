@@ -265,19 +265,17 @@ function renderRulesSection() {
 function confirmDeleteRule(id) {
   const r = RULES.find(x => x.id === id);
   if (!r) return;
-  buildModal({
+  confirmModal({
     title: 'Delete rule',
-    body: `<p>Delete the rule <span class="rule-pattern">${escHtml(r.pattern)}</span>?</p>
-           <p style="color:var(--text-muted);font-size:var(--fs-md);">Channels it currently hides become visible again, unless another rule or your own hide still covers them.</p>`,
-    footer: [
-      { label: 'Cancel', class: 'btn' },
-      { label: 'Delete rule', class: 'btn btn-danger', onClick: (close) => {
-        jsonFetch(`${API_BASE}/${id}`, { method: 'DELETE' })
-          .then((data) => { close(); afterSave(data, 'Rule deleted. Re-checking affected channels...'); })
-          .catch((err) => showToast(err.message || 'Could not delete that rule.', { type: 'error' }));
-        return false;
-      } },
-    ],
+    message: `Delete the rule ${r.pattern}?`,
+    consequence: 'Channels it currently hides become visible again, unless another rule or your own hide still covers them.',
+    confirmLabel: 'Delete rule',
+    danger: true,
+  }).then((ok) => {
+    if (!ok) return;
+    jsonFetch(`${API_BASE}/${id}`, { method: 'DELETE' })
+      .then((data) => afterSave(data, 'Rule deleted. Re-checking affected channels...'))
+      .catch((err) => showToast(err.message || 'Could not delete that rule.', { type: 'error' }));
   });
 }
 
@@ -487,7 +485,6 @@ function openPatternForm(existingRule, opts) {
   const modal = buildModal({
     title: isEdit ? 'Edit rule' : (formState.target === 'name_glob' ? 'Add rule - channel name pattern' : 'Add rule - category pattern'),
     body: patternFormBodyHtml(),
-    panelClass: 'modal-wide',
     onClose: () => { activeWizardOverlay = null; },
     footer,
   });
@@ -523,17 +520,21 @@ function trySaveForm(closeFn) {
 
 // ── Category picker (the "pick specific categories" leaf) - Provider Categories,
 // sortable, filterable by account, and switchable between a flat list and groups ───────
+//
+// Whether a category is already hidden is the server's answer (app/channel_hiding.py's own
+// GLOB matching, via category_list()'s `hidden`/`hidden_reason`), never re-derived here - a
+// hidden category simply never reaches `picker.rows`, so every row the picker draws is free
+// to pick. `picker.leftOut` is how many were left off, shown above the controls.
 let picker = null;   // { onBack, search, sort: {col, dir}, picked: Set<'accountId|name'>, view,
-                     //   accounts: Set<accountId string>, openGroups: Set<prefix string>, rows }
+                     //   accounts: Set<accountId string>, openGroups: Set<prefix string>, rows,
+                     //   groupSort: {k, dir}, leftOut }
 let pickerAfterChange = () => {};
 
 function hasWildcardChars(text) { return /[*?[]/.test(text); }
 
-// SQLite GLOB -> RegExp, the JS counterpart to app/channel_hiding.py's use of SQLite's own
-// GLOB operator: * = any run, ? = one char, [...] = a character class, case-sensitive,
-// anchored to the whole string. Used only for the picker's client-side search box, which
-// filters an already-fetched category list - never for deciding what a rule matches, which
-// is always the server's answer.
+// SQLite GLOB -> RegExp - the search box's own matcher, never the picker's authority for
+// what is hidden (that is the server's, via category_list()). * = any run, ? = one char,
+// [...] = a character class, case-sensitive, anchored to the whole string.
 function globToRegExp(pattern) {
   let out = '';
   for (let i = 0; i < pattern.length; i++) {
@@ -587,37 +588,22 @@ function splitPickerKey(key) {
   return [key.slice(0, idx), key.slice(idx + 1)];
 }
 
-function pickerRowStatus(row) {
-  const exact = RULES.find(r => r.target === 'category_exact' && r.account_id === row.account_id && r.pattern === row.category_name);
-  if (exact) return { state: 'existing' };
-  const glob = RULES.find(r => r.target === 'category_glob' && (r.account_id === null || r.account_id === row.account_id)
-    && (() => { try { return globToRegExp(r.pattern).test(row.category_name); } catch (e) { return false; } })());
-  if (glob) return { state: 'covered', rule: glob };
-  return { state: 'free' };
-}
-
 const CAT_SORT_KEYS = {
   category_name: r => r.category_name.toLowerCase(),
   account: r => accountLabel(r.account_id).toLowerCase(),
   channel_count: r => r.channel_count,
 };
 
+// Every row the picker draws is already free to pick - a category an enabled rule hides
+// never reaches `picker.rows` (see loadCategories/showPickerModal below).
 function pickerRowHtml(row) {
-  const status = pickerRowStatus(row);
   const key = pickerRowKey(row);
-  let checkboxHtml;
-  if (status.state === 'covered') {
-    checkboxHtml = `<input type="checkbox" checked disabled data-tip="Already hidden by the pattern rule '${escHtml(status.rule.pattern)}'. Edit or delete that rule to change it.">`;
-  } else if (status.state === 'existing') {
-    checkboxHtml = `<input type="checkbox" checked disabled data-tip="Already added as its own rule. Delete it from the Rules list to remove.">`;
-  } else {
-    checkboxHtml = `<input type="checkbox" ${picker.picked.has(key) ? 'checked' : ''} data-act="pick-cat" data-key="${escHtml(key)}">`;
-  }
   return `<tr>
-    <td class="cat-check-cell">${checkboxHtml}</td>
+    <td class="cat-check-cell"><input type="checkbox" ${picker.picked.has(key) ? 'checked' : ''} data-act="pick-cat" data-key="${escHtml(key)}"></td>
     <td class="cat-name-cell mono" title="${escHtml(row.category_name)}">${escHtml(row.category_name)}</td>
     <td class="muted small">${escHtml(accountLabel(row.account_id))}</td>
     <td class="num">${nf(row.channel_count)}</td>
+    <td class="cat-actions-cell"><button type="button" class="btn btn-sm" data-editpattern="${escHtml(key)}">Edit as pattern</button></td>
   </tr>`;
 }
 
@@ -630,9 +616,32 @@ function categoryPickerTableHtml(rows) {
       ${sortTh('category_name', 'Category', picker.sort)}
       ${sortTh('account', 'Account', picker.sort)}
       ${sortTh('channel_count', 'Channels', picker.sort, 'num')}
+      <th></th>
     </tr></thead>
     <tbody>${sorted.map(pickerRowHtml).join('')}</tbody>
   </table></div>`;
+}
+
+// The Grouped view's own Sort for the groups themselves, apart from the column sort inside
+// each group above. Name ignores case; "(other)" - the catch-all prefixOf() falls back to
+// for a category with no real first word - sorts last whichever direction is picked, since
+// it is not a real group to compare alphabetically.
+const GROUP_SORT_KEYS = [
+  { k: 'name', label: 'Group name', start: 1, up: 'A to Z', down: 'Z to A' },
+  { k: 'category_count', label: 'Categories', start: -1, up: 'fewest first', down: 'most first' },
+  { k: 'channel_count', label: 'Channels', start: -1, up: 'fewest first', down: 'most first' },
+];
+
+function compareGroups(a, b, k, dir) {
+  if (k === 'name') {
+    const la = a[0].trim() || '(other)', lb = b[0].trim() || '(other)';
+    const aOther = la === '(other)', bOther = lb === '(other)';
+    if (aOther !== bOther) return aOther ? 1 : -1;
+    const la2 = la.toLowerCase(), lb2 = lb.toLowerCase();
+    return la2 < lb2 ? -1 * dir : la2 > lb2 ? 1 * dir : 0;
+  }
+  const val = ([, grows]) => k === 'category_count' ? grows.length : grows.reduce((s, r) => s + r.channel_count, 0);
+  return (val(a) - val(b)) * dir;
 }
 
 function categoryPickerGroupedHtml(rows) {
@@ -642,7 +651,8 @@ function categoryPickerGroupedHtml(rows) {
     if (!groups.has(p)) groups.set(p, []);
     groups.get(p).push(row);
   }
-  const ordered = Array.from(groups.entries()).sort((a, b) => b[1].length - a[1].length);
+  const { k, dir } = picker.groupSort;
+  const ordered = Array.from(groups.entries()).sort((a, b) => compareGroups(a, b, k, dir));
   return `<div>${ordered.map(([prefix, grows], i) => {
     const total = grows.reduce((s, r) => s + r.channel_count, 0);
     const gid = 'pg' + i;
@@ -657,6 +667,11 @@ function categoryPickerGroupedHtml(rows) {
       <div class="cat-group-body">${categoryPickerTableHtml(grows)}</div>
     </div>`;
   }).join('')}</div>`;
+}
+
+function pickerLeftOutHtml() {
+  if (!picker.leftOut) return '';
+  return `<div class="picker-left-out">${nf(picker.leftOut)} categor${picker.leftOut === 1 ? 'y' : 'ies'} already hidden aren't listed.</div>`;
 }
 
 function pickerToolbarHtml() {
@@ -684,16 +699,36 @@ function pickerAccountFilterHtml() {
   </div>`;
 }
 
+// The groups' own Sort button, shown only in Grouped view.
+function pickerGroupSortRowHtml() {
+  return `<div class="menu-wrap picker-group-sort-row" id="pk-group-sort-row" style="display:${picker.view === 'grouped' ? '' : 'none'}">
+    <button type="button" class="btn btn-sm sort-btn" id="pk-group-sort-btn" data-menu>Sort</button>
+    <div class="menu" id="pk-group-sort-menu"></div>
+  </div>`;
+}
+
 function categoryPickerBodyHtml() {
-  return `${pickerViewToggleHtml()}${pickerAccountFilterHtml()}${pickerToolbarHtml()}<div id="pk-table-wrap"></div>`;
+  return `${pickerLeftOutHtml()}${pickerViewToggleHtml()}${pickerAccountFilterHtml()}${pickerToolbarHtml()}${pickerGroupSortRowHtml()}<div id="pk-table-wrap"></div>`;
 }
 
 function wirePickerViewToggle() {
   document.querySelectorAll('#pk-view-toggle .seg-btn').forEach(btn => btn.addEventListener('click', () => {
     picker.view = btn.dataset.view;
     document.querySelectorAll('#pk-view-toggle .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.view === picker.view));
+    const sortRow = document.getElementById('pk-group-sort-row');
+    if (sortRow) sortRow.style.display = picker.view === 'grouped' ? '' : 'none';
     rerenderPickerTable();
   }));
+}
+
+function wirePickerGroupSort() {
+  const btnEl = document.getElementById('pk-group-sort-btn');
+  const menuEl = document.getElementById('pk-group-sort-menu');
+  if (!btnEl || !menuEl) return;
+  createSortMenu({
+    btnEl, menuEl, keys: GROUP_SORT_KEYS, state: picker.groupSort,
+    onChange: (state) => { picker.groupSort = state; rerenderPickerTable(); },
+  });
 }
 
 function wirePickerAccountFilter() {
@@ -714,7 +749,7 @@ function wirePickerToolbar(afterChange) {
     rerenderPickerTable();
   });
   document.getElementById('pk-select-all').addEventListener('click', () => {
-    pickerRows().forEach(row => { if (pickerRowStatus(row).state === 'free') picker.picked.add(pickerRowKey(row)); });
+    pickerRows().forEach(row => picker.picked.add(pickerRowKey(row)));
     rerenderPickerTable();
   });
   document.getElementById('pk-clear').addEventListener('click', () => {
@@ -740,7 +775,15 @@ function wirePickerTableEvents() {
     e.stopPropagation();
     const prefix = b.dataset.hideall;
     if (activeWizardOverlay) activeWizardOverlay.closeModal();
-    openPatternForm(null, { target: 'category_glob', account_id: null, pattern: prefix + '*' });
+    openPatternForm(null, { target: 'category_glob', account_id: null, pattern: prefix + '*',
+                            onBack: () => showPickerModal() });
+  }));
+  root.querySelectorAll('[data-editpattern]').forEach(b => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const [accIdStr, name] = splitPickerKey(b.dataset.editpattern);
+    if (activeWizardOverlay) activeWizardOverlay.closeModal();
+    openPatternForm(null, { target: 'category_glob', account_id: parseInt(accIdStr, 10), pattern: name,
+                            onBack: () => showPickerModal() });
   }));
 }
 
@@ -779,16 +822,17 @@ function savePickerSelections(close) {
   return true;
 }
 
-function openCategoryPicker(onBack) {
-  picker = { onBack, search: '', sort: { col: 'category_name', dir: 'asc' }, picked: new Set(), view: 'flat', accounts: new Set(), openGroups: new Set(), rows: [] };
+// Builds the modal from the current `picker` state without resetting it, so a Back from the
+// pattern form (reached by "Edit as pattern" or "Hide all") returns to the same search, view,
+// account filter, both sorts and ticks the person left - rather than a fresh picker.
+function showPickerModal() {
   const footer = [];
-  if (onBack) footer.push({ label: 'Back', class: 'btn', onClick: (close) => { close(); onBack(); return false; } });
+  if (picker.onBack) footer.push({ label: 'Back', class: 'btn', onClick: (close) => { close(); picker.onBack(); return false; } });
   footer.push({ label: 'Cancel', class: 'btn' });
   footer.push({ label: 'Save', class: 'btn btn-primary', onClick: (close) => savePickerSelections(close) });
   const modal = buildModal({
     title: 'Add rule - pick categories',
     body: '<span class="preview-spin"></span><span class="preview-hint">Loading categories...</span>',
-    panelClass: 'modal-wide',
     onClose: () => { activeWizardOverlay = null; }, footer,
   });
   activeWizardOverlay = modal;
@@ -798,17 +842,27 @@ function openCategoryPicker(onBack) {
     saveBtn.textContent = pickSaveLabel();
     saveBtn.disabled = picker.picked.size === 0;
   };
-  loadCategories().then((rows) => {
-    picker.rows = rows;
+  loadCategories().then((all) => {
+    const visible = all.filter(r => !r.hidden);
+    picker.rows = visible;
+    picker.leftOut = all.length - visible.length;
     modal.querySelector('.modal-body').innerHTML = categoryPickerBodyHtml();
     wirePickerToolbar(updateSaveBtn);
     wirePickerViewToggle();
     wirePickerAccountFilter();
+    wirePickerGroupSort();
     rerenderPickerTable();
     updateSaveBtn();
   }).catch((err) => {
     modal.querySelector('.modal-body').innerHTML = `<span class="preview-hint">${escHtml(err.message || 'Could not load categories.')}</span>`;
   });
+}
+
+function openCategoryPicker(onBack) {
+  picker = { onBack, search: '', sort: { col: 'category_name', dir: 'asc' }, picked: new Set(),
+            view: 'flat', accounts: new Set(), openGroups: new Set(), rows: [],
+            groupSort: { k: 'name', dir: 1 }, leftOut: 0 };
+  showPickerModal();
 }
 
 // ── Boot ──────────────────────────────────────────────────────────────────────

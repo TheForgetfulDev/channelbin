@@ -235,7 +235,7 @@ ${real ? `<p class="card-note">It arrives as: <strong>${escHtml(real)}</strong><
       save(close, value);
       return false;
     } });
-    const modal = buildModal({ title: `Rename ${current}`, body, footer, panelClass: 'modal-xwide' });
+    const modal = buildModal({ title: `Rename ${current}`, body, footer });
     const input = modal.querySelector('#oa-name-in');
     input.select();
     input.addEventListener('keydown', (e) => {
@@ -273,7 +273,7 @@ ${real ? `<p class="card-note">It arrives as: <strong>${escHtml(real)}</strong><
 <select class="form-control" id="oa-new-at"><option value="top">At the top</option><option value="bottom">At the bottom</option>${cats}</select>
 <p class="card-note"><strong>Or let a search fill it.</strong> Search for the channels you want in Search Channels, then use Make an IPTV output category there. ChannelBin runs the search again after every account sync and guide import, so channels join and leave by themselves.</p>
 <p><a class="btn btn-sm" href="${escHtml(document.getElementById('oa-list').dataset.searchUrl)}">Search Channels ${icon('forward')}</a></p>`;
-    const modal = buildModal({ title: 'New category', body, panelClass: 'modal-xwide', footer: [
+    const modal = buildModal({ title: 'New category', body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Make it', class: 'btn btn-primary', onClick: (close) => {
         const name = modal.querySelector('#oa-new-name').value.trim();
@@ -319,7 +319,7 @@ ${real ? `<p class="card-note">It arrives as: <strong>${escHtml(real)}</strong><
 ${held ? `<select class="form-control" id="oa-del-to" aria-label="Where what is in it goes"><option value="home">Back to the category each one arrived in</option>${others}</select>` : ''}
 ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' : 's'} moved here for a login go${loginHeld === 1 ? 'es' : ''} back to where everyone else has ${loginHeld === 1 ? 'it' : 'them'}.</p>` : ''}
 <p class="card-note">An IPTV player that had this category stops showing it the next time it refreshes its channel list.</p>`;
-    const modal = buildModal({ title: `Delete ${name}`, body, panelClass: 'modal-xwide', footer: [
+    const modal = buildModal({ title: `Delete ${name}`, body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Delete', class: 'btn btn-danger', onClick: (close) => {
         const sel = modal.querySelector('#oa-del-to');

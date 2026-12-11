@@ -1012,6 +1012,13 @@ class RetiredUiClassTests(unittest.TestCase):
         'sp-addterm': "the Add row under word chips is `.word-add` (design/standard.md 4.19)",
         'sp-pager': "a long list ends with a row that shows the rest, `.fold-row.more` "
                     "(design/standard.md 4.8), never numbered pages",
+        # A dialog's own opt-in width step before the default itself became 820px - every
+        # caller now takes that default, or the one narrower class for a confirm or About
+        # (design/standard.md 4.3).
+        'modal-wide': "the app-wide default is 820px now - drop the panelClass entirely "
+                      "unless the dialog is genuinely confirm-shaped, which takes "
+                      "`.modal-narrow` (560px)",
+        'modal-xwide': "820px is the app-wide default now - drop the panelClass entirely",
     }
 
     # Two retirements the name scan above cannot express. `.table` shares its name with the

@@ -69,7 +69,7 @@
     const modal = buildModal({
       title: `Preview - ${channelName}`,
       body: player.el,
-      panelClass: 'modal-wide player-modal',
+      panelClass: 'player-modal',
       footer: [{ label: 'Stop', class: 'btn', onClick: (close) => close() }],
       onClose: () => {
         closed = true;

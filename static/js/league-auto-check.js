@@ -200,7 +200,6 @@ async function openAutoCheck(card, teamId, adding, done) {
   };
   const overlay = buildModal({
     title: `Automatic health checks: ${adding ? 'a team' : who()}`,
-    panelClass: 'modal-xwide',
     body,
     footNote: ' ',
     footer: [

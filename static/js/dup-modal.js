@@ -170,7 +170,6 @@ function openDupModal(opts) {
   const modal = buildModal({
     title: opts.title || 'Remove Duplicate Channels',
     body,
-    panelClass: 'modal-wide',
     footer: [
       { label: 'Cancel', class: 'btn' },
       { label: opts.submitLabel || 'Keep Selected & Remove Duplicates', class: 'btn btn-danger',

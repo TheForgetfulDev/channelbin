@@ -319,7 +319,7 @@
 
     el = buildModal({
       title: creating ? 'Create a PiP channel' : wasSet ? `Change ${s.name}` : `Set up ${s.name}`,
-      body: wrap, panelClass: 'modal-xwide', footNote: ' ',
+      body: wrap, footNote: ' ',
       footer: [{ label: 'Cancel' }, { label: creating ? 'Create' : 'Save', class: 'btn btn-primary', onClick: (close) => {
         const why = problem();
         if (why) { showToast(why, { type: 'error' }); return false; }

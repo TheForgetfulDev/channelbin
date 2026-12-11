@@ -536,7 +536,6 @@ function openProfileModal(opts) {
 
   const modal = buildModal({
     title: opts.title,
-    panelClass: 'modal-wide',
     body,
     // Closing from inside the designer step (the x, the backdrop) takes the step with it.
     onClose: () => { if (window.FilenameDesigner) window.FilenameDesigner.release(modal); },

@@ -704,7 +704,7 @@ document.addEventListener('click', e => {
   if (!e.target.closest('#h-findings')) return;
   const findings = readBootJson('dash-findings', []);
   buildModal({
-    title: 'Guide findings', panelClass: 'modal-xwide',
+    title: 'Guide findings',
     body: `<p class="page-intro">What the EPG sources' last check found that you may want to act on.
       Each account's EPG sources card has the detail.</p>
       <div class="card band-list">${findings.map(f => `<div class="band-row side-row">

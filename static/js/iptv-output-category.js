@@ -424,7 +424,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
       save(close, value);
       return false;
     } });
-    const modal = buildModal({ title: `Rename ${current}`, body, footer, panelClass: 'modal-xwide' });
+    const modal = buildModal({ title: `Rename ${current}`, body, footer });
     const input = modal.querySelector('#ct-name-in');
     input.select();
     input.addEventListener('keydown', (e) => {
@@ -463,7 +463,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
 <select class="form-control" id="ct-move-cat">${cats}</select>
 <p class="card-note"><label for="ct-move-at">Where in it</label></p>
 <select class="form-control" id="ct-move-at">${places(here)}</select>`;
-    const modal = buildModal({ title: `Move ${r.name}`, body, panelClass: 'modal-xwide', footer: [
+    const modal = buildModal({ title: `Move ${r.name}`, body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Move', class: 'btn btn-primary', onClick: (close) => {
         const cid = Number(modal.querySelector('#ct-move-cat').value);
@@ -582,7 +582,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
       wide: true,
     })}</div>
 <p class="card-note">It stays in ${escHtml(cat().name)} whatever the search finds, until you take it out. Its channels are not taken out of the category: one the search finds by itself is still listed beside the group, and Leave out drops it.${B.bar && B.bar.set ? ' The bar still applies: it is judged by the channel it would play from.' : ''} The group does not need to be in your TV Guide.</p>`;
-    const modal = buildModal({ title: `Add a channel group to ${cat().name}`, body, panelClass: 'modal-xwide', footer: [
+    const modal = buildModal({ title: `Add a channel group to ${cat().name}`, body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Add', class: 'btn btn-primary', onClick: (close) => {
         const id = Number(modal.querySelector('#ct-add-group').value);
@@ -638,7 +638,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
       control: `<select class="form-control" id="ct-bar-height" aria-label="Picture"><option value="">Any picture</option>${heights}</select>`,
     })}</div>
 <p class="card-note">A channel that has never been checked waits outside the category until a check measures it, and the page says so. A channel someone is watching when it leaves keeps playing.</p>`;
-    const modal = buildModal({ title: `The bar for ${cat().name}`, body, panelClass: 'modal-xwide', footer: [
+    const modal = buildModal({ title: `The bar for ${cat().name}`, body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
         const raw = modal.querySelector('#ct-bar-score').value.trim();
@@ -711,7 +711,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
       recur_time: s.recur_time, use_window: s.use_window });
     fields.setMode(s.mode);
     body.querySelector('#ct-sched-mode').addEventListener('change', (e) => fields.setMode(e.target.value));
-    buildModal({ title: `Schedule ${B.check.name}`, body, panelClass: 'modal-xwide', footer: [
+    buildModal({ title: `Schedule ${B.check.name}`, body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
         // The profile and the schedule are two requests, as on a channel group's page: one
@@ -798,7 +798,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
 ${held ? `<select class="form-control" id="ct-del-to" aria-label="Where what is in it goes"><option value="home">Back to the category each one arrived in</option>${others}</select>` : ''}
 ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held === 1 ? '' : 's'} moved here for a login go${c.login_held === 1 ? 'es' : ''} back to where everyone else has ${c.login_held === 1 ? 'it' : 'them'}.</p>` : ''}
 <p class="card-note">An IPTV player that had this category stops showing it the next time it refreshes its channel list.</p>`;
-    const modal = buildModal({ title: `Delete ${c.name}`, body, panelClass: 'modal-xwide', footer: [
+    const modal = buildModal({ title: `Delete ${c.name}`, body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Delete', class: 'btn btn-danger', onClick: () => {
         const sel = modal.querySelector('#ct-del-to');

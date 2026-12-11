@@ -62,7 +62,7 @@ class MakeGroupScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['calls'][0], 'GET /api/sports/events/1/group')
         g = self.obs['group']
         self.assertEqual(g['title'], 'New channel group')
-        self.assertIn('modal-xwide', g['cls'])
+        self.assertNotIn('modal-narrow', g['cls'])
         self.assertTrue(self.obs['template'], "the route's schedule fields are on the page for the check screen")
 
     def test_the_group_screen_says_what_a_game_adds(self):

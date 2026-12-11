@@ -769,7 +769,7 @@ function openFilenameDesigner({ onSave = null } = {}) {
       fdModal = buildModal({
         title: 'Filename template',
         body: designerBodyHtml(),
-        panelClass: 'modal-xwide fd-modal',
+        panelClass: 'fd-modal',
         // Both debounce timers are cancelled on close: a pending fetch that lands after
         // the overlay is gone would write into a DOM that no longer exists.
         onClose: () => {
@@ -812,7 +812,7 @@ function embedFilenameDesigner(overlay, { start = null, onSave } = {}) {
       body: document.createDocumentFragment(),
       foot: document.createDocumentFragment(),
       scroll: body.scrollTop,
-      hadClasses: ['modal-xwide', 'fd-modal'].filter((c) => panel.classList.contains(c)),
+      hadClasses: ['fd-modal'].filter((c) => panel.classList.contains(c)),
     };
     const restore = () => {
       closeDropdown();
@@ -822,7 +822,7 @@ function embedFilenameDesigner(overlay, { start = null, onSave } = {}) {
       h2.textContent = saved.title;
       body.replaceChildren(saved.body);
       foot.replaceChildren(saved.foot);
-      ['modal-xwide', 'fd-modal'].forEach((c) => {
+      ['fd-modal'].forEach((c) => {
         if (!saved.hadClasses.includes(c)) panel.classList.remove(c);
       });
       body.scrollTop = saved.scroll;
@@ -836,7 +836,7 @@ function embedFilenameDesigner(overlay, { start = null, onSave } = {}) {
     return fdFetchPreview().then(() => {
       saved.body.append(...body.childNodes);
       saved.foot.append(...foot.childNodes);
-      panel.classList.add('modal-xwide', 'fd-modal');
+      panel.classList.add('fd-modal');
       fdModal = overlay;
       wireDesigner(overlay);
       renderStep();

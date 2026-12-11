@@ -309,7 +309,6 @@ function renderAccountModal(data, onDone) {
 
   const modalEl = buildModal({
     title: `Edit "${a.name}"`,
-    panelClass: 'modal-wide',
     body,
     footer: [
       { label: 'Cancel', class: 'btn', onClick: (c) => c() },

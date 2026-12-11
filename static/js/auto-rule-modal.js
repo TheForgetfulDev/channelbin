@@ -268,7 +268,6 @@ function openAutoRuleModal(opts) {
 
   const modal = buildModal({
     title: edit ? 'Edit rule' : 'Create rule from this search',
-    panelClass: 'modal-wide',
     body,
     footer: [
       { label: 'Cancel', class: 'btn', onClick: (c) => c() },
