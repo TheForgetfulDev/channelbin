@@ -11,7 +11,6 @@ restart sentence counts what it says it counts, the waiting-to-retry bar names a
 where it is, and the user's own Stop is said as the user's rather than as trouble.
 """
 import html
-import json
 import os
 import re
 import sys
@@ -222,15 +221,6 @@ class StoppedEarlyByYouTests(_Base):
         prog = next(p for p in row['programs'] if p['recording_id'] == rec.id)
         self.assertIsNone(prog['recording_partial'])
         self.assertEqual(prog['recording_stopped'], stopped_early_note(rec))
-
-    def test_the_dashboard_says_it_and_does_not_call_it_trouble(self):
-        rec = self._stopped_early()
-        page = self.t.client.get('/').get_data(as_text=True)
-        blob = re.search(r'<script type="application/json" id="dash-timeline">(.*?)</script>',
-                         page, re.S).group(1)
-        bar = next(r for r in json.loads(blob)['recordings'] if r['id'] == rec.id)
-        self.assertFalse(bar['trouble'])
-        self.assertEqual(bar['note'], 'You stopped it after 2m 35s of 8m scheduled.')
 
     def test_the_list_and_the_page_mark_it_quietly(self):
         rec = self._stopped_early()

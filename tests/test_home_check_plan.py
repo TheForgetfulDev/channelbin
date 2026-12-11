@@ -47,9 +47,11 @@ class TonightPlanTests(unittest.TestCase):
         plan = self._plan([_job(1)], [60])
         self.assertEqual(plan['checks'][0]['start'], START)
 
-    def test_a_check_the_window_closes_on_is_not_listed(self):
+    def test_a_check_the_window_closes_on_is_not_listed_but_left_over(self):
         plan = self._plan([_job(1), _job(2), _job(3)], [3 * 3600, 3600, 60])
         self.assertEqual([c['job'].id for c in plan['checks']], [1, 2])
+        self.assertEqual([j.id for j in plan['left_over']], [3])
+        self.assertEqual(self._plan([_job(1)], [60])['left_over'], [])
 
     def test_a_check_running_now_moves_the_first_one_back(self):
         now = START + timedelta(minutes=10)
@@ -72,7 +74,7 @@ class CheckSecondsTests(unittest.TestCase):
         record_job_run('od_job_1', t0, t0 + timedelta(seconds=600), JOB_RUN_SUCCESS)
         record_job_run('od_job_1', t0, t0 + timedelta(seconds=800), JOB_RUN_SUCCESS)
         record_job_run('od_job_1', t0, t0 + timedelta(seconds=30), JOB_RUN_FAILED)
-        with mock.patch.object(check_window, 'estimate_job_seconds', return_value=999):
+        with mock.patch.object(check_window, 'estimate_terms', return_value={'seconds': 999}):
             got = check_window.check_seconds([_job(1), _job(2)], CFG)
         self.assertEqual(got[1], (700, 2))
         self.assertEqual(got[2], (999, 0))
@@ -115,7 +117,7 @@ class NextOccurrenceTests(unittest.TestCase):
     def test_a_settings_estimate_is_kept_not_counted_on_every_render(self):
         """Home renders on every region swap; an estimate counts a check's streams
         (dev/changelog/1992)."""
-        with mock.patch.object(check_window, 'estimate_job_seconds', return_value=300) as est:
+        with mock.patch.object(check_window, 'estimate_terms', return_value={'seconds': 300}) as est:
             check_window.check_seconds([_job(5)], CFG)
             check_window.check_seconds([_job(5)], CFG)
         self.assertEqual(est.call_count, 1)
@@ -140,6 +142,15 @@ class NextCheckWordsTests(unittest.TestCase):
         self.assertIn('(in 2h), for about 25 minutes.', words)
         self.assertIn('Then FS1 2, in the health check window, 2:00 AM-6:00 AM.', words)
 
+    def test_a_check_the_window_closes_on_is_named(self):
+        from app.routes.dashboard import _next_check_words
+        now = datetime.utcnow()
+        runs = [{'job': _job(1, 'NBC'), 'start': now + timedelta(hours=2), 'seconds': 600,
+                 'window': True}]
+        words = _next_check_words({'runs': runs, 'window': {'label': '', 'left_over': [
+            _job(2, 'FS1'), _job(3, 'FS2')]}}, now, None)
+        self.assertTrue(words.endswith('The window closes before FS1 2 and FS2 3 can start.'), words)
+
     def test_nothing_scheduled_says_what_the_tv_guide_check_does(self):
         from app.routes.dashboard import _next_check_words
         now = datetime.utcnow()
@@ -148,6 +159,54 @@ class NextCheckWordsTests(unittest.TestCase):
                       _next_check_words(empty, now, ('TV Guide health check', '')))
         self.assertEqual('"TV Guide health check" tests the channels in your TV Guide every day.',
                          _next_check_words(empty, now, ('TV Guide health check', 'every day')))
+
+
+
+class TimelineCheckPayloadTests(unittest.TestCase):
+    """Home's Timeline draws each check of the plan as a bar (mockup 92, dev/changelog/1993):
+    as long as the plan says, with what its settings say beside it, its guard and its page."""
+
+    def setUp(self):
+        self.t = make_test_app()
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def test_a_window_check_carries_its_length_its_settings_and_its_page(self):
+        from app.config import load_config
+        from app.database import JOB_RUN_SUCCESS, record_job_run
+        from app.routes.dashboard import _timeline_payload
+        from tests.support import seed
+        acc = seed.make_account(name='Acct')
+        channels = [seed.make_channel(acc, name=f'Ch {i}') for i in range(2)]
+        job = seed.make_test_job(name='NBC - health check', channels=channels,
+                                 status='SCHEDULED', recurring=True, recur_use_window=True)
+        t0 = datetime(2026, 1, 1)
+        record_job_run(f'od_job_{job.id}', t0, t0 + timedelta(minutes=20), JOB_RUN_SUCCESS)
+        now = datetime(2026, 12, 12, 1, 0)
+        start = now + timedelta(hours=2)
+        late = seed.make_test_job(name='Late', status='SCHEDULED')
+        checks = {'window': {'start': start, 'end': start + timedelta(hours=4), 'label': '',
+                             'left_over': [late]},
+                  'runs': [{'job': job, 'start': start, 'stop': start + timedelta(minutes=20),
+                            'seconds': 1200, 'runs': 1, 'window': True, 'retry': False}]}
+        cfg = load_config()
+        payload = _timeline_payload([], [acc], now, checks, cfg)
+        ms = payload['now']
+        self.assertEqual(payload['window'], {'start': ms + 2 * 3600000, 'end': ms + 6 * 3600000,
+                                             'left_over': ['Late']})
+        check, = payload['checks']
+        self.assertEqual((check['start'] - ms, check['stop'] - ms),
+                         (2 * 3600000, 2 * 3600000 + 1200000))
+        self.assertEqual((check['seconds'], check['runs'], check['window']), (1200, 1, True))
+        self.assertEqual(check['channels'], 2)
+        self.assertEqual(check['est_seconds'],
+                         check_window.estimate_job_seconds(job, cfg['channel_testing']))
+        self.assertEqual(check['est_seconds'],
+                         2 * check['test_seconds'] + check['wait_seconds'])
+        self.assertIsNone(check['schedule'], 'a window check runs when the window lets it')
+        self.assertEqual(check['guard']['what'], 'health check')
+        self.assertEqual(check['url'], f'/channel-groups/{job.group_id}')
 
 
 if __name__ == '__main__':

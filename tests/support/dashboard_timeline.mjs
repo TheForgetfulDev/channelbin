@@ -95,6 +95,9 @@ const snapshot = () => ({
   counts: (document.querySelector('#tl .tl-off') || {}).textContent || null,
   scrollerPresent: !!document.getElementById('tl-scroll'),
   tips: Array.from(document.querySelectorAll('#tl [data-tip]')).map((el) => el.getAttribute('data-tip')),
+  barClasses: Array.from(document.querySelectorAll('#tl .tl-bar')).map((el) => el.className),
+  legend: Array.from(document.querySelectorAll('#tl .tl-key')).map((el) => el.textContent.trim()),
+  windowSpans: document.querySelectorAll('#tl .tl-window').length,
 });
 
 // The page's own tick, found by its period rather than by call order, so an unrelated
@@ -120,6 +123,14 @@ out.afterHiddenTicks = snapshot();
 hidden = false;
 document.dispatchEvent(new window.Event('visibilitychange'));
 out.afterBecomingVisible = snapshot();
+
+// Five minutes past an hour, whatever the suite's clock says, so the hour under the NOW line
+// is a case every run draws: the axis is told so through the page's own clock state.
+const pin = document.createElement('script');
+pin.textContent = `TL.serverNow = Math.floor(TL.serverNow / ${60 * MINUTE}) * ${60 * MINUTE} + ${5 * MINUTE};
+  TL.readAt = Date.now(); advanceNow(); renderTimeline();`;
+document.body.appendChild(pin);
+out.nearTheHour = snapshot();
 
 out.errors = errors;
 process.stdout.write(JSON.stringify(out));

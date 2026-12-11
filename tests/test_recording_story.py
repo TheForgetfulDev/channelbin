@@ -4,7 +4,9 @@ findings 5, 6 and 19; dev/changelog/1270).
 Guards four dev/docs/BUGS.md entries, each class naming its own:
 - 2026-10-22 09:04:47 PM - a tap on the Recordings list's health pill did nothing;
 - 2026-10-22 09:04:48 PM - an opened "why" on the recording page closed on every reload;
-- 2026-10-22 09:04:45 PM - the dashboard timeline dropped a recording the moment it finished;
+- 2026-10-22 09:04:45 PM - the dashboard timeline dropped a recording the moment it finished
+  (Home's timeline now draws work in progress only and leaves a finished one to Recordings,
+  mockup 92, dev/changelog/1993);
 - 2026-10-22 09:04:46 PM - the dashboard's stall tile counted only what was capturing right then.
 The guide's partial mark (2026-10-22 09:04:44 PM) is guarded in tests/test_guide_rec_chip_js.py and
 tests/test_airing_search.py; its payload half is here.
@@ -31,7 +33,7 @@ from app import watchdog as wdmod  # noqa: E402
 from app.alerts import RECORDING_RETRYING  # noqa: E402
 from app.database import (  # noqa: E402
     Alert, DIAGNOSTICS, EPGEntry, GROUP_FAILOVER, RecordingEvent, RECORDING_RETRY_SCHEDULED,
-    RECORDING_STOPPED_EARLY, RESTART_ATTEMPTED, STALL_DETECTED,
+    RECORDING_STOPPED_EARLY, RESTART_ATTEMPTED,
 )
 from app.fmt_utils import fmt_bytes  # noqa: E402
 from app.recording_story import dead_stream_clause, fault_sentence, what_happened  # noqa: E402
@@ -219,37 +221,15 @@ class GuidePartialPayloadTests(_Base):
 
 
 class DashboardFinishedRecordingTests(_Base):
-    """The dashboard a few minutes after a stalled recording ended still shows it."""
+    """Home's timeline draws recordings in progress only (mockup 92, dev/changelog/1993): a
+    finished one, stalled or not, is on Recordings, which says how it went."""
 
-    def _dash(self):
+    def test_a_just_finished_recording_is_not_on_the_timeline(self):
+        rec = self._finished(total_stall_count=6, recorded_duration_seconds=180)
         page = self.t.client.get('/').get_data(as_text=True)
         blob = re.search(r'<script type="application/json" id="dash-timeline">(.*?)</script>',
                          page, re.S).group(1)
-        return json.loads(blob), None
-
-    def _stall(self, rec, minutes_ago):
-        db.session.add(RecordingEvent(recording_id=rec.id, event_type=STALL_DETECTED,
-                                      timestamp=self.now - timedelta(minutes=minutes_ago)))
-        db.session.commit()
-
-    def test_a_just_finished_recording_stays_on_the_timeline_and_says_how_it_went(self):
-        """dev/docs/BUGS.md 2026-10-22 09:04:45 PM."""
-        rec = self._finished(total_stall_count=6, recorded_duration_seconds=180)
-        timeline, _ = self._dash()
-        bar = next((r for r in timeline['recordings'] if r['id'] == rec.id), None)
-        self.assertIsNotNone(bar, 'the finished recording is missing from the timeline')
-        self.assertTrue(bar['trouble'])
-        self.assertIn('Partial: 3m captured of 1h scheduled.', bar['note'])
-        self.assertIn('Finished after 6 stalls.', bar['note'])
-
-    def test_a_recording_that_finished_long_ago_is_not_drawn(self):
-        stop = self.now - timedelta(hours=5)
-        rec = seed.make_recording(status='COMPLETED', name='old', channel_id=self.ch.id,
-                                  start_time=stop - timedelta(hours=1), stop_time=stop,
-                                  started_at=stop - timedelta(hours=1))
-        db.session.commit()
-        timeline, _ = self._dash()
-        self.assertNotIn(rec.id, [r['id'] for r in timeline['recordings']])
+        self.assertNotIn(rec.id, [r['id'] for r in json.loads(blob)['recordings']])
 
 
 @unittest.skipUnless(HAVE_NODE, 'node and node_modules/jsdom are required')

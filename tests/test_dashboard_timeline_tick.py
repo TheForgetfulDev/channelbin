@@ -14,8 +14,10 @@ where they were while the row beneath them counted up from SSE. Invariants:
       slides underneath it. This is asserted so a later change cannot "fix" it.
   (d) A hidden tab renders nothing, however many periods pass.
   (e) Becoming visible again renders immediately, catching up all of it at once.
-  (f) The rebuild keeps the region whole - the scroller, the bar count and the tooltip text
-      every bar carries survive it.
+  (f) The rebuild keeps the region whole - the scroller, the bar count and the tooltip every
+      bar carries survive it.
+  (g) No hour label sits under the NOW line, which would cross it (mockup 92); its grid
+      line stays.
 
 tests/support/dashboard_timeline.mjs replays this against the markup the dashboard route
 really rendered; every assertion lives here.
@@ -100,14 +102,30 @@ class TimelineClockTests(unittest.TestCase):
         self.assertTrue(self.obs['initial']['tickLefts'])
         self.assertTrue(self.obs['initial']['fillWidths'])
 
-    def test_the_count_line_says_where_the_rest_are_and_what_a_job_is(self):
+    def test_the_count_line_says_where_the_rest_are_and_what_is_drawn(self):
         """dev/changelog/1292: "9 jobs in this window, 3 outside it" on an empty install
         left a new user asking what jobs they had set up, and where "outside" was."""
         counts = self.obs['initial']['counts']
         self.assertIn('1 more later', counts)
         self.assertNotIn('outside', counts)
-        self.assertTrue(any("ChannelBin's own scheduled work" in t
+        self.assertNotIn('earlier', counts, 'a finished recording is not on Home')
+        self.assertTrue(any(t.startswith("Of ChannelBin's own work, the health checks")
                             for t in self.obs['initial']['tips']))
+
+    def test_with_no_long_job_there_is_no_other_job_key(self):
+        """Other job is keyed only when one is drawn (mockup 92); the four others always."""
+        legend = self.obs['initial']['legend']
+        self.assertEqual(legend[:4], ['Recording', 'Finishing', 'Scheduled', 'Health check'])
+        self.assertNotIn('Other job', legend)
+
+    def test_no_hour_label_sits_under_the_now_line(self):
+        """(g) - drawn at five past an hour, so that hour's line is under NOW every run."""
+        snap = self.obs['nearTheHour']
+        for key in ('initial', 'afterOneMinute', 'afterBecomingVisible', 'nearTheHour'):
+            for left in self.obs[key]['tickLefts']:
+                self.assertGreaterEqual(abs(left - self.obs[key]['nowLeft']), 30, key)
+        under = [g for g in snap['gridLefts'] if abs(g - snap['nowLeft']) < 30]
+        self.assertEqual(len(under), 1, 'the hour under NOW keeps its grid line')
 
     def test_a_sixty_second_tick_is_registered(self):
         self.assertEqual(self.obs['ticksFound'], 1,
@@ -138,12 +156,13 @@ class TimelineClockTests(unittest.TestCase):
         i, m = self.obs['initial'], self.obs['afterOneMinute']
         self._shift_ticks(i, m, 1)
 
-    def test_the_grid_lines_sit_on_the_hour_ticks(self):
-        """Both come from one loop over the same hours, so they can only ever be the same
-        positions - which is also what lets the tick labels identify a grid line."""
+    def test_the_hour_ticks_sit_on_grid_lines(self):
+        """Both come from one loop over the same hours, so every label sits on a grid line;
+        the grid has one more only where the label under NOW was left off."""
         for key in ('initial', 'afterOneMinute', 'afterBecomingVisible'):
             snap = self.obs[key]
-            self.assertEqual(snap['gridLefts'], snap['tickLefts'], key)
+            self.assertTrue(set(snap['tickLefts']) <= set(snap['gridLefts']), key)
+            self.assertLessEqual(len(snap['gridLefts']) - len(snap['tickLefts']), 1, key)
 
     def test_every_bar_slides_with_the_axis(self):
         i, m = self.obs['initial'], self.obs['afterOneMinute']
@@ -174,8 +193,10 @@ class TimelineClockTests(unittest.TestCase):
             self.assertTrue(after['scrollerPresent'], key)
             self.assertEqual(after['bars'], self.obs['initial']['bars'], key)
             # The phone bottom sheet is built from the tapped node's own data-tip, so a
-            # rebuild that dropped it would take the only way to read a bar on a phone.
-            self.assertEqual(after['tips'], self.obs['initial']['tips'], key)
+            # rebuild that dropped it would take the only way to read a bar on a phone. Its
+            # first line names the bar; a later one ("starts in 2h") ages with the clock.
+            self.assertEqual([t.split('\n')[0] for t in after['tips']],
+                             [t.split('\n')[0] for t in self.obs['initial']['tips']], key)
             self.assertEqual(after['counts'], self.obs['initial']['counts'], key)
 
 

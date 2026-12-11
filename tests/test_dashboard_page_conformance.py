@@ -416,6 +416,26 @@ class TimelineCodeTests(unittest.TestCase):
                        REC_STATUS_ANALYZING, REC_STATUS_CONVERTING):
             self.assertIn(f'{status}:', table.group(1))
 
+    def test_the_tooltip_words_every_status_the_bars_draw(self):
+        with open('static/js/dashboard.js') as fh:
+            src = fh.read()
+        keys = {name: set(re.findall(r'^\s+([A-Z_]+):', re.search(
+            rf'const {name} = \{{(.*?)\}};', src, re.S).group(1), re.M))
+            for name in ('TL_BAR_CLASS', 'TL_STATE_WORDS')}
+        self.assertTrue(keys['TL_BAR_CLASS'])
+        self.assertEqual(keys['TL_BAR_CLASS'], keys['TL_STATE_WORDS'])
+
+    def test_a_phone_sheets_open_names_what_it_opens(self):
+        """Open recording, Open the check, Open Jobs (mockup 92): every kind of bar that
+        opens a sheet has its own label."""
+        with open('static/js/dashboard.js') as fh:
+            src = fh.read()
+        kinds = set(re.findall(r'data-sheet="([a-z]+)"', src))
+        labels = dict(re.findall(r"(\w+): '(Open [^']+)'", re.search(
+            r'const TL_OPEN_LABEL = \{(.*?)\};', src, re.S).group(1)))
+        self.assertEqual(kinds, {'rec', 'check', 'job'})
+        self.assertEqual(set(labels), kinds)
+
     def test_the_clash_legend_and_the_clash_tooltip_describe_one_outcome(self):
         """A clashing job is deferred, not dropped (dev/changelog/941, 1084)."""
         with open('static/js/dashboard.js') as fh:
