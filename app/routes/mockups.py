@@ -27,11 +27,13 @@ mockups_bp = Blueprint('mockups', __name__)
 # Anchored to the app root, never the process CWD (see resolve_app_path).
 MOCKUPS_DIR = resolve_app_path('dev/mockups')
 
-# A mockup's own viewable file is "<number>-<slug>.html" (DESIGN.md §11.5) - everything
-# else alongside it (*.part.html, *.json, *.css, *.js, build*.py, mock*.js) is a support
-# file for the build, not something a reader opens directly.
+# A mockup's own viewable file is "<number>-<slug>.html" (DESIGN.md §11.5) whose <title>
+# names it a mockup - everything else alongside it (*.part.html, *.json, *.css, *.js,
+# build*.py, mock*.js, and a numbered page a build reads, such as 89-shell.html, the dev
+# instance's own rendered page) is a support file, listed under All files only.
 _PRIMARY_RE = re.compile(r'^(\d+)-.*\.html$')
 _TITLE_RE = re.compile(r'<title[^>]*>(.*?)</title>', re.I | re.S)
+_MOCKUP_WORD_RE = re.compile(r'\bmockup', re.I)
 # Every mockup's <title> already names its purpose (e.g. "Mockup 27 - Settings x3,
 # desktop (round 2)") - strip the boilerplate half so the listing shows just the
 # description, since the number and filename are already shown alongside it.
@@ -49,19 +51,33 @@ def _is_primary_mockup(name):
     return bool(_PRIMARY_RE.match(name)) and not name.endswith('.part.html')
 
 
-def _mockup_description(path):
+def _mockup_title(path):
+    """The page's <title>, whitespace folded; None when it has none or cannot be read."""
     try:
         with open(path, 'r', encoding='utf-8', errors='replace') as f:
             head = f.read(8192)
     except OSError:
-        return ''
+        return None
     m = _TITLE_RE.search(head)
-    if not m:
-        return ''
-    text = ' '.join(m.group(1).split())
+    return ' '.join(m.group(1).split()) if m else None
+
+
+def _listed_mockup(name, path):
+    """The listing's entry for a page a reader opens, or None for a support file."""
+    if not _is_primary_mockup(name):
+        return None
+    title = _mockup_title(path)
+    if not title or not _MOCKUP_WORD_RE.search(title):
+        return None
+    desc = title
     for pattern in _DESC_STRIP_RES:
-        text = pattern.sub('', text)
-    return text
+        desc = pattern.sub('', desc)
+    return {
+        'name': name,
+        'num': int(_PRIMARY_RE.match(name).group(1)),
+        'desc': desc,
+        'date': datetime.fromtimestamp(os.stat(path).st_mtime).strftime('%Y-%m-%d'),
+    }
 
 
 _LISTING = """<!doctype html>
@@ -81,6 +97,7 @@ _LISTING = """<!doctype html>
   a { color: #6db3f2; text-decoration: none; }
   a:hover { text-decoration: underline; }
   .empty { color: #9aa0a6; }
+  .order { color: #767c84; font-size: .82rem; margin: 0; }
   .mockups { display: flex; flex-direction: column; gap: 0; }
   .mockup { border-bottom: 1px solid #262a31; padding: .6rem 0; }
   .mockup a { font-weight: 600; font-size: 1.02rem; }
@@ -104,6 +121,7 @@ _LISTING = """<!doctype html>
   </ul>
   <h2>Committed</h2>
   {% endif %}
+  <p class="order">Newest first.</p>
   {% if mockups %}
   <ul class="mockups">
     {% for m in mockups %}
@@ -149,17 +167,9 @@ def index():
 
     files = sorted(entry.name for entry in entries)
 
-    mockups = []
-    for entry in entries:
-        if not _is_primary_mockup(entry.name):
-            continue
-        mockups.append({
-            'name': entry.name,
-            'num': int(_PRIMARY_RE.match(entry.name).group(1)),
-            'desc': _mockup_description(entry.path),
-            'date': datetime.fromtimestamp(entry.stat().st_mtime).strftime('%Y-%m-%d'),
-        })
-    mockups.sort(key=lambda m: m['num'])
+    mockups = [m for m in (_listed_mockup(e.name, e.path) for e in entries) if m]
+    # Newest first: the mockup being worked on is the one at the top.
+    mockups.sort(key=lambda m: m['num'], reverse=True)
 
     return render_template_string(_LISTING, mockups=mockups, files=files,
                                   in_progress=_in_progress(), has_devnav=_DEVNAV in files)
@@ -180,17 +190,13 @@ def _in_progress():
             continue
         for entry in entries:
             # is_file() follows the link, so one whose target is gone is left out.
-            if not _is_primary_mockup(entry.name) or not entry.is_file():
+            if not entry.is_file():
                 continue
-            found.append({
-                'name': entry.name,
-                'href': f'{_IN_PROGRESS}/{folder.name}/{entry.name}',
-                'where': folder.name,
-                'num': int(_PRIMARY_RE.match(entry.name).group(1)),
-                'desc': _mockup_description(entry.path),
-                'date': datetime.fromtimestamp(entry.stat().st_mtime).strftime('%Y-%m-%d'),
-            })
-    found.sort(key=lambda m: (m['num'], m['where']))
+            m = _listed_mockup(entry.name, entry.path)
+            if m:
+                m.update(href=f'{_IN_PROGRESS}/{folder.name}/{entry.name}', where=folder.name)
+                found.append(m)
+    found.sort(key=lambda m: (-m['num'], m['where']))
     return found
 
 
