@@ -61,6 +61,29 @@ class MockupsRouteTests(unittest.TestCase):
             self.assertNotIn(support, primary_section)
             self.assertIn(support, rest)
 
+    def test_newest_first_and_a_page_not_titled_a_mockup_is_a_support_file(self):
+        # The mockup being worked on is the newest, so it leads; a numbered page a build reads
+        # (89-shell.html, the dev instance's own rendered Home) is not one a reader opens, so it
+        # is under All files only (dev/changelog/1988).
+        t = make_test_app(extra_overrides={'flask': {'serve_mockups': True}})
+        self.addCleanup(t.cleanup)
+        pages = {'05-old.html': '<title>Mockup 05 - Old page</title>',
+                 '91-home.html': '<title>Mockup 91 - Home, round 3</title>',
+                 '12-middle.html': '<title>Middle page - channelbin mockup 12</title>',
+                 '89-shell.html': '<title>Home - ChannelBin</title>',
+                 '88-untitled.html': '<html><body>no title</body></html>'}
+        for name, text in pages.items():
+            with open(os.path.join(t._tmpdir, name), 'w') as fh:
+                fh.write(text)
+        with mock.patch.object(mockups_mod, 'MOCKUPS_DIR', t._tmpdir):
+            body = t.app.test_client().get('/mockups/').get_data(as_text=True)
+        top, _, rest = body.partition('<h2>All files</h2>')
+        order = [top.index(f'href="{n}"') for n in ('91-home.html', '12-middle.html', '05-old.html')]
+        self.assertEqual(order, sorted(order))
+        for support in ('89-shell.html', '88-untitled.html'):
+            self.assertNotIn(support, top)
+            self.assertIn(support, rest)
+
     def test_a_mockup_not_committed_yet_is_listed_and_served_from_its_link(self):
         # dev/mockups/wip/<name>/ holds links into another checkout (dev/changelog/1814): the
         # listing names each linked page in its own section with the checkout's name, serves
