@@ -211,22 +211,24 @@ class CheckWordsTests(_Base):
         grp = self._group(name='Unscheduled')
         seed.set_check(grp, status='QUEUED')
         db.session.commit()
-        self.assertEqual(('none', 'No schedule'), self._when(grp))
+        self.assertEqual(('none', 'Health check not scheduled'), self._when(grp))
 
     def test_a_completed_one_off_reads_as_no_schedule(self):
         grp = self._group(name='Finished')
         seed.set_check(grp, status='COMPLETED')
         db.session.commit()
-        self.assertEqual(('none', 'No schedule'), self._when(grp))
+        self.assertEqual(('none', 'Health check not scheduled'), self._when(grp))
 
-    def test_a_recurrence_reads_as_its_cadence(self):
+    def test_a_recurrence_says_scheduled_and_keeps_its_cadence_in_the_tip(self):
         grp = self._group(name='Nightly group')
         seed.set_check(grp, status='SCHEDULED', recurring=True, recur_day=0,
                        recur_hour=3, recur_minute=0)
         db.session.commit()
         state, words = self._when(grp)
         self.assertEqual('recur', state)
-        self.assertIn('Every day at 3:00', words)
+        self.assertEqual('Health check scheduled', words)
+        # The cadence is the tooltip's, where a long label cannot be cut off on the row.
+        self.assertIn('Every day at 3:00', self._row(self._html(), grp))
 
     def test_a_paused_recurrence_names_paused_once(self):
         grp = self._group(name='Paused group')
@@ -235,8 +237,7 @@ class CheckWordsTests(_Base):
         db.session.commit()
         state, words = self._when(grp)
         self.assertEqual('paused', state)
-        # _recur_label() already appends it (dev/docs/BUGS.md 2026-09-21 @ 08:04:00 AM ET).
-        self.assertEqual(1, words.lower().count('paused'), words)
+        self.assertEqual('Health check paused', words)
 
     def test_a_one_off_still_ahead_names_when(self):
         from datetime import datetime, timedelta
@@ -246,13 +247,13 @@ class CheckWordsTests(_Base):
         db.session.commit()
         state, words = self._when(grp)
         self.assertEqual('once', state)
-        self.assertTrue(words.startswith('One time,'), words)
+        self.assertEqual('Health check scheduled', words)
 
     def test_a_cancelled_check(self):
         grp = self._group(name='Cancelled group')
         seed.set_check(grp, status='CANCELLED')
         db.session.commit()
-        self.assertEqual(('cancelled', 'Cancelled'), self._when(grp))
+        self.assertEqual(('cancelled', 'Health check cancelled'), self._when(grp))
 
     def test_a_running_check(self):
         grp = self._group(name='Running group')
@@ -277,7 +278,8 @@ class CheckWordsTests(_Base):
         grp = self._group(name='Barred')
         row = self._row(self._html(), grp)
         self.assertIn('0 worked, 0 failed, 1 not checked.', row)
-        self.assertIn('<span class="row-check-n">0 work · 1 not checked</span>', row)
+        self.assertIn('<span class="row-check-n">0 work</span>', row)
+        self.assertNotIn('not monitored', row)
 
 
 class NumbersTests(_Base):

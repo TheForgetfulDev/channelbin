@@ -186,8 +186,8 @@ class GroupsListRunFinishesTests(_Base, unittest.TestCase):
     def test_running_goes_and_the_new_verdict_lands(self):
         self.assertEqual(self.obs['before']['running'], 1)
         self.assertEqual(self.obs['running'], 0)
-        self.assertEqual(self.obs['before']['words'], '0 work · 2 not checked')
-        self.assertEqual(self.obs['words'], '1 work · 1 not checked')
+        self.assertEqual(self.obs['before']['words'], '0 work')
+        self.assertEqual(self.obs['words'], '1 work')
 
     def test_search_filter_quick_chip_and_sort_are_put_back(self):
         self.assertTrue(self.obs['otherHidden'], 'the swapped-in row escaped the filter')

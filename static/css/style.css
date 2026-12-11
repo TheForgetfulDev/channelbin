@@ -224,6 +224,13 @@ code { font-family: var(--font-mono); background: var(--bg3); padding: 1px 5px; 
   border: 1px solid var(--border); background: var(--bg2); color: var(--text);
   padding: 7px 15px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap;
   text-decoration: none;
+  /* A whole-pixel line box and height, so the label sits in the middle and an icon-only button
+     is as tall as one with words. Inter's ascent and descent round to whole pixels (14 and 4
+     at this size) and the browser floors half the leftover line height, so the old
+     fractional 1.45 line left capitals a pixel above center and an icon-only button 7px
+     shorter than the one beside it (measured, dev/changelog/1998). 22px = the 18px content
+     area plus an even 4px; 2 + 14 + 22 is --ctl-h. */
+  line-height: 22px; min-height: 38px;
 }
 .btn:hover { background: var(--bg3); text-decoration: none; }
 .btn-primary { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--on-solid); }
@@ -235,10 +242,11 @@ code { font-family: var(--font-mono); background: var(--bg3); padding: 1px 5px; 
    purpose - it claims a group, not the page. */
 .btn-accent { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
 .btn-accent:hover { background: var(--accent-soft); filter: brightness(1.25); }
-.btn-icon { padding: 7px 10px; font-weight: 700; }
-/* 32px tall (design/standard.md 2.6): fs-md's line plus 5px each way and the border. */
-.btn-sm { font-size: var(--fs-md); padding: 5px 11px; }
-.btn-sm.btn-icon { padding: 5px 9px; }
+.btn-icon { padding: 7px 10px; font-weight: 700; min-width: 38px; }
+/* 32px tall (design/standard.md 2.6): a 20px line (fs-md's 16px content area plus an even 4px,
+   see .btn) plus 5px each way and the border. */
+.btn-sm { font-size: var(--fs-md); padding: 5px 11px; line-height: 20px; min-height: 32px; }
+.btn-sm.btn-icon { padding: 5px 9px; min-width: 32px; }
 .btn:disabled, .btn[disabled] { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
 /* Greyed but still clickable, so the click can say why (a league page's Record, the Programs
    search's rule actions on a one-game search - dev/changelog/1539): looks :disabled, keeps its
@@ -5087,6 +5095,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .row-check { display: flex; flex-direction: column; gap: 5px; font-size: var(--fs-md); color: var(--text-muted); }
 .row-check-line, .row-check-when { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .row-check-when > * { min-width: 0; }
+/* A second fact (the TV Guide check's link) goes on its own line when the two do not fit, so the
+   schedule's words are never squeezed to an ellipsis beside it. */
+.row-check-when { flex-wrap: wrap; row-gap: 2px; }
 .row-check-n { white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* The score's place in a row keeps its width, so the buttons beside it line up row to row. */
 .row-acts > .h-mini { min-width: 38px; justify-content: center; font-variant-numeric: tabular-nums; }
