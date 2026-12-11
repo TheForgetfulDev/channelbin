@@ -582,5 +582,73 @@ result.fold_hidden_selection = await run('fold', {
     await c.settle();
   },
 });
+
+// A group of 120 channels is drawn a page at a time (default 100), through one size menu whose
+// choice is stored once for every group.
+const names = (c) => Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-c-name .gd-name-link')).map(text);
+const pager = (c) => ({
+  rows: c.d.querySelectorAll('#gd-tbody tr.gd-row').length,
+  first: names(c)[0] || null,
+  foot_hidden: c.d.getElementById('gd-row-foot').hidden,
+  showing: text(c.d.getElementById('gd-row-count')),
+  label: text(c.d.querySelector('#gd-pager .gd-pg-lbl')),
+  prev_disabled: (c.d.querySelector('#gd-pager [data-pg="prev"]') || {}).disabled,
+  next_disabled: (c.d.querySelector('#gd-pager [data-pg="next"]') || {}).disabled,
+  size: (c.d.querySelector('#gd-pager [data-pg-size]') || {}).value || null,
+  options: Array.from(c.d.querySelectorAll('#gd-pager [data-pg-size] option')).map(text),
+});
+const pickSize = async (c, v) => {
+  const sel = c.d.querySelector('#gd-pager [data-pg-size]');
+  sel.value = v;
+  sel.dispatchEvent(new c.w.Event('change', { bubbles: true }));
+  await c.settle();
+};
+const turn = async (c, which) => {
+  c.click(c.d.querySelector(`#gd-pager [data-pg="${which}"]`));
+  await c.settle();
+};
+// Each scenario boots its own page: the size and the page a scenario leaves are state.
+const bigScenarios = {
+  opens_on_the_first_hundred: async (c, obs) => { obs.o = pager(c); },
+  next_and_prev: async (c, obs) => {
+    await turn(c, 'next');
+    obs.second = pager(c);
+    await turn(c, 'prev');
+    obs.back = pager(c);
+  },
+  a_new_size_is_stored_for_every_group: async (c, obs) => {
+    await pickSize(c, '50');
+    obs.fifty = pager(c);
+    await pickSize(c, 'all');
+    obs.all = pager(c);
+  },
+  a_new_sort_starts_at_the_top: async (c, obs) => {
+    await turn(c, 'next');
+    c.click(c.d.querySelector('#gd-thead th[data-sort="name"]'));
+    await c.settle();
+    obs.sorted = pager(c);
+  },
+  a_search_starts_at_the_top: async (c, obs) => {
+    await turn(c, 'next');
+    const box = c.d.getElementById('gd-search');
+    box.value = 'Chan 119';
+    box.dispatchEvent(new c.w.Event('input', { bubbles: true }));
+    await c.settle();
+    obs.one = pager(c);
+  },
+  selection_is_every_match_not_the_page: async (c, obs) => {
+    await flip(c, c.d.getElementById('gd-select-all'), true);
+    obs.all = text(c.d.getElementById('gd-sel-count'));
+    await turn(c, 'next');
+    obs.on_second = text(c.d.getElementById('gd-sel-count'));
+    obs.ticked = c.d.querySelectorAll('#gd-tbody input[data-ssel]:checked').length;
+  },
+};
+result.big = { errors: [] };
+for (const [name, fn] of Object.entries(bigScenarios)) {
+  const got = await run('big', { [name]: fn });
+  result.big.errors.push(...got.errors);
+  result.big[name] = got[name];
+}
 process.stdout.write(JSON.stringify(result));
 process.exit(0);

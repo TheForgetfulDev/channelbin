@@ -2723,6 +2723,9 @@ body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 12px 18px;
   border-top: 1px solid var(--border-soft); color: var(--text-muted); font-size: var(--fs-md);
 }
+.gd-pager { margin-left: auto; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.gd-pager .gd-pg-size { width: auto; }
+.gd-pg-lbl { font-size: var(--fs-sm); color: var(--text-muted); }
 .card-foot-link { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: var(--accent-hover); font-weight: 500; }
 
 /* ── The bulk bar (design/standard.md 4.13): what is ticked and what can be done to all of it,

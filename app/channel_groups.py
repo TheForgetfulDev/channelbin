@@ -49,6 +49,28 @@ SYSTEM_CHECK_SENTENCE = ('Automatic health check: it tests all channels that you
                          'to your TV Guide.')
 
 
+# How many channels a group's (or a game's) channel list draws at once, and the one stored answer
+# every such page shares: a size picked on one group is the size on every group.
+ROW_PAGE_SIZES = (50, 100, 250, 500, 'all')
+DEFAULT_ROW_PAGE_SIZE = 100
+ROW_PAGE_SIZE_PREF = 'group_detail_page_size'
+
+
+def read_row_page_size():
+    """The size the person last picked for a channel list, or the default when none is stored or
+    the stored value is not on the menu (a hand-edited row). The /api/user-prefs route stores
+    whatever it is sent, so the value is checked here, where it is read."""
+    from . import db
+    from .database import UserPref
+    pref = db.session.get(UserPref, ROW_PAGE_SIZE_PREF)
+    try:
+        value = json.loads(pref.value) if pref and pref.value else None
+    except ValueError:
+        log.warning('Stored %s is not valid JSON - using %s.', ROW_PAGE_SIZE_PREF, DEFAULT_ROW_PAGE_SIZE)
+        return DEFAULT_ROW_PAGE_SIZE
+    return value if value in ROW_PAGE_SIZES else DEFAULT_ROW_PAGE_SIZE
+
+
 def effective_score(channel) -> int:
     """0-100 ranking score: lifetime health score (neutral 50 if never observed)
     plus the manual adjustment, clamped."""

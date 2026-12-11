@@ -32,7 +32,7 @@ from ..accounts import (
     tags_matching, transfer_keeper_problem,
 )
 from ..channel_groups import (
-    blocked_account_ids_now, effective_score, rank_members, suggest_candidates, group_reference_key,
+    ROW_PAGE_SIZES, read_row_page_size, blocked_account_ids_now, effective_score, rank_members, suggest_candidates, group_reference_key,
     channel_counts, member_stream_key, stream_candidates, stream_count,
     derived_reference_key, lock_ranking_ids, resolution_pixels,
     classify_group_formats, group_format_outliers, format_key, format_label,
@@ -1895,6 +1895,8 @@ def build_group_detail_context(group):
         'section_pref_phone': read_section_pref(f'group_detail_sections_{sec_key}_phone'),
         'settings_view': 'advanced' if view_pref and view_pref.value == '"advanced"' else 'basic',
         'column_pref': json.loads(col_pref.value) if col_pref and col_pref.value else None,
+        'row_page_size': read_row_page_size(),
+        'row_page_sizes': list(ROW_PAGE_SIZES),
         'sections': sections,
         'columns': list(GROUP_DETAIL_COLUMNS[col_key]),
         'columns_off': list(GROUP_DETAIL_COLUMNS_OFF),
