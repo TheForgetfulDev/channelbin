@@ -69,6 +69,13 @@
   ].concat(G.hasChannel ? [] : [['DISABLED', 'Disabled']]);
 
   let searchTerm = '';
+  // The list draws one page of the channels that match. The size is one answer for every group
+  // (a stored pref, so it follows the person across browsers); the page goes back to the first
+  // whenever the filters, the search or the sort change what the list is.
+  const PAGE_SIZES = G.pageSizes || [50, 100, 250, 500, 'all'];
+  let pageSize = PAGE_SIZES.includes(G.pageSize) ? G.pageSize : 100;
+  let page = 1;
+  let pagedView = null;
   // A game's channels start in the order a recording takes them (#).
   // A group's list opens sorted by channel name: nothing a switch does may move a row, and a
   // score sort moved one every time Recording changed which copy a recording starts on.
@@ -1557,8 +1564,19 @@
         `${escHtml(c.label)}<span class="arr">${on ? ' ' + icon(sortDir < 0 ? 'sort-desc' : 'sort-asc') : ''}</span></th>`;
     }).join('') + '</tr>';
 
-    const list = visibleStreams();
-    settleExpanded(list);
+    const matching = visibleStreams();
+    settleExpanded(matching);
+    // A different filter, search or sort is a different list: start it at the top. A redraw that
+    // changes none of them (a switch, a refresh) keeps the page, and a page that no longer exists
+    // (rows removed, a bigger size) falls back to the last one.
+    const view = JSON.stringify([filterBar.entries(), searchTerm, quick, sortKey, sortDir]);
+    if (view !== pagedView) page = 1;
+    pagedView = view;
+    const len = pageLen(matching.length);
+    page = Math.min(page, Math.max(1, Math.ceil(matching.length / len)));
+    const from = (page - 1) * len;
+    const to = Math.min(matching.length, from + len);
+    const list = matching.slice(from, to);
     const tbody = byId('gd-tbody');
     if (!list.length) {
       tbody.innerHTML = `<tr><td colspan="${cols.length}" class="gd-empty pc-main">No channels match.</td></tr>`;
@@ -1573,11 +1591,34 @@
         return out;
       }).join('');
     }
-    const shown = list.length;
-    const total = allStreams().length;
-    byId('gd-row-foot').hidden = shown === total;
-    byId('gd-row-count').textContent = `Showing ${shown} of ${total}`;
+    renderPager(matching.length, from, to);
   }
+
+  // The foot under the table: which channels are on screen and, once there are more than the
+  // smallest size draws, the page turns and the size menu. Selection and the bulk verbs are
+  // never per page: they act on every channel that matches, as the bar's count says.
+  function renderPager(shown, from, to) {
+    const total = allStreams().length;
+    const pages = Math.max(1, Math.ceil(shown / pageLen(shown)));
+    const paged = pages > 1;
+    // The menu stays whenever a smaller size would page, so a person on All or 500 can get back.
+    const menu = shown > PAGE_SIZES[0];
+    byId('gd-row-foot').hidden = shown === total && !menu;
+    const range = paged ? `${from + 1}-${to} of ${shown}` : `${shown} of ${total}`;
+    byId('gd-row-count').textContent = `Showing ${range}` +
+      (paged && shown !== total ? ` (${total} in the group)` : '');
+    const host = byId('gd-pager');
+    host.innerHTML = (paged
+      ? `<button type="button" class="btn btn-sm" data-pg="prev"${page <= 1 ? ' disabled' : ''}>${icon('back')} Prev</button>` +
+        `<span class="gd-pg-lbl">Page ${page} of ${pages}</span>` +
+        `<button type="button" class="btn btn-sm" data-pg="next"${page >= pages ? ' disabled' : ''}>Next ${icon('forward')}</button>`
+      : '') +
+      (menu ? `<select class="form-control gd-pg-size" data-pg-size aria-label="Channels per page">${PAGE_SIZES.map(n =>
+        `<option value="${n}"${n === pageSize ? ' selected' : ''}>${n === 'all' ? 'All' : `${n} per page`}</option>`).join('')}</select>` : '');
+  }
+
+  // How many channels a page holds, for a list of `n` (All is the whole list).
+  const pageLen = (n) => (pageSize === 'all' ? Math.max(1, n) : pageSize);
 
   // Which of the shared fields a phone card names on its line under the name, in the columns'
   // order so the phone and the desktop agree about what is on. `fps` is absent: Format carries
@@ -4043,6 +4084,29 @@
       if (sel.checked) selected.add(id); else selected.delete(id);
       syncSelection();
     }
+  });
+
+  // The page turns and the size menu live in the table card's foot (renderPager). A new size is
+  // stored once for every group and game page, and read back on each of them.
+  const pagerHost = byId('gd-row-foot');
+  pagerHost.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pg]');
+    if (!btn || btn.disabled) return;
+    page += btn.dataset.pg === 'next' ? 1 : -1;
+    renderList();
+    // The next page starts at the top of the list, not wherever the foot was.
+    const card = pagerHost.closest('.card');
+    if (card) card.scrollIntoView({ block: 'start' });
+  });
+  pagerHost.addEventListener('change', (e) => {
+    if (!e.target.matches('[data-pg-size]')) return;
+    const picked = PAGE_SIZES.find(n => String(n) === e.target.value);
+    if (picked === undefined || picked === pageSize) return;
+    pageSize = picked;
+    page = 1;
+    renderList();
+    jsonFetch('/api/user-prefs/group_detail_page_size', { method: 'POST', body: JSON.stringify({ value: picked }) })
+      .catch(() => showToast('Could not keep that page size for next time.', { type: 'error' }));
   });
 
   const searchInput = byId('gd-search');

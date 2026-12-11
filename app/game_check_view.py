@@ -89,6 +89,7 @@ def page_context(event, cfg: dict, now: datetime) -> dict:
     game, its rows and head, and the league page's Record / Manage recording for it."""
     from flask import url_for
     from . import check_line
+    from .channel_groups import ROW_PAGE_SIZES, read_row_page_size
     from .database import RecordingProfile, SportsLeague, UserPref
     from .routes.recordings import read_section_pref
     from .sports_data import event_game_name
@@ -114,6 +115,8 @@ def page_context(event, cfg: dict, now: datetime) -> dict:
         'profiles': RecordingProfile.query.order_by(RecordingProfile.name).all(),
         'columns': COLUMNS, 'columns_off': COLUMNS_OFF,
         'column_pref': json.loads(col_pref.value) if col_pref and col_pref.value else None,
+        'row_page_size': read_row_page_size(),
+        'row_page_sizes': list(ROW_PAGE_SIZES),
         'sections': SECTIONS, 'section_pref': read_section_pref('group_detail_sections_game'),
         'section_pref_phone': read_section_pref('group_detail_sections_game_phone'),
         'league_url': url_for('sports.league_page', league_id=league.id) if league else url_for('sports.sports_page'),

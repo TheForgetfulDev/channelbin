@@ -104,9 +104,13 @@ def _observe():
         db.session.add(UserPref(key='group_detail_columns_check', value=json.dumps({
             'order': list(GROUP_DETAIL_COLUMNS['check']),
             'hidden': [k for k in GROUP_DETAIL_COLUMNS_OFF if k != 'status']})))
+        big_chs = [make_channel(acc, name=f'Chan {n:03d}') for n in range(1, 121)]
+        db.session.flush()
+        big = make_group(name='Big feeds', members=big_chs, in_guide=False)
         db.session.commit()
         meta = {}
-        for key, grp in (('sched', sched), ('stuck', stuck), ('fold', fold), ('plain', plain)):
+        for key, grp in (('sched', sched), ('stuck', stuck), ('fold', fold), ('plain', plain),
+                         ('big', big)):
             path = f'/channel-groups/{grp.id}'
             page = t.client.get(path)
             assert page.status_code == 200, page.status_code
@@ -673,6 +677,70 @@ class CustomizePerDeviceTests(unittest.TestCase):
         o = self._o('customize_desktop')
         self.assertFalse(o['bar_after'])
         self.assertEqual(o['tools_after'], 0)
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class ChannelListPagingTests(unittest.TestCase):
+    """A group of 120 channels draws 100 at a time, with one size menu for every group
+    (dev/changelog/1997)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.obs = _observe()['obs']['big']
+
+    def test_the_page_draws_clean(self):
+        self.assertEqual(self.obs['errors'], [])
+        for name, o in self.obs.items():
+            if isinstance(o, dict):
+                self.assertNotIn('threw', o, name)
+                self.assertEqual(o['errors'], [], name)
+
+    def test_it_opens_on_the_first_hundred_with_the_menu_beside_the_turns(self):
+        o = self.obs['opens_on_the_first_hundred']['o']
+        self.assertEqual((o['rows'], o['first']), (100, 'Chan 001'))
+        self.assertFalse(o['foot_hidden'])
+        self.assertEqual(o['showing'], 'Showing 1-100 of 120')
+        self.assertEqual(o['label'], 'Page 1 of 2')
+        self.assertEqual(o['size'], '100')
+        self.assertEqual(o['options'], ['50 per page', '100 per page', '250 per page',
+                                        '500 per page', 'All'])
+        self.assertTrue(o['prev_disabled'], 'nothing before the first page')
+
+    def test_next_and_prev_turn_the_page(self):
+        o = self.obs['next_and_prev']
+        self.assertEqual((o['second']['rows'], o['second']['first']), (20, 'Chan 101'))
+        self.assertEqual(o['second']['showing'], 'Showing 101-120 of 120')
+        self.assertTrue(o['second']['next_disabled'])
+        self.assertEqual((o['back']['rows'], o['back']['first']), (100, 'Chan 001'))
+
+    def test_a_new_size_is_drawn_and_stored_under_the_one_key_every_group_reads(self):
+        o = self.obs['a_new_size_is_stored_for_every_group']
+        self.assertEqual((o['fifty']['rows'], o['fifty']['label']), (50, 'Page 1 of 3'))
+        self.assertEqual(o['all']['rows'], 120)
+        self.assertIsNone(o['all']['label'], 'All has no pages to turn')
+        self.assertEqual(o['all']['size'], 'all')
+        self.assertEqual(o['all']['showing'], 'Showing 120 of 120')
+        self.assertFalse(o['all']['foot_hidden'], 'on All the menu is the way back')
+        saved = [p for p in self.obs['a_new_size_is_stored_for_every_group']['posts']
+                 if p['url'] == '/api/user-prefs/group_detail_page_size']
+        self.assertEqual([p['body'] for p in saved], [{'value': 50}, {'value': 'all'}])
+
+    def test_a_new_sort_or_search_starts_at_the_first_page(self):
+        o = self.obs['a_new_sort_starts_at_the_top']['sorted']
+        self.assertEqual(o['label'], 'Page 1 of 2')
+        self.assertEqual(o['first'], 'Chan 120', 'the name sort reversed, from its first page')
+        one = self.obs['a_search_starts_at_the_top']['one']
+        self.assertEqual((one['rows'], one['first']), (1, 'Chan 119'))
+        self.assertEqual(one['showing'], 'Showing 1 of 120')
+        self.assertIsNone(one['label'])
+        self.assertIsNone(one['size'], 'a list that fits the smallest size needs no menu')
+
+    def test_select_all_picks_every_match_not_just_the_page_on_screen(self):
+        o = self.obs['selection_is_every_match_not_the_page']
+        self.assertEqual(o['all'], '120 channels selected')
+        self.assertEqual(o['on_second'], '120 channels selected')
+        self.assertEqual(o['ticked'], 20)
 
 
 if __name__ == '__main__':
