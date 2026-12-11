@@ -586,8 +586,7 @@ class RecordingStartedByPollTests(_Base, unittest.TestCase):
         """Only the swapped cards leave their column. Re-inserting the timeline snapped its
         scroll back to the start after every swap (dev/docs/BUGS.md 2026-09-26 @ 09:07:32 PM)."""
         self.assertNotIn('timeline', self.obs['after']['removed'])
-        self.assertTrue(set(self.obs['after']['removed']) <= {'recordings'},
-                        self.obs['after']['removed'])
+        self.assertEqual({'recordings', 'chart'}, set(self.obs['after']['removed']))
 
     def test_it_converges(self):
         self.assertEqual(self.obs['after']['recSig'], self.obs['after']['navSig'])

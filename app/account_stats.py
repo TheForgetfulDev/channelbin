@@ -313,8 +313,7 @@ def _fold_chunk(tz, tz_name, limit):
         passed = ((seg_wm - state.segment_watermark) + (test_wm - state.test_watermark)
                   + (event_wm - state.event_watermark) + (play_wm - state.play_watermark))
         more = seg_more or test_more or event_more or play_more
-        rebuild_finished = not more and state.rebuild_started_at is not None and (
-            state.rebuilt_at is None or state.rebuilt_at < state.rebuild_started_at)
+        rebuild_finished = not more and _rebuild_unfinished(state)
 
         if not (passed or created or rebuild_finished):
             # Nothing moved, so nothing is written: a page view during a recording must not
@@ -368,6 +367,12 @@ def _reset_for_rebuild(tz_name, reason):
     _reset_and_commit()
 
 
+def _rebuild_unfinished(state):
+    """Whether the ledger was truncated for a rebuild that has not refolded everything yet."""
+    return state is not None and state.rebuild_started_at is not None and (
+        state.rebuilt_at is None or state.rebuilt_at < state.rebuild_started_at)
+
+
 def _rebuild_reason(state, tz_name):
     """Why the ledger must be rebuilt before folding, or None."""
     if state is not None and state.tz_name and state.tz_name != tz_name:
@@ -382,8 +387,7 @@ def _fold_all(tz, tz_name, progress=None):
     reason = _rebuild_reason(state, tz_name)
     if reason:
         _reset_for_rebuild(tz_name, reason)
-    elif state is not None and state.rebuild_started_at is not None and (
-            state.rebuilt_at is None or state.rebuilt_at < state.rebuild_started_at):
+    elif _rebuild_unfinished(state):
         log.warning('Resuming an interrupted account stats ledger rebuild (started %s UTC) '
                     'from segment %d, test %d, event %d, play %d', state.rebuild_started_at,
                     state.segment_watermark, state.test_watermark, state.event_watermark,
@@ -488,6 +492,7 @@ def ensure_fresh(app):
     rebuild = _rebuild_reason(state, tz_name) is not None
     pending = pending_rows()
     if pending == 0 and not rebuild:
+        _catch_up.pop('error', None)
         return None
 
     if not rebuild and pending <= INLINE_FOLD_LIMIT:
@@ -495,6 +500,12 @@ def ensure_fresh(app):
             return {'text': 'Usage numbers are being brought up to date.', 'level': 'info'}
         try:
             _fold_all(tz_utils.get_display_tz(), tz_name)
+        except Exception as exc:
+            # Kept for the pages that read the ledger without folding it (standing_notice),
+            # which would otherwise show old numbers with no reason. Whoever called handles
+            # the failure itself.
+            _catch_up['error'] = str(exc) or exc.__class__.__name__
+            raise
         finally:
             _fold_lock.release()
         _catch_up.pop('error', None)
@@ -521,6 +532,28 @@ def ensure_fresh(app):
             admission.release(ticket)
             raise
     return _catch_up_notice()
+
+
+def standing_notice():
+    """What a page that reads the ledger without folding it says about the numbers being
+    behind, or None: a background catch-up running, a fold that failed, or a rebuild not
+    finished or not yet started. One query at most, and it starts nothing."""
+    thread = _catch_up.get('thread')
+    if thread is not None and thread.is_alive():
+        return _catch_up_notice()
+    if _catch_up.get('error'):
+        return {'text': 'Usage numbers may be behind: the last attempt to bring them up to '
+                        f'date failed ({_catch_up["error"]}). ChannelBin tries again every '
+                        'hour.', 'level': 'warn'}
+    state = _state()
+    if _rebuild_unfinished(state):
+        return {'text': 'These numbers are being recounted, so some days may be missing '
+                        'until that finishes.', 'level': 'info'}
+    if _rebuild_reason(state, tz_utils.get_display_tz_name()):
+        return {'text': 'The display timezone changed, so these numbers are still split into '
+                        'days the old way. They are recounted within the hour.',
+                'level': 'info'}
+    return None
 
 
 def wait_for_catch_up(timeout=None):
@@ -589,6 +622,18 @@ def windowed_stats(account_ids, window, today):
     for totals in out.values():
         _with_pass_rate(totals)
     return out
+
+
+def daily_totals(first, last):
+    """{YYYY-MM-DD: {ledger column: sum over every account}} for the local days from `first`
+    to `last` that have a ledger row, in one query."""
+    rows = (db.session.query(AccountStatDay.day,
+                             *[func.sum(getattr(AccountStatDay, c)) for c in _LEDGER_COLUMNS])
+            .filter(AccountStatDay.day >= first.isoformat(),
+                    AccountStatDay.day <= last.isoformat())
+            .group_by(AccountStatDay.day))
+    return {row[0]: {col: value or 0 for col, value in zip(_LEDGER_COLUMNS, row[1:])}
+            for row in rows}
 
 
 def ever_streamed(account_ids):

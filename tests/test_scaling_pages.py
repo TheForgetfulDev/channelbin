@@ -35,8 +35,8 @@ from tests.support.output_feed import ensure_login
 from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.search import unfolded_query  # noqa: E402
-from app import account_links, db  # noqa: E402
-from app.database import (Account, AccountHost, AccountLogin, AccountSyncLog, Alert, Channel, ChannelEvent,  # noqa: E402
+from app import account_links, account_stats, db  # noqa: E402
+from app.database import (Account, AccountStatDay, AccountHost, AccountLogin, AccountSyncLog, Alert, Channel, ChannelEvent,  # noqa: E402
                           ChannelGroup, ChannelHideRule, HealthCheckProfile,
                           IgnoredAlertPattern, Login, LoginHost, OnDemandTestJob, Recording, RecordingEvent,
                           RecordingProfile, RecordingSegment, Tag, TagPattern,
@@ -1153,6 +1153,22 @@ def _seed_accounts(n):
         db.session.commit()
 
 
+def _seed_home_ledger(n):
+    """n accounts, each with a ledger row for every day Home's chart draws, so a read per
+    account would show."""
+    today = account_stats.today_local()
+    have = Account.query.filter(Account.name.like('Home Ledger %')).count()
+    for i in range(have, n):
+        acc = seed.make_account(name=f'Home Ledger {i}')
+        for back in range(14):
+            db.session.add(AccountStatDay(account_id=acc.id,
+                                          day=(today - timedelta(days=back)).isoformat(),
+                                          capture_seconds=60.0 * i, recordings=1, stalls=1,
+                                          checks_passed=2, checks_failed=1,
+                                          output_seconds=30.0))
+    db.session.commit()
+
+
 def _seed_account_history(n):
     """One account with n sync runs and n channels - the account page (dev/changelog/455).
 
@@ -1588,6 +1604,10 @@ class PageScalingTests(unittest.TestCase):
 
     def test_dashboard_page(self):
         self._assert_row_independent(_seed_converting, '/')
+
+    def test_dashboard_page_with_ledger_history(self):
+        """The 14-day chart reads every account's days in one query (dev/changelog/1994)."""
+        self._assert_row_independent(_seed_home_ledger, '/')
 
     def test_dashboard_page_with_iptv_output_plays(self):
         """The dashboard's IPTV output card names its plays from one read of the catalog,

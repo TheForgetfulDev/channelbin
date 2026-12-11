@@ -8,8 +8,8 @@
 {#
   Home, rebuilt from mockup 92 (dev/changelog/1985 to 1989, built by dev/changelog/1992):
   design/standard.md's page header, four big numbers, then the cards a person arranges with
-  Customize this page - Watching now, Recordings and the Timeline in the main column, Accounts
-  and Health check beside them.
+  Customize this page - Watching now, Recordings and the Timeline in the main column, Accounts,
+  Health check and the last 14 days beside them.
 
   THIS TEMPLATE IS THE ONE COMPOSER of every region on the page. dashboard.js never rebuilds
   one: Customize moves and hides the cards, the SSE handlers patch cells inside the recording
@@ -133,6 +133,7 @@
       <li><strong>Watching now</strong> is who is watching through the IPTV output. <strong>Recordings</strong> is what is recording, finishing (joining, checking, converting) and coming up. A recording that has finished or failed is on the Recordings page, not here.</li>
       <li>The <strong>Timeline</strong> draws the recordings and ChannelBin's own scheduled work (the health checks, and the jobs that take a minute or more) on one time axis, 2 hours back and 12 ahead, each as long as it usually runs.</li>
       <li><strong>Accounts</strong> shows each account's sync, the connections in use and the health of its tested channels; <strong>Health check</strong> what is checking channels now, or which check runs next.</li>
+      <li><strong>The last 14 days</strong> is what was recorded, watched and health checked, and how often a recording stalled, a column a day with every account together.</li>
     </ul>
     <p>The page keeps itself current: the Live chip turns amber if the updates stop. Customize this page moves, hides and brings back each card, and a desktop and a phone each keep their own layout.</p>
   {% endcall %}
@@ -293,6 +294,26 @@
   </section>
   {%- endset %}{% set _ = cards.update({'health': card}) %}
 
+  {%- set card %}
+  {#- The account page's chart (_account_stats.html::chart), a row a number, from the ledger
+      as it stands (account_stats_view.py::home_chart). -#}
+  <section class="card band-list" id="h-chart" data-section="chart">
+    <div class="card-head"><h2>{{ icon_tile('stats', 'violet') }}The last 14 days</h2></div>
+    {%- if chart.notice %}<div class="notice notice-{{ 'warn' if chart.notice.level == 'warn' else 'info' }}">{{ chart.notice.text }}</div>{% endif %}
+    {%- if chart.empty %}
+    <p class="card-note side-empty">Nothing counted in the last 14 days yet. Recordings, plays and health checks are counted here once they finish.</p>
+    {%- else %}
+    <div class="h-chart">
+      {%- for r in chart.rows %}
+      <div class="h-crow" data-row="{{ r.key }}"><div class="h-cl"><b>{{ r.title }}</b><span class="tip-plain" data-tip="{{ r.tip }}">{{ r.total }}</span></div>{{ st.chart(r.chart) }}</div>
+      {%- endfor %}
+      <div class="h-crow h-axis"><span></span><div class="acst-axis">{% for label in chart.axis %}<span>{{ label }}</span>{% endfor %}</div></div>
+    </div>
+    {%- endif %}
+    <div class="card-foot"><span>Every account together, counted hourly. While a recording or health check runs, it and later ones wait to be counted, so recent days can be behind.</span><a class="card-foot-link" href="{{ url_for('accounts.accounts_list') }}">Accounts {{ icon('forward') }}</a></div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'chart': card}) %}
+
   {#- Each card in the column it sits in on a desktop, the person's own when moved (layout.at),
       so the page never opens in one arrangement and moves to another. -#}
   {%- for col in ('main', 'side') %}
@@ -306,5 +327,6 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/avoid-channel.js') }}"></script>
 <script src="{{ url_for('static', filename='js/play-move.js') }}"></script>
+<script src="{{ url_for('static', filename='js/account-stats.js') }}"></script>
 <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
 {% endblock %}

@@ -740,13 +740,14 @@ document.addEventListener('click', e => {
 // What each refresh key swaps. `recordings` moves several nodes at once: a start takes a row
 // out of Coming up, puts one under Recording now, changes the big numbers and recolors a bar
 // on the timeline. #dash-setup rides on it and on accounts: an account's first sync and a
-// first recording are each a setup step.
+// first recording are each a setup step. The 14-day chart rides on its minute tick, since
+// what it counts moves as recordings finish and when the day changes.
 const REGIONS = {
   accounts: ['#h-accounts', '#dash-setup'],
   health: ['#h-health'],
   // Needs attention's alerts ride on it too: one key per node, so two swaps of the big numbers
   // are never in flight at once (ui.md, one writer per region).
-  recordings: ['#h-stats', '#dash-timeline', '#h-recordings', '#dash-setup'],
+  recordings: ['#h-stats', '#dash-timeline', '#h-recordings', '#dash-setup', '#h-chart'],
   // Redrawn on its feed signature and minute tick, and after a play is moved or stopped.
   viewers: ['#h-watching'],
 };

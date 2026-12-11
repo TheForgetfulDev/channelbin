@@ -30,7 +30,9 @@ from datetime import datetime, timedelta
 from html import unescape
 from unittest import mock
 
-from app import db
+from app import account_stats, db
+from app.database import (Account, AccountStatDay, AccountStatState, ChannelTest,
+                          FEED_PLAY_ENDED, OutputFeedPlay)
 from app.routes.dashboard import (
     DASHBOARD_SECTIONS_PREF, HOME_LAYOUT_PREF, HOME_SECTIONS, _carried_layout, home_layout,
 )
@@ -321,8 +323,8 @@ class CarriedLayoutTests(unittest.TestCase):
         self.assertEqual(['timeline'], layout['phone']['hidden'], 'the phone keeps the carried one')
         self.assertEqual('main', layout['at']['accounts'])
         # A card the stored order lacks goes back at its own place, as util.js puts it.
-        self.assertEqual(['stats', 'watching', 'accounts', 'timeline', 'recordings', 'health'],
-                         layout['desk']['order'])
+        self.assertEqual(['stats', 'watching', 'accounts', 'timeline', 'recordings', 'health',
+                          'chart'], layout['desk']['order'])
 
     def test_a_hidden_card_is_hidden_in_the_first_paint(self):
         with self.t.app.app_context():
@@ -399,6 +401,156 @@ class AccountRowWordsTests(unittest.TestCase):
 
     def test_the_last_error_is_on_the_row(self):
         self.assertIn('401 Unauthorized', self._row(last_error='401 Unauthorized'))
+
+
+class ChartCardTests(unittest.TestCase):
+    """The last 14 days (mockup 92, dev/changelog/1994): every account together, a column a
+    day, read from the account stats ledger as it stands."""
+
+    def setUp(self):
+        self.t = make_test_app()
+        self.client = self.t.app.test_client()
+        self.t.sandbox_config({'integrations': {'output_feed': {'enabled': False}}})
+        with self.t.app.app_context():
+            self.account_ids = [make_account(name='Chart A').id, make_account(name='Chart B').id]
+            db.session.commit()
+
+    def tearDown(self):
+        account_stats.reset_for_tests()
+        self.t.cleanup()
+
+    def _day(self, account, days_ago, **values):
+        with self.t.app.app_context():
+            day = (account_stats.today_local() - timedelta(days=days_ago)).isoformat()
+            db.session.add(AccountStatDay(account_id=self.account_ids[account], day=day, **values))
+            db.session.commit()
+
+    def _page(self):
+        return self.client.get('/').get_data(as_text=True)
+
+    def _row(self, card, key):
+        m = re.search(rf'<div class="h-crow" data-row="{key}">.*?(?=<div class="h-crow)', card, re.S)
+        return m.group(0) if m else None
+
+    def test_it_sits_in_the_side_column_and_customize_names_it(self):
+        html = self._page()
+        side = html.split('<div class="lg-col" data-layout-col="side">', 1)[1]
+        self.assertIn('id="h-chart"', side)
+        boot = json.loads(re.search(r'id="dash-layout">(.*?)</script>', html, re.S).group(1))
+        self.assertEqual('side', boot['cols']['chart'])
+        self.assertEqual('The last 14 days', boot['names']['chart'])
+        self.assertIn('js/account-stats.js', html, 'the columns have no tooltip without it')
+
+    def test_each_total_adds_every_account_over_14_days(self):
+        self._day(0, 0, capture_seconds=3600, recordings=1, stalls=2, checks_passed=5)
+        self._day(1, 13, capture_seconds=1800, recordings=2, stalls=1, checks_failed=3)
+        self._day(0, 14, capture_seconds=36000, recordings=40, stalls=40, checks_passed=400,
+                  checks_failed=400)
+        card = _card(self._page(), 'chart')
+        self.assertIn('>1.5 h · 3 recordings<', self._row(card, 'recorded'))
+        self.assertIn('>5 worked · 3 failed<', self._row(card, 'checks'))
+        self.assertIn('>3 stalls<', self._row(card, 'stalls'))
+
+    def test_every_row_draws_14_days_and_one_axis_counts_back_from_today(self):
+        self._day(0, 0, checks_passed=1)
+        card = _card(self._page(), 'chart')
+        for key in ('recorded', 'checks', 'stalls'):
+            row = self._row(card, key)
+            self.assertEqual(14, row.count('class="acst-col"'), f'{key} lost a day')
+            self.assertNotIn('acst-axis', row, 'each row carried its own day axis')
+        self.assertIn('<i class="zero"></i>', self._row(card, 'stalls'),
+                      'a number that was zero all along is stubs, not an empty box')
+        self.assertEqual(1, card.count('acst-axis'))
+        axis = re.search(r'<div class="acst-axis">(.*?)</div>', card, re.S).group(1)
+        spans = re.findall(r'<span>([^<]*)</span>', axis)
+        self.assertEqual(14, len(spans))
+        self.assertEqual('Today', spans[-1])
+        self.assertEqual([False, True] * 7, [bool(s) for s in spans])
+
+    def test_a_days_tooltip_names_today_and_its_recordings(self):
+        self._day(0, 0, capture_seconds=3600, recordings=2)
+        row = self._row(_card(self._page(), 'chart'), 'recorded')
+        tips = json.loads(unescape(re.search(r'data-tips="([^"]*)"', row).group(1)))
+        self.assertEqual('Today', tips[-1]['title'])
+        self.assertEqual('2 recordings', tips[-1]['rows'][0]['detail'])
+
+    def test_the_output_row_follows_the_output_and_its_history(self):
+        self._day(0, 0, checks_passed=1)
+        self.assertNotIn('data-row="watched"', _card(self._page(), 'chart'))
+        self._day(1, 3, output_seconds=7200)
+        self.assertIn('>2.0 h<', self._row(_card(self._page(), 'chart'), 'watched'),
+                      'time already on the ledger stays after the output is turned off')
+
+    def test_the_output_row_is_there_while_the_output_is_on(self):
+        self.t.sandbox_config({'integrations': {'output_feed': {'enabled': True}}})
+        self._day(0, 0, checks_passed=1)
+        self.assertIn('data-row="watched"', _card(self._page(), 'chart'))
+
+    def test_nothing_at_all_says_so_instead_of_flat_rows(self):
+        card = _card(self._page(), 'chart')
+        self.assertIn('Nothing counted in the last 14 days yet', card)
+        self.assertNotIn('h-crow', card)
+
+    def test_home_never_folds_the_ledger(self):
+        """A fold commits, and Home is the landing page (dev/changelog/1063): a finished test
+        the ledger has not read stays unread."""
+        with self.t.app.app_context():
+            ch = make_channel(db.session.get(Account, self.account_ids[0]))
+            now = datetime.utcnow()
+            db.session.add(ChannelTest(channel_id=ch.id, status='COMPLETED',
+                                       test_started_at=now, test_ended_at=now))
+            db.session.commit()
+        self._page()
+        with self.t.app.app_context():
+            self.assertEqual(0, AccountStatDay.query.count())
+            self.assertEqual(1, account_stats.pending_rows())
+
+    def test_a_recount_under_way_is_said_on_the_card(self):
+        with self.t.app.app_context():
+            db.session.add(AccountStatState(id=1, segment_watermark=0, test_watermark=0,
+                                            event_watermark=0, play_watermark=0, tz_name='UTC',
+                                            rebuild_started_at=datetime.utcnow()))
+            db.session.commit()
+        self.assertIn('These numbers are being recounted', _card(self._page(), 'chart'))
+
+    def test_a_failed_catch_up_is_said_on_the_card(self):
+        with mock.patch.dict(account_stats._catch_up, {'error': 'disk full'}):
+            card = _card(self._page(), 'chart')
+        self.assertRegex(card, r'<div class="notice notice-warn">[^<]*failed \(disk full\)')
+
+    def test_a_failed_hourly_fold_is_said_on_the_card_until_one_works(self):
+        """The routine fold is inline, and a failure there was only a log line while Home
+        went on showing old numbers."""
+        with self.t.app.app_context():
+            now = datetime.utcnow()
+            db.session.add(OutputFeedPlay(kind=FEED_PLAY_ENDED, at=now, first_at=now, feed_id=1))
+            db.session.commit()
+            with mock.patch.object(account_stats, '_fold_all', side_effect=OSError('no room')):
+                with self.assertRaises(OSError):
+                    account_stats.ensure_fresh(self.t.app)
+        self.assertIn('failed (no room)', _card(self._page(), 'chart'))
+        with self.t.app.app_context():
+            self.assertIsNone(account_stats.ensure_fresh(self.t.app))
+        self.assertNotIn('no room', _card(self._page(), 'chart'))
+
+    def test_a_new_timezone_is_said_before_the_recount_starts(self):
+        with self.t.app.app_context():
+            db.session.add(AccountStatState(id=1, segment_watermark=0, test_watermark=0,
+                                            event_watermark=0, play_watermark=0,
+                                            tz_name='Pacific/Chatham'))
+            db.session.commit()
+        self.assertIn('The display timezone changed', _card(self._page(), 'chart'))
+
+
+class ChartAxisCssTests(unittest.TestCase):
+    def test_a_day_label_wider_than_its_column_stays_centered(self):
+        """dev/docs/BUGS.md 2026-12-11: text-align centers only text that fits its box, so a
+        label wider than its column sat between two columns. jsdom computes no layout, so the
+        rule itself is what is checked."""
+        with open('static/css/style.css') as fh:
+            rule = re.search(r'^\.acst-axis span \{([^}]*)\}', fh.read(), re.M).group(1)
+        self.assertIn('display: flex', rule)
+        self.assertIn('justify-content: center', rule)
 
 
 class TimelineCodeTests(unittest.TestCase):

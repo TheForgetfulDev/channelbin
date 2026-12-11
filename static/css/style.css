@@ -3981,7 +3981,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .acst-col i.bad { background: var(--bad); }
 .acst-col i.zero { height: 2px; background: var(--border); }
 .acst-axis { display: flex; gap: 4px; margin-top: 5px; }
-.acst-axis span { flex: 1 1 0; min-width: 0; text-align: center; font-size: var(--fs-2xs); color: var(--text-muted); white-space: nowrap; }
+/* A label can be wider than its column. text-align centers only what fits, so a flex box
+   does it: the label spills evenly to both sides and stays under its column. */
+.acst-axis span { flex: 1 1 0; min-width: 0; display: flex; justify-content: center; font-size: var(--fs-2xs); color: var(--text-muted); white-space: nowrap; }
 .acst-empty {
   height: 136px; display: flex; align-items: center; justify-content: center; text-align: center;
   color: var(--text-muted); font-size: var(--fs-md); border: 1px dashed var(--border-soft);
@@ -5252,6 +5254,25 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .setlist .sp-block-note { padding: 10px 18px 0; }
 .setlist .sp-standing { margin: 0 18px 14px; }
 .setlist > .card-head + .card-note { padding: 0 18px 4px; }
+
+/* Home's 14-day chart: the account page's chart (.acst-*), a row a number beside its label
+   and total, sharing one day axis under the last. */
+.h-chart { padding: 0 18px 12px; }
+.h-crow { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; align-items: end; padding: 10px 0; border-top: 1px solid var(--border-soft); }
+.h-crow:first-child { border-top: none; }
+.h-cl { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.h-cl b { font-weight: 600; }
+.h-cl span { color: var(--text-muted); font-size: var(--fs-md); }
+.h-chart .acst-cols { height: 44px; }
+.h-crow.h-axis { border-top: none; padding-top: 0; }
+/* In the side column a chart's label goes over it, as on a phone. */
+.lg-col[data-layout-col="side"] .h-crow { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.lg-col[data-layout-col="side"] .h-crow.h-axis > span:first-child { display: none; }
+@media (max-width: 960px) {
+  .h-chart { padding: 0 14px 12px; }
+  .h-crow { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .h-crow.h-axis > span:first-child { display: none; }
+}
 
 /* The games card's own width picks the row's shape: beside the picker and a side column it is
    about 490px at 1440 wide, where four tracks left the event's name no room at all

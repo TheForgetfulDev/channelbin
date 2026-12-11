@@ -121,7 +121,9 @@
       {%- else %}{% for seg in col.segs %}<i{% if seg.cls %} class="{{ seg.cls }}"{% endif %} style="height:{{ seg.pct }}%{% if seg.color %};background:{{ seg.color }}{% endif %}"></i>{% endfor %}{% endif -%}
     </div>{% endfor -%}
   </div>
+  {%- if c.axis %}
   <div class="acst-axis">{% for label in c.axis %}<span>{{ label }}</span>{% endfor %}</div>
+  {%- endif %}
 </div>
 {%- endif %}
 {%- endmacro %}
