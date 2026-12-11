@@ -21,13 +21,13 @@ No IPTV provider yet? You can try everything below with free example channels fi
 
 ## The setup banner and Get started
 
-A new install opens on the Dashboard with a banner across the top: **Get started · 1 of 4
+A new install opens on Home with a banner across the top: **Get started · 1 of 4
 done**, the step to do next, and a progress bar. The steps go in order, starting at step 1, and
 if a later step has a problem the banner says so on a line of its own. The banner has two
 buttons. **Get started** opens the full list of steps, and the second button goes straight to
 the page where the next step is done.
 
-![The Dashboard on a new install: the Get started banner reads "1 of 4 done" and "Next: Add your IPTV account(s)", with Get started and Accounts buttons and a progress bar, above the dashboard's empty tiles.](screenshots/dashboard-get-started.png)
+![A new install: the Get started banner reads "1 of 4 done" and "Next: Add your IPTV account(s)", with Get started and Accounts buttons and a progress bar, above the empty tiles.](screenshots/dashboard-get-started.png)
 
 The four steps are:
 
@@ -144,8 +144,8 @@ profile. You can leave the **Stream URL** folded away; it is only there if you w
 link into another player.
 
 Once you press the button, the program's cell in the guide reads **Starting**, then
-**Recording** within a few seconds. The menu's Dashboard entry shows a count while anything
-records, and the Dashboard lists it with its live numbers. Click the recording to open its page.
+**Recording** within a few seconds. A red count in the top bar shows while anything records,
+and Home lists it with its live numbers. Click the recording to open its page.
 
 ### If the stream drops
 

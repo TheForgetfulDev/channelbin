@@ -51,11 +51,12 @@ BG_KIND_EPG_SCAN = 'epg_scan'
 # twin), read here so the first paint is already the person's arrangement. The order below is
 # each column's own; the big numbers sit across the top.
 HOME_LAYOUT_PREF = 'home_layout'
-HOME_SECTIONS = ('stats', 'watching', 'recordings', 'timeline', 'accounts', 'health')
+HOME_SECTIONS = ('stats', 'watching', 'recordings', 'timeline', 'accounts', 'health', 'chart')
 HOME_COLS = {'stats': 'top', 'watching': 'main', 'recordings': 'main', 'timeline': 'main',
-             'accounts': 'side', 'health': 'side'}
+             'accounts': 'side', 'health': 'side', 'chart': 'side'}
 HOME_NAMES = {'stats': 'Big numbers', 'watching': 'Watching now', 'recordings': 'Recordings',
-              'timeline': 'Timeline', 'accounts': 'Accounts', 'health': 'Health check'}
+              'timeline': 'Timeline', 'accounts': 'Accounts', 'health': 'Health check',
+              'chart': 'The last 14 days'}
 # Only while the IPTV output is on: off, Watching now has no card and no place in Customize.
 HOME_FEED_SECTION = 'watching'
 
@@ -697,6 +698,7 @@ def dashboard():
         feed_on=feed_on, watching=watching, feed_sig=feed_sig,
         feed_mode=output_feed.mode_of(feed_cfg) if feed_on else '',
         acct_stats=acct_stats, epg_findings=epg_findings,
+        chart=account_stats_view.home_chart(cfg),
         next_sync=next_sync_map(accounts),
         in_use=connlim.holder_counts(),
         limits=connlim.limits_for_accounts(

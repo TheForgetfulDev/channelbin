@@ -94,8 +94,9 @@ and hands them to whatever you already use to watch them.
 
 **Knowing what happened**
 
-- A live dashboard with elapsed and remaining time, bytes captured, stall count, failure count,
-  and a periodically refreshed thumbnail of the frame being recorded right now.
+- A Home page showing what is recording and coming up, with each recording's elapsed and
+  remaining time and bytes captured, updated live. A recording's own page adds its stall and
+  failure counts and a periodically refreshed thumbnail of the frame being recorded right now.
 - A per-recording event log: every stall, restart, failover, and conversion step with timestamps
   and reasons.
 - A segment breakdown with the size and duration of every individual ffmpeg run.
@@ -104,7 +105,7 @@ and hands them to whatever you already use to watch them.
 - Alerts, with optional push delivery to Discord, Pushover, Home Assistant, email, or WhatsApp
   via Apprise service URLs, rate limited so one bad night does not become forty notifications.
 
-<img src="docs/screenshots/dashboard-live.png" alt="The Live Dashboard with two recordings in progress: tiles for what is capturing now, the next recording, free disk space, errors and stalls in the last hour and account syncs, a timeline of recordings and jobs around now, and each running recording's elapsed and remaining time and size.">
+<img src="docs/screenshots/dashboard-live.png" alt="Two recordings in progress with their elapsed and remaining time and size, a timeline of recordings and jobs around now, and totals across the top.">
 
 **Channels and health**
 
@@ -340,7 +341,7 @@ default.
 
 ## First run
 
-A new install opens on the Dashboard with a **Get started** banner that walks you through four
+A new install opens on Home with a **Get started** banner that walks you through four
 steps: add your IPTV account, set up the machine to record, add a channel to the TV Guide, and
 record something. No IPTV provider yet? Get started can load free example
 channels so you can try it first.
@@ -920,7 +921,7 @@ Flask (threaded)
 ├── SQLite        - recordings, events, segments, channels, accounts, EPG
 ├── One watchdog thread per recording - polls output growth, detects stalls, restarts, fails over
 ├── Post-processor - concatenate, measure, convert, move
-└── SSE           - the watchdog publishes events; the dashboard and guide subscribe
+└── SSE           - the watchdog publishes events; Home and the guide subscribe
 ```
 
 Python 3.12, Flask, Flask-SQLAlchemy, APScheduler 3.x, ffmpeg. No external database, no message

@@ -7,7 +7,7 @@ check, the three readers, the pie geometry, the chart columns and every tooltip'
 live here once, rather than in each route that shows them.
 
 Nothing here reads config or the disk: `cfg` comes in, and every reader is called once per
-page for every account together.
+page for every account together. Home's chart is `home_chart()`.
 """
 import json
 import math
@@ -15,7 +15,7 @@ from datetime import timedelta
 
 from . import account_stats, db
 from .database import Account
-from .fmt_utils import fmt_duration
+from .fmt_utils import counted, fmt_duration
 
 WINDOW_PREF_KEY = 'account_stats_window'
 
@@ -237,25 +237,29 @@ _AXIS_LABELS = 8
 _RANGED_WEEK_COLUMNS = 4
 
 
-def columns(trend, layers, fmt, empty):
+def columns(trend, layers, fmt, empty, labels=None, keep_zero=False):
     """A stacked column chart as plain data for the template.
 
     `layers` stack bottom-up: [{'name', 'color' or 'cls', 'values': [per bucket],
     'detail': [per bucket] or None}]. Heights are percentages of the tallest column. A
     bucket that measured nothing is drawn as a stub (`zero`), so it reads as "nothing", not
     as a gap. Each column's breakdown rides in `tips` for the page's HTML tooltip - there
-    is no legend under the chart."""
+    is no legend under the chart.
+
+    `labels` is (axis label, tooltip title) per bucket, in place of the unit's own.
+    `keep_zero` draws a chart in which nothing was measured as stubs with no peak, instead
+    of the `empty` sentence, for charts that share one day axis (Home)."""
     buckets = trend['buckets']
     totals = [sum(layer['values'][i] for layer in layers) for i in range(len(buckets))]
     peak = max(totals, default=0)
-    if not peak:
+    if not peak and not keep_zero:
         return {'empty': empty}
     n = len(buckets)
     step = 1 if n <= _AXIS_LABELS else math.ceil(n / _AXIS_LABELS)
     cols, axis, tips = [], [], []
     for i, bucket in enumerate(buckets):
-        short, title = _bucket_labels(trend['unit'], bucket['start'],
-                                      ranged=n <= _RANGED_WEEK_COLUMNS)
+        short, title = labels[i] if labels else _bucket_labels(
+            trend['unit'], bucket['start'], ranged=n <= _RANGED_WEEK_COLUMNS)
         segs = [{'cls': layer.get('cls'), 'color': layer.get('color'),
                  'pct': f"{100 * layer['values'][i] / peak:.2f}"}
                 for layer in layers if layer['values'][i]]
@@ -267,7 +271,8 @@ def columns(trend, layers, fmt, empty):
                 for layer in layers if layer['values'][i]]
         tips.append({'title': title, 'rows': rows,
                      'total': fmt(totals[i]) if len(rows) > 1 else None})
-    return {'cols': cols, 'axis': axis, 'peak': fmt(peak), 'tips': json.dumps(tips),
+    return {'cols': cols, 'axis': axis, 'peak': fmt(peak) if peak else '',
+            'tips': json.dumps(tips),
             'unit': trend['unit']}
 
 
@@ -420,6 +425,83 @@ def _show_output(cfg, ids, window, windowed):
     if window == 'all':
         return any(w['output_seconds'] for w in windowed.values())
     return account_stats.ever_streamed(ids)
+
+
+# ---------------------------------------------------------------------------
+# Home's chart
+# ---------------------------------------------------------------------------
+
+HOME_CHART_DAYS = 14
+
+# What each of Home's four totals counts, worded for every account together.
+HOME_TIPS = {
+    'recorded': ('Recorded time and recordings, every account together.&#10;The wall clock of '
+                 'every segment captured, added up. A recording that used two accounts counts '
+                 'once for each.'),
+    'watched': ("Watched on the IPTV output.&#10;Time your accounts' connections spent playing "
+                'a channel for an IPTV player, or for its preview in ChannelBin. Not counted: '
+                'a waiting screen or Up next picture, a player sent straight to the provider '
+                '(redirect mode), and a play still running.'),
+    'checks': ('Health checks.&#10;Channel tests that worked and that failed. Cancelled tests '
+               'are not counted either way.'),
+    'stalls': 'Stalls.&#10;Times a recording stopped receiving data and had to be restarted.',
+}
+
+
+def home_chart(cfg):
+    """Home's chart of the last HOME_CHART_DAYS days: every account together, a column a day,
+    a row a number, and one day axis under the last.
+
+    Reads the ledger as it stands and never folds it: a fold commits, and this is the app's
+    landing page (dev/changelog/1063). The hourly job and the Accounts pages keep it filled;
+    `notice` says when it is behind for a reason worth naming."""
+    from .output_feed import feed_config, is_enabled
+    today = account_stats.today_local()
+    days = [today - timedelta(days=n) for n in range(HOME_CHART_DAYS - 1, -1, -1)]
+    sums = account_stats.daily_totals(days[0], today)
+
+    def series(column):
+        return [sums.get(d.isoformat(), {}).get(column, 0) for d in days]
+
+    capture, recordings = series('capture_seconds'), series('recordings')
+    watched, stalls = series('output_seconds'), series('stalls')
+    passed, failed = series('checks_passed'), series('checks_failed')
+
+    names = ['Today' if d == today else f'{d:%b} {d.day}' for d in days]
+    labels = [(name, name) for name in names]
+    # Every other day, counted back from Today so the last label never crowds its neighbor.
+    axis = [name if (len(names) - 1 - i) % 2 == 0 else '' for i, name in enumerate(names)]
+    trend = {'unit': 'day', 'buckets': [{'start': d} for d in days]}
+
+    def row(key, title, total, layers, fmt):
+        chart = columns(trend, layers, fmt, '', labels=labels, keep_zero=True)
+        chart['axis'] = []
+        return {'key': key, 'title': title, 'total': total, 'tip': HOME_TIPS[key],
+                'chart': chart}
+
+    rows = [row('recorded', 'Recorded',
+                f"{fmt_hours(sum(capture))} · {counted(int(sum(recordings)), 'recording')}",
+                [{'name': 'Recorded', 'color': 'var(--live)', 'values': capture,
+                  'detail': [counted(int(n), 'recording') for n in recordings]}], fmt_hours)]
+    # As the account stats decide it: while the output is on, or while the days drawn hold
+    # time on it, so an install that never used the output gets no row of zeros.
+    if is_enabled(feed_config(cfg)) or any(watched):
+        rows.append(row('watched', 'Watched on the IPTV output', fmt_hours(sum(watched)),
+                        [{'name': 'Watched', 'color': 'var(--accent)', 'values': watched}],
+                        fmt_hours))
+    rows.append(row('checks', 'Health checks',
+                    f'{fmt_count(sum(passed))} worked · {fmt_count(sum(failed))} failed',
+                    [{'name': 'Worked', 'cls': 'ok', 'values': passed},
+                     {'name': 'Failed', 'cls': 'bad', 'values': failed}], fmt_count))
+    rows.append(row('stalls', 'Stalls', counted(int(sum(stalls)), 'stall'),
+                    [{'name': 'Stalls', 'color': 'var(--warn)', 'values': stalls}], fmt_count))
+
+    return {
+        'rows': rows,
+        'axis': axis,
+        'empty': not any(map(any, (capture, recordings, watched, passed, failed, stalls))),
+        'notice': account_stats.standing_notice(),
+    }
 
 
 def _checks_empty_single(account_id, window, current, today, phrase):

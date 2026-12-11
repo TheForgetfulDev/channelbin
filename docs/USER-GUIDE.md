@@ -28,7 +28,7 @@ are in the [README](../README.md).
 
 ## Reading a recording's page
 
-Open any recording from **Recordings**, the Dashboard or the TV Guide.
+Open any recording from **Recordings**, Home or the TV Guide.
 
 ### The status
 
@@ -74,7 +74,7 @@ A few numbers on the page are easy to mix up:
 
 ### Finished: Recorded, Partial or Stopped early
 
-In the TV Guide and on the Dashboard, a completed recording is one of:
+In the TV Guide and on the Recordings page, a completed recording is one of:
 
 - **Recorded** (✓): the whole scheduled window is in the file.
 - **Partial** (amber ⚠): part of it is missing. The page says what and why.
@@ -646,5 +646,5 @@ a real play: it is listed in Watching now as "ChannelBin preview", it counts tow
 once", and a recording takes its connection like any other. A group's Preview works before the group
 is in the TV Guide.
 
-The Dashboard's **Watching now** section shows the same plays at a glance. The setup steps and the three modes in more detail are in the
+Home's **Watching now** card shows the same plays at a glance. The setup steps and the three modes in more detail are in the
 [README](../README.md#iptv-output).
