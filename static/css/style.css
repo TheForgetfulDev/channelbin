@@ -5041,23 +5041,27 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    notes on the state it is in, then its cards. */
 .oc-head { margin: 4px 0 16px; }
 .oc-row { display: flex; align-items: flex-start; gap: 10px 16px; flex-wrap: wrap; }
-.oc-main { flex: 1 1 320px; min-width: 0; }
+.oc-main { flex: 1 1 240px; min-width: 0; }
 .oc-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; font-size: var(--fs-xl); font-weight: 650; }
-.oc-lede { margin: 4px 0 0; color: var(--text-muted); font-size: var(--fs-md); }
+.oc-lede { margin: 6px 0 0; color: var(--text-muted); font-size: var(--fs-md); }
 .oc-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .oc-notes > .notice { margin: 0 0 12px; }
-/* The channels across the page and the small cards in one line under them, as many to a line
-   as fit (design/standard.md 3.4: a second column never squeezes a table). */
-.gd-sections.oc-grid { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); margin-top: 0; }
-.gd-grid > .oc-small { grid-column: auto; }
+/* The channels across the page and the small cards in one line under them, three to a line
+   at most and as many as fit at 300px each (design/standard.md 3.4: a second column never
+   squeezes a table); each card's foot at its bottom, so the feet of a line line up. */
+.gd-sections.oc-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(300px, calc((100% - 40px) / 3))), 1fr)); margin-top: 0; }
+.gd-grid > .oc-small { grid-column: auto; display: flex; flex-direction: column; }
+.oc-small > .card-body { flex: 1 1 auto; }
 /* The table: the number narrow and mono, "What it is" and "Plays from" wrapping as the sentences
    they are, the switch as narrow as itself, and a row's buttons kept on one line. */
 .gd-table td.ct-num { width: 1%; font-family: var(--font-mono); color: var(--text-muted); }
+.gd-table th.ct-num { white-space: nowrap; }
 .gd-table td.ct-what, .gd-table td.ct-plays { white-space: normal; min-width: 160px; }
 .gd-table td.ct-sw { width: 1%; }
 .ct-rowacts { display: inline-flex; align-items: center; gap: 5px; }
 .ct-plays .ch-pill { margin-left: 6px; vertical-align: baseline; }
 .ct-plays .ch-pill:first-child { margin-left: 0; }
+.ct-plays .acct-pill { white-space: nowrap; }
 /* History: what changed over why, when, then the button that lists its channels. */
 .act-row.hist-row { grid-template-columns: minmax(0, 1fr) 190px 32px; grid-template-areas: "main when btn"; align-items: start; }
 .hist-row > .row-main { grid-area: main; }
@@ -5295,6 +5299,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .logo-tile img { max-width: 84%; max-height: 80%; object-fit: contain; display: block; }
 .logo-tile.none { background: var(--bg2); border: 1px solid var(--border); color: var(--text-muted); font-weight: 700; font-size: var(--fs-xs); letter-spacing: .02em; }
 .logo-tile.sm { width: 26px; height: 26px; }
+.logo-tile.sm.none { font-size: var(--fs-2xs); letter-spacing: 0; }
 .logo-tile.xs { width: 20px; height: 16px; border-radius: 4px; margin-right: 5px; vertical-align: -3px; }
 .logo-tile.xs.none { font-size: var(--fs-3xs); }
 /* The league mark (4.23): a league's badge on the same light tile, or its sport's icon on it.
