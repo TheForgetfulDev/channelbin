@@ -1437,47 +1437,39 @@
   const rowLogo = (src) => logoTile((src && src.logo_url) || '', (src && src.initials) || '?', 'sm');
 
   /* ── Badges, as data ───────────────────────────────────────────────
-     Every fact a row's name carries is ONE descriptor, drawn two ways: as a small mark after
-     the name on a desktop row, so the name never gives way however many a channel has, and as
-     the word chip on a phone card, where there is no hover to read a mark's tooltip
-     (dev/changelog/2003). One list per row feeds both, so the two cannot disagree about which
-     facts a channel has.
+     Every fact a row's name carries is ONE descriptor, drawn as a small mark: after the name
+     on a desktop row, so the name never gives way however many a channel has, and on its own
+     line on a phone card, where a tap opens the tooltip a mouse hovers for (dev/changelog/2003,
+     2004). One list per row feeds both, so the two cannot disagree about which facts a
+     channel has.
        words  the badge in plain text: the mark's aria-label and its tooltip's first line
        tip    what it means, plain text
-       label  the chip's own markup, chip its class
-       tone   the mark's fill, the chip's .b-* class; '' is the quiet grey one
+       tone   the mark's .b-* fill; '' is the quiet grey one
        ic     the mark's icon (app/icons.py)
        href   a link (a group the badge names), attrs an action (the DUP drill-in) */
   const badgeAttrs = (d) => `${d.href ? ` href="${d.href}"` : ''}${d.attrs ? ` ${d.attrs}` : ''}`;
-  function badgeChip(d) {
-    const tag = d.href ? 'a' : 'span';
-    return `<${tag} class="${d.chip}"${badgeAttrs(d)} data-tip="${tipAttr(d.tip)}">${d.label}</${tag}>`;
-  }
-  const badgeChips = (list) => list.map(badgeChip);
-  // Marks drawn after a name before the rest fold into one "+N" whose tooltip lists them.
+  /* Marks drawn after a name before the rest fold into one "+N" whose tooltip lists them. A
+     phone card gives its marks a line of their own, so it draws every one. */
   const MARKS_SHOWN = 3;
   function badgeMark(d) {
     const tag = d.href ? 'a' : 'span';
     return `<${tag} class="cs-mark ${d.tone || 'cs-mark-quiet'}"${badgeAttrs(d)}`
       + ` data-tip="${tipAttr(`${d.words}\n${d.tip}`)}" aria-label="${esc(d.words)}">${icon(d.ic)}</${tag}>`;
   }
-  function badgeMarks(all) {
+  function badgeMarks(all, shown = MARKS_SHOWN) {
     if (!all.length) return '';
     // A mark that acts (opens a group, drills into duplicates) is never folded into "+N",
-    // whose tooltip can only say what it was.
+    // whose tooltip can only say what it was. Nothing moves when nothing folds.
     const acts = (d) => !!(d.href || d.attrs);
-    const list = all.filter(acts).concat(all.filter((d) => !acts(d)));
-    const rest = list.slice(MARKS_SHOWN);
+    const list = all.length > shown ? all.filter(acts).concat(all.filter((d) => !acts(d))) : all;
+    const rest = list.slice(shown);
     const more = rest.length
       ? `<span class="cs-mark cs-mark-more" data-tip="${tipAttr(rest.map((d) => `${d.words}\n${d.tip}`).join('\n\n'))}"`
         + ` aria-label="${esc(`${rest.length} more: ${rest.map((d) => d.words).join(', ')}`)}">+${rest.length}</span>`
       : '';
-    return `<span class="cs-marks">${list.slice(0, MARKS_SHOWN).map(badgeMark).join('')}${more}</span>`;
+    return `<span class="cs-marks">${list.slice(0, shown).map(badgeMark).join('')}${more}</span>`;
   }
-  const badgeForm = (list, card) => {
-    const shown = list.filter(Boolean);
-    return card ? badgeChips(shown).join(' ') : badgeMarks(shown);
-  };
+  const cardMarks = (list) => badgeMarks(list.filter(Boolean), Infinity);
 
   /* What made a cluster one stream, in words. The server sends the key
      (`dup.key`): the provider's stream id for accounts on a provider, the exact
@@ -1509,8 +1501,7 @@
       shown.map((c) => `  ${c.name}   (${c.category || 'no category'})`).join('\n') + more +
       (d.kept_absent ? `\n\n${keptAbsentNote(d)}` : '') +
       '\n\nClick to see just that cluster. A "Your search" button appears so you can return.';
-    return { words: `DUP: ${d.count} channels`, tip, chip: 'badge b-warn', tone: 'b-warn', ic: 'duplicate',
-             label: `DUP &times;${d.count}`,  // icon-ok: a multiplication sign, not an icon
+    return { words: `DUP: ${d.count} channels`, tip, tone: 'b-warn', ic: 'duplicate',
              attrs: `data-act="dup-badge" data-id="${row.id}"` };
   }
 
@@ -1604,8 +1595,8 @@
     // A LINK to the group it names, not to the channel this row is about. The badge's
     // whole content is a group's name, so that is where clicking it goes; `data-stop`
     // keeps the row's own open-the-channel click from firing underneath it.
-    return { words: `In guide via ${via[0].name}${extra}`, tip, chip: 'badge b-auto', tone: 'b-auto',
-             ic: 'nav-guide', label: `In guide via ${esc(via[0].name)}${extra}`,
+    return { words: `In guide via ${via[0].name}${extra}`, tip, tone: 'b-auto',
+             ic: 'nav-guide',
              href: `${CFG.groupDetailUrlBase}${via[0].id}` };
   };
 
@@ -1635,16 +1626,14 @@
     const acct = (row.account || {}).name || '';
     const day = row.lifecycle_date || '';
     if (row.lifecycle === 'missing') {
-      bits.push({ words: `Missing ${day}`, chip: 'badge b-warn', tone: 'b-warn', ic: 'missing',
-        label: `Missing ${esc(day)}`,
+      bits.push({ words: `Missing ${day}`, tone: 'b-warn', ic: 'missing',
         tip: `No longer seen in ${acct}'s synced feed since ${day}.\nStill visible in the TV Guide, groups and scheduled recordings that reference it - only this search hides it.` });
     }
     if (row.lifecycle === 'new') {
-      bits.push({ words: `New ${day}`, chip: 'badge b-auto', tone: 'b-auto', ic: 'new-channel',
-        label: `New ${esc(day)}`, tip: `First appeared in ${acct}'s synced feed on ${day}.` });
+      bits.push({ words: `New ${day}`, tone: 'b-auto', ic: 'new-channel', tip: `First appeared in ${acct}'s synced feed on ${day}.` });
     }
     if (row.not_normalized) {
-      bits.push({ words: 'Not normalized', chip: 'badge b-warn', tone: 'b-warn', ic: 'warning', label: 'Not normalized',
+      bits.push({ words: 'Not normalized', tone: 'b-warn', ic: 'warning',
         tip: 'URL normalization is on for this account, but this stream URL has no user/password/id triplet to rebuild from, so it was left exactly as the provider supplied it.' });
     }
     /* A hidden row can only be on screen because "Show hidden channels" is on, so it is
@@ -1652,10 +1641,10 @@
        list looks like every other list. `hidden_deferred` is the other half: something
        wants it hidden and its guide row or group membership is what is still keeping it. */
     if (row.hidden) {
-      bits.push({ words: 'Hidden', chip: 'badge b-abort', tone: 'b-abort', ic: 'conceal', label: 'Hidden',
+      bits.push({ words: 'Hidden', tone: 'b-abort', ic: 'conceal',
         tip: 'Not offered in any search, picker or count - this row is here because this search has "Show hidden channels" turned on. Its own page still works, and that is where you un-hide it.' });
     } else if (row.hidden_deferred) {
-      bits.push({ words: 'Hidden, deferred', chip: 'badge b-warn', tone: 'b-warn', ic: 'conceal', label: 'Hidden, deferred',
+      bits.push({ words: 'Hidden, deferred', tone: 'b-warn', ic: 'conceal',
         tip: 'Something says hide this channel, and its TV Guide row or channel-group membership is keeping it visible. It drops out on its own once that is no longer true.' });
     }
     return bits;
@@ -1671,26 +1660,26 @@
   // no explanation) and when two fields matched one term each - the server decides
   // that; an absent `why` is not a missing value.
   const whyBadge = (row) => (row.why
-    ? { words: `Matched on ${row.why.label}`, chip: 'why', tone: '', ic: 'search', label: esc(row.why.label),
+    ? { words: `Matched on ${row.why.label}`, tone: '', ic: 'search',
         tip: row.why.source === 'program'
           ? `Matched on what this channel is airing RIGHT NOW, not on the channel itself.\n${row.why.label}: ${row.why.program || ''}`
           : `Matched on ${row.why.label}, not the name.` }
     : null);
   // Says which RUNG of the cascade decided it, not all three.
   const keptBadge = (row) => (row.kept && row.dup
-    ? { words: 'Kept', chip: 'kept', tone: 'b-neutral', ic: 'best', label: 'KEPT',
+    ? { words: 'Kept', tone: 'b-neutral', ic: 'best',
         tip: `Kept out of the ${row.dup.count} channels that ${dupKeyClause(row.dup)}, because it is ${row.dup.kept_reason}.\n${KEEP_RULE}` }
     : null);
   const noteBadge = (row) => (row.notes
-    ? { words: 'Note', chip: 'cs-note', tone: 'b-neutral', ic: 'note', label: icon('note'), tip: row.notes } : null);
+    ? { words: 'Note', tone: 'b-neutral', ic: 'note', tip: row.notes } : null);
 
   /* Its own guide row, said as a badge rather than as a button. The per-row
      "+ Add to Guide" control is gone from this grain (dev/changelog/860) - the checkbox and
      the selection bar are the one path to the guide, so nothing here acts. What is left is
      the FACT, which still has to be on the row: without it a channel already in the guide
      and one that is not would look identical. */
-  const inGuideBadge = (row, label = 'In Guide') => (row.in_guide
-    ? { words: 'In Guide', chip: 'badge b-done', tone: 'b-done', ic: 'nav-guide', label,
+  const inGuideBadge = (row) => (row.in_guide
+    ? { words: 'In Guide', tone: 'b-done', ic: 'nav-guide',
         tip: 'This channel has a TV Guide row of its own.' }
     : null);
 
@@ -1729,8 +1718,8 @@
      None of the badges is a card field and none can be switched off - the same
      list, in the same order, as the table's name cell. */
   function cardBadges(row) {
-    const bits = badgeChips(channelBadges(row));
-    return bits.length ? `<div class="cc-badges">${bits.join('')}</div>` : '';
+    const marks = cardMarks(channelBadges(row));
+    return marks ? `<div class="cc-badges">${marks}</div>` : '';
   }
 
   function cardHtml(row) {
@@ -1772,23 +1761,23 @@
      row's name links to. What is left here is identity and values: `--` plus a REASON for
      stream id, EPG id, URL and category, from the server with the row (`no_value`), because
      they are facts about the data model. */
-  const groupPill = () => ({ words: 'Group', chip: 'badge b-auto', tone: 'b-auto', ic: 'group', label: 'Group',
+  const groupPill = () => ({ words: 'Group', tone: 'b-auto', ic: 'group',
     tip: 'A channel group, not a channel. Recording it records the group, and it fails over to '
       + 'another member if the one it starts on drops.' });
 
   const groupFormatBadge = (g) => (g.format_label
-    ? { words: g.format_label, chip: 'badge b-abort', tone: 'b-abort', ic: 'locked', label: esc(g.format_label),
+    ? { words: g.format_label, tone: 'b-abort', ic: 'locked',
         tip: `Format locked to ${g.format_label}. Members whose measured format does not match are `
           + 'not picked for recordings; they are left exactly as you set them.' }
     : null);
 
   const groupGuideBadge = (g) => (g.in_guide
-    ? { words: 'In Guide', chip: 'badge b-done', tone: 'b-done', ic: 'nav-guide', label: 'In Guide',
+    ? { words: 'In Guide', tone: 'b-done', ic: 'nav-guide',
         tip: 'This group has a TV Guide row of its own, filled by its members.' }
     : null);
 
   const groupCheckBadge = (g) => (g.check_only
-    ? { words: 'Checks only', chip: 'badge b-abort', tone: 'b-abort', ic: 'health-check', label: 'Checks only',
+    ? { words: 'Checks only', tone: 'b-abort', ic: 'health-check',
         tip: 'Health checks only. This group is not a recording source, so it offers no Record action.' }
     : null);
 
@@ -1876,7 +1865,7 @@
     const memberRow = '<span class="cr-l">Members</span><span class="cr-v">'
       + `${nf(g.member_count)} channel${g.member_count === 1 ? '' : 's'} &middot; `
       + `${nf(g.recording_member_count)} recording-enabled</span>`;
-    const badges = badgeChips(groupBadges(g)).join('');
+    const badges = cardMarks(groupBadges(g));
     return `<div class="ccard is-group" data-group="${g.id}">
       <div class="a-nosel" data-tip="${tipAttr(
         'A group is not selectable here. Every action on the selection bar - Test, Add to '
@@ -2034,9 +2023,9 @@
      case: the two registries share only four keys that mean the same thing, and a
      shared switch would have to test the grain in each of the other eight, which is
      where one of them eventually gets missed. */
-  /* `card` says which form the badges in the Channel field take: chips on a phone card,
-     marks in a desktop cell (dev/changelog/2003). */
+  /* `card`: drawn on a phone card, where a mark's row has the room to show every one. */
   function airingFieldValue(key, row, card = false) {
+    const marks = (list) => badgeMarks(list.filter(Boolean), card ? Infinity : MARKS_SHOWN);
     const ch = row.channel;
     switch (key) {
       case 'when': {
@@ -2070,7 +2059,7 @@
             html: `<a href="${CFG.groupDetailUrlBase}${g.id}" class="a-name"
                 data-tip="${tipAttr(`${g.name}\nA channel group of ${counted(g.member_count, 'channel')}.`
                   + '\n\nOpens the group.')}">${highlight(g.name)}</a>
-              ${badgeForm([groupPill(g), groupFormatBadge(g), groupGuideBadge(g)], card)}
+              ${marks([groupPill(g), groupFormatBadge(g), groupGuideBadge(g)])}
               <span class="gvia" data-tip="${tipAttr(
                 `${ch.name} is the member this group would record this showing from - the `
                 + 'best-ranked recording-enabled member its format lock allows.')
@@ -2083,8 +2072,8 @@
            this is where this row already says things about its channel. */
         return { html: `<a href="${CFG.channelUrlBase}${ch.id}" class="a-name"
             data-tip="${tipAttr(`${ch.name}\n${ch.category || 'no category'}\n\nOpens this channel.`)}"
-            >${highlight(ch.name)}</a> ${badgeForm(
-              [inGuideBadge(ch, 'Guide'), guideViaBadge(ch), dupBadge(ch), ...statusBadges(ch)], card)}`,
+            >${highlight(ch.name)}</a> ${marks(
+              [inGuideBadge(ch), guideViaBadge(ch), dupBadge(ch), ...statusBadges(ch)])}`,
                  chcell: true };
       }
       case 'desc':
@@ -2112,8 +2101,7 @@
      needs no explanation and only a CHANNEL-side hit is worth a chip. The server
      already applies that rule (9.4), so an absent `why` is the answer, not a gap. */
   const airingWhy = (row) => (row.why
-    ? { words: `Matched on the channel's ${row.why.label}`, chip: 'why', tone: '', ic: 'search',
-        label: esc(row.why.label), tip: `Matched on the CHANNEL's ${row.why.label}, not on anything in this program.` }
+    ? { words: `Matched on the channel's ${row.why.label}`, tone: '', ic: 'search', tip: `Matched on the CHANNEL's ${row.why.label}, not on anything in this program.` }
     : null);
 
   const AIRING_TICK_TIP = 'Selects this showing, for Schedule selected. The channel actions on '
@@ -2166,12 +2154,10 @@
     // saying a recording exists at all.
     // The Group pill leads when this row stands for one: it is what the row IS, and the
     // rest of the badges describe the member underneath it.
-    const lead = row.group ? badgeChips([groupPill(row.group), groupFormatBadge(row.group)].filter(Boolean)) : [];
-    const bits = [
-      ...lead, recBadge(row),
-      ...badgeChips([dupBadge(ch), inGuideBadge(ch), guideViaBadge(ch),
-        ...statusBadges(ch), airingWhy(row), noteBadge(ch)].filter(Boolean)),
-    ].filter(Boolean);
+    // The recording state stays a word: it is about the showing, not a fact of the channel's.
+    const lead = row.group ? [groupPill(row.group), groupFormatBadge(row.group)] : [];
+    const bits = [recBadge(row), cardMarks([...lead, dupBadge(ch), inGuideBadge(ch), guideViaBadge(ch),
+      ...statusBadges(ch), airingWhy(row), noteBadge(ch)])].filter(Boolean);
     return bits.length ? `<div class="cc-badges">${bits.join('')}</div>` : '';
   }
 
@@ -2233,6 +2219,13 @@
   const GRAIN_LABELS = { channels: 'Search Channels', airings: 'Search Programs (EPG)' };
   const GRAIN_ICONS = { channels: '&#128250;', airings: '&#128197;' };  // icon-ok: the page's granted pictorial glyphs (DESIGN.md 4)
 
+  /* "Search " is its own span so a portrait phone can drop it (dev/changelog/2004): the
+     question above the pills already says it, and without it the two labels fit one line
+     at a size that matches the buttons around them. */
+  const grainLabel = (label) => {
+    const m = /^(Search )(.*)$/.exec(label);
+    return m ? `<span class="gp-verb">${esc(m[1])}</span>${esc(m[2])}` : esc(label);
+  };
   function renderGrainToggles() {
     const slot = $('#grainslot-panel');
     if (!slot) return;
@@ -2247,7 +2240,7 @@
         ? `<span class="gp-ico" aria-hidden="true">${GRAIN_ICONS[k]}</span>` : '';
       return `<button class="grainpill${state.grain === k ? ' on' : ''}" type="button"
         data-grain="${esc(k)}" aria-pressed="${state.grain === k}"
-        data-tip="${tipAttr(ui.what)}">${ico}${esc(GRAIN_LABELS[k] || ui.tab)}</button>`;
+        data-tip="${tipAttr(ui.what)}">${ico}${grainLabel(GRAIN_LABELS[k] || ui.tab)}</button>`;
     }).join('');
     slot.innerHTML = `<div class="grainask-lbl">What do you want to search?</div>
       <div class="grainpills" role="tablist">${pills}</div>`;

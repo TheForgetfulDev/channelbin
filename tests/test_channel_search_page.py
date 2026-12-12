@@ -126,6 +126,60 @@ class ToolbarWrapsTests(unittest.TestCase):
         self.assertIn('flex-wrap: wrap', rule.group(1))
 
 
+def _page_css():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'static', 'css', 'channel-search.css')
+    with open(path, encoding='utf-8') as fh:
+        return fh.read()
+
+
+def _phone_block(css):
+    """The text of the page's first plain <=960px block, up to the next @media."""
+    start = css.index('@media (max-width: 960px) {')
+    return css[start:css.index('@media', start + 1)]
+
+
+class PhoneSearchLooksTests(unittest.TestCase):
+    """Search on a phone and a highlighted match (dev/changelog/2004)."""
+
+    def test_a_highlighted_match_is_square_wherever_it_is_drawn(self):
+        """A rounded highlight drew a circle round a short match like "FS1"."""
+        css = _page_css()
+        rules = re.findall(r'([^{}]*\bmark\b[^{}]*)\{([^}]*)\}', css)
+        hl = [(sel.strip(), body) for sel, body in rules if 'warn-rgb' in body]
+        self.assertTrue(hl, 'no highlight rule found')
+        for sel, body in hl:
+            self.assertIn('border-radius: 0', body, sel)
+        drawn = ' '.join(sel for sel, _ in hl)
+        for where in ('.a-name mark', '.a-ptitle mark', '.cc-name mark', '.cc-rows .cr-v mark'):
+            self.assertIn(where, drawn)
+
+    def test_the_search_zone_stays_a_card_on_a_phone(self):
+        phone = _phone_block(_page_css())
+        rule = re.search(r'\.cs-bar\.nav-panel\s*\{([^}]*)\}', phone)
+        self.assertIsNotNone(rule)
+        self.assertNotIn('border: none', rule.group(1))
+        self.assertNotIn('background-color: transparent', rule.group(1))
+
+    def test_what_sticks_carries_the_cards_fill(self):
+        """The part that sticks painted var(--bg0) across the card, which is why the card
+        was once flattened here."""
+        phone = _phone_block(_page_css())
+        rule = re.search(r'\.cs-bar\.nav-panel \.cs-stick\s*\{([^}]*)\}', phone)
+        self.assertIsNotNone(rule)
+        self.assertIn('background-color: var(--bg1)', rule.group(1))
+        self.assertNotIn('var(--bg0)', re.search(r'(?m)^\s*\.cs-stick\s*\{([^}]*)\}', phone).group(1))
+
+    def test_the_grain_pills_are_the_desktops_size_on_a_phone(self):
+        css = _page_css()
+        phone = _phone_block(css)
+        self.assertIn('font-size: var(--fs-lg)', re.search(r'\.grainpill\s*\{([^}]*)\}', phone).group(1))
+        portrait = css[css.index('@media (max-width: 480px) {'):]
+        pill = re.search(r'\.grainpill\s*\{([^}]*)\}', portrait).group(1)
+        self.assertNotIn('font-size', pill)
+        self.assertRegex(portrait, r'\.gp-verb\s*\{\s*display:\s*none')
+
+
 class DefaultSavedSearchTests(_PageTestCase):
 
     def test_bare_visit_renders_when_nothing_is_saved(self):

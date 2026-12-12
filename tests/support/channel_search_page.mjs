@@ -75,7 +75,7 @@ function boot({ rows = ROWS, saved = null, url = 'http://localhost:5000/channels
                 width = 1280, hold = null, holdCounts = false, declineWhy = null,
                 pinnedWidth = null, catalog = CATALOG, uncounted = null,
                 ruleCtx = undefined, ruleAnswers = null, listRoom = null,
-                rebuildAnswer = null, listingsTotal = 0 } = {}) {
+                rebuildAnswer = null, listingsTotal = 0, airings = ROWS_AIRINGS } = {}) {
   const held = [];
   // Mutable, so a scenario can boot normally and start parking only once it is about
   // to do the thing it cares about - the grain flip needs channel rows on screen first.
@@ -115,7 +115,7 @@ function boot({ rows = ROWS, saved = null, url = 'http://localhost:5000/channels
                                 problems: null, abandoned: false,
                                 guide_reach: '2026-10-16T23:00:00' } };
     } else if (href.includes('/record-context')) {
-      const air = (ROWS_AIRINGS.rows || [])[0] || {};
+      const air = (airings.rows || [])[0] || {};
       payload = {
         success: true,
         program: { id: air.id, title: air.title, start_time: air.start_time,
@@ -136,7 +136,7 @@ function boot({ rows = ROWS, saved = null, url = 'http://localhost:5000/channels
       // below, since this URL is also a substring match for that one.
       const qs = new URLSearchParams(href.split('?')[1] || '');
       const empty = (qs.get('q') || '').startsWith('zzz-');
-      const base = qs.get('grain') === 'airings' ? ROWS_AIRINGS : rows;
+      const base = qs.get('grain') === 'airings' ? airings : rows;
       // The Programs notice asks for the Channels search its button opens.
       const listings = qs.getAll('f.listings').length > 0;
       /* `channels_matched` rides with them, and it is null/0 wherever the total is: the two
@@ -160,7 +160,7 @@ function boot({ rows = ROWS, saved = null, url = 'http://localhost:5000/channels
          away. Checked BEFORE the generic `/api/channels/search` branch below for the same
          reason `/counts` is: this URL is a substring match for that one too. */
       const qs = new URLSearchParams(href.split('?')[1] || '');
-      const base = qs.get('grain') === 'airings' ? ROWS_AIRINGS : rows;
+      const base = qs.get('grain') === 'airings' ? airings : rows;
       const asked = qs.getAll('facets').filter(Boolean);
       const facets = {};
       asked.forEach((k) => {
@@ -190,7 +190,7 @@ function boot({ rows = ROWS, saved = null, url = 'http://localhost:5000/channels
       const empty = (qs.get('q') || '').startsWith('zzz-');
       // Answered per GRAIN, because the page asks ONE endpoint for both and a stub that
       // always returned channel rows would let an airing scenario pass against them.
-      const base = qs.get('grain') === 'airings' ? ROWS_AIRINGS : rows;
+      const base = qs.get('grain') === 'airings' ? airings : rows;
       // The airing grain's row request asks to skip the breakdown (`counts=0`,
       // dev/changelog/598) - echoed here as a real `null`, matching what the real
       // endpoint sends back, so a scenario cannot accidentally pass against a total it
@@ -926,6 +926,64 @@ async function restyleScenario() {
   obs.phone_sheet = !!p.$('.cs-sheet');
   obs.phone_panel = !!p.$('#side-panel:not([hidden])');
   obs.errors = obs.errors.concat(p.errors);
+  return obs;
+}
+
+/* ── 3a2. Marks on a phone card, and the grain pills' words (dev/changelog/2004) ──
+   A card draws the same marks as a desktop row, every one of them on its own line; the
+   airing card keeps its recording state as a word. A grain pill's "Search " is a span a
+   portrait phone's CSS drops. */
+async function phoneMarksScenario() {
+  const obs = {};
+  const base = JSON.parse(JSON.stringify(ROWS));
+  const r0 = base.rows.filter((r) => r.kind === 'channel')[0];
+  Object.assign(r0, {
+    in_guide: true, kept: true, notes: 'Backup feed for the late game',
+    lifecycle: 'new', lifecycle_date: '2026-12-10', hidden: false, hidden_deferred: false,
+    not_normalized: false, why: null, guide_via: [{ id: 41, name: 'Fox' }],
+    dup: { count: 2, others: [{ id: 999999, name: 'Other copy', category: '' }], others_hidden: 0,
+           kept_id: r0.id, kept_reason: 'in your guide', kept_absent: false,
+           ids: [r0.id, 999999], key: { kind: 'url' } },
+  });
+  const c = boot({ rows: base, width: 375 });
+  await c.settle();
+  const card = c.$(`#ch-list .ccard[data-id="${r0.id}"]`);
+  obs.card_marks = card ? Array.from(card.querySelectorAll('.cc-badges .cs-mark'))
+    .map((m) => m.getAttribute('aria-label')) : null;
+  obs.card_word_chips = card ? card.querySelectorAll('.cc-badges .badge').length : -1;
+  obs.card_dup_mark_acts = !!(card && card.querySelector('.cs-mark[data-act="dup-badge"]'));
+  obs.pill_verbs = c.$$('#grainslot-panel .grainpill .gp-verb').map((el) => el.textContent);
+  obs.pill_words = c.$$('#grainslot-panel .grainpill').map((b) => b.textContent.trim());
+  obs.errors = c.errors;
+
+  const air = JSON.parse(JSON.stringify(ROWS_AIRINGS));
+  const a0 = air.rows[0];
+  Object.assign(a0, {
+    record_state: 'scheduled',
+    group: { id: 7, name: 'NFL feeds', member_count: 3, recording_member_count: 3,
+             format_label: '1080p', in_guide: false, logo_url: '', initials: 'NF' },
+  });
+  // A plain showing whose channel has four facts: its Channel row shows all four too.
+  const a1 = air.rows.find((r, i) => i > 0 && !r.group);
+  if (a1) {
+    Object.assign(a1.channel, {
+      in_guide: true, guide_via: [{ id: 41, name: 'Fox' }], lifecycle: 'new', lifecycle_date: '2026-12-10',
+      dup: { count: 2, others: [{ id: 999999, name: 'Other copy', category: '' }], others_hidden: 0,
+             kept_id: 999999, kept_reason: 'in your guide', kept_absent: false,
+             ids: [a1.channel.id, 999999], key: { kind: 'url' } },
+    });
+  }
+  const a = boot({ url: 'http://localhost:5000/channels?grain=airings', airings: air, width: 375 });
+  await a.settle();
+  const acard = a.$(`#ch-list .acard[data-air="${a0.id}"]`);
+  obs.acard_marks = acard ? Array.from(acard.querySelectorAll('.cc-badges .cs-mark'))
+    .map((m) => m.getAttribute('aria-label')) : null;
+  obs.acard_words = acard ? Array.from(acard.querySelectorAll('.cc-badges .badge'))
+    .map((b) => b.textContent.trim()) : null;
+  const a1card = a1 ? a.$(`#ch-list .acard[data-air="${a1.id}"]`) : null;
+  obs.chan_row_marks = a1card ? Array.from(a1card.querySelectorAll('.cc-rows .cs-mark'))
+    .map((m) => m.getAttribute('aria-label')) : null;
+  obs.errors = obs.errors.concat(a.errors);
   return obs;
 }
 
@@ -2752,6 +2810,7 @@ const run = async () => {
     ['empty_category', emptyCategoryScenario],
     ['table', tableScenario],
     ['restyle', restyleScenario],
+    ['phone_marks', phoneMarksScenario],
     ['name_col', nameColScenario],
     ['saved', savedScenario],
     ['page_size', pageSizeScenario],

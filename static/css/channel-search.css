@@ -531,7 +531,9 @@
 .arow-head .num { justify-self: end; text-align: right; }
 .a-name { font-weight: 500; color: inherit; }
 .a-name:hover { color: var(--accent); text-decoration: none; }
-.a-name mark { background: rgba(var(--warn-rgb),.32); color: inherit; border-radius: var(--radius-sm); padding: 0 1px; }
+.a-name mark, .a-ptitle mark, .a-psub mark, .ac-title mark, .cc-name mark, .cc-rows .cr-v mark {
+  /* Square: a rounded highlight on a short match ("FS1") drew a circle round it (dev/changelog/2004). */
+  background: rgba(var(--warn-rgb),.32); color: inherit; border-radius: 0; padding: 0 1px; }
 /* The floor the old minmax() track used to provide: a frozen/fit-content track
    takes its minimum from the item, so without this the column could collapse
    under a page of short names. It lives on the cell because .acell sets
@@ -564,8 +566,6 @@ a.cs-mark, .cs-mark[data-act] { cursor: pointer; }
 a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
 .cs-mark-quiet { background: var(--bg3); color: var(--text-muted); }
 .cs-mark-more { background: var(--bg3); color: var(--text-muted); width: auto; padding: 0 6px; }
-/* A channel's note on a phone card: the icon alone, its text in the tooltip. */
-.cs-note { cursor: help; }
 .arow .acct-dot, .arow-head .acct-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; cursor: help; display: inline-block; }
 .a-mono { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text-muted); }
 /* The row action is ALWAYS visible. A control you cannot see is a control you
@@ -581,13 +581,6 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
 .arow-head .sortable.sorted { color: var(--accent-text); }
 .sort-ind { font-size: var(--fs-3xs); margin-left: 3px; }
 
-/* "Why it matched": makes a non-name hit legible instead of mysterious. */
-.why {
-  font-size: var(--fs-xs); font-weight: 600; border-radius: 999px; padding: 0 5px;
-  background: var(--warn-soft); color: var(--warn); font-family: var(--font-mono); cursor: help;
-}
-/* The survivor of a duplicate cluster says WHY it is the one that survived. */
-.kept { font-size: var(--fs-xs); font-weight: 700; border-radius: 999px; padding: 0 5px; background: var(--ok-soft); color: var(--ok); cursor: help; }
 .a-airing { font-size: var(--fs-xs); color: var(--text-muted); }
 .a-airing .ai-k { color: var(--text-faint); font-family: var(--font-mono); font-size: var(--fs-xs); }
 
@@ -694,16 +687,16 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
    and radius are .card's and the tint is the accent at two alphas (`-soft`'s single
    opacity cannot make a gradient, which is what the `-rgb` triplet is for).
 
-   A DESKTOP DEVICE, and it stops at the breakpoint - see the ≤960 block. */
+   A phone draws the same card (dev/changelog/2004); the ≤960 block moves its tint onto the
+   part that sticks. */
 .cs-bar.nav-panel {
   border: 1px solid var(--border); border-radius: var(--radius);
   background-color: var(--bg1);
   background-image: linear-gradient(160deg, rgba(var(--accent-rgb), .10), rgba(var(--accent-rgb), 0) 62%);
   padding: 14px 16px 4px; margin-top: 0;
 }
-/* The panel supplies the zone's edge up here, so the well drops its own dashed box -
-   what identifies the row is the "Filters" label at its head instead. The border moves
-   rather than disappearing; below the breakpoint the well takes it back. */
+/* The panel supplies the zone's edge, so the well drops its own dashed box - what
+   identifies the row is the Filters button at its head instead. */
 .cs-bar.nav-panel .well { border: none; padding: 0; min-height: 0; margin-bottom: 10px; }
 /* The toolbar row is empty in this layout and collapses rather than sitting there as a
    12px gap: its + Filter is the well's chip-shaped hole, Saved searches is on the search
@@ -753,8 +746,6 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
 .a-progcell { flex-wrap: wrap; row-gap: 1px; }
 .a-ptitle { font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a-ptitle:hover { color: var(--accent); text-decoration: none; }
-.a-ptitle mark, .a-psub mark, .ac-title mark {
-  background: rgba(var(--warn-rgb),.32); color: inherit; border-radius: var(--radius-sm); padding: 0 1px; }
 .a-psub { flex-basis: 100%; font-size: var(--fs-xs); color: var(--text-muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The When cell is three stacked facts - the day, the range, and how soon - because
@@ -879,21 +870,17 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
 @media (max-width: 960px) {
   .rail { display: none; }
 
-  /* ── THE PANEL IS A DESKTOP DEVICE AND STOPS HERE ─────────────────
-     What it buys up there is grouping - four rows that would otherwise read as four
-     unrelated bands of chrome - and at 375px the viewport does that grouping on its
-     own. Worse, the card fights the layout it wraps: .cs-stick below is sticky with
-     its own var(--bg0) fill, so it paints a solid dark block across a tinted,
-     bordered card, inset by that card's padding and misaligned with its edges.
-     Flattened here, the search zone is the plain one (dev/changelog/809). */
-  .cs-bar.nav-panel {
-    border: none; border-radius: 0; padding: 0;
-    background-color: transparent; background-image: none;
-  }
-  /* The border moves, it does not disappear: with no panel drawing the zone's edge,
-     the filter row takes back the dashed box .well carries by default. */
-  .cs-bar.nav-panel .well {
-    border: 1px dashed var(--border); padding: 7px 9px; min-height: 42px;
+  /* ── THE PANEL, ON A PHONE TOO (dev/changelog/2004) ───────────────
+     It was flattened here once (dev/changelog/809) because .cs-stick below sticks with a
+     fill of its own, which painted a dark block across the tinted card. The card is back,
+     and the sticking part now carries the card's own fill and tint, out to the card's
+     inner edges, so stuck or not it reads as the top of the card. The tint is the
+     desktop's gradient, drawn on that part instead of the whole card. */
+  .cs-bar.nav-panel { padding: 0 12px 2px; background-image: none; }
+  .cs-bar.nav-panel .cs-stick {
+    margin: 0 -12px; padding: 10px 12px 8px; border-radius: var(--radius) var(--radius) 0 0;
+    background-color: var(--bg1);
+    background-image: linear-gradient(160deg, rgba(var(--accent-rgb), .10), rgba(var(--accent-rgb), 0) 62%);
   }
 
   /* ── The grain selector at phone width ────────────────────────────
@@ -911,7 +898,7 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
   .grainpills { display: flex; }
   .grainpill {
     flex: 1; justify-content: center; padding: 5px 8px; gap: 5px;
-    font-size: var(--fs-md); text-align: center;
+    font-size: var(--fs-lg); text-align: center;
     height: auto; min-height: var(--ctl-h);
   }
   .gp-ico { font-size: 1em; }
@@ -967,11 +954,10 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
      that grows to a third of the viewport. The disclosure rule is still met:
      what a standing option hides is named in the count line, which is the
      first thing under the box on first paint. */
-  .cs-bar { position: static; padding: 0; margin-top: 0; border-bottom: none; }
+  .cs-bar { position: static; margin-top: 0; border-bottom: none; }
   /* .topnav is itself sticky at top: 0, so this parks directly under it via the
      shared --topnav-h token (style.css) rather than restating its height. */
-  .cs-stick { position: sticky; top: var(--topnav-h); z-index: 130; background: var(--bg0);
-    padding: 6px 0 8px; }
+  .cs-stick { position: sticky; top: var(--topnav-h); z-index: 130; }
   .searchzone { margin-bottom: 0; }
 
   /* 16px is the floor that stops iOS Safari zooming the viewport on focus, and a
@@ -1039,8 +1025,12 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
   .select-btns .cs-sortwrap ~ .menu-wrap { margin-left: auto; }
   .cc-body { grid-column: 3; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   .cc-name { font-size: var(--fs-base); font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
-  .cc-name mark { background: rgba(var(--warn-rgb),.32); color: inherit; border-radius: var(--radius-sm); padding: 0 1px; }
   .cc-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  /* A finger's mark: a size up from the desktop's, its tooltip opened by a tap. On the badge
+     line and in a card row (a Programs card's Channel) alike. */
+  .ccard .cs-marks { flex-wrap: wrap; gap: 5px; }
+  .ccard .cs-mark { width: 24px; height: 24px; }
+  .ccard .cs-mark .icon { width: 14px; height: 14px; }
   /* Aligned to the TOP of the card so it sits beside the first line of the name
      however many lines the name wraps to. */
   .cc-kebab { grid-column: 4; grid-row: 1; align-self: start; justify-self: end;
@@ -1059,7 +1049,6 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
     color: var(--text-faint); font-weight: 700; }
   .cc-rows .cr-v { font-size: var(--fs-md); color: var(--text-muted); min-width: 0; overflow-wrap: anywhere; }
   .cc-rows .cr-v .h-mini { font-size: var(--fs-sm); }
-  .cc-rows .cr-v mark { background: rgba(var(--warn-rgb),.32); color: inherit; border-radius: var(--radius-sm); padding: 0 1px; }
 
   /* ── The selection bar, fixed to the bottom (DESIGN.md 9.5's form) ─
      THREE REAL BUTTONS, which diverges from mockup 22's two-plus-a-kebab and
@@ -1177,7 +1166,10 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
   .grainpill { flex: none; padding: 0 10px; }
   .searchzone .sline { flex: 1; min-width: 0; }
   .chiprow { flex: none; margin-top: 0; }
-  .cs-bar.nav-panel .well { flex: 1 1 260px; min-width: 0; min-height: 0; padding: 4px 9px; margin-top: 0; }
+  /* .cs-stick is no box here, so the card wears its tint itself, as on a desktop. */
+  .cs-bar.nav-panel { padding: 8px 12px;
+    background-image: linear-gradient(160deg, rgba(var(--accent-rgb), .10), rgba(var(--accent-rgb), 0) 62%); }
+  .cs-bar.nav-panel .well { flex: 1 1 260px; min-width: 0; min-height: 0; margin: 0; }
   .cb-all h2 { display: none; }
 }
 
@@ -1214,5 +1206,9 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
      the rest of this page already uses for a control label; anything under it stops
      being readable before it stops fitting. */
   .grainask-lbl { font-size: var(--fs-2xs); }
-  .grainpill { font-size: var(--fs-xs); padding: 5px 4px; gap: 4px; }
+  /* Then the verb went instead (dev/changelog/2004): --fs-xs fit but read small beside the
+     buttons round it. The question above the pills already says "search", and without it
+     both labels fit one line at the desktop's size. */
+  .grainpill { padding: 5px 4px; gap: 4px; }
+  .gp-verb { display: none; }
 }
