@@ -582,6 +582,37 @@ class EmptyCategoryTests(_PageJs, unittest.TestCase):
         self.assertEqual(self.obs['errors'], [])
 
 
+class PhoneMarksTests(_PageJs, unittest.TestCase):
+    """Search on a phone (dev/changelog/2004): a card draws the desktop row's small marks,
+    every one on its own line, where it drew word chips; the airing card keeps its recording
+    state as a word; a grain pill's "Search " is a span a portrait phone can drop."""
+
+    SCENARIO = 'phone_marks'
+
+    def test_a_card_draws_every_mark_and_no_count(self):
+        """In the row's own order: with nothing folded, the marks that act need not lead."""
+        self.assertEqual(self.obs['card_marks'], [
+            'DUP: 2 channels', 'Kept', 'In Guide', 'In guide via Fox', 'New 2026-12-10', 'Note'])
+
+    def test_a_card_draws_no_word_chips(self):
+        self.assertEqual(self.obs['card_word_chips'], 0)
+
+    def test_the_cards_dup_mark_still_acts(self):
+        self.assertTrue(self.obs['card_dup_mark_acts'])
+
+    def test_an_airing_card_marks_its_group_first_and_says_its_recording_in_words(self):
+        self.assertEqual(self.obs['acard_marks'][:2], ['Group', '1080p'])
+        self.assertEqual(self.obs['acard_words'], ['Scheduled'])
+
+    def test_a_programs_cards_channel_row_draws_every_mark(self):
+        self.assertEqual(self.obs['chan_row_marks'],
+                         ['In Guide', 'In guide via Fox', 'DUP: 2 channels', 'New 2026-12-10'])
+
+    def test_the_pills_verb_is_its_own_span(self):
+        self.assertEqual(self.obs['pill_verbs'], ['Search ', 'Search '])
+        self.assertEqual(self.obs['pill_words'], ['\U0001f4faSearch Channels', '\U0001f4c5Search Programs (EPG)'])
+
+
 class RestyleTests(_PageJs, unittest.TestCase):
     """Search's restyle (dev/changelog/2003): a desktop row's badges as small marks after the
     name, its lead the channel's logo on its light tile, the filters in a side panel the well's
