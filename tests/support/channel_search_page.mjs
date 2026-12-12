@@ -48,7 +48,7 @@ const ROWS_CATFACETS = JSON.parse(read('rows_catfacets.json'));
 // The rail's real answer with One row per channel on: which facets it left out, and why.
 const FACETS_FIRSTONLY = JSON.parse(read('airings_facets_firstonly.json'));
 
-const JS = ['util.js', 'auto-rule-modal.js', 'channel-search.js'].map(
+const JS = ['util.js', 'sort-menu.js', 'auto-rule-modal.js', 'channel-search.js'].map(
   (f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
 /* One booted page. `rows` picks which search response every /api/channels/search
@@ -417,7 +417,7 @@ async function standingInversionScenario() {
   obs.lit_toggles = c.$$('#standcard .st-tog.on').map((el) => el.dataset.standing);
   obs.toggles_with_a_count = c.$$('#standcard .st-tog')
     .filter((el) => el.querySelector('.st-n')).map((el) => el.dataset.standing);
-  obs.card_title = (c.$('#standcard h4 .rt') || {}).textContent || '';
+  obs.card_title = (c.$('#standcard h4 > span:first-child') || {}).textContent || '';
   obs.card_badge = (c.$('#standcard h4 .scnt') || {}).textContent || '';
 
   // Clicking a disclosure entry must PUT THOSE ROWS BACK. The entry only ever renders for
@@ -803,26 +803,28 @@ async function tableScenario() {
   const viaRow = rowFor('Discovery Channel');
   obs.guide_via_row_found = !!viaRow;
   if (viaRow) {
-    obs.guide_via_badges = Array.from(viaRow.querySelectorAll('.badge'))
-      .map((b) => b.textContent.trim()).filter((t) => t.startsWith('In guide via'));
+    // A desktop row draws its badges as small marks after the name (dev/changelog/2003):
+    // a mark's words are its aria-label, the start of its tooltip.
+    const words = (m) => (m.getAttribute('aria-label') || '').trim();
+    obs.guide_via_badges = Array.from(viaRow.querySelectorAll('.cs-mark'))
+      .map(words).filter((t) => t.startsWith('In guide via'));
     // WHERE it renders is the assertion, not just that it renders: every cell except the
     // name cell is `overflow: hidden; white-space: nowrap` over a track sized without
-    // regard to a group's name, so a variable-width badge carrying one would be clipped
-    // mid-word there and jsdom would never see it.
-    obs.guide_via_in_name_cell = !!viaRow.querySelector('.a-namecell .badge');
+    // regard to a group's name, so a badge there would be clipped and jsdom would never see it.
+    obs.guide_via_in_name_cell = !!viaRow.querySelector('.a-namecell .cs-mark');
     obs.guide_via_outside_name_cell = Array.from(
-      viaRow.querySelectorAll('.acell:not(.a-namecell) .badge'))
-      .some((b) => b.textContent.trim().startsWith('In guide via'));
+      viaRow.querySelectorAll('.acell:not(.a-namecell) .cs-mark'))
+      .some((m) => words(m).startsWith('In guide via'));
     // It is a LINK to the group it names, not to the channel the row is about
     // (dev/changelog/860): a badge whose whole content is a group's name is an address.
-    const badge = Array.from(viaRow.querySelectorAll('.a-namecell a'))
-      .find((a) => a.textContent.trim().startsWith('In guide via'));
+    const badge = Array.from(viaRow.querySelectorAll('.a-namecell a.cs-mark'))
+      .find((a) => words(a).startsWith('In guide via'));
     obs.guide_via_href = badge ? badge.getAttribute('href') : '';
     obs.guide_via_tip = badge ? (badge.getAttribute('data-tip') || '') : '';
   }
   const plainRow = rowFor('Test Card');
   obs.plain_row_badges = plainRow
-    ? Array.from(plainRow.querySelectorAll('.badge')).map((b) => b.textContent.trim()) : null;
+    ? Array.from(plainRow.querySelectorAll('.cs-mark')).map((m) => (m.getAttribute('aria-label') || '').trim()) : null;
 
   /* The Account cell's name is a link to the account, for the same reason. It is looked up
      on the row rather than in the header, because the cell is what has to carry it. */
@@ -833,6 +835,97 @@ async function tableScenario() {
 
   obs.open_channel_targets = c.$$('#ch-list [data-act="open-channel"]').length;
   obs.errors = c.errors;
+  return obs;
+}
+
+/* ── 3a. Marks, logos, the filters panel and Sort (dev/changelog/2003) ──────
+   A desktop row draws its badges as small marks after the name, three and then "+N"; its
+   lead is the channel's logo on its light tile; the rail opens in the side panel from the
+   well's Filters button and goes back hidden when it closes; and Sort names the order and
+   changes it. The first row is given six facts and a logo, the second neither. */
+async function restyleScenario() {
+  const obs = {};
+  const base = JSON.parse(JSON.stringify(ROWS));
+  const chans = base.rows.filter((r) => r.kind === 'channel');
+  const [r0, r1] = chans;
+  Object.assign(r0, {
+    in_guide: true, kept: true, notes: 'Backup feed for the late game',
+    lifecycle: 'new', lifecycle_date: '2026-12-10', hidden: false, hidden_deferred: false,
+    not_normalized: false, why: null, logo_url: '/api/channels/1/logo?v=0000abcd', initials: 'ABC',
+    guide_via: [{ id: 41, name: 'Fox' }],
+    dup: { count: 2, others: [{ id: 999999, name: 'Other copy', category: '' }], others_hidden: 0,
+           kept_id: r0.id, kept_reason: 'in your guide', kept_absent: false,
+           ids: [r0.id, 999999], key: { kind: 'url' } },
+  });
+  Object.assign(r1, { logo_url: '', initials: 'ZZ' });
+  const c = boot({ rows: base });
+  await c.settle();
+  const rowEl = (id) => c.$(`#ch-list .arow[data-id="${id}"]`);
+  const a = rowEl(r0.id);
+  const b = rowEl(r1.id);
+  obs.marks = a ? Array.from(a.querySelectorAll('.a-namecell .cs-mark:not(.cs-mark-more)'))
+    .map((m) => m.getAttribute('aria-label')) : null;
+  const more = a ? a.querySelector('.a-namecell .cs-mark-more') : null;
+  obs.more_text = more ? more.textContent.trim() : '';
+  obs.more_label = more ? more.getAttribute('aria-label') : '';
+  obs.more_tip = more ? more.getAttribute('data-tip') : '';
+  obs.chips_in_desktop_name_cells = c.$$('#ch-list .arow .a-namecell .badge').length;
+  obs.dup_mark_acts = !!(a && a.querySelector('.cs-mark[data-act="dup-badge"]'));
+  const logo = a ? a.querySelector('.a-logo .logo-tile img') : null;
+  obs.logo_src = logo ? logo.getAttribute('src') : '';
+  const none = b ? b.querySelector('.a-logo .logo-tile.none') : null;
+  obs.no_logo_initials = none ? none.textContent.trim() : '';
+
+  // The filters: hidden in the page until the well's button opens the side panel.
+  const rail = c.$('#rail');
+  obs.rail_hidden_at_load = rail.hidden;
+  obs.rail_home_at_load = rail.parentNode.className;
+  obs.rail_built_while_closed = c.$$('#rail .fac').length;
+  const btn = c.$('#filters-btn');
+  obs.filters_btn = !!btn;
+  if (btn) {
+    c.click(btn);
+    obs.rail_in_panel = !!c.$('#side-panel .side-panel-body > #rail');
+    obs.panel_title = (c.$('#side-panel h2') || {}).textContent || '';
+    obs.rail_shown_in_panel = !c.$('#rail').hidden;
+    obs.btn_expanded = (c.$('#filters-btn') || {}).getAttribute
+      ? c.$('#filters-btn').getAttribute('aria-expanded') : '';
+    const inc = c.$('#side-panel .tri button[data-dir="inc"]');
+    obs.inc_key = inc ? inc.dataset.key : '';
+    if (inc) { c.click(inc); await c.settle(); }
+    obs.params_after_pick = Object.keys(c.params()).filter((k) => k.startsWith('f.'));
+    obs.rail_still_in_panel_after_pick = !!c.$('#side-panel .side-panel-body > #rail');
+    c.click(c.$('#side-panel .modal-close'));
+    obs.rail_home_after_close = c.$('#rail').parentNode.className;
+    obs.rail_hidden_after_close = c.$('#rail').hidden;
+    obs.panel_hidden_after_close = c.$('#side-panel').hidden;
+  }
+
+  // Sort: the order in words, its keys the sortable headings', and a pick re-sorts.
+  obs.sort_btn_text = (c.$('#sort-btn') || {}).textContent || '';
+  obs.sort_keys = c.$$('#sort-menu [data-sort-key]').map((el) => el.dataset.sortKey);
+  obs.sortable_heads = c.$$('#ahead [data-sort]').map((el) => el.dataset.sort);
+  const pick = c.$('#sort-menu [data-sort-key="health"]');
+  if (pick) { c.click(pick); await c.settle(); }
+  obs.sort_after_menu = c.params().sort || [];
+  obs.sort_btn_after_menu = (c.$('#sort-btn') || {}).textContent || '';
+  const pick2 = c.$('#sort-menu [data-sort-key="health"]');
+  if (pick2) { c.click(pick2); await c.settle(); }
+  obs.sort_after_repick = c.params().sort || [];
+  const head = c.$('#ahead [data-sort="account"]');
+  if (head) { c.click(head); await c.settle(); }
+  obs.sort_after_heading = c.params().sort || [];
+  obs.sort_btn_after_heading = (c.$('#sort-btn') || {}).textContent || '';
+  obs.errors = c.errors;
+
+  // A phone: the same button opens the Filters sheet, and there is no panel.
+  const p = boot({ width: 375 });
+  await p.settle();
+  const pbtn = p.$('#filters-btn');
+  if (pbtn) p.click(pbtn);
+  obs.phone_sheet = !!p.$('.cs-sheet');
+  obs.phone_panel = !!p.$('#side-panel:not([hidden])');
+  obs.errors = obs.errors.concat(p.errors);
   return obs;
 }
 
@@ -2658,6 +2751,7 @@ const run = async () => {
     ['suggestion_facets', suggestionFacetScenario],
     ['empty_category', emptyCategoryScenario],
     ['table', tableScenario],
+    ['restyle', restyleScenario],
     ['name_col', nameColScenario],
     ['saved', savedScenario],
     ['page_size', pageSizeScenario],

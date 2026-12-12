@@ -582,6 +582,80 @@ class EmptyCategoryTests(_PageJs, unittest.TestCase):
         self.assertEqual(self.obs['errors'], [])
 
 
+class RestyleTests(_PageJs, unittest.TestCase):
+    """Search's restyle (dev/changelog/2003): a desktop row's badges as small marks after the
+    name, its lead the channel's logo on its light tile, the filters in a side panel the well's
+    Filters button opens, and a Sort button."""
+
+    SCENARIO = 'restyle'
+
+    def test_three_marks_then_a_count_carrying_the_rest(self):
+        """The two marks that act (DUP's drill-in, In guide via's link) come first, so the
+        one folded into "+N" is never a control its tooltip can only describe."""
+        self.assertEqual(self.obs['marks'], ['DUP: 2 channels', 'In guide via Fox', 'Kept'])
+        self.assertEqual(self.obs['more_text'], '+3')
+        self.assertEqual(self.obs['more_label'], '3 more: In Guide, New 2026-12-10, Note')
+        self.assertIn('Backup feed for the late game', self.obs['more_tip'])
+
+    def test_a_desktop_name_cell_draws_no_word_chips(self):
+        self.assertEqual(self.obs['chips_in_desktop_name_cells'], 0)
+
+    def test_the_dup_mark_still_drills_in(self):
+        self.assertTrue(self.obs['dup_mark_acts'])
+
+    def test_a_channel_with_a_logo_shows_it_on_its_tile(self):
+        """It drew the name's first letter whatever the channel had."""
+        self.assertEqual(self.obs['logo_src'], '/api/channels/1/logo?v=0000abcd')
+
+    def test_a_channel_without_one_shows_its_initials(self):
+        self.assertEqual(self.obs['no_logo_initials'], 'ZZ')
+
+    def test_the_rail_waits_hidden_in_the_page_and_is_built(self):
+        self.assertTrue(self.obs['rail_hidden_at_load'])
+        self.assertEqual(self.obs['rail_home_at_load'], 'cs-wrap')
+        self.assertGreater(self.obs['rail_built_while_closed'], 0)
+
+    def test_the_filters_button_opens_the_rail_in_the_side_panel(self):
+        self.assertTrue(self.obs['filters_btn'])
+        self.assertTrue(self.obs['rail_in_panel'])
+        self.assertEqual(self.obs['panel_title'], 'Filters')
+        self.assertTrue(self.obs['rail_shown_in_panel'])
+        self.assertEqual(self.obs['btn_expanded'], 'true')
+
+    def test_a_pick_in_the_panel_filters_and_the_panel_stays(self):
+        self.assertTrue(self.obs['inc_key'])
+        self.assertIn(f"f.{self.obs['inc_key']}", self.obs['params_after_pick'])
+        self.assertTrue(self.obs['rail_still_in_panel_after_pick'])
+
+    def test_closing_the_panel_puts_the_rail_back_hidden(self):
+        self.assertEqual(self.obs['rail_home_after_close'], 'cs-wrap')
+        self.assertTrue(self.obs['rail_hidden_after_close'])
+        self.assertTrue(self.obs['panel_hidden_after_close'])
+
+    def test_sort_names_the_order_and_offers_exactly_the_sortable_headings(self):
+        """Only columns that are on: a sort by a column nobody can see is the state
+        guardSortAgainstHidden() refuses. Category is off by default."""
+        self.assertIn('Channel', self.obs['sort_btn_text'])
+        self.assertEqual(sorted(self.obs['sort_keys']), sorted(self.obs['sortable_heads']))
+        self.assertNotIn('category', self.obs['sort_keys'])
+
+    def test_a_pick_in_the_sort_menu_resorts_and_a_second_reverses(self):
+        self.assertEqual(self.obs['sort_after_menu'], ['health'])
+        self.assertIn('Health', self.obs['sort_btn_after_menu'])
+        self.assertEqual(self.obs['sort_after_repick'], ['-health'])
+
+    def test_a_heading_click_sorts_through_the_menu(self):
+        self.assertEqual(self.obs['sort_after_heading'], ['account'])
+        self.assertIn('Account', self.obs['sort_btn_after_heading'])
+
+    def test_on_a_phone_the_button_opens_the_filters_sheet(self):
+        self.assertTrue(self.obs['phone_sheet'])
+        self.assertFalse(self.obs['phone_panel'])
+
+    def test_the_page_raised_no_errors(self):
+        self.assertEqual(self.obs['errors'], [])
+
+
 class TableTests(_PageJs, unittest.TestCase):
     """The columns picker, the sort guard, the selection Map and the row actions."""
 

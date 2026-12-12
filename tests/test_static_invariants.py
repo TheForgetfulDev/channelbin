@@ -727,7 +727,6 @@ class CssClassDefinedTests(unittest.TestCase):
     # script emits any more fails the test below.
     UNSTYLED_BY_DESIGN = {
         'gd-q-item': 'a cell of .gd-q-grid; .gd-q-lbl and .gd-q-val under it carry the rules',
-        'rclabel': 'the text beside .rcx inside .rcollapse, which carries the rules',
         'rd-rows': "wraps a capability's .rd-row list; each row carries the rules",
         'dup-transfer-label': 'styled inline where dup-modal.js builds it',
         'ext-scope-label': 'styled inline where dup-modal.js and group-modal.js build it',

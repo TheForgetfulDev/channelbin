@@ -77,7 +77,7 @@ from .database import (Channel, ChannelGroup, ChannelGroupMember, EPGEntry, Prov
                        REC_STATUS_CONCATENATING, REC_STATUS_ANALYZING, REC_STATUS_CONVERTING,
                        REC_STATUS_COMPLETED,
                        REC_STATUS_ABORTED, REC_STATUS_FAILED)
-from .fmt_utils import iso_seconds_or_none
+from .fmt_utils import initials, iso_seconds_or_none
 from .recording_match import build_rec_indexes, candidate_recs, match_recording
 from .recording_story import partial_note, stopped_early_note
 from .url_utils import mask_creds
@@ -159,6 +159,10 @@ def _plain_channel_rows(rows, result, state, ctx) -> list:
             'kind': CHANNEL_ROW,
             'id': ch.id,
             'name': ch.name,
+            # The row leads with the channel's logo on its light tile, its initials when it
+            # has none (design/standard.md 4.22, dev/changelog/2003).
+            'logo_url': resolve_logo_url(ch),
+            'initials': initials(ch.name),
             'notes': ch.notes or '',
             'in_guide': bool(ch.in_guide),
             # Only ever true on a search that ticked "Show hidden channels", so the row
@@ -274,6 +278,10 @@ def build_group_rows(groups, ctx) -> list:
             'kind': GROUP_ROW,
             'id': group.id,
             'name': group.name,
+            # A group has no logo of its own: its tile shows the logo of the channel it would
+            # record from, the one `serving` names (dev/changelog/2003).
+            'logo_url': resolve_logo_url(serving) if serving is not None else '',
+            'initials': initials(group.name),
             # A group holds a guide row of its own; that is the whole point of the column,
             # and it is NOT `Channel.in_guide` wearing the same name (dev/changelog/751).
             'in_guide': bool(group.in_guide),
@@ -439,6 +447,7 @@ def _airing_rows(result, state, ctx) -> list:
                 'dup': clusters.get(ch.id),
                 'default_profile_id': ch.default_profile_id,
                 'logo_url': resolve_logo_url(ch),
+                'initials': initials(ch.name),
                 'notes': ch.notes or '',
             },
             'why': _airing_why(ch.id, hits),

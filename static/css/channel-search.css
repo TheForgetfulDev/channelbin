@@ -27,7 +27,9 @@
    templates/channels/search.html.
    ════════════════════════════════════════════════════════════════════ */
 
-/* ── Layout: rail beside everything the search produces ─────────────── */
+/* ── Layout ──────────────────────────────────────────────────────────
+   The rail waits here hidden and is shown in the side panel the well's Filters button opens
+   (dev/changelog/2003), so the results have the whole width. */
 .cs-wrap { display: flex; gap: 16px; align-items: flex-start; }
 .cs-main { flex: 1; min-width: 0; }
 
@@ -197,8 +199,9 @@
 /* ── The well of active filters ────────────────────────────────────── */
 .well { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; border: 1px dashed var(--border);
   border-radius: var(--radius-sm); padding: 7px 9px; margin-bottom: 10px; min-height: 42px; }
-.well-lbl { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .07em; color: var(--text-faint);
-  font-weight: 600; margin-right: 2px; }
+/* The way into every filter: the side panel on a desktop, the Filters sheet on a phone. */
+.well-filters { margin-right: 2px; }
+.well-filters[aria-expanded="true"] { border-color: var(--accent); color: var(--accent-text); }
 .well-none { font-size: var(--fs-md); color: var(--text-faint); font-style: italic; }
 /* The slots and the rendered body take part in the well's flex row, not their
    own box - the inline + Filter is MOVED between the two slots, never
@@ -330,38 +333,18 @@
 .findwrap .fclr:hover { color: var(--text); }
 
 /* ── The facet rail ────────────────────────────────────────────────
-   A STACK OF CARDS, not one box, and the collapse control is a strip of the
-   RAIL itself, above every card and inside none. The standing options are the
-   last card (dev/changelog/387). */
+   A STACK OF CARDS, not one box. The standing options are the last card
+   (dev/changelog/387). Shown in the shared side panel (dev/changelog/2003), which takes it
+   to the panel's width; it collapsed to a spine beside the table before that. Hidden while the
+   panel is closed through style.css's global reset of the attribute. */
 .rail { width: 234px; flex: none; align-self: flex-start; display: flex; flex-direction: column; gap: 10px; }
+.side-panel-body > .rail { width: auto; }
 .rcard { background: var(--bg1); border: 1px solid var(--border); border-radius: var(--radius); padding: 11px; }
 .rail h4 { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .07em; color: var(--text-faint);
   margin-bottom: 9px; display: flex; align-items: center; gap: 6px; }
 .rail h4 .rclr { margin-left: auto; font-size: var(--fs-xs); text-transform: none; letter-spacing: 0;
   color: var(--accent-text); cursor: pointer; background: none; border: none; font-family: inherit; }
-.railbar { display: flex; justify-content: flex-end; }
-.rcollapse { display: inline-flex; align-items: center; gap: 5px; background: none; border: none;
-  color: var(--text-faint); cursor: pointer; font-size: var(--fs-xs); font-family: inherit;
-  padding: 2px 3px; border-radius: var(--radius-sm); }
-.rcollapse:hover { color: var(--text); background: var(--bg2); }
-.rcollapse .rcx { font-size: var(--fs-lg); line-height: 1; }
-/* Collapsed, the whole box IS the way back - it is a <button> wearing .rcard,
-   so every pixel of it is the hit target. A chevron sitting above the box was a
-   control floating on its own (dev/changelog/374). */
-.railstub { display: block; width: 100%; font-family: inherit; cursor: pointer; color: var(--text-faint); }
-.railstub:hover { border-color: var(--accent); color: var(--text); }
-.railstub .rcx { display: block; font-size: var(--fs-lg); line-height: 1; }
 .scopewhy { font-size: var(--fs-xs); color: var(--text-faint); line-height: 1.4; padding-top: 5px; }
-/* Collapsed: a thin spine that still says how many filters are on. */
-.rail.collapsed { width: 42px; }
-.rail.collapsed .rcard { padding: 9px 6px; text-align: center; }
-.rail.collapsed .fac, .rail.collapsed .rsearch, .rail.collapsed h4 .rclr, .rail.collapsed h4 span.rt { display: none; }
-.rail.collapsed h4 { justify-content: center; margin-bottom: 0; }
-.rail.collapsed .rspine { display: block; margin-top: 9px; font-size: var(--fs-xs); color: var(--text-faint);
-  writing-mode: vertical-rl; letter-spacing: .1em; text-transform: uppercase; }
-.rspine { display: none; }
-.rail.collapsed .rspine .rn { display: block; margin-bottom: 6px; background: var(--accent-solid); color: var(--on-solid);
-  border-radius: 999px; padding: 2px 0; font-weight: 700; writing-mode: horizontal-tb; }
 .fac { border-top: 1px solid var(--border-soft); padding: 7px 0; }
 .fac:first-of-type { border-top: none; }
 /* The 4px gap is MEASURED, not a preference: the rail gives this header 210px
@@ -483,8 +466,11 @@
 .cb-all h2 { font-size: var(--fs-lg); text-transform: uppercase; letter-spacing: .5px; color: var(--text-muted); margin-bottom: .5rem; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 /* Columns sits with the table it configures, pushed to the right edge so the
    two selection buttons still lead the row. */
-.select-btns { display: flex; align-items: center; gap: .25rem; margin-bottom: .5rem; }
+/* Wraps rather than running past the page: at 961px, the first width with the sidebar, the
+   row is wider than the list (dev/changelog/2003). */
+.select-btns { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; margin-bottom: .5rem; }
 .select-btns .menu-wrap { margin-left: auto; }
+.select-btns .cs-sortwrap ~ .menu-wrap { margin-left: 0; }
 
 .atable { display: flex; flex-direction: column; min-width: 0; }
 /* Sidebar-width overflow (dev/docs/BUGS.md): #ch-list gets its own scroll box rather
@@ -534,6 +520,10 @@
 
 .acell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acell.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* A Programs row's Channel cell: the name gives way and its marks never do, or a long name
+   pushes them past the cell's clipped edge (dev/changelog/2003). */
+.acell.a-chcell { display: flex; align-items: center; gap: .35rem; }
+.a-chcell .a-name { min-width: 2rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A header cell is NOT an .acell, so without this nothing right-aligns the
    label over a right-aligned number (BUGS.md 2026-07-30, dev/changelog/390).
    Copied from style.css `.list-head .num`; both halves matter - justify-self
@@ -560,11 +550,22 @@
    Measured at 0px wide on a real row before this existed (BUGS.md 2026-08-20 09:12). */
 .a-namecell .a-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 3rem; }
 .a-logo {
-  width: 26px; height: 26px; border-radius: var(--radius-sm); background: var(--bg3); border: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: center; font-size: var(--fs-sm); font-weight: 600;
-  color: var(--text-muted); flex-shrink: 0; cursor: pointer; overflow: hidden;
+  width: 26px; height: 26px; border-radius: var(--radius-sm);
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer;
 }
-.a-logo img { max-width: 100%; max-height: 100%; object-fit: contain; }
+/* The small marks after a name (dev/changelog/2003): a badge's tone and icon in a 20px
+   circle, three at most and then "+N", each saying its words in its tooltip. flex: none, so
+   the name is what gives way to them and never the other way round. */
+.cs-marks { display: inline-flex; gap: 3px; flex: none; align-items: center; }
+.cs-mark { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 999px;
+  color: var(--on-solid); font-size: var(--fs-2xs); font-weight: 700; cursor: help; flex: none; }
+.cs-mark .icon { width: 12px; height: 12px; }
+a.cs-mark, .cs-mark[data-act] { cursor: pointer; }
+a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
+.cs-mark-quiet { background: var(--bg3); color: var(--text-muted); }
+.cs-mark-more { background: var(--bg3); color: var(--text-muted); width: auto; padding: 0 6px; }
+/* A channel's note on a phone card: the icon alone, its text in the tooltip. */
+.cs-note { cursor: help; }
 .arow .acct-dot, .arow-head .acct-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; cursor: help; display: inline-block; }
 .a-mono { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text-muted); }
 /* The row action is ALWAYS visible. A control you cannot see is a control you
@@ -1029,10 +1030,13 @@
   .ccard.is-removed { opacity: .62; }
   .ccard.is-removed .cc-name { text-decoration: line-through; }
   .ccard input[type=checkbox] { accent-color: var(--accent); width: 20px; height: 20px; margin-top: 1px; }
-  .cc-logo { width: 30px; height: 30px; border-radius: var(--radius-sm); background: var(--bg3);
-    color: var(--text-muted); display: flex; align-items: center; justify-content: center;
-    font-size: var(--fs-md); font-weight: 700; overflow: hidden; }
-  .cc-logo img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .cc-logo { width: 30px; height: 30px; border-radius: var(--radius-sm);
+    display: flex; align-items: center; justify-content: center; }
+  .cc-logo .logo-tile { width: 30px; height: 30px; }
+  /* A phone sorts from the chip row's Sort sheet. A hidden sibling still matches `~`, so
+     Columns takes back the right edge the desktop rule above gave to Sort. */
+  .cs-sortwrap { display: none; }
+  .select-btns .cs-sortwrap ~ .menu-wrap { margin-left: auto; }
   .cc-body { grid-column: 3; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   .cc-name { font-size: var(--fs-base); font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
   .cc-name mark { background: rgba(var(--warn-rgb),.32); color: inherit; border-radius: var(--radius-sm); padding: 0 1px; }

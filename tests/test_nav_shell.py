@@ -143,18 +143,19 @@ class NavCollapsedRendersServerSideTests(_Page):
 
 
 class PageForcedNavMinTests(_Page):
-    """Search opens with the menu folded whatever the pref says, and marks itself so its
-    toggle is for that visit only (dev/changelog/1393)."""
+    """A page may open with the menu folded whatever the pref says, marking itself so its
+    toggle is for that visit only (dev/changelog/1393). Search was that page until its filters
+    moved into a side panel (dev/changelog/2003); it now follows the pref like every other."""
 
-    def test_search_opens_folded_with_the_pref_off(self):
+    def test_search_follows_the_pref_now(self):
         self.pref('nav_collapsed', json.dumps(False))
         tag = self.body_tag('/channels')
-        self.assertIn('nav-min', tag)
-        self.assertIn('data-page-nav-min', tag)
-        self.assertNotIn('data-nav-auto', tag)
+        self.assertNotIn('nav-min', tag)
+        self.assertNotIn('data-page-nav-min', tag)
 
-    def test_the_toggle_on_that_page_says_expand(self):
-        self.assertIn('aria-label="Expand the main menu"', self.get('/channels'))
+    def test_search_still_folds_when_the_pref_says_so(self):
+        self.pref('nav_collapsed', json.dumps(True))
+        self.assertIn('class="nav-min"', self.body_tag('/channels'))
 
     def test_the_toggle_skips_the_save_on_such_a_page(self):
         script = _read('templates/base.html')

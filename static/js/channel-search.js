@@ -1378,6 +1378,37 @@
     // over the action column exists only where that column does - see actionTrack().
     if (actionTrack()) cells.push('<div></div>');
     $('#ahead').innerHTML = cells.join('');
+    syncSortMenu();
+  }
+
+  /* ── Sort (design/standard.md 4.15, dev/changelog/2003) ─────────────
+     The order in words on a button beside Columns. Its keys are the pinned column's and the
+     columns that are on, tucked or not, so the menu never sorts by a column nobody can see
+     (the state guardSortAgainstHidden() refuses); a sort that arrived some other way (an
+     address, a saved search) is added so the button still names it. The headings call its
+     set(). The order itself stays state.sort / state.sortDesc, written by applySort(), and the
+     phone's sheet, a grain flip or a loaded search move it from outside: the menu is rebuilt
+     then, on a fresh menu element so the old one's listener goes with it. */
+  let sortMenu = null, sortMenuKeys = '';
+  function syncSortMenu() {
+    const btn = $('#sort-btn');
+    const menu = $('#sort-menu');
+    if (!btn || !menu || !CAT || !canSort(state.sort)) return;
+    const keys = [grainUi().pinSort].concat(visibleColsAll().map((c) => c.sort)).filter(canSort);
+    if (!keys.includes(state.sort)) keys.push(state.sort);
+    const want = { k: state.sort, dir: state.sortDesc ? -1 : 1 };
+    const sig = keys.join(',');
+    const now = sortMenu ? sortMenu.get() : null;
+    if (now && sig === sortMenuKeys && now.k === want.k && now.dir === want.dir) return;
+    const fresh = menu.cloneNode(false);
+    menu.replaceWith(fresh);
+    sortMenuKeys = sig;
+    sortMenu = createSortMenu({
+      btnEl: btn, menuEl: fresh, state: want,
+      keys: keys.map((k) => ({ k, label: sortLabel(k), start: 1,
+                               up: sortDirWords(k, false), down: sortDirWords(k, true) })),
+      onChange: (next) => applySort(next.k, next.dir < 0),
+    });
   }
 
   /* ── Rows ────────────────────────────────────────────────────────── */
@@ -1397,6 +1428,56 @@
     // not HTML, so no real < > & can be smuggled into a tag.
     return esc(out).split(MARK_OPEN).join('<mark>').split(MARK_CLOSE).join('</mark>');
   }
+
+  /* The row's lead: a channel's logo on its light tile, its initials when it has none
+     (design/standard.md 4.22, util.js::logoTile). A group row's comes from the channel it would
+     record from. It sits INSIDE .a-logo / .cc-logo, which stay the click target, the tooltip
+     and a group's stacked-square outline. Before dev/changelog/2003 this drew the name's first
+     letter whatever the channel had. */
+  const rowLogo = (src) => logoTile((src && src.logo_url) || '', (src && src.initials) || '?', 'sm');
+
+  /* ── Badges, as data ───────────────────────────────────────────────
+     Every fact a row's name carries is ONE descriptor, drawn two ways: as a small mark after
+     the name on a desktop row, so the name never gives way however many a channel has, and as
+     the word chip on a phone card, where there is no hover to read a mark's tooltip
+     (dev/changelog/2003). One list per row feeds both, so the two cannot disagree about which
+     facts a channel has.
+       words  the badge in plain text: the mark's aria-label and its tooltip's first line
+       tip    what it means, plain text
+       label  the chip's own markup, chip its class
+       tone   the mark's fill, the chip's .b-* class; '' is the quiet grey one
+       ic     the mark's icon (app/icons.py)
+       href   a link (a group the badge names), attrs an action (the DUP drill-in) */
+  const badgeAttrs = (d) => `${d.href ? ` href="${d.href}"` : ''}${d.attrs ? ` ${d.attrs}` : ''}`;
+  function badgeChip(d) {
+    const tag = d.href ? 'a' : 'span';
+    return `<${tag} class="${d.chip}"${badgeAttrs(d)} data-tip="${tipAttr(d.tip)}">${d.label}</${tag}>`;
+  }
+  const badgeChips = (list) => list.map(badgeChip);
+  // Marks drawn after a name before the rest fold into one "+N" whose tooltip lists them.
+  const MARKS_SHOWN = 3;
+  function badgeMark(d) {
+    const tag = d.href ? 'a' : 'span';
+    return `<${tag} class="cs-mark ${d.tone || 'cs-mark-quiet'}"${badgeAttrs(d)}`
+      + ` data-tip="${tipAttr(`${d.words}\n${d.tip}`)}" aria-label="${esc(d.words)}">${icon(d.ic)}</${tag}>`;
+  }
+  function badgeMarks(all) {
+    if (!all.length) return '';
+    // A mark that acts (opens a group, drills into duplicates) is never folded into "+N",
+    // whose tooltip can only say what it was.
+    const acts = (d) => !!(d.href || d.attrs);
+    const list = all.filter(acts).concat(all.filter((d) => !acts(d)));
+    const rest = list.slice(MARKS_SHOWN);
+    const more = rest.length
+      ? `<span class="cs-mark cs-mark-more" data-tip="${tipAttr(rest.map((d) => `${d.words}\n${d.tip}`).join('\n\n'))}"`
+        + ` aria-label="${esc(`${rest.length} more: ${rest.map((d) => d.words).join(', ')}`)}">+${rest.length}</span>`
+      : '';
+    return `<span class="cs-marks">${list.slice(0, MARKS_SHOWN).map(badgeMark).join('')}${more}</span>`;
+  }
+  const badgeForm = (list, card) => {
+    const shown = list.filter(Boolean);
+    return card ? badgeChips(shown).join(' ') : badgeMarks(shown);
+  };
 
   /* What made a cluster one stream, in words. The server sends the key
      (`dup.key`): the provider's stream id for accounts on a provider, the exact
@@ -1418,7 +1499,7 @@
     return `Shown because the copy kept${kept ? `, ${kept.name},` : ''} is not in these results.`;
   };
   function dupBadge(row) {
-    if (!row.dup) return '';
+    if (!row.dup) return null;
     const d = row.dup;
     const shown = d.others || [];
     // `others_hidden` counts the copies the server's short list left out, nothing else.
@@ -1428,7 +1509,9 @@
       shown.map((c) => `  ${c.name}   (${c.category || 'no category'})`).join('\n') + more +
       (d.kept_absent ? `\n\n${keptAbsentNote(d)}` : '') +
       '\n\nClick to see just that cluster. A "Your search" button appears so you can return.';
-    return `<span class="badge b-warn" data-act="dup-badge" data-id="${row.id}" data-tip="${tipAttr(tip)}">DUP &times;${d.count}</span>`;  // icon-ok: a multiplication sign, not an icon
+    return { words: `DUP: ${d.count} channels`, tip, chip: 'badge b-warn', tone: 'b-warn', ic: 'duplicate',
+             label: `DUP &times;${d.count}`,  // icon-ok: a multiplication sign, not an icon
+             attrs: `data-act="dup-badge" data-id="${row.id}"` };
   }
 
   /* ONE renderer per field, for BOTH surfaces: a table cell wraps it in .acell and
@@ -1508,7 +1591,7 @@
      anywhere else. */
   const guideViaBadge = (row) => {
     const via = row.guide_via || [];
-    if (!via.length) return '';
+    if (!via.length) return null;
     const extra = via.length > 1 ? ` +${via.length - 1}` : '';
     const also = row.in_guide
       ? 'It also has its own guide row.'
@@ -1521,8 +1604,9 @@
     // A LINK to the group it names, not to the channel this row is about. The badge's
     // whole content is a group's name, so that is where clicking it goes; `data-stop`
     // keeps the row's own open-the-channel click from firing underneath it.
-    return `<a href="${CFG.groupDetailUrlBase}${via[0].id}" class="badge b-auto"
-        data-tip="${tipAttr(tip)}">In guide via ${esc(via[0].name)}${extra}</a>`;
+    return { words: `In guide via ${via[0].name}${extra}`, tip, chip: 'badge b-auto', tone: 'b-auto',
+             ic: 'nav-guide', label: `In guide via ${esc(via[0].name)}${extra}`,
+             href: `${CFG.groupDetailUrlBase}${via[0].id}` };
   };
 
   /* The ` data-tip="..."` an add-to-guide control carries when the listings are already
@@ -1549,15 +1633,31 @@
   function statusBadges(row) {
     const bits = [];
     const acct = (row.account || {}).name || '';
-    if (row.lifecycle === 'missing') bits.push(`<span class="badge b-warn" data-tip="No longer seen in ${tipAttr(acct)}'s synced feed since ${esc(row.lifecycle_date)}.&#10;Still visible in the TV Guide, groups and scheduled recordings that reference it - only this search hides it.">Missing ${esc(row.lifecycle_date)}</span>`);
-    if (row.lifecycle === 'new') bits.push(`<span class="badge b-auto" data-tip="First appeared in ${tipAttr(acct)}'s synced feed on ${esc(row.lifecycle_date)}.">New ${esc(row.lifecycle_date)}</span>`);
-    if (row.not_normalized) bits.push('<span class="badge b-warn" data-tip="URL normalization is on for this account, but this stream URL has no user/password/id triplet to rebuild from, so it was left exactly as the provider supplied it.">Not normalized</span>');
+    const day = row.lifecycle_date || '';
+    if (row.lifecycle === 'missing') {
+      bits.push({ words: `Missing ${day}`, chip: 'badge b-warn', tone: 'b-warn', ic: 'missing',
+        label: `Missing ${esc(day)}`,
+        tip: `No longer seen in ${acct}'s synced feed since ${day}.\nStill visible in the TV Guide, groups and scheduled recordings that reference it - only this search hides it.` });
+    }
+    if (row.lifecycle === 'new') {
+      bits.push({ words: `New ${day}`, chip: 'badge b-auto', tone: 'b-auto', ic: 'new-channel',
+        label: `New ${esc(day)}`, tip: `First appeared in ${acct}'s synced feed on ${day}.` });
+    }
+    if (row.not_normalized) {
+      bits.push({ words: 'Not normalized', chip: 'badge b-warn', tone: 'b-warn', ic: 'warning', label: 'Not normalized',
+        tip: 'URL normalization is on for this account, but this stream URL has no user/password/id triplet to rebuild from, so it was left exactly as the provider supplied it.' });
+    }
     /* A hidden row can only be on screen because "Show hidden channels" is on, so it is
        here on purpose - but it still has to say it is not offered anywhere else, or the
        list looks like every other list. `hidden_deferred` is the other half: something
        wants it hidden and its guide row or group membership is what is still keeping it. */
-    if (row.hidden) bits.push('<span class="badge b-abort" data-tip="Hidden.&#10;Not offered in any search, picker or count - this row is here because this search has &quot;Show hidden channels&quot; turned on. Its own page still works, and that is where you un-hide it.">Hidden</span>');
-    else if (row.hidden_deferred) bits.push('<span class="badge b-warn" data-tip="Hidden, deferred.&#10;Something says hide this channel, and its TV Guide row or channel-group membership is keeping it visible. It drops out on its own once that is no longer true.">Hidden, deferred</span>');
+    if (row.hidden) {
+      bits.push({ words: 'Hidden', chip: 'badge b-abort', tone: 'b-abort', ic: 'conceal', label: 'Hidden',
+        tip: 'Not offered in any search, picker or count - this row is here because this search has "Show hidden channels" turned on. Its own page still works, and that is where you un-hide it.' });
+    } else if (row.hidden_deferred) {
+      bits.push({ words: 'Hidden, deferred', chip: 'badge b-warn', tone: 'b-warn', ic: 'conceal', label: 'Hidden, deferred',
+        tip: 'Something says hide this channel, and its TV Guide row or channel-group membership is keeping it visible. It drops out on its own once that is no longer true.' });
+    }
     return bits;
   }
 
@@ -1571,25 +1671,28 @@
   // no explanation) and when two fields matched one term each - the server decides
   // that; an absent `why` is not a missing value.
   const whyBadge = (row) => (row.why
-    ? `<span class="why" data-tip="${tipAttr(row.why.source === 'program'
-        ? `Matched on what this channel is airing RIGHT NOW, not on the channel itself.\n${row.why.label}: ${row.why.program || ''}`
-        : `Matched on ${row.why.label}, not the name.`)}">${esc(row.why.label)}</span>`
-    : '');
+    ? { words: `Matched on ${row.why.label}`, chip: 'why', tone: '', ic: 'search', label: esc(row.why.label),
+        tip: row.why.source === 'program'
+          ? `Matched on what this channel is airing RIGHT NOW, not on the channel itself.\n${row.why.label}: ${row.why.program || ''}`
+          : `Matched on ${row.why.label}, not the name.` }
+    : null);
   // Says which RUNG of the cascade decided it, not all three.
   const keptBadge = (row) => (row.kept && row.dup
-    ? `<span class="kept" data-tip="${tipAttr(`Kept out of the ${row.dup.count} channels that ${dupKeyClause(row.dup)}, because it is ${row.dup.kept_reason}.\n${KEEP_RULE}`)}">KEPT</span>`
-    : '');
+    ? { words: 'Kept', chip: 'kept', tone: 'b-neutral', ic: 'best', label: 'KEPT',
+        tip: `Kept out of the ${row.dup.count} channels that ${dupKeyClause(row.dup)}, because it is ${row.dup.kept_reason}.\n${KEEP_RULE}` }
+    : null);
   const noteBadge = (row) => (row.notes
-    ? `<span data-tip="${tipAttr(row.notes)}" style="cursor:help">${icon('note')}</span>` : '');
+    ? { words: 'Note', chip: 'cs-note', tone: 'b-neutral', ic: 'note', label: icon('note'), tip: row.notes } : null);
 
   /* Its own guide row, said as a badge rather than as a button. The per-row
      "+ Add to Guide" control is gone from this grain (dev/changelog/860) - the checkbox and
      the selection bar are the one path to the guide, so nothing here acts. What is left is
      the FACT, which still has to be on the row: without it a channel already in the guide
      and one that is not would look identical. */
-  const inGuideBadge = (row) => (row.in_guide
-    ? '<span class="badge b-done" data-tip="This channel has a TV Guide row of its own.">In Guide</span>'
-    : '');
+  const inGuideBadge = (row, label = 'In Guide') => (row.in_guide
+    ? { words: 'In Guide', chip: 'badge b-done', tone: 'b-done', ic: 'nav-guide', label,
+        tip: 'This channel has a TV Guide row of its own.' }
+    : null);
 
   /* Every variable-width fact about a channel, in one order, for BOTH surfaces. The table
      puts them in the name cell and the card on its badge line, and neither re-spells the
@@ -1603,10 +1706,10 @@
   function rowHtml(row) {
     const cells = [
       `<div><input type="checkbox" data-id="${row.id}"${selected.has(row.id) ? ' checked' : ''}></div>`,
-      `<div><span class="a-logo" data-act="open-channel" data-id="${row.id}">${esc((row.name || '?')[0])}</span></div>`,
+      `<div><span class="a-logo" data-act="open-channel" data-id="${row.id}">${rowLogo(row)}</span></div>`,
       `<div class="acell a-namecell">
          <a href="${CFG.channelUrlBase}${row.id}" class="a-name" data-tip="${tipAttr(row.name)}">${highlight(row.name)}</a>
-         ${channelBadges(row).join('')}
+         ${badgeMarks(channelBadges(row))}
        </div>`,
     ];
     visibleCols().forEach((c) => cells.push(cellHtml(c, row)));
@@ -1626,7 +1729,7 @@
      None of the badges is a card field and none can be switched off - the same
      list, in the same order, as the table's name cell. */
   function cardBadges(row) {
-    const bits = channelBadges(row);
+    const bits = badgeChips(channelBadges(row));
     return bits.length ? `<div class="cc-badges">${bits.join('')}</div>` : '';
   }
 
@@ -1640,7 +1743,7 @@
         row.lifecycle === 'missing' ? ' is-removed' : ''}" data-id="${row.id}">
       <div><input type="checkbox" data-id="${row.id}"${selected.has(row.id) ? ' checked' : ''}
         aria-label="Select ${esc(row.name)}"></div>
-      <div class="cc-logo" data-act="open-channel" data-id="${row.id}">${esc((row.name || '?')[0])}</div>
+      <div class="cc-logo" data-act="open-channel" data-id="${row.id}">${rowLogo(row)}</div>
       <div class="cc-body">
         <div class="cc-name" data-act="open-channel" data-id="${row.id}">${highlight(row.name)}</div>
         ${cardBadges(row)}
@@ -1669,24 +1772,29 @@
      row's name links to. What is left here is identity and values: `--` plus a REASON for
      stream id, EPG id, URL and category, from the server with the row (`no_value`), because
      they are facts about the data model. */
-  const groupPill = (g) => '<span class="badge b-auto" data-tip="' + tipAttr(
-    'A channel group, not a channel. Recording it records the group, and it fails over to '
-    + 'another member if the one it starts on drops.') + '">Group</span>';
+  const groupPill = () => ({ words: 'Group', chip: 'badge b-auto', tone: 'b-auto', ic: 'group', label: 'Group',
+    tip: 'A channel group, not a channel. Recording it records the group, and it fails over to '
+      + 'another member if the one it starts on drops.' });
 
   const groupFormatBadge = (g) => (g.format_label
-    ? `<span class="badge b-abort" data-tip="${tipAttr(
-        `Format locked to ${g.format_label}. Members whose measured format does not match are `
-        + 'not picked for recordings; they are left exactly as you set them.')
-      }">${esc(g.format_label)}</span>`
-    : '');
+    ? { words: g.format_label, chip: 'badge b-abort', tone: 'b-abort', ic: 'locked', label: esc(g.format_label),
+        tip: `Format locked to ${g.format_label}. Members whose measured format does not match are `
+          + 'not picked for recordings; they are left exactly as you set them.' }
+    : null);
 
   const groupGuideBadge = (g) => (g.in_guide
-    ? '<span class="badge b-done" data-tip="This group has a TV Guide row of its own, filled by its members.">In Guide</span>'
-    : '');
+    ? { words: 'In Guide', chip: 'badge b-done', tone: 'b-done', ic: 'nav-guide', label: 'In Guide',
+        tip: 'This group has a TV Guide row of its own, filled by its members.' }
+    : null);
 
   const groupCheckBadge = (g) => (g.check_only
-    ? '<span class="badge b-abort" data-tip="Health checks only. This group is not a recording source, so it offers no Record action.">Checks only</span>'
-    : '');
+    ? { words: 'Checks only', chip: 'badge b-abort', tone: 'b-abort', ic: 'health-check', label: 'Checks only',
+        tip: 'Health checks only. This group is not a recording source, so it offers no Record action.' }
+    : null);
+
+  // A group's facts, in one order for both forms.
+  const groupBadges = (g) => [groupPill(g), groupFormatBadge(g), groupGuideBadge(g), groupCheckBadge(g)]
+    .filter(Boolean);
 
   /* The quieter second line of the group's identity - the same kind of thing .a-psub is
      to a program title, so it is the same treatment rather than a second one. */
@@ -1743,11 +1851,11 @@
         + "same way.\n\nIts own actions are on this row and on the group's page.")}">&middot;</div>`,
       `<div><span class="a-logo is-grouplogo" data-act="open-group" data-id="${g.id}"
          data-tip="${tipAttr(`${g.name}\nA channel group of ${counted(g.member_count, 'channel')}.`)}"
-         >${esc((g.name || '?')[0])}</span></div>`,
+         >${rowLogo(g)}</span></div>`,
       `<div class="acell a-namecell is-groupcell">
          <a href="${CFG.groupDetailUrlBase}${g.id}" class="a-name"
             data-tip="${tipAttr(`${g.name}\n\nOpens the group.`)}">${highlight(g.name)}</a>
-         ${groupPill(g)}${groupFormatBadge(g)}${groupGuideBadge(g)}${groupCheckBadge(g)}
+         ${badgeMarks(groupBadges(g))}
          ${groupVia(g)}
        </div>`,
     ];
@@ -1768,14 +1876,13 @@
     const memberRow = '<span class="cr-l">Members</span><span class="cr-v">'
       + `${nf(g.member_count)} channel${g.member_count === 1 ? '' : 's'} &middot; `
       + `${nf(g.recording_member_count)} recording-enabled</span>`;
-    const badges = [groupPill(g), groupFormatBadge(g), groupGuideBadge(g), groupCheckBadge(g)]
-      .filter(Boolean).join('');
+    const badges = badgeChips(groupBadges(g)).join('');
     return `<div class="ccard is-group" data-group="${g.id}">
       <div class="a-nosel" data-tip="${tipAttr(
         'A group is not selectable here. Every action on the selection bar - Test, Add to '
         + 'guide, Group, Hide - is a channel action, and a group answers none of them the '
         + "same way.\n\nIts own actions are on the group's page.")}">&middot;</div>
-      <div class="cc-logo is-grouplogo" data-act="open-group" data-id="${g.id}">${esc((g.name || '?')[0])}</div>
+      <div class="cc-logo is-grouplogo" data-act="open-group" data-id="${g.id}">${rowLogo(g)}</div>
       <div class="cc-body">
         <div class="cc-name" data-act="open-group" data-id="${g.id}">${highlight(g.name)}</div>
         <div class="cc-badges">${badges}</div>
@@ -1927,7 +2034,9 @@
      case: the two registries share only four keys that mean the same thing, and a
      shared switch would have to test the grain in each of the other eight, which is
      where one of them eventually gets missed. */
-  function airingFieldValue(key, row) {
+  /* `card` says which form the badges in the Channel field take: chips on a phone card,
+     marks in a desktop cell (dev/changelog/2003). */
+  function airingFieldValue(key, row, card = false) {
     const ch = row.channel;
     switch (key) {
       case 'when': {
@@ -1961,7 +2070,7 @@
             html: `<a href="${CFG.groupDetailUrlBase}${g.id}" class="a-name"
                 data-tip="${tipAttr(`${g.name}\nA channel group of ${counted(g.member_count, 'channel')}.`
                   + '\n\nOpens the group.')}">${highlight(g.name)}</a>
-              ${groupPill(g)}${groupFormatBadge(g)}${groupGuideBadge(g)}
+              ${badgeForm([groupPill(g), groupFormatBadge(g), groupGuideBadge(g)], card)}
               <span class="gvia" data-tip="${tipAttr(
                 `${ch.name} is the member this group would record this showing from - the `
                 + 'best-ranked recording-enabled member its format lock allows.')
@@ -1974,9 +2083,9 @@
            this is where this row already says things about its channel. */
         return { html: `<a href="${CFG.channelUrlBase}${ch.id}" class="a-name"
             data-tip="${tipAttr(`${ch.name}\n${ch.category || 'no category'}\n\nOpens this channel.`)}"
-            >${highlight(ch.name)}</a>${ch.in_guide
-            ? ' <span class="badge b-done" data-tip="This channel has a TV Guide row of its own.">Guide</span>' : ''
-            } ${guideViaBadge(ch)} ${dupBadge(ch)} ${statusBadges(ch).join(' ')}` };
+            >${highlight(ch.name)}</a> ${badgeForm(
+              [inGuideBadge(ch, 'Guide'), guideViaBadge(ch), dupBadge(ch), ...statusBadges(ch)], card)}`,
+                 chcell: true };
       }
       case 'desc':
         return { html: row.description ? highlight(row.description) : '',
@@ -1991,9 +2100,9 @@
   }
 
   function airingCellHtml(col, row) {
-    const { html, tip, groupcell } = airingFieldValue(col.key, row);
+    const { html, tip, groupcell, chcell } = airingFieldValue(col.key, row);
     const cls = `acell${col.num ? ' num' : ''}${col.cls ? ` ${col.cls}` : ''}${
-      groupcell ? ' a-namecell is-groupcell' : ''}`;
+      groupcell ? ' a-namecell is-groupcell' : ''}${chcell ? ' a-chcell' : ''}`;
     return `<div class="${cls}"${tip ? ` data-tip="${tipAttr(tip)}"` : ''}>${html}</div>`;
   }
 
@@ -2003,9 +2112,9 @@
      needs no explanation and only a CHANNEL-side hit is worth a chip. The server
      already applies that rule (9.4), so an absent `why` is the answer, not a gap. */
   const airingWhy = (row) => (row.why
-    ? `<span class="why" data-tip="${tipAttr(
-        `Matched on the CHANNEL's ${row.why.label}, not on anything in this program.`)}">${esc(row.why.label)}</span>`
-    : '');
+    ? { words: `Matched on the channel's ${row.why.label}`, chip: 'why', tone: '', ic: 'search',
+        label: esc(row.why.label), tip: `Matched on the CHANNEL's ${row.why.label}, not on anything in this program.` }
+    : null);
 
   const AIRING_TICK_TIP = 'Selects this showing, for Schedule selected. The channel actions on '
     + 'the bar act on its channel - several showings on one channel are one channel there.';
@@ -2025,7 +2134,7 @@
          data-tip="${tipAttr(row.group
            ? `${row.group.name}\nA channel group of ${counted(row.group.member_count, 'channel')}.`
            : `${ch.name}\nThe channel this showing is on.`)}"
-         >${esc(((row.group ? row.group.name : ch.name) || '?')[0])}</span></div>`,
+         >${rowLogo(row.group || ch)}</span></div>`,
       /* A real link, like the channel grain's name: it is where a person clicks, and only
          an <a> gets Ctrl-click, middle-click and "Open in new tab" from the browser for free
          (dev/changelog/996). It opens what the row opens. */
@@ -2035,7 +2144,7 @@
              + (row.group ? '\n\nOpens the group.' : '\n\nOpens this channel.'))}"
            >${highlight(row.title)}</a>
          ${row.sub_title ? `<span class="a-psub">${highlight(row.sub_title)}</span>` : ''}
-         ${airingWhy(row)}
+         ${badgeMarks([airingWhy(row)].filter(Boolean))}
        </div>`,
     ];
     visibleCols().forEach((c) => cells.push(airingCellHtml(c, row)));
@@ -2057,10 +2166,11 @@
     // saying a recording exists at all.
     // The Group pill leads when this row stands for one: it is what the row IS, and the
     // rest of the badges describe the member underneath it.
+    const lead = row.group ? badgeChips([groupPill(row.group), groupFormatBadge(row.group)].filter(Boolean)) : [];
     const bits = [
-      row.group ? groupPill(row.group) : '', row.group ? groupFormatBadge(row.group) : '',
-      recBadge(row), dupBadge(ch), inGuideBadge(ch), guideViaBadge(ch),
-      ...statusBadges(ch), airingWhy(row), noteBadge(ch),
+      ...lead, recBadge(row),
+      ...badgeChips([dupBadge(ch), inGuideBadge(ch), guideViaBadge(ch),
+        ...statusBadges(ch), airingWhy(row), noteBadge(ch)].filter(Boolean)),
     ].filter(Boolean);
     return bits.length ? `<div class="cc-badges">${bits.join('')}</div>` : '';
   }
@@ -2068,7 +2178,7 @@
   function airingCardHtml(row) {
     const ch = row.channel;
     const rows = AIRING_COLUMNS.filter((c) => cardFields().has(c.key))
-      .map((c) => ({ c, html: airingFieldValue(c.key, row).html }))
+      .map((c) => ({ c, html: airingFieldValue(c.key, row, true).html }))
       .filter((p) => p.html)
       .map((p) => `<span class="cr-l">${esc(p.c.short)}</span><span class="cr-v">${p.html}</span>`)
       .join('');
@@ -2086,7 +2196,7 @@
         data-tip="${tipAttr(row.group
           ? `${row.group.name}\nA channel group of ${counted(row.group.member_count, 'channel')}.`
           : `${ch.name}\nThe channel this showing is on.`)}"
-        >${esc(((row.group ? row.group.name : ch.name) || '?')[0])}</div>
+        >${rowLogo(row.group || ch)}</div>
       <div class="cc-body">
         <div class="cc-name ac-title">${highlight(row.title)}${
           row.sub_title ? `<span class="ac-sub">${highlight(row.sub_title)}</span>` : ''}</div>
@@ -2861,7 +2971,7 @@
       const n = last.groupTotal;
       parts.push(`<span class="sep">&middot;</span> <span class="sortnote" data-tip="${tipAttr(
         `${nf(n)} of these rows ${n === 1 ? 'is a channel GROUP' : 'are channel GROUPS'}, not `
-        + 'channels.\n\nEvery facet count on the left, and the "channels total" beside this, '
+        + 'channels.\n\nEvery count in Filters, and the "channels total" beside this, '
         + 'is defined over the channels table. A group is a different table, so it is counted '
         + 'here and nowhere else.')}">${nf(n)} group row${n === 1 ? '' : 's'}</span>`);
     }
@@ -4024,7 +4134,6 @@
   let railOpen = null;
   const railShowAll = new Set();
   const railQ = {};
-  let railCollapsed = false;
 
   // A count of null is "this dimension was not counted", which the rail must
   // render as such - it is NOT a zero (DESIGN-channel-search.md 6).
@@ -4362,20 +4471,47 @@
 
   function standingCardHtml() {
     return `<div class="rcard st-card" id="standcard">
-      <h4><span class="rt">Standing options</span>${standingResetHtml()}<span class="scnt">${standingHidingCount()}</span></h4>
+      <h4><span>Standing options</span>${standingResetHtml()}<span class="scnt">${standingHidingCount()}</span></h4>
       ${standingTogglesHtml()}
       <div class="scopewhy">These options keep their settings across searches.</div></div>`;
   }
 
-  const railBarHtml = () => `<div class="railbar"><button class="rcollapse" id="rail-toggle"
-      data-tip="Hide the whole filters sidebar and widen the table">
-      <span class="rcx">&#171;</span><span class="rclabel">Collapse filters</span></button></div>`;
-  // Collapsed, the way back is the Filters box ITSELF - a <button> wearing
-  // .rcard, so every pixel of it is the hit target.
-  const railStubHtml = () => `<button class="rcard railstub" id="rail-toggle"
-      data-tip="Show the filters sidebar again">
-      <span class="rcx">&#187;</span>
-      <div class="rspine">${nSet() ? `<span class="rn">${nSet()}</span>` : ''}Filters</div></button>`;
+  /* ── The filters side panel (dev/changelog/2003) ──────────────────────
+     The rail is not a column beside the table any more: the well's Filters button opens it in
+     the shared side panel (util.js::openSidePanel), docked right with no scrim, so the list
+     beside it keeps answering each pick. The ONE #rail element is moved into the panel and
+     back, never copied, so renderRail() writes the same node whether the panel is open or
+     not, and the delegated listeners on it stay attached. Closed, it waits hidden in
+     .cs-wrap, which is where the template serves it. A phone has no panel: the same button
+     opens the Filters sheet. */
+  const railEl = $('#rail');
+  const railHome = railEl.parentNode;
+  let railPanelOpen = false;
+  function syncFiltersBtn() {
+    const btn = $('#filters-btn');
+    if (btn) btn.setAttribute('aria-expanded', String(railPanelOpen));
+  }
+  function closeRailPanel() {
+    if (railPanelOpen) closeSidePanel();
+  }
+  function openRailPanel() {
+    if (isMobile()) { openFiltersSheet(); return; }
+    if (railPanelOpen) { closeRailPanel(); return; }
+    renderRail();
+    railEl.hidden = false;
+    openSidePanel({
+      title: 'Filters',
+      body: railEl,
+      onClose: () => {
+        railPanelOpen = false;
+        railEl.hidden = true;
+        railHome.insertBefore(railEl, railHome.firstChild);
+        syncFiltersBtn();
+      },
+    });
+    railPanelOpen = true;
+    syncFiltersBtn();
+  }
 
   /* ── Rewriting a region that holds a box someone is typing in ─────────
      The rail, the Filters sheet and the + Filter popover are each rebuilt whole, and a
@@ -4463,7 +4599,7 @@
 
   function renderRail() {
     if (!CAT) return;
-    const el = $('#rail');
+    const el = railEl;
     /* NOT BUILT at phone width, rather than built and hidden. On a phone the rail
        and + Filter are the same thing, so the Filters sheet does both jobs and a
        populated-but-hidden rail would be a second, invisible copy of every one of
@@ -4471,8 +4607,6 @@
        (dev/mockups/22-channel-search-mobile.html decision 1). */
     if (isMobile()) { el.innerHTML = ''; return; }
     if (railOpen === null) railOpen = new Set(CAT.dimensions.map((d) => d.key));
-    el.classList.toggle('collapsed', railCollapsed);
-    if (railCollapsed) { el.innerHTML = railStubHtml(); return; }
 
     const cards = dimsFor().filter((d) => !d.hidden).map(facetHtml).join('');
     /* SAID ONCE, AT THE TOP OF THE RAIL, not only as a `--` in each of ~80 value rows. The
@@ -4494,11 +4628,10 @@
       ? `<div class="rnote" data-tip="${tipAttr(why)}">${icon('warning')} ${
         esc(leftOut.map((d) => d.label).join(', '))}: ${esc(why.split('. ')[0].replace(/\.$/, ''))}.</div>`
       : '';
-    rewriteKeepingFocus(el, railBarHtml()
-      + `<div class="rcard"><h4><span class="rt">Narrow it down</span>
+    rewriteKeepingFocus(el, `<div class="rcard"><h4><span>Narrow it down</span>
           ${facetsPending ? `<span class="spinner rail-spin" data-tip="${tipAttr(
             'Counting how many of the matching ' + (isAirings() ? 'showings' : 'channels')
-            + ' fall under every value on this rail. On a broad search that is millions of '
+            + ' fall under every value here. On a broad search that is millions of '
             + 'rows, so it can take a few seconds - the list and the filters work meanwhile.'
           )}"></span>` : ''}
           ${nSet() ? '<button class="rclr" id="rail-clr">clear</button>' : ''}</h4>${railNote}${uncountedNote}${cards}</div>`
@@ -4798,8 +4931,11 @@
        slot because #wellbody is rewritten on every render. */
     const n = state.filters.reduce((sum, f) => sum + f.values.length + f.ex.length, 0)
       + (state.q ? 1 : 0);
-    $('#well-lbl-slot').innerHTML = `<span class="well-lbl">Filters${
-      n ? ` <span class="nsel">${nf(n)}</span>` : ''}</span>`;
+    /* The label is the way into every filter: the side panel on a desktop, the Filters sheet
+       on a phone (dev/changelog/2003). */
+    $('#well-lbl-slot').innerHTML = `<button type="button" class="btn btn-sm well-filters" id="filters-btn"
+      aria-expanded="${railPanelOpen}" data-tip="${tipAttr('Every filter, with how many match each value, and the standing options.')}"
+      >${icon('filter')} Filters${n ? ` <span class="nsel">${nf(n)}</span>` : ''}</button>`;
     $('#wellbody').innerHTML = body || `<span class="well-none">${esc(empty)}</span>`;
     syncWellSlot(!!body);
   }
@@ -5048,8 +5184,12 @@
   /* One rule for both surfaces: re-picking the active field flips it, a different
      field starts ascending. */
   function setSort(key) {
-    if (state.sort === key) state.sortDesc = !state.sortDesc;
-    else { state.sort = key; state.sortDesc = false; }
+    if (state.sort === key) applySort(key, !state.sortDesc);
+    else applySort(key, false);
+  }
+  function applySort(key, desc) {
+    state.sort = key;
+    state.sortDesc = desc;
     // Chosen, so it now crosses a grain flip - see setGrain().
     state.sortExplicit = true;
     // Picking a sort answers the "your sort could not come with you" note, so it goes.
@@ -5706,7 +5846,12 @@
   // render, so nothing may hold a reference to a node inside it.
   $('#atable').addEventListener('click', (e) => {
     const sortEl = e.target.closest('[data-sort]');
-    if (sortEl) { setSort(sortEl.dataset.sort); return; }
+    // Through the Sort menu (design/standard.md 4.15): a heading is its second way in.
+    if (sortEl) {
+      if (sortMenu && sortMenuKeys.split(',').includes(sortEl.dataset.sort)) sortMenu.set(sortEl.dataset.sort);
+      else setSort(sortEl.dataset.sort);
+      return;
+    }
     // The card's kebab: every action that is about ONE channel.
     const kebab = e.target.closest('[data-rowkebab]');
     if (kebab) {
@@ -6364,13 +6509,11 @@
     const st = e.target.closest('[data-standing]');
     if (st) { toggleStanding(st.dataset.standing); return; }
     if (e.target.closest('#st-reset')) { resetStanding(); return; }
-    if (e.target.closest('#rail-clr')) { state.filters = []; applyNow(); return; }
-    if (e.target.closest('#rail-toggle')) {
-      railCollapsed = !railCollapsed;
-      renderRail();
-      // The table's width changed, so the frozen name track is stale.
-      freezeNameCol();
-    }
+    if (e.target.closest('#rail-clr')) { state.filters = []; applyNow(); }
+  });
+
+  $('#well-lbl-slot').addEventListener('click', (e) => {
+    if (e.target.closest('#filters-btn')) openRailPanel();
   });
 
   $('#rail').addEventListener('input', (e) => {
@@ -6533,7 +6676,7 @@
      has a rail. */
   const onBreakpointChange = () => {
     closeSheet();
-    railCollapsed = false;
+    closeRailPanel();
     renderRail();
     renderBar();
     renderResults();

@@ -4,8 +4,8 @@
    template's namespace too - `m.csrf_field` is not the same name to an include. #}
 {% from '_macros.html' import csrf_field %}
 {% block title %}Search - ChannelBin{% endblock %}
-{# The rail and the results table need the width more than the menu does (base.html). #}
-{% block nav_min %}1{% endblock %}
+{# No nav_min block: the filters moved into a side panel, so the menu no longer has to fold
+   to give the table its width (dev/changelog/2003). #}
 
 {#
   The channel search (Search in the menu, dev/changelog/1363). Approved design:
@@ -70,9 +70,12 @@
    either (dev/changelog/811). #}
 
 <div class="cs-wrap">
-  {# Written entirely by renderRail(). Unconditional: the rail is half of the
-     on-ramp, the other half being the suggestion menu. #}
-  <aside class="rail" id="rail"></aside>
+  {# Written entirely by renderRail(), and shown in the side panel the well's Filters button
+     opens (util.js::openSidePanel, dev/changelog/2003). It lives here, hidden, while the
+     panel is closed, so it is always built and always current: the panel moves this one
+     element in and back out rather than holding a second copy. Hidden is the nothing-active
+     state. #}
+  <aside class="rail" id="rail" hidden></aside>
 
   <div class="cs-main">
     {# `nav-panel` draws the whole search zone as one card ABOVE the breakpoint: the
@@ -236,6 +239,13 @@
            errand's bar offers Save to category instead). #}
         <button class="btn btn-sm" id="sel-mkcat" type="button" style="display:none"
                 data-tip="Make an IPTV output category.&#10;A category on the IPTV output that this search keeps filled: channels join and leave it as the search finds them, after every account sync and guide import.">Make an IPTV output category&#8230;</button>
+        {# Sort (design/standard.md 4.15): the order in words, its menu, the key in use again
+           reverses it. Written by syncSortMenu(); the column headers are its second way in.
+           Desktop only - a phone sorts from its chip row's sheet. #}
+        <div class="menu-wrap cs-sortwrap">
+          <button class="btn btn-sm sort-btn" id="sort-btn" type="button" data-menu>Sort</button>
+          <div class="menu" id="sort-menu"></div>
+        </div>
         <div class="menu-wrap">
           <button class="btn btn-sm" id="cols-btn" type="button" data-menu>{{ icon('layout') }} Columns</button>
           <div class="menu menu-panel" id="cols-pop">
@@ -443,6 +453,7 @@ window.onScheduleSaved = () => {
 };
 </script>
 <script src="{{ url_for('static', filename='js/guide.js') }}"></script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/channel-search.js') }}"></script>
 <script src="{{ url_for('static', filename='js/bulk-schedule-modal.js') }}"></script>
 <script src="{{ url_for('static', filename='js/auto-rule-modal.js') }}"></script>
