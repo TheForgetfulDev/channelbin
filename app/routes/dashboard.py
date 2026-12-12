@@ -19,7 +19,7 @@ from ..database import (
     WINDOW_OPEN_STATUSES, ACCOUNT_STATUS_SYNCING,
 )
 from .. import events as ev
-from .. import account_stats_view, setup_steps
+from .. import account_expiry, account_stats_view, setup_steps
 from ..config import load_config
 from ..tz_utils import UTC, get_display_tz, is_24h, to_local, to_naive_utc, format_local, relative
 from ..accounts import get_sync_progress, next_sync_map, sync_signature
@@ -701,6 +701,7 @@ def dashboard():
         chart=account_stats_view.home_chart(cfg),
         next_sync=next_sync_map(accounts),
         in_use=connlim.holder_counts(),
+        expiry=account_expiry.account_notices([a.id for a in accounts], now),
         limits=connlim.limits_for_accounts(
             accounts, cfg.get('accounts', {}).get('default_max_connections', 1)),
         live=live, finishing=finishing, coming=coming[:HOME_COMING_ROWS],

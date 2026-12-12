@@ -367,6 +367,7 @@ def init_scheduler(app):
     schedule_account_stats_fold(app)
     schedule_host_resolve_check(app)
     schedule_epg_source_expiry_check(app)
+    schedule_account_expiry_check(app)
     schedule_unarmed_start_check(app)
     schedule_auto_rule_sweep(app)
     schedule_output_categories_refresh(app)
@@ -3883,6 +3884,36 @@ def _epg_source_expiry_job():
             log.exception('EPG source expiry check failed')
 
 
+ACCOUNT_EXPIRY_JOB_ID = 'account_expiry'
+
+
+def schedule_account_expiry_check(app):
+    """Register the hourly check of the end dates IPTV providers report, first tick a minute
+    after startup. Every sync re-asks for its own account; this is for the date that passes
+    between syncs, and for the alert of an account that is gone (dev/changelog/2002)."""
+    if _scheduler is None:
+        return
+    _add_job(
+        func=_account_expiry_job,
+        trigger='interval',
+        hours=1,
+        next_run_time=datetime.utcnow() + timedelta(seconds=60),
+        id=ACCOUNT_EXPIRY_JOB_ID,
+        replace_existing=True,
+    )
+
+
+def _account_expiry_job():
+    """account_expiry.check_all(): a few rows, so no admission ticket and no JobRun, the
+    same answer the EPG source expiry check gives."""
+    with _app.app_context():
+        from .account_expiry import check_all
+        try:
+            check_all()
+        except Exception:
+            log.exception('Account expiry check failed')
+
+
 UNARMED_START_JOB_ID = 'recording_start_check'
 _UNARMED_START_INTERVAL_MINUTES = 5
 #: The least distance ahead of its start a recording is looked at: narrow enough that a pass
@@ -3998,6 +4029,7 @@ _RUN_NOW_PLAIN = {
     'account_stats_fold': _account_stats_fold_job,
     'host_resolve_check': _host_resolve_job,
     EPG_EXPIRY_JOB_ID: _epg_source_expiry_job,
+    ACCOUNT_EXPIRY_JOB_ID: _account_expiry_job,
     UNARMED_START_JOB_ID: _unarmed_start_job,
 }
 RUN_NOW_SYSTEM_JOBS = frozenset(_RUN_NOW_ADMITTED) | frozenset(_RUN_NOW_PLAIN)

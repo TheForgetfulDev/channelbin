@@ -18,8 +18,10 @@ The scan finds a clearing path two ways:
   1. A call to one of the dismissing helpers naming its type (a literal, or a name imported
      from app/alerts.py - app/toolchain.py and app/auth.py pass module constants, and
      app/notifications.py imports them under an alias).
-  2. A function that assigns `.dismissed_at` and names an alert type literally - the two
-     hand-rolled dismissers in app/health_score.py, which pre-date the shared helper.
+  2. A function that assigns `.dismissed_at` or calls `mark_cleared()` and names an alert
+     type (a literal, or a name imported from app/alerts.py) - the two hand-rolled
+     dismissers in app/health_score.py, which pre-date the shared helper, and
+     app/account_expiry.py's date-keyed clearing.
 
 Rule 2 is deliberately broad. It can over-report (a function that dismisses type A while
 merely mentioning type B), and that is the safe direction: an over-report fails this test
@@ -118,7 +120,16 @@ def _types_from_dismiss_calls(tree, aliases):
 
 
 def _assigns_dismissed_at(fn):
+    """True when the function sets `.dismissed_at` itself or hands rows to
+    app/alerts.py::mark_cleared(), which every app-side take-down goes through
+    (dev/changelog/1293) - app/account_expiry.py clears its two types that way
+    (dev/changelog/2002)."""
     for node in ast.walk(fn):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, 'id', None)
+            if name == 'mark_cleared':
+                return True
         targets = []
         if isinstance(node, ast.Assign):
             targets = node.targets
@@ -131,7 +142,7 @@ def _assigns_dismissed_at(fn):
 
 
 def _types_from_hand_rolled_dismissers(tree, aliases):
-    """[(type, lineno)] for a function that sets `.dismissed_at` and names a type itself."""
+    """[(type, lineno)] for a function that clears rows itself and names a type."""
     found = []
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -199,6 +210,7 @@ class SelfClearingFlagMatchesTheCodeTests(unittest.TestCase):
         self.assertIn('NOTIFICATION_SERVICE_SEND_FAILED', self.sites)  # aliased import
         self.assertIn('CONVERSION_FAILED', self.sites)            # type in argument 2
         self.assertIn('RECORDING_CHANNEL_FAILING', self.sites)    # hand-rolled dismisser
+        self.assertIn('ACCOUNT_EXPIRING', self.sites)             # through mark_cleared()
 
 
 class SelfClearingMembershipTests(unittest.TestCase):

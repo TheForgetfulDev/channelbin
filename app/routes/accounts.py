@@ -16,7 +16,7 @@ from ..accounts import (NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_M
                         report_source_removed, resolve_source_alerts,
                         start_source_refresh, sync_signature, update_source_expiry_alerts,
                         update_source_stale_alert)
-from .. import account_stats_view
+from .. import account_expiry, account_stats_view
 from ..fmt_utils import iso_or_none, plural
 from ..account_links import (add_host, add_login, add_login_host, configured_seats,
                              copy_account_hosts_to_login, delete_hosts_for_account,
@@ -255,6 +255,7 @@ def accounts_list():
         playlist_off=playlist_rows_off(account_ids),
         conn_limits=account_limits(account_ids, cfg),
         providers=providers_section(accounts),
+        expiry=account_expiry.account_notices(account_ids, now, tz),
         host_summaries=host_checks.account_summaries(account_ids),
         login_hosts_not_answering=host_checks.not_answering_logins(account_ids),
         host_progress=host_checks.progress_view(),
@@ -438,6 +439,10 @@ def login_views(account_id, cfg):
         by_login[lid] = own_views[cursor:cursor + n]
         cursor += n
     account_hosts_off = account_id in hosts_all_off([account_id])
+    # The IPTV subscription each login is, when it is an Xtream account's own login
+    # (app/account_expiry.py): its end date is that account's.
+    subs = account_expiry.login_subscriptions(rows, account_id)
+    tz, h24 = get_display_tz(), is_24h()
     out = []
     for i, row in enumerate(rows):
         own = by_login.get(row.id, [])
@@ -477,6 +482,12 @@ def login_views(account_id, cfg):
             # off), or None (it has a host to go out on).
             'no_host': ('own' if own and active_own is None
                         else 'account' if not own and account_hosts_off else None),
+            # {state, tone, text} of the subscription's end date, or None when no account
+            # reports one for this login; `expiry_of` names that account unless it is this one.
+            'expiry': (account_expiry.expiry_view(subs[row.id].exp, now, tz, h24)
+                       if row.id in subs else None),
+            'expiry_of': (subs[row.id].account_name
+                          if row.id in subs and subs[row.id].account_id != account_id else None),
         })
     return out
 
@@ -580,6 +591,9 @@ def _account_detail_payload(account, cfg, stats):
         'last_good_sync': last_good,
         'last_finished_sync': last_finished,
         'logins': logins,
+        # The banner's lines and the Expires row (app/account_expiry.py).
+        'expiry_notices': account_expiry.account_notices([account.id], now, tz).get(account.id, []),
+        'own_expiry': account_expiry.expiry_view(account.provider_exp_date, now, tz, is_24h()),
         'own_login': own_login_view(account, logins),
         'settings': _effective_settings(account, cfg, logins),
         # Which URL form the constructed stream URLs were built in. On the banner because a

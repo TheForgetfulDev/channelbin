@@ -3771,6 +3771,20 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 /* The trailing cell keeps its own class even though it holds one button: an unclassed cell
    takes the default grid order and shifts every header label off its column (§17.6). */
 .arow .a-actions { display: flex; justify-content: flex-end; }
+/* An IPTV subscription ending within the week, or ended (app/account_expiry.py): the
+   card's other three sides and a banner across its top, in the warning color or, once it
+   has ended, the bad one. Never the left edge, which is the sync status's (§17.2), and the
+   hover keeps the color. */
+.acct-rows .arow.arow-expiry-warn, .acct-rows .arow.arow-expiry-warn:hover { border-color: var(--warn); }
+.acct-rows .arow.arow-expiry-bad, .acct-rows .arow.arow-expiry-bad:hover { border-color: var(--bad); }
+.arow .a-expiry {
+  grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px;
+  padding: 6px 10px; border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: 600;
+}
+.arow .a-expiry-warn { background: var(--warn-soft); color: var(--warn-text); }
+.arow .a-expiry-bad { background: var(--bad-soft); color: var(--bad-text); }
+.arow .a-expiry .icon { flex: 0 0 auto; margin-top: 1px; }
+.arow .a-expiry-lines { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 
 /* The last-5-syncs sparkline. Bars are a FIXED HEIGHT PER STATUS, never a scaled duration:
    the question a list row answers is "have the last few syncs been fine", and scaling one
@@ -3813,6 +3827,16 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
     /* clears the absolutely-placed action button, which is out of flow */
     padding-right: 42px;
   }
+  /* The banner is a named area on top, clear of the action button, which is out of flow. */
+  .acct-rows .arow.arow-expiry {
+    grid-template-areas:
+      "expiry expiry"
+      "name   name"
+      "status badges"
+      "meta   meta"
+      "nums   nums";
+  }
+  .arow .a-expiry { grid-area: expiry; margin: 0 38px 2px 0; }
   .arow .a-status { grid-area: status; }
   .arow .a-badges { grid-area: badges; flex-wrap: wrap; }
   .arow .a-meta { grid-area: meta; flex: 0 0 auto; flex-wrap: wrap; white-space: normal; }
@@ -3857,6 +3881,15 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
     overflow-wrap: anywhere; line-height: 1.35;
     padding-right: 42px;
   }
+  .acct-list .acct-rows .arow.arow-expiry {
+    grid-template-areas:
+      "expiry expiry"
+      "name   name"
+      "status badges"
+      "meta   meta"
+      "nums   nums";
+  }
+  .acct-list .arow .a-expiry { grid-area: expiry; margin: 0 38px 2px 0; }
   .acct-list .arow .a-status { grid-area: status; }
   .acct-list .arow .a-badges { grid-area: badges; flex-wrap: wrap; }
   .acct-list .arow .a-meta { grid-area: meta; flex: 0 0 auto; flex-wrap: wrap; white-space: normal; }

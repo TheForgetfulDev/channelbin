@@ -1440,6 +1440,20 @@ def _record_provider_facts(account_id: int, info: dict) -> None:
     _store_and_commit()
 
 
+def _update_expiry_alerts(account_id: int) -> None:
+    """account_expiry.update_alerts() after a sync read the provider's answer. A failure is
+    logged and left to the hourly check: it must not turn a finished sync into a failed one."""
+    from .account_expiry import update_alerts
+    try:
+        update_alerts(account_id)
+    except Exception:
+        # A commit still locked after its retries re-raises with the session needing a
+        # rollback, and the sync's next write would fail on it.
+        db.session.rollback()
+        log.exception('Account %d: the subscription expiry alert could not be updated',
+                      account_id)
+
+
 def _do_sync(account_id: int, stop_event: threading.Event, use_dump: bool = False,
              force_epg_resync: bool = False) -> None:
     cfg = load_config()
@@ -1604,6 +1618,7 @@ def _do_sync(account_id: int, stop_event: threading.Event, use_dump: bool = Fals
                 # Recorded before the sync stops, so the account page shows the status and
                 # expiry the provider gave as the reason.
                 _record_provider_facts(account_id, parse_provider_account_info(exc.auth_payload))
+                _update_expiry_alerts(account_id)
                 raise
             log.info('Xtream auth OK for account %d (%s)', account_id, account.name)
 
@@ -1878,6 +1893,9 @@ def _do_sync(account_id: int, stop_event: threading.Event, use_dump: bool = Fals
         # A sync that reached the end on the rolled host is the proof the roll worked - the
         # self-clearing half of ACCOUNT_HOST_ROLLED (app/account_links.py).
         clear_rolled_alert_after_sync(account_id)
+
+        # The provider's end date may have moved (a renewal) or come within the week.
+        _update_expiry_alerts(account_id)
 
         _raise_channel_lifecycle_alerts(account, cfg, sync_time, previous_last_sync_at,
                                         channel_count_baseline, new_channel_ids)

@@ -149,7 +149,12 @@ Sync cancelled before it finished.
   {% for account in accounts %}
   {% set acct_type = account.account_type or 'm3u' %}
   {% set syncing = account.status == ACCOUNT_STATUS.SYNCING %}
-  <div class="arow {{ m.account_edge_class(account.status) }}"
+  {# An IPTV subscription ending within the week, the account's own or a login's
+     (app/account_expiry.py): the other three sides of the card and a banner across its top.
+     The left edge stays the sync status's. #}
+  {% set ex = expiry.get(account.id) %}
+  {% set ex_tone = 'bad' if ex and ex | selectattr('tone', 'equalto', 'bad') | list else 'warn' %}
+  <div class="arow {{ m.account_edge_class(account.status) }}{% if ex %} arow-expiry {{ 'arow-expiry-bad' if ex_tone == 'bad' else 'arow-expiry-warn' }}{% endif %}"
        data-id="{{ account.id }}"
        data-name="{{ account.name }}"
        data-channels="{{ account.channel_count or 0 }}"
@@ -157,6 +162,9 @@ Sync cancelled before it finished.
        data-sync-prompt="{{ sync_prompts[account.id] | tojson | forceescape }}"
        data-limit="{{ conn_limits.get(account.id, 1) }}"
        data-href="{{ url_for('accounts.account_detail', account_id=account.id) }}">
+    {% if ex %}
+    <span class="a-expiry {{ 'a-expiry-bad' if ex_tone == 'bad' else 'a-expiry-warn' }}">{{ icon('warning') }}<span class="a-expiry-lines">{% for n in ex %}<span>{{ n.line }}</span>{% endfor %}</span></span>
+    {% endif %}
     <span class="a-title">
       <a class="a-name" href="{{ url_for('accounts.account_detail', account_id=account.id) }}">{{ account.name }}</a>
       <span class="a-badges">{{ m.account_type_badge(acct_type, tip=false) }}{{ m.account_extra_badges(account, tip=false) }}{{ m.account_block_badge(blocks.get(account.id, []), tip=false) }}{% set po = playlist_off.get(account.id) %}{% if po %}{{ m.account_playlist_badge(po.host, po.login, tip=false) }}{% endif %}{% set hs = host_summaries.get(account.id) %}{% if hs and hs.active_not_answering %}<span class="badge b-warn">Active host not answering</span>{% endif %}{% if login_hosts_not_answering.get(account.id) %}<span class="badge b-warn">Login host not answering</span>{% endif %}</span>
