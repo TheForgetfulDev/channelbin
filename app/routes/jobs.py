@@ -84,6 +84,9 @@ RECURRING_META = {
     'epg_source_expiry': ('EPG Source Expiry Check', '/accounts',
                           'Says when an EPG source you gave an expiration date is about to '
                           'expire, or has.'),
+    'account_expiry': ('IPTV Subscription Expiry Check', '/accounts',
+                       'Says when the IPTV subscription an account\'s provider reports is '
+                       'about to end, or has.'),
     'recording_start_check': ('Recording Start Check', '/recordings',
                               'Checks that every recording due soon has its start armed, '
                               'and arms one that does not.'),
@@ -134,7 +137,7 @@ RECURRING_META = {
 # set rather than a runtime threshold because none of these has history to measure.
 PROBE_JOBS = frozenset({
     'hc_window_dispatch', 'hc_window_close', 'storage_dirs_check', 'host_resolve_check',
-    'account_stats_fold', 'epg_source_expiry', 'recording_start_check',
+    'account_stats_fold', 'epg_source_expiry', 'account_expiry', 'recording_start_check',
 })
 
 # How far ahead the Dashboard timeline looks (static/js/dashboard.js reads it from the

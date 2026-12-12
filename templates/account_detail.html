@@ -134,6 +134,18 @@
     <button type="button" class="btn btn-sm btn-danger" data-examples-remove>Delete the examples</button></div>
 </div>
 {% endif %}
+{# An IPTV subscription that ends within the week, or has ended: the account's own and any
+   login it uses that is another account's own (app/account_expiry.py, dev/changelog/2002).
+   Before the sync failure: an ended subscription is usually why a sync failed. #}
+{% if expiry_notices %}
+{% set ex_bad = expiry_notices | selectattr('tone', 'equalto', 'bad') | list %}
+{% set ex_own_only = not (expiry_notices | selectattr('kind', 'equalto', 'login') | list) %}
+<div class="notice notice-{{ 'bad' if ex_bad else 'warn' }}" id="acct-expiry">
+  <strong>{{ icon('warning') }} {{ "This account's IPTV subscription" if ex_own_only else 'An IPTV subscription this account uses' }} {{ 'has ended' if ex_bad else 'ends soon' }}</strong><br>
+  {% for n in expiry_notices %}<div>{% if n.kind == 'own' %}This account's IPTV subscription {{ n.rest }}.{% else %}Login "{{ n.login }}" is the login of <a href="{{ url_for('accounts.account_detail', account_id=n.subscription_id) }}">{{ n.subscription }}</a>, whose IPTV subscription {{ n.rest }}.{% endif %}</div>{% endfor %}
+  Once a subscription ends, its provider refuses recordings, health checks and previews on it. The date is the one the provider reports at each sync, so a renewal shows at the next sync.
+</div>
+{% endif %}
 {% if st == ACCOUNT_STATUS.ERROR and account.last_error %}
 <div class="notice notice-bad">
   <strong>{{ icon('warning') }} The last sync failed</strong><br>
@@ -353,8 +365,9 @@
                       'Yes' if account.provider_is_trial else ('No' if account.provider_is_trial is not none else 'not reported'),
                       'warn' if account.provider_is_trial else ('faint' if account.provider_is_trial is none else none)) }}
         {{ m.stat_row('Expires',
-                      account.provider_exp_date | local_date if account.provider_exp_date else 'not reported',
-                      none if account.provider_exp_date else 'faint') }}
+                      own_expiry.short if own_expiry else 'not reported',
+                      own_expiry.tone if own_expiry else 'faint',
+                      tip="Expires.&#10;When this account's IPTV subscription ends, as its provider reports at each sync. A week before, the account is marked on the Accounts page and an alert says so.") }}
         {# Amber only when ChannelBin may open MORE than the provider allows - that is the
            case where a connection can be refused or end another stream. Using fewer than
            the plan allows is safe, and says so in plain words (dev/changelog/1272). #}
@@ -535,6 +548,9 @@
               {% endif %}
               {% if lg.playlist_of %}<div class="text-faint small">From {{ lg.playlist_of }}'s playlist</div>{% endif %}
               {% if lg.shared_with %}<div class="small">Shared with {{ lg.shared_with | join(', ') }}</div>{% endif %}
+              {# The end date of the IPTV subscription it is, when an Xtream account reports one
+                 for this login (app/account_expiry.py). #}
+              {% if lg.expiry %}<div class="small {{ 'text-faint' if not lg.expiry.tone else ('text-danger' if lg.expiry.tone == 'bad' else 'text-warning') }}">{{ lg.expiry.text }}{% if lg.expiry_of and lg.expiry_of != lg.playlist_of %} ({{ lg.expiry_of }}'s IPTV subscription){% endif %}</div>{% endif %}
               {% if own_login and own_login.same_as == lg.id %}<div class="text-faint small">The account's own login, {{ 'which syncs still use' if not lg.enabled else 'also used by syncs' }}</div>{% endif %}
               {# Where its streams go (DESIGN-account-providers.md §14.9, dev/changelog/1778). #}
               {% if not lg.hosts %}<div class="text-faint small">Uses this account's hosts</div>

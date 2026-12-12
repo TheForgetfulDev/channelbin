@@ -93,6 +93,11 @@ ACCOUNT_HOST_ANSWER_CHANGED = 'ACCOUNT_HOST_ANSWER_CHANGED'
 #: at most once per refusal cooldown window per login (dev/changelog/1169).
 ACCOUNT_LOGIN_REFUSED = 'ACCOUNT_LOGIN_REFUSED'
 
+#: The end date an Xtream account's provider reports is within a week, or has passed. Named
+#: because app/account_expiry.py raises and clears both by type (dev/changelog/2002).
+ACCOUNT_EXPIRING = 'ACCOUNT_EXPIRING'
+ACCOUNT_EXPIRED = 'ACCOUNT_EXPIRED'
+
 #: A sync found the account's playlist on a different host or login than the row listed for
 #: it, and rewrote the row (app/account_links.py, dev/changelog/1670). Two types because the
 #: severity is the type's: the row is turned on, so new streams go out with a host or login
@@ -265,6 +270,14 @@ ALERT_TYPES = {
         'label': 'EPG Source Expires Soon', 'severity': 'INFO', 'self_clearing': True},
     'EPG_SOURCE_EXPIRED': {
         'label': 'EPG Source Expired', 'severity': 'WARN', 'self_clearing': True},
+    # The end date an Xtream account's provider reports is within a week, or has passed
+    # (app/account_expiry.py, dev/changelog/2002). Keyed on the account and the date, so a
+    # renewal clears it and a person's Dismiss holds for that date. WARN while nothing is
+    # lost yet; ERROR once the provider will refuse every stream on it.
+    ACCOUNT_EXPIRING: {
+        'label': 'IPTV Subscription Expires Soon', 'severity': 'WARN', 'self_clearing': True},
+    ACCOUNT_EXPIRED: {
+        'label': 'IPTV Subscription Expired', 'severity': 'ERROR', 'self_clearing': True},
     # A source other accounts read was deleted, by hand or with its owner. Not
     # self-clearing: nothing will ever refresh a source that is gone, so this is the one
     # place its readers' lost channels are named (DESIGN-epg-sources.md §9.5).

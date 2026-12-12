@@ -248,6 +248,8 @@
         <div class="row-name">{{ acc.name }}</div>
         <div class="row-sub">
           {%- if acc.last_error %}<span class="text-danger tip-plain" data-tip="{{ acc.last_error | truncate(300) }}">{{ acc.last_error | truncate(90) }}</span> · {% endif -%}
+          {#- An IPTV subscription ending within the week (app/account_expiry.py). -#}
+          {%- for n in expiry.get(acc.id, []) %}<span class="{{ 'text-danger' if n.tone == 'bad' else 'text-warning' }}">{{ n.line }}</span> · {% endfor -%}
           <span>{% if acc.last_sync_at %}synced {{ acc.last_sync_at | time_ago }}{% else %}never synced{% endif %}</span>
           · <span>next {{ m.account_next_sync(acc, next_sync[acc.id]) }}</span>
           · <span class="tip-plain" data-tip="{{ '{:,}'.format(acc.hidden_channel_count or 0) }} hidden.">{% if acc.channel_count %}{{ '{:,}'.format(acc.channel_count) }} channels{% else %}no channels imported{% endif %}</span>
