@@ -271,6 +271,21 @@ class RowPayloadTests(_ApiTestCase):
                         'dup', 'kept', 'why', 'in_guide', 'guide_via', 'notes'):
                 self.assertIn(key, row, f'{key} missing from row {row["name"]!r}')
 
+    def test_the_row_carries_its_logo_and_initials(self):
+        """dev/docs/BUGS.md 2026-12-12 10:14: the page drew a letter in place of every logo,
+        and the channel grain's payload sent no logo to draw."""
+        self.discovery.logo_url = 'http://logos.example.test/discovery.png'
+        db.session.commit()
+        row = self.row_named('Discovery Channel')
+        self.assertTrue(row['logo_url'].startswith(f'/api/channels/{self.discovery.id}/logo?v='))
+        self.assertEqual(row['initials'], 'DIS')
+        for other in self.channel_rows():
+            if other['id'] != self.discovery.id and not other['logo_url']:
+                self.assertTrue(other['initials'])
+                break
+        else:
+            self.fail('every seeded channel had a logo')
+
     def test_the_scalar_columns_carry_the_channels_own_values(self):
         row = self.row_named('Discovery Channel')
         self.assertEqual(row['category'], 'Docs')
@@ -826,6 +841,17 @@ class GroupRowTests(_ApiTestCase):
         # The best-ranked recording-enabled member - the same rule the guide row and the
         # recorder use, so the row names the feed a recording would actually open.
         self.assertEqual(row['serving']['name'], 'US| ESPN2 HD')
+
+    def test_the_group_row_leads_with_its_serving_channels_logo(self):
+        """dev/docs/BUGS.md 2026-12-12 10:14: a group has no logo of its own, so its tile
+        shows the logo of the channel it would record from."""
+        from app.database import Channel
+        serving = Channel.query.filter_by(name='US| ESPN2 HD').one()
+        serving.logo_url = 'http://logos.example.test/espn2.png'
+        db.session.commit()
+        row = self.group_row()
+        self.assertTrue(row['logo_url'].startswith(f'/api/channels/{serving.id}/logo?v='))
+        self.assertEqual(row['initials'], 'FOX')
 
     def test_the_channel_only_columns_say_why_they_are_empty(self):
         """§5.2's subtraction: `--` plus a reason, not a member's value wearing the

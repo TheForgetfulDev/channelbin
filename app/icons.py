@@ -132,6 +132,12 @@ ICONS = {
 
     # Home's Timeline card heading (mockup 92).
     'timeline': 'chart-timeline-variant',
+
+    # Search (mockup 95, dev/changelog/2003): the Filters button that opens the side panel,
+    # and the two badges a channel row draws as small marks that had no icon of their own.
+    'filter': 'filter-variant',
+    'new-channel': 'new-box',
+    'missing': 'close-octagon-outline',
 }
 
 

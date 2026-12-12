@@ -111,6 +111,21 @@ class NativePickerSchemeTests(unittest.TestCase):
             self.assertIn('color-scheme: dark', rule.group(2))
 
 
+class ToolbarWrapsTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-12 10:43: the button row above the list (Select all through
+    Columns) ran 14px past a 961px window, the first width with the sidebar, so the page
+    scrolled sideways. The row wraps."""
+
+    def test_the_row_above_the_list_wraps(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            'static', 'css', 'channel-search.css')
+        with open(path, encoding='utf-8') as fh:
+            css = fh.read()
+        rule = re.search(r'(?m)^\.select-btns\s*\{([^}]*)\}', css)
+        self.assertIsNotNone(rule, 'no top-level .select-btns rule')
+        self.assertIn('flex-wrap: wrap', rule.group(1))
+
+
 class DefaultSavedSearchTests(_PageTestCase):
 
     def test_bare_visit_renders_when_nothing_is_saved(self):
