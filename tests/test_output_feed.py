@@ -3323,6 +3323,49 @@ class SportsRelayTests(_Relay):
         self.assertTrue(_wait(lambda: bool(session.failovers), 15), session)
         self.assertEqual(session.channel_id, b.id)
 
+    def test_a_move_by_hand_goes_past_a_channel_on_a_full_account(self):
+        """dev/docs/BUGS.md 2026-12-13 @ 03:20:25 PM: a game's play could not be moved off a
+        channel in the wrong language because the next channel down was on a full account, while
+        a channel further down, on an account with a connection free, carried the same game. The
+        refusal also threw away the person's answer, so the channel was never hidden."""
+        from app.database import Channel
+        feed_id, (a, b, c) = self._team_channel('a.ts', 'b.ts', 'a.ts', scores=(90.0, 50.0, 30.0))
+        self.assertTrue(connlim.try_acquire(b.account_id, 'recording', 4242))
+        self.addCleanup(connlim.release, b.account_id, 'recording', 4242)
+        resp = self._play(feed_id)
+        self._read(resp, 1)
+        session = self._session()
+        self.assertEqual(session.channel_id, a.id)
+        body = self.client.post(f'/api/iptv-output/plays/{session.id}/move',
+                                json={'keep': 'hide', 'reach': 'one', 'reason': 'picture', 'note': ''})
+        self.assertEqual(body.status_code, 200, body.get_json())
+        self.assertEqual(body.get_json()['moved_to'], c.name)
+        self.assertEqual((session.channel_id, session.account_id), (c.id, c.account_id))
+        self.assertEqual(connlim._holders.get(c.account_id), [('viewer', session.id)])
+        db.session.expire_all()
+        self.assertTrue(db.session.get(Channel, a.id).hidden, 'the answer was kept once the play moved')
+
+    def test_a_move_by_hand_with_every_other_channel_full_names_them_and_stays(self):
+        feed_id, (a, b, c) = self._team_channel('a.ts', 'b.ts', 'a.ts', scores=(90.0, 50.0, 30.0))
+        for i, ch in enumerate((b, c)):
+            self.assertTrue(connlim.try_acquire(ch.account_id, 'recording', 4242 + i))
+            self.addCleanup(connlim.release, ch.account_id, 'recording', 4242 + i)
+        resp = self._play(feed_id)
+        self._read(resp, 1)
+        session = self._session()
+        proc = session.proc
+        body = self.client.post(f'/api/iptv-output/plays/{session.id}/move',
+                                json={'keep': 'play', 'reach': 'one', 'reason': 'picture', 'note': ''})
+        self.assertEqual(body.status_code, 409)
+        error = body.get_json()['error']
+        self.assertIn('The 2 other channels that could play it now are on 2 accounts, none with a '
+                      'connection free', error)
+        self.assertIn(f'the first is "{b.name}" on Other 1', error)
+        self.assertIn(f'stays on "{a.name}"', error)
+        self.assertIs(session.proc, proc)
+        self.assertEqual((session.channel_id, session.failovers), (a.id, []))
+        self.assertNotIn(b.id, session.failed_ids, 'a refused move leaves nothing behind')
+
     def test_nothing_left_carrying_the_game_goes_back_to_the_waiting_screen(self):
         """dev/docs/BUGS.md 2026-11-30 @ 04:21:57 PM: a sports play whose game's channels had all
         failed ended, and the player had to tune in again, where a recording of the game waits and

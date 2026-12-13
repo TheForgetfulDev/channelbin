@@ -6213,31 +6213,53 @@ def _copies_avoided(from_id: int, answer: Optional[MoveAnswer]) -> set:
 def _next_channel_or_refuse(session: RelaySession) -> None:
     """Raise FeedRefused unless another channel could take the play right now: one that plays
     what it asked for, on the play's own account or one with a connection free. Asked before
-    anything is stopped, so a refusal leaves the play on the channel it is on. resolve_play()
-    already prefers a channel whose account has a connection free over a better-ranked one on a
-    full account (seat_standing, dev/changelog/1642), so a full account at the top of its answer
-    means every one is full."""
+    anything is stopped, so a refusal leaves the play on the channel it is on.
+
+    A channel on a full account is passed over and the next one asked, down the whole ranking,
+    as _failover() itself does when a seat is refused and as a tune-in does (_seat_for). The
+    top of resolve_play()'s answer is not enough: a sports channel's walk prefers a free
+    account only among one channel's copies, never across channels, so a better-ranked channel
+    on a full account came first while channels on free accounts sat further down
+    (dev/docs/BUGS.md 2026-12-13 @ 03:20:25 PM)."""
     from .config import load_config
+    cfg = load_config()
     # Rows of a stream this play found dead are no next channel: _failover() never moves a
     # play by hand onto one, so counting one here would stop the channel and end the play.
     with _lock:
         dead_ids = frozenset().union(*(session.stream_rows.get(k, frozenset())
                                        for k in session.dead_stream_keys))
-    exclude = frozenset(session.failed_ids | dead_ids | {session.channel_id})
-    play = resolve_play(session.feed_id, load_config(), exclude_ids=exclude,
-                        event_id=session.event_id, viewer_id=session.id, preview=session.preview,
-                        accounts=session.login_accounts)
+    exclude = set(session.failed_ids | dead_ids | {session.channel_id})
     stays = f'It stays on "{session.channel_name}".'
-    if play is None or play.member is None:
+    full = []
+    while True:
+        play = resolve_play(session.feed_id, cfg, exclude_ids=frozenset(exclude),
+                            event_id=session.event_id, viewer_id=session.id, preview=session.preview,
+                            accounts=session.login_accounts)
+        # A member already excluded would loop here forever; it is no next channel either.
+        if play is None or play.member is None or play.member.id in exclude:
+            break
+        member = play.member
+        if member.account_id == session.account_id:
+            return
+        standing = _viewer_standing({member.account_id}, session.id).get(member.account_id)
+        if standing == connlim.SEAT_FREE:
+            return
+        full.append(member)
+        exclude.add(member.id)
+    if not full:
         raise FeedRefused(f'No other channel can play {session.label} right now. {stays}', 409)
-    member = play.member
-    if member.account_id == session.account_id:
-        return
-    standing = _viewer_standing({member.account_id}, session.id).get(member.account_id)
-    if standing != connlim.SEAT_FREE:
-        account = member.account.name if member.account else f'account {member.account_id}'
-        raise FeedRefused(f'The next channel that plays it, "{member.name}", is on {account}, '
-                          f'which has no connection free right now. {stays}', 409)
+    first = full[0]
+    account = first.account.name if first.account else f'account {first.account_id}'
+    if len(full) == 1:
+        raise FeedRefused(f'The only other channel that could play it now, "{first.name}", is on '
+                          f'{account}, which has no connection free. {stays}', 409)
+    accounts = {m.account_id for m in full}
+    if len(accounts) == 1:
+        raise FeedRefused(f'The {len(full)} other channels that could play it now are all on {account}, '
+                          f'which has no connection free. {stays}', 409)
+    raise FeedRefused(f'The {len(full)} other channels that could play it now are on {len(accounts)} '
+                      f'accounts, none with a connection free; the first is "{first.name}" on '
+                      f'{account}. {stays}', 409)
 
 
 def _avoid_left_channel(from_id: int, from_name: str, to_name: str, to_id: Optional[int] = None,
