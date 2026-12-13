@@ -348,6 +348,11 @@ def _seed_guide_with_plays(n):
             ring=feed.Ring(feed.READ_CHUNK, 0), started_mono=time.monotonic(), started_at=now)
         if live:
             session.state = feed.STATE_STREAMING
+            # A play that moved n times: its chain is drawn from memory (dev/changelog/2017).
+            session.stretches = [feed.PlayStretch(on.id, on.name, on.account_id, host=f'h{k}.example.test',
+                                                  login_name=f'login {k}', started_at=now,
+                                                  left_reason=feed.REASON_NO_DATA) for k in range(n)]
+            session.failovers = [(on.name, on.name, feed.REASON_NO_DATA)] * max(0, n - 1)
         else:
             session.state, session.reason, session.ended_at = feed.STATE_STOPPED, feed.REASON_CLIENT_GONE, now
         with feed._lock:
@@ -468,6 +473,7 @@ def _seed_iptv_output(n):
     import time
     import app.output_feed as feed
     from app.database import FEED_PLAY_ENDED, FEED_PLAY_REFUSED, OutputFeedLogin, OutputFeedPlay
+    from app.database import OutputFeedPlayStretch
     _seed_pip_feed(n)
     now = datetime.utcnow()
     guide_ids = [feed.feed_id_for_channel(c.id) for c in Channel.query.filter(Channel.in_guide.is_(True)).all()]  # guide-flag-read-ok: seeding the feed's own rows
@@ -483,17 +489,31 @@ def _seed_iptv_output(n):
     watched = Channel.query.filter(Channel.in_guide.is_(True)).order_by(Channel.id).limit(n).all()  # guide-flag-read-ok: seeding the feed's own rows
     for i, ch in enumerate(watched):
         login = logins[i % len(logins)]
-        db.session.add(OutputFeedPlay(feed_login=login.username,
+        play = OutputFeedPlay(feed_login=login.username,
             kind=FEED_PLAY_REFUSED if i % 2 else FEED_PLAY_ENDED, at=now - timedelta(minutes=i),
             first_at=now - timedelta(minutes=i + 5), feed_id=feed.feed_id_for_channel(ch.id),
             label=f'channel {ch.id} ({ch.name})', client='192.168.1.23', channel_id=ch.id,
-            channel_name=ch.name, account_id=ch.account_id, message='The IPTV player stopped watching.'))
+            channel_name=ch.name, account_id=ch.account_id, message='The IPTV player stopped watching.',
+            moves=0 if i % 2 else 1)
+        db.session.add(play)
+        db.session.flush()
+        if not i % 2:
+            # Each ended play's chain, read from its stored stretches (dev/changelog/2017).
+            for k in range(2):
+                db.session.add(OutputFeedPlayStretch(
+                    play_id=play.id, position=k, channel_id=ch.id, channel_name=ch.name,
+                    account_id=ch.account_id, login_name=f'login {k}', host=f'h{k}.example.test',
+                    started_at=now, ended_at=now, seconds=60, left_reason=feed.REASON_NO_DATA,
+                    program='Show', skipped='[{"name": "x", "why": "busy"}]'))
         s = feed.RelaySession(
             id=f'scale-{i}', feed_id=feed.feed_id_for_channel(ch.id), label=f'channel {ch.id} ({ch.name})',
             client=f'192.168.1.{i}', group_id=None, channel_id=ch.id, channel_name=ch.name,
             account_id=ch.account_id, ring=feed.Ring(1024, 0), started_mono=time.monotonic(),
             feed_login_id=login.id, feed_login=login.username)
         s.state = feed.STATE_STREAMING
+        s.stretches = [feed.PlayStretch(ch.id, ch.name, ch.account_id, host='h.example.test', login_name='main',
+                                        started_at=now)]
+        s._leg = s.stretches[0]
         with feed._lock:
             feed._sessions[s.id] = s
     db.session.commit()

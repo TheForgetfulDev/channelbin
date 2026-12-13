@@ -108,7 +108,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import NamedTuple, Optional
 from xml.sax.saxutils import escape as xml_escape
@@ -308,6 +308,9 @@ _KEEP_ENDED = 20
 #: The key of a queued play line that names its login's row id, for the login's watch totals
 #: (_add_watched). Not a column of OutputFeedPlay, which keeps the username as it was.
 _LOGIN_ID_KEY = 'feed_login_id'
+#: An ended play's line also carries its stretches (PlayStretch.entry()), written beside it as
+#: OutputFeedPlayStretch rows and never a column of OutputFeedPlay.
+_STRETCHES_KEY = 'stretches'
 #: How long a line of Recent plays is kept, and how often the writer looks for older ones.
 PLAY_LOG_DAYS = 30
 _PRUNE_EVERY_SECONDS = 3600.0
@@ -2074,6 +2077,51 @@ class FeedRefused(Exception):
         return SHORT_REFUSALS.get(self.status, SHORT_REFUSAL_OTHER)
 
 
+class SeatRefused(FeedRefused):
+    """_launch() could not take a seat on the channel's account: it was full or blocked. Nothing
+    is wrong with the channel, so a failover passes it over for that one walk and never counts it
+    as failed (RelaySession.failed_ids): once the account frees up, a later failover or a move by
+    hand may come back to it (dev/changelog/2017)."""
+
+
+@dataclass
+class PlayStretch:
+    """One stretch of a play on one channel, from when its ffmpeg was adopted to when it stopped
+    (_adopt, _close_phase_locked): the same split RelaySession.account_seconds credits. Kept on the
+    session for Watching now's chain and written with the play's line as an OutputFeedPlayStretch
+    (dev/changelog/2017). `host` is `name[:port]` only, `login_name` the Login.name, never its
+    credentials. `skipped` is what the move into it passed over, [{'name', 'why'}]."""
+    channel_id: Optional[int]
+    channel_name: str
+    account_id: Optional[int]
+    host: str = ''
+    login_id: Optional[int] = None
+    login_name: str = ''
+    event_id: Optional[int] = None
+    started_at: Optional[datetime] = None
+    started_mono: float = 0.0
+    ended_at: Optional[datetime] = None
+    seconds: float = 0.0
+    left_reason: Optional[str] = None
+    program: str = ''
+    program_start: Optional[datetime] = None
+    program_stop: Optional[datetime] = None
+    skipped: list = field(default_factory=list)
+
+    def entry(self) -> dict:
+        """The stretch as the play log's line carries it: plain JSON, so a line filed at shutdown
+        (spool_shutdown_plays) keeps it as it is."""
+        def iso(dt):
+            return dt.isoformat() if dt is not None else None
+        return {'channel_id': self.channel_id, 'channel_name': self.channel_name or '',
+                'account_id': self.account_id, 'login_name': self.login_name or None,
+                'host': self.host or None, 'started_at': iso(self.started_at),
+                'ended_at': iso(self.ended_at or self.started_at), 'seconds': int(round(self.seconds)),
+                'left_reason': self.left_reason, 'program': self.program or None,
+                'program_start': iso(self.program_start), 'program_stop': iso(self.program_stop),
+                'event_id': self.event_id, 'skipped': list(self.skipped) or None}
+
+
 @dataclass
 class Play:
     """What one feed id resolves to right now: the member to play, and the group it came
@@ -2847,7 +2895,8 @@ class RelaySession:
     # account its own part; a waiting screen or Up next picture opens none (_close_phase_locked).
     account_seconds: dict = field(default_factory=dict)
     _phase: Optional[tuple] = field(default=None, repr=False)
-    # Members that died this play, so a failover never returns to one (section 4.5).
+    # Members that died this play, so a failover never returns to one (section 4.5). Never one
+    # that was only refused a seat (SeatRefused): that one is out of a single walk and no more.
     failed_ids: set = field(default_factory=set)
     # The other rows of the provider streams a feed died on this play (duplicate_streams.
     # same_stream_ids): out of every walk a failover makes, so a copy of a stream it left is
@@ -2893,6 +2942,12 @@ class RelaySession:
     # line in Recent plays.
     returned_to_screen: bool = False
     failovers: list = field(default_factory=list)    # [(from name, to name, why)]
+    # Each channel the play was on, oldest first (PlayStretch), and the one whose ffmpeg is being
+    # timed now, closed with the phase (_close_phase_locked). `_skips` is what the walk under way
+    # passed over, handed to the next stretch that opens (_note_skip).
+    stretches: list = field(default_factory=list)
+    _leg: Optional[PlayStretch] = field(default=None, repr=False)
+    _skips: list = field(default_factory=list, repr=False)
     # Things that went less than right on this play and did not end it, each said once, as
     # sentences: Watching now and the play's line in Recent plays show them (_note_once).
     notes: list = field(default_factory=list)
@@ -3798,6 +3853,7 @@ def play_alone(session: RelaySession) -> None:
     if play is None or play.pip is None:
         _finish(session, REASON_TAKEN_OFF)
         return
+    _start_walk(session)
     member = _seat_for(session, play.member, play.event_id, cfg) if play.member is not None else None
     if member is None or not _own_seat(session, member):
         if session.live:
@@ -3877,13 +3933,16 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
     rank order, before it is refused or held (dev/changelog/1585): the next one down may be on
     an account with a connection free. Only what this play starts on changes; a recording's
     pick is channel_groups' and is not asked here."""
-    from .account_blocks import blocked_reason
-    from .account_links import render_held_login
+    from .account_links import host_of, render_held_login
     from .config import load_config
     from .recorder import resolve_capture_pacing
 
     walked = False
+    if first:
+        _start_walk(session)
     got = _take_seat(session, member, first, seat_deadline)
+    if not got and first:
+        _note_skip(session, member.name, _seat_refusal(member))
     if not got:
         other = _seat_for(session, member, session.event_id, cfg, refused=(member,)) if first else None
         if other is not None:
@@ -3901,21 +3960,12 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
     if not got:
         if first and hold:
             raise _SeatHeld()
-        account_name = member.account.name if member.account else f'account {member.account_id}'
-        from .account_links import unusable_reason
-        blocked = (unusable_reason(member.account_id, account_name, capital=True)
-                   or blocked_reason(member.account_id, account_name, capital=True))
-        if blocked:
-            detail = f'{blocked}.'
-        else:
-            who = connlim.describe_holders(member.account_id)
-            detail = (f'{account_name} is at its connection limit'
-                      + (f' ({who} is using it)' if who else '') + '.')
+        detail = _seat_refusal(member)
         if first:
             _finish(session, REASON_LAUNCH_FAILED, detail=detail)
             _refuse(session.feed_id, session.label, detail, 409, 'seat', session.client,
                     alert=not session.preview)
-        raise FeedRefused(detail, 409)
+        raise SeatRefused(detail, 409)
 
     # The account is named and the seat confirmed in one hold of the lock: a recording finds
     # the plays it preempts by account (preempt_for_account), so a seat it stripped before the
@@ -3989,7 +4039,9 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
             _finish(session, REASON_LAUNCH_FAILED, detail=detail)
         raise FeedRefused(f'Could not start ffmpeg: {detail}', 500)
 
-    reader = _adopt(session, proc, account_id=member.account_id)
+    leg = PlayStretch(member.id, member.name, member.account_id, host=host_of(launch_url) or '',
+                      login_id=session.login_id, event_id=session.event_id)
+    reader = _adopt(session, proc, account_id=member.account_id, leg=leg)
     if reader is None:
         # The seat taken above is this play's whatever _finish() released before it.
         connlim.release(member.account_id, 'viewer', session.id)
@@ -3997,23 +4049,93 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
             _finish(session, REASON_PREEMPTED)
             raise FeedRefused(REASON_TEXT[REASON_PREEMPTED], 409)
         raise FeedRefused(REASON_TEXT[REASON_CLIENT_GONE], 409)
+    _describe_leg(leg)
+
+
+def _seat_refusal(member) -> str:
+    """Why `member`'s account gave no seat, as a sentence: blocked or unusable, else at its
+    connection limit and what is using it. A refused first play's detail, and what a walk that
+    passed the channel over says of it (_note_skip)."""
+    from .account_blocks import blocked_reason
+    from .account_links import unusable_reason
+    account_name = member.account.name if member.account else f'account {member.account_id}'
+    blocked = (unusable_reason(member.account_id, account_name, capital=True)
+               or blocked_reason(member.account_id, account_name, capital=True))
+    if blocked:
+        return f'{blocked}.'
+    who = connlim.describe_holders(member.account_id)
+    return f'{account_name} is at its connection limit' + (f' ({who} is using it)' if who else '') + '.'
+
+
+def _start_walk(session: RelaySession) -> None:
+    """Forget what an earlier walk passed over and never reached a channel with: the stretch the
+    walk starting now opens says only what this one passed over."""
+    with _lock:
+        session._skips = []
+
+
+def _note_skip(session: RelaySession, name: str, why: str) -> None:
+    """Keep that the walk under way passed channel `name` over and why, for the next stretch to
+    open (PlayStretch.skipped). Once per channel per walk. `why` is masked on the way in: it is
+    stored and shown, and a refusal's words may one day carry a stream address."""
+    why = mask_creds_in_text(why)
+    with _lock:
+        if not any(s['name'] == name for s in session._skips):
+            session._skips.append({'name': name, 'why': why})
+
+
+def _describe_leg(leg: PlayStretch) -> None:
+    """Fill in what a stretch just opened needs the database for: its login's name and what its
+    channel's guide lists now, else the game a sports play is on. After the ffmpeg was adopted, so
+    neither read delays the picture; a read that fails leaves the stretch without them."""
+    from sqlalchemy.exc import SQLAlchemyError
+    from . import db
+    from .database import EPGEntry, Login
+    try:
+        login = db.session.get(Login, leg.login_id) if leg.login_id is not None else None
+        now = datetime.utcnow()
+        hit = (db.session.query(EPGEntry.title, EPGEntry.start_time, EPGEntry.stop_time)
+               .filter(EPGEntry.channel_id == leg.channel_id, EPGEntry.start_time <= now,
+                       EPGEntry.stop_time > now)
+               .order_by(EPGEntry.start_time.desc()).first())
+        game = ''
+        if hit is None and leg.event_id is not None:
+            from .database import SportsEvent
+            from .sports_data import event_game_name
+            event = db.session.get(SportsEvent, leg.event_id)
+            game = event_game_name(event) if event is not None else ''
+    except SQLAlchemyError as exc:
+        db.session.rollback()
+        log.warning('Output feed: what "%s" was showing could not be read: %s', leg.channel_name, exc)
+        return
+    with _lock:
+        leg.login_name = login.name if login is not None else ''
+        if hit is not None:
+            leg.program, leg.program_start, leg.program_stop = hit[0] or '', hit[1], hit[2]
+        else:
+            leg.program = game
 
 
 def _close_phase_locked(session: RelaySession, proc: Optional[subprocess.Popen] = None) -> None:
     """Credit the provider ffmpeg the play is timing to its account, and stop timing it. With
     `proc`, only when that is the ffmpeg being timed: a swapped-out ffmpeg's reader can drain
-    after the next one was adopted, and must not close the new one's time. Caller holds _lock."""
+    after the next one was adopted, and must not close the new one's time. The stretch it opened
+    closes with it, on the same seconds. Caller holds _lock."""
     phase = session._phase
     if phase is None or (proc is not None and phase[0] is not proc):
         return
     session._phase = None
     _proc, account_id, started = phase
-    session.account_seconds[account_id] = (session.account_seconds.get(account_id, 0.0)
-                                           + max(0.0, time.monotonic() - started))
+    seconds = max(0.0, time.monotonic() - started)
+    session.account_seconds[account_id] = session.account_seconds.get(account_id, 0.0) + seconds
+    leg, session._leg = session._leg, None
+    if leg is not None:
+        leg.ended_at = datetime.utcnow()
+        leg.seconds = seconds
 
 
 def _adopt(session: RelaySession, proc: subprocess.Popen,
-           account_id: Optional[int] = None) -> Optional[threading.Thread]:
+           account_id: Optional[int] = None, leg: Optional[PlayStretch] = None) -> Optional[threading.Thread]:
     """Make a just-started ffmpeg the session's and start its reader, or kill it and return
     None. The session may have ended while ffmpeg was launching: a recording took the seat, or
     the IPTV player closed the response and _finish() is tearing down or has torn down. A
@@ -4039,6 +4161,11 @@ def _adopt(session: RelaySession, proc: subprocess.Popen,
             _close_phase_locked(session)
             if account_id is not None:
                 session._phase = (proc, account_id, session.launched_mono)
+                if leg is not None:
+                    leg.started_at, leg.started_mono = datetime.utcnow(), session.launched_mono
+                    leg.skipped, session._skips = session._skips, []
+                    session._leg = leg
+                    session.stretches.append(leg)
             session._stretch = ((session.channel_id, session.launched_mono)
                                 if account_id is not None else None)
             session._stretch_end = None
@@ -4200,6 +4327,10 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
             'bytes_sent': session.bytes_sent, 'moves': len(session.failovers),
             'account_seconds': json.dumps({str(aid): round(secs, 1) for aid, secs
                                            in sorted(session.account_seconds.items())})}
+        with _lock:
+            stretches = [leg.entry() for leg in session.stretches]
+        if stretches:
+            entry[_STRETCHES_KEY] = stretches
         if reason == REASON_SHUTDOWN:
             # This runs in the signal handler then, where starting a thread that writes the
             # database has no place: the line waits for spool_shutdown_plays().
@@ -4280,7 +4411,13 @@ def _claim_stretch_end(session: RelaySession, reason: str) -> None:
     been quiet, unless someone claimed it first. Called with _lock held, in the same hold that
     takes the ffmpeg off the session (a failover, a move, a stop), so the reason that wins is the
     one that really ended it, never a player's leaving that lands while a verdict's failover is
-    still tearing down."""
+    still tearing down.
+
+    The newest PlayStretch takes the same reason, first claim winning there too: a feed that ran
+    out closes its stretch before the failover that names why (_close_phase_locked), so it is the
+    newest one, open or closed, that a claim names."""
+    if session.stretches and session.stretches[-1].left_reason is None:
+        session.stretches[-1].left_reason = reason
     if session._stretch is None or session._stretch_end is not None:
         return
     started = session._stretch[1]
@@ -4790,11 +4927,16 @@ def _write_plays(batch: list) -> None:
                     db.session.flush()
                     continue
             # Never popped: a retry runs this again over the same entries.
-            fields = {k: v for k, v in entry.items() if v is not None and k != _LOGIN_ID_KEY}
+            fields = {k: v for k, v in entry.items()
+                      if v is not None and k not in (_LOGIN_ID_KEY, _STRETCHES_KEY)}
             fields.setdefault('first_at', at)
             fields['at'] = at
-            db.session.add(OutputFeedPlay(**fields))
+            play = OutputFeedPlay(**fields)
+            db.session.add(play)
             _add_watched(entry, at)
+            db.session.flush()
+            for position, leg in enumerate(entry.get(_STRETCHES_KEY) or ()):
+                db.session.add(_stretch_row(play.id, position, leg))
             db.session.flush()
         db.session.commit()
 
@@ -4831,6 +4973,24 @@ def _write_plays(batch: list) -> None:
             # write them again (recover_shutdown_plays).
             db.session.rollback()
             log.exception('Output feed: old lines of Recent plays could not be removed')
+
+
+def _stretch_row(play_id: int, position: int, leg: dict):
+    """The OutputFeedPlayStretch for one of a line's stretches (PlayStretch.entry())."""
+    from .database import OutputFeedPlayStretch
+
+    def when(value):
+        return datetime.fromisoformat(value) if value else None
+    started = when(leg.get('started_at')) or datetime.utcnow()
+    return OutputFeedPlayStretch(
+        play_id=play_id, position=position, channel_id=leg.get('channel_id'),
+        channel_name=leg.get('channel_name') or '', account_id=leg.get('account_id'),
+        login_name=leg.get('login_name'), host=leg.get('host'), started_at=started,
+        ended_at=when(leg.get('ended_at')) or started, seconds=int(leg.get('seconds') or 0),
+        left_reason=leg.get('left_reason'), program=leg.get('program'),
+        program_start=when(leg.get('program_start')), program_stop=when(leg.get('program_stop')),
+        event_id=leg.get('event_id'),
+        skipped=json.dumps(leg['skipped']) if leg.get('skipped') else None)
 
 
 def _settle_scopes(holders: list, scope: str, cfg: Optional[dict] = None, tries: int = 0) -> None:
@@ -4890,7 +5050,7 @@ def _prune_plays() -> None:
     write, so an output nobody uses runs nothing."""
     global _last_prune_mono
     from . import db
-    from .database import OutputFeedPlay
+    from .database import OutputFeedPlay, OutputFeedPlayStretch
     from .db_utils import retry_on_locked
     now = time.monotonic()
     if _last_prune_mono is not None and now - _last_prune_mono < _PRUNE_EVERY_SECONDS:
@@ -4903,9 +5063,12 @@ def _prune_plays() -> None:
         # deleting it would re-issue an id account_stats' play watermark has already passed,
         # and that play would never be counted (dev/changelog/1676).
         newest = db.session.query(db.func.max(OutputFeedPlay.id)).scalar_subquery()
-        gone = OutputFeedPlay.query.filter(
-            OutputFeedPlay.at < datetime.utcnow() - timedelta(days=PLAY_LOG_DAYS),
-            OutputFeedPlay.id < newest).delete(synchronize_session=False)
+        old = (OutputFeedPlay.at < datetime.utcnow() - timedelta(days=PLAY_LOG_DAYS),
+               OutputFeedPlay.id < newest)
+        # A play's stretches go with it, in the same commit.
+        OutputFeedPlayStretch.query.filter(OutputFeedPlayStretch.play_id.in_(
+            db.session.query(OutputFeedPlay.id).filter(*old))).delete(synchronize_session=False)
+        gone = OutputFeedPlay.query.filter(*old).delete(synchronize_session=False)
         db.session.commit()
         return gone
 
@@ -5052,6 +5215,7 @@ def _move_play(session: RelaySession, recording_id: int) -> tuple:
     from_name = session.channel_name
     why = f'no other channel that can play {session.label} has a connection free'
     refused = []
+    _start_walk(session)
     while True:
         if not session.live or session._finishing:
             return None, why
@@ -5083,6 +5247,7 @@ def _move_play(session: RelaySession, recording_id: int) -> tuple:
             log.warning('Viewer %s: cannot move to "%s": %s', session.id, member.name, exc.message)
             connlim.release(member.account_id, 'viewer', session.id)
             why = f'"{member.name}" could not start: {exc.message}'
+            _note_skip(session, member.name, exc.message)
             refused.append(member)
             with _lock:
                 session._moving = True
@@ -5647,6 +5812,7 @@ def _failover(session: RelaySession, reason: str, detail: str,
     else:
         raise ValueError(f'unknown observation scope {departure.scope!r}')
     session.failed_ids.add(failed_id)
+    _start_walk(session)
     with _lock:
         old_proc, old_reader = session.proc, session.reader
         session.proc = session.reader = None
@@ -5661,11 +5827,12 @@ def _failover(session: RelaySession, reason: str, detail: str,
             session.stream_rows[departure.key] = frozenset(siblings | {failed_id})
         dead_ids = frozenset().union(*(session.stream_rows.get(k, frozenset())
                                        for k in session.dead_stream_keys))
-        # Channels this failover could not take a seat for: out of the walk, but not dead.
-        refused = set()
+        # Channels this failover could not start: out of the walk. `busy` are the ones only
+        # refused a seat (SeatRefused), which are out of this walk and no more: never failed_ids.
+        refused, busy = set(), set()
         member, copy_note, moved_from = None, '', None
         if copy_first:
-            member = _copy_after_failure(session, cfg, failed_id, refused)
+            member = _copy_after_failure(session, cfg, failed_id, refused, busy)
             if member is not None:
                 moved_from = _Owed(failed_id, failed_name, failed_account, failed_account_name, None,
                                    session.event_id)
@@ -5675,12 +5842,12 @@ def _failover(session: RelaySession, reason: str, detail: str,
         play = None
         asked_owed = asked_last = False
         while member is None:
-            tried = frozenset(session.failed_ids)
+            tried = frozenset(session.failed_ids | refused)
             play = _resolve_again(session, cfg, tried | session.same_stream_ids, session.event_id)
             nothing = play is None or play.member is None
             if nothing and departure is not None and session.copy_owed and not asked_owed:
                 asked_owed = True
-                member, moved_from = _owed_copy(session, cfg, refused)
+                member, moved_from = _owed_copy(session, cfg, refused, busy)
                 if member is not None:
                     copy_note = (f'Nothing but another copy of the provider stream "{moved_from.name}" '
                                  f'was on could play {session.label}, so it moved to that copy, on '
@@ -5717,20 +5884,19 @@ def _failover(session: RelaySession, reason: str, detail: str,
             # no screen of its own (its play goes to its card above), and a game a picture
             # resolves carries no sports channel to draw one for. A move by hand that finds
             # nothing is the person's to see as such (move_by_hand), never a trip to the screen.
-            held = (_held_for(session, cfg, refused)
+            held = (_held_for(session, cfg, busy)
                     if (play is not None and play.member is None and play.sports
                         and play.served is not None and play.event_id is not None
                         and session.picture is None and reason != REASON_MOVED_BY_HAND)
                     else None)
-            if held is not None and _put_on_screen(session, play, cfg, failed_name, reason, held,
-                                                   refused):
+            if held is not None and _put_on_screen(session, play, cfg, failed_name, reason, held):
                 return None
-            if (play is not None and play.member is None and play.copies and refused
+            if (play is not None and play.member is None and play.copies and busy
                     and session.copies and reason != REASON_MOVED_BY_HAND):
                 # A plain channel whose copies were passed over for want of a seat, not because
                 # they died: the play ends as the channel alone would have, with no alert, and
                 # says the copies had no connection free.
-                rest = session.failed_ids - refused - {failed_id}
+                rest = session.failed_ids - {failed_id}
                 _finish(session, reason, detail=(
                     f'{detail + "; " if detail else ""}no other copy of its stream was on an account '
                     f'with a connection free' + (', and the rest had already failed' if rest else '')))
@@ -5760,8 +5926,7 @@ def _failover(session: RelaySession, reason: str, detail: str,
                             exc.message)
                 if not session.live:
                     return None
-                session.failed_ids.add(member.id)
-                refused.add(member.id)
+                _launch_refused(session, member, exc, refused, busy)
                 member, copy_note = None, ''
                 continue
             session.copy_group_id = play.copy_group_id
@@ -5824,7 +5989,7 @@ def _forget_streams_locked(session: RelaySession) -> None:
     session.last_resort_keys.clear()
 
 
-def _owed_copy(session: RelaySession, cfg: dict, refused: set) -> tuple:
+def _owed_copy(session: RelaySession, cfg: dict, refused: set, busy: set) -> tuple:
     """(the copy opened, the _Owed it settles) for the newest stream this play left for a
     failure nobody could place and has not yet asked another account about, or (None, None)
     when no such copy would start. Each stream's debt is paid once, whether a copy started or
@@ -5833,7 +5998,7 @@ def _owed_copy(session: RelaySession, cfg: dict, refused: set) -> tuple:
         key, owed = session.copy_owed.popitem()
         if key in session.dead_stream_keys or owed.event_id != session.event_id:
             continue
-        member = _copy_after_failure(session, cfg, owed.channel_id, refused)
+        member = _copy_after_failure(session, cfg, owed.channel_id, refused, busy)
         if member is not None:
             return member, owed
     return None, None
@@ -5888,7 +6053,7 @@ def _copies_why(session: RelaySession, departure: _Departure, why: str) -> str:
     return why
 
 
-def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refused: set):
+def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refused: set, busy: set):
     """Open another account's copy of the stream whose feed just died on `failed_id`, and
     return it, or None when none would start. The copies are recording_copies'
     copies_after_failure(), the list a recording's move draws from: usable now and inside the
@@ -5897,8 +6062,8 @@ def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refuse
     pick only the rows its group may use (recording_copies.group_allows(), never a row failing
     its health checks, which a group has better members than). The one sharing least goes
     first, then one on an account with a connection free, then the better score. One that
-    will not start joins `refused` and the next is asked; the first that starts is the play's
-    one move. Needs an app context."""
+    will not start joins `refused` (and `busy`, when only its seat was refused) and the next is
+    asked; the first that starts is the play's one move. Needs an app context."""
     from . import db
     from .channel_groups import blocked_account_ids_now, is_streaking
     from .database import Channel, ChannelGroup
@@ -5911,7 +6076,7 @@ def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refuse
     allows = group_allows(group, cfg)
     pairs = [(shared, c) for shared, c in copies_after_failure(
         failed, cfg, left_accounts=session.copy_left_accounts | {failed.account_id},
-        tried_ids=frozenset(session.failed_ids), blocked=blocked_account_ids_now(),
+        tried_ids=frozenset(session.failed_ids | refused), blocked=blocked_account_ids_now(),
         allowed=play_accounts(feed_config(cfg), session.login_accounts))
         if allows(c) and not (group is not None and is_streaking(c))]
     if not pairs:
@@ -5930,14 +6095,28 @@ def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refuse
                         copy.name, copy.account_id, exc.message)
             if not session.live:
                 return None
-            session.failed_ids.add(copy.id)
-            refused.add(copy.id)
+            _launch_refused(session, copy, exc, refused, busy)
             continue
         return copy
     return None
 
 
-def _held_for(session: RelaySession, cfg: dict, refused: set) -> Optional[str]:
+def _launch_refused(session: RelaySession, member, exc: FeedRefused, refused: set, busy: set) -> None:
+    """A walk's launch of `member` was refused and the play is still live: out of this walk
+    (`refused`), and kept for the stretch the walk opens next (_note_skip). Refused only a seat
+    (SeatRefused), it joins `busy` and nothing more, so a later walk may come back to it once the
+    account frees up; any other refusal is a channel that would not start, which never plays
+    again this play (failed_ids, dev/changelog/2017)."""
+    refused.add(member.id)
+    if isinstance(exc, SeatRefused):
+        busy.add(member.id)
+        _note_skip(session, member.name, exc.message)
+    else:
+        session.failed_ids.add(member.id)
+        _note_skip(session, member.name, exc.message)
+
+
+def _held_for(session: RelaySession, cfg: dict, busy: set) -> Optional[str]:
     """Why a sports play whose walk found nothing should wait on its screen, or None when it
     should end as before. Asked again with nothing ruled out: a channel that would play is one
     this play failed on (HELD_CHANNELS_FAILED) or could not take a seat for (HELD_NO_CONNECTION);
@@ -5946,18 +6125,18 @@ def _held_for(session: RelaySession, cfg: dict, refused: set) -> Optional[str]:
     found = _resolve_again(session, cfg, frozenset(), session.event_id)
     if found is None or found.member is None:
         return None
-    return ss.HELD_NO_CONNECTION if found.member.id in refused else ss.HELD_CHANNELS_FAILED
+    return ss.HELD_NO_CONNECTION if found.member.id in busy else ss.HELD_CHANNELS_FAILED
 
 
 def _put_on_screen(session: RelaySession, play: Play, cfg: dict, failed_name: str, reason: str,
-                   held: str, refused: set) -> bool:
+                   held: str) -> bool:
     """Put `session`, a sports play with nothing left to play, back on its waiting screen in
     place, as a picture-in-picture play goes to its card: the TV sees an MPEG-TS discontinuity,
     and the screen says why (`held`). The caller has stopped its ffmpeg; its seat is given back
     here. Held HELD_CHANNELS_FAILED it asks again on the recorder's dead-stream ladder
     (_recheck_interval), as a recording of the game does (dev/changelog/1793), and says so in a
-    FEED_NO_MEMBER alert; held HELD_NO_CONNECTION it is asked again when a seat frees, with the
-    channels it could not seat back in the walk. False, with nothing changed, when the screen
+    FEED_NO_MEMBER alert; held HELD_NO_CONNECTION it is asked again when a seat frees, and the
+    channels it could not seat are in that walk, never having counted as failed (SeatRefused). False, with nothing changed, when the screen
     cannot be made or drawn: the caller ends the play as before."""
     from .alerts import create_alert, has_open_alert
     ss = _screen_mod()
@@ -5989,8 +6168,6 @@ def _put_on_screen(session: RelaySession, play: Play, cfg: dict, failed_name: st
         session.returned_to_screen = True
         if failed:
             session.failed_rounds += 1
-        else:
-            session.failed_ids -= refused
     connlim.release(account_id, 'viewer', session.id)
     session.ring.set_reserve(0.0)
     _set_screen(session, screen, path, still, held)
@@ -6323,6 +6500,33 @@ def _avoid_left_channel(from_id: int, from_name: str, to_name: str, to_id: Optio
         return MoveResult(from_id, from_name, to_name, MOVE_HIDDEN,
                           copies_marked=sum(1 for i in done.touched if i != from_id), deferred=done.deferred)
     raise ValueError(f'Unknown keep choice "{answer.choice}"')
+
+
+def stretches_now(session: 'RelaySession') -> list:
+    """Copies of the play's stretches as they stand, the open one timed to now, for Watching now
+    (dev/changelog/2017). Copies, so a page reads them with no lock held."""
+    now = time.monotonic()
+    with _lock:
+        legs = list(session.stretches)
+        out = [replace(leg, skipped=list(leg.skipped)) for leg in legs]
+        open_leg = session._leg
+    for copy, leg in zip(out, legs):
+        if leg is open_leg and copy.started_mono:
+            copy.seconds = max(0.0, now - copy.started_mono)
+    return out
+
+
+def stretch_left_text(reason: Optional[str]) -> str:
+    """Why a play left one of its channels, as a sentence: the play's own end words for the
+    reason, which every REASON_* has. '' for a stretch nobody claimed an end for (still playing,
+    or a teardown that crashed); an unknown code, from a row written by another version, is
+    logged and says nothing rather than show a code (dev/docs/BUGS.md 2026-11-15 @ 03:51:40 PM)."""
+    if reason is None:
+        return ''
+    if reason in REASON_TEXT:
+        return REASON_TEXT[reason]
+    log.warning('Output feed: no words for why a play left a channel: "%s"', reason)
+    return ''
 
 
 def _moves_note(session: 'RelaySession') -> str:
@@ -6867,6 +7071,7 @@ def _to_game(session: RelaySession, play: Play, cfg: dict, fcfg: dict) -> Option
         if sum(1 for s in _sessions.values() if s.counted and s is not session) >= cap:
             return ss.HELD_NO_SLOT
         session.slot_claimed = True
+    _start_walk(session)
     try:
         member = _seat_for(session, play.member, play.event_id, cfg)
         if member is None:
@@ -6932,11 +7137,14 @@ def _all_live_locked() -> list:
 def _seat_for(session: RelaySession, member, event_id, cfg: dict, refused=()):
     """The best channel that can play what the session asked for whose account has a seat free,
     with the seat taken, starting at `member` and going down the ranking; None when every one is
-    out of connections. `refused` are the ones already refused a seat, which are not asked again."""
+    out of connections. `refused` are the ones already refused a seat, which are not asked again.
+    Each one passed over is kept for the stretch the walk opens (_note_skip)."""
     tried = {m.id for m in refused}
     while member is not None:
         if member.id not in tried and connlim.try_acquire(member.account_id, 'viewer', session.id):
             return member
+        if member.id not in tried:
+            _note_skip(session, member.name, _seat_refusal(member))
         tried.add(member.id)
         more = _resolve_again(session, cfg, frozenset(tried | session.failed_ids), event_id)
         member = more.member if more is not None else None

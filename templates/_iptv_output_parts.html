@@ -1,7 +1,7 @@
 {#- The IPTV Output page's header and tab strip, shared by the page (templates/iptv_output.html)
     and its Channels tab, which is a page of its own at /iptv-output/arrange so its address and
     its categories' addresses keep working (design/standard.md 4.5, dev/changelog/1980). -#}
-{% from "_macros.html" import logo_tile %}
+{% from "_macros.html" import logo_tile, account_pill %}
 
 {#- The On chip beside the title: a link to the Settings tab, where the output is turned off. -#}
 {% macro output_power(is_on, is_off) -%}
@@ -21,11 +21,43 @@
 {% if s.starting %}<span class="badge b-sched tip-plain" data-tip="The stream has been asked for and nothing has reached the IPTV player yet.">Connecting</span>{% elif s.showing %}<span class="badge b-running tip-plain" data-tip="An Up next channel: ChannelBin's own picture of the coming games.">Up next</span>{% elif s.on_card %}<span class="badge b-sched tip-plain" data-tip="The picture-in-picture channel has nothing to play right now, so the IPTV player is shown a card saying why.">Card</span>{% elif s.waiting %}<span class="badge b-sched tip-plain" data-tip="The sports channel has no game to play right now, so the IPTV player is shown what is on next.">Waiting screen</span>{% else %}<span class="badge b-running"><span class="pulse"></span>Watching</span>{% endif %}
 {%- endmacro %}
 
+{#- A play's account, linked to its page. -#}
+{% macro play_account(account) -%}
+{%- if account %}{{ account_pill(account.name, url_for('accounts.account_detail', account_id=account.id), account.color) }}{% endif %}
+{%- endmacro %}
+
+{#- The provider login and host a stretch streamed from, as words beside its account. -#}
+{% macro login_host(login, host) -%}
+{%- if login or host %}<span class="of-via">{% if login %}login {{ login }}{% endif %}{% if login and host %} on {% endif %}{{ host }}</span>{% endif %}
+{%- endmacro %}
+
+{#- A play's chain of channels (dev/changelog/2017): `label` is a button that opens it in a
+    dialog (static/js/play-move.js::openPlayChain), drawn from the template beside it, so a
+    region the page swaps brings its chain with it. `chain` is output_feed_view._stretch_view()s;
+    with none (a play written before stretches were kept), `label` is plain words. -#}
+{% macro play_chain(key, title, chain, label) -%}
+{%- if chain %}<button type="button" class="of-chain-link" data-act="play-chain" data-chain="{{ key }}" data-title="{{ title }}">{{ label }}</button><template data-chain-for="{{ key }}"><ol class="of-chain">
+  {%- for leg in chain %}
+  <li><div class="row-name">{% if leg.channel.url %}<a class="name-link" href="{{ leg.channel.url }}">{{ leg.channel.name }}</a>{% else %}{{ leg.channel.name }}{% endif %} {{ play_account(leg.account) }}</div>
+    <div class="row-sub">{% if leg.login or leg.host %}{{ login_host(leg.login, leg.host) }} · {% endif %}{% if leg.at %}from {{ leg.at }}, {% endif %}{{ 'playing now, for ' if leg.live else 'for ' }}{{ leg.for }}</div>
+    {%- if leg.program %}<div class="row-sub">On: {{ leg.program }}{% if leg.program_times %} ({{ leg.program_times }}){% endif %}</div>{% endif %}
+    {%- if leg.left %}<div class="row-sub">Left it: {{ leg.left }}</div>{% endif %}
+    {%- for x in leg.skipped %}<div class="of-chain-skip">Passed over "{{ x.name }}" to get here: {{ x.why }}</div>{% endfor %}</li>
+  {%- endfor %}
+</ol></template>{% else %}{{ label }}{% endif %}
+{%- endmacro %}
+
 {% macro watching_row(s) -%}
 <div class="band-row side-row">
   <div class="row-lead">{{ logo_tile(s.lead.logo_url, s.lead.initials, 'sm') }}</div>
   <div class="row-main"><div class="row-name">{% if s.row_url %}<a class="row-open" href="{{ s.row_url }}">{{ s.name }}</a>{% else %}{{ s.name }}{% endif %}</div>
-    <div class="row-sub">{{ s.client }}{% if s.login %} · {{ s.login }}{% endif %}{% if s.channel_name and not (s.showing or s.on_card or s.waiting) %} · {{ s.channel_name }}{% endif %} · {{ '-' if s.starting else s.elapsed }}</div></div>
+    {%- if s.via %}
+    <div class="row-sub of-plays">{% if s.channel_url %}<a class="name-link" href="{{ s.channel_url }}">{{ s.channel_name }}</a>{% else %}{{ s.channel_name }}{% endif %}{{ play_account(s.account) }} {{ login_host(s.provider_login, s.host) }}</div>
+    {%- elif s.account and not (s.showing or s.on_card or s.waiting) %}
+    <div class="row-sub of-plays">{{ play_account(s.account) }} {{ login_host(s.provider_login, s.host) }}</div>
+    {%- endif %}
+    {%- if s.program and not (s.showing or s.on_card or s.waiting) %}<div class="row-sub">{{ s.program }}{% if s.program_times %} · {{ s.program_times }}{% endif %}</div>{% endif %}
+    <div class="row-sub">{{ s.client }}{% if s.login %} · {{ s.login }}{% endif %} · {{ '-' if s.starting else s.elapsed }}{% if s.moves %} · {{ play_chain('live-' ~ s.id, s.name, s.chain, 'moved ' ~ s.moves_text) }}{% endif %}</div></div>
   <div class="row-acts">{{ play_status(s) }}{{ play_menu(s) }}</div>
 </div>
 {%- endmacro %}

@@ -2520,7 +2520,7 @@ class RelayCopyCapTests(_Relay):
                                     group_id=None, channel_id=1, channel_name='C', account_id=1,
                                     ring=feed.Ring(1024, 0.0), event_id=2)
         session.copy_owed[5] = feed._Owed(5, 'A', 1, 'Acct', [], 1)
-        self.assertEqual(feed._owed_copy(session, load_config(), set()), (None, None))
+        self.assertEqual(feed._owed_copy(session, load_config(), set(), set()), (None, None))
         self.assertEqual(session.copy_owed, {})
         session.same_stream_ids.add(9)
         session.dead_stream_keys.add(5)

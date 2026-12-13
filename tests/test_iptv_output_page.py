@@ -408,16 +408,47 @@ class WatchingTests(_PageCase):
         self.assertIn('which is the most allowed at once', self.page())
 
     def test_a_move_is_said_in_words_and_never_as_its_reason_code(self):
-        """dev/docs/BUGS.md 2026-11-15 @ 03:51:40 PM: the tip printed the move's REASON_* code."""
+        """dev/docs/BUGS.md 2026-11-15 @ 03:51:40 PM: the tip printed the move's REASON_* code.
+        The moves are the play's chain now (dev/changelog/2017), each stretch saying why it left."""
         s = self.session(feed.feed_id_for_channel(self.alpha.id))
         s.failovers.append(('Alpha', 'Beta', feed.REASON_FFMPEG_EXITED))
         s.failovers.append(('Beta', 'Gamma', feed.REASON_CONNECT_TIMEOUT))
+        s.stretches = [feed.PlayStretch(self.alpha.id, 'Alpha', self.account.id, left_reason=feed.REASON_FFMPEG_EXITED),
+                       feed.PlayStretch(self.beta.id, 'Beta', self.account.id, left_reason=feed.REASON_CONNECT_TIMEOUT),
+                       feed.PlayStretch(self.alpha.id, 'Alpha', self.account.id)]
         watching = _region(self.page(), 'of-watching-all')
-        self.assertIn('Moved to another channel 2 times', watching)
-        self.assertIn('&#34;Alpha&#34; stopped delivering.', watching)
-        self.assertIn('&#34;Beta&#34; sent nothing in time.', watching)
+        self.assertIn('>Moved to another channel 2 times</button>', watching)
+        self.assertIn(feed.REASON_TEXT[feed.REASON_FFMPEG_EXITED], watching)
+        self.assertIn(feed.REASON_TEXT[feed.REASON_CONNECT_TIMEOUT], watching)
         for code in (feed.REASON_FFMPEG_EXITED, feed.REASON_CONNECT_TIMEOUT):
             self.assertNotIn(code, watching)
+
+    def test_a_play_names_the_channel_it_plays_from_with_its_account_login_and_host(self):
+        """dev/changelog/2017: a group's row names the channel playing it, linked, its account,
+        linked, and the provider login and host of the stretch open now, on both pages."""
+        now = datetime.utcnow()
+        db.session.add(EPGEntry(channel_id=self.member.id, title='Member Show',
+                                start_time=now - timedelta(minutes=5), stop_time=now + timedelta(minutes=25)))
+        db.session.commit()
+        s = self.session(feed.feed_id_for_group(self.group.id))
+        s.channel_id, s.channel_name, s.account_id = self.member.id, 'Member', self.other.id
+        s.stretches = [feed.PlayStretch(self.member.id, 'Member', self.other.id, host='cdn.example.test:8080',
+                                        login_name='spare')]
+        s._leg = s.stretches[0]
+        html = self.page()
+        home = self.client.get('/').get_data(as_text=True)
+        for card in (_region(html, 'of-watching'), _region(html, 'of-watching-all'),
+                     re.search(r'id="h-watching".*?</section>', home, re.S).group(0)):
+            self.assertIn(f'<a class="name-link" href="/channels/{self.member.id}">Member</a>', card)
+            self.assertIn(f'<a class="ch-pill acct-pill" href="/accounts/{self.other.id}">', card)
+            self.assertIn('login spare on cdn.example.test:8080', card)
+            self.assertIn('Member Show', card)
+
+    def test_a_channel_row_playing_itself_is_not_named_twice(self):
+        self.session(feed.feed_id_for_channel(self.alpha.id))
+        watching = _region(self.page(), 'of-watching')
+        self.assertNotIn(f'<a class="name-link" href="/channels/{self.alpha.id}">', watching)
+        self.assertIn(f'<a class="ch-pill acct-pill" href="/accounts/{self.account.id}">', watching)
 
     def test_a_group_play_offers_the_move_and_a_single_channel_says_why_not(self):
         """dev/changelog/1675: the move is offered where there is somewhere to go, and a single
@@ -722,6 +753,61 @@ class SettingsPageTests(_PageCase):
         self.assertIn('data-setting-path="integrations.output_feed.max_viewers" data-label="IPTV players at once"',
                       _region(self.page(), 'of-settings'))
         self.assertIn('value="5"', _region(self.page(), 'of-settings'))
+
+
+class RecentPlaysChainTests(_PageCase):
+    """A Recent plays line opens to the play's chain, read from its stored stretches
+    (dev/changelog/2017): every channel it was on, with its account, login, host, how long, why it
+    left, what was on and what the move into it passed over."""
+
+    def add_play(self, stretches, moves=0):
+        from app.database import OutputFeedPlayStretch
+        now = datetime.utcnow()
+        play = OutputFeedPlay(kind=FEED_PLAY_ENDED, at=now, first_at=now,
+                              feed_id=feed.feed_id_for_group(self.group.id), label='group (Game feeds)',
+                              client='192.168.1.23', seconds=600, moves=moves, channel_id=self.member.id,
+                              channel_name='Member', account_id=self.other.id)
+        db.session.add(play)
+        db.session.flush()
+        for pos, fields in enumerate(stretches):
+            db.session.add(OutputFeedPlayStretch(play_id=play.id, position=pos, started_at=now, ended_at=now,
+                                                 **fields))
+        db.session.commit()
+        return play
+
+    def test_a_moved_play_opens_to_its_chain(self):
+        play = self.add_play([
+            dict(channel_id=self.alpha.id, channel_name='Alpha', account_id=self.account.id, login_name='main',
+                 host='a.example.test', seconds=300, left_reason=feed.REASON_NO_DATA, program='Kickoff show'),
+            dict(channel_id=self.member.id, channel_name='Member', account_id=self.other.id, login_name='spare',
+                 host='b.example.test:8080', seconds=300, left_reason=feed.REASON_CLIENT_GONE,
+                 skipped='[{"name": "Beta", "why": "Acct is at its connection limit."}]'),
+        ], moves=1)
+        html = self.page()
+        for card in (_region(html, 'of-recent'), _region(html, 'of-recent-short')):
+            self.assertIn('data-act="play-chain"', card)
+            self.assertIn('moved to another channel once</button>', card)
+            chain = re.search(r'<template data-chain-for="[ro]-%d">(.*?)</template>' % play.id, card, re.S).group(1)
+            self.assertIn('login main on a.example.test', chain)
+            self.assertIn('login spare on b.example.test:8080', chain)
+            self.assertIn(feed.REASON_TEXT[feed.REASON_NO_DATA], chain)
+            self.assertIn('Passed over "Beta" to get here: Acct is at its connection limit.', chain)
+            self.assertIn('Kickoff show', card, 'what was on at the tune-in')
+            self.assertNotIn(feed.REASON_NO_DATA, chain)
+
+    def test_a_play_that_never_moved_names_its_login_and_host_on_its_line(self):
+        self.add_play([dict(channel_id=self.member.id, channel_name='Member', account_id=self.other.id,
+                            login_name='spare', host='b.example.test', seconds=600,
+                            left_reason=feed.REASON_CLIENT_GONE)])
+        recent = _region(self.page(), 'of-recent')
+        self.assertIn('login spare on b.example.test', recent)
+        self.assertNotIn('data-act="play-chain"', recent, 'nothing more to open')
+
+    def test_a_play_written_before_stretches_were_kept_reads_as_before(self):
+        self.add_play([], moves=2)
+        recent = _region(self.page(), 'of-recent')
+        self.assertIn('moved to another channel 2 times', recent)
+        self.assertNotIn('data-act="play-chain"', recent)
 
 
 if __name__ == '__main__':
