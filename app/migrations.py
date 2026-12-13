@@ -4543,6 +4543,39 @@ def _m173_check_line(conn, cur):
     conn.commit()
 
 
+def _m174_output_play_stretches(conn, cur):
+    """output_feed_play_stretches: each channel an IPTV output play was on, with the provider
+    login and host it streamed from (app/output_feed.py, dev/changelog/2017). A new table and
+    nothing to backfill: a play written before this step kept no stretches, which its having none
+    says. Re-runnable from the top."""
+    cur.executescript("""
+        CREATE TABLE IF NOT EXISTS output_feed_play_stretches (
+            id INTEGER NOT NULL PRIMARY KEY,
+            play_id INTEGER NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            channel_id INTEGER,
+            channel_name VARCHAR(255) NOT NULL DEFAULT '',
+            account_id INTEGER,
+            login_name VARCHAR(100),
+            host VARCHAR(255),
+            started_at DATETIME NOT NULL,
+            ended_at DATETIME NOT NULL,
+            seconds INTEGER NOT NULL DEFAULT 0,
+            left_reason VARCHAR(32),
+            program TEXT,
+            program_start DATETIME,
+            program_stop DATETIME,
+            event_id INTEGER,
+            skipped TEXT
+        );
+        CREATE INDEX IF NOT EXISTS ix_output_feed_play_stretches_play
+            ON output_feed_play_stretches (play_id);
+        CREATE INDEX IF NOT EXISTS ix_output_feed_play_stretches_channel
+            ON output_feed_play_stretches (channel_id);
+    """)
+    conn.commit()
+
+
 def _m163_channel_group_delete_at(conn, cur):
     """channel_groups.delete_at: when a person wants the group and its health check deleted
     (app/channel_groups.py::set_delete_at, dev/changelog/1839). No backfill and no obligation to
@@ -5628,6 +5661,8 @@ SCHEMA_MIGRATIONS = [
     (172, 'channel_avoids + sports_matches.avoid_id: a channel kept off games, with why',
      _m172_channel_avoids),
     (173, 'check_line: health checks waiting for the tester', _m173_check_line),
+    (174, 'output_feed_play_stretches: each channel an IPTV output play was on, with its login and host',
+     _m174_output_play_stretches),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

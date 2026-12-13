@@ -30,3 +30,21 @@ async function stopPlay(el) {
   }
   return true;
 }
+
+/* A play's chain of channels (dev/changelog/2017): every channel it was on, with its account,
+   login and host, how long, why it left and what the move into it passed over. The page draws it
+   in a <template> beside the button, so a swapped region carries its own; this opens it in the
+   one dialog. Wired here once for Home and the IPTV Output page alike. */
+function openPlayChain(el) {
+  const tpl = document.querySelector(`template[data-chain-for="${CSS.escape(el.dataset.chain)}"]`);
+  if (!tpl) return;
+  buildModal({ title: `Where ${el.dataset.title} played from`, body: tpl.content.cloneNode(true),
+               tile: ['play', 'green'] });
+}
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act="play-chain"]');
+  if (!el) return;
+  e.preventDefault();
+  openPlayChain(el);
+});

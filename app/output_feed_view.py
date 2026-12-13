@@ -23,7 +23,7 @@ from . import db
 from .config import MASK_SENTINEL, PROXY_FIX_ARGS, changed_from_default, public_url
 from .health_bands import failing_threshold
 from .database import (FEED_PICTURE_BACK, FEED_PICTURE_CARD, FEED_PICTURE_STOPPED, FEED_PLAY_ENDED, FEED_PLAY_PICTURE, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, Account,
-                       EPGEntry, OutputFeedLogin, OutputFeedPlay, PipChannel, UserPref)
+                       EPGEntry, OutputFeedLogin, OutputFeedPlay, OutputFeedPlayStretch, PipChannel, UserPref)
 from .auth import lockout_words, steps_words
 from .fmt_utils import counted, fmt_bytes, fmt_duration, initials, join_labels, length_words
 from .tz_utils import ago, day_label, format_local, get_display_tz, is_24h
@@ -615,13 +615,47 @@ def _pip_live(session, accounts: dict):
     return out
 
 
+def _program_times(start, stop, tz, h24) -> str:
+    if start is None or stop is None:
+        return ''
+    return f'{format_local(start, "clock", tz=tz, h24=h24)} - {format_local(stop, "clock", tz=tz, h24=h24)}'
+
+
+def _stretch_view(leg, accounts: dict, tz, h24, live: bool = False) -> dict:
+    """One stretch of a play as Watching now and Recent plays draw it (dev/changelog/2017): a live
+    play's output_feed.PlayStretch or a stored OutputFeedPlayStretch, which carry the same names.
+    The channel links while its id is kept (a deleted channel's is cleared), the account while it
+    exists; the login is its name and the host `name[:port]`, as the account page shows them."""
+    skipped = leg.skipped
+    if isinstance(skipped, str):
+        try:
+            skipped = json.loads(skipped)
+        except ValueError:
+            log.warning('Output feed: stretch %s has unreadable passed-over channels', getattr(leg, 'id', '?'))
+            skipped = []
+    return {'channel': {'name': leg.channel_name or '-',
+                        'url': (url_for('channels.channel_detail', channel_id=leg.channel_id)
+                                if leg.channel_id is not None else '')},
+            'account': accounts.get(leg.account_id) if leg.account_id is not None else None,
+            'login': leg.login_name or '', 'host': leg.host or '',
+            'at': format_local(leg.started_at, 'clock', tz=tz, h24=h24) if leg.started_at else '',
+            'for': fmt_duration(leg.seconds or 0),
+            'left': '' if live else output_feed.stretch_left_text(leg.left_reason),
+            'live': live, 'program': leg.program or '',
+            'program_times': _program_times(leg.program_start, leg.program_stop, tz, h24),
+            'skipped': [{'name': x.get('name') or '', 'why': x.get('why') or ''} for x in (skipped or [])]}
+
+
 def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h24, window: tuple,
               described: dict) -> list:
-    """The live plays, each with the program its row's guide lists now: ONE listings query
-    for every watched channel together."""
+    """The live plays, each with what the channel it plays from lists now, else what its row's
+    guide lists: ONE listings query for every watched channel together. Each carries its chain of
+    stretches (output_feed.stretches_now()), whose newest names the login and host it streams
+    from, all from memory."""
     from . import db
     listing_ids = {by_feed[s.feed_id].listings_channel_id for s in sessions
                    if s.feed_id in by_feed and by_feed[s.feed_id].listings_channel_id}
+    listing_ids |= {s.channel_id for s in sessions if s.channel_id is not None}
     programs = {}
     if listing_ids:
         found = (db.session.query(EPGEntry.channel_id, EPGEntry.title, EPGEntry.start_time,
@@ -635,6 +669,10 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
     for s in sorted(sessions, key=lambda x: x.started_at):
         row = by_feed.get(s.feed_id)
         d = s.to_dict()
+        legs = output_feed.stretches_now(s)
+        playing = s.state in (output_feed.STATE_STARTING, output_feed.STATE_STREAMING)
+        # The stretch open now, when the play is on a channel: its login and host.
+        current = legs[-1] if legs and playing and legs[-1].channel_id == s.channel_id else None
         view = {'id': s.id, 'client': s.client, 'login': s.feed_login, 'name': row.name if row else s.label,
                 'kind_text': KIND_TEXT[row.kind] if row else '', 'row_url': '',
                 'channel_name': s.channel_name,
@@ -655,11 +693,20 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
                 'elapsed': fmt_duration(d['elapsed_seconds']),
                 'sent': fmt_bytes(s.bytes_sent) if s.bytes_sent else '-',
                 'moves': len(s.failovers), 'moves_text': _times(len(s.failovers)),
-                'moves_tip': '\n'.join(output_feed.move_text(a, b, why) for a, b, why in s.failovers),
                 'reserve_note': output_feed.reserve_short_note(s.ring),
                 'notes': output_feed.play_notes(s),
                 'move_offered': d['move_offered'], 'move_why': d['move_why'],
-                'program': '', 'program_times': ''}
+                'program': '', 'program_times': '',
+                # The channel it plays from is named beside the row's own name when it is not the
+                # row itself (a group, a sports channel, a copy on another account).
+                'via': playing and s.channel_id is not None and not (
+                    row is not None and row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC)
+                    and row.row.id == s.channel_id),
+                'provider_login': current.login_name if current is not None else '',
+                'host': current.host if current is not None else '',
+                'chain': [_stretch_view(leg, accounts, tz, h24, live=leg is legs[-1] and current is not None)
+                          for leg in legs]}
+        own = programs.get(s.channel_id) if playing and s.channel_id is not None else None
         if row is not None and row.kind == output_feed.KIND_UP_NEXT:
             view['row_url'] = (url_for('sports.sports_page') if row.row.everything
                                else url_for('sports.league_page', league_id=row.row.league.id))
@@ -667,6 +714,8 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
             view['row_url'] = url_for('sports.league_page', league_id=row.row.league.id)
             tuned, _phase = _sports_tuned(sports.get(row.row.row.id, _NO_SPORTS), now, window)
             view['program'] = tuned.title if tuned is not None else ''
+            if own is not None and own[0]:
+                view['program'], view['program_times'] = own[0], _program_times(own[1], own[2], tz, h24)
         elif row is not None and row.kind == output_feed.KIND_PIP:
             one = row.row
             view['row_url'] = url_for('iptv_output.page', tab=TAB_PIP)
@@ -681,11 +730,10 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
             view['row_url'] = (url_for('channels.channel_detail', channel_id=row.row.id)
                                if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC)
                                else url_for('channel_groups.group_detail', group_id=row.row.id))
-            hit = programs.get(row.listings_channel_id)
+            hit = own if own is not None else programs.get(row.listings_channel_id)
             if hit is not None:
                 view['program'] = hit[0] or ''
-                view['program_times'] = (f'{format_local(hit[1], "clock", tz=tz, h24=h24)} - '
-                                         f'{format_local(hit[2], "clock", tz=tz, h24=h24)}')
+                view['program_times'] = _program_times(hit[1], hit[2], tz, h24)
         elif row is not None:
             raise ValueError(f'Unknown feed row kind "{row.kind}"')
         view['lead'] = page_logo(row, view['name'])
@@ -735,9 +783,10 @@ def _waiting_text(s) -> str:
 
 
 def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dict:
-    """One page of Recent plays and the chips' counts: two queries. A line that names the channel it
-    played links it and its account from the ids the line kept: a channel deleted since has had its
-    id cleared (detach_channel_references) and reads as text, as does an account no longer there."""
+    """One page of Recent plays and the chips' counts: two queries, and one more for the stretches
+    of every line shown (dev/changelog/2017). A line that names the channel it played links it and
+    its account from the ids the line kept: a channel deleted since has had its id cleared
+    (detach_channel_references) and reads as text, as does an account no longer there."""
     from . import db
     since = now - timedelta(days=output_feed.PLAY_LOG_DAYS)
     counts = dict(db.session.query(OutputFeedPlay.kind, db.func.count(OutputFeedPlay.id))
@@ -771,6 +820,17 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
         q = q.filter(OutputFeedPlay.kind == picked)
     found = (q.order_by(OutputFeedPlay.at.desc(), OutputFeedPlay.id.desc())
              .offset((page - 1) * PLAYS_PER_PAGE).limit(PLAYS_PER_PAGE).all())
+    # The Overview's few newest, whatever the Activity tab is filtered on: the same page when it
+    # is unfiltered and on its first page, else one more query of LATEST_PLAYS rows.
+    newest = (found[:LATEST_PLAYS] if picked == PLAYS_ALL and page == 1 else
+              OutputFeedPlay.query.filter(OutputFeedPlay.at >= since)
+              .order_by(OutputFeedPlay.at.desc(), OutputFeedPlay.id.desc()).limit(LATEST_PLAYS).all())
+    legs = {}
+    ended = {p.id for p in list(found) + list(newest) if p.kind == FEED_PLAY_ENDED}
+    if ended:
+        for leg in (OutputFeedPlayStretch.query.filter(OutputFeedPlayStretch.play_id.in_(ended))
+                    .order_by(OutputFeedPlayStretch.play_id, OutputFeedPlayStretch.position).all()):
+            legs.setdefault(leg.play_id, []).append(leg)
 
     def clock(dt):
         return format_local(dt, 'clock', tz=tz, h24=h24)
@@ -788,14 +848,17 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
         # column beside it already says which row, in the name the user knows.
         text = (play.message or '').replace(f' for {play.label}', '')
         name = row.name if row else play.label
-        line = {'kind': play.kind, 'when': f'{day_label(play.at, now, tz)}, {clock(play.at)}',
+        line = {'id': play.id, 'kind': play.kind, 'when': f'{day_label(play.at, now, tz)}, {clock(play.at)}',
                 'client': play.client or '-', 'login': play.feed_login or '',
                 'name': name, 'lead': page_logo(row, name),
-                'text': text, 'detail': '', 'played': None}
+                'text': text, 'detail': '', 'played': None, 'chain': [], 'program': ''}
         if play.kind == FEED_PLAY_ENDED:
             line['badge'] = ('b-abort', 'Ended')
-            line['played'] = played(play, 'Played', f' for {fmt_duration(play.seconds)}'
-                                    + (f', moved to another channel {_times(play.moves)}' if play.moves else ''))
+            line['chain'] = [_stretch_view(leg, accounts, tz, h24) for leg in legs.get(play.id, ())]
+            # What was on when the player tuned in: the first stretch's listing.
+            line['program'] = line['chain'][0]['program'] if line['chain'] else ''
+            line['played'] = played(play, 'Played', f' for {fmt_duration(play.seconds)}')
+            line['moves_text'] = (f'moved to another channel {_times(play.moves)}' if play.moves else '')
         elif play.kind == FEED_PLAY_REFUSED:
             line['badge'] = ('b-warn', 'Refused')
             line['detail'] = (f'Asked {play.count} times, last at {clock(play.at)}'
@@ -819,14 +882,7 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
         return line
 
     lines = [line_of(play) for play in found]
-    # The Overview's few newest, whatever the Activity tab is filtered on: the same page when it
-    # is unfiltered and on its first page, else one more query of LATEST_PLAYS rows.
-    if picked == PLAYS_ALL and page == 1:
-        latest = lines[:LATEST_PLAYS]
-    else:
-        latest = [line_of(play) for play in
-                  OutputFeedPlay.query.filter(OutputFeedPlay.at >= since)
-                  .order_by(OutputFeedPlay.at.desc(), OutputFeedPlay.id.desc()).limit(LATEST_PLAYS).all()]
+    latest = lines[:LATEST_PLAYS] if picked == PLAYS_ALL and page == 1 else [line_of(play) for play in newest]
 
     def link(kind, to_page=1):
         params = {'tab': TAB_ACTIVITY}

@@ -1982,6 +1982,8 @@ def detach_channel_references(channel_ids, pip_rows: set = None) -> int:
     ).update({'channel_id': None}, synchronize_session=False)
     OutputFeedPlay.query.filter(OutputFeedPlay.channel_id.in_(ids)).update(
         {'channel_id': None}, synchronize_session=False)
+    OutputFeedPlayStretch.query.filter(OutputFeedPlayStretch.channel_id.in_(ids)).update(
+        {'channel_id': None}, synchronize_session=False)
     EpgScanScheduleChannel.query.filter(EpgScanScheduleChannel.channel_id.in_(ids)).delete(
         synchronize_session=False)
     return unlinked
@@ -4269,6 +4271,49 @@ class OutputFeedPlay(db.Model):
     # preview), or one from before dev/changelog/1781 on the main login, which lived in Settings
     # (dev/changelog/1760).
     feed_login   = db.Column(db.String(60))
+
+
+class OutputFeedPlayStretch(db.Model):
+    """One stretch of an ended play on one channel (app/output_feed.py, dev/changelog/2017): from
+    when that channel's ffmpeg was adopted to when it stopped, the same split
+    OutputFeedPlay.account_seconds credits. A play that moved has one per channel, in `position`
+    order; a play that only showed ChannelBin's own picture, a refused play and a redirect-mode
+    tune-in have none. Written with its play line by the feed's one log writer, pruned with it,
+    and touched by one thing more: a channel's delete clears `channel_id`
+    (detach_channel_references). Text is as it was at the time, so the chain still reads after a
+    rename or a delete.
+
+    `login_name` is the provider login's Login.name (never its username or password) and `host`
+    the `name[:port]` the stream was launched on (account_links.host_of()), never a URL: an
+    account-owned URL is secret in full (DESIGN-secrets.md 4.2). No login id is kept: logins.id
+    is not AUTOINCREMENT, so a later login could carry it. `skipped` is a JSON list of what the
+    move into this stretch passed over, each {"name", "why"} as a sentence; NULL for none."""
+    __tablename__ = 'output_feed_play_stretches'
+    __table_args__ = (
+        db.Index('ix_output_feed_play_stretches_play', 'play_id'),
+        db.Index('ix_output_feed_play_stretches_channel', 'channel_id'),
+    )
+    id            = db.Column(db.Integer, primary_key=True)
+    play_id       = db.Column(db.Integer, nullable=False)
+    position      = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    channel_id    = db.Column(db.Integer)
+    channel_name  = db.Column(db.String(255), nullable=False, default='', server_default=db.text("''"))
+    account_id    = db.Column(db.Integer)
+    login_name    = db.Column(db.String(100))
+    host          = db.Column(db.String(255))
+    started_at    = db.Column(db.DateTime, nullable=False)
+    ended_at      = db.Column(db.DateTime, nullable=False)
+    seconds       = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    # Why the play left the channel (output_feed.REASON_*); NULL when the play ended on it some
+    # way nobody claimed (a crash in teardown).
+    left_reason   = db.Column(db.String(32))
+    # What the channel's own guide listed when the play arrived, else the game a sports play was.
+    program       = db.Column(db.Text)
+    program_start = db.Column(db.DateTime)
+    program_stop  = db.Column(db.DateTime)
+    # The game a sports channel's play was on during the stretch (SportsEvent.id), else NULL.
+    event_id      = db.Column(db.Integer)
+    skipped       = db.Column(db.Text)
 
 
 class OutputFeedLogin(db.Model):
