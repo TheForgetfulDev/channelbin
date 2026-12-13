@@ -98,17 +98,22 @@ class PageChromeTests(_PageTestCase):
 class NativePickerSchemeTests(unittest.TestCase):
     """dev/docs/BUGS.md 2026-11-01: the rail's Time of day boxes drew their clock icon black
     on the dark field, because only datetime-local had an unscoped `color-scheme: dark`. Every
-    native date/time picker type gets it from one unscoped rule in style.css."""
+    native date/time picker type gets it from one unscoped rule in style.css. Since themes
+    (dev/changelog/2011) the rule reads the theme's --color-scheme, which is dark by default
+    and which every theme sets."""
 
     def test_every_picker_type_is_dark_without_a_scope(self):
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                             'static', 'css', 'style.css')
         with open(path, encoding='utf-8') as fh:
             css = fh.read()
+        root = re.search(r'(?m)^:root\s*\{([^}]*)\}', css)
+        self.assertIsNotNone(root, 'no :root rule')
+        self.assertRegex(root.group(1), r'--color-scheme:\s*dark;')
         for kind in ('datetime-local', 'date', 'time'):
             rule = re.search(r'(?m)^([^{}\n]*input\[type="%s"\][^{}\n]*)\{([^}]*)\}' % kind, css)
             self.assertIsNotNone(rule, f'no unscoped rule for input[type="{kind}"]')
-            self.assertIn('color-scheme: dark', rule.group(2))
+            self.assertIn('color-scheme: var(--color-scheme)', rule.group(2))
 
 
 class ToolbarWrapsTests(unittest.TestCase):
