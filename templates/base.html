@@ -34,6 +34,10 @@
      script asking for a name that does not exist says so in the console. #}
   <meta name="icon-sprite" content="{{ url_for('static', filename=icon_sprite) }}" data-names="{{ icon_names }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  {# The person's theme (app/themes.py), before any script: the first paint is in its colors.
+     The dialog's preview rewrites this one element. Built only from colors the server's map
+     computed, never from text a person typed. #}
+  <style id="theme-css">{{ theme_css }}</style>
   <script src="{{ url_for('static', filename='js/util.js') }}"></script>
   <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='img/logo/channelbin-favicon/apple-touch-icon.png') }}">
   <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='img/logo/channelbin-favicon/favicon-32x32.png') }}">
@@ -169,7 +173,7 @@
      count appliers write. Nothing of it is in the document until it is opened. #}
   <template id="more-nav">
     {{ nav_groups(true) }}
-    <div class="more-foot"><span>ChannelBin v{{ app_version }}</span>{{ logout_form('nav-link more-logout') }}</div>
+    <div class="more-foot"><span>ChannelBin v{{ app_version }}</span><button type="button" class="nav-link more-theme" data-theme-open>{{ icon('theme', 'nav-i') }}<span class="nav-t">Theme</span></button>{{ logout_form('nav-link more-logout') }}</div>
   </template>
   <div class="pop-panel" role="dialog" hidden></div>
 
@@ -181,6 +185,8 @@
       <nav class="side-nav" aria-label="Main menu">{{ nav_groups() }}</nav>
       <div class="side-foot">
         <span class="nav-t side-ver">v{{ app_version }}</span>
+        <button class="btn btn-icon" type="button" data-theme-open aria-label="Theme"
+                data-tip="Theme: the colors ChannelBin is drawn in">{{ icon('theme') }}<span class="nav-t">Theme</span></button>
         {{ logout_form('btn btn-icon side-logout') }}
         <button class="btn btn-icon navcollapse" type="button"
                 aria-label="{% if nav_min %}Expand the main menu{% else %}Collapse the main menu{% endif %}"
@@ -264,6 +270,7 @@
      window.__applyAlerts, __applyIndicators and __applyStats, so it loads before the
      nav-status poller below. #}
   <script src="{{ url_for('static', filename='js/nav-alerts.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
   <script>
     // The folded sidebar (design/standard.md §5.1). ONE writer for body.nav-min after the
     // first paint: the class is server-rendered from the nav_collapsed pref (or a page's

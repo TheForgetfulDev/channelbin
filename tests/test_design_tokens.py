@@ -5,8 +5,9 @@ The whole color set is one theme: a later theme replaces it whole, so a value th
 from the standard, or a fill that goes back to the retired dark ink, is a page that no
 longer changes with the others. And the colors must be on screen at the first paint - the
 backlog item this settled asked that no page ever flash the wrong colors while it loads,
-which holds as long as every color comes from one stylesheet the browser reads before it
-draws and no script applies one later.
+which holds as long as every color comes from the stylesheet, and the person's theme the
+server writes right after it (dev/changelog/2011), both read before the page draws, and no
+script applies one later.
 
   python3 -m unittest tests.test_design_tokens
 """
@@ -106,6 +107,11 @@ class FirstPaintTests(unittest.TestCase):
                 script = head.find('<script')
                 self.assertTrue(script < 0 or sheet < script, 'style.css must come first')
                 self.assertNotRegex(head, r'setProperty\(\s*[\'"]--')
+                # The person's theme (app/themes.py, dev/changelog/2011) follows the stylesheet
+                # it overrides and comes before anything runs.
+                theme = head.index('<style id="theme-css">{{ theme_css }}</style>')
+                self.assertLess(sheet, theme)
+                self.assertTrue(script < 0 or theme < script, 'the theme must be in place before any script')
 
     def test_no_script_sets_a_theme_color(self):
         offenders = []

@@ -59,6 +59,7 @@ ICONS = {
     'logout': 'logout',
     'menu-collapse': 'chevron-double-left',
     'menu-expand': 'chevron-double-right',
+    'theme': 'palette-outline',             # the theme button and its dialog (dev/changelog/2011)
     'stats': 'chart-bar',
     'bottom': 'arrow-collapse-down',
     'replace': 'swap-horizontal',

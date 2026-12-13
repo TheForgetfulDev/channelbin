@@ -6,6 +6,10 @@
   <title>Sign in - ChannelBin</title>
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  {# The person's theme (app/themes.py), before any script: the first paint is in its colors.
+     The dialog's preview rewrites this one element. Built only from colors the server's map
+     computed, never from text a person typed. #}
+  <style id="theme-css">{{ theme_css }}</style>
   <script src="{{ url_for('static', filename='js/util.js') }}"></script>
   <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='img/logo/channelbin-favicon/apple-touch-icon.png') }}">
   <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='img/logo/channelbin-favicon/favicon-32x32.png') }}">

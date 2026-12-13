@@ -74,6 +74,16 @@ function isPhone() {
   return MOBILE_MQ.matches;
 }
 
+// Whether the device is set to light: what the System theme follows (app/themes.py writes
+// ChannelBin Light inside the same media query, so the page itself never needs this). Words
+// only - the theme dialog's "your device is set to light now" - never a color.
+var LIGHT_SCHEME_MQ = window.matchMedia  // eslint-disable-line no-var
+  ? window.matchMedia('(prefers-color-scheme: light)')
+  : { media: '(prefers-color-scheme: light)', matches: false, addEventListener() {}, removeEventListener() {} };
+function deviceIsLight() {
+  return LIGHT_SCHEME_MQ.matches;
+}
+
 // A page's boot block: `<script type="application/json" id="...">` rendered by the server,
 // read once. `fallback` is what a missing or unparseable block answers with (null, or `{}`
 // for a page that spreads it); a block that is present but will not parse is said out loud,
