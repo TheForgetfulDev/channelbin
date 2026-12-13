@@ -5,6 +5,71 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.60.0 - 2026-12-13
+
+The first part of a new look for ChannelBin. The redesign is a work in progress: this release
+brings a new frame around every page, a new Home and a first set of rebuilt pages, while every
+other page wears the new colors over its old layout until a later release reaches it. Expect
+more pages to change, and some of what is here to be adjusted, as the rest arrives. Also
+themes, a week's warning before an IPTV subscription ends, and a Matches by provider card on
+the Sports pages.
+
+**Added**
+
+- Themes. The theme button at the foot of the sidebar (Theme under More on a phone) picks how
+  ChannelBin looks: System, the default, which is ChannelBin Dark while the device is set to
+  dark and ChannelBin Light while it is set to light; either of those outright; one of 13
+  base16 themes; an accent color over any of them; seven colors of your own; or any base16
+  scheme pasted in as YAML. Every page, the sign-in page included, is drawn in the theme from
+  its first paint.
+- An account within 7 days of the end date its Xtream provider reports is marked on the
+  Accounts list, gets a notice on its page and on Home, and raises an alert that clears itself
+  when a renewal moves the date. The mark turns red once the subscription has ended. An account
+  that uses another account's login is warned with it.
+- The Sports page and each league's page have a Matches by provider card: for each IPTV
+  provider, how many of the listed events its accounts found and on how many channels, broken
+  down by the guide each listing came from.
+- Sports matching reads a listing titled with the league alone, such as "NHL Hockey", whose
+  description's first line names the two teams.
+- A channel group's channel list, and a game's, shows 100 channels at a time with Prev and Next
+  and a page size (50, 100, 250, 500 or All) shared by every group.
+- The Hide Channels Add rule picker leaves off categories an enabled rule already hides and
+  says how many, and Edit as pattern turns a pick into a wildcard before saving. The Grouped
+  view has its own sort for the groups.
+
+**Changed**
+
+- The redesign, still in progress: every page wears the new navy look, with solid status
+  chips, larger card headings, rounder corners and restyled buttons, switches, menus, dialogs
+  and tabs. Every page has the same header, and About is a button in it that opens a dialog.
+- A new frame around every page: a sidebar in four groups (Watch, Library, Output and Admin), a
+  sticky top bar that names where you are and holds the bell and the activity chips, and on a
+  phone a tab bar along the bottom (Home, Guide, Search, Sports, Accounts, More). The bell
+  replaces the alert banner above every page. Pages stop at 1680 pixels wide unless wide mode
+  is on.
+- The Dashboard is now Home, rebuilt: four big numbers, Watching now, the recordings in
+  progress, a Timeline that draws health checks and long jobs as bars under the recordings,
+  each account, the next health check and about how long it runs, and the last 14 days.
+  Customize this page keeps one layout for a desktop and another for a phone.
+- Rebuilt in the new look: Recordings, a band a day with cards on a phone; Channel groups, a
+  row a group that opens its page, with the TV Guide's own health check moved to a button on
+  the TV Guide; a group's page, as Channels, What's on, Activity and Settings tabs, its
+  settings saved as they change; the Sports page, now every followed league's events this week,
+  and each league's page, with its logo, a list of leagues down the side and five tabs; and
+  IPTV Output, as Overview, Logins, Channels, Picture-in-picture, Activity and Settings tabs,
+  its Channels tab and each category's page included.
+- Readiness, Jobs, Logs and Maintenance are the four tabs of one System page.
+- Search: the filters open in a side panel, a Sort button names and changes the order, every
+  row leads with its channel's logo instead of a letter, and a row's badges are small marks
+  after its name.
+- Dialogs open wider by default.
+
+**Fixed**
+
+- Moving an IPTV output play by hand from Watching now was refused whenever the next channel
+  down was on an account with no free connection, even when channels further down were on free
+  accounts, and a "Hide it everywhere" answer given with the move was lost.
+
 ## 0.59.0 - 2026-12-09
 
 Automatic health checks for a league and its teams, long deletes and saves that show they are
