@@ -40,6 +40,10 @@
   --logo-tile: #e9eef7;    /* the light tile under a channel or league logo */
   --on-logo-tile: #23304a; /* a sport's icon on that tile, in a league mark with no badge */
   --tooltip-bg: #050a14;   /* a tooltip and a toast */
+  /* Dark or light: what a date or time field's native picker is drawn as. Every theme sets it
+     (app/themes.py); it is not the page's own color-scheme, so navy's scrollbars and menus stay
+     as they are. */
+  --color-scheme: dark;
   /* Accent and status. Each status has four shades: the bare color for an edge, a dot, a
      bar or a word on a card; -soft, a tint behind a word of that color; -solid, a fill
      under white text (--on-solid); -text, the light version for a sentence on its own
@@ -324,7 +328,7 @@ label { display: block; font-size: var(--fs-md); font-weight: 600; margin-bottom
 .tz-label { font-size: var(--fs-xs); font-weight: normal; color: var(--text-muted); }
 /* Every native date/time picker, not only the ones a page remembered to scope: an unscoped
    time box drew its clock icon black on the dark field (the search page's Time of day). */
-input[type="datetime-local"], input[type="date"], input[type="time"] { color-scheme: dark; }
+input[type="datetime-local"], input[type="date"], input[type="time"] { color-scheme: var(--color-scheme); }
 textarea.form-control { resize: vertical; }
 
 /* ── Empty state ───────────────────────────────────────────────────── */
@@ -936,7 +940,7 @@ a.pop-row:hover .pop-t, .pop-main:hover .pop-t { color: var(--accent-hover); }
 .more-sheet .nav-link.nav-gs { margin-bottom: 6px; }
 .more-foot { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border-soft); color: var(--text-faint); font-size: var(--fs-sm); }
 .more-foot > span { flex: 1; }
-.more-foot .more-logout { width: auto; }
+.more-foot .more-logout, .more-foot .more-theme { width: auto; }
 /* A phone held sideways: the two bars take too much of a 390px-tall screen, so they shrink
    and each tab's name goes beside its icon (design/standard.md §3.6). The bars themselves
    show at ≤960 (the phone block below); this only resizes them. */
@@ -2409,7 +2413,7 @@ body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
 .set-block.hi .frow { background: var(--accent-soft); transition: background 1.2s; }
 .setlist .frow.sub { padding-left: 34px; }
 .setlist .fr-ctl select, .setlist .fr-ctl input[type=datetime-local] { width: 100%; }
-.setlist .fr-ctl input[type=datetime-local] { color-scheme: dark; font-family: var(--font-mono); }
+.setlist .fr-ctl input[type=datetime-local] { color-scheme: var(--color-scheme); font-family: var(--font-mono); }
 .set-foot { padding: 11px 18px; border-top: 1px solid var(--border-soft); font-size: var(--fs-sm); color: var(--text-faint); margin: 0; }
 /* Two neutral badges in the label line (DESIGN.md 15.9, dev/changelog/1007): where else a
    value can be set (a link to that page), and the gate that means nothing reads it right now.
@@ -2430,7 +2434,7 @@ body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
 .frow[data-changed] .fr-changed { display: inline-flex; }
 .fr-ctl input[type=text], .fr-ctl input[type=number], .fr-ctl input[type=time], .fr-ctl select {
   background: var(--bg2); font: inherit; font-size: var(--fs-md); padding: 6px 10px; width: 100%; min-width: 0; }
-.fr-ctl input[type=time] { color-scheme: dark; }
+.fr-ctl input[type=time] { color-scheme: var(--color-scheme); }
 .fr-ctl input[readonly] { background: var(--bg1); color: var(--text-muted); cursor: default; }
 .fr-ctl textarea { background: var(--bg2); font-family: var(--font-mono); font-size: var(--fs-sm); padding: 6px 10px;
   width: 100%; resize: vertical; }
@@ -3062,7 +3066,7 @@ th.gd-c-part { text-align: center; }
 .pm-tpl-cleanup { margin-top: 2px; }
 .pm-tpl-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .gd-field-ctl input[type="file"] { padding: 4px 6px; }
-.gd-field-ctl input[type=datetime-local], .gd-field-ctl input[type=time] { font-family: var(--font-mono); color-scheme: dark; }
+.gd-field-ctl input[type=datetime-local], .gd-field-ctl input[type=time] { font-family: var(--font-mono); color-scheme: var(--color-scheme); }
 /* The schedule picker is the shared recur_schedule_fields macro moved in, so it keeps
    its own form-group layout rather than the two-column field anatomy around it. */
 #gd-sched-fields { display: block; }
@@ -5605,3 +5609,67 @@ button.rec-thumb { cursor: zoom-in; font: inherit; }
 .grp-when .icon { flex: none; }
 .grp-cover { white-space: nowrap; font-size: var(--fs-sm); color: var(--text-muted); }
 .grp-cover:hover { color: var(--accent-hover); }
+
+/* ── Themes (design/standard.md 4.28 to 4.30, static/js/theme.js, dev/changelog/2011) ──
+   The theme dialog's parts, on the tokens only, so every theme re-colors them too. A theme
+   card's small picture is drawn with inline colors, because it is the theme the card shows,
+   and its inner card and chips carry radii of their own (6, 3 and 4px): it is a card drawn at
+   a quarter of its size, not a control. */
+.th-dlg { display: flex; flex-direction: column; gap: 18px; }
+.th-dlg h3 { font-size: var(--fs-lg); font-weight: 600; margin: 0 0 4px; }
+.th-dlg .page-intro { margin: 0 0 10px; }
+.th-dlg .sec-head { margin: 16px 2px 8px; }
+/* The theme card (4.28). */
+.th-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 10px; }
+.th-grid.th-top { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.th-top .th-prev { height: 84px; }
+.th-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; padding: 8px;
+  text-align: left; cursor: pointer; font: inherit; color: var(--text); background: var(--bg2);
+  border: 1px solid var(--border-soft); border-radius: var(--radius-sm); }
+.th-card:hover { background: var(--bg3); }
+.th-card.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.th-prev { position: relative; display: block; width: 100%; height: 66px; border-radius: var(--radius-sm); overflow: hidden;
+  margin-bottom: 4px; box-shadow: inset 0 0 0 1px var(--border); }
+.th-layer { position: absolute; inset: 0; }
+/* System's picture: ChannelBin Light across ChannelBin Dark's far corner. */
+.th-layer.th-lit { clip-path: polygon(58% 0, 100% 0, 100% 100%, 34% 100%); }
+.th-pside { position: absolute; left: 0; top: 0; bottom: 0; width: 20%; }
+.th-pcard { position: absolute; left: 28%; right: 8%; top: 10px; bottom: 9px; border: 1px solid; border-radius: 6px;
+  padding: 7px 8px; display: flex; flex-direction: column; gap: 5px; }
+.th-pcard b { display: block; height: 5px; border-radius: 3px; width: 72%; }
+.th-pcard b + b { width: 48%; opacity: .9; }
+.th-pchips { display: flex; gap: 4px; margin-top: auto; }
+.th-pchips i { display: block; width: 16px; height: 7px; border-radius: 4px; }
+.th-name { display: flex; align-items: center; gap: 6px; width: 100%; font-weight: 650; }
+.th-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.th-on { color: var(--accent); width: 16px; height: 16px; flex: none; }
+.th-meta { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted);
+  font-size: var(--fs-sm); margin-bottom: 4px; }
+/* The swatch row (4.29): a color's choices, the default as words first and any color last. */
+.swatch-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.swatch { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; margin: 0; cursor: pointer;
+  font: inherit; font-size: var(--fs-md); font-weight: 400; color: var(--text); background: var(--bg2);
+  border: 1px solid var(--border-soft); border-radius: 999px; }
+.swatch i { display: block; width: 18px; height: 18px; border-radius: 999px; }
+.swatch-dot { width: 34px; padding: 0; justify-content: center; }
+.swatch.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.swatch-any input { width: 26px; height: 22px; padding: 0; border: 0; background: none; cursor: pointer; }
+/* The color field row (4.30) is a Settings list row (.frow) with a color picker for its control. */
+.fr-ctl input[type=color] { width: 44px; height: 30px; padding: 0; border: 1px solid var(--border);
+  border-radius: var(--radius-sm); background: none; cursor: pointer; }
+.th-own { border: 1px solid var(--border-soft); border-radius: var(--radius-sm); overflow: hidden; background: var(--bg2); }
+.th-own-acts { margin-top: 8px; }
+.th-add > summary { cursor: pointer; font-size: var(--fs-md); font-weight: 600; color: var(--accent-hover); margin-bottom: 8px; }
+.th-add textarea { width: 100%; font-family: var(--font-mono); font-size: var(--fs-sm); }
+.th-add-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.th-add-msg { color: var(--ok-text); font-size: var(--fs-md); }
+.th-add-msg.err { color: var(--bad-text); }
+@media (max-width: 960px) {
+  .th-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  /* Three across still on a phone; the names may take two lines there. */
+  .th-grid.th-top { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .th-top .th-card { padding: 6px; }
+  .th-top .th-prev { height: 60px; }
+  .th-top .th-name > span { white-space: normal; line-height: 1.25; }
+  .th-top .th-meta { white-space: normal; }
+}

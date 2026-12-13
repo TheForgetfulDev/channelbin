@@ -1291,9 +1291,11 @@
   top: 0;
   bottom: 0;
   width: 8px;  /* keep in sync with CUT_WIDTH_PX in guide.js */
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='24'%3E%3Cpolyline points='6,0 2,6 6,12 2,18 6,24' fill='none' stroke='%2358a6ff' stroke-opacity='0.85' stroke-width='1.5'/%3E%3C/svg%3E");
-  background-repeat: repeat-y;
-  background-size: 8px 24px;
+  /* The zigzag is a mask and its color the midnight line's token, so a theme reaches it: a
+     color written inside a data-URI SVG is one no token can (dev/changelog/2011). */
+  background: rgba(var(--accent-rgb), 0.85);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='24'%3E%3Cpolyline points='6,0 2,6 6,12 2,18 6,24' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") repeat-y 0 0 / 8px 24px;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='24'%3E%3Cpolyline points='6,0 2,6 6,12 2,18 6,24' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") repeat-y 0 0 / 8px 24px;
   z-index: 7;
   pointer-events: none;
 }

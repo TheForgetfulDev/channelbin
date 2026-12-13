@@ -470,6 +470,10 @@ def create_app(config_overrides=None, start_scheduler=True):
             return bool(value) if value is not None else None
         nav_collapsed = _bool_pref('nav_collapsed')
         wide_mode = bool(_bool_pref('wide_mode'))
+        # The person's theme, written into <head> right after style.css so the first paint is
+        # already in its colors (app/themes.py). One primary-key read; the CSS is cached.
+        from . import themes as _themes
+        theme_css = _themes.css_for(_themes.stored_choice())
         return {
             'app_version': __version__,
             'restart_needed': is_restart_needed(),
@@ -492,6 +496,7 @@ def create_app(config_overrides=None, start_scheduler=True):
             'nav_stats': nav_stats,
             'nav_collapsed': nav_collapsed,
             'wide_mode': wide_mode,
+            'theme_css': theme_css,
             # From current_app.config, not a DB query - no per-request I/O added.
             'auth_enabled': bool((current_app.config.get('AUTH') or {}).get('enabled')),
         }

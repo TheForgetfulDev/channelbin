@@ -55,9 +55,12 @@ class LoginPageConformanceTests(unittest.TestCase):
 
     def test_uses_only_tokens_and_shared_components(self):
         """No page-local color literal - style.css tokens only (CLAUDE.md UI components
-        and tokens rule)."""
-        self.assertNotIn('#fff', self.html.lower())
-        self.assertNotIn('rgb(', self.html.lower())
+        and tokens rule). The person's theme, which the server writes as token values in its
+        own <style id="theme-css"> (dev/changelog/2011), is the tokens, not a page literal."""
+        import re
+        page = re.sub(r'<style id="theme-css">.*?</style>', '', self.html, flags=re.S).lower()
+        self.assertNotIn('#fff', page)
+        self.assertNotIn('rgb(', page)
 
     def test_wrong_password_shows_generic_error_inline(self):
         import re
