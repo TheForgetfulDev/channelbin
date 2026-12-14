@@ -897,6 +897,15 @@ async function restyleScenario() {
     .map((el) => el.textContent.trim()) : null;
   obs.account_pill_tips = a ? Array.from(a.querySelectorAll('a[href*="/accounts/"]'))
     .map((el) => el.getAttribute('data-tip')) : null;
+  const acctMore = a ? Array.from(a.querySelectorAll('.acell .cs-mark-more'))
+    .find((el) => (el.getAttribute('aria-label') || '').includes('more account')) : null;
+  obs.account_more_text = acctMore ? acctMore.textContent.trim() : '';
+  obs.account_more_tip = acctMore ? acctMore.getAttribute('data-tip') : '';
+  const pcard = boot({ rows: base, width: 375 });
+  await pcard.settle();
+  const pc = pcard.$(`#ch-list .ccard[data-id="${r0.id}"]`);
+  obs.card_account_pills = pc ? Array.from(pc.querySelectorAll('a[href*="/accounts/"]'))
+    .map((el) => el.textContent.trim()) : null;
   // Found under another account's name: the mark says which. A page of its own, so the
   // Category column it turns on is not on the page the Sort menu is read from below.
   const hit = JSON.parse(JSON.stringify(base));
