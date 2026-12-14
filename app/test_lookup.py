@@ -20,6 +20,7 @@ from sqlalchemy import func
 
 from . import db
 from .database import Channel, ChannelTest, SCOPE_STREAM, TEST_STATUS_COMPLETED
+from .duplicate_streams import own_key
 
 
 # Sentinel for latest_tests_by_channel: latest test regardless of job -
@@ -219,7 +220,7 @@ def one_per_stream(tests_by_channel, stream_keys, channel_ids=None) -> list:
     for cid, t in tests_by_channel.items():
         if t is None or (channel_ids is not None and cid not in channel_ids):
             continue
-        key = stream_keys.get(cid, cid)
+        key = stream_keys.get(cid, own_key(cid))
         if key not in best or t.id > best[key].id:
             best[key] = t
     return list(best.values())
@@ -227,4 +228,4 @@ def one_per_stream(tests_by_channel, stream_keys, channel_ids=None) -> list:
 
 def stream_total(channel_ids, stream_keys) -> int:
     """How many provider streams `channel_ids` are. Pure."""
-    return len({stream_keys.get(cid, cid) for cid in channel_ids})
+    return len({stream_keys.get(cid, own_key(cid)) for cid in channel_ids})

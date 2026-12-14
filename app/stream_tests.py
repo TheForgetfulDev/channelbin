@@ -55,11 +55,11 @@ def fold(channels) -> list:
     """`channels` (a check's targets, in the order a run takes them) as a list of lists: the
     rows of one provider stream together, each stream at the place of its first row. A
     channel in no cluster is a list of one. One query."""
-    from .duplicate_streams import stream_keys
+    from .duplicate_streams import own_key, stream_keys
     keys = stream_keys(ch.id for ch in channels)
     by_stream: dict = {}
     for ch in channels:
-        by_stream.setdefault(keys.get(ch.id, ch.id), []).append(ch)
+        by_stream.setdefault(keys.get(ch.id, own_key(ch.id)), []).append(ch)
     return list(by_stream.values())
 
 

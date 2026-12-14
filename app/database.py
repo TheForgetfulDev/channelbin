@@ -2369,6 +2369,49 @@ class Provider(db.Model):
                            onupdate=datetime.utcnow)
 
 
+class ProviderChannel(db.Model):
+    """One stream, stored with an id that never changes (DESIGN-provider-lineups.md 3.2,
+    dev/changelog/2029). It is the duplicate fold given a stable name: the channel rows that
+    share a fold key are its carriers and name it in `Channel.provider_channel_id`.
+
+    A derived table with one writer, app/provider_channels.py, run inside
+    duplicate_streams.recompute(). Never written by a route, a sync or a person.
+
+    * `key_kind` 'id': an account on a provider and an id in the URL. The stream IS
+      (`provider_id`, `stream_key`), which the partial unique index holds to one row.
+    * `key_kind` 'url': everything else. `provider_id` and `stream_key` are NULL and the
+      stream is known by the rows that name it, since a host roll rewrites the URL itself.
+    * `merged_into_id`: this channel became part of another (a provider join, or two URLs
+      that became one). Kept only while something points at it; every reader of an id
+      follows the link through provider_channels.resolve().
+    * `lead_channel_id`: the carrier the fold keeps (`is_duplicate_loser` false), NULL with
+      no carrier. `carried`: some carrier is still in its account's feed.
+    * `last_carried_at`: when `carried` last changed, or the row's creation.
+    """
+    __tablename__ = 'provider_channels'
+    __table_args__ = (
+        # Partial, so it holds no NULL: a URL-keyed stream has no key to be unique on.
+        db.Index('uq_provider_channels_key', 'provider_id', 'stream_key', unique=True,
+                 sqlite_where=db.text("key_kind = 'id'")),
+        db.Index('ix_provider_channels_lead', 'lead_channel_id'),
+        db.Index('ix_provider_channels_merged', 'merged_into_id',
+                 sqlite_where=db.text('merged_into_id IS NOT NULL')),
+        # AUTOINCREMENT: an id is never issued to a second stream, whatever was deleted.
+        {'sqlite_autoincrement': True},
+    )
+
+    id              = db.Column(db.Integer, primary_key=True)
+    provider_id     = db.Column(db.Integer)
+    key_kind        = db.Column(db.String(8), nullable=False)
+    stream_key      = db.Column(db.Text)
+    merged_into_id  = db.Column(db.Integer)
+    lead_channel_id = db.Column(db.Integer)
+    carried         = db.Column(db.Boolean, nullable=False, default=False,
+                                server_default=db.text('0'))
+    first_seen_at   = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    last_carried_at = db.Column(db.DateTime)
+
+
 class AccountHost(db.Model):
     """One of the host names an account's reseller handed out for the same server, listed
     by the user on the account page (app/account_links.py). Exactly one is active while the
@@ -2816,6 +2859,10 @@ class Channel(db.Model):
     duplicate_cluster_id = db.Column(db.Integer)
     is_duplicate_loser   = db.Column(db.Boolean, nullable=False, default=False,
                                      server_default=db.text('0'))
+    # Which provider channel this row carries (ProviderChannel). Written only by
+    # app/provider_channels.py in the fold's recompute; NULL only on a row a sync inserted
+    # and the recompute has not reached yet (dev/changelog/2029).
+    provider_channel_id  = db.Column(db.Integer)
 
     @hybrid_property
     def is_duplicate_stream(self):
@@ -3013,6 +3060,7 @@ class Channel(db.Model):
         # is why migration 45 dropped them (dev/changelog/781).
         db.Index('ix_channels_in_guide', 'in_guide'),
         db.Index('ix_channels_duplicate_cluster_id', 'duplicate_cluster_id'),
+        db.Index('ix_channels_provider_channel_id', 'provider_channel_id'),
         # Partial, over the rare value only: the few hundred rows of streams somebody has
         # observed, which duplicate_streams.recompute() reads around its whole-table write.
         db.Index('ix_channels_stream_observed', 'id', sqlite_where=db.text('stream_observed')),

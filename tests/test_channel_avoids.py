@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry  # noqa: E402
+from tests.support.seed import one_stream  # noqa: E402
 
 from app import channel_avoids, db, sports_data, sports_match  # noqa: E402
 from app.database import (  # noqa: E402
@@ -71,7 +72,7 @@ class Rig:
         self.n += 1
         ch = make_channel(account or self.acc1, name=name or f'Local {self.n}', **kw)
         if cluster is not None:
-            ch.duplicate_cluster_id = cluster
+            one_stream(ch, cluster=cluster)
         db.session.flush()
         return ch
 
@@ -79,7 +80,7 @@ class Rig:
         """One provider stream on both accounts: two rows in one cluster."""
         a = self.channel(name, self.acc1)
         b = self.channel(name, self.acc2)
-        a.duplicate_cluster_id = b.duplicate_cluster_id = a.id
+        one_stream(a, b)
         db.session.flush()
         return a, b
 
@@ -235,7 +236,7 @@ class MatcherTests(Case):
         a = self.rig.channel('TSN 2', self.rig.acc1)
         (ans,) = self.keep([a.id], channel_avoids.AVOID_GAME)
         late = self.rig.channel('TSN 2', self.rig.acc2)
-        a.duplicate_cluster_id = late.duplicate_cluster_id = a.id
+        one_stream(a, late)
         make_epg_entry(late, title=TITLE, sub_title=SUB, start_time=self.rig.start, duration_minutes=180)
         db.session.commit()
         self.run_match()
@@ -467,7 +468,7 @@ class TeardownTests(Case):
         from app.routes import accounts as routes
         low = self.rig.channel('Twin low', self.rig.acc1)
         high = self.rig.channel('Twin high', self.rig.acc1)
-        low.duplicate_cluster_id = high.duplicate_cluster_id = low.id
+        one_stream(low, high)
         db.session.commit()
         self.keep([high.id], channel_avoids.AVOID_GAME)
         with mock.patch.object(routes, '_DELETE_CHUNK_SIZE', 1):

@@ -397,7 +397,7 @@ class FailureTests(_LiveCase):
         self.assertIn('tried once more on another account', detail)
         [obs] = self.scored(self.a)
         self.assertEqual(obs['scope'], SCOPE_UNCONFIRMED)
-        self.assertEqual(len(self.state.unconfirmed_left[self.a.duplicate_cluster_id]), 1)
+        self.assertEqual(len(self.state.unconfirmed_left[duplicate_streams.row_key(self.a)]), 1)
 
     def test_the_copy_failing_the_same_way_means_the_stream_is_dead_and_no_third_is_tried(self):
         rid = self.recording()
@@ -411,7 +411,7 @@ class FailureTests(_LiveCase):
         [obs] = self.scored(self.a)
         self.assertEqual(obs['scope'], SCOPE_STREAM,
                          'the first failure stayed unconfirmed after a second account agreed')
-        self.assertIn(self.a.duplicate_cluster_id, self.state.dead_stream_keys)
+        self.assertIn(duplicate_streams.row_key(self.a), self.state.dead_stream_keys)
         [note] = self.notes(rid)
         self.assertIn('the stream itself is down', note.detail)
         self.assertEqual(json.loads(note.extra_data)['answer'], SCOPE_STREAM)

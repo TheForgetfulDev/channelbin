@@ -98,6 +98,7 @@ RESET = {
 # entry names a live resource: clearing the registry would orphan the thread, child
 # process or queue it tracks, which is worse than the leak it would prevent.
 ALLOWED = {
+    ('app/provider_channels.py', '_pointers'): 'a registry filled once at import by the modules that store a provider channel id; clearing it would let the fold delete channels still pointed at (dev/changelog/2029)',
     ('app/scheduler.py', '_game_sweep_busy'): 'set only while a game check sweep thread runs; that thread clears it in its own finally (dev/changelog/1806)',
     ('app/accounts.py', '_sync_threads'): 'a running sync thread deregisters itself in its own finally',
     ('app/accounts.py', '_sync_stop_events'): 'paired with _sync_threads; clearing loses the only handle that can stop a live sync',

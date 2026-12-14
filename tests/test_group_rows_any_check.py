@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_group  # noqa: E402
+from tests.support.seed import one_stream  # noqa: E402
 from app import db  # noqa: E402
 from app.database import ChannelTest, SCOPE_STREAM  # noqa: E402
 from app.routes.channel_groups import group_detail_rows  # noqa: E402
@@ -116,8 +117,7 @@ class RowsReadAnyCheckTests(unittest.TestCase):
         copy of the same stream tested at stream scope answers for this row."""
         other_acct = make_account(name='Second account')
         copy = make_channel(other_acct, name='Sharks feed (copy)')
-        self.ch.duplicate_cluster_id = self.ch.id
-        copy.duplicate_cluster_id = self.ch.id
+        one_stream(self.ch, copy)
         db.session.commit()
         self._test(channel=copy, scope=SCOPE_STREAM)
         row = self._row()

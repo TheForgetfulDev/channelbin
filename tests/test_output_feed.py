@@ -36,6 +36,7 @@ from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import add_login  # noqa: E402
 from tests.support.seed import (make_account, make_channel,  # noqa: E402
                                 make_epg_entry, make_group, make_guide_match, make_recording)
+from tests.support.seed import one_stream  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
 import app.output_feed as feed  # noqa: E402
@@ -1223,8 +1224,7 @@ class PlainChannelCopyPickTests(_FeedCase):
         self.copy = make_channel(self.second, name='HBO')
         self.copy3 = make_channel(self.third, name='HBO')
         self.copy.health_score, self.copy3.health_score = 80.0, 60.0
-        for c in (self.ch, self.copy, self.copy3):
-            c.duplicate_cluster_id = self.ch.id
+        one_stream(self.ch, self.copy, self.copy3)
         db.session.commit()
         self.feed_id = feed.feed_id_for_channel(self.ch.id)
 
@@ -1343,7 +1343,7 @@ class PlainChannelCopyRedirectTests(_FeedCase):
         second = make_account('Second', max_connections=1)
         ch = make_channel(self.account, name='HBO', in_guide=True)
         copy = make_channel(second, name='HBO')
-        ch.duplicate_cluster_id = copy.duplicate_cluster_id = ch.id
+        one_stream(ch, copy)
         db.session.commit()
         url = f'/live/{USER}/{PASS}/{feed.feed_id_for_channel(ch.id)}.ts'
         self.assertEqual(self.client.get(url).headers['Location'], ch.stream_url)
@@ -1685,7 +1685,7 @@ class PlainChannelCopyRelayTests(_Relay):
         ch = self._clip_channel('HBO', clip='a.ts')
         copy = self._clip_channel('HBO', clip='b.ts', account=second)
         ch.in_guide = True
-        ch.duplicate_cluster_id = copy.duplicate_cluster_id = ch.id
+        one_stream(ch, copy)
         db.session.commit()
         return second, ch, copy
 
@@ -1725,7 +1725,7 @@ class PlainChannelCopyRelayTests(_Relay):
         second, ch, copy = self._pair()
         third = make_account('Third', max_connections=1)
         copy3 = self._clip_channel('HBO', clip='b.ts', account=third)
-        copy3.duplicate_cluster_id = ch.id
+        one_stream(ch, copy3)
         db.session.commit()
         resp = self._play(feed.feed_id_for_channel(ch.id))
         self._read(resp, 1)
@@ -2159,8 +2159,7 @@ class FailoverChoiceTests(_Relay):
     2026-11-30 @ 04:22:14 PM)."""
 
     def _dupes(self, *members):
-        for m in members:
-            m.duplicate_cluster_id = members[0].id
+        one_stream(*members)
         db.session.commit()
 
     def test_a_dead_streams_other_copy_is_tried_last(self):
@@ -2307,8 +2306,7 @@ class RelayCopyCapTests(_Relay):
     REFUSED = 'HTTP error 403 Forbidden'
 
     def _dupes(self, *members):
-        for m in members:
-            m.duplicate_cluster_id = members[0].id
+        one_stream(*members)
         db.session.commit()
 
     def _accounts(self, *names):
@@ -3124,8 +3122,7 @@ class HandMoveTests(_Relay):
         a_copy = self._clip_channel('Feed a', clip='a.ts', account=third)
         a_marked = self._clip_channel('Feed a', clip='a.ts', account=fourth)
         a_marked.manual_health_adjustment = -100
-        for c in (a, a_copy, a_marked):
-            c.duplicate_cluster_id = a.id
+        one_stream(a, a_copy, a_marked)
         db.session.commit()
         resp = self._play(feed.feed_id_for_group(group.id))
         self._read(resp, 1)
@@ -3154,8 +3151,7 @@ class HandMoveTests(_Relay):
         copy3 = self._clip_channel('HBO', clip='b.ts', account=third)
         copy.health_score, copy3.health_score = 80.0, 60.0
         ch.in_guide = True
-        for c in (ch, copy, copy3):
-            c.duplicate_cluster_id = ch.id
+        one_stream(ch, copy, copy3)
         db.session.commit()
         return ch, copy, copy3, second
 
@@ -3210,7 +3206,7 @@ class HandMoveTests(_Relay):
         a_copy = self._clip_channel('Feed a', clip='a.ts', account=other)
         c = self._clip_channel('Feed c', clip='b.ts', account=third)
         a.health_score, a_copy.health_score, c.health_score = 90.0, 80.0, 30.0
-        a.duplicate_cluster_id = a_copy.duplicate_cluster_id = a.id
+        one_stream(a, a_copy)
         group = make_group('Game feeds', members=[a, a_copy, c])
         db.session.commit()
         resp = self._play(feed.feed_id_for_group(group.id))
@@ -3289,7 +3285,7 @@ class HandMoveTests(_Relay):
         _other, a, b, group = self._group()
         third = make_account('Third', max_connections=1)
         a_copy = self._clip_channel('Feed a', clip='a.ts', account=third)
-        a.duplicate_cluster_id = a_copy.duplicate_cluster_id = a.id
+        one_stream(a, a_copy)
         db.session.commit()
         resp = self._play(feed.feed_id_for_group(group.id))
         self._read(resp, 1)
@@ -4035,7 +4031,7 @@ class ChannelChangeTakeOverTests(_Relay):
         ch, ch2 = self._two_channels(same_account=True)
         other = make_account('Other', max_connections=1)
         copy = self._clip_channel('Second', account=other)
-        ch2.duplicate_cluster_id = copy.duplicate_cluster_id = ch2.id
+        one_stream(ch2, copy)
         db.session.commit()
         self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
         old = self._session()
@@ -4050,7 +4046,7 @@ class ChannelChangeTakeOverTests(_Relay):
         ch, ch2 = self._two_channels(same_account=True)
         other = make_account('Other', max_connections=1)
         copy = self._clip_channel('Second', account=other)
-        ch2.duplicate_cluster_id = copy.duplicate_cluster_id = ch2.id
+        one_stream(ch2, copy)
         db.session.commit()
         self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
         self._play_from('10.0.0.6', feed.feed_id_for_channel(ch2.id))

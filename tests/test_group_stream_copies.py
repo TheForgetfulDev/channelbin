@@ -398,7 +398,7 @@ class FailoverTests(_LiveCase):
         self.assertTrue(moved)
         self.assertEqual(rec.channel_id, self.c.id,
                          'a third account was asked about a stream two accounts found dead')
-        self.assertIn(self.a1.duplicate_cluster_id, self.state.dead_stream_keys)
+        self.assertIn(duplicate_streams.row_key(self.a1), self.state.dead_stream_keys)
         self.assertLessEqual({self.a1.id, self.a3.id}, self.state.failed_member_ids,
                              'the rows of a dead stream were not skipped together')
         [obs] = self.scored(self.a1)
@@ -437,7 +437,7 @@ class FailoverTests(_LiveCase):
         self.assertTrue(moved)
         self.assertEqual(rec.channel_id, self.c.id)
         self.assertEqual([a for a, _e in self.state.unconfirmed_left[
-            self.b1.duplicate_cluster_id]], [self.one.id])
+            duplicate_streams.row_key(self.b1)]], [self.one.id])
 
     def test_turned_off_a_group_still_moves_between_its_own_rows_of_the_stream(self):
         self.configure(use_stream_copies=False)
@@ -471,7 +471,7 @@ class FailoverTests(_LiveCase):
     def test_a_stream_dead_from_an_earlier_pass_is_a_last_resort_and_only_one_row_of_it(self):
         grp = self.group(self.a1, self.a2, self.c)
         rid = self.recording(grp, self.c)
-        self.state.dead_stream_keys.add(self.a1.duplicate_cluster_id)
+        self.state.dead_stream_keys.add(duplicate_streams.row_key(self.a1))
         moved, rec = self.feed_dies(rid, REFUSED)
         self.assertTrue(moved, 'a group with rows left gave up')
         self.assertEqual(rec.channel_id, self.a1.id)
@@ -485,7 +485,7 @@ class FailoverTests(_LiveCase):
     def test_rows_of_a_dead_stream_are_passed_over_while_another_member_is_left(self):
         grp = self.group(self.a1, self.b1, self.c)
         rid = self.recording(grp, self.c)
-        self.state.dead_stream_keys.add(self.a1.duplicate_cluster_id)
+        self.state.dead_stream_keys.add(duplicate_streams.row_key(self.a1))
         moved, rec = self.feed_dies(rid, REFUSED)
         self.assertTrue(moved)
         self.assertEqual(rec.channel_id, self.b1.id)
@@ -638,7 +638,7 @@ class ReviewedEdgeTests(_LiveCase):
         self.configure(use_stream_copies=False)
         grp = self.group(self.c, self.b1)
         rid = self.recording(grp, self.b1)
-        self.state.dead_stream_keys.add(self.c.id)
+        self.state.dead_stream_keys.add(duplicate_streams.row_key(self.c))
         self.block(self.one)
         self.assertEqual(recorder.block_move_preview(rid, {})['to'].id, self.c.id)
         moved, rec = self.feed_dies(rid, '', reason='account blocked', block_move=True)

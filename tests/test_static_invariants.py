@@ -2127,6 +2127,109 @@ class ProviderWriteBypassTests(unittest.TestCase):
             self.assertIsNone(self._PATTERN.search(line), line)
 
 
+class ProviderChannelWriteTests(unittest.TestCase):
+    """`provider_channels` and `Channel.provider_channel_id` have one writer,
+    app/provider_channels.py, and it runs only inside the duplicate fold's recompute and
+    re-rank (dev/changelog/2029).
+
+    A provider channel's id is what recordings, groups and the guide come to point at, and it
+    is derived from the fold in the fold's own transaction. A second writer is a second
+    definition of which rows are one stream, and a second caller of `assign()` is a write of
+    the table against a fold that has not been recomputed.
+
+    app/ only. Escape hatch: `# provider-channel-write-ok: <reason>`.
+    """
+
+    _MARKER = 'provider-channel-write-ok'
+    _WRITER = 'app/provider_channels.py'
+    _WRITE = re.compile(
+        r'\bprovider_channel_id\s*=(?!=)'
+        r'|\bProviderChannel\s*\('
+        r'|\bProviderChannel\.__table__'
+        r'|\b(?:update|delete|insert)\(\s*ProviderChannel\b')
+    _CALL = re.compile(r'\bprovider_channels\.(?:assign|relead)\s*\(')
+    _RAW_WRITE = re.compile(
+        r'\bSET\s+provider_channel_id\b'
+        r'|\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM)\s+provider_channels\b',
+        re.IGNORECASE)
+    _BARE_FALLBACK = re.compile(
+        r'\b(?:stream_of|streams|stream_keys|keys)\.get\(\s*([\w.]+)\s*,\s*\1\s*\)')
+
+    def _offenders(self, pattern, allowed):
+        offenders = []
+        for path in _walk(APP_DIR, '.py'):
+            rel = _rel(path)
+            if rel in allowed:
+                continue
+            source = _read(path)
+            raw_lines = source.splitlines()
+            for i, line in enumerate(_mask_comments_and_strings(source).splitlines()):
+                if pattern.search(line) and not _marked_at(raw_lines, i, self._MARKER):
+                    offenders.append(f'{rel}:{i + 1}: {raw_lines[i].strip()}')
+        return offenders
+
+    def test_the_table_and_the_column_have_one_writer(self):
+        offenders = self._offenders(self._WRITE, (self._WRITER, 'app/database.py'))
+        self.assertEqual(
+            offenders, [],
+            'provider_channels or Channel.provider_channel_id written outside '
+            'app/provider_channels.py, their one writer. Run duplicate_streams.recompute() '
+            'instead:\n' + '\n'.join(offenders))
+
+    def test_the_writer_runs_only_inside_the_fold(self):
+        offenders = self._offenders(self._CALL, (self._WRITER, 'app/duplicate_streams.py'))
+        self.assertEqual(
+            offenders, [],
+            'provider_channels.assign() / relead() called outside app/duplicate_streams.py. '
+            'They settle the table against the fold the session holds, so they run only '
+            'after the fold was written:\n' + '\n'.join(offenders))
+
+    def test_the_patterns_catch_a_write(self):
+        for line in ('ch.provider_channel_id = 4',
+                     '.values(provider_channel_id=None)',
+                     'db.session.add(ProviderChannel(key_kind=kind))',
+                     'update(ProviderChannel).where(x)',
+                     'ProviderChannel.__table__.insert()'):
+            self.assertRegex(line, self._WRITE)
+        for line in ('Channel.provider_channel_id == pc.id',
+                     'select(ProviderChannel.id)',
+                     'row.provider_channel_id is None'):
+            self.assertNotRegex(line, self._WRITE)
+        self.assertRegex('provider_channels.assign(cfg, changed)', self._CALL)
+        for line in ("text('UPDATE channels SET provider_channel_id = 1')",
+                     "'INSERT INTO provider_channels (key_kind) VALUES (1)'",
+                     "'delete from provider_channels where id = 1'"):
+            self.assertRegex(line, self._RAW_WRITE)
+        self.assertNotRegex("'CREATE TABLE IF NOT EXISTS provider_channels ('", self._RAW_WRITE)
+        self.assertRegex('stream_of.get(cid, cid)', self._BARE_FALLBACK)
+        self.assertRegex('keys.get(ch.id, ch.id)', self._BARE_FALLBACK)
+        self.assertNotRegex('stream_of.get(cid, own_key(cid))', self._BARE_FALLBACK)
+
+    def test_no_raw_sql_writes_them_either(self):
+        """The scan above masks strings, so a write spelled as SQL text is looked for in
+        the source as written. The migration runner only creates the table."""
+        offenders = []
+        for path in _walk(APP_DIR, '.py'):
+            rel = _rel(path)
+            if rel == self._WRITER:
+                continue
+            raw_lines = _read(path).splitlines()
+            for i, line in enumerate(raw_lines):
+                if self._RAW_WRITE.search(line) and not _marked_at(raw_lines, i, self._MARKER):
+                    offenders.append(f'{rel}:{i + 1}: {line.strip()}')
+        self.assertEqual(offenders, [], 'provider_channels or channels.provider_channel_id '
+                         'written in raw SQL outside app/provider_channels.py:\n'
+                         + '\n'.join(offenders))
+
+    def test_a_missed_stream_key_lookup_never_falls_back_to_the_channel_id(self):
+        """A stream key is a provider channel id, and a bare channel id is a number some
+        provider channel also has: a `{channel id: stream key}` lookup that misses falls back
+        to duplicate_streams.own_key(), or two streams can count as one."""
+        offenders = self._offenders(self._BARE_FALLBACK, ())
+        self.assertEqual(offenders, [], 'A stream-key lookup falls back to the bare channel '
+                         'id; use duplicate_streams.own_key():\n' + '\n'.join(offenders))
+
+
 class DuplicateFoldWriteTests(unittest.TestCase):
     """The duplicate fold's two columns have one writer, and a bulk write of anything the
     keep rule reads must re-rank the stored answer.

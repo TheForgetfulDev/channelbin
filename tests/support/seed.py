@@ -83,6 +83,33 @@ def make_channel(account, stream_id=None, name='Test Channel', in_guide=False, *
     return ch
 
 
+def one_stream(*channels, cluster=None):
+    """Stamp these channel rows as one provider stream, the way the duplicate fold's
+    recompute stores it: one `duplicate_cluster_id` (the first row's id, or `cluster`) and
+    one provider channel (app/provider_channels.py). For a fixture that wants two rows to be
+    copies of one stream without giving them a shared key and running the recompute. A row
+    already in a stream, or the row `cluster` names, brings its provider channel with it.
+    Sets no `is_duplicate_loser`: every row stays a kept copy unless the test says otherwise.
+    Flushes; returns the provider channel's id."""
+    from app.database import ProviderChannel
+    cluster = channels[0].id if cluster is None else cluster
+    pc_id = next((ch.provider_channel_id for ch in channels if ch.provider_channel_id), None)
+    if pc_id is None:
+        named = db.session.get(Channel, cluster)
+        pc_id = named.provider_channel_id if named is not None else None
+    if pc_id is None:
+        pc = ProviderChannel(key_kind='url', lead_channel_id=cluster, carried=True,
+                             first_seen_at=_UTC_NOW())
+        db.session.add(pc)
+        db.session.flush()
+        pc_id = pc.id
+    for ch in channels:
+        ch.duplicate_cluster_id = cluster
+        ch.provider_channel_id = pc_id
+    db.session.flush()
+    return pc_id
+
+
 def make_group(name='Test Group', members=(), in_guide=True, disabled=None,
                test_disabled=None, recording=True, **kw):
     """A ChannelGroup plus ChannelGroupMember rows for `members` (position = list order).
