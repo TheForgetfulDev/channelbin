@@ -33,14 +33,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.csrf import csrf_token  # noqa: E402
 from tests.support.search import only_hiding, show_all_query, unfolded_query  # noqa: E402
 from app import db, duplicate_streams  # noqa: E402
 from app.accounts import NORM_DISABLED, NORM_MPEGTS  # noqa: E402
 from app.channel_search import (DEFAULT_FIELDS, DIMENSIONS, FIELDS, GRAIN_CHANNELS,  # noqa: E402
                                 SORTS, STANDING_OPTIONS, VISIBLE_DIMENSIONS,
                                 visible_dimensions_for)
-from app.channel_search_rows import (KEEP_REASON_HEALTH, KEEP_REASON_ID,  # noqa: E402
-                                     KEEP_REASON_IN_GROUP, KEEP_REASON_IN_GUIDE)
 from app.database import (Channel, ChannelGroupMember, EPGEntry, Tag,  # noqa: E402
                           TagPattern)
 from app.search_index import rebuild_search_indexes  # noqa: E402
@@ -48,10 +47,9 @@ from app.search_index import rebuild_search_indexes  # noqa: E402
 #: The query fragment that leaves every standing option NOT removing rows - what a bare
 #: `standing=` used to mean before the inversion (dev/changelog/778).
 SHOW_ALL = show_all_query()
-# The default search with duplicates hidden, which was the default itself until
-# dev/changelog/1458. The fold is still one untick away and still has to be right.
-HIDE_DUPLICATES = '&'.join(f'standing={k}' for k in sorted(only_hiding(
-    'showhidden', 'showdup', 'shownotnorm')))
+#: Never-tested channels taken out and nothing else: one option that removes a row here.
+HIDE_UNTESTED = '&'.join(f'standing={k}' for k in sorted(only_hiding('showuntested')))
+HIDE_URL = '/api/channels/hide'
 
 SEARCH_URL = '/api/channels/search'
 COUNTS_URL = '/api/channels/search/counts'
@@ -268,8 +266,11 @@ class RowPayloadTests(_ApiTestCase):
             for key in ('id', 'name', 'health', 'health_band', 'airing', 'lifecycle',
                         'lifecycle_date', 'not_normalized', 'account', 'category',
                         'stream_id', 'epg_channel_id', 'stream_url', 'groups', 'tags',
-                        'dup', 'kept', 'why', 'in_guide', 'guide_via', 'notes'):
+                        'stream', 'why', 'in_guide', 'guide_via', 'notes'):
                 self.assertIn(key, row, f'{key} missing from row {row["name"]!r}')
+            # A channel row is a provider channel: no copy is "a duplicate" or "the one kept".
+            self.assertNotIn('dup', row)
+            self.assertNotIn('kept', row)
 
     def test_the_row_carries_its_logo_and_initials(self):
         """dev/docs/BUGS.md 2026-12-12 10:14: the page drew a letter in place of every logo,
@@ -430,126 +431,155 @@ class GuideViaTests(_ApiTestCase):
                             f'{row["name"]!r} matched the guide filter but explains nothing')
 
 
-class DuplicateBadgeTests(_ApiTestCase):
-    """The DUP and KEPT badges, which are the one place the payload restates a decision the
-    engine already made. If the two disagree, the list keeps one channel and the badge calls
-    a different one kept - and both look plausible on screen.
-    """
+class StreamPayloadTests(_ApiTestCase):
+    """What a channel row says about the provider channel it is (dev/changelog/2030): its
+    carriers, its other names, its categories, and whether any subscription lists it. espn2
+    and the two Sky rows are one stream, and espn2 is the copy the fold keeps."""
 
-    def get(self, query='', expect=200):
-        """This class is about the fold, so a search naming no standing set asks for it."""
-        if 'standing=' not in query:
-            query = '&'.join(x for x in (query, HIDE_DUPLICATES) if x)
-        return super().get(query, expect)
+    def test_one_stream_is_one_row_with_every_carrier_on_it(self):
+        names = [r['name'] for r in self.channel_rows(SHOW_ALL)]
+        self.assertIn('US| ESPN2 HD', names)
+        self.assertNotIn('Sky Sports Action', names)
+        self.assertNotIn('Sky Sports Action HD', names)
+        stream = self.row_named('US| ESPN2 HD')['stream']
+        self.assertEqual([c['id'] for c in stream['carriers']],
+                         [self.espn2.id, self.dup_high.id, self.dup_low.id])
+        self.assertEqual({c['account']['name'] for c in stream['carriers']}, {'Alpha'})
+        self.assertTrue(stream['carried'])
 
-    def test_the_dup_badge_carries_the_cluster_size_and_the_other_members(self):
-        row = self.row_named('US| ESPN2 HD')
-        self.assertEqual(row['dup']['count'], 3)
-        self.assertEqual(sorted(o['name'] for o in row['dup']['others']),
-                         ['Sky Sports Action', 'Sky Sports Action HD'])
-        self.assertEqual(row['dup']['others_hidden'], 0)
+    def test_the_other_names_are_listed_once_each_and_never_the_rows_own(self):
+        self.dup_low.name = 'us| espn2 hd'           # the row's own name, in another case
+        db.session.commit()
+        stream = self.row_named('US| ESPN2 HD')['stream']
+        self.assertEqual([o['name'] for o in stream['also']], ['Sky Sports Action'])
+        self.assertEqual(stream['also'][0]['account']['name'], 'Alpha')
 
-    def test_the_cluster_carries_every_member_id_for_the_drill_in(self):
-        """The badge drills in with `f.chan=` over the whole cluster, and it cannot drill in
-        by searching the stream URL instead: the payload MASKS stream URLs, so the text on
-        screen is not the text in the database. `others` is the tooltip's list and is capped
-        at DUP_TOOLTIP_MEMBERS, so `ids` is what the drill-in reads and it must be complete
-        and must include the row's own id."""
-        row = self.row_named('US| ESPN2 HD')
-        self.assertEqual(len(row['dup']['ids']), row['dup']['count'])
-        self.assertIn(row['id'], row['dup']['ids'])
-        self.assertEqual(sorted(row['dup']['ids']),
-                         sorted([self.espn2.id, self.dup_high.id, self.dup_low.id]))
+    def test_every_category_a_carrier_files_it_under_the_rows_own_first(self):
+        self.dup_low.category_name = 'Sky'
+        db.session.commit()
+        self.assertEqual(self.row_named('US| ESPN2 HD')['stream']['categories'],
+                         ['Sports', 'Sky'])
 
-    def test_a_channel_with_no_duplicate_carries_no_cluster(self):
-        self.assertIsNone(self.row_named('Discovery Channel')['dup'])
+    def test_a_stream_one_row_carries_says_so(self):
+        stream = self.row_named('Discovery Channel')['stream']
+        self.assertEqual([c['id'] for c in stream['carriers']], [self.discovery.id])
+        self.assertEqual(stream['also'], [])
+        self.assertIsNone(stream['matched_as'])
 
-    def test_kept_names_the_rung_that_actually_decided_it(self):
-        """A cascade, not four exclusive rules: in your guide, then in a channel group, then
-        the best health, then the lowest id. espn2 wins on the FIRST rung despite dup_high
-        scoring higher, so a payload that reported "the best health score" here would be
-        describing a rule the engine does not run."""
-        row = self.row_named('US| ESPN2 HD')
-        self.assertTrue(row['kept'])
-        self.assertEqual(row['dup']['kept_id'], self.espn2.id)
-        self.assertEqual(row['dup']['kept_reason'], KEEP_REASON_IN_GUIDE)
+    def test_a_row_found_under_another_name_says_which(self):
+        """The search matched dup_low's name and not the row's own, and the row is still the
+        channel's. Without `matched_as` the row is on the page with nothing saying why."""
+        row = self.row_named('US| ESPN2 HD', 'q=Action+HD')
+        self.assertEqual(row['stream']['matched_as']['name'], 'Sky Sports Action HD')
+        self.assertEqual(row['stream']['matched_as']['account']['name'], 'Alpha')
 
-    def test_the_group_rung_beats_a_better_health_score(self):
-        """dev/changelog/759. With no copy holding a guide row, the one the user has
-        deliberately put in a group wins - even against a 99 to espn2's 90. Without this
-        rung the search hides the copy the user curated and shows an untouched one, which
-        is the whole reason the rung was added."""
+    def test_a_carrier_that_matched_on_what_it_airs_is_not_a_name_the_search_found(self):
+        """The mark says "also listed as", so only a NAME match earns it: dup_low is airing
+        the match right now and its name does not contain the word."""
+        now = datetime.utcnow()
+        db.session.add(EPGEntry(channel_id=self.dup_low.id, title='Zebra Hour',
+                                start_time=now - timedelta(minutes=5),
+                                stop_time=now + timedelta(minutes=50)))
+        db.session.commit()
+        row = self.row_named('US| ESPN2 HD', 'q=Zebra&in=name&in=epg-title')
+        self.assertIsNone(row['stream']['matched_as'])
+
+    def test_a_row_found_under_its_own_name_names_no_other(self):
+        self.assertIsNone(self.row_named('US| ESPN2 HD', 'q=ESPN2')['stream']['matched_as'])
+        self.assertIsNone(self.row_named('US| ESPN2 HD')['stream']['matched_as'])
+
+    def test_the_row_is_the_copy_the_fold_keeps(self):
+        """In your guide, then in a channel group, then best health, then lowest id
+        (duplicate_streams.keep_order()). The row follows the stored answer."""
         self.espn2.in_guide = False
         db.session.commit()
-        row = self.row_named('Sky Sports Action', SHOW_ALL)
-        self.assertEqual(row['dup']['kept_id'], self.espn2.id)
-        self.assertEqual(row['dup']['kept_reason'], KEEP_REASON_IN_GROUP)
-
-    def test_the_group_rung_counts_a_group_that_is_not_in_the_guide(self):
-        """ANY group, deliberately. A health-check-only group is still a channel the user
-        curated and is monitoring, so it must not lose to an untouched copy."""
-        self.espn2.in_guide = False
-        # Through the ORM, as the app's own removals go: the stored fold re-ranks a cluster
-        # when a membership it reads is flushed (app/duplicate_streams.py).
-        for member in ChannelGroupMember.query.filter_by(channel_id=self.espn2.id).all():
-            db.session.delete(member)
-        # dup_low is the WORST-scoring copy (10 vs 99), so only the group rung can explain
-        # it winning - health and id both point elsewhere.
-        seed.make_group(name='Watchlist', members=[self.dup_low], in_guide=False,
-                        recording=False)
-        db.session.commit()
-        row = self.row_named('Sky Sports Action', SHOW_ALL)
-        self.assertEqual(row['dup']['kept_id'], self.dup_low.id)
-        self.assertEqual(row['dup']['kept_reason'], KEEP_REASON_IN_GROUP)
-
-    def test_the_keep_reason_falls_through_to_health_then_to_id(self):
-        self.espn2.in_guide = False
-        # Every membership goes, or the group rung decides this cluster before health is
-        # ever consulted and the fall-through below is never reached.
-        # Through the ORM, as the app's own removals go: the stored fold re-ranks a cluster
-        # when a membership it reads is flushed (app/duplicate_streams.py).
+        self.row_named('US| ESPN2 HD', SHOW_ALL)                  # the group rung
         for member in ChannelGroupMember.query.filter_by(channel_id=self.espn2.id).all():
             db.session.delete(member)
         db.session.commit()
-        row = self.row_named('Sky Sports Action', SHOW_ALL)
-        self.assertEqual(row['dup']['kept_id'], self.dup_high.id)
-        self.assertEqual(row['dup']['kept_reason'], KEEP_REASON_HEALTH)
+        row = self.row_named('Sky Sports Action', SHOW_ALL)       # the health rung
+        self.assertEqual(row['stream']['carriers'][0]['id'], self.dup_high.id)
+        self.assertEqual(sorted(o['name'] for o in row['stream']['also']),
+                         ['Sky Sports Action HD', 'US| ESPN2 HD'])
 
+    def test_a_stream_no_account_lists_any_more_says_not_carried(self):
+        """Both states are named. Every carrier dropped out of its feed: the channel is
+        still found, and its row says no subscription lists it."""
+        old = datetime.utcnow() - timedelta(days=30)
         for ch in (self.espn2, self.dup_high, self.dup_low):
-            ch.health_score = 50.0
+            ch.last_seen_at = old
         db.session.commit()
-        row = self.row_named('Sky Sports Action', SHOW_ALL)
-        self.assertEqual(row['dup']['kept_id'], min(self.espn2.id, self.dup_high.id,
-                                                    self.dup_low.id))
-        self.assertEqual(row['dup']['kept_reason'], KEEP_REASON_ID)
+        duplicate_streams.recompute()
+        db.session.commit()
+        row = self.row_named('US| ESPN2 HD', SHOW_ALL)
+        self.assertFalse(row['stream']['carried'])
+        self.assertTrue(all(c['missing'] for c in row['stream']['carriers']))
+        self.assertTrue(self.row_named('Discovery Channel', SHOW_ALL)['stream']['carried'])
 
-    def test_the_hidden_rows_follow_the_group_rung_too(self):
-        """The badge explains what the stored fold decided (`_keep_reason` over
-        `duplicate_streams.keep_order`). A rung added to one and not the other is a badge
-        naming a channel the list did not actually keep."""
+    def test_a_copy_that_left_its_feed_does_not_make_the_channel_missing(self):
+        self.dup_low.last_seen_at = datetime.utcnow() - timedelta(days=30)
+        db.session.commit()
+        duplicate_streams.recompute()
+        db.session.commit()
+        row = self.row_named('US| ESPN2 HD', SHOW_ALL)
+        self.assertTrue(row['stream']['carried'])
+        self.assertEqual([c['missing'] for c in row['stream']['carriers']],
+                         [False, False, True])
+
+
+class HideReachesEveryCarrierTests(_ApiTestCase):
+    """Hiding a channel is an answer about the channel, so it is written to every account's
+    row of the stream (dev/changelog/2030). Written to the selected row alone, the fold
+    promotes the next copy and the channel stays listed under another name."""
+
+    def hide(self, ids, override=True):
+        resp = self.t.client.post(HIDE_URL, json={'channel_ids': ids, 'override': override},
+                                  headers={'X-CSRFToken': csrf_token(self.t.client)})
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        db.session.expire_all()
+        return resp.get_json()
+
+    def _unprotect(self):
+        """espn2 out of the guide and out of its groups: a guide row or a membership keeps a
+        hidden channel visible (channel_hiding), which is not what these are about."""
         self.espn2.in_guide = False
+        for member in ChannelGroupMember.query.filter_by(channel_id=self.espn2.id).all():
+            db.session.delete(member)
         db.session.commit()
-        names = [r['name'] for r in self.rows()]
-        survivors = [n for n in names
-                     if n in ('US| ESPN2 HD', 'Sky Sports Action', 'Sky Sports Action HD')]
-        self.assertEqual(survivors, ['US| ESPN2 HD'])
-        self.assertTrue(self.row_named('US| ESPN2 HD')['kept'])
 
-    def test_the_kept_row_is_the_row_the_engine_actually_keeps(self):
-        """The badge and the filter have to name the same channel. With duplicates hidden,
-        exactly one of the cluster survives, and it must be the one flagged kept."""
-        names = [r['name'] for r in self.rows()]
-        survivors = [n for n in names
-                     if n in ('US| ESPN2 HD', 'Sky Sports Action', 'Sky Sports Action HD')]
-        self.assertEqual(survivors, ['US| ESPN2 HD'])
-        self.assertTrue(self.row_named('US| ESPN2 HD')['kept'])
+    def test_hiding_the_row_hides_the_channel(self):
+        self._unprotect()
+        lead = self.row_named('Sky Sports Action')              # best health leads now
+        body = self.hide([lead['id']])
+        self.assertEqual(body['matched'], 1)
+        self.assertEqual({bool(c.hidden_override) for c in (self.espn2, self.dup_high, self.dup_low)},
+                         {True})
+        names = [r['name'] for r in self.channel_rows()]
+        for name in ('US| ESPN2 HD', 'Sky Sports Action', 'Sky Sports Action HD'):
+            self.assertNotIn(name, names)
+        self.assertIn('Discovery Channel', names)
 
-    def test_nothing_is_kept_when_hide_duplicates_is_off(self):
-        """With every copy shown, none of them is "the one kept" - the badge would be
-        claiming a decision that was not made."""
-        rows = [r for r in self.channel_rows(SHOW_ALL) if r['dup']]
-        self.assertTrue(rows)
-        self.assertFalse(any(r['kept'] for r in rows))
+    def test_clearing_the_answer_reaches_every_carrier_too(self):
+        self._unprotect()
+        self.hide([self.espn2.id])
+        self.assertNotIn('Sky Sports Action', [r['name'] for r in self.channel_rows()])
+        self.hide([self.espn2.id], override=None)
+        self.assertEqual({c.hidden_override for c in (self.espn2, self.dup_high, self.dup_low)},
+                         {None})
+        self.assertIn('Sky Sports Action', [r['name'] for r in self.channel_rows()])
+
+    def test_the_channel_pages_hide_reaches_every_carrier(self):
+        resp = self.t.client.post(f'/channels/{self.dup_low.id}/hide', json={'override': True},
+                                  headers={'X-CSRFToken': csrf_token(self.t.client)})
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        db.session.expire_all()
+        self.assertTrue(self.espn2.hidden_override)
+        self.assertTrue(self.dup_high.hidden_override)
+
+    def test_a_channel_with_one_carrier_is_hidden_alone(self):
+        self.hide([self.untested.id])
+        self.assertTrue(self.untested.hidden_override)
+        self.assertIsNone(self.discovery.hidden_override)
 
 
 class WhyChipTests(_ApiTestCase):
@@ -649,16 +679,16 @@ class PagingAndFacetTests(_ApiTestCase):
     def test_standing_hidden_is_reported_per_option(self):
         """Nothing is hidden silently: what a default-on option took out is named and
         counted, and the number is of THIS search's rows so the user can act on it."""
-        payload = self.get(HIDE_DUPLICATES)
-        self.assertEqual(payload['standing_hidden']['showdup'], 2)
-        # Duplicates show by default (dev/changelog/1458), so a bare search hides none.
+        payload = self.get(HIDE_UNTESTED)
+        self.assertEqual(payload['standing_hidden'], {'showuntested': 1})
+        # A row is a provider channel, so no search counts duplicates (dev/changelog/2030).
         self.assertNotIn('showdup', self.get()['standing_hidden'])
         # `channel_total`, not `total`: the standing options count what they took out of the
         # CHANNELS table, and `total` is the merged number the pager pages, group rows
         # included. Adding the two would be exactly the blended number
         # DESIGN-group-search-rows.md §5.2 calls the defect (dev/changelog/811).
         self.assertEqual(payload['channel_total'] + sum(payload['standing_hidden'].values()),
-                         Channel.query.count())
+                         Channel.query.filter_by(is_duplicate_loser=False).count())
         self.assertEqual(payload['total'],
                          payload['channel_total'] + payload['group_total'])
 

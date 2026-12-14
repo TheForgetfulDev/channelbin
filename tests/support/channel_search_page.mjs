@@ -401,10 +401,10 @@ async function standingInversionScenario() {
   /* Two options turned OFF before anything is read, so the lit half and the hiding half
      cannot be the same SIZE (2 lit, 4 hiding). A badge counting the wrong half would read
      identically on an even split - the assertion this scenario exists for could not tell
-     them apart (dev/changelog/860). `showmembers` and `showdup` are the ones to move: each
+     them apart (dev/changelog/860). `showmembers` and `showuntested` are the ones to move: each
      is on by default and joins the hiding half here, so the disclosure line read below
-     has a folded-into-groups entry and a duplicates entry to show. */
-  for (const key of ['showmembers', 'showdup']) {
+     has a folded-into-groups entry and a never-tested entry to show. */
+  for (const key of ['showmembers', 'showuntested']) {
     const seed = c.$(`#standcard .st-tog[data-standing="${key}"]`);
     if (seed) { c.click(seed); await c.settle(); }
   }
@@ -752,48 +752,63 @@ async function tableScenario() {
   c.type(c.bar(), '');
   await c.settle();
 
-  // The DUP drill-in. It goes by channel id: the row payload MASKS stream URLs, so
-  // searching the URL on screen would match nothing.
-  const before = c.window.location.search;
-  const badge = c.$('#ch-list [data-act="dup-badge"]');
+  /* The DUP drill-in, from a Programs row: a channel row is a provider channel and carries
+     no copies, while each account's copy still has a guide of its own on that grain
+     (dev/changelog/2030). It goes by channel id: the row payload MASKS stream URLs, so
+     searching the URL on screen would match nothing. */
+  const dupAirings = (over = {}) => {
+    const air = JSON.parse(JSON.stringify(ROWS_AIRINGS));
+    const ch = air.rows.find((r) => !r.group).channel;
+    const dup = { count: 3, others: [{ id: 999998, name: 'Kept copy', category: 'Sports' },
+                                     { id: 999999, name: 'Other copy', category: '' }],
+                  others_hidden: 0, kept_id: 999998, kept_reason: 'already in your TV Guide',
+                  kept_absent: false, ids: [ch.id, 999998, 999999], key: { kind: 'url' }, ...over };
+    air.rows.forEach((r) => { if (r.channel && r.channel.id === ch.id) r.channel.dup = dup; });
+    return { air, ch, dup };
+  };
+  const AIR_URL = 'http://localhost:5000/channels?grain=airings';
+  const d0 = dupAirings();
+  const d = boot({ url: AIR_URL, airings: d0.air });
+  await d.settle();
+  const before = d.window.location.search;
+  const badge = d.$('#ch-list [data-act="dup-badge"]');
   obs.dup_badge_rendered = !!badge;
   obs.dup_badge_tip = badge ? badge.getAttribute('data-tip') : '';
+  obs.channel_rows_with_a_dup_badge = c.$$('#ch-list [data-act="dup-badge"]').length;
   if (badge) {
-    const row = ROWS_DUP.rows.find((r) => r.id === Number(badge.dataset.id));
-    obs.dup_payload_ids = (row.dup || {}).ids || [];
-    obs.dup_payload_count = (row.dup || {}).count;
-    c.click(badge);
-    await c.settle();
-    obs.drill_in_filters = c.params()['f.chan'] || [];
-    obs.drill_in_standing = c.params().standing || [];
-    obs.back_button_offered = !!c.$('#cs-back');
-    if (c.$('#cs-back')) {
-      c.click(c.$('#cs-back'));
-      await c.settle();
-      obs.address_bar_after_back = c.window.location.search;
+    obs.dup_payload_ids = d0.dup.ids;
+    obs.dup_payload_count = d0.dup.count;
+    d.click(badge);
+    await d.settle();
+    obs.drill_in_filters = d.params()['f.chan'] || [];
+    obs.drill_in_standing = d.params().standing || [];
+    obs.back_button_offered = !!d.$('#cs-back');
+    if (d.$('#cs-back')) {
+      d.click(d.$('#cs-back'));
+      await d.settle();
+      obs.address_bar_after_back = d.window.location.search;
       obs.address_bar_before_drill_in = before;
-      obs.back_button_after_use = !!c.$('#cs-back');
+      obs.back_button_after_use = !!d.$('#cs-back');
     }
   }
 
   /* A copy the fold would hide, on the page because its kept copy is not in the results
      (dev/changelog/1435). The server decides that; the tooltip only says it. */
-  const keptAbsent = boot({ rows: { ...ROWS_DUP, rows: ROWS_DUP.rows.map((r) => (
-    r.dup && r.dup.kept_id !== r.id
-      ? { ...r, dup: { ...r.dup, kept_absent: true, others_hidden: 3 } } : r)) } });
+  const ka = dupAirings({ kept_absent: true, others_hidden: 3 });
+  const keptAbsent = boot({ url: AIR_URL, airings: ka.air });
   await keptAbsent.settle();
-  const copyRow = ROWS_DUP.rows.find((r) => r.dup && r.dup.kept_id !== r.id);
-  const copyBadge = keptAbsent.$(`#ch-list [data-act="dup-badge"][data-id="${copyRow.id}"]`);
+  const copyBadge = keptAbsent.$('#ch-list [data-act="dup-badge"]');
   obs.kept_absent_tip = copyBadge ? copyBadge.getAttribute('data-tip') : '';
-  obs.kept_absent_kept_name = (copyRow.dup.others.find((o) => o.id === copyRow.dup.kept_id) || {}).name;
+  obs.kept_absent_kept_name = 'Kept copy';
 
   /* A cluster with more copies than the tooltip lists: `others_hidden` is how many the
      server's short list left out. */
-  const bigCluster = boot({ rows: { ...ROWS_DUP, rows: ROWS_DUP.rows.map((r) => (
-    r.dup ? { ...r, dup: { ...r.dup, others_hidden: 3 } } : r)) } });
+  const bc = dupAirings({ others_hidden: 3 });
+  const bigCluster = boot({ url: AIR_URL, airings: bc.air });
   await bigCluster.settle();
   const bigBadge = bigCluster.$('#ch-list [data-act="dup-badge"]');
   obs.big_cluster_tip = bigBadge ? bigBadge.getAttribute('data-tip') : '';
+  obs.dup_errors = [...d.errors, ...keptAbsent.errors, ...bigCluster.errors];
 
   /* The third guide state (dev/changelog/759). `discovery` is a member of the in-guide
      group "Fox" with no guide row of its own, so it is the row whose every control used
@@ -849,13 +864,17 @@ async function restyleScenario() {
   const chans = base.rows.filter((r) => r.kind === 'channel');
   const [r0, r1] = chans;
   Object.assign(r0, {
-    in_guide: true, kept: true, notes: 'Backup feed for the late game',
-    lifecycle: 'new', lifecycle_date: '2026-12-10', hidden: false, hidden_deferred: false,
+    in_guide: true, notes: 'Backup feed for the late game',
+    lifecycle: 'new', lifecycle_date: '2026-12-10', hidden: false, hidden_deferred: true,
     not_normalized: false, why: null, logo_url: '/api/channels/1/logo?v=0000abcd', initials: 'ABC',
     guide_via: [{ id: 41, name: 'Fox' }],
-    dup: { count: 2, others: [{ id: 999999, name: 'Other copy', category: '' }], others_hidden: 0,
-           kept_id: r0.id, kept_reason: 'in your guide', kept_absent: false,
-           ids: [r0.id, 999999], key: { kind: 'url' } },
+    stream: { carried: true, matched_as: null, categories: ['Sports', 'Sky'],
+              also: [{ name: 'Other name', account: { id: 2, name: 'Beta', color: '#58a6ff' } }],
+              carriers: [
+                { id: r0.id, name: r0.name, category: 'Sports', hidden: false, missing: false,
+                  account: { id: 1, name: 'Alpha', color: '#bc8cff' } },
+                { id: 999999, name: 'Other name', category: 'Sky', hidden: false, missing: true,
+                  account: { id: 2, name: 'Beta', color: '#58a6ff' } }] },
   });
   Object.assign(r1, { logo_url: '', initials: 'ZZ' });
   const c = boot({ rows: base });
@@ -870,7 +889,44 @@ async function restyleScenario() {
   obs.more_label = more ? more.getAttribute('aria-label') : '';
   obs.more_tip = more ? more.getAttribute('data-tip') : '';
   obs.chips_in_desktop_name_cells = c.$$('#ch-list .arow .a-namecell .badge').length;
-  obs.dup_mark_acts = !!(a && a.querySelector('.cs-mark[data-act="dup-badge"]'));
+  const also = a ? Array.from(a.querySelectorAll('.cs-mark'))
+    .find((m) => (m.getAttribute('aria-label') || '').startsWith('Also listed')) : null;
+  obs.also_tip = also ? also.getAttribute('data-tip') : '';
+  // The Account and Category cells of a provider channel: a pill per account, a chip per category.
+  obs.account_pills = a ? Array.from(a.querySelectorAll('a[href*="/accounts/"]'))
+    .map((el) => el.textContent.trim()) : null;
+  obs.account_pill_tips = a ? Array.from(a.querySelectorAll('a[href*="/accounts/"]'))
+    .map((el) => el.getAttribute('data-tip')) : null;
+  // Found under another account's name: the mark says which. A page of its own, so the
+  // Category column it turns on is not on the page the Sort menu is read from below.
+  const hit = JSON.parse(JSON.stringify(base));
+  const h0 = hit.rows.filter((r) => r.kind === 'channel')[0];
+  h0.stream.matched_as = h0.stream.also[0];
+  // A channel whose own row has no category and whose other account files it under one.
+  const h1 = hit.rows.filter((r) => r.kind === 'channel')[1];
+  Object.assign(h1, { category: '', stream: { carried: true, matched_as: null, also: [],
+    categories: ['Solo'], carriers: [
+      { id: h1.id, name: h1.name, category: '', hidden: false, missing: false,
+        account: { id: 1, name: 'Alpha', color: '#bc8cff' } },
+      { id: 999997, name: h1.name, category: 'Solo', hidden: false, missing: false,
+        account: { id: 2, name: 'Beta', color: '#58a6ff' } }] } });
+  const m = boot({ rows: hit });
+  await m.settle();
+  const catBox = m.$('#cols-list input[data-col="category"]');
+  if (catBox && !catBox.checked) { m.click(catBox); await m.settle(); }
+  const hitRow = m.$(`#ch-list .arow[data-id="${h0.id}"]`);
+  obs.category_chips = hitRow ? Array.from(hitRow.querySelectorAll('.acell .badge.b-neutral'))
+    .map((el) => el.textContent.trim()) : null;
+  const plainRow = m.$(`#ch-list .arow[data-id="${r1.id}"]`);
+  obs.plain_row_category_chips = plainRow ? plainRow.querySelectorAll('.acell .badge.b-neutral').length : -1;
+  obs.other_accounts_only_category = plainRow
+    ? Array.from(plainRow.querySelectorAll('.acell')).some((el) => el.textContent.trim() === 'Solo') : null;
+  obs.matched_as_marks = hitRow ? Array.from(hitRow.querySelectorAll('.a-namecell .cs-mark:not(.cs-mark-more)'))
+    .map((el) => el.getAttribute('aria-label')) : null;
+  const hitMark = hitRow ? Array.from(hitRow.querySelectorAll('.cs-mark'))
+    .find((el) => (el.getAttribute('aria-label') || '').startsWith('Also listed as')) : null;
+  obs.matched_as_tip = hitMark ? hitMark.getAttribute('data-tip') : '';
+  obs.restyle_extra_errors = m.errors;
   const logo = a ? a.querySelector('.a-logo .logo-tile img') : null;
   obs.logo_src = logo ? logo.getAttribute('src') : '';
   const none = b ? b.querySelector('.a-logo .logo-tile.none') : null;
@@ -938,12 +994,16 @@ async function phoneMarksScenario() {
   const base = JSON.parse(JSON.stringify(ROWS));
   const r0 = base.rows.filter((r) => r.kind === 'channel')[0];
   Object.assign(r0, {
-    in_guide: true, kept: true, notes: 'Backup feed for the late game',
-    lifecycle: 'new', lifecycle_date: '2026-12-10', hidden: false, hidden_deferred: false,
+    in_guide: true, notes: 'Backup feed for the late game',
+    lifecycle: 'new', lifecycle_date: '2026-12-10', hidden: false, hidden_deferred: true,
     not_normalized: false, why: null, guide_via: [{ id: 41, name: 'Fox' }],
-    dup: { count: 2, others: [{ id: 999999, name: 'Other copy', category: '' }], others_hidden: 0,
-           kept_id: r0.id, kept_reason: 'in your guide', kept_absent: false,
-           ids: [r0.id, 999999], key: { kind: 'url' } },
+    stream: { carried: true, matched_as: null, categories: ['Sports', 'Sky'],
+              also: [{ name: 'Other name', account: { id: 2, name: 'Beta', color: '#58a6ff' } }],
+              carriers: [
+                { id: r0.id, name: r0.name, category: 'Sports', hidden: false, missing: false,
+                  account: { id: 1, name: 'Alpha', color: '#bc8cff' } },
+                { id: 999999, name: 'Other name', category: 'Sky', hidden: false, missing: true,
+                  account: { id: 2, name: 'Beta', color: '#58a6ff' } }] },
   });
   const c = boot({ rows: base, width: 375 });
   await c.settle();
@@ -951,7 +1011,7 @@ async function phoneMarksScenario() {
   obs.card_marks = card ? Array.from(card.querySelectorAll('.cc-badges .cs-mark'))
     .map((m) => m.getAttribute('aria-label')) : null;
   obs.card_word_chips = card ? card.querySelectorAll('.cc-badges .badge').length : -1;
-  obs.card_dup_mark_acts = !!(card && card.querySelector('.cs-mark[data-act="dup-badge"]'));
+  obs.card_dup_marks = card ? card.querySelectorAll('.cs-mark[data-act="dup-badge"]').length : -1;
   obs.pill_verbs = c.$$('#grainslot-panel .grainpill .gp-verb').map((el) => el.textContent);
   obs.pill_words = c.$$('#grainslot-panel .grainpill').map((b) => b.textContent.trim());
   obs.errors = c.errors;
@@ -1635,31 +1695,35 @@ async function mobileSheetsScenario() {
   }
 
   /* The DUP badge opens a SHEET here rather than drilling straight in: touch has
-     no hover, and the hover tooltip is what said what the cluster was. */
-  const dupRow = ROWS_DUP.rows.find((r) => r.dup);
-  if (dupRow) {
-    // The CARD's own badge, not the row sheet's entry - that is the one the desktop
-    // handler drills straight in from, so it is the branch the width has to change.
-    c.click(c.$(`#ch-list .ccard[data-id="${dupRow.id}"] [data-act="dup-badge"]`));
-    await c.settle();
-    obs.card_badge_opened_a_sheet = !!c.$('.cs-sheet');
-    obs.card_badge_did_not_drill_in = !(c.params()['f.chan'] || []).length;
-    if (c.$('.cs-sheet')) c.click(c.$('.cs-sheet .modal-close'));
-    await c.wait(20);
-    c.click(c.$(`#ch-list .ccard [data-rowkebab="${dupRow.id}"]`));
-    await c.wait(20);
-    c.click(c.$('.cs-sheet [data-act="dup-badge"]'));
-    await c.wait(20);
-    obs.dup_sheet_title = sheetTitle();
-    obs.dup_sheet_lists_others = c.$$('.cs-sheet .prow .pv').map((el) => el.textContent.trim());
-    obs.dup_sheet_says_kept_reason = sheetBody().textContent.includes(dupRow.dup.kept_reason);
-    obs.dup_sheet_has_drill_button = !!c.$('.cs-sheet [data-dupdrill]');
-    c.click(c.$('.cs-sheet [data-dupdrill]'));
-    await c.settle();
-    obs.after_drill_params = c.params();
-    obs.dup_sheet_closed_after_drill = !c.$('.cs-sheet');
-    obs.dup_cluster_ids = (dupRow.dup.ids || []).map(String);
+     no hover, and the hover tooltip is what said what the cluster was. On a Programs card:
+     a channel card is a provider channel and carries no copies (dev/changelog/2030). */
+  const pa = JSON.parse(JSON.stringify(ROWS_AIRINGS));
+  const pch = pa.rows.find((r) => !r.group).channel;
+  const pdup = { count: 3, others: [{ id: 999998, name: 'Kept copy', category: 'Sports' },
+                                    { id: 999999, name: 'Other copy', category: '' }],
+                 others_hidden: 0, kept_id: 999998, kept_reason: 'already in your TV Guide',
+                 kept_absent: false, ids: [pch.id, 999998, 999999], key: { kind: 'url' } };
+  pa.rows.forEach((r) => { if (r.channel && r.channel.id === pch.id) r.channel.dup = pdup; });
+  const p = boot({ url: 'http://localhost:5000/channels?grain=airings', airings: pa, width: 375 });
+  await p.settle();
+  const pTitle = () => ((p.$('.cs-sheet .modal-head h2') || {}).textContent || '').trim();
+  p.click(p.$('#ch-list [data-act="dup-badge"]'));
+  await p.settle();
+  obs.card_badge_opened_a_sheet = !!p.$('.cs-sheet');
+  obs.card_badge_did_not_drill_in = !(p.params()['f.chan'] || []).length;
+  obs.dup_sheet_title = pTitle();
+  obs.dup_sheet_lists_others = p.$$('.cs-sheet .prow .pv').map((el) => el.textContent.trim());
+  obs.dup_sheet_says_kept_reason = !!p.$('.cs-sheet')
+    && p.$('.cs-sheet').textContent.includes(pdup.kept_reason);
+  obs.dup_sheet_has_drill_button = !!p.$('.cs-sheet [data-dupdrill]');
+  if (p.$('.cs-sheet [data-dupdrill]')) {
+    p.click(p.$('.cs-sheet [data-dupdrill]'));
+    await p.settle();
   }
+  obs.after_drill_params = p.params();
+  obs.dup_sheet_closed_after_drill = !p.$('.cs-sheet');
+  obs.dup_cluster_ids = pdup.ids.map(String);
+  obs.phone_dup_errors = p.errors;
   obs.errors = c.errors;
   return obs;
 }

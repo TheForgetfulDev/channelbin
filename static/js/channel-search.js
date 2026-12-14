@@ -959,7 +959,7 @@
      THE PINNED FIRST COLUMN IS THE PROGRAM, mirroring how Channel is pinned on
      the channel grain: the thing the row IS goes first and is not in the picker.
      Its title, its sub-title and the why-chip live in that one cell, exactly as
-     the channel cell carries the name, the DUP badge and the KEPT badge.
+     the channel cell carries the name and its marks.
 
      THIS IS THE TIGHTER OF THE TWO ARRANGEMENTS and the one to measure first: it
      carries a wide When column, a pinned Program column AND a Record button, so it
@@ -1490,6 +1490,30 @@
     const kept = (d.others || []).find((o) => o.id === d.kept_id);
     return `Shown because the copy kept${kept ? `, ${kept.name},` : ''} is not in these results.`;
   };
+  /* The accounts of a provider channel's carriers that pass `test`, by name, each once. */
+  function carrierAccounts(row, test) {
+    const names = ((row.stream || {}).carriers || []).filter(test)
+      .map((k) => (k.account || {}).name || '').filter(Boolean);
+    return [...new Set(names)];
+  }
+
+  /* A provider channel's other names. A word when the search found the channel under one of
+     them and not under its own, so the row says why it is here; a quiet mark otherwise. */
+  function alsoBadge(row) {
+    const st = row.stream;
+    if (!st) return null;
+    const names = (st.also || []).map((o) => `  ${o.name}   (${(o.account || {}).name || 'no account'})`);
+    const all = names.length ? `Also listed as:\n${names.join('\n')}` : '';
+    if (st.matched_as) {
+      return { words: `Also listed as ${st.matched_as.name}`, tone: '', ic: 'also-listed',
+               tip: `Your search matched the name ${(st.matched_as.account || {}).name || 'another account'} gives this channel.${all ? `\n\n${all}` : ''}` };
+    }
+    if (!names.length) return null;
+    return { words: `Also listed under ${names.length === 1 ? 'another name' : `${names.length} other names`}`,
+             tone: 'cs-mark-quiet', ic: 'also-listed',
+             tip: `${all}\n\nOne stream your accounts name differently. Searching any of these names finds this channel.` };
+  }
+
   function dupBadge(row) {
     if (!row.dup) return null;
     const d = row.dup;
@@ -1512,17 +1536,45 @@
      here, on the wrapping value span down there. */
   function fieldValue(key, row) {
     switch (key) {
-      case 'category':
+      case 'category': {
+        // A provider channel is listed under every category one of its accounts files it in,
+        // its own first; each is a chip, and the tooltip says whose each one is.
+        // One category, and it is another account's (the row's own has none): still shown,
+        // since the Category filter and its count find the channel under it.
+        const cats = row.stream ? row.stream.categories : [];
+        if (cats.length === 1 && !row.category) {
+          return { html: highlight(cats[0]),
+                   tip: `${cats[0]}\n${joinLabels(carrierAccounts(row, (k) => k.category === cats[0]))} files it here.` };
+        }
+        if (cats.length > 1) {
+          const whose = cats.map((c) => `${c}: ${joinLabels(carrierAccounts(row, (k) => k.category === c))}`);
+          return { html: cats.map((c) => `<span class="badge b-neutral">${highlight(c)}</span>`).join(' '),
+                   tip: `Listed in ${cats.length} categories.\n${whose.join('\n')}` };
+        }
         return { html: highlight(row.category || '--'), tip: row.category || 'No category' };
+      }
       case 'account': {
         // Opens the account, for the same reason the Groups pill opens its group. The dot
         // rides inside the link so the whole cell is one target rather than a coloured dot
-        // beside a separate one.
-        const a = row.account || {};
-        const dot = `<span class="acct-dot" style="background:${esc(a.color || '#666')}"></span>`;
-        if (!a.id) return { html: `${dot} ${esc(a.name || '')}` };
-        return { html: `<a href="${CFG.accountUrlBase}${a.id}" class="a-name"
-            data-tip="${tipAttr(`${a.name}\n\nOpens this account.`)}">${dot} ${esc(a.name || '')}</a>` };
+        // beside a separate one. A provider channel names every account that carries it.
+        const carriers = row.stream ? row.stream.carriers : [{ account: row.account || {}, name: row.name, category: row.category }];
+        const seen = new Set();
+        const pills = carriers.filter((k) => {
+          const id = (k.account || {}).id;
+          if (seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        }).map((k) => {
+          const a = k.account || {};
+          const dot = `<span class="acct-dot" style="background:${esc(a.color || '#666')}"></span>`;
+          if (!a.id) return `${dot} ${esc(a.name || '')}`;
+          const listed = carriers.length > 1
+            ? `\nLists it as "${k.name}"${k.category ? ` in ${k.category}` : ''}.${k.missing ? '\nNot in its feed right now.' : ''}`
+            : '';
+          return `<a href="${CFG.accountUrlBase}${a.id}" class="a-name"
+            data-tip="${tipAttr(`${a.name}${listed}\n\nOpens this account.`)}">${dot} ${esc(a.name || '')}</a>`;
+        });
+        return { html: pills.join(' ') };
       }
       case 'sid':
         return { html: row.stream_id ? highlight(String(row.stream_id)) : '--' };
@@ -1617,17 +1669,22 @@
      150px track that was blank on nearly every row - three of them can only appear on a
      search that ticked "Show hidden channels" or "Show not-normalized URLs", both off by
      default - so the column cost its width on every row to say something on almost none.
-     They are name-cell badges at both widths now, beside DUP, KEPT and "In guide via X",
+     They are name-cell badges at both widths now, beside "Also listed as" and "In guide via X",
      which are the same kind of fact and were already there: variable width, zero cost on a
-     row that has none. That also means they cannot be switched off, exactly as those three
+     row that has none. That also means they cannot be switched off, exactly as those two
      cannot - a row that is Missing has to say so wherever you meet it. */
   function statusBadges(row) {
     const bits = [];
     const acct = (row.account || {}).name || '';
     const day = row.lifecycle_date || '';
     if (row.lifecycle === 'missing') {
+      // A provider channel is missing only when no account lists it: the fold leads with a
+      // copy still in a feed while there is one.
+      const gone = row.stream && !row.stream.carried && row.stream.carriers.length > 1
+        ? `None of your accounts has listed this stream since ${day}. Its stored address may still play.`
+        : `No longer seen in ${acct}'s synced feed since ${day}.`;
       bits.push({ words: `Missing ${day}`, tone: 'b-warn', ic: 'missing',
-        tip: `No longer seen in ${acct}'s synced feed since ${day}.\nStill visible in the TV Guide, groups and scheduled recordings that reference it - only this search hides it.` });
+        tip: `${gone}\nStill visible in the TV Guide, groups and scheduled recordings that reference it - only this search hides it.` });
     }
     if (row.lifecycle === 'new') {
       bits.push({ words: `New ${day}`, tone: 'b-auto', ic: 'new-channel', tip: `First appeared in ${acct}'s synced feed on ${day}.` });
@@ -1665,11 +1722,6 @@
           ? `Matched on what this channel is airing RIGHT NOW, not on the channel itself.\n${row.why.label}: ${row.why.program || ''}`
           : `Matched on ${row.why.label}, not the name.` }
     : null);
-  // Says which RUNG of the cascade decided it, not all three.
-  const keptBadge = (row) => (row.kept && row.dup
-    ? { words: 'Kept', tone: 'b-neutral', ic: 'best',
-        tip: `Kept out of the ${row.dup.count} channels that ${dupKeyClause(row.dup)}, because it is ${row.dup.kept_reason}.\n${KEEP_RULE}` }
-    : null);
   const noteBadge = (row) => (row.notes
     ? { words: 'Note', tone: 'b-neutral', ic: 'note', tip: row.notes } : null);
 
@@ -1688,7 +1740,7 @@
      list - which is what stopped Status drifting between the two while it was a column up
      here and a badge line down there. */
   const channelBadges = (row) => [
-    dupBadge(row), keptBadge(row), inGuideBadge(row), guideViaBadge(row),
+    alsoBadge(row), inGuideBadge(row), guideViaBadge(row),
     ...statusBadges(row), whyBadge(row), noteBadge(row),
   ].filter(Boolean);
 
@@ -2537,7 +2589,7 @@
      programs start and end. */
   const outcatMode = () => (state.outcat == null || !CFG.outCatCtx ? null : CFG.outCatCtx.mode);
   // What a category's search always has off, whatever the page shows (app/dynamic_categories.py).
-  const OUTCAT_ALWAYS = 'A category keeps one copy of each stream and never holds a hidden channel, whatever Show duplicates and Show hidden channels say here.';
+  const OUTCAT_ALWAYS = 'A category never holds a hidden channel, whatever Show hidden channels says here.';
 
   function renderOutcatBar() {
     const mode = outcatMode();
@@ -3185,10 +3237,10 @@
      POST /api/guide/channels/<id>/add for the guide, the /channels/<id>/toggle
      form for the removal, and the three shared modals. */
 
-  /* Adding a channel to the guide changes which copy of a duplicate cluster is
-     KEPT (in-guide is the first rung of the cascade), so the page re-runs the
-     search rather than flipping the row in place - a stale KEPT badge would be
-     wrong about the one thing the badge exists to say. Same page, no scroll. */
+  /* Adding a channel to the guide can change which row of its stream leads (in-guide is
+     the first rung of the fold's keep rule), so the page re-runs the search rather than
+     flipping the row in place - the row would show another account's name for the channel.
+     Same page, no scroll. */
   /* Its ONE caller is the phone row sheet, which closes before this runs, so there is no
      button left to put into a pending state - the toast is the whole feedback. The
      desktop's per-row guide button, which is what the in-place pending state was for, is
@@ -3220,8 +3272,8 @@
      synthesize a form POST to /channels/<id>/toggle and let the redirect reload the whole
      page, because no JSON endpoint for removal existed - which cost the selection and a
      scroll position on every single-row remove (dev/changelog/792). Re-runs the search
-     for the same reason adding does: in-guide is the first rung of the duplicate-KEPT
-     cascade, so a row flipped in place would leave a stale KEPT badge on screen. */
+     for the same reason adding does: in-guide is the first rung of the fold's keep rule,
+     so a row flipped in place could be under the wrong account's name. */
   function removeRowFromGuide(id) {
     jsonFetch(CFG.removeGuideUrl, {
       method: 'POST', body: JSON.stringify({ channel_ids: [id] }),
@@ -5961,9 +6013,9 @@
         cardFields().has(c.key) ? ' checked' : ''}><span class="knob"></span></label>
     </label>`).join('')
     + `<div class="sh-note">The badge line is not in this list and cannot be switched off. It
-       carries In Guide, the "in guide via a group" badge, the DUP and KEPT badges, the lifecycle
-       pair (New / Missing), Not normalized and the "why this matched" chip - the duplicate story,
-       how a channel with no guide row of its own is still in your guide, what the last sync did to
+       carries "Also listed as", In Guide, the "in guide via a group" badge, the lifecycle
+       pair (New / Missing), Not normalized and the "why this matched" chip - what else the
+       channel is called, how a channel with no guide row of its own is still in your guide, what the last sync did to
        this channel, and the answer to why the row is in front of you at all.</div>
      <div class="sh-note">The ${esc(grainUi().pinLabel.toLowerCase())} is always shown and never
        truncated. This is kept separately from the desktop column setup and separately per tab, so
@@ -6622,8 +6674,7 @@
       title: 'Channel list actions',
       body: rows.join('') + '<div class="sh-note">Both act on the whole database rather than on '
         + 'this search. Review Duplicates is guide-scoped - it resolves channels already in your '
-        + 'guide that share a stream URL, which is a different question from the DUP badge a row '
-        + 'carries.</div>',
+        + 'guide that are one stream, each with a guide row of its own.</div>',
     });
     sheet.addEventListener('click', (e) => {
       const act = e.target.closest('[data-page-act]');

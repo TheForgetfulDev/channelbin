@@ -26,7 +26,7 @@ from ..accounts import (
 from ..channel_groups import (clear_guide_listings_pins_on, group_channel_ids,
                               report_orphaned_guide_groups)
 from .. import (admission, channel_avoids, channel_hiding, duplicate_streams, history_filter,
-               long_jobs, pip_channels)
+               long_jobs, pip_channels, provider_channels)
 from ..config import load_config
 from ..db_utils import chunked, retry_on_locked
 from ..logo_cache import resolve_logo_url, serve_logo
@@ -814,8 +814,74 @@ def _health_checks_for_channel(channel):
 # (dev/changelog/341 - mockup 16's order). The header, status bar and the Recovery
 # card are deliberately NOT in this set: they are alert-style chrome that must always
 # render, the same rule the group page applies to its warning banners.
-CHANNEL_DETAIL_SECTIONS = ('health', 'settings', 'games', 'whatson', 'guide', 'timeline', 'url',
-                           'recordings', 'tests')
+CHANNEL_DETAIL_SECTIONS = ('health', 'settings', 'games', 'whatson', 'guide', 'timeline',
+                           'carriers', 'url', 'recordings', 'tests')
+
+#: How many of a provider channel's carriers the channel page lists. One stream is one row
+#: per account in the usual case, but a playlist can name one stream hundreds of times (a
+#: divider line), and each of those is a row.
+CARRIERS_SHOWN = 50
+
+
+def _carriers_view(channel, cfg) -> dict:
+    """The channel page's "Subscriptions that carry it" card: the provider channel this row
+    is, and every account's row of it (DESIGN-provider-lineups.md 7.1, dev/changelog/2030).
+
+    * `carried`: the stored answer to "does any subscription list this stream now"
+      (ProviderChannel.carried). A row the fold has not reached yet was seen by a sync a
+      moment ago and is carried.
+    * `rows`: this row first, then the others by account and name, at most `CARRIERS_SHOWN`
+      (`more` counts the rest). Each says its account, that account's name and category
+      for the stream, whether its feed still lists it, whether it is hidden, the login and
+      host its account's next stream would use, and its own latest test.
+    * `also`, `categories`: the other names and every category the carriers give it.
+
+    A fixed number of queries plus one next-stream read per account, never one per row.
+    """
+    from ..account_links import next_stream
+    from ..database import ProviderChannel
+    from ..test_lookup import latest_tests_by_channel
+    stream = (db.session.get(ProviderChannel, channel.provider_channel_id)
+              if channel.provider_channel_id is not None else None)
+    every = provider_channels.carriers(channel.provider_channel_id) or [channel]
+    accounts = {a.id: a for a in Account.query.filter(
+        Account.id.in_({c.account_id for c in every})).all()}
+
+    def order(c):
+        account = accounts.get(c.account_id)
+        return (c.id != channel.id, (account.name if account else '').lower(),
+                (c.name or '').lower(), c.id)
+
+    every.sort(key=order)
+    shown = every[:CARRIERS_SHOWN]
+    lifecycle = lifecycle_states_for_channels(shown, cfg, accounts_by_id=accounts)
+    tests = latest_tests_by_channel([c.id for c in shown], own_only=True)
+    nexts = {aid: next_stream(account, cfg) for aid, account in accounts.items()}
+
+    rows = []
+    for c in shown:
+        account = accounts.get(c.account_id)
+        state, since = lifecycle.get(c.id, (None, None))
+        rows.append({
+            'id': c.id, 'name': c.name, 'category': c.category_name or '',
+            'this': c.id == channel.id, 'lead': not c.is_duplicate_loser,
+            'account': account, 'hidden': bool(c.hidden),
+            'missing': state == 'missing', 'since': since,
+            'next': nexts.get(c.account_id), 'test': tests.get(c.id),
+        })
+    own_name = (channel.name or '').casefold()
+    also = list(dict.fromkeys(c.name for c in every
+                              if c.name and c.name.casefold() != own_name))
+    return {
+        'carried': bool(stream.carried) if stream is not None else True,
+        'key': duplicate_streams.describe_key(channel) if len(every) > 1 else None,
+        'rows': rows,
+        'more': len(every) - len(shown),
+        'total': len(every),
+        'accounts': len(accounts),
+        'also': also,
+        'categories': list(dict.fromkeys(c.category_name for c in every if c.category_name)),
+    }
 
 # The "What's On" card is the TV Guide grid embedded as a single row, so it shares the
 # guide's Layout machinery (app/routes/guide.py owns the defaults and the merge) but keeps
@@ -951,21 +1017,6 @@ def channel_detail(channel_id):
     # the live regions, where a signature read after them would vouch for a state the page
     # never showed (dev/changelog/1158).
     hc_sig = health_check_signature()['sig']
-
-    # The cluster the fold stored, so this page and the search's DUP badge name the same
-    # channels (app/duplicate_streams.py).
-    duplicate_channels = []
-    duplicate_key = None
-    if channel.duplicate_cluster_id is not None:
-        duplicate_channels = (
-            Channel.query
-            .filter(Channel.duplicate_cluster_id == channel.duplicate_cluster_id,
-                    Channel.id != channel.id)
-            .order_by(Channel.name)
-            .all()
-        )
-        if duplicate_channels:
-            duplicate_key = duplicate_streams.describe_key(channel)
 
     # What Add to Guide asks about before it posts (channel-detail.js): the rows of this
     # stream already in the guide. One query, and none for a channel that is a row already.
@@ -1209,9 +1260,8 @@ def channel_detail(channel_id):
         succession=succession,
         inherited_names=inherited_names,
         replace_payload=_replace_payload(channel, succession),
-        duplicate_channels=duplicate_channels,
+        carriers=_carriers_view(channel, cfg),
         guide_conflicts=guide_conflicts,
-        duplicate_key=duplicate_key,
         stream_view=_stream_url_view(channel, cfg),
         kept_off=kept_off,
         total_epg_count=total_epg_count,
@@ -2203,6 +2253,10 @@ def hide_channel(channel_id):
     and the channel keeps showing up until that membership goes away, at which point it
     hides itself. The response says which happened, and the page renders the sentence
     `channel_hiding.hide_state()` builds rather than wording it a second time.
+
+    The answer is about the channel, so it is written to every account's row of the stream
+    (provider_channels.with_other_carriers()): hiding one copy alone would leave the channel
+    listed under the next (dev/changelog/2030).
     """
     channel = db.session.get(Channel, channel_id)
     if channel is None:
@@ -2217,9 +2271,15 @@ def hide_channel(channel_id):
     # expires the pending attribute change a retry would otherwise silently drop.
     @retry_on_locked()
     def _do_hide_and_commit():
-        ch = db.session.get(Channel, channel_id)
-        moved = channel_hiding.set_hidden_override(ch, override)
-        channel_hiding.recompute([channel_id])
+        ids = provider_channels.with_other_carriers([channel_id])
+        moved = False
+        for ch in Channel.query.filter(Channel.id.in_(ids)).order_by(Channel.id):
+            if ch.id == channel_id:
+                moved = channel_hiding.set_hidden_override(ch, override)
+            else:
+                channel_hiding.set_hidden_override(ch, override,
+                                                   extra={'set_with_its_stream': True})
+        channel_hiding.recompute(ids)
         db.session.commit()
         return moved
 
@@ -2244,6 +2304,10 @@ def hide_channels_bulk():
     of which 1 is in the guide hides 99 and reports the 1 by name, instead of failing the
     whole request over one row. That is deliberate, and it is the same shape a rule match
     takes, so the two doors cannot disagree about what protection means.
+
+    A row of that search is a provider channel, so each selected row brings every account's
+    row of its stream (provider_channels.with_other_carriers()); the counts in the answer
+    are of the rows asked for.
     """
     data = request.get_json(silent=True) or {}
     try:
@@ -2259,12 +2323,16 @@ def hide_channels_bulk():
         # Re-fetched inside the closure, per the retry rule: a rolled-back session expires
         # every pending change, so a retry that reused rows fetched outside would commit an
         # empty transaction and report success.
-        rows = Channel.query.filter(Channel.id.in_(ids)).all()
+        asked = set(ids)
+        every = provider_channels.with_other_carriers(ids)
+        rows = [ch for piece in chunked(every, 500)
+                for ch in Channel.query.filter(Channel.id.in_(piece))]
         for ch in rows:
-            channel_hiding.set_hidden_override(ch, override)
+            channel_hiding.set_hidden_override(
+                ch, override, extra=None if ch.id in asked else {'set_with_its_stream': True})
         channel_hiding.recompute([ch.id for ch in rows])
         db.session.commit()
-        return [ch.id for ch in rows]
+        return [ch.id for ch in rows if ch.id in asked]
 
     found = _do_bulk_hide_and_commit()
     if not found:

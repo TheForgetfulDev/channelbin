@@ -239,10 +239,14 @@ tr.cd-inherited td { background: var(--bg2); }
           <span class="badge b-auto tip-plain"
                 data-tip="In the guide through a group.&#10;{{ 'This channel has no guide row of its own, but its' if not channel.in_guide else 'As well as its own row, this channel&#39;s' }} listings reach the TV Guide through {{ 'this group, which has a row of its own' if guide_via_groups | length == 1 else 'these groups, each of which has a row' }}:&#10;{% for g in guide_via_groups %}{{ g.name }}&#10;{% endfor %}">In guide via {{ guide_via_groups[0].name }}{% if guide_via_groups | length > 1 %} +{{ guide_via_groups | length - 1 }}{% endif %}</span>
           {% endif %}
-          {% if duplicate_key %}
-          {% set dup_others = duplicate_channels | length %}
+          {# The provider channel's two states, both named: carried by some subscription, or
+             by none (dev/changelog/2030). #}
+          {% if not carriers.carried %}
           <span class="badge b-warn tip-plain"
-                data-tip="Duplicate stream.&#10;{% if duplicate_key.kind == 'provider' %}The same stream as {{ dup_others }} other channel{{ 's' if dup_others != 1 else '' }} (id {{ duplicate_key.stream_id }} on {{ duplicate_key.provider }}){% else %}Shares its stream URL with {{ dup_others }} other channel{{ 's' if dup_others != 1 else '' }}{% endif %} - see the Stream URL section.">Duplicate stream</span>
+                data-tip="No subscription lists it.&#10;None of your accounts' last syncs listed this stream. The stored address may still play, and a test says whether it does. It is back by itself when a sync lists it.">No subscription lists it</span>
+          {% elif carriers.total > 1 %}
+          <a class="badge b-neutral tip-plain" href="#cd-carriers"
+             data-tip="One stream, {{ carriers.total }} ways to reach it.&#10;{{ carriers.accounts }} of your accounts list{{ 's' if carriers.accounts == 1 else '' }} this stream. See Subscriptions that carry it.">On {{ carriers.accounts }} account{{ '' if carriers.accounts == 1 else 's' }}</a>
           {% endif %}
           {% if lifecycle_state == 'missing' %}
           <span class="badge b-warn tip-plain"
@@ -1164,8 +1168,83 @@ tr.cd-inherited td { background: var(--bg2); }
     </div>
   </div>
 
-  {# Stream URL: a split card - address and meta on the left, duplicates on the right. #}
-  <div class="card" data-section="url" {% if duplicate_channels %}data-split{% endif %}>
+  {# The provider channel: one stream, and each account's row of it as a way to reach it
+     (DESIGN-provider-lineups.md 7.1). The cards around it are this account's copy. #}
+  <div class="card" data-section="carriers" id="cd-carriers">
+    <div class="card-head"><h2>Subscriptions that carry it</h2></div>
+    <div class="card-body">
+      <p class="card-note">
+        {% if not carriers.carried %}
+        None of your accounts' last syncs listed this stream. The stored address may still play, and a test says whether it does. Everything you set up on it is kept, and it is back by itself when a sync lists it.
+        {% elif carriers.total == 1 %}
+        One of your accounts lists this stream. If another account on the same provider lists it too, it joins this channel.
+        {% elif carriers.key and carriers.key.kind == 'provider' %}
+        One stream (id {{ carriers.key.stream_id }} on {{ carriers.key.provider }}) that {{ carriers.accounts }} of your accounts list{{ 's' if carriers.accounts == 1 else '' }}{{ ' ' ~ carriers.total ~ ' times' if carriers.total > carriers.accounts else '' }}. Channel search shows it once. A recording, a check or a play picks the account when it starts.
+        {% else %}
+        One stream URL listed {{ carriers.total }} times. Channel search shows it once.
+        {% endif %}
+        The other cards on this page are {{ channel.account.name }}'s copy.
+      </p>
+      {% if carriers.also %}
+      <p class="card-note">Also listed as: {% for name in carriers.also[:12] %}<strong>{{ name }}</strong>{{ ', ' if not loop.last else '' }}{% endfor %}{% if carriers.also | length > 12 %} and {{ carriers.also | length - 12 }} more{% endif %}. Searching any of these names finds this channel.</p>
+      {% endif %}
+      {% if carriers.categories | length > 1 %}
+      <p class="card-note">Listed in: {% for cat in carriers.categories[:12] %}<span class="badge b-neutral">{{ cat }}</span> {% endfor %}{% if carriers.categories | length > 12 %}and {{ carriers.categories | length - 12 }} more{% endif %}</p>
+      {% endif %}
+      <div class="table-scroll">
+        <table class="tbl tbl-cards">
+          <thead>
+            <tr>
+              <th>Account</th>
+              <th>Listed as</th>
+              <th>Category</th>
+              <th class="tip-plain" data-tip="In its feed.&#10;Whether the account's last sync still listed this stream.">In its feed</th>
+              <th class="tip-plain" data-tip="Next stream.&#10;The login and host a stream opened on this account would use right now.">Next stream</th>
+              <th class="tip-plain" data-tip="Latest test.&#10;The latest health check that ran on this account's copy. A check tests a stream once, on one account.">Latest test</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for c in carriers.rows %}
+            <tr{% if c.missing or c.hidden %} class="row-dim"{% endif %}>
+              <td data-label="Account">{% if c.account %}{{ m.account_pill(c.account.name, url_for('accounts.account_detail', account_id=c.account.id), c.account.color) }}{% else %}--{% endif %}</td>
+              <td data-label="Listed as">
+                {% if c.this %}<strong>{{ c.name }}</strong> <span class="badge b-neutral tip-plain" data-tip="This page.&#10;The copy the rest of this page is about.">This page</span>
+                {% else %}<a href="{{ url_for('channels.channel_detail', channel_id=c.id) }}">{{ c.name }}</a>{% endif %}
+                {% if c.lead and carriers.total > 1 %}<span class="badge b-neutral tip-plain" data-tip="Shown in search.&#10;Channel search lists this stream under this name and category: a copy still in its feed first, then one in your guide, then one in a channel group, then the best health score.">Shown in search</span>{% endif %}
+                {% if c.hidden %}<span class="badge b-abort tip-plain" data-tip="Hidden.&#10;A hide rule matches this account's copy, or you hid the channel, which hides every copy. The channel stays in search while a copy is not hidden.">Hidden</span>{% endif %}
+              </td>
+              <td data-label="Category">{{ c.category or '--' }}</td>
+              <td data-label="In its feed">
+                {% if c.missing %}<span class="badge b-warn">Missing{% if c.since %} since {{ c.since | local_date }}{% endif %}</span>
+                {% else %}<span class="badge b-done">Listed</span>{% endif %}
+              </td>
+              <td data-label="Next stream">
+                {% set nxt = c.next %}
+                {% if not nxt %}The playlist's own login and host
+                {% elif nxt.state == NEXT_STREAM.FREE %}{% if nxt.login %}{{ nxt.login.name }}{% else %}The playlist's login{% endif %}{% if nxt.host %} on <code>{{ nxt.host }}</code>{% endif %}
+                {% elif nxt.state == NEXT_STREAM.FULL %}<span class="text-muted">No seat free right now</span>
+                {% elif nxt.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}<span class="text-warning tip-plain" data-tip="Can't stream right now.&#10;{{ nxt.reason }}.">Can't stream right now</span>
+                {% else %}{{ nxt.state }}{% endif %}
+              </td>
+              <td data-label="Latest test">
+                {# A test row is stored as FAILED until it finishes; the tester says which is running. #}
+                {% if c.test and c.test.id == in_progress_test_id %}<span class="badge b-running">Testing now</span> <span class="text-muted small">started {{ c.test.test_started_at | local_time }}</span>
+                {% elif c.test %}{{ m.status_badge(c.test | test_status_badge, c.test | test_status_label, tip=c.test.error_detail) }} <span class="text-muted small">{{ c.test.test_started_at | local_time }}</span>
+                {% else %}<span class="text-muted">Never tested on this account</span>{% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if carriers.more %}
+      <p class="card-note">And {{ carriers.more }} more row{{ '' if carriers.more == 1 else 's' }} of this stream that this list does not show.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  {# Stream URL: the address this account's copy is opened at. #}
+  <div class="card" data-section="url">
     <div class="card-head"><h2>Stream URL</h2></div>
     <div class="card-body">
       <div>
@@ -1211,26 +1290,6 @@ tr.cd-inherited td { background: var(--bg2); }
           {% endif %}
         </div>
       </div>
-      {% if duplicate_channels %}
-      <div class="dup-block">
-        <div class="dup-head">
-          <strong>{{ icon('warning') }} Duplicate stream</strong><br>
-          {% if duplicate_key.kind == 'provider' %}
-          The same stream as {{ duplicate_channels | length }} other channel{{ 's' if duplicate_channels | length != 1 else '' }}: id {{ duplicate_key.stream_id }} on {{ duplicate_key.provider }}.
-          {% else %}
-          Shares its stream URL with {{ duplicate_channels | length }} other channel{{ 's' if duplicate_channels | length != 1 else '' }}.
-          {% endif %}
-        </div>
-        <ul class="dup-list">
-          {% for dup in duplicate_channels %}
-          <li>
-            <a href="{{ url_for('channels.channel_detail', channel_id=dup.id) }}">{{ dup.name }}</a>
-            <span class="text-muted small">{{ dup.account.name }}{% if dup.in_guide %} &middot; in guide{% endif %}</span>
-          </li>
-          {% endfor %}
-        </ul>
-      </div>
-      {% endif %}
     </div>
   </div>
 

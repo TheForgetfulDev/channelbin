@@ -171,14 +171,15 @@ class GrainScopingTests(_AiringTestCase):
         is on by default is a `show*` key that is ABSENT. Pinning only the set would let a
         later edit flip `hides_when_on` and keep this green while both grains changed."""
         self.assertEqual(default_standing_for(GRAIN_CHANNELS),
-                         frozenset({'showdup', 'shownoepg', 'showuntested', 'showmembers'}))
+                         frozenset({'shownoepg', 'showuntested', 'showmembers'}))
         self.assertEqual(default_standing_for(GRAIN_AIRINGS),
                          frozenset({'showdup', 'shownoepg', 'showuntested', 'grpdedup'}))
         # `showmembers` is channel-grain only and since dev/changelog/860 does NOT hide by
         # default - a group member keeps a row of its own. It is therefore in the first set
         # and in neither `hiding` set below; the airing grain has no equivalent at all and
         # expresses the collapse through `grpdedup`, which does still hide by default.
-        # Duplicates show by default on both since dev/changelog/1458.
+        # Duplicates show by default since dev/changelog/1458, on the airing grain alone
+        # since dev/changelog/2030: a channel-grain row is a provider channel.
         for grain, expect in ((GRAIN_CHANNELS, {'showhidden', 'shownotnorm'}),
                               (GRAIN_AIRINGS, {'showhidden', 'shownotnorm',
                                                'showpast', 'grpdedup'})):

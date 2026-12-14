@@ -25,7 +25,7 @@
 
   const SEC_NAMES = {
     health: 'Channel Health', settings: 'Settings', games: 'Kept off games', whatson: "What's On", guide: 'Guide source',
-    timeline: 'Activity Timeline', url: 'Stream URL',
+    timeline: 'Activity Timeline', carriers: 'Subscriptions that carry it', url: 'Stream URL',
     recordings: 'Recording Observations', tests: 'Test History',
   };
   const sectionLayout = initSectionLayout({

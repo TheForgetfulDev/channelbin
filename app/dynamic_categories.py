@@ -53,10 +53,11 @@ from .output_arrangement import Refused
 
 log = logging.getLogger(__name__)
 
-#: The standing options a category's search always has off, whatever the search it was made
-#: from carried (17.3, 17.5, 17.9): a hidden channel has no listings to send, and a player
-#: wants one copy of a stream, not one per account.
-FORCED_OFF = ('showhidden', 'showdup')
+#: The standing option a category's search always has off, whatever the search it was made
+#: from carried (17.3, 17.5): a hidden channel has no listings to send. One copy of a stream
+#: and never one per account needs no option: a row of a Channels search is a provider
+#: channel (channel_search.lists_provider_channels(), dev/changelog/2030).
+FORCED_OFF = ('showhidden',)
 
 #: How long a refused refresh waits before it asks again.
 RETRY_SECONDS = 300
@@ -108,7 +109,7 @@ def clean_search(raw_params: str) -> tuple:
     out, and the result is re-serialized explicit, so what is stored is the category's own and
     not whatever the defaults are when it runs."""
     from .channel_search import (DEFAULT_PAGE_SIZE, DEFAULT_SORT_BY_GRAIN, GRAIN_CHANNELS,
-                                 OTHER_MONITORED, SearchStateError)
+                                 OTHER_MONITORED, SearchStateError, standing_options_for)
     try:
         state = parse_search(raw_params)
     except SearchStateError as exc:
@@ -129,22 +130,20 @@ def clean_search(raw_params: str) -> tuple:
     if not state.q.strip() and not any(f.values or f.ex for f in state.filters):
         raise Refused('Type something to search for or add a filter first: a category of every '
                       'channel you have is not one a player could use.')
-    state = replace(state, standing=frozenset(state.standing) - set(FORCED_OFF),
+    # Only the options this grain has: a link made before "Show duplicates" left the
+    # Channels search still names it, and a stored search spells nothing that does nothing.
+    offered = {s.key for s in standing_options_for(GRAIN_CHANNELS)}
+    state = replace(state, standing=(frozenset(state.standing) & offered) - set(FORCED_OFF),
                     sort=DEFAULT_SORT_BY_GRAIN[GRAIN_CHANNELS], sort_desc=False, page=1,
                     page_size=DEFAULT_PAGE_SIZE, facets=None, add_to_group=None,
                     replace_rec=None, rule=None, outcat=None)
     return state, urlencode(state.to_params(explicit=True))
 
 
-def with_standing(state, show_hidden: bool = False, show_duplicates: bool = False):
-    """`state` with the two forced-off options put back on: what the category's page counts the
-    matches hiding and the duplicate fold left out with, and links to."""
-    extra = set()
-    if show_hidden:
-        extra.add('showhidden')
-    if show_duplicates:
-        extra.add('showdup')
-    return replace(state, standing=frozenset(state.standing) | extra)
+def with_hidden(state):
+    """`state` with the forced-off option put back on: what the category's page counts the
+    matches hiding left out with, and links to."""
+    return replace(state, standing=frozenset(state.standing) | set(FORCED_OFF))
 
 
 # ── The owner's settings ───────────────────────────────────────────────────────────────────

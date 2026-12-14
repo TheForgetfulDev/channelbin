@@ -121,8 +121,9 @@ class TheNumberIsTheRowsTests(_Case):
 
 
 class DuplicatesTests(_Case):
-    """A copy with no listings whose kept copy has them: with the filter on, the kept copy is
-    out of the results, so the copy shows (dev/changelog/1435). The notice counts it the same."""
+    """A copy with no listings whose kept copy has them: the copy passes the filter, so the
+    channel is listed, once, as the channel (dev/changelog/2030; each account's copy has a
+    guide of its own). The notice counts it the same."""
 
     def test_the_count_and_the_rows_agree_about_a_copy(self):
         kept = self.channel('Same Stream Flyers', health_score=99.0)
@@ -133,7 +134,7 @@ class DuplicatesTests(_Case):
         db.session.commit()
         self.assertTrue(copy.is_duplicate_loser)
         query = 'q=Same+Stream&f.listings=none'
-        self.assertEqual(self.names(query), ['Same Stream Flyers HD'])
+        self.assertEqual(self.names(query), ['Same Stream Flyers'])
         self.assertEqual(self.counts(query)['total'], 1)
 
 

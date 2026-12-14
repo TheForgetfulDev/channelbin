@@ -2821,7 +2821,9 @@ body.customizing [data-section] { position: relative; outline: 2px dashed var(--
 /* The channel page's Kept off games card (dev/changelog/1889): an answer that reaches this channel
    only through another account's copy is dimmed the way an inactive row is, darker and dashed. */
 .kept-off .card-note + .card-note, .kept-off .table-scroll + .card-note { margin-top: 10px; }
-.kept-off tr.kept-other td { background: var(--bg0); border-top: 1px dashed var(--border); color: var(--text-muted); }
+/* A row that is there but not in use (another account's answer, a copy not in its feed):
+   darker and dashed, never only grey text. */
+.kept-off tr.kept-other td, .tbl tr.row-dim td { background: var(--bg0); border-top: 1px dashed var(--border); color: var(--text-muted); }
 /* The stop-using dialog's account pills inside a row's meta line (static/js/avoid-channel.js). */
 .av-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; margin-left: 2px; }
 .av-pills .ch-pill { pointer-events: none; }
@@ -3236,20 +3238,6 @@ th.gd-c-part { text-align: center; }
 .carry-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.35rem 1rem; margin: 0.5rem 0; }
 .carry-grid label { display: flex; gap: 0.4rem; align-items: baseline; }
 
-/* ── Split cards (round 4) ───────────────────────────────
-   Every card stays full width, but a card whose content is narrow lays its own
-   body out in two internal columns: no rail, no empty column, and the section
-   order stays a single list. Health does its own version below. */
-.card[data-split] > .card-body { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 1.3rem; align-items: start; }
-.card[data-split] .dup-block { margin-top: 0; padding-top: 0; border-top: none; }
-/* A grid ITEM defaults to min-width:auto, so it refuses to shrink below its content's
-   intrinsic minimum even inside a minmax(0,1fr) track - the long stream URL then pushed
-   the whole page ~70px wider than a 375px viewport. The track cap and the item cap are
-   two different things and both are needed; without this the `text-overflow: ellipsis`
-   on .url-display code can never engage. */
-.card[data-split] > .card-body > * { min-width: 0; }
-@media (max-width: 960px) { .card[data-split] > .card-body { grid-template-columns: minmax(0,1fr); } }
-
 /* ── Health card ───────────────────────────────────────────────────────
    The score is a full-width header; under it two columns split by a vertical
    rule - screenshot left, latest test right - so "Latest screenshot" and
@@ -3298,10 +3286,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .url-meta { margin-top: 0.6rem; font-size: var(--fs-sm); color: var(--text-muted); }
 .url-raw { margin-top: 0.4rem; font-size: var(--fs-sm); color: var(--text-muted); }
 .url-raw code { font-size: var(--fs-xs); }
-.dup-block { margin-top: 0.85rem; padding-top: 0.75rem; border-top: 1px solid var(--border-soft); }
-.dup-head { font-size: var(--fs-md); margin-bottom: 0.45rem; }
-.dup-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
-.dup-list li { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: var(--fs-md); }
 
 /* ── Test History / Recording Observations tables ──────────────────── */
 .test-row-screenshot { width: 96px; height: 54px; object-fit: cover; border-radius: var(--radius-sm); border: 1px solid var(--border); cursor: pointer; }

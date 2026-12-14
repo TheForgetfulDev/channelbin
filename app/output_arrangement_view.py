@@ -629,7 +629,7 @@ def _dynamic_page(cat, dyn, ctx: dict) -> dict:
     base = url_for('channels.channel_browser')
     out = {'lines': None, 'open_url': f'{base}?{dyn.search_params}',
            'edit_url': f'{base}?{urlencode([("outcat", str(cat.id))])}',
-           'found': None, 'hidden': 0, 'copies': 0, 'hidden_url': '', 'copies_url': '', 'missing': '',
+           'found': None, 'hidden': 0, 'hidden_url': '', 'missing': '',
            'shows_members': False,
            'waiting': dyn.refresh_waiting or '', 'error': dyn.refresh_error or '',
            'refreshed': format_local(dyn.refreshed_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
@@ -646,19 +646,16 @@ def _dynamic_page(cat, dyn, ctx: dict) -> dict:
     # itself and a group only when it was added by hand; off, a group the search returns
     # stands in for its channels (17.13).
     out['shows_members'] = 'showmembers' in state.standing
-    # Three counts: what it finds, with the copies put back, and with hidden channels too.
-    wide = dynamic_categories.with_standing(state, show_hidden=True, show_duplicates=True)
+    # Two counts: what it finds, and with hidden channels too.
+    wide = dynamic_categories.with_hidden(state)
     try:
         sctx = SearchContext.build()
         total = standing_counts(state, sctx)[1]
         everything = standing_counts(wide, sctx)[1]
-        with_copies = standing_counts(dynamic_categories.with_standing(state, show_duplicates=True), sctx)[1]
     except SearchStateError:
         return out
     out['found'] = total
-    out['copies'] = max(0, with_copies - total)
-    out['hidden'] = max(0, everything - with_copies)
-    out['copies_url'] = f'{base}?{urlencode(dynamic_categories.with_standing(state, show_duplicates=True).to_params(explicit=True))}'
+    out['hidden'] = max(0, everything - total)
     out['hidden_url'] = f'{base}?{urlencode(wide.to_params(explicit=True))}'
     return out
 

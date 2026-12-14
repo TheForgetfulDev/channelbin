@@ -217,7 +217,10 @@ Two resellers never hand out the same stream address, so without a provider Chan
 tell that a channel on one account is the same stream as a channel on the other. Once they are
 on a provider:
 
-- **Search** shows the stream once, with **Show duplicates** to see every account's copy.
+- **Search Channels** shows the stream once, as one channel, with a pill for each account that
+  carries it. Searching a name another account gives it still finds it, and the channel's
+  page lists every account's copy. **Search Programs** has **Show duplicates**, since each
+  account's copy has a guide of its own.
 - **Health checks** test each stream once, not once per account. A result about the stream
   (it plays, it is down, its picture) counts for every account's copy. A result about one
   account (its login was refused, it has expired, its host is down) stays on that account. When

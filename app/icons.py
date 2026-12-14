@@ -77,6 +77,7 @@ ICONS = {
     'note': 'note-text-outline',
     'locked': 'lock-outline',
     'duplicate': 'card-multiple-outline',
+    'also-listed': 'tag-text-outline',            # a name another account gives the same channel
     'time': 'clock-outline',
     'active': 'circle',
     'inactive': 'circle-outline',

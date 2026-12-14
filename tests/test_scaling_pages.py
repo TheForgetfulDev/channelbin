@@ -1608,6 +1608,45 @@ def _fake_scheduler_for_scheduled_recordings():
     return types.SimpleNamespace(get_jobs=lambda: jobs)
 
 
+def _seed_search_streams(n):
+    """n provider channels, each carried by a row on each of two accounts under two names and
+    two categories: the page's `stream` payload (carriers, other names, categories) has to be
+    read for the whole page at once, however many rows of it there are (dev/changelog/2030)."""
+    from app import duplicate_streams
+    now = datetime.utcnow()
+    first = seed.make_account(name='Scaling Account')
+    second = seed.make_account(name='Scaling Account Two')
+    for i in range(n):
+        a = seed.make_channel(first, name=f'Channel {i}', category_name='Sports',
+                              health_score=60.0, last_seen_at=now)
+        b = seed.make_channel(second, name=f'Canal {i}', category_name='Deportes',
+                              health_score=40.0, last_seen_at=now)
+        a.stream_url = b.stream_url = f'http://example.test/live/stream/{i}'
+    db.session.commit()
+    duplicate_streams.recompute()
+    db.session.commit()
+
+
+def _seed_channel_carriers(n):
+    """One provider channel with n + 1 rows: the channel page's "Subscriptions that carry it"
+    card lists them, and must read their tests, feed state and accounts in a fixed number of
+    queries (dev/changelog/2030)."""
+    from app import duplicate_streams
+    now = datetime.utcnow()
+    accounts = [seed.make_account(name=f'Scaling Account {k}') for k in range(4)]
+    lead = seed.make_channel(accounts[0], name='Scaling Channel', in_guide=True,
+                             health_score=90.0, last_seen_at=now)
+    lead.stream_url = 'http://example.test/live/one/stream'
+    for i in range(n):
+        ch = seed.make_channel(accounts[i % 4], name=f'Copy {i}', category_name=f'Cat {i % 3}',
+                               health_score=50.0, last_seen_at=now)
+        ch.stream_url = lead.stream_url
+        seed.make_channel_test(ch, status='COMPLETED')
+    db.session.commit()
+    duplicate_streams.recompute()
+    db.session.commit()
+
+
 def _seed_search_channels_indexed(n):
     """The same rows with the FTS indexes built, so the endpoint is measured on the indexed
     path too - the engine answers the same question three interchangeable ways and only one
@@ -1976,8 +2015,19 @@ class PageScalingTests(unittest.TestCase):
             _seed_channel_history,
             lambda: f'/channels/{_scaling_channel_id()}?per_page=all&timeline_per_page=all')
 
+    def test_channel_detail_page_with_many_carriers(self):
+        self._assert_row_independent(
+            _seed_channel_carriers, lambda: f'/channels/{_scaling_channel_id()}')
+
     def test_channel_search_api(self):
         self._assert_row_independent(_seed_search_channels, '/api/channels/search')
+
+    def test_channel_search_api_with_provider_channels(self):
+        self._assert_row_independent(_seed_search_streams, '/api/channels/search')
+
+    def test_channel_search_api_finding_provider_channels_by_another_name(self):
+        # The typed-text path asks which carrier matched, once for the page.
+        self._assert_row_independent(_seed_search_streams, '/api/channels/search?q=Canal')
 
     def test_channel_search_api_with_a_query(self):
         # A typed query adds the two enrichments that only exist while there is text to

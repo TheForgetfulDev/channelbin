@@ -526,8 +526,9 @@ class SuggestionZeroResultTests(_PageJs, unittest.TestCase):
 
     def test_a_value_with_a_real_nonzero_count_is_still_suggested(self):
         self.assertIn('Alpha', self.obs['sugg_html_nonzero_count'])
-        # All six of Alpha's channels: duplicates show by default (dev/changelog/1458).
-        self.assertIn('>6<', self.obs['sugg_html_nonzero_count'])
+        # Alpha's four channels: three of its six listed rows are one stream, and a stream
+        # is one channel (dev/changelog/2030).
+        self.assertIn('>4<', self.obs['sugg_html_nonzero_count'])
 
 
 class EmptyCategoryTests(_PageJs, unittest.TestCase):
@@ -592,13 +593,16 @@ class PhoneMarksTests(_PageJs, unittest.TestCase):
     def test_a_card_draws_every_mark_and_no_count(self):
         """In the row's own order: with nothing folded, the marks that act need not lead."""
         self.assertEqual(self.obs['card_marks'], [
-            'DUP: 2 channels', 'Kept', 'In Guide', 'In guide via Fox', 'New 2026-12-10', 'Note'])
+            'Also listed under another name', 'In Guide', 'In guide via Fox', 'New 2026-12-10',
+            'Hidden, deferred', 'Note'])
 
     def test_a_card_draws_no_word_chips(self):
         self.assertEqual(self.obs['card_word_chips'], 0)
 
-    def test_the_cards_dup_mark_still_acts(self):
-        self.assertTrue(self.obs['card_dup_mark_acts'])
+    def test_a_channel_card_carries_no_duplicate_mark(self):
+        """A channel card is a provider channel (dev/changelog/2030): its other accounts are
+        on it, not behind a mark that drills into copies."""
+        self.assertEqual(self.obs['card_dup_marks'], 0)
 
     def test_an_airing_card_marks_its_group_first_and_says_its_recording_in_words(self):
         self.assertEqual(self.obs['acard_marks'][:2], ['Group', '1080p'])
@@ -621,18 +625,45 @@ class RestyleTests(_PageJs, unittest.TestCase):
     SCENARIO = 'restyle'
 
     def test_three_marks_then_a_count_carrying_the_rest(self):
-        """The two marks that act (DUP's drill-in, In guide via's link) come first, so the
-        one folded into "+N" is never a control its tooltip can only describe."""
-        self.assertEqual(self.obs['marks'], ['DUP: 2 channels', 'In guide via Fox', 'Kept'])
+        """The mark that acts (In guide via's link) comes first, so the one folded into "+N"
+        is never a control its tooltip can only describe."""
+        self.assertEqual(self.obs['marks'],
+                         ['In guide via Fox', 'Also listed under another name', 'In Guide'])
         self.assertEqual(self.obs['more_text'], '+3')
-        self.assertEqual(self.obs['more_label'], '3 more: In Guide, New 2026-12-10, Note')
+        self.assertEqual(self.obs['more_label'],
+                         '3 more: New 2026-12-10, Hidden, deferred, Note')
         self.assertIn('Backup feed for the late game', self.obs['more_tip'])
 
     def test_a_desktop_name_cell_draws_no_word_chips(self):
         self.assertEqual(self.obs['chips_in_desktop_name_cells'], 0)
 
-    def test_the_dup_mark_still_drills_in(self):
-        self.assertTrue(self.obs['dup_mark_acts'])
+    def test_the_other_names_mark_lists_them_with_their_accounts(self):
+        """dev/changelog/2030: one stream two accounts name differently is one row, and the
+        row says what else it is called."""
+        self.assertIn('Also listed as:', self.obs['also_tip'])
+        self.assertIn('Other name   (Beta)', self.obs['also_tip'])
+
+    def test_a_row_found_under_another_name_leads_with_which(self):
+        """The search matched a name the row does not show, so the mark names it in its
+        words, not only in a tooltip."""
+        self.assertIn('Also listed as Other name', self.obs['matched_as_marks'])
+        self.assertIn('Your search matched the name Beta gives this channel',
+                      self.obs['matched_as_tip'])
+        self.assertEqual(self.obs['restyle_extra_errors'], [])
+
+    def test_the_account_cell_names_every_account_that_carries_it(self):
+        self.assertEqual(self.obs['account_pills'], ['Alpha', 'Beta'])
+        self.assertIn('Lists it as "Other name" in Sky.', self.obs['account_pill_tips'][1])
+        self.assertIn('Not in its feed right now.', self.obs['account_pill_tips'][1])
+
+    def test_the_category_cell_is_a_chip_per_category(self):
+        self.assertEqual(self.obs['category_chips'], ['Sports', 'Sky'])
+        self.assertEqual(self.obs['plain_row_category_chips'], 0)
+
+    def test_a_category_only_another_account_gives_it_is_still_shown(self):
+        """The Category filter and its count find the channel under it, so the cell cannot
+        read as no category."""
+        self.assertTrue(self.obs['other_accounts_only_category'])
 
     def test_a_channel_with_a_logo_shows_it_on_its_tile(self):
         """It drew the name's first letter whatever the channel had."""
@@ -754,7 +785,10 @@ class TableTests(_PageJs, unittest.TestCase):
         """The row payload MASKS stream URLs (they routinely carry account credentials),
         so the text on screen is not the text in the database and searching it matches
         nothing. `dup.ids` carries the whole cluster; `dup.others` is the tooltip's list
-        and is truncated at four."""
+        and is truncated at four. From a Programs row: a channel row is a provider channel
+        and has no copies to drill into (dev/changelog/2030)."""
+        self.assertEqual(self.obs['channel_rows_with_a_dup_badge'], 0)
+        self.assertEqual(self.obs['dup_errors'], [])
         self.assertTrue(self.obs['dup_badge_rendered'])
         self.assertEqual(len(self.obs['dup_payload_ids']), self.obs['dup_payload_count'])
         self.assertEqual(sorted(self.obs['drill_in_filters']),
@@ -1314,7 +1348,9 @@ class MobileSheetTests(_PageJs, unittest.TestCase):
         what you set once comes last. They are on the sheet's TOP level, so they are
         reachable without drilling into a dimension."""
         self.assertTrue(self.obs['filters_standing_at_top_level'])
-        self.assertIn('showdup', self.obs['filters_standing_at_top_level'])
+        self.assertIn('showhidden', self.obs['filters_standing_at_top_level'])
+        # A row is a provider channel, so this grain has no duplicates option.
+        self.assertNotIn('showdup', self.obs['filters_standing_at_top_level'])
 
     def test_a_standing_option_toggled_from_the_sheet_reaches_the_url(self):
         """They live in the URL and nowhere else (DESIGN-channel-search.md 5), so a
@@ -1431,6 +1467,7 @@ class MobileSheetTests(_PageJs, unittest.TestCase):
         """Touch has no hover, and the hover tooltip is what said what the cluster was
         - DESIGN.md 13.1 forbids information reachable only that way. So the sheet says
         it, and the drill-in is a button inside it."""
+        self.assertEqual(self.obs['phone_dup_errors'], [])
         self.assertTrue(self.obs['card_badge_opened_a_sheet'])
         self.assertTrue(self.obs['card_badge_did_not_drill_in'],
                         'the card badge drilled straight in, so the cluster was never explained')

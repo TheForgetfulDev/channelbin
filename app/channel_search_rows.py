@@ -61,7 +61,7 @@ and the recording state the Record button draws its five states from.
 import logging
 from datetime import datetime
 
-from sqlalchemy import case, select
+from sqlalchemy import and_, case, select
 from sqlalchemy.orm import selectinload
 
 from . import db, duplicate_streams, health_bands
@@ -69,10 +69,11 @@ from .channel_search import (FIELDS, GRAIN_AIRINGS, GRAIN_CHANNELS,
                              cluster_is_folded,
                              HEALTH_UNTESTED, SearchStateError, effective_health,
                              field_hit_predicate, in_any_group_expr, include_terms,
-                             mark_labels, matching_programs, tag_hit_predicate)
+                             lists_provider_channels, mark_labels, matching_programs,
+                             tag_hit_predicate)
 from .logo_cache import resolve_logo_url
 from .database import (Channel, ChannelGroup, ChannelGroupMember, EPGEntry, Provider,
-                       Recording,
+                       ProviderChannel, Recording,
                        REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED, REC_STATUS_RETRYING,
                        REC_STATUS_CONCATENATING, REC_STATUS_ANALYZING, REC_STATUS_CONVERTING,
                        REC_STATUS_COMPLETED,
@@ -146,7 +147,7 @@ def _plain_channel_rows(rows, result, state, ctx) -> list:
     groups, guide_via = _groups_by_channel(ids)
     tags = _tags_by_channel(ids, ctx)
     lifecycle = _lifecycle(rows, ctx)
-    clusters = _duplicate_clusters(rows, ctx, state)
+    streams = _streams(rows, state, ctx)
     # Hoisted: banding a score is per-row work, resolving the bands is per-request.
     bands = health_bands.resolve_bands(ctx.cfg)
 
@@ -195,10 +196,87 @@ def _plain_channel_rows(rows, result, state, ctx) -> list:
             # `in_guide` (its own row, and nothing else since dev/changelog/751) cannot say.
             'guide_via': guide_via.get(ch.id, []),
             'tags': tags.get(ch.id, []),
-            'dup': clusters.get(ch.id),
-            'kept': ch.id in result.kept_ids,
+            # The provider channel this row is: its carriers, its other names and categories
+            # and whether any subscription lists it now. None where the search lists every
+            # account's row for itself (channel_search.lists_provider_channels()).
+            'stream': streams.get(ch.id),
             'why': why,
         })
+    return out
+
+
+def _streams(rows, state, ctx) -> dict:
+    """{row id: {carriers, also, categories, carried, matched_as}} for a page whose rows are
+    provider channels; {} for one that lists every account's row.
+
+    `carriers` is every account's row of the stream, the row on the page first. `also` is the
+    names the other carriers give it that differ from the row's, and `categories` every
+    category any carrier files it under, the row's own first. `carried` is the stored answer
+    to "does any subscription list it now" (ProviderChannel.carried); a row the fold has not
+    reached yet was seen by a sync a moment ago and is carried. `matched_as` names the
+    carrier whose NAME matched the typed text when the row's own name did not, so a row
+    found under another account's name says so.
+
+    Two queries for the page, and a third when something was typed.
+    """
+    if not lists_provider_channels(state, ctx):
+        return {}
+    by_stream = {r.provider_channel_id: r for r in rows if r.provider_channel_id is not None}
+    stream_ids = sorted(by_stream)
+    members = (db.session.query(Channel.id, Channel.provider_channel_id, Channel.account_id,
+                                Channel.name, Channel.category_name, Channel.hidden,
+                                duplicate_streams.missing_expr(ctx.cfg).label('missing'))
+               .filter(Channel.provider_channel_id.in_(stream_ids))
+               .order_by(Channel.id).all())
+    carried = dict(db.session.query(ProviderChannel.id, ProviderChannel.carried)
+                   .filter(ProviderChannel.id.in_(stream_ids)).all())
+    # By NAME only: the mark says "also listed as", so a carrier that matched on what it is
+    # airing or on its category is not a name the search found.
+    matched = None
+    by_name = field_hit_predicate('name', state, ctx) if 'name' in state.fields else None
+    if by_name is not None:
+        matched = {row[0] for row in db.session.execute(
+            select(Channel.id).where(and_(Channel.provider_channel_id.in_(stream_ids), by_name)))}
+
+    by_row = {}
+    for member in members:
+        by_row.setdefault(by_stream[member.provider_channel_id].id, []).append(member)
+
+    def carrier(row_id, account_id, name, category, hidden, missing):
+        return {'id': row_id, 'account': _account(ctx.accounts_by_id.get(account_id)),
+                'name': name or '', 'category': category or '',
+                'hidden': bool(hidden), 'missing': bool(missing)}
+
+    out = {}
+    for row in rows:
+        own = [m for m in by_row.get(row.id, []) if m.id == row.id]
+        others = [m for m in by_row.get(row.id, []) if m.id != row.id]
+        if own:
+            lead = carrier(*[own[0][i] for i in (0, 2, 3, 4, 5, 6)])
+        else:
+            # Not yet given a provider channel: the row is its stream's only known carrier.
+            lead = carrier(row.id, row.account_id, row.name, row.category_name, row.hidden, False)
+        carriers = [lead] + [carrier(m.id, m.account_id, m.name, m.category_name, m.hidden,
+                                     m.missing) for m in others]
+        seen_names = {(row.name or '').casefold()}
+        also = []
+        for c in carriers[1:]:
+            if c['name'] and c['name'].casefold() not in seen_names:
+                seen_names.add(c['name'].casefold())
+                also.append({'name': c['name'], 'account': c['account']})
+        categories = list(dict.fromkeys(c['category'] for c in carriers if c['category']))
+        matched_as = None
+        if matched is not None and row.id not in matched:
+            hit = next((c for c in carriers[1:] if c['id'] in matched), None)
+            if hit is not None:
+                matched_as = {'name': hit['name'], 'account': hit['account']}
+        out[row.id] = {
+            'carriers': carriers,
+            'also': also,
+            'categories': categories,
+            'carried': bool(carried.get(row.provider_channel_id, True)),
+            'matched_as': matched_as,
+        }
     return out
 
 
