@@ -3268,6 +3268,15 @@ def get_session(session_id: str) -> Optional[RelaySession]:
         return _sessions.get(session_id)
 
 
+def seat_sessions(holder_ids) -> dict:
+    """{'viewer' seat holder id: its play} for the ones still known, a picture-in-picture
+    picture's own session included, which get_session() never lists: the account page names
+    who holds each login's seats (dev/changelog/2020). From memory, under the lock."""
+    with _lock:
+        found = {i: _sessions.get(i) or _internal.get(i) for i in holder_ids}
+    return {i: s for i, s in found.items() if s is not None}
+
+
 def _prune_ended_locked():
     ended = [s for s in _sessions.values() if not s.live]
     if len(ended) > _KEEP_ENDED:

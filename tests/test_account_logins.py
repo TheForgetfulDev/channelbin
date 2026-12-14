@@ -580,7 +580,8 @@ class RouteAndPageTests(_Case):
         connlim.try_acquire(self.acc_id, 'recording', 11)
         row = self._own_row(self._card())
         self.assertIn('1 of 1 in use', row)
-        self.assertIn('a recording', row)
+        # No such recording row, so the holder keeps its kind's words (dev/changelog/2020).
+        self.assertIn('A recording', row)
         self.assertNotIn('harbor-own-secret', card)
 
     def test_the_own_row_carries_no_login_id_and_its_menu_edits_the_account(self):

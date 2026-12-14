@@ -922,6 +922,85 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
                 'older': link(picked, page + 1) if page < pages else ''}}
 
 
+#: A channel's play entry on its Activity timeline (channel_plays()): on the channel now, a
+#: redirect-mode tune-in, or a stretch that is over. _timeline_kinds.html keys a tone on each.
+PLAY_STATE_ON = 'on'
+PLAY_STATE_REDIRECT = 'redirect'
+PLAY_STATE_OVER = 'over'
+
+
+def channel_plays(channel_id: int, cfg: dict) -> list:
+    """The IPTV output plays one channel served, for its Activity timeline (dev/changelog/2020),
+    each [when it started on the channel, its view]: every stored stretch on the channel
+    (dev/changelog/2017), the stretches on it of a play still running (from memory), a
+    redirect-mode tune-in to it, and an ended play kept from before stretches were that never
+    moved and streamed from a provider, so the whole play was this channel's. A play from then
+    that moved is left out: nothing says how its time split. Five queries at most, whatever the
+    count: the stretches with their lines, the lines with none, the accounts, and the catalog
+    and games play_names() reads for the rows' names, which none is read for with no play."""
+    from types import SimpleNamespace
+    stored = (db.session.query(OutputFeedPlayStretch, OutputFeedPlay)
+              .join(OutputFeedPlay, OutputFeedPlay.id == OutputFeedPlayStretch.play_id)
+              .filter(OutputFeedPlayStretch.channel_id == channel_id).all())
+    has_stretch = (db.session.query(OutputFeedPlayStretch.id)
+                   .filter(OutputFeedPlayStretch.play_id == OutputFeedPlay.id).exists())
+    whole = (OutputFeedPlay.query
+             .filter(OutputFeedPlay.channel_id == channel_id,
+                     db.or_(OutputFeedPlay.kind == FEED_PLAY_REDIRECTED,
+                            db.and_(OutputFeedPlay.kind == FEED_PLAY_ENDED, OutputFeedPlay.moves == 0,
+                                    db.or_(OutputFeedPlay.account_seconds.is_(None),
+                                           OutputFeedPlay.account_seconds != '{}'),
+                                    ~has_stretch)))
+             .all())
+    live = []
+    for s in output_feed.live_sessions():
+        legs = output_feed.stretches_now(s)
+        playing = s.state in (output_feed.STATE_STARTING, output_feed.STATE_STREAMING)
+        for i, leg in enumerate(legs):
+            if leg.channel_id == channel_id:
+                live.append((s, leg, i == len(legs) - 1 and playing and s.channel_id == channel_id))
+    if not (stored or whole or live):
+        return []
+    account_ids = ({leg.account_id for leg, _p in stored} | {p.account_id for p in whole}
+                   | {leg.account_id for _s, leg, _n in live}) - {None}
+    accounts = ({a.id: a for a in Account.query.filter(Account.id.in_(account_ids))}
+                if account_ids else {})
+    names, _games = play_names(cfg, [{'feed_id': p.feed_id} for _l, p in stored]
+                               + [{'feed_id': p.feed_id} for p in whole]
+                               + [{'feed_id': s.feed_id} for s, _l, _n in live])
+    tz, h24 = get_display_tz(), is_24h()
+    history = url_for('iptv_output.page', tab=TAB_ACTIVITY)
+
+    def view(feed_id, label, client, feed_login, leg, moves, *, redirect=False, now=False, running=False):
+        # `state` keys the entry's tone in _timeline_kinds.html: on this channel now, a redirect,
+        # or a stretch that is over. `running` is a play still live, wherever it is now, which
+        # Watching now shows and Recent plays does not yet.
+        named = names.get(feed_id)
+        return {'name': named['name'] if named else label, 'kind_text': named['kind_text'] if named else '',
+                'client': client or '-', 'feed_login': feed_login or '', 'moves': moves,
+                'moves_text': f'the play changed channel {_times(moves)}' if moves else '',
+                'redirect': redirect, 'leg': _stretch_view(leg, accounts, tz, h24, live=now),
+                'state': PLAY_STATE_ON if now else PLAY_STATE_REDIRECT if redirect else PLAY_STATE_OVER,
+                'running': running, 'url': url_for('iptv_output.page') if running else history}
+
+    out = [[leg.started_at, view(p.feed_id, p.label, p.client, p.feed_login, leg, p.moves)]
+           for leg, p in stored]
+    for p in whole:
+        redirect = p.kind == FEED_PLAY_REDIRECTED
+        # The line as one stretch: from the tune-in to its end, on the account it names.
+        leg = SimpleNamespace(id=p.id, channel_id=p.channel_id, channel_name=p.channel_name,
+                              account_id=p.account_id, login_name=None, host=None,
+                              started_at=p.first_at, seconds=p.seconds,
+                              left_reason=None if redirect else p.reason, program=None,
+                              program_start=None, program_stop=None, skipped=None)
+        out.append([p.first_at, view(p.feed_id, p.label, p.client, p.feed_login, leg, 0, redirect=redirect)])
+    for s, leg, now in live:
+        out.append([leg.started_at or s.started_at,
+                    view(s.feed_id, s.label, s.client, s.feed_login, leg, len(s.failovers), now=now,
+                         running=True)])
+    return out
+
+
 def _held_choices(limit: int, held: int) -> list:
     """The "Recordings leave alone" choices for an account with `limit` connections. Short
     on purpose: what choosing all of them costs is said under the select (`held_all`), since

@@ -754,13 +754,35 @@ def login_pool_counts(login_ids) -> dict:
                 if _held_in(login_pool(lid))}
 
 
+def pool_holders(login_ids) -> dict:
+    """{login_id: [(holder kind, holder id, account the holder came through)]} for each login's
+    whole pool that holds a seat, in one read under the lock: what the account page's Logins
+    card names and links, and counts by its length so the count and the names are one answer
+    (dev/changelog/2020). Advisory, like at_limit()."""
+    out = {}
+    with _lock:
+        for lid in login_ids:
+            pool = login_pool(lid)
+            held = [(h[0], h[1], _account_of(pool, h)) for h in _held_in(pool)]
+            if held:
+                out[lid] = held
+    return out
+
+
+def account_holders(account_id: int) -> list:
+    """[(holder kind, holder id)] holding a seat counted to the account, across its pools:
+    pool_holders() for the account's own login, the one captures use while it lists none."""
+    with _lock:
+        return [h for pool, holders in _holders.items() for h in holders
+                if _account_of(pool, h) == account_id]
+
+
 def describe_pool_holders(login_id: int, account_id: Optional[int] = None,
                           names: Optional[dict] = None) -> str:
-    """describe_holders() for one login's pool - the Logins card's holder line. With
+    """describe_holders() for one login's pool - the Providers page's pool line. With
     `account_id` and `names` ({account_id: name}), a holder that came through another
     account sharing the login is named with it: 'a recording on skyline-curated'."""
-    with _lock:
-        held = [(h[0], _account_of(login_pool(login_id), h)) for h in _held_in(login_pool(login_id))]
+    held = [(kind, owner) for kind, _hid, owner in pool_holders([login_id]).get(login_id, [])]
     labels = []
     for kind, owner in held:
         label = HOLDER_LABELS.get(kind, kind)
