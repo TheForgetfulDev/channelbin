@@ -1,13 +1,15 @@
 {% extends "base.html" %}
 {# _record_modal.html calls csrf_field() unqualified, so it has to be in this template's namespace. #}
-{% from "_macros.html" import page_head, page_about, beta_mark, csrf_field, record_dialog_config, icon_tile, customize_btn, league_mark %}
+{% from "_macros.html" import page_head, page_about, beta_mark, csrf_field, record_dialog_config, icon_tile, customize_btn, league_mark, account_pill %}
 {% from '_game_times.html' import game_times_rows %}
 {% from '_sports_parts.html' import league_picker, event_days, providers_card %}
 {% block title %}Sports - ChannelBin{% endblock %}
 
 {#  The Sports page (design/standard.md, the Sports rebuild): the league picker on the left, then
-    two tabs, Events (every followed league's events this week, a band a day, with the big
-    numbers, Recording soon, Between seasons and Matches by provider) and Settings (Defaults for every league). Every
+    three tabs, Events (every followed league's events this week, a band a day, with the big
+    numbers, Recording soon, Between seasons and Matches by provider), Kept off (every channel the
+    stop-using dialog keeps off games, tried last or hid, dev/changelog/2021) and Settings (Defaults
+    for every league). Every
     value comes from sports_view.all_context(), a fixed number of queries however many leagues
     there are. static/js/sports.js swaps the regions it lists after an action and on a timer,
     card by card, so a card moved to the other column stays there. #}
@@ -36,6 +38,9 @@
       <li><strong>Events</strong>: this week's events, how many your guide lists, what is recording soon,
       the leagues with nothing this week, and how many of the events each of your IPTV providers found,
       and from which guide.</li>
+      <li><strong>Kept off</strong>: every channel you kept off games with Remove on an event or Stop using
+      on a play, newest first, with why and how far, and the channels that dialog set to be tried last
+      or hid. Undo takes one back.</li>
       <li><strong>Settings</strong>: which time an event goes by, which channels are checked before it, and
       the quality it is recorded and played at, for every league that does not choose its own.</li>
     </ul>
@@ -76,6 +81,7 @@
 <div class="lp-main">
 <nav class="tabs" id="sp-tabs" role="tablist">
   <button type="button" class="tab{{ ' active' if tab == 'events' }}" data-tab="events" role="tab">Events{% if events_total %} <span class="count">{{ events_total }}</span>{% endif %}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'kept' }}" data-tab="kept" role="tab">Kept off{% if kept %} <span class="count">{{ kept | length }}</span>{% endif %}</button>
   <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab">Settings</button>
 </nav>
 
@@ -166,6 +172,53 @@
 </div>
 </div>
 
+<div data-tab-panel="kept"{{ ' hidden' if tab != 'kept' }}>
+{#- Every answer the stop-using dialog keeps (channel_avoids.standing_list(), dev/changelog/2021),
+    newest first: a channel kept off games, and a -100 or a hide that dialog set. One row per
+    answer, filtered by why and by what it keeps the channel off, each with its Undo. -#}
+<section class="card band-list" id="sp-kept" data-filter="{{ kept_filter | tojson | forceescape }}">
+  <div class="card-head"><h2>{{ icon_tile('kept-off', 'red') }}Channels kept off{% if kept %} <span class="cnt">{{ kept | length }}</span>{% endif %}</h2></div>
+  <p class="card-note">What you answered with Remove on an event, or Move or Stop using on a play on your IPTV output. While one stands, ChannelBin takes none of those events from the channel, tries it last, or keeps it hidden.</p>
+  {%- if kept %}
+  <div class="toolbar list-bar">
+    <div class="chips" id="kept-chips">
+      <div class="menu-wrap">
+        <button class="chip chip-add" id="kept-filter-add" type="button" data-menu data-tip="Filter.&#10;Narrow the list by why, or by what it keeps the channel off. Each filter you add becomes a chip you can click to remove.">{{ icon('add') }} Filter</button>
+        <div class="menu pop-left" id="kept-fmenu"></div>
+      </div>
+    </div>
+  </div>
+  <div class="table-scroll">
+    <table class="tbl pcard" id="kept-table">
+      <thead><tr><th>Channel</th><th>Why</th><th>Kept off</th><th class="tip-plain" data-tip="Copies.&#10;The same provider stream on your other accounts. An answer for every copy covers each of them.">Copies</th><th>Set</th><th></th></tr></thead>
+      <tbody>
+      {%- for r in kept %}
+        <tr data-kind="{{ r.kind }}" data-reason="{{ r.reason }}" data-kept="{{ r.kept }}"{% if r.avoid_id %} data-avoid-id="{{ r.avoid_id }}"{% endif %}
+            data-channel-ids="{{ r.channel_ids | join(',') }}" data-name="{{ r.channel.name }}" data-kept-off="{{ r.kept_off }}"
+            data-reason-label="{{ r.reason_label }}" data-wide="{{ '1' if r.wide else '0' }}">
+          <td class="pc-main">
+            <div class="row-name"><a class="row-link" href="{{ r.channel.url }}">{{ r.channel.name }}</a></div>
+            <div class="row-sub">{{ account_pill(r.account.name, r.account.url, r.account.color) }}</div>
+            <div class="row-sub pc-only">{{ r.reason_label }}{% if r.note %} ("{{ r.note }}"){% endif %}: {{ r.kept_off }}</div>
+            <div class="row-sub pc-only">{{ r.which }}. {{ r.set }}</div>
+          </td>
+          <td><strong>{{ r.reason_label }}</strong>{% if r.note %}<div class="text-muted small">"{{ r.note }}"</div>{% endif %}</td>
+          <td>{{ r.kept_off }}</td>
+          <td>{{ r.which }}</td>
+          <td class="text-muted small">{{ r.set }}</td>
+          <td class="pc-menu c-actions"><button type="button" class="btn btn-sm" data-act="kept-undo">Undo</button></td>
+        </tr>
+      {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="empty-state" id="kept-nomatch" hidden>{{ icon_tile('kept-off', 'red') }}<p><strong>Nothing matches this filter</strong></p><p class="text-muted small">Remove a filter chip to see the rest.</p></div>
+  {%- else %}
+  <div class="empty-state">{{ icon_tile('kept-off', 'red') }}<p><strong>No channel is kept off</strong></p><p class="text-muted small">When an event's listing or a play is on the wrong channel, Remove on the event or Stop using on the play can keep that channel off games for good. Each answer you keep is listed here, where you can take it back.</p></div>
+  {%- endif %}
+</section>
+</div>
+
 <div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
 {#- Defaults for every league (design/standard.md 4.14): one list, Basic and Advanced at its top.
     The rows are _game_times.html's, each saving on its own change. -#}
@@ -218,5 +271,6 @@ const GUIDE_CONFIG = {
 <script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/avoid-channel.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
+<script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sports.js') }}"></script>
 {% endblock %}

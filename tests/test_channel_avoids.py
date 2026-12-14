@@ -536,5 +536,120 @@ class ChannelPageTests(Case):
         self.assertEqual(page.count('class="kept-other"'), 1)
 
 
+class KeptOffListTests(Case):
+    """The Sports page's Kept off tab (channel_avoids.standing_list(), take_back(),
+    dev/changelog/2021): every answer the stop-using dialog keeps, and each -100 and hide it set
+    that nobody has changed since, in one list, each with an Undo."""
+
+    def act(self, choice, ids, reach=channel_avoids.REACH_STREAM, source=channel_avoids.SOURCE_MOVE, event=None,
+            reason=channel_avoids.REASON_BROADCAST, note='loud ads'):
+        done = channel_avoids.act(choice, ids, reach, reason, note, source, event=event, where='a test')
+        db.session.commit()
+        db.session.expire_all()
+        return done
+
+    def listed(self):
+        with self.t.app.test_request_context():
+            return channel_avoids.standing_list(None, False)
+
+    def test_every_answer_and_dialog_setting_is_listed_newest_first(self):
+        a, b = self.rig.stream('TSN 2')
+        x, y = self.rig.stream('Fox 6')
+        lone = self.rig.channel('WNYC')
+        db.session.commit()
+        older = channel_avoids.keep([a.id], channel_avoids.AVOID_LEAGUE, channel_avoids.REACH_STREAM,
+                                    channel_avoids.REASON_LANGUAGE, 'Polish', channel_avoids.SOURCE_REMOVE,
+                                    league_id=self.rig.pfl.id, now=self.rig.now - timedelta(days=2))
+        db.session.commit()
+        self.act(channel_avoids.KEEP_LAST, [lone.id])
+        self.act(channel_avoids.KEEP_HIDE, [x.id])
+        rows = self.listed()
+        kinds = sorted((r['kind'], r['kept']) for r in rows)
+        self.assertEqual(kinds, [('avoid', 'all'), ('avoid', 'league'), ('hide', 'hide'), ('last', 'last')])
+        self.assertEqual(rows[-1]['avoid_id'], older[0].id, 'the oldest answer is last')
+        league = next(r for r in rows if r['kept'] == 'league')
+        self.assertEqual(league['kept_off'], 'Every Pretend Football League game')
+        self.assertEqual(league['which'], 'This channel, and its copies on Account Two')
+        self.assertEqual((league['reason_label'], league['note']), ('Not in my language', 'Polish'))
+        self.assertIn("Pretend Football League", league['kept_off'])
+        hidden = next(r for r in rows if r['kind'] == 'hide')
+        self.assertEqual(sorted(hidden['channel_ids']), sorted([x.id, y.id]), 'one row for the stream')
+        self.assertEqual(hidden['which'], 'This channel, and its copies on Account Two')
+        self.assertIn('from a move from Watching now', hidden['set'])
+        self.assertEqual(hidden['kept_off'], 'Hidden from search and the pickers', 'games are its answer row\'s')
+        last = next(r for r in rows if r['kind'] == 'last')
+        self.assertEqual((last['channel_ids'], last['channel']['name']), ([lone.id], 'WNYC'))
+
+    def test_a_setting_changed_on_its_page_since_is_not_listed(self):
+        from app.health_score import set_manual_adjustment
+        ch = self.rig.channel('WNYC')
+        db.session.commit()
+        self.act(channel_avoids.KEEP_LAST, [ch.id])
+        self.assertEqual([r['kind'] for r in self.listed()], ['last'])
+        ch = db.session.get(Channel, ch.id)
+        set_manual_adjustment(ch, -100, 'my own reason')
+        db.session.commit()
+        self.assertEqual(self.listed(), [], 'the latest -100 is a person\'s own, not the dialog\'s')
+
+    def test_take_back_sets_a_try_last_back_to_zero_on_every_copy(self):
+        a, b = self.rig.stream()
+        db.session.commit()
+        a, b = a.id, b.id
+        self.act(channel_avoids.KEEP_LAST, [a])
+        r = self.client.post('/api/channel-avoids/take-back', json={'kind': 'last', 'channel_ids': [a, b]})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertIn('back to 0 on 2 copies', r.get_json()['message'])
+        db.session.remove()
+        for cid in (a, b):
+            self.assertEqual(db.session.get(Channel, cid).manual_health_adjustment, 0)
+        self.assertEqual(self.listed(), [])
+
+    def test_take_back_unhides_and_leaves_the_every_game_answer(self):
+        ch = self.rig.channel('Fox 6')
+        db.session.commit()
+        cid = ch.id
+        self.act(channel_avoids.KEEP_HIDE, [cid], reach=channel_avoids.REACH_ONE)
+        r = self.client.post('/api/channel-avoids/take-back', json={'kind': 'hide', 'channel_ids': [cid]})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertIn('still keeps it off games', r.get_json()['message'], 'the hide alone was taken back')
+        db.session.remove()
+        got = db.session.get(Channel, cid)
+        self.assertIsNone(got.hidden_override)
+        self.assertFalse(got.hidden)
+        self.assertEqual([(r['kind'], r['kept']) for r in self.listed()], [('avoid', 'all')])
+
+    def test_take_back_refuses_a_setting_the_dialog_did_not_write(self):
+        from app.health_score import set_manual_adjustment
+        ch = self.rig.channel('By hand')
+        set_manual_adjustment(ch, -100, 'my own reason')
+        db.session.commit()
+        cid = ch.id
+        r = self.client.post('/api/channel-avoids/take-back', json={'kind': 'last', 'channel_ids': [cid]})
+        self.assertEqual(r.status_code, 409)
+        db.session.remove()
+        self.assertEqual(db.session.get(Channel, cid).manual_health_adjustment, -100)
+        for body in ({'kind': 'last', 'channel_ids': []}, {'kind': 'game', 'channel_ids': [cid]},
+                     {'kind': 'last', 'channel_ids': ['x']}):
+            self.assertEqual(self.client.post('/api/channel-avoids/take-back', json=body).status_code, 400, body)
+
+    def test_the_sports_page_has_the_tab_and_the_channel_card_links_to_it(self):
+        page = self.client.get('/sports?tab=kept').get_data(as_text=True)
+        self.assertIn('data-tab="kept"', page)
+        self.assertIn('No channel is kept off', page)
+        a, b = self.rig.stream()
+        db.session.commit()
+        self.keep([a.id], channel_avoids.AVOID_LEAGUE, note='Polish commentary')
+        self.act(channel_avoids.KEEP_LAST, [b.id], reach=channel_avoids.REACH_ONE)
+        page = self.client.get('/sports?tab=kept').get_data(as_text=True)
+        self.assertIn('Kept off <span class="count">2</span>', page)
+        self.assertEqual(page.count('data-act="kept-undo"'), 2)
+        self.assertIn('data-kind="last"', page)
+        self.assertIn('"Polish commentary"', page)
+        self.assertIn('id="kept-fmenu"', page)
+        self.assertIn('<div class="table-scroll">\n    <table class="tbl pcard" id="kept-table">', page)
+        card = self.client.get(f'/channels/{a.id}').get_data(as_text=True)
+        self.assertIn('/sports?tab=kept', card)
+
+
 if __name__ == '__main__':
     unittest.main()

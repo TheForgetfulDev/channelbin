@@ -139,6 +139,8 @@ ICONS = {
     'filter': 'filter-variant',
     'new-channel': 'new-box',
     'missing': 'close-octagon-outline',
+    # A channel the stop-using dialog keeps off games, tried last or hid (dev/changelog/2021).
+    'kept-off': 'cancel',
 }
 
 

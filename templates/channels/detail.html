@@ -836,6 +836,8 @@ tr.cd-inherited td { background: var(--bg2); }
       <p class="card-note">Hidden with Hide it everywhere ("{{ kept_off.hidden.reason_label }}"{% if kept_off.hidden.note %}, "{{ kept_off.hidden.note }}"{% endif %}): out of search, the pickers and every game, and listed with your hidden channels. Un-hide channel in the page's menu brings it back to search and the pickers; Undo on its Every game of every sport row puts it back in games.</p>
       {% endif %}
     </div>
+    {#- Every channel kept off, on the Sports page (dev/changelog/2021). #}
+    <div class="card-foot"><span>Every channel you kept off is listed in one place</span><a class="card-foot-link" href="{{ url_for('sports.sports_page', tab='kept') }}">Kept off {{ icon('forward') }}</a></div>
   </div>
   {% endif %}
 

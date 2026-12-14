@@ -911,6 +911,40 @@ def _seed_sports_leagues(n):
     db.session.commit()
 
 
+def _seed_sports_kept_off(n):
+    """_seed_sports_leagues plus, on n provider streams of two copies each, a league answer, a -100
+    and a hide the stop-using dialog set, and as many -100s and hides set by hand, which the list
+    reads and leaves out: the Sports page's Kept off tab (channel_avoids.standing_list(),
+    dev/changelog/2021)."""
+    from app import channel_avoids
+    from app.channel_hiding import set_hidden_override
+    from app.database import SportsEvent
+    from app.health_score import set_manual_adjustment
+    _seed_sports_leagues(n)
+    event = SportsEvent.query.order_by(SportsEvent.id).first()
+    acc1 = seed.make_account(name='Kept one')
+    acc2 = seed.make_account(name='Kept two')
+    streams = []
+    for i in range(n * 3):
+        a = seed.make_channel(acc1, name=f'Kept {i}')
+        b = seed.make_channel(acc2, name=f'Kept {i}')
+        db.session.flush()
+        a.duplicate_cluster_id = b.duplicate_cluster_id = a.id
+        streams.append(a)
+    own = [seed.make_channel(acc1, name=f'By hand {i}') for i in range(n)]
+    db.session.commit()
+    for i in range(n):
+        channel_avoids.act(channel_avoids.AVOID_LEAGUE, [streams[i].id], channel_avoids.REACH_STREAM,
+                           channel_avoids.REASON_LANGUAGE, f'note {i}', channel_avoids.SOURCE_REMOVE, event=event)
+        channel_avoids.act(channel_avoids.KEEP_LAST, [streams[n + i].id], channel_avoids.REACH_STREAM,
+                           channel_avoids.REASON_BROADCAST, '', channel_avoids.SOURCE_MOVE, where='a test')
+        channel_avoids.act(channel_avoids.KEEP_HIDE, [streams[2 * n + i].id], channel_avoids.REACH_STREAM,
+                           channel_avoids.REASON_PICTURE, '', channel_avoids.SOURCE_HISTORY)
+        set_manual_adjustment(own[i], -100, 'by hand')
+        set_hidden_override(own[i], True)
+    db.session.commit()
+
+
 def _every_leagues_automatic_checks_on(t):
     """Every scaling league's automatic health check on, so the Sports page reads each event's
     progress across leagues (game_auto_check.lines_for())."""
@@ -1742,6 +1776,11 @@ class PageScalingTests(unittest.TestCase):
         """Each event's automatic check line, across leagues, in a fixed handful of queries
         (game_auto_check.lines_for())."""
         self._assert_row_independent(_seed_sports_leagues, '/sports', configure=_every_leagues_automatic_checks_on)
+
+    def test_sports_page_kept_off(self):
+        """The Kept off tab: every answer and every -100 and hide the stop-using dialog set
+        (dev/changelog/2021)."""
+        self._assert_row_independent(_seed_sports_kept_off, '/sports?tab=kept')
 
     def test_sports_league_page(self):
         self._assert_row_independent(_seed_sports_league_page, lambda: f'/sports/{_scaling_sports_league_id()}')

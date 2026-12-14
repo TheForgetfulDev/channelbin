@@ -22,6 +22,7 @@ from app.database import SportsEvent, SportsFetch, SportsFollow, SportsLeague  #
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS = os.path.join(REPO, 'tests', 'support', 'sports_page.mjs')
+KEPT_HARNESS = os.path.join(REPO, 'tests', 'support', 'sports_kept.mjs')
 JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 
 
@@ -179,6 +180,89 @@ class SportsPageScriptTests(unittest.TestCase):
         self.assertTrue(self.obs['best_match_after_search'])
         self.assertFalse(self.obs['best_match_after_pick'])
         self.assertNotIn('costs the same calls', self.obs['confirm_text'])
+
+
+def _observe_kept() -> dict:
+    """The Kept off tab with a one-game answer, a league answer and a -100 the dialog set
+    (dev/changelog/2021)."""
+    from app import channel_avoids
+    from tests.support.seed import make_account, make_channel
+    t = make_test_app(csrf=False)
+    try:
+        now = datetime.utcnow()
+        league = SportsLeague(tsdb_id=1, name='Pretend League', sport='Pretend Ball', current_season='2099')
+        db.session.add(league)
+        db.session.flush()
+        db.session.add(SportsFollow(league_id=league.id, team_tsdb_id=0, rule_id=0))
+        event = SportsEvent(tsdb_id=100, league_id=league.id, name='x', season='2099', round=1, home_team_id=11,
+                            away_team_id=12, home_name='Reds', away_name='Blues', start_at=now + timedelta(hours=3),
+                            local_date=(now + timedelta(hours=3)).date())
+        db.session.add(event)
+        acc = make_account(name='Account One')
+        a, b, c = (make_channel(acc, name=n) for n in ('TSN 2', 'Fox 6', 'WNYC'))
+        db.session.commit()
+        channel_avoids.act(channel_avoids.AVOID_GAME, [a.id], channel_avoids.REACH_ONE, channel_avoids.REASON_PICTURE,
+                           'drops', channel_avoids.SOURCE_REMOVE, event=event)
+        channel_avoids.act(channel_avoids.AVOID_LEAGUE, [b.id], channel_avoids.REACH_ONE,
+                           channel_avoids.REASON_LANGUAGE, '', channel_avoids.SOURCE_REMOVE, event=event)
+        channel_avoids.act(channel_avoids.KEEP_LAST, [c.id], channel_avoids.REACH_ONE, channel_avoids.REASON_BROADCAST,
+                           '', channel_avoids.SOURCE_MOVE, where='a test')
+        db.session.commit()
+        html = t.client.get('/sports?tab=kept').get_data(as_text=True)
+    finally:
+        t.cleanup()
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, 'list.html'), 'w', encoding='utf-8') as fh:
+            fh.write(html)
+        proc = subprocess.run([shutil.which('node'), KEPT_HARNESS, tmp, REPO], capture_output=True, text=True,
+                              cwd=REPO, timeout=120)
+    if proc.returncode != 0:
+        raise AssertionError(f'harness failed:\n{proc.stdout}\n{proc.stderr[-4000:]}')
+    return json.loads(proc.stdout)
+
+
+@unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
+class KeptOffTabTests(unittest.TestCase):
+    """The Kept off tab's filter and Undo (dev/changelog/2021)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.obs = _observe_kept()
+
+    def test_no_script_errors_and_the_tab_opens_from_its_address(self):
+        self.assertEqual(self.obs['errors'], [])
+        self.assertTrue(self.obs['panel_shown'])
+        self.assertEqual(sorted(self.obs['rows']), ['avoid', 'avoid', 'last'])
+
+    def test_the_filter_offers_only_the_reasons_the_rows_have_in_order(self):
+        self.assertEqual(self.obs['reason_values'],
+                         ['Not in my language', 'I don\'t like the broadcast', 'Poor picture or keeps dropping'])
+
+    def test_a_filter_narrows_the_rows_and_stays_on_after_the_card_is_swapped(self):
+        self.assertEqual(self.obs['after_reason'], ['avoid'])
+        self.assertIn('Poor picture', self.obs['chip'])
+        self.assertTrue(self.obs['refetched'])
+        self.assertEqual(self.obs['after_swap'], ['avoid'])
+        self.assertIn('Poor picture', self.obs['chip_after_swap'])
+
+    def test_a_swap_that_leaves_the_card_builds_no_second_filter_bar(self):
+        self.assertTrue(self.obs['games_link'])
+        self.assertEqual(self.obs['bars_at_load'], 1)
+        self.assertEqual(self.obs['bars_after_events_swap'], 1)
+        self.assertEqual(self.obs['after_events_swap'], ['avoid'])
+        self.assertEqual(self.obs['bars_after_card_swap'], 2, 'a swapped card gets a bar of its own')
+
+    def test_undo_on_a_try_last_row_posts_its_channels_to_take_back(self):
+        (post,) = self.obs['take_back']
+        self.assertEqual(post['path'], '/api/channel-avoids/take-back')
+        self.assertEqual(post['body']['kind'], 'last')
+        self.assertEqual(len(post['body']['channel_ids']), 1)
+
+    def test_undo_on_a_league_answer_asks_first_then_posts_its_undo(self):
+        self.assertIn('Put "Fox 6" back in every Pretend League game?', self.obs['confirm_title'])
+        self.assertEqual(self.obs['posted_before_confirm'], 0)
+        self.assertEqual(len(self.obs['undo']), 1)
+        self.assertRegex(self.obs['undo'][0], r'^/api/channel-avoids/\d+/undo$')
 
 
 if __name__ == '__main__':

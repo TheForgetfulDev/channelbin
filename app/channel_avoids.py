@@ -14,7 +14,8 @@ has its `rejected_at` written, with `avoid_id` naming the answer, by keep() for 
 there are now and by app/sports_match.py for every listing it finds later, so every reader of
 a match (Record, rules, the sports channel, a game's check, the counts) honors it unchanged.
 Undo takes back exactly the listings its answer marked, never a person's own Wrong match from
-before answers were kept nor another answer's.
+before answers were kept nor another answer's. Every answer standing, with the -100s and hides the
+dialog set, is listed on the Sports page's Kept off tab (standing_list(), dev/changelog/2021).
 
 Avoiding a stream is never avoiding an account or a host (dev/docs/DESIGN-provider-streams.md
 10): REACH_STREAM names the stream's copies, and nothing here reads or writes a block.
@@ -23,7 +24,7 @@ import json
 import logging
 from datetime import datetime
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from . import db
 from .database import (
@@ -793,22 +794,48 @@ def streams_of(channel_ids, only_rows: bool = False) -> list:
     return out
 
 
+def _dialog_notes(channel_ids, kind: str) -> dict:
+    """{channel id: what the dialog wrote} for each of these channels whose latest score adjustment
+    (KEEP_LAST) or hide (KEEP_HIDE) event came from the stop-using dialog: {reason, reason_label,
+    note, source, at}. A channel whose latest one was set anywhere else is left out, so a change
+    made on its page since takes it off every list. One query per 900 channels."""
+    if kind == KEEP_LAST:
+        event_type = CHANNEL_HEALTH_OVERRIDE_CHANGED
+    elif kind == KEEP_HIDE:
+        event_type = CHANNEL_HIDE_OVERRIDE_CHANGED
+    else:
+        raise ValueError(f'Unknown kept setting "{kind}"')
+    out = {}
+    for chunk in chunked(sorted({i for i in channel_ids if i is not None}), 900):
+        latest = (select(func.max(ChannelEvent.id))
+                  .where(ChannelEvent.channel_id.in_(chunk), ChannelEvent.event_type == event_type)
+                  .group_by(ChannelEvent.channel_id).scalar_subquery())
+        # Only a latest event that names the dialog's cause is loaded and parsed: a channel hidden
+        # or set to -100 by hand, which can be thousands, costs its row in the query alone. The
+        # JSON check below stays the judge.
+        for ev in ChannelEvent.query.filter(ChannelEvent.id.in_(latest),
+                                            ChannelEvent.extra_data.like(f'%"cause": "{CAUSE}"%')).all():
+            if not ev.extra_data:
+                continue
+            try:
+                extra = json.loads(ev.extra_data)
+            except ValueError:
+                log.warning('Channel %d: event %d has extra_data that is not JSON', ev.channel_id, ev.id)
+                continue
+            if extra.get('cause') != CAUSE or extra.get('reason') not in REASON_LABELS:
+                continue
+            source = extra.get('source')
+            out[ev.channel_id] = {'reason': extra['reason'], 'reason_label': REASON_LABELS[extra['reason']],
+                                  'note': extra.get('note') or '', 'at': ev.timestamp,
+                                  'source': source if source in SOURCES else None}
+    return out
+
+
 def _copy_note(channel_id: int, kind: str) -> dict | None:
     """The reason the dialog wrote with this channel's latest score adjustment or hide, when the
     latest one came from it: {reason_label, note}, else None."""
-    event_type = CHANNEL_HEALTH_OVERRIDE_CHANGED if kind == KEEP_LAST else CHANNEL_HIDE_OVERRIDE_CHANGED
-    ev = (ChannelEvent.query.filter_by(channel_id=channel_id, event_type=event_type)
-          .order_by(ChannelEvent.timestamp.desc(), ChannelEvent.id.desc()).first())
-    if ev is None or not ev.extra_data:
-        return None
-    try:
-        extra = json.loads(ev.extra_data)
-    except ValueError:
-        log.warning('Channel %d: event %d has extra_data that is not JSON', channel_id, ev.id)
-        return None
-    if extra.get('cause') != CAUSE or extra.get('reason') not in REASON_LABELS:
-        return None
-    return {'reason_label': REASON_LABELS[extra['reason']], 'note': extra.get('note') or ''}
+    found = _dialog_notes([channel_id], kind).get(channel_id)
+    return {'reason_label': found['reason_label'], 'note': found['note']} if found else None
 
 
 def channel_card(channel, tz, h24: bool) -> dict | None:
@@ -846,3 +873,184 @@ def channel_card(channel, tz, h24: bool) -> dict | None:
                      'set': f'{format_local(a.created_at, "day_datetime", tz=tz, h24=h24)}, from {where}',
                      'wide': a.scope != AVOID_GAME, 'scope': a.scope})
     return {'rows': rows, 'last': last, 'hidden': hidden}
+
+
+# ---------------------------------------------------------------------------
+# Every standing answer, for the Sports page's Kept off tab (dev/changelog/2021)
+# ---------------------------------------------------------------------------
+
+#: What a row of the list is: an answer that keeps a channel off games, or a -100 or a hide the
+#: dialog set. A branch on one names all three.
+ROW_AVOID = 'avoid'
+ROW_LAST = KEEP_LAST
+ROW_HIDE = KEEP_HIDE
+#: What the list's "Kept off" filter offers, in its order: the four scopes, then the two settings.
+KEPT_LABELS = {
+    AVOID_GAME: 'One game',
+    AVOID_LEAGUE: 'A league',
+    AVOID_SPORT: 'A sport',
+    AVOID_ALL: 'Every game',
+    KEEP_LAST: 'Tried last everywhere',
+    KEEP_HIDE: 'Hidden',
+}
+
+
+def _which(own_account: int, accounts, names: dict, stream: bool) -> str:
+    """The Copies cell: which rows an answer covers, named by their accounts."""
+    if not stream:
+        return 'This channel only'
+    others = sorted({names.get(a, '') for a in accounts if a != own_account})
+    return f'This channel, and its copies on {join_labels(others)}' if others else 'This channel only'
+
+
+def standing_list(tz, h24: bool) -> list:
+    """Every answer the stop-using dialog keeps, newest first, as the Sports page's Kept off tab
+    lists them: each ChannelAvoid row, and each -100 adjustment and hide the dialog set and nobody
+    has changed since (_dialog_notes()), one row per stream for those, since the dialog sets them on
+    every copy it was asked to. A few queries per 900 answers and per 900 channels at -100 or hidden
+    by hand; a channel set by hand costs its row in one query and is never parsed (measured 0.3 s
+    with 50,000 hidden by hand, dev/changelog/2021)."""
+    from flask import url_for
+    from .tz_utils import format_local
+    answers = ChannelAvoid.query.order_by(ChannelAvoid.created_at.desc(), ChannelAvoid.id.desc()).all()
+    last_ids = [i for (i,) in db.session.query(Channel.id).filter(Channel.manual_health_adjustment == LAST_ADJUSTMENT)]
+    hide_ids = [i for (i,) in db.session.query(Channel.id).filter(Channel.hidden_override.is_(True))]
+    notes = {ROW_LAST: _dialog_notes(last_ids, KEEP_LAST) if last_ids else {},
+             ROW_HIDE: _dialog_notes(hide_ids, KEEP_HIDE) if hide_ids else {}}
+    wanted = {a.channel_id for a in answers} | set(notes[ROW_LAST]) | set(notes[ROW_HIDE])
+    if not wanted:
+        return []
+    chans = {}
+    for chunk in chunked(sorted(wanted), 900):
+        for row in db.session.execute(select(Channel.id, Channel.name, Channel.account_id, Channel.duplicate_cluster_id,
+                                             Channel.hidden_deferred).where(Channel.id.in_(chunk))).all():
+            chans[row.id] = row
+    clusters = sorted({chans[a.channel_id].duplicate_cluster_id for a in answers
+                       if a.reach == REACH_STREAM and a.channel_id in chans
+                       and chans[a.channel_id].duplicate_cluster_id is not None})
+    cluster_accounts = {}
+    for chunk in chunked(clusters, 900):
+        for cluster, acct in db.session.execute(select(Channel.duplicate_cluster_id, Channel.account_id)
+                                                .where(Channel.duplicate_cluster_id.in_(chunk))).all():
+            cluster_accounts.setdefault(cluster, set()).add(acct)
+    accounts = {a.id: a for a in Account.query.filter(Account.id.in_({c.account_id for c in chans.values()})).all()}
+    names = {i: a.name for i, a in accounts.items()}
+    games, leagues = _names(answers)
+
+    def head(cid):
+        c = chans[cid]
+        acct = accounts.get(c.account_id)
+        return ({'id': c.id, 'name': c.name, 'url': url_for('channels.channel_detail', channel_id=c.id)},
+                {'name': acct.name if acct else f'account {c.account_id}', 'color': acct.color if acct else None,
+                 'url': url_for('accounts.account_detail', account_id=c.account_id)})
+
+    def when(at, source, game=''):
+        where = set_from(source, game) if source else 'the stop-using dialog'
+        return f'{format_local(at, "day_datetime", tz=tz, h24=h24)}, from {where}'
+
+    rows = []
+    for a in answers:
+        if a.channel_id not in chans:
+            continue
+        c = chans[a.channel_id]
+        channel, account = head(a.channel_id)
+        copies = cluster_accounts.get(c.duplicate_cluster_id, ()) if c.duplicate_cluster_id is not None else ()
+        rows.append({'key': f'avoid-{a.id}', 'kind': ROW_AVOID, 'avoid_id': a.id, 'channel_ids': [a.channel_id],
+                     'channel': channel, 'account': account, 'reason': a.reason,
+                     'reason_label': REASON_LABELS[a.reason], 'note': a.note or '', 'kept': a.scope,
+                     'kept_off': _label(a, games, leagues),
+                     'which': _which(c.account_id, copies, names, a.reach == REACH_STREAM),
+                     'set': when(a.created_at, a.source, games.get(a.event_id, '')), 'at': a.created_at,
+                     'wide': a.scope != AVOID_GAME})
+    for kind in (ROW_LAST, ROW_HIDE):
+        # One row per stream and per answer: the copies one dialog answer set share its reason,
+        # its reminder and where it was given.
+        folds = {}
+        for cid in sorted(notes[kind]):
+            if cid not in chans:
+                continue
+            n = notes[kind][cid]
+            cluster = chans[cid].duplicate_cluster_id
+            key = (-cid if cluster is None else cluster, n['reason'], n['note'], n['source'])
+            folds.setdefault(key, []).append(cid)
+        for ids in folds.values():
+            lead = ids[0]
+            n = max((notes[kind][i] for i in ids), key=lambda x: x['at'])
+            channel, account = head(lead)
+            # The hide alone: what keeps a hidden channel off games is its Every game answer, a
+            # row of its own. A hide waits while the row is in the TV Guide or a channel group.
+            if kind == ROW_LAST:
+                label = f'Tried last everywhere (score adjustment {LAST_ADJUSTMENT})'
+            elif all(chans[i].hidden_deferred for i in ids):
+                label = 'Hidden once it leaves the TV Guide and its channel groups'
+            else:
+                label = 'Hidden from search and the pickers'
+            rows.append({'key': f'{kind}-{lead}', 'kind': kind, 'avoid_id': None, 'channel_ids': ids,
+                         'channel': channel, 'account': account, 'reason': n['reason'],
+                         'reason_label': n['reason_label'], 'note': n['note'], 'kept': kind, 'kept_off': label,
+                         'which': _which(chans[lead].account_id, {chans[i].account_id for i in ids}, names, True),
+                         'set': when(n['at'], n['source']), 'at': n['at'], 'wide': False})
+    rows.sort(key=lambda r: (r['at'], r['key']), reverse=True)
+    return rows
+
+
+class Taken:
+    """What take_back() set back: the kind (KEEP_LAST or KEEP_HIDE), the channel's name, how many
+    rows it set back and left (`left`: changed on their pages since, so not the dialog's), and for a
+    hide whether any row's hide was in effect (`was_hidden`; a deferred one deleted no listings)."""
+
+    def __init__(self, kind: str, name: str, count: int, left: int, was_hidden: bool = False):
+        self.kind, self.name, self.count, self.left = kind, name, count, left
+        self.was_hidden = was_hidden
+
+    @property
+    def message(self) -> str:
+        copies = f' on {self.count} copies' if self.count > 1 else ''
+        if self.kind == KEEP_LAST:
+            said_ = f'{self.name}\'s score adjustment is back to 0{copies}, so it ranks as its health says again.'
+        elif self.kind == KEEP_HIDE:
+            said_ = f'{self.name} is no longer hidden{copies}: it follows your hide rules again.'
+            if self.was_hidden:
+                said_ += ' Its guide comes back with its account\'s next sync.'
+            said_ += ' Its Every game of every sport row still keeps it off games until you undo that too.'
+        else:
+            raise ValueError(f'Unknown kept setting "{self.kind}"')
+        if self.left:
+            said_ += f' {self.left} other {"copy was" if self.left == 1 else "copies were"} changed on their page since and left as they are.'
+        return said_
+
+
+def take_back(kind: str, channel_ids, where: str = 'Kept off on the Sports page') -> Taken:
+    """Set back a -100 adjustment (KEEP_LAST) or a hide (KEEP_HIDE) the dialog set, on these rows:
+    the adjustment to 0, the hide to the rules (as Un-hide channel does). Only a row that still
+    holds what the dialog wrote is touched, so a client cannot clear a setting a person made on a
+    channel's page; AvoidRefused when none does. Does not commit: the caller's retry_on_locked
+    unit does."""
+    if kind not in (KEEP_LAST, KEEP_HIDE):
+        raise AvoidRefused('That is not something the stop-using dialog sets.')
+    try:
+        ids = sorted({int(i) for i in channel_ids})
+    except (TypeError, ValueError):
+        raise AvoidRefused('Say which channels.')
+    rows = Channel.query.filter(Channel.id.in_(ids)).order_by(Channel.id).all() if ids else []
+    if not rows:
+        raise AvoidRefused('Those channels are no longer stored.', 404)
+    notes = _dialog_notes([c.id for c in rows], kind)
+    if kind == KEEP_LAST:
+        held = [c for c in rows if c.id in notes and (c.manual_health_adjustment or 0) == LAST_ADJUSTMENT]
+    else:
+        held = [c for c in rows if c.id in notes and c.hidden_override is not None and bool(c.hidden_override)]
+    if not held:
+        raise AvoidRefused('It was changed on its channel page since, so nothing was set back.', 409)
+    if kind == KEEP_LAST:
+        from .health_score import set_manual_adjustment
+        for c in held:
+            set_manual_adjustment(c, 0, None, why=f'Undo of Try it last everywhere, from {where}')
+        was_hidden = False
+    else:
+        from . import channel_hiding
+        was_hidden = any(c.hidden for c in held)
+        for c in held:
+            channel_hiding.set_hidden_override(c, None, surface='kept_off_list')
+        channel_hiding.recompute([c.id for c in held])
+    return Taken(kind, held[0].name, len(held), len(rows) - len(held), was_hidden)

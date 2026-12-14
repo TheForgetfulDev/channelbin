@@ -1125,6 +1125,33 @@ def undo_avoid(avoid_id):
     return jsonify({'success': True, 'channel_id': channel_id})
 
 
+@sports_bp.route('/api/channel-avoids/take-back', methods=['POST'])
+def take_back_setting():
+    """Set back a -100 adjustment or a hide the stop-using dialog set, from the Sports page's Kept
+    off tab (channel_avoids.take_back(), dev/changelog/2021): `kind` ('last' or 'hide') and
+    `channel_ids`, the rows of the list's row. Only a row still holding what the dialog wrote is
+    touched."""
+    from ..db_utils import retry_on_locked
+    data = request.get_json(silent=True) or {}
+    ids = data.get('channel_ids')
+    if not isinstance(ids, list) or not ids:
+        return jsonify({'error': 'Say which channels.'}), 400
+
+    @retry_on_locked()
+    def _take_back_and_commit():
+        taken = channel_avoids.take_back(data.get('kind'), ids)
+        db.session.commit()
+        return taken
+
+    try:
+        taken = _take_back_and_commit()
+    except channel_avoids.AvoidRefused as exc:
+        db.session.rollback()
+        return jsonify({'error': exc.message}), exc.status
+    log.info('Kept off: set back %s on %d channel(s) (%d changed since)', taken.kind, taken.count, taken.left)
+    return jsonify({'success': True, 'message': taken.message, 'count': taken.count, 'left': taken.left})
+
+
 @sports_bp.route('/api/sports/events/<int:event_id>/wrong', methods=['POST'])
 def mark_wrong(event_id):
     """Undo a Wrong match made before answers were kept (`wrong: false`), or mark listings one
