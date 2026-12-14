@@ -33,7 +33,8 @@ from ..channel_groups import clear_guide_listings_pins_on, report_orphaned_guide
 from ..channel_search import GROUP_ANY, OTHER_NEW, OTHER_REMOVED
 from ..config import load_config, config_default
 from ..alerts import mark_cleared
-from ..database import (Account, AccountBlock, Alert, AccountLogin, AccountStatDay, Channel, Login,
+from ..database import (Account, AccountBlock, Alert, AccountLogin, AccountStatDay,
+                        AccountStatLoginDay, Channel, Login,
                         AccountSyncLog, ChannelGroupMember, ChannelTest, EpgSource,
                         EpgSourceSubscription, SportsMatch,
                         EPG_FINDING_ADDS_NOTHING, EPG_FINDING_BETTER_SOURCE, EPG_FINDING_NAME_MATCHES,
@@ -1148,6 +1149,7 @@ def _delete_account_and_jobs(account_id):
         # sit in the table for good. The fold refuses a gone account in the statement that
         # writes, so it cannot put one back after this commit (dev/changelog/1373).
         AccountStatDay.query.filter_by(account_id=account_id).delete(synchronize_session=False)
+        AccountStatLoginDay.query.filter_by(account_id=account_id).delete(synchronize_session=False)
         # Nor its blocks, for the same reason.
         AccountBlock.query.filter_by(account_id=account_id).delete(synchronize_session=False)
         # Nor its stream checks, whose retry jobs go with them.

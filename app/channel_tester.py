@@ -2608,7 +2608,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
         stream_url = normalize_url(ch.stream_url, ch.account, cfg)
         # The seat run_channel_test() took may be on one of the account's listed logins;
         # the test is launched with that login's credentials (app/account_links.py).
-        stream_url, _login_id, test_host_login_id = render_held_login(
+        stream_url, _login_id, test_host_login_id, carrier = render_held_login(
             stream_url, ch.account_id, 'test', channel_id)
         with _lock:
             # Overrides the raw value _run_channel_loop set before this test started -
@@ -2651,6 +2651,8 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                 test_started_at=test_started,
                 status=TEST_STATUS_FAILED,
                 drop_count=0,
+                # Who carries the test's stream (DESIGN-provider-lineups.md 6.1).
+                **carrier.columns(),
             )
             db.session.add(test)
             db.session.commit()

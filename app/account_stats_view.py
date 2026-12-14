@@ -14,7 +14,7 @@ import math
 from datetime import timedelta
 
 from . import account_stats, db
-from .database import Account
+from .database import Account, AccountLogin, Login, Provider
 from .fmt_utils import counted, fmt_duration
 
 WINDOW_PREF_KEY = 'account_stats_window'
@@ -27,20 +27,25 @@ _WINDOW_PHRASES = {'7d': 'in the last 7 days', '30d': 'in the last 30 days',
 # Every number's definition, in one place so the list row, the comparison and the Usage
 # card cannot word one number two ways. `&#10;` is the tooltip line break.
 TIPS = {
-    'capture': ("Recorded time.&#10;Hours of capture from this account's channels: the wall "
-                "clock of every segment recorded on one of its channels, added up. A recording "
+    # "Through this account" and not "on its channels" (dev/changelog/2028): a stream is
+    # counted on the account whose login carried it, which for a channel of an account that
+    # streams on another account's login is not the channel's own.
+    'capture': ("Recorded time.&#10;Hours of capture through this account: the wall clock "
+                "of every segment recorded on one of its connections, added up. A channel "
+                "that streams on another account's login counts on that account. A recording "
                 "that failed over between accounts credits each account only the part it "
                 "captured. Capture time, not the length of the finished video."),
-    'recordings': ('Recordings.&#10;Recordings that captured at least one segment on this '
-                   'account. A recording that used two accounts counts for both.'),
-    'stalls': ("Stalls during capture.&#10;Times a recording on one of this account's channels "
+    'recordings': ('Recordings.&#10;Recordings that captured at least one segment through '
+                   'this account. A recording that used two accounts counts for both.'),
+    'stalls': ("Stalls during capture.&#10;Times a recording streaming through this account "
                "stopped receiving data and had to be restarted."),
-    'failovers': ("Failed away from.&#10;Times a recording had to leave one of this account's "
-                  "channels mid-recording: the feed died, kept stalling, served the provider's "
-                  "offline placeholder, or delivered faster than real time."),
-    'passed': ("Health checks passed.&#10;Health checks run on this account's channels that "
+    'failovers': ("Failed away from.&#10;Times a recording streaming through this account "
+                  "had to leave its channel mid-recording: the feed died, kept stalling, "
+                  "served the provider's offline placeholder, or delivered faster than real "
+                  "time."),
+    'passed': ("Health checks passed.&#10;Health checks run through this account that "
                "completed. Cancelled checks are not counted either way."),
-    'failed': ("Health checks failed.&#10;Health checks run on this account's channels that "
+    'failed': ("Health checks failed.&#10;Health checks run through this account that "
                "failed. Cancelled checks are not counted either way - a cancelled check says "
                "nothing about the channel."),
     'rate': 'Pass rate.&#10;Passed as a share of passed plus failed. Blank when no check ran.',
@@ -355,9 +360,16 @@ def section_context(window, cfg, app, account_ids=None):
     }
     if not accounts:
         return ctx
+    shared = _shared_logins()
+    ctx['carrier_notice'] = _carrier_notice(ids, window, today, shared)
+    ctx['provider_totals'] = _provider_totals(accounts, windowed, window, today)
 
     if len(accounts) == 1:
         a = accounts[0]
+        by_login = account_stats.login_windowed_stats(ids, window, today)[a.id]
+        # Worth a table only when there is more than one login to tell apart.
+        ctx['logins'] = by_login if len(by_login) > 1 or (
+            by_login and shared['held'].get(a.id, 0) > 1) else []
         checks = columns(trend, [
             {'name': 'Passed', 'cls': 'ok', 'values': _series(trend, a.id, 'checks_passed')},
             {'name': 'Failed', 'cls': 'bad', 'values': _series(trend, a.id, 'checks_failed')},
@@ -370,12 +382,7 @@ def section_context(window, cfg, app, account_ids=None):
         }
         return ctx
 
-    totals = {c: sum(windowed[a.id][c] for a in accounts)
-              for c in ('capture_seconds', 'output_seconds', 'recordings', 'stalls',
-                        'failovers_away', 'checks_passed', 'checks_failed')}
-    checked = totals['checks_passed'] + totals['checks_failed']
-    totals['pass_rate'] = totals['checks_passed'] / checked if checked else None
-    ctx['totals'] = totals
+    ctx['totals'] = _sum_totals([windowed[a.id] for a in accounts])
 
     scope = 'all time' if window == 'all' else f'last {WINDOW_LABELS[window]}'
     ctx['pies'] = [
@@ -412,6 +419,86 @@ def section_context(window, cfg, app, account_ids=None):
                           fmt_count, f'No health checks {phrase}.'),
     }
     return ctx
+
+
+_TOTAL_COLUMNS = ('capture_seconds', 'output_seconds', 'recordings', 'stalls',
+                  'failovers_away', 'checks_passed', 'checks_failed')
+
+
+def _sum_totals(rows):
+    totals = {c: sum(r[c] for r in rows) for c in _TOTAL_COLUMNS}
+    checked = totals['checks_passed'] + totals['checks_failed']
+    totals['pass_rate'] = totals['checks_passed'] / checked if checked else None
+    return totals
+
+
+def _provider_totals(accounts, windowed, window, today):
+    """[{'name', 'count', 'totals'}, ...] - the windowed numbers of each provider that has two
+    or more accounts, every one of its accounts added up, for the providers of the accounts
+    shown. Summed here and stored nowhere (DESIGN-provider-lineups.md 6.2). A one-account
+    page reads its provider's other accounts in one more query; a list already holds them."""
+    provider_ids = {a.provider_id for a in accounts if a.provider_id is not None}
+    if not provider_ids:
+        return []
+    members = {}
+    for account_id, provider_id in (db.session.query(Account.id, Account.provider_id)
+                                    .filter(Account.provider_id.in_(provider_ids)).all()):
+        members.setdefault(provider_id, []).append(account_id)
+    members = {pid: ids for pid, ids in members.items() if len(ids) > 1}
+    if not members:
+        return []
+    missing = {aid for ids in members.values() for aid in ids} - set(windowed)
+    if missing:
+        windowed = {**windowed, **account_stats.windowed_stats(sorted(missing), window, today)}
+    names = dict(db.session.query(Provider.id, Provider.name)
+                 .filter(Provider.id.in_(members)).all())
+    return [{'name': names.get(pid, f'provider {pid}'), 'count': len(ids),
+             'totals': _sum_totals([windowed[aid] for aid in ids])}
+            for pid, ids in sorted(members.items(), key=lambda kv: names.get(kv[0], '').lower())]
+
+
+def _shared_logins():
+    """{'held': {account_id: logins it holds}, 'borrowed': {account_id: {home account ids}}}
+    from one read of the login lists: `borrowed` names, for each account holding a login whose
+    home is another account, the accounts whose logins it streams through."""
+    held, borrowed = {}, {}
+    for account_id, home in (db.session.query(AccountLogin.account_id, Login.home_account_id)
+                             .join(Login, Login.id == AccountLogin.login_id).all()):
+        held[account_id] = held.get(account_id, 0) + 1
+        if home is not None and home != account_id:
+            borrowed.setdefault(account_id, set()).add(home)
+    return {'held': held, 'borrowed': borrowed}
+
+
+def _carrier_notice(ids, window, today, shared):
+    """The one sentence the usage section owes while its window reaches back past the day
+    streams began to be counted on the subscription that carried them
+    (DESIGN-provider-lineups.md 6.3), or None: for the accounts shown that stream through
+    another account's login, and the ones whose logins they use. Nothing is split after the
+    fact, so the sentence says where the earlier time sits."""
+    shown = set(ids)
+    lists = sorted(aid for aid, homes in shared['borrowed'].items()
+                   if aid in shown or homes & shown)
+    if not lists:
+        return None
+    since = account_stats.carrier_since()
+    first, _last = account_stats.window_bounds(window, today)
+    if since is not None and first is not None and first >= since.isoformat():
+        return None
+    from .fmt_utils import join_labels
+    from .tz_utils import full_date_label
+    names = dict(db.session.query(Account.id, Account.name).filter(Account.id.in_(lists)).all())
+    who = join_labels([names[aid] for aid in lists if aid in names])
+    if not who:
+        return None
+    one = len(lists) == 1
+    counted_on = who if one else 'each of them'
+    carried = 'the account whose login carried it'
+    if since is None:
+        return (f"So far, time on {who}'s channels has been counted on {counted_on} and not "
+                f'on {carried}. That changes with the next stream.')
+    return (f"Before {full_date_label(since)}, time on {who}'s channels was counted on "
+            f'{counted_on} and not on {carried}.')
 
 
 def _show_output(cfg, ids, window, windowed):

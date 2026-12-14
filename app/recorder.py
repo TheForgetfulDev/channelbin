@@ -2655,12 +2655,17 @@ def _launch_segment(app, recording_id: int, seg_num: int) -> str:
         # pool and the URL passes through untouched.
         launch_url = rec.url
         host_login_id = None
+        # Who carries this segment (DESIGN-provider-lineups.md 6.1), written on its row
+        # below from what the render already read. Left empty for a recording with no
+        # channel: nothing says whose stream a bare URL is.
+        carrier = {}
         if channel is not None:
             from . import connection_limits as connlim
             from .account_links import render_held_login
             connlim.reseat_before_relaunch(channel.account_id, 'recording', recording_id)
             held = render_held_login(rec.url, channel.account_id, 'recording', recording_id)
             launch_url, host_login_id = held.url, held.host_login_id
+            carrier = held.carrier.columns()
         # Said on the segment's start event when the launch went out on a login's own host,
         # so the recording's page answers "which host was this on" (§14.4).
         launched_on = None
@@ -2741,6 +2746,7 @@ def _launch_segment(app, recording_id: int, seg_num: int) -> str:
                 file_path=seg_path,
                 started_at=datetime.utcnow(),
                 stall_count=0,
+                **carrier,
             )
             db.session.add(seg)
             detail = f'Segment {seg_num} started, pid={proc.pid}'

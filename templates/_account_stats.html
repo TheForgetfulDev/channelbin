@@ -41,6 +41,25 @@
 
 {% macro notice(s) -%}
 {% if s.notice %}<p class="acst-notice text-faint">{{ s.notice.text }}</p>{% endif %}
+{#- Where time on a shared login was counted before the carrier was stored (dev/changelog/2028). -#}
+{% if s.carrier_notice %}<p class="acst-notice text-faint" data-carrier-notice>{{ s.carrier_notice }}</p>{% endif %}
+{%- endmacro %}
+
+{# One footing row of the comparison table: a provider's accounts added up, or every account. #}
+{% macro total_row(s, label, t) -%}
+<tr class="acst-total">
+  <td data-label="Account">{{ label }}</td>
+  <td class="num" data-label="Recorded time">{{ capture(t.capture_seconds) }}</td>
+  {%- if s.show_output %}
+  <td class="num" data-label="Streamed to players">{{ capture(t.output_seconds) }}</td>
+  {%- endif %}
+  <td class="num" data-label="Recordings">{{ num(t.recordings) }}</td>
+  <td class="num" data-label="Stalls">{{ num(t.stalls) }}</td>
+  <td class="num" data-label="Failed away from">{{ num(t.failovers_away) }}</td>
+  <td class="num" data-label="Checks passed">{{ num(t.checks_passed) }}</td>
+  <td class="num" data-label="Checks failed">{{ num(t.checks_failed) }}</td>
+  <td class="num" data-label="Pass rate">{{ rate(t.pass_rate) }}</td>
+</tr>
 {%- endmacro %}
 
 {# Health bands: status colors from the band classes, never account colors. #}
@@ -176,6 +195,42 @@
       <div class="srow"><span class="sk">Health checks failed</span><span class="sv{% if w.checks_failed %} bad{% endif %} tip-plain" data-tip="{{ s.tips.failed }}{{ s.window_note }}">{{ num(w.checks_failed) }}</span></div>
       <div class="srow"><span class="sk">Pass rate</span><span class="sv tip-plain" data-tip="{{ s.tips.rate }}{{ s.window_note }}">{{ rate(w.pass_rate) }}</span></div>
     </div>
+    {%- if s.logins %}
+    {# What each login carried for this account. Days from before a stream said which login
+       carried it are in the numbers above and in no row here. #}
+    <h3 class="acst-sub">By login</h3>
+    <div class="table-scroll">
+      <table class="tbl tbl-cards cards-under-900 acst-tbl" data-usage-logins>
+        <thead><tr>
+          <th>Login</th><th class="num">Recorded time</th>
+          {%- if s.show_output %}<th class="num">Streamed to players</th>{% endif %}
+          <th class="num">Recordings</th><th class="num">Stalls</th><th class="num">Failed away from</th>
+          <th class="num">Checks passed</th><th class="num">Checks failed</th><th class="num">Pass rate</th>
+        </tr></thead>
+        <tbody>
+          {%- for l in s.logins %}
+          <tr>
+            <td data-label="Login">{{ l.name }}{% if l.deleted %} <span class="text-faint">(removed)</span>{% endif %}</td>
+            <td class="num" data-label="Recorded time">{{ capture(l.capture_seconds) }}</td>
+            {%- if s.show_output %}
+            <td class="num" data-label="Streamed to players">{{ capture(l.output_seconds) }}</td>
+            {%- endif %}
+            <td class="num" data-label="Recordings">{{ num(l.recordings) }}</td>
+            <td class="num" data-label="Stalls">{{ num(l.stalls) }}</td>
+            <td class="num" data-label="Failed away from">{{ num(l.failovers_away) }}</td>
+            <td class="num" data-label="Checks passed">{{ num(l.checks_passed) }}</td>
+            <td class="num" data-label="Checks failed">{{ num(l.checks_failed) }}</td>
+            <td class="num" data-label="Pass rate">{{ rate(l.pass_rate) }}</td>
+          </tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    {%- endif %}
+    {%- for p in s.provider_totals %}
+    {% set t = p.totals %}
+    <p class="acst-scope" data-provider-total>All {{ p.count }} accounts on {{ p.name }} together: {{ capture(t.capture_seconds) }} recorded{% if s.show_output %}, {{ capture(t.output_seconds) }} streamed to IPTV players{% endif %}, {{ num(t.checks_passed) }} health checks passed and {{ num(t.checks_failed) }} failed.</p>
+    {%- endfor %}
     <div class="acst-boxes">
       <div class="acst-box"><div class="acst-box-h">{{ chart_head('Recorded time', s.charts.capture) }}</div>{{ chart(s.charts.capture) }}</div>
       <div class="acst-box"><div class="acst-box-h">{{ chart_head('Health checks', s.charts.checks) }}</div>{{ chart(s.charts.checks) }}</div>
@@ -243,21 +298,12 @@
             <td class="num" data-label="Pass rate"><span class="tip-plain" data-tip="{{ s.tips.rate }}">{{ rate(w.pass_rate) }}</span></td>
           </tr>
           {%- endfor %}
-          {# The footing, not an account: it never sorts. #}
-          {% set t = s.totals %}
-          <tr class="acst-total">
-            <td data-label="Account">All accounts</td>
-            <td class="num" data-label="Recorded time">{{ capture(t.capture_seconds) }}</td>
-            {%- if s.show_output %}
-            <td class="num" data-label="Streamed to players">{{ capture(t.output_seconds) }}</td>
-            {%- endif %}
-            <td class="num" data-label="Recordings">{{ num(t.recordings) }}</td>
-            <td class="num" data-label="Stalls">{{ num(t.stalls) }}</td>
-            <td class="num" data-label="Failed away from">{{ num(t.failovers_away) }}</td>
-            <td class="num" data-label="Checks passed">{{ num(t.checks_passed) }}</td>
-            <td class="num" data-label="Checks failed">{{ num(t.checks_failed) }}</td>
-            <td class="num" data-label="Pass rate">{{ rate(t.pass_rate) }}</td>
-          </tr>
+          {# The footings, not accounts: they never sort. Each provider's accounts added
+             up, then every account. #}
+          {%- for p in s.provider_totals %}
+          {{ total_row(s, 'All of ' ~ p.name ~ ' (' ~ p.count ~ ' accounts)', p.totals) }}
+          {%- endfor %}
+          {{ total_row(s, 'All accounts', s.totals) }}
         </tbody>
       </table>
     </div>

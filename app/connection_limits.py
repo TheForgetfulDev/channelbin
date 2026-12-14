@@ -187,6 +187,22 @@ def _seats_now(account_ids, cfg=None) -> dict:
     return login_seats_for_accounts(account_ids, cfg)
 
 
+def _carried(seats: list, carriers) -> list:
+    """`seats` (one account's login rows) with every login whose home account is outside
+    `carriers` sized 0, so no new seat is taken on it: the IPTV output's account list is asked
+    of the subscription that would carry a play, not only of the channel row's account
+    (DESIGN-provider-lineups.md 6.2). None for no such list, and an account with no logins,
+    cost nothing; otherwise one read of the logins' home accounts. A login with no home
+    recorded is left usable. A holder already seated keeps its seat, as with every other
+    reason a pool answers 0."""
+    if carriers is None or not seats:
+        return seats
+    from .account_links import login_homes
+    homes = login_homes([lid for lid, _seats, _refused in seats])
+    return [(lid, n if homes.get(lid) is None or homes[lid] in carriers else 0, refused)
+            for lid, n, refused in seats]
+
+
 def _hosts_off(account_ids) -> frozenset:
     """The accounts among `account_ids` with every host off that hold NO login: their one
     pool is the account's and it would go out on those hosts. An account holding logins is
@@ -214,7 +230,7 @@ def _held_in(pool) -> list:
     return _holders.get(pool, [])
 
 
-def try_acquire(account_id: int, holder_kind: str, holder_id) -> bool:
+def try_acquire(account_id: int, holder_kind: str, holder_id, carriers=None) -> bool:
     """Register a seat for (holder_kind, holder_id) on one of the account's pools if any
     has one free.
 
@@ -229,6 +245,9 @@ def try_acquire(account_id: int, holder_kind: str, holder_id) -> bool:
     With logins listed, the pools are walked in list order and a login refused inside the
     refusal cooldown is passed over when another has a free seat; when none other has one,
     the refused login is tried again (DESIGN-account-providers.md §5.4).
+
+    `carriers` is the accounts an IPTV output play may be carried by (None for any): a login
+    whose home account is outside them gives no new seat (_carried()).
     """
     from . import db
     from .account_links import refusal_cooldown
@@ -241,7 +260,7 @@ def try_acquire(account_id: int, holder_kind: str, holder_id) -> bool:
     default_max_connections = cfg.get('accounts', {}).get('default_max_connections', 1)
     cooldown = refusal_cooldown(cfg)
     all_seats = _seats_now([account_id], cfg)
-    seats = all_seats.get(account_id, [])
+    seats = _carried(all_seats.get(account_id, []), carriers)
     hosts_off = _hosts_off([account_id])
     taken = _pool_taken_plan([account_id], all_seats, cfg, holder_kind)
     with _lock:
@@ -321,7 +340,8 @@ def next_seat(account_id: int, cfg=None) -> tuple:
     return True, (pool[1] if isinstance(pool, tuple) else None)
 
 
-def move_seat(holder_kind: str, holder_id, from_account_id: int, to_account_id: int) -> bool:
+def move_seat(holder_kind: str, holder_id, from_account_id: int, to_account_id: int,
+              carriers=None) -> bool:
     """Move the holder's seat from one account to another in one step, or leave it exactly
     where it is.
 
@@ -336,7 +356,7 @@ def move_seat(holder_kind: str, holder_id, from_account_id: int, to_account_id: 
     Returns False with nothing changed when no pool on the target has a free seat. When
     the two accounts share the login the seat is already in, the seat stays and only its
     attribution moves - one connection, one seat, now counted to the account the recording
-    is on.
+    is on. `carriers` is try_acquire()'s.
     """
     from . import db
     from .account_links import refusal_cooldown
@@ -346,7 +366,7 @@ def move_seat(holder_kind: str, holder_id, from_account_id: int, to_account_id: 
     default_max_connections = cfg.get('accounts', {}).get('default_max_connections', 1)
     cooldown = refusal_cooldown(cfg)
     all_seats = _seats_now([to_account_id], cfg)
-    seats = all_seats.get(to_account_id, [])
+    seats = _carried(all_seats.get(to_account_id, []), carriers)
     hosts_off = _hosts_off([to_account_id])
     taken = _pool_taken_plan([to_account_id], all_seats, cfg, holder_kind)
     key = (holder_kind, holder_id)
@@ -539,7 +559,7 @@ VIEWER_SMALL_PICTURE = 1
 VIEWER_WATCHED = 2
 
 
-def seat_standing(account_ids, holder_kind: str, exclude_holder=None) -> dict:
+def seat_standing(account_ids, holder_kind: str, exclude_holder=None, carriers=None) -> dict:
     """{account_id: SEAT_*} - whether a `holder_kind` holder could take a seat on each account
     right now, and whom it would have to cut off to get one. The ONE answer to "which accounts
     are free, and free of whom" that a recording's member pick and the IPTV output's ask
@@ -563,7 +583,8 @@ def seat_standing(account_ids, holder_kind: str, exclude_holder=None) -> dict:
     (app/stream_tests.py, dev/changelog/1884).
 
     `exclude_holder` is a (holder_kind, holder_id) pair to discount: a live recording or play
-    asking where it could move to must not see its own seat as somebody else's.
+    asking where it could move to must not see its own seat as somebody else's. `carriers` is
+    try_acquire()'s, for a play asking where it could go.
 
     Advisory and racy in exactly the way at_limit() documents: this informs *which member to
     prefer*, never whether anything may connect. try_acquire() remains the only thing that
@@ -584,8 +605,8 @@ def seat_standing(account_ids, holder_kind: str, exclude_holder=None) -> dict:
     seats = _seats_now(ids, cfg)
     hosts_off = _hosts_off(ids)
     taken = _pool_taken_now(ids, seats, cfg, holder_kind)
-    pools_by_account = {a.id: _usable_limits(a, default_max_connections, taken, seats.get(a.id, []),
-                                             hosts_off)
+    pools_by_account = {a.id: _usable_limits(a, default_max_connections, taken,
+                                             _carried(seats.get(a.id, []), carriers), hosts_off)
                         for a in Account.query.filter(Account.id.in_(ids)).all()}
     # The viewers a recording's preemption leaves seated (preempt_viewers_for_slot keeps up to
     # an account's held seats, dev/changelog/1536) are in its way as surely as a recording.

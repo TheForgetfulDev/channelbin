@@ -44,8 +44,19 @@ What each source contributes:
   account's ffmpeg ran for it, on the day the play started (dev/changelog/1676). A play with
   no split (refused, redirected, or written before the split was kept) adds nothing.
 
-Rows whose channel is gone (deleted before they were folded) are passed with no account to
-credit. A **rebuild** (`rebuild_ledger`, run automatically when the display timezone
+**Whose a row is** (DESIGN-provider-lineups.md 6.2, dev/changelog/2028), one rule for every
+source (`_Increment.credit()`), a function of the stored row alone so a rebuild gives the same answer:
+a row that says who carried it is the carrier's (`carrier_account_id`, the home account of
+the login its seat was on); one with no carrier and a `counted_on_lineup_id` was counted on a
+curated list that has since become a lineup and is no account's; one with neither is its
+channel row's account's, which is every row from before the carrier was stored. Nothing
+splits those earlier rows between logins: which login carried them was never stored.
+`AccountStatState.carrier_since` records the day the first carried row was folded, for the
+usage section's notice. A row that names its login also adds to `account_stat_login_days`,
+the same columns per (account, login, day), in the same commit.
+
+Rows whose channel is gone (deleted before they were folded) and that name no carrier are
+passed with no account to credit. A **rebuild** (`rebuild_ledger`, run automatically when the display timezone
 changes, since every day boundary moved) truncates and refolds from the rows that still
 exist, so it is the one path that forgets pruned history.
 """
@@ -62,15 +73,16 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from . import admission, db
 from .channel_groups import DEFAULT_FAILING_STREAK_THRESHOLD, guide_scope_channel_ids
 from .channel_search import effective_health, health_band_expr
-from .database import (Account, AccountStatDay, AccountStatState, Channel, ChannelEvent,
-                       ChannelGroup, ChannelGroupMember, ChannelTest, EPGEntry,
-                       OutputFeedPlay, Recording, RecordingSegment, REC_ENDED_STATUSES,
+from .database import (Account, AccountStatDay, AccountStatLoginDay, AccountStatState, Channel,
+                       ChannelEvent, ChannelGroup, ChannelGroupMember, ChannelTest, EPGEntry,
+                       OutputFeedPlay, OutputFeedPlayStretch, Recording, RecordingSegment,
+                       REC_ENDED_STATUSES,
                        FEED_PLAY_ENDED,
                        CHANNEL_FAILOVER_HEALTH_OBSERVATION,
                        CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION,
                        CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION,
-                       CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION, TEST_STATUS_COMPLETED,
-                       TEST_STATUS_FAILED)
+                       CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION, TEST_STATUS_CANCELLED,
+                       TEST_STATUS_COMPLETED, TEST_STATUS_FAILED)
 from .db_utils import retry_on_locked
 from . import health_bands, tz_utils
 
@@ -162,6 +174,41 @@ def _local_day(dt, tz):
     return tz_utils.to_local(dt, tz).date().isoformat()
 
 
+class _Increment:
+    """What one fold pass adds: `days` per (account, local day), `logins` per (account,
+    login, local day), the newest name each login was folded under, and the earliest local
+    day a row that says who carried it started on."""
+
+    def __init__(self):
+        self.days = defaultdict(lambda: defaultdict(float))
+        self.logins = defaultdict(lambda: defaultdict(float))
+        self.login_names = {}
+        self.carried_from = None
+
+    def credit(self, day, channel_account_id, carrier_account_id, login_id, lineup_id=None,
+               login_name=None):
+        """The counters to add a row to, account's first, or () for a row that is no
+        account's. The one place "whose is this row" is decided, naming each case."""
+        if carrier_account_id is not None:
+            account_id = carrier_account_id
+            if self.carried_from is None or day < self.carried_from:
+                self.carried_from = day
+        elif lineup_id is not None:
+            # Counted on a curated list before carriers were stored; the list is a lineup
+            # now and its days were re-keyed to it, so this row is no account's.
+            return ()
+        elif channel_account_id is not None:
+            account_id = channel_account_id
+        else:
+            return ()
+        counters = [self.days[(account_id, day)]]
+        if carrier_account_id is not None and login_id is not None:
+            counters.append(self.logins[(account_id, login_id, day)])
+            if login_name:
+                self.login_names[login_id] = login_name
+        return counters
+
+
 def _fold_segments(state, tz, inc, limit):
     """Add segments above the watermark to `inc`. Returns (new watermark, more pending)."""
     wm = state.segment_watermark
@@ -169,7 +216,9 @@ def _fold_segments(state, tz, inc, limit):
     q = (db.session.query(RecordingSegment.id, RecordingSegment.recording_id,
                           Channel.account_id, RecordingSegment.started_at,
                           RecordingSegment.ended_at, RecordingSegment.stall_count,
-                          RecordingSegment.excluded_reason)
+                          RecordingSegment.excluded_reason,
+                          RecordingSegment.carrier_account_id, RecordingSegment.login_id,
+                          RecordingSegment.login_name, RecordingSegment.counted_on_lineup_id)
          .outerjoin(Channel, Channel.id == RecordingSegment.channel_id)
          .filter(RecordingSegment.id > wm))
     if stop is not None:
@@ -178,28 +227,41 @@ def _fold_segments(state, tz, inc, limit):
     if not rows:
         return wm, False
 
-    # The first joined segment of each recording on each account. Segment ids only grow and
-    # every lower id has already been passed, so "the minimum id among joined segments" is
-    # final by the time any segment is folded.
+    # The first joined segment of each recording on each account it is counted on. Segment
+    # ids only grow and every lower id has already been passed, so "the minimum id among
+    # joined segments" is final by the time any segment is folded.
     rec_ids = {r.recording_id for r in rows}
+    counted_on = func.coalesce(RecordingSegment.carrier_account_id, Channel.account_id)
     firsts = {sid for (sid,) in (
         db.session.query(func.min(RecordingSegment.id))
-        .join(Channel, Channel.id == RecordingSegment.channel_id)
+        .outerjoin(Channel, Channel.id == RecordingSegment.channel_id)
         .filter(RecordingSegment.recording_id.in_(rec_ids),
-                RecordingSegment.excluded_reason.is_(None))
-        .group_by(RecordingSegment.recording_id, Channel.account_id))}
+                RecordingSegment.excluded_reason.is_(None),
+                counted_on.isnot(None))
+        .group_by(RecordingSegment.recording_id, counted_on))}
+    # The same per login: a recording that ran on two logins of one account is one
+    # recording for the account and one for each login.
+    login_firsts = {sid for (sid,) in (
+        db.session.query(func.min(RecordingSegment.id))
+        .filter(RecordingSegment.recording_id.in_(rec_ids),
+                RecordingSegment.excluded_reason.is_(None),
+                RecordingSegment.carrier_account_id.isnot(None),
+                RecordingSegment.login_id.isnot(None))
+        .group_by(RecordingSegment.recording_id, RecordingSegment.carrier_account_id,
+                  RecordingSegment.login_id))}
 
     for r in rows:
-        if r.account_id is None:
-            continue
-        day = inc[(r.account_id, _local_day(r.started_at, tz))]
-        day['segments'] += 1
-        day['stalls'] += r.stall_count or 0
-        if r.excluded_reason is None:
-            if r.ended_at is not None:
-                day['capture_seconds'] += max(0.0, (r.ended_at - r.started_at).total_seconds())
-            if r.id in firsts:
-                day['recordings'] += 1
+        counters = inc.credit(_local_day(r.started_at, tz), r.account_id, r.carrier_account_id,
+                              r.login_id, r.counted_on_lineup_id, r.login_name)
+        # The account's counters first, then its login's when the row names one.
+        for day, first_ids in zip(counters, (firsts, login_firsts)):
+            day['segments'] += 1
+            day['stalls'] += r.stall_count or 0
+            if r.excluded_reason is None:
+                if r.ended_at is not None:
+                    day['capture_seconds'] += max(0.0, (r.ended_at - r.started_at).total_seconds())
+                if r.id in first_ids:
+                    day['recordings'] += 1
     return rows[-1].id, len(rows) == limit
 
 
@@ -207,7 +269,9 @@ def _fold_tests(state, tz, inc, limit):
     wm = state.test_watermark
     stop = _first_unfinished_id(ChannelTest, ChannelTest.test_ended_at, wm)
     q = (db.session.query(ChannelTest.id, Channel.account_id, ChannelTest.test_started_at,
-                          ChannelTest.status)
+                          ChannelTest.status, ChannelTest.carrier_account_id,
+                          ChannelTest.login_id, ChannelTest.login_name,
+                          ChannelTest.counted_on_lineup_id)
          .outerjoin(Channel, Channel.id == ChannelTest.channel_id)
          .filter(ChannelTest.id > wm))
     if stop is not None:
@@ -216,13 +280,21 @@ def _fold_tests(state, tz, inc, limit):
     if not rows:
         return wm, False
     for r in rows:
-        if r.account_id is None:
-            continue
         if r.status == TEST_STATUS_COMPLETED:
-            inc[(r.account_id, _local_day(r.test_started_at, tz))]['checks_passed'] += 1
+            column = 'checks_passed'
         elif r.status == TEST_STATUS_FAILED:
-            inc[(r.account_id, _local_day(r.test_started_at, tz))]['checks_failed'] += 1
-        # TEST_STATUS_CANCELLED: passed by the watermark, counted nowhere.
+            column = 'checks_failed'
+        elif r.status == TEST_STATUS_CANCELLED:
+            # Passed by the watermark, counted nowhere: it says nothing about the channel.
+            continue
+        else:
+            log.warning('Account stats: test %d has status %r, which the ledger does not '
+                        'know, so it is counted nowhere', r.id, r.status)
+            continue
+        for day in inc.credit(_local_day(r.test_started_at, tz), r.account_id,
+                              r.carrier_account_id, r.login_id, r.counted_on_lineup_id,
+                              r.login_name):
+            day[column] += 1
     return rows[-1].id, len(rows) == limit
 
 
@@ -233,23 +305,30 @@ def _fold_events(state, tz, inc, limit):
     ceiling = db.session.query(func.max(ChannelEvent.id)).scalar() or 0
     if ceiling <= wm:
         return wm, False
-    rows = (db.session.query(ChannelEvent.id, Channel.account_id, ChannelEvent.timestamp)
+    rows = (db.session.query(ChannelEvent.id, Channel.account_id, ChannelEvent.timestamp,
+                             ChannelEvent.carrier_account_id, ChannelEvent.login_id)
             .outerjoin(Channel, Channel.id == ChannelEvent.channel_id)
             .filter(ChannelEvent.id > wm, ChannelEvent.id <= ceiling,
                     ChannelEvent.event_type.in_(FAILOVER_EVENT_TYPES))
             .order_by(ChannelEvent.id).limit(limit).all())
     for r in rows:
-        if r.account_id is not None:
-            inc[(r.account_id, _local_day(r.timestamp, tz))]['failovers_away'] += 1
+        for day in inc.credit(_local_day(r.timestamp, tz), r.account_id, r.carrier_account_id,
+                              r.login_id):
+            day['failovers_away'] += 1
     if len(rows) == limit:
         return rows[-1].id, True
     return ceiling, False
 
 
 def _fold_plays(state, tz, inc, limit):
-    """Add ended plays above the watermark to `inc`, each account's part on the local day
-    the play started. A play row is written once, when the play ended, so every row is final
-    and the watermark moves to the ceiling as `_fold_events` does."""
+    """Add ended plays above the watermark to `inc`, on the local day the play started. A
+    play row is written once, when the play ended, so every row is final and the watermark
+    moves to the ceiling as `_fold_events` does.
+
+    A play with a stretch that says who carried it is credited stretch by stretch, each to
+    its carrier (a stretch of it with none, to the stretch's own account). Any other play is
+    credited from its `account_seconds` split, as every play was before stretches named a
+    carrier."""
     wm = state.play_watermark
     ceiling = db.session.query(func.max(OutputFeedPlay.id)).scalar() or 0
     if ceiling <= wm:
@@ -260,7 +339,29 @@ def _fold_plays(state, tz, inc, limit):
                     OutputFeedPlay.kind == FEED_PLAY_ENDED,
                     OutputFeedPlay.account_seconds.isnot(None))
             .order_by(OutputFeedPlay.id).limit(limit).all())
+    stretches = defaultdict(list)
+    if rows:
+        for st in (db.session.query(OutputFeedPlayStretch.play_id,
+                                    OutputFeedPlayStretch.account_id,
+                                    OutputFeedPlayStretch.carrier_account_id,
+                                    OutputFeedPlayStretch.login_id,
+                                    OutputFeedPlayStretch.login_name,
+                                    OutputFeedPlayStretch.counted_on_lineup_id,
+                                    OutputFeedPlayStretch.seconds)
+                   .filter(OutputFeedPlayStretch.play_id >= rows[0].id,
+                           OutputFeedPlayStretch.play_id <= rows[-1].id)):
+            stretches[st.play_id].append(st)
     for r in rows:
+        day = _local_day(r.first_at, tz)
+        legs = stretches.get(r.id, ())
+        if any(st.carrier_account_id is not None for st in legs):
+            for st in legs:
+                if (st.seconds or 0) > 0:
+                    for counters in inc.credit(day, st.account_id, st.carrier_account_id,
+                                               st.login_id, st.counted_on_lineup_id,
+                                               st.login_name):
+                        counters['output_seconds'] += st.seconds
+            continue
         try:
             split = json.loads(r.account_seconds)
             parts = [(int(aid), float(secs)) for aid, secs in split.items()]
@@ -268,10 +369,9 @@ def _fold_plays(state, tz, inc, limit):
             log.warning('Account stats: play %d has an unreadable account split (%s), so its '
                         'time is credited to no account', r.id, exc)
             continue
-        day = _local_day(r.first_at, tz)
         for account_id, secs in parts:
             if secs > 0:
-                inc[(account_id, day)]['output_seconds'] += secs
+                inc.days[(account_id, day)]['output_seconds'] += secs
     if len(rows) == limit:
         return rows[-1].id, True
     return ceiling, False
@@ -292,6 +392,29 @@ _UPSERT = _INSERT_DAY.on_conflict_do_update(
     set_={c: AccountStatDay.__table__.c[c] + _INSERT_DAY.excluded[c] for c in _LEDGER_COLUMNS})
 
 
+_LOGIN_DAY_COLUMNS = ('account_id', 'login_id', 'day', 'login_name') + _LEDGER_COLUMNS
+# The account-exists check is _INSERT_DAY's, for the same reason.
+_INSERT_LOGIN_DAY = sqlite_insert(AccountStatLoginDay.__table__).from_select(
+    _LOGIN_DAY_COLUMNS,
+    select(*(bindparam(c, type_=AccountStatLoginDay.__table__.c[c].type)
+             for c in _LOGIN_DAY_COLUMNS))
+    .where(exists().where(Account.__table__.c.id == bindparam('account_id'))))
+_LOGIN_UPSERT = _INSERT_LOGIN_DAY.on_conflict_do_update(
+    index_elements=['account_id', 'login_id', 'day'],
+    set_={**{c: AccountStatLoginDay.__table__.c[c] + _INSERT_LOGIN_DAY.excluded[c]
+             for c in _LEDGER_COLUMNS},
+          # The name a login is folded under now; a row that carries none (a failover's
+          # event) keeps the one the day already has.
+          'login_name': case((_INSERT_LOGIN_DAY.excluded.login_name != '',
+                              _INSERT_LOGIN_DAY.excluded.login_name),
+                             else_=AccountStatLoginDay.__table__.c.login_name)})
+
+
+def _ledger_values(counts):
+    return {c: (counts.get(c, 0) if c in _SECONDS_COLUMNS else int(counts.get(c, 0)))
+            for c in _LEDGER_COLUMNS}
+
+
 def _fold_chunk(tz, tz_name, limit):
     """Fold up to `limit` rows of each source and commit them with their watermarks.
 
@@ -305,7 +428,7 @@ def _fold_chunk(tz, tz_name, limit):
         created = state is None
         if created:
             state = _new_state(tz_name)
-        inc = defaultdict(lambda: defaultdict(float))
+        inc = _Increment()
         seg_wm, seg_more = _fold_segments(state, tz, inc, limit)
         test_wm, test_more = _fold_tests(state, tz, inc, limit)
         event_wm, event_more = _fold_events(state, tz, inc, limit)
@@ -321,14 +444,21 @@ def _fold_chunk(tz, tz_name, limit):
             db.session.rollback()
             return 0, more
 
-        if inc:
+        if inc.days:
             # One executemany upsert on uq_account_stat_day, adding to whatever the day
             # already holds - a statement per day row would scale with the history folded.
             db.session.execute(_UPSERT, [
-                {'account_id': account_id, 'day': day,
-                 **{c: (counts.get(c, 0) if c in _SECONDS_COLUMNS else int(counts.get(c, 0)))
-                    for c in _LEDGER_COLUMNS}}
-                for (account_id, day), counts in inc.items()])
+                {'account_id': account_id, 'day': day, **_ledger_values(counts)}
+                for (account_id, day), counts in inc.days.items()])
+        if inc.logins:
+            db.session.execute(_LOGIN_UPSERT, [
+                {'account_id': account_id, 'login_id': login_id, 'day': day,
+                 'login_name': inc.login_names.get(login_id, ''), **_ledger_values(counts)}
+                for (account_id, login_id, day), counts in inc.logins.items()])
+        if inc.carried_from is not None and (state.carrier_since is None
+                                             or inc.carried_from < state.carrier_since):
+            # Only ever earlier: rows fold in id order within a source, not across the four.
+            state.carrier_since = inc.carried_from
 
         # Anchors only move forward.
         state.segment_watermark = max(state.segment_watermark, seg_wm)
@@ -353,6 +483,7 @@ def _reset_for_rebuild(tz_name, reason):
     @retry_on_locked()
     def _reset_and_commit():
         AccountStatDay.query.delete(synchronize_session=False)
+        AccountStatLoginDay.query.delete(synchronize_session=False)
         state = _state() or _new_state(tz_name)
         state.segment_watermark = 0
         state.test_watermark = 0
@@ -622,6 +753,46 @@ def windowed_stats(account_ids, window, today):
     for totals in out.values():
         _with_pass_rate(totals)
     return out
+
+
+def login_windowed_stats(account_ids, window, today):
+    """{account_id: [{'login_id', 'name', ledger columns..., 'pass_rate'}, ...]} - what each
+    login carried for each account over the window, from `account_stat_login_days`, in one
+    query. A login is named as it is now, or as it was last folded once it is deleted. Only
+    logins with a row in the window are listed, by name; an account with none maps to [].
+    Days from before a row said who carried it have no login rows, so a login's numbers can
+    sum to less than its account's (`carrier_since()`)."""
+    from .database import Login
+    out = {aid: [] for aid in account_ids}
+    if not account_ids:
+        return out
+    first, last = window_bounds(window, today)
+    T = AccountStatLoginDay
+    q = (db.session.query(T.account_id, T.login_id, func.max(Login.name), func.max(T.login_name),
+                          *[func.sum(getattr(T, c)) for c in _LEDGER_COLUMNS])
+         .outerjoin(Login, Login.id == T.login_id)
+         .filter(T.account_id.in_(account_ids), T.day <= last))
+    if first is not None:
+        q = q.filter(T.day >= first)
+    for row in q.group_by(T.account_id, T.login_id):
+        totals = _empty_totals()
+        for col, value in zip(_LEDGER_COLUMNS, row[4:]):
+            totals[col] = value or 0
+        totals.update(login_id=row[1], name=row[2] or row[3] or f'login {row[1]}',
+                      deleted=row[2] is None)
+        out[row[0]].append(_with_pass_rate(totals))
+    for rows in out.values():
+        rows.sort(key=lambda r: (r['name'].lower(), r['login_id']))
+    return out
+
+
+def carrier_since():
+    """The local day (a date) the ledger first folded a row that says who carried it, or None
+    while it never has. Days before it counted a stream on its channel row's account."""
+    state = _state()
+    if state is None or not state.carrier_since:
+        return None
+    return date.fromisoformat(state.carrier_since)
 
 
 def daily_totals(first, last):

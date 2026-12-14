@@ -2085,6 +2085,17 @@ class RecordingSegment(db.Model):
     bytes_recorded   = db.Column(db.Integer)
     stall_count      = db.Column(db.Integer, default=0)
     ffmpeg_exit_code = db.Column(db.Integer)
+    # Who carried it (DESIGN-provider-lineups.md 6.1, dev/changelog/2028): the subscription the
+    # stream was opened through (its login's home account, else the channel row's account), the
+    # login its seat was on, and that login's name and the `name[:port]` it went out on as they
+    # were at the time, never a username, a password or a URL. NULL on a row from before the
+    # stamp and on one whose stamp could not be read. `counted_on_lineup_id` is written only by
+    # the conversion of a curated-list account into a lineup, on rows with no carrier.
+    carrier_account_id   = db.Column(db.Integer)
+    login_id             = db.Column(db.Integer)
+    login_name           = db.Column(db.String(100))
+    host                 = db.Column(db.String(255))
+    counted_on_lineup_id = db.Column(db.Integer)
     # Capture-time stream format (light ffprobe run by the watchdog once the
     # segment has data) - describes the ORIGINAL capture, never the converted
     # output (DESIGN.md section 5). Null on pre-existing rows and on segments
@@ -2465,7 +2476,11 @@ class Login(db.Model):
     for a while when another has a free seat.
     """
     __tablename__ = 'logins'
-    __table_args__ = (db.Index('uq_logins_playlist_account', 'playlist_account_id', unique=True),)
+    # AUTOINCREMENT: a segment, a check and a play stretch keep the id of the login that
+    # carried them, so a deleted login's id is never issued to a later one
+    # (dev/changelog/2028).
+    __table_args__ = (db.Index('uq_logins_playlist_account', 'playlist_account_id', unique=True),
+                      {'sqlite_autoincrement': True})
 
     id                  = db.Column(db.Integer, primary_key=True)
     #: The user's label for the login ("main", "spare"); what alerts and the card call it. A
@@ -2488,6 +2503,11 @@ class Login(db.Model):
     #: written by that account's sync (dev/changelog/1670). At most one per account. A fact the
     #: sync reads; the account's switch for it is `AccountLogin.enabled`.
     playlist_account_id = db.Column(db.Integer, db.ForeignKey('accounts.id'))
+    #: The subscription this login's usage is counted on (DESIGN-provider-lineups.md 6.1): the
+    #: account it was first added to, since several may hold it. Set when the row is made and
+    #: moved only when that account is deleted or gives the login up while another still
+    #: holds it. Written only by app/account_links.py.
+    home_account_id     = db.Column(db.Integer, db.ForeignKey('accounts.id'))
 
 
 class AccountLogin(db.Model):
@@ -3182,6 +3202,13 @@ class ChannelTest(db.Model):
     # (app/stream_tests.py, dev/docs/DESIGN-provider-streams.md 4.3). NULL for any other test.
     # No foreign key: the test it names can be pruned first, and the pair is history then.
     confirms_test_id     = db.Column(db.Integer)
+    # Who carried the test's stream, as RecordingSegment's five columns say it
+    # (DESIGN-provider-lineups.md 6.1, dev/changelog/2028).
+    carrier_account_id   = db.Column(db.Integer)
+    login_id             = db.Column(db.Integer)
+    login_name           = db.Column(db.String(100))
+    host                 = db.Column(db.String(255))
+    counted_on_lineup_id = db.Column(db.Integer)
     quality_score        = db.Column(db.Integer)  # this test's own 0-100 health-score contribution, frozen at computation time
     lifetime_score_after = db.Column(db.Integer)  # snapshot of Channel.health_score immediately after this test was folded in
     quality_breakdown    = db.Column(db.Text)      # JSON: per-penalty math behind quality_score
@@ -3214,6 +3241,12 @@ class ChannelEvent(db.Model):
     event_type = db.Column(db.String(64), nullable=False)
     detail     = db.Column(db.Text)
     extra_data = db.Column(db.Text)   # JSON blob, e.g. {'old_adjustment': -10, 'new_adjustment': 20}
+    # The subscription and login carrying the recording a failover left this channel on
+    # (dev/changelog/2028), which the usage ledger counts the failover on. Written only on
+    # account_stats.FAILOVER_EVENT_TYPES rows, from health_score.departure_carrier(); NULL on every
+    # other event and on a failover from before the stamp.
+    carrier_account_id = db.Column(db.Integer)
+    login_id           = db.Column(db.Integer)
 
     # AUTOINCREMENT for the same reason as ChannelTest: event-sourced health-score
     # exclusions name an event by id (dev/changelog/1129, migration 78).
@@ -4285,8 +4318,12 @@ class OutputFeedPlayStretch(db.Model):
 
     `login_name` is the provider login's Login.name (never its username or password) and `host`
     the `name[:port]` the stream was launched on (account_links.host_of()), never a URL: an
-    account-owned URL is secret in full (DESIGN-secrets.md 4.2). No login id is kept: logins.id
-    is not AUTOINCREMENT, so a later login could carry it. `skipped` is a JSON list of what the
+    account-owned URL is secret in full (DESIGN-secrets.md 4.2). `account_id` is the channel
+    row's account and `carrier_account_id` the subscription the stretch was opened through (its
+    login's home account, else the same account), with the login's id beside its name
+    (DESIGN-provider-lineups.md 6.1, dev/changelog/2028); both NULL on a stretch from before
+    they were kept. `counted_on_lineup_id` is written only by the conversion of a curated-list
+    account into a lineup. `skipped` is a JSON list of what the
     move into this stretch passed over, each {"name", "why"} as a sentence; NULL for none."""
     __tablename__ = 'output_feed_play_stretches'
     __table_args__ = (
@@ -4301,6 +4338,9 @@ class OutputFeedPlayStretch(db.Model):
     account_id    = db.Column(db.Integer)
     login_name    = db.Column(db.String(100))
     host          = db.Column(db.String(255))
+    carrier_account_id   = db.Column(db.Integer)
+    login_id             = db.Column(db.Integer)
+    counted_on_lineup_id = db.Column(db.Integer)
     started_at    = db.Column(db.DateTime, nullable=False)
     ended_at      = db.Column(db.DateTime, nullable=False)
     seconds       = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
@@ -5312,6 +5352,36 @@ class AccountStatDay(db.Model):
     )
 
 
+class AccountStatLoginDay(db.Model):
+    """One login's part of one account's day in `account_stat_days`
+    (DESIGN-provider-lineups.md 6.2, dev/changelog/2028): what the account's streams did on
+    that login, for the account page's per-login numbers. Written by the same fold in the same
+    commit as the account's day, from the rows that carry a login stamp, so a login's numbers
+    sum to no more than its account's and a day from before the stamp has no row here. Add-only
+    like the ledger it sits beside. `login_id` has no foreign key: a login can be deleted and
+    its days stay, named by `login_name` as it was when last folded."""
+    __tablename__ = 'account_stat_login_days'
+
+    id              = db.Column(db.Integer, primary_key=True)
+    account_id      = db.Column(db.Integer, db.ForeignKey('accounts.id'), nullable=False)
+    login_id        = db.Column(db.Integer, nullable=False)
+    day             = db.Column(db.String(10), nullable=False)
+    login_name      = db.Column(db.String(100), nullable=False, default='',
+                                server_default=db.text("''"))
+    capture_seconds = db.Column(db.Float, nullable=False, default=0.0, server_default=db.text('0'))
+    segments        = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    recordings      = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    stalls          = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    checks_passed   = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    checks_failed   = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    failovers_away  = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    output_seconds  = db.Column(db.Float, nullable=False, default=0.0, server_default=db.text('0'))
+
+    __table_args__ = (
+        db.UniqueConstraint('account_id', 'login_id', 'day', name='uq_account_stat_login_day'),
+    )
+
+
 class AccountStatState(db.Model):
     """The single row recording how far `account_stat_days` has read each source table.
 
@@ -5334,6 +5404,13 @@ class AccountStatState(db.Model):
     refreshed_at       = db.Column(db.DateTime)
     rebuild_started_at = db.Column(db.DateTime)
     rebuilt_at         = db.Column(db.DateTime)
+    # The local day of the first row folded that says who carried it (YYYY-MM-DD, in tz_name).
+    # Days before it counted a shared login's streams on the channel row's account, which the
+    # usage section says while its window reaches back that far. Only ever moved earlier, and
+    # kept through a rebuild: it is when the stamp began, not a fact about the ledger's rows.
+    # So after a display timezone change it can read a day early, which only keeps the
+    # notice up a day longer.
+    carrier_since      = db.Column(db.String(10))
 
 
 # ── Scheduled-job run history (dev/changelog/592) ─────────────────────────────

@@ -405,6 +405,22 @@ class FailoverObservation(NamedTuple):
     scope: str
 
 
+def departure_carrier(recording_id: int, channel_id: int) -> dict:
+    """The subscription and login that were carrying `recording_id` on `channel_id`, as the
+    two ChannelEvent columns the usage ledger counts a failover on (dev/changelog/2028): read
+    from the newest segment the recording captured there, which its launch stamped. Empty when
+    there is none, or it carries no stamp. One indexed read, inside the caller's unit."""
+    from . import db
+    from .database import RecordingSegment
+    row = (db.session.query(RecordingSegment.carrier_account_id, RecordingSegment.login_id)
+           .filter(RecordingSegment.recording_id == recording_id,
+                   RecordingSegment.channel_id == channel_id)
+           .order_by(RecordingSegment.id.desc()).first())
+    if row is None:
+        return {}
+    return {'carrier_account_id': row[0], 'login_id': row[1]}
+
+
 @retry_on_locked()
 def apply_failover_health_observation(app, channel_id: int, recording_id: int, reason: str = '',
                                       stderr_tail: str = '', scope: Optional[str] = None,
@@ -473,6 +489,7 @@ def apply_failover_health_observation(app, channel_id: int, recording_id: int, r
                 'recording_id': recording_id, 'reason': reason, 'scope': scope,
                 'quality': quality, 'blend_breakdown': blend_breakdown,
             }),
+            **departure_carrier(recording_id, channel_id),
         )
         db.session.add(event)
         db.session.commit()
@@ -535,6 +552,7 @@ def _apply_capture_fail_floor_observation(app, channel_id: int, recording_id: in
             event_type=event_type,
             detail=describe(score_note) + shared_note(blend_breakdown),
             extra_data=json.dumps(payload),
+            **departure_carrier(recording_id, channel_id),
         ))
         db.session.commit()
 
@@ -826,6 +844,7 @@ def apply_stall_demotion_health_observation(app, channel_id: int, recording_id: 
                 'quality': quality, 'quality_breakdown': quality_breakdown,
                 'blend_breakdown': blend_breakdown,
             }),
+            **departure_carrier(recording_id, channel_id),
         ))
         db.session.commit()
 

@@ -1871,6 +1871,19 @@ def _segment_channels(rec) -> dict:
             .filter(Channel.id.in_(ids)).all()}
 
 
+def _segment_carriers(rec, seg_channels: dict) -> dict:
+    """{account_id: Account} for the accounts that carried rec's segments
+    (RecordingSegment.carrier_account_id), so each row can name the account its stream was
+    opened through. The ones _segment_channels() already loaded are reused; the rest, an
+    account whose login another account's channel streamed on, cost one query for them all."""
+    known = {c.account.id: c.account for c in seg_channels.values() if c.account is not None}
+    missing = {s.carrier_account_id for s in rec.segments
+               if s.carrier_account_id is not None} - set(known)
+    if missing:
+        known.update((a.id, a) for a in Account.query.filter(Account.id.in_(missing)).all())
+    return known
+
+
 def _distinct_accounts(rec, seg_channels: dict) -> list:
     """Accounts this recording's segments actually used, in first-seen (chronological)
     order - the order a group recording moved through them, not arbitrary DB order."""
@@ -2023,6 +2036,7 @@ def recording_detail(recording_id):
     seg_offset = 1 if any(s.segment_number == 0 for s in rec.segments) else 0
     seg_stderr = _segment_stderr_tails(rec)
     seg_channels = _segment_channels(rec)
+    seg_carriers = _segment_carriers(rec, seg_channels)
     # Which rows get the "fast" badge, decided here by the same function the join uses, so
     # the badge and the event that explains it cannot disagree about what counts. Config is
     # read once for the page, never per row.
@@ -2129,6 +2143,7 @@ def recording_detail(recording_id):
         row=row, video=video, video_basis=video_basis, audio=audio, tech_source=tech_source,
         fmt=_format_profile(rec),
         seg_offset=seg_offset, seg_stderr=seg_stderr, seg_channels=seg_channels,
+        seg_carriers=seg_carriers,
         fast_delivery_segs=fast_delivery_segs,
         live_seg_id=live_seg_id, live_seg_bytes=live_seg_bytes,
         distinct_accounts=distinct_accounts,

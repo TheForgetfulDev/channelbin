@@ -1279,6 +1279,18 @@
             {% if seg_ch %}<a href="{{ url_for('channels.channel_detail', channel_id=seg_ch.id) }}">{{ seg_ch.name }}</a>
             {%- if seg_ch.account %} (<a href="{{ url_for('accounts.account_detail', account_id=seg_ch.account.id) }}">{{ seg_ch.account.name }}</a>){% endif %}
             {% else %}<span class="muted">-</span>{% endif %}
+            {#- Who carried the segment (dev/changelog/2028): the account its stream was opened
+                through when that is not the channel's own, the login and the host. Nothing
+                for a segment from before these were kept. -#}
+            {% set carrier = seg_carriers.get(seg.carrier_account_id) %}
+            {% set via = carrier if carrier and not (seg_ch and seg_ch.account and seg_ch.account.id == carrier.id) else none %}
+            {% if via or seg.login_name or seg.host %}
+            <div class="muted" data-seg-carrier>
+              {%- if via %}Streamed through <a href="{{ url_for('accounts.account_detail', account_id=via.id) }}">{{ via.name }}</a>{% endif %}
+              {%- if seg.login_name %}{{ ', login' if via else 'Login' }} "{{ seg.login_name }}"{% endif %}
+              {%- if seg.host %}{{ ', on' if via or seg.login_name else 'On' }} {{ seg.host }}{% endif -%}
+            </div>
+            {% endif %}
           </td>
           {# The file's own name; the folder is the recording's and the same on every row, and
              spelled out in full it was the column the table squeezed to one character a line

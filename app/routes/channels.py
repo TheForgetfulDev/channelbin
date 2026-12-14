@@ -929,6 +929,17 @@ def channel_logo(channel_id):
     return got
 
 
+def _test_carrier_names(tests, channel) -> dict:
+    """{account_id: name} for the accounts, other than the channel's own, that the tests on
+    the page were opened through (ChannelTest.carrier_account_id): an account whose login
+    this channel's account streams on. One query for them all, none when there is none."""
+    ids = {t.carrier_account_id for t in tests
+           if t.carrier_account_id is not None and t.carrier_account_id != channel.account_id}
+    if not ids:
+        return {}
+    return dict(db.session.query(Account.id, Account.name).filter(Account.id.in_(ids)).all())
+
+
 @channels_bp.route('/channels/<int:channel_id>')
 def channel_detail(channel_id):
     from ..database import UserPref
@@ -1208,6 +1219,7 @@ def channel_detail(channel_id):
         chan_epg_search_url=chan_epg_search_url,
         program_airings_url=program_airings_url,
         test_history=test_history,
+        test_carriers=_test_carrier_names(test_history, channel),
         test_pagination=test_pagination,
         per_page=per_page,
         latest_test=latest_test,

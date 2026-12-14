@@ -189,9 +189,9 @@ class SeatTests(_Case):
         connlim.try_acquire(self.acc_id, 'test', 501)
         connlim.try_acquire(self.acc_id, 'preview', 'sess-1')
         url = 'http://h1.harbor.example/live/main/pw1/1.ts'
-        self.assertEqual(links.render_held_login(url, self.acc_id, 'test', 501),
+        self.assertEqual(links.render_held_login(url, self.acc_id, 'test', 501)[:3],
                          (url, main, None))
-        self.assertEqual(links.render_held_login(url, self.acc_id, 'preview', 'sess-1'),
+        self.assertEqual(links.render_held_login(url, self.acc_id, 'preview', 'sess-1')[:3],
                          ('http://h1.harbor.example/live/spare/pw2/1.ts', spare, None))
 
     def test_unlisted_credentials_launch_as_is_and_the_seat_still_counts(self):
@@ -199,7 +199,7 @@ class SeatTests(_Case):
         connlim.try_acquire(self.acc_id, 'recording', 11)
         connlim.try_acquire(self.acc_id, 'recording', 12)
         url = 'http://cdn.other.example/live/zz/yy/5.ts'
-        rendered, login_id, _ = links.render_held_login(url, self.acc_id, 'recording', 12)
+        rendered, login_id = links.render_held_login(url, self.acc_id, 'recording', 12)[:2]
         self.assertEqual(rendered, url)
         self.assertEqual(login_id, spare)
         self.assertFalse(connlim.try_acquire(self.acc_id, 'recording', 13))
@@ -224,7 +224,7 @@ class SeatTests(_Case):
                         'the held seat is still this account\'s - idempotent, not a second seat')
         self.assertEqual(connlim.holder_counts(), {self.acc_id: 2})
         url = 'http://h1.harbor.example/live/main/pw1/1.ts'
-        self.assertEqual(links.render_held_login(url, self.acc_id, 'recording', 12), (url, spare, None))
+        self.assertEqual(links.render_held_login(url, self.acc_id, 'recording', 12)[:3], (url, spare, None))
         connlim.release(self.acc_id, 'recording', 11)
         connlim.release(self.acc_id, 'recording', 12)
         self.assertEqual(connlim._holders, {})

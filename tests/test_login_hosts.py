@@ -122,8 +122,8 @@ class TwoResellersTests(_Case):
         self.assertTrue(connlim.try_acquire(self.acc_id, 'preview', 's1'))
         a = links.render_held_login(self.url, self.acc_id, 'recording', 1)
         b = links.render_held_login(self.url, self.acc_id, 'preview', 's1')
-        self.assertEqual(a, (f'http://{A1}/live/a1/pa/1.ts', alpha, alpha))
-        self.assertEqual(b, (f'http://{B1}/live/b1/pb/1.ts', bravo, bravo))
+        self.assertEqual(a[:3], (f'http://{A1}/live/a1/pa/1.ts', alpha, alpha))
+        self.assertEqual(b[:3], (f'http://{B1}/live/b1/pb/1.ts', bravo, bravo))
 
     def test_a_login_with_no_hosts_beside_one_with_hosts_keeps_the_stored_host(self):
         _pl, alpha, bravo = self._logins()
@@ -131,7 +131,7 @@ class TwoResellersTests(_Case):
         connlim.try_acquire(self.acc_id, 'recording', 1)   # alpha
         connlim.try_acquire(self.acc_id, 'recording', 2)   # bravo
         b = links.render_held_login(self.url, self.acc_id, 'recording', 2)
-        self.assertEqual(b, (f'http://{OLD}/live/b1/pb/1.ts', bravo, None))
+        self.assertEqual(b[:3], (f'http://{OLD}/live/b1/pb/1.ts', bravo, None))
 
     def test_a_url_on_a_host_neither_list_names_is_launched_as_it_is(self):
         _pl, alpha, _b = self._logins()
