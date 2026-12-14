@@ -338,19 +338,45 @@ class AllPageLayoutTests(_AllCase):
         self.assertIn('class="lp-tile on" id="lp-all" href="/sports" aria-current="page"', html)
         self.assertRegex(html, r'<span class="lp-n">Every league</span><small>4 this week</small>')
 
-    def test_two_tabs_each_with_its_panel_and_address(self):
+    def test_three_tabs_each_with_its_panel_and_address(self):
         html = self.page()
-        self.assertEqual(re.findall(r'class="tab[^"]*" data-tab="(\w+)"', html), ['events', 'settings'])
-        self.assertEqual(re.findall(r'data-tab-panel="(\w+)"', html), ['events', 'settings'])
+        self.assertEqual(re.findall(r'class="tab[^"]*" data-tab="(\w+)"', html), ['events', 'kept', 'settings'])
+        self.assertEqual(re.findall(r'data-tab-panel="(\w+)"', html), ['events', 'kept', 'settings'])
+        kept = self.page('?tab=kept')
+        self.assertIn('class="tab active" data-tab="kept"', kept)
+        self.assertIn('<div data-tab-panel="kept">', kept)
         self.assertIn('class="tab active" data-tab="events" role="tab">Events <span class="count">4</span>', html)
         settings = self.page('?tab=settings')
         self.assertIn('class="tab active" data-tab="settings"', settings)
         self.assertIn('<div data-tab-panel="events" hidden>', settings)
         self.assertRegex(settings, r'id="sp-customize"[^>]* hidden>')
 
+    def test_the_kept_off_tab_is_one_card_with_a_table_that_is_the_phone_cards(self):
+        """design/standard.md 3.3, 4.10, 4.11, 4.12: one card, its list bar with + Filter, a table in
+        .table-scroll that turns into the phone cards (dev/changelog/2021)."""
+        from app import channel_avoids
+        empty = self.region(self.page('?tab=kept'), '<div data-tab-panel="kept"', '<div data-tab-panel="settings"')
+        self.assertIn('No channel is kept off', empty)
+        self.assertNotIn('id="kept-table"', empty)
+        ch = seed.make_channel(seed.make_account(name='Kept account'), name='Kept channel')
+        db.session.commit()
+        channel_avoids.act(channel_avoids.KEEP_LAST, [ch.id], channel_avoids.REACH_ONE, channel_avoids.REASON_LANGUAGE,
+                           '', channel_avoids.SOURCE_MOVE, where='a test')
+        db.session.commit()
+        kept = self.region(self.page('?tab=kept'), '<div data-tab-panel="kept"', '<div data-tab-panel="settings"')
+        self.assertEqual(kept.count('class="card '), 1)
+        self.assertLess(kept.index('class="toolbar list-bar"'), kept.index('class="table-scroll"'))
+        self.assertIn('class="chip chip-add" id="kept-filter-add"', kept)
+        self.assertIn('<table class="tbl pcard" id="kept-table">', kept)
+        row = self.region(kept, '<tbody>', '</tbody>')
+        self.assertEqual(re.findall(r'<td class="(pc-[a-z]+)', row), ['pc-main', 'pc-menu'])
+        self.assertEqual(row.count('<td'), 6)
+        self.assertIn('class="ch-pill acct-pill"', row)
+        self.assertNotIn('No channel is kept off', kept)
+
     def test_the_events_tab_is_big_numbers_then_a_main_and_a_side_column(self):
         html = self.page()
-        events = self.region(html, '<div data-tab-panel="events"', '<div data-tab-panel="settings"')
+        events = self.region(html, '<div data-tab-panel="events"', '<div data-tab-panel="kept"')
         self.assertEqual(re.findall(r'<div class="m-k">([^<]+)</div>', events),
                          ['Events today', 'This week', 'In your guide', 'Next up'])
         main = self.region(events, 'data-layout-col="main"', 'data-layout-col="side"')
@@ -365,7 +391,7 @@ class AllPageLayoutTests(_AllCase):
         db.session.add(UserPref(key=sports_view.ALL_LAYOUT_PREF_KEY, value=json.dumps(
             {'order': list(sports_view.ALL_LAYOUT), 'hidden': [], 'cols': {'quiet': 'main', 'stats': 'side'}})))
         db.session.commit()
-        events = self.region(self.page(), '<div data-tab-panel="events"', '<div data-tab-panel="settings"')
+        events = self.region(self.page(), '<div data-tab-panel="events"', '<div data-tab-panel="kept"')
         main = self.region(events, 'data-layout-col="main"', 'data-layout-col="side"')
         self.assertEqual(re.findall(r'data-section="(\w+)"', main), ['events', 'quiet'])
 

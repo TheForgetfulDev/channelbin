@@ -11,7 +11,7 @@ from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import func, or_
 
-from . import db, game_check, sports_match, sports_skips, sports_words
+from . import channel_avoids, db, game_check, sports_match, sports_skips, sports_words
 from .database import (
     SPORTS_FETCH_CAPPED, SPORTS_FETCH_CAPPED_PAST, SPORTS_FETCH_EMPTY, SPORTS_FETCH_OK, SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_REFUSED,
     SPORTS_FETCH_SHRUNK, SPORTS_KIND_EVENT, SPORTS_KIND_LEAGUE, SPORTS_KIND_NEXT, SPORTS_KIND_ROUND, SPORTS_KIND_SEARCH,
@@ -983,7 +983,9 @@ def providers_card(event_ids: list, one: str, many: str) -> dict:
 
 #: The Sports page's tabs, each its own address through ?tab=.
 ALL_TAB_EVENTS = 'events'
-ALL_TABS = (ALL_TAB_EVENTS, TAB_SETTINGS)
+#: Every channel the stop-using dialog keeps off games, tried last or hid (dev/changelog/2021).
+ALL_TAB_KEPT = 'kept'
+ALL_TABS = (ALL_TAB_EVENTS, ALL_TAB_KEPT, TAB_SETTINGS)
 #: The cards of its Events tab a person arranges (design/standard.md 4.4), with the column each
 #: starts in: the big numbers across the top, the events, then the side column.
 ALL_LAYOUT = ('stats', 'events', 'soon', 'quiet', 'providers')
@@ -1158,6 +1160,13 @@ def all_context(games: str = GAMES_ALL, every: bool = False, tab: str = ALL_TAB_
         'quiet': quiet, 'picker': picker_context(None, cfg, now, tz),
         'providers': providers_card(ids, 'event', 'events'),
         'times': default_times_card(leagues, rules, h24),
+        'kept': (kept := channel_avoids.standing_list(tz, h24)),
+        # The Kept off tab's filter values the rows have, in their order. A label no row has is
+        # never on the page: "Not this game" there would say game of a race (dev/changelog/1568).
+        'kept_filter': {'reason': [{'v': code, 'label': label} for code, label in channel_avoids.REASON_LABELS.items()
+                                   if any(r['reason'] == code for r in kept)],
+                        'kept': [{'v': code, 'label': label} for code, label in channel_avoids.KEPT_LABELS.items()
+                                 if any(r['kept'] == code for r in kept)]},
     }
 
 

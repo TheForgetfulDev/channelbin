@@ -29,7 +29,7 @@
     ? ['#sp-head', '#sp-notices', '#lp-all', '#lp-tiles', '#sp-stats', '#sp-games', '#sp-setsum', '#sp-autosum',
        '#sp-guidecheck', '#sp-providers', '#sp-about', '#sp-settings', '#sp-feed', '#sp-matching', '#sp-updates']
     : ['#sp-head', '#sp-notices', '#lp-all', '#lp-tiles', '#sp-stats', '#sp-games', '#sp-soon', '#sp-quiet',
-       '#sp-providers', '#sp-settings'];
+       '#sp-providers', '#sp-kept', '#sp-settings'];
   // The cards that read a games link's address (?games=, ?every=, ?scope=): the games, and what
   // counts them.
   const GAMES_REGIONS = ON_LEAGUE ? ['#sp-stats', '#sp-games', '#sp-autosum', '#sp-providers'] : ['#sp-stats', '#sp-games'];
@@ -1111,16 +1111,101 @@
   }
 
   // What a swap blew away: the picker's order, the days opened by hand, the Settings tab's view
-  // switch, the Customize strip on each card, and the Games tab's count (the strip is never
-  // swapped, so its click handling stays wired).
+  // switch, the Customize strip on each card, the Kept off tab's filter, and each tab's count
+  // (the strip is never swapped, so its click handling stays wired).
   function afterSwap(doc) {
     sortTiles();
     reopenDays();
     drawTierBar();
+    drawKept();
     if (sectionLayout) sectionLayout.redraw();
-    const fresh = doc && doc.querySelector(`#sp-tabs [data-tab="${FIRST_TAB}"]`);
-    const tab = document.querySelector(`#sp-tabs [data-tab="${FIRST_TAB}"]`);
-    if (fresh && tab) tab.innerHTML = fresh.innerHTML;
+    document.querySelectorAll('#sp-tabs [data-tab]').forEach((tab) => {
+      const fresh = doc && doc.querySelector(`#sp-tabs [data-tab="${tab.dataset.tab}"]`);
+      if (fresh) tab.innerHTML = fresh.innerHTML;
+    });
+  }
+
+  /* ---- Kept off (dev/changelog/2021) ------------------------------------------------------
+     Every answer the stop-using dialog keeps, drawn by the server. + Filter narrows the rows by
+     why and by what each keeps the channel off, offering only the values the rows have, in the
+     order the card names (data-filter, the server's list of the values its rows have). A swap
+     redraws the card, so the bar is built again over it with the chips that were on. */
+  const KEPT_DIMS = [['reason', 'Why'], ['kept', 'Kept off']];
+  const keptRows = () => Array.from(document.querySelectorAll('#kept-table tbody tr'));
+  let keptBar = null;
+
+  function filterKept() {
+    if (!keptBar) return;
+    let shown = 0;
+    keptRows().forEach((r) => {
+      r.hidden = !keptBar.matches(r);
+      if (!r.hidden) shown += 1;
+    });
+    const none = document.getElementById('kept-nomatch');
+    if (none) none.hidden = shown > 0;
+    const table = document.querySelector('#sp-kept .table-scroll');
+    if (table) table.hidden = shown === 0;
+  }
+
+  function drawKept() {
+    const card = document.getElementById('sp-kept');
+    const chips = document.getElementById('kept-chips');
+    if (!card || !chips) { keptBar = null; return; }
+    // A swap that left the card in place (the events' own) keeps its bar: a second one over the
+    // same chips would be a second updater of them.
+    if (card.dataset.wired) { filterKept(); return; }
+    card.dataset.wired = '1';
+    const order = JSON.parse(card.dataset.filter || '{}');
+    const dims = KEPT_DIMS.map(([k, label]) => ({
+      k,
+      label,
+      values: () => {
+        const have = new Set(keptRows().map((r) => r.dataset[k]));
+        return (order[k] || []).filter((o) => have.has(o.v));
+      },
+      match: (row, v) => row.dataset[k] === v,
+    }));
+    const pairs = keptBar ? keptBar.entries() : [];
+    keptBar = createFilterBar({
+      chipsEl: chips, menuEl: document.getElementById('kept-fmenu'), dims, rows: keptRows,
+      note: 'Choices inside one filter are an "or"; different filters are an "and".',
+      onChange: filterKept,
+    });
+    keptBar.setFrom(pairs);
+    keptBar.render();
+    filterKept();
+  }
+
+  // Undo on a row: an answer through its own route, as the channel page's Kept off games card
+  // takes one back (asking first when it reaches past one game); a -100 or a hide through
+  // take-back, which sets back only the rows still holding what the dialog wrote.
+  async function keptUndo(btn) {
+    const d = btn.closest('tr').dataset;
+    let req;
+    if (d.kind === 'avoid') {
+      if (d.wide === '1') {
+        const kept = d.keptOff.charAt(0).toLowerCase() + d.keptOff.slice(1);
+        const ok = await confirmModal({
+          title: `Put "${d.name}" back in ${kept}?`,
+          message: `It was kept off ${kept} because "${d.reasonLabel}". Undo takes that answer back, so its listings count again in every game it reached, not only one.`,
+          confirmLabel: 'Undo',
+        });
+        if (!ok) return;
+      }
+      req = () => jsonFetch(`/api/channel-avoids/${d.avoidId}/undo`, { method: 'POST' })
+        .then(() => 'Undone. ChannelBin checks your guide again in a minute.');
+    } else if (d.kind === 'last' || d.kind === 'hide') {
+      req = () => jsonFetch('/api/channel-avoids/take-back', {
+        method: 'POST',
+        body: JSON.stringify({ kind: d.kind, channel_ids: d.channelIds.split(',').map(Number) }),
+      }).then((res) => res.message);
+    } else {
+      showToast(`Undo does not know a row of kind "${d.kind}".`, { type: 'error' });
+      return;
+    }
+    btn.disabled = true;
+    req().then((message) => { showToast(message); refresh(); })
+      .catch((err) => { btn.disabled = false; showToast(err.message, { type: 'error' }); });
   }
 
   /* ---- Wiring ---------------------------------------------------------------------------- */
@@ -1171,6 +1256,7 @@
     setTimeout(() => block.classList.remove('hi'), 2400);
   });
   drawTierBar();
+  drawKept();
 
   // A small card's row (Recording soon, Between seasons) opens what it names; its name is a link.
   bindNavClicks(document, (e) => {
@@ -1200,6 +1286,7 @@
     closeMenus();
     const name = act.dataset.act;
     if (name === 'sections') { if (sectionLayout) sectionLayout.open(); return; }
+    if (name === 'kept-undo') { keptUndo(act); return; }
     if (name === 'listings') { e.preventDefault(); openListings(Number(act.dataset.event), act.dataset.name, act.dataset.namesOnly === '1'); return; }
     if (name === 'live-now') { goLiveNow(act).then((changed) => { if (changed) refresh(); }); return; }
     if (name === 'channel-now') { channelNow(act, e); return; }
