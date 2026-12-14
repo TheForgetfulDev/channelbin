@@ -139,7 +139,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
           {%- if redirects_some %}
           <div class="row-sub of-held-line"><label class="tip-plain" data-tip="How many of the account's connections recordings never take, so an IPTV player always finds one free.">Recordings leave alone <select class="form-control of-held" data-act="held" data-id="{{ a.account.id }}" data-name="{{ a.account.name }}" aria-label="Connections of {{ a.account.name }} that recordings leave alone"{{ '' if a.on else ' disabled' }}>{% for c in a.held %}<option value="{{ c.n }}"{{ ' selected' if c.selected else '' }}>{{ c.label }}</option>{% endfor %}</select></label>{% if a.held_all %} <span class="text-warning">Nothing records from this account</span>{% endif %}</div>
           {%- endif %}</div>
-        <div class="row-acts">{{ switch('account', a.account.id, a.on, 'The IPTV output may play from ' ~ a.account.name, tip='Whether the IPTV output may play from this account.\nRecordings and everything else in ChannelBin use the account either way.', extra=(' data-name="' ~ (a.account.name | e) ~ '"') | safe) }}</div>
+        <div class="row-acts">{{ switch('account', a.account.id, a.on, 'The IPTV output may play from ' ~ a.account.name, tip='Whether the IPTV output may play from this account, and through its logins.\nRecordings and everything else in ChannelBin use the account either way.', extra=(' data-name="' ~ (a.account.name | e) ~ '"') | safe) }}</div>
       </div>
       {%- endfor %}
     {%- else %}

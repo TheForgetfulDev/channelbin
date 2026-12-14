@@ -583,7 +583,7 @@ def _launch(channel_id: int, purpose: str, reencode: bool = False) -> PreviewSes
     # The seat just taken may be on one of the account's listed logins: the capture is
     # launched with that login's credentials, never the URL's own, so the seat and the
     # credentials the provider sees are the same login (app/account_links.py).
-    launch_url, session.login_id, session.host_login_id = render_held_login(
+    launch_url, session.login_id, session.host_login_id, _carrier = render_held_login(
         channel.stream_url, channel.account_id, 'preview', session.id)
 
     def command(gpu_decode, start_number=0):

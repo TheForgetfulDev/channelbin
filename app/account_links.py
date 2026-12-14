@@ -449,7 +449,7 @@ def _list_playlist_login(account_id: int, pair: tuple, now: datetime) -> list:
                 account_id=account_id, login_id=match.id).scalar())
         row = Login(name=username[:100], username=username, password=password,
                     max_connections=None, playlist_account_id=account_id,
-                    created_at=now, updated_at=now)
+                    home_account_id=account_id, created_at=now, updated_at=now)
         db.session.add(row)
         db.session.flush()
         positions = [p for (p,) in db.session.query(AccountLogin.position)
@@ -1624,6 +1624,17 @@ def logins_for_account(account_id: int) -> list:
             .order_by(AccountLogin.position, Login.id).all())
 
 
+def login_homes(login_ids: Iterable[int]) -> dict:
+    """{login_id: home account id} for the logins that have one recorded, one query. The
+    subscription each login's streams are counted on and carried by (Login.home_account_id)."""
+    from .database import Login
+    ids = {lid for lid in login_ids if lid is not None}
+    if not ids:
+        return {}
+    return {lid: home for lid, home in db.session.query(Login.id, Login.home_account_id)
+            .filter(Login.id.in_(ids), Login.home_account_id.isnot(None)).all()}
+
+
 def logins_for_accounts(account_ids: Iterable[int]) -> dict:
     """{account_id: [Login, ...] in position order} for the account pages, batched."""
     from .database import AccountLogin, Login
@@ -1930,15 +1941,38 @@ def is_refused_now(last_refused_at: Optional[datetime], now: datetime, cooldown:
     return last_refused_at is not None and now - last_refused_at < cooldown
 
 
+class Carrier(NamedTuple):
+    """Who carries a stream being launched (DESIGN-provider-lineups.md 6.1): the subscription
+    it is opened through (the seat's login's home account; the channel row's account when the
+    seat is on no login; None when the login could not be read), the login, its name and the
+    `name[:port]` the launch URL is on. What a segment, a check and a play stretch store, read
+    from the rows the render already holds."""
+    account_id: Optional[int]
+    login_id: Optional[int]
+    login_name: Optional[str]
+    host: Optional[str]
+
+    def columns(self) -> dict:
+        """The carrier as RecordingSegment's and ChannelTest's column values."""
+        return {'carrier_account_id': self.account_id, 'login_id': self.login_id,
+                'login_name': self.login_name, 'host': self.host}
+
+
+#: The carrier of a launch nothing could be read for: every column NULL.
+NO_CARRIER = Carrier(None, None, None, None)
+
+
 class HeldLaunch(NamedTuple):
     """What render_held_login() hands a launch site: the URL to launch, the login the
-    holder's seat is on (None for an account with no logins), and the login whose own host
+    holder's seat is on (None for an account with no logins), the login whose own host
     list the URL was rendered from (None when it went out on the account's hosts, or as
-    stored). The roll reads `host_login_id`, so the roll and the render cannot disagree
-    about whose host a launch was on (DESIGN-account-providers.md §14.6)."""
+    stored), and who carries the stream. The roll reads `host_login_id`, so the roll and the
+    render cannot disagree about whose host a launch was on (DESIGN-account-providers.md
+    §14.6)."""
     url: str
     login_id: Optional[int]
     host_login_id: Optional[int]
+    carrier: Carrier = NO_CARRIER
 
 
 def render_held_login(url: str, account_id: int, holder_kind: str, holder_id) -> HeldLaunch:
@@ -1958,13 +1992,21 @@ def render_held_login(url: str, account_id: int, holder_kind: str, holder_id) ->
     from . import connection_limits as connlim
     login_id = connlim.held_login_id(holder_kind, holder_id)
     if login_id is None:
-        return HeldLaunch(url, None, None)
+        return HeldLaunch(url, None, None, Carrier(account_id, None, None, host_of(url)))
     logins = logins_for_account(account_id)
     login = next((lg for lg in logins if lg.id == login_id), None)
     if login is None:
-        return HeldLaunch(url, login_id, None)
+        # Whose the login is cannot be read from the account's own rows, and a launch never
+        # pays a query to find out: the carrier account is left unsaid, and said to be.
+        log.warning('Account %d: %s %s holds a seat on login %d, which the account no longer '
+                    'lists, so its stream is stored with no carrier account and counted on '
+                    'the channel\'s own account', account_id, holder_kind, holder_id, login_id)
+        return HeldLaunch(url, login_id, None, Carrier(None, login_id, None, host_of(url)))
     rendered, host_login_id = _render_login_host(url, account_id, login_id)
-    return HeldLaunch(render_login(rendered, logins, login), login_id, host_login_id)
+    launch_url = render_login(rendered, logins, login)
+    return HeldLaunch(launch_url, login_id, host_login_id,
+                      Carrier(login.home_account_id or account_id, login.id, login.name,
+                              host_of(launch_url)))
 
 
 def _render_login_host(url: Optional[str], account_id: int, login_id: int) -> tuple:
@@ -2070,7 +2112,7 @@ def add_login(account_id: int, name: str, username: str, password: str, max_conn
         now = datetime.utcnow()
         row = Login(name=name, username=username, password=password, max_connections=seats,
                     playlist_account_id=account_id if adopt else None,
-                    created_at=now, updated_at=now)
+                    home_account_id=account_id, created_at=now, updated_at=now)
         db.session.add(row)
         db.session.flush()
         db.session.add(AccountLogin(account_id=account_id, login_id=row.id,
@@ -2163,7 +2205,9 @@ def remove_login(account_id: int, login_id: int) -> str:
         db.session.delete(held)
         still_held = db.session.query(AccountLogin).filter(
             AccountLogin.login_id == login_id, AccountLogin.account_id != account_id).count()
-        if not still_held:
+        if still_held:
+            rehome_logins([row], account_id)
+        else:
             from .account_blocks import drop_login_blocks
             drop_login_blocks([login_id])
             drop_login_hosts([login_id])
@@ -2231,6 +2275,29 @@ def set_login_enabled(account_id: int, login_id: int, enabled: bool) -> dict:
     return out
 
 
+def rehome_logins(rows, leaving_account_id: int) -> None:
+    """Move the home account of each login in `rows` whose home is `leaving_account_id`, an
+    account that is being deleted or is giving the login up, to the lowest-numbered account
+    still holding it, and say so. No commit: inside the caller's unit. A login nobody else
+    holds is left alone, since it goes with the account. From here on the login's usage is
+    counted on the new home; what was already counted stays where it was
+    (DESIGN-provider-lineups.md 6.1)."""
+    from .database import AccountLogin
+    moving = [row for row in rows if row.home_account_id == leaving_account_id]
+    if not moving:
+        return
+    others: dict = {}
+    for login_id, account_id in (db.session.query(AccountLogin.login_id, AccountLogin.account_id)
+                                 .filter(AccountLogin.login_id.in_([r.id for r in moving]),
+                                         AccountLogin.account_id != leaving_account_id).all()):
+        others[login_id] = min(account_id, others.get(login_id, account_id))
+    for row in moving:
+        if row.id in others:
+            row.home_account_id = others[row.id]
+            log.info('Login "%s": account %d no longer holds it, so its usage is counted on '
+                     'account %d from here on', row.name, leaving_account_id, others[row.id])
+
+
 def delete_logins_for_account(account_id: int) -> int:
     """Drop the account's login rows inside the caller's delete unit (no commit here): the
     join rows, and every login no other account holds. Returns the count of logins
@@ -2251,6 +2318,8 @@ def delete_logins_for_account(account_id: int) -> int:
         return 0
     still_held = {lid for (lid,) in db.session.query(AccountLogin.login_id)
                   .filter(AccountLogin.login_id.in_(held)).all()}
+    if still_held:
+        rehome_logins(Login.query.filter(Login.id.in_(still_held)).all(), account_id)
     orphans = [lid for lid in held if lid not in still_held]
     if not orphans:
         return 0

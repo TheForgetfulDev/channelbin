@@ -160,6 +160,7 @@ _BF_PROVIDER_EPG_ORDER = 'm148.provider_epg_order'
 _BF_OUTPUT_ARRANGEMENT = 'm159.output_arrangement'
 _BF_OUTPUT_LOGIN_WATCHED = 'm165.output_login_watched'
 _BF_OUTPUT_SORTS = 'm166.output_sorts'
+_BF_LOGIN_HOME_ACCOUNT = 'm175.login_home_account'
 
 
 def _register_backfill(conn, cur, name: str):
@@ -4576,6 +4577,124 @@ def _m174_output_play_stretches(conn, cur):
     conn.commit()
 
 
+_LOGINS_HEADER = re.compile(r'^CREATE TABLE "?logins"? \(')
+#: The two spellings a logins table's primary key has been stored in: SQLAlchemy's (a
+#: create_all() build, and every table migration 138 rebuilt from one) and migration 85's own.
+_LOGINS_PK_MODEL = re.compile(r'\bid INTEGER NOT NULL,')
+_LOGINS_PK_MODEL_CONSTRAINT = re.compile(r',\s*PRIMARY KEY \(id\)')
+_LOGINS_PK_STEP = re.compile(r'\bid\s+INTEGER PRIMARY KEY,')
+_CARRIER_COLUMNS = (('carrier_account_id', 'INTEGER'), ('login_id', 'INTEGER'),
+                    ('login_name', 'VARCHAR(100)'), ('host', 'VARCHAR(255)'),
+                    ('counted_on_lineup_id', 'INTEGER'))
+
+
+def _logins_autoincrement_ddl(old_sql: str, tmp_name: str) -> str:
+    """`logins`' stored CREATE TABLE, renamed to `tmp_name`, with AUTOINCREMENT on its primary
+    key. Its own function rather than _autoincrement_ddl(): the table exists in two spellings
+    (migration 85's inline key, and SQLAlchemy's table constraint under a header migration
+    138's rename left quoted), and that one reads only an unquoted SQLAlchemy table. Raises
+    when neither is found, for the reason _autoincrement_ddl() does."""
+    new_sql, headed = _LOGINS_HEADER.subn(f'CREATE TABLE {tmp_name} (', old_sql, count=1)
+    if headed and _LOGINS_PK_STEP.search(new_sql):
+        return _LOGINS_PK_STEP.sub('id INTEGER PRIMARY KEY AUTOINCREMENT,', new_sql, count=1)
+    if (headed and _LOGINS_PK_MODEL.search(new_sql)
+            and len(_LOGINS_PK_MODEL_CONSTRAINT.findall(new_sql)) == 1):
+        new_sql = _LOGINS_PK_MODEL.sub(_PK_COLUMN_NEW, new_sql, count=1)
+        return _LOGINS_PK_MODEL_CONSTRAINT.sub('', new_sql, count=1)
+    raise RuntimeError('Cannot rebuild the logins table with AUTOINCREMENT: its stored CREATE '
+                       f'TABLE carries neither known primary key spelling. Stored DDL:\n{old_sql}')
+
+
+def _m175_carrier_attribution(conn, cur):
+    """Who carried it (DESIGN-provider-lineups.md 6, dev/changelog/2028).
+
+    1. `logins` rebuilt with AUTOINCREMENT, first, so no row can be stamped with a login id
+       that SQLite would hand to a later login. Its unique index is carried by the rebuild.
+    2. `logins.home_account_id`, the subscription a login's usage is counted on. Ledger-gated
+       backfill: the account whose playlist the login came from, else the lowest-numbered
+       account holding it, which the log names since it stands in for "first added to" where
+       that was never stored. A recompute over rows still NULL, so re-runnable from the top.
+    3. The carrier columns on recording_segments, channel_tests, output_feed_play_stretches
+       and channel_events, the per-login ledger account_stat_login_days, and
+       account_stat_state.carrier_since. No backfill: who carried a past row was never
+       stored, which the columns being NULL says.
+
+    Every ADD COLUMN asks PRAGMA table_info first and the table is IF NOT EXISTS."""
+    row = cur.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='logins'").fetchone()
+    if row is not None and 'AUTOINCREMENT' not in row[0]:
+        tmp_name = 'logins_autoinc_new'
+        copied, carried = _rebuild_table(
+            conn, cur, 'logins', _logins_autoincrement_ddl(row[0], tmp_name), tmp_name)
+        conn.commit()
+        log.info('Rebuilt the logins table with AUTOINCREMENT (%d row(s), %d index(es) carried '
+                 'over); a deleted login\'s id is no longer re-issued', copied, carried)
+
+    logins = {r[1] for r in cur.execute('PRAGMA table_info(logins)').fetchall()}
+    registered = False
+    if logins and 'home_account_id' not in logins:
+        _register_backfill(conn, cur, _BF_LOGIN_HOME_ACCOUNT)
+        registered = True
+        cur.execute('ALTER TABLE logins ADD COLUMN home_account_id INTEGER REFERENCES accounts (id)')
+        conn.commit()
+    if _backfill_needed(cur, _BF_LOGIN_HOME_ACCOUNT, registered):
+        cur.execute('UPDATE logins SET home_account_id = playlist_account_id '
+                    'WHERE home_account_id IS NULL AND playlist_account_id IS NOT NULL')
+        stood_in = cur.execute(
+            'SELECT l.id, l.name, MIN(al.account_id) FROM logins l '
+            'JOIN account_logins al ON al.login_id = l.id '
+            'WHERE l.home_account_id IS NULL GROUP BY l.id').fetchall()
+        for login_id, name, account_id in stood_in:
+            cur.execute('UPDATE logins SET home_account_id = ? WHERE id = ?', (account_id, login_id))
+            log.warning('Migration 175: login "%s" (#%d) came from no playlist, so its usage is '
+                        'counted on account #%d, the lowest-numbered account holding it',
+                        name, login_id, account_id)
+        _finish_backfill(conn, cur, _BF_LOGIN_HOME_ACCOUNT)
+
+    segments = {r[1] for r in cur.execute('PRAGMA table_info(recording_segments)').fetchall()}
+    for name, ddl in _CARRIER_COLUMNS:
+        if segments and name not in segments:
+            cur.execute(f'ALTER TABLE recording_segments ADD COLUMN {name} {ddl}')
+    tests = {r[1] for r in cur.execute('PRAGMA table_info(channel_tests)').fetchall()}
+    for name, ddl in _CARRIER_COLUMNS:
+        if tests and name not in tests:
+            cur.execute(f'ALTER TABLE channel_tests ADD COLUMN {name} {ddl}')
+    # The stretches have had the login's name and the host since migration 174.
+    stretches = {r[1] for r in
+                 cur.execute('PRAGMA table_info(output_feed_play_stretches)').fetchall()}
+    if stretches and 'carrier_account_id' not in stretches:
+        cur.execute('ALTER TABLE output_feed_play_stretches ADD COLUMN carrier_account_id INTEGER')
+    if stretches and 'login_id' not in stretches:
+        cur.execute('ALTER TABLE output_feed_play_stretches ADD COLUMN login_id INTEGER')
+    if stretches and 'counted_on_lineup_id' not in stretches:
+        cur.execute('ALTER TABLE output_feed_play_stretches ADD COLUMN counted_on_lineup_id INTEGER')
+    events = {r[1] for r in cur.execute('PRAGMA table_info(channel_events)').fetchall()}
+    if events and 'carrier_account_id' not in events:
+        cur.execute('ALTER TABLE channel_events ADD COLUMN carrier_account_id INTEGER')
+    if events and 'login_id' not in events:
+        cur.execute('ALTER TABLE channel_events ADD COLUMN login_id INTEGER')
+    state = {r[1] for r in cur.execute('PRAGMA table_info(account_stat_state)').fetchall()}
+    if state and 'carrier_since' not in state:
+        cur.execute('ALTER TABLE account_stat_state ADD COLUMN carrier_since VARCHAR(10)')
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS account_stat_login_days (
+            id INTEGER NOT NULL PRIMARY KEY,
+            account_id INTEGER NOT NULL REFERENCES accounts (id),
+            login_id INTEGER NOT NULL,
+            day VARCHAR(10) NOT NULL,
+            login_name VARCHAR(100) NOT NULL DEFAULT '',
+            capture_seconds FLOAT NOT NULL DEFAULT 0,
+            segments INTEGER NOT NULL DEFAULT 0,
+            recordings INTEGER NOT NULL DEFAULT 0,
+            stalls INTEGER NOT NULL DEFAULT 0,
+            checks_passed INTEGER NOT NULL DEFAULT 0,
+            checks_failed INTEGER NOT NULL DEFAULT 0,
+            failovers_away INTEGER NOT NULL DEFAULT 0,
+            output_seconds FLOAT NOT NULL DEFAULT 0,
+            CONSTRAINT uq_account_stat_login_day UNIQUE (account_id, login_id, day)
+        )""")
+    conn.commit()
+
+
 def _m163_channel_group_delete_at(conn, cur):
     """channel_groups.delete_at: when a person wants the group and its health check deleted
     (app/channel_groups.py::set_delete_at, dev/changelog/1839). No backfill and no obligation to
@@ -5663,6 +5782,9 @@ SCHEMA_MIGRATIONS = [
     (173, 'check_line: health checks waiting for the tester', _m173_check_line),
     (174, 'output_feed_play_stretches: each channel an IPTV output play was on, with its login and host',
      _m174_output_play_stretches),
+    (175, 'who carried it: logins rebuilt so an id is never reused, logins.home_account_id, the '
+          'carrier on recording_segments, channel_tests, output_feed_play_stretches and '
+          'channel_events, account_stat_login_days', _m175_carrier_attribution),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

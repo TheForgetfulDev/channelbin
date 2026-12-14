@@ -2097,6 +2097,8 @@ class PlayStretch:
     host: str = ''
     login_id: Optional[int] = None
     login_name: str = ''
+    # The subscription the stretch was opened through (RelaySession.carrier_account_id).
+    carrier_account_id: Optional[int] = None
     event_id: Optional[int] = None
     started_at: Optional[datetime] = None
     started_mono: float = 0.0
@@ -2115,6 +2117,7 @@ class PlayStretch:
             return dt.isoformat() if dt is not None else None
         return {'channel_id': self.channel_id, 'channel_name': self.channel_name or '',
                 'account_id': self.account_id, 'login_name': self.login_name or None,
+                'carrier_account_id': self.carrier_account_id, 'login_id': self.login_id,
                 'host': self.host or None, 'started_at': iso(self.started_at),
                 'ended_at': iso(self.ended_at or self.started_at), 'seconds': int(round(self.seconds)),
                 'left_reason': self.left_reason, 'program': self.program or None,
@@ -2305,11 +2308,20 @@ def resolve_game_play(event, league, feed_id: int, label: str, cfg: dict, exclud
     return _play_found(play, found, allowed_account_ids(fcfg), exclude_ids, now, cfg, viewer_id)
 
 
-def _viewer_standing(account_ids, viewer_id=None) -> dict:
+def _viewer_standing(account_ids, viewer_id=None, carriers=None) -> dict:
     """connection_limits.seat_standing() for a play: which of `account_ids` it could take a seat
-    on right now, its own seat (`viewer_id`, when it holds one) not counted against it."""
+    on right now, its own seat (`viewer_id`, when it holds one) not counted against it.
+    `carriers` is the accounts the play may come from (play_accounts()), so an account whose
+    only free logins belong to an account outside them reads as having no seat."""
     return connlim.seat_standing(account_ids, 'viewer',
-                                 exclude_holder=('viewer', viewer_id) if viewer_id else None)
+                                 exclude_holder=('viewer', viewer_id) if viewer_id else None,
+                                 carriers=carriers)
+
+
+def _carriers(session: 'RelaySession', cfg=None) -> Optional[frozenset]:
+    """The accounts `session`'s play may be carried by: its login's own list, else the
+    output's (play_accounts()). What every seat it takes or moves is asked with."""
+    return play_accounts(feed_config(cfg), session.login_accounts)
 
 
 def sports_drop_words(why: str, game: str, named: bool = False) -> str:
@@ -2392,10 +2404,10 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
                  for ch in singles.values() if ch.duplicate_cluster_id is not None}
     single_standing = (_viewer_standing({c.account_id for c in singles.values()}
                                         | {c.account_id for rows in copies_of.values() for c in rows},
-                                        viewer_id)
+                                        viewer_id, allowed)
                        if live and copies_of else None)
     # Asked once by each group's pick with the accounts its members and their copies are on.
-    standing = (lambda ids: _viewer_standing(ids, viewer_id)) if live and groups else None
+    standing = (lambda ids: _viewer_standing(ids, viewer_id, allowed)) if live and groups else None
     verdict = None
     if quality is not None and quality.filters:
         from .game_quality import judge, load_window
@@ -2651,7 +2663,7 @@ def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Pl
         play.why_none = ('it and every other copy of its stream already failed this play'
                          if copies else 'it already failed this play')
         return play
-    standing = _viewer_standing({c.account_id for c in left}, viewer_id)
+    standing = _viewer_standing({c.account_id for c in left}, viewer_id, allowed)
     free = [c for c in left
             if c.account_id not in blocked and standing.get(c.account_id) == connlim.SEAT_FREE]
     play.member = free[0] if free else left[0]
@@ -2705,7 +2717,7 @@ def _group_play(play: 'Play', group, allowed, exclude_ids, viewer_id, cfg=None) 
     from .channel_groups import is_streaking
     choice = serving_member(group, latest, blocked_account_ids=blocked, members=members,
                             exclude_ids=exclude_ids, copies=_copies,
-                            seat_standing=lambda ids: _viewer_standing(ids, viewer_id))
+                            seat_standing=lambda ids: _viewer_standing(ids, viewer_id, allowed))
     member = choice.member
     if all_blocked and (member is None or member.account_id in blocked):
         play.why_none = _GROUP_WHY[_DROP_BLOCKED]
@@ -2956,6 +2968,11 @@ class RelaySession:
     preempted: bool = False
     preempted_by: Optional[int] = None
     login_id: Optional[int] = None
+    # The subscription carrying the stream now: the seat's login's home account, which differs
+    # from `account_id` when the channel's account streams through another account's login
+    # (account_links.Carrier). None until a launch has rendered its URL. stop_account() and a
+    # login's own account list are asked of both (DESIGN-provider-lineups.md 6.2).
+    carrier_account_id: Optional[int] = None
     # The login whose own host list the launch was rendered from (None: the account's), which
     # a resolution failure rolls (DESIGN-account-providers.md §14.6).
     host_login_id: Optional[int] = None
@@ -3512,7 +3529,11 @@ def _outside_accounts(session: RelaySession, accounts: Optional[frozenset], allo
     set when it next looks."""
     if session.pip_row_id is not None:
         return accounts is not None
-    return session.account_id is not None and allowed is not None and session.account_id not in allowed
+    if allowed is None:
+        return False
+    # Asked of the channel's account and of the subscription carrying it.
+    return any(a is not None and a not in allowed
+               for a in (session.account_id, session.carrier_account_id))
 
 
 def _outside_own_accounts_locked(session: RelaySession, account_id: int) -> bool:
@@ -3903,16 +3924,18 @@ def _take_seat(session: RelaySession, member, first: bool, deadline: float = 0.0
     play of the output is live: that is the channel an IPTV player is changing from, about
     to let its seat go (SWITCH_GRACE_SECONDS), and first ends it when it is this player's own
     and holds the seat needed (_take_over). With no other play the refusal is at once."""
+    carriers = _carriers(session)
     if first:
         # A picture's own plays are not a channel being left: they are who it plays for.
         mine = session.picture.pair.plays if session.picture is not None else ()
         asked = False
         while True:
-            if connlim.try_acquire(member.account_id, 'viewer', session.id):
+            if connlim.try_acquire(member.account_id, 'viewer', session.id, carriers):
                 return True
             # A picture-in-picture picture no play is on any more gives its seat up the moment
             # anything asks (dev/docs/DESIGN-pip-channels.md 9).
-            if _pip_engine().drop_lingering() and connlim.try_acquire(member.account_id, 'viewer', session.id):
+            if _pip_engine().drop_lingering() and connlim.try_acquire(
+                    member.account_id, 'viewer', session.id, carriers):
                 return True
             if not asked:
                 asked = True
@@ -3928,7 +3951,7 @@ def _take_seat(session: RelaySession, member, first: bool, deadline: float = 0.0
             time.sleep(_SWITCH_POLL)
     if member.account_id == session.account_id:
         return True
-    return connlim.move_seat('viewer', session.id, session.account_id, member.account_id)
+    return connlim.move_seat('viewer', session.id, session.account_id, member.account_id, carriers)
 
 
 def _launch(session: RelaySession, member, cfg, first: bool = True,
@@ -3951,7 +3974,7 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
         _start_walk(session)
     got = _take_seat(session, member, first, seat_deadline)
     if not got and first:
-        _note_skip(session, member.name, _seat_refusal(member))
+        _note_skip(session, member.name, _seat_refusal(member, _carriers(session, cfg)))
     if not got:
         other = _seat_for(session, member, session.event_id, cfg, refused=(member,)) if first else None
         if other is not None:
@@ -3969,7 +3992,7 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
     if not got:
         if first and hold:
             raise _SeatHeld()
-        detail = _seat_refusal(member)
+        detail = _seat_refusal(member, _carriers(session, cfg))
         if first:
             _finish(session, REASON_LAUNCH_FAILED, detail=detail)
             _refuse(session.feed_id, session.label, detail, 409, 'seat', session.client,
@@ -3988,6 +4011,8 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
         session.channel_id = member.id
         session.channel_name = member.name
         session.account_id = member.account_id
+        # Unknown until this member's URL is rendered below; never the last member's.
+        session.carrier_account_id = None
         session.stream_key = stream_key
         session.account_name = account_name
         session._played_checked = False
@@ -4023,8 +4048,10 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
         _finish(session, REASON_PREEMPTED,
                 detail=f'a recording took the connection as the play was moving to "{member.name}"')
         raise FeedRefused(REASON_TEXT[REASON_PREEMPTED], 409)
-    launch_url, session.login_id, session.host_login_id = render_held_login(
+    launch_url, session.login_id, session.host_login_id, carrier = render_held_login(
         member.stream_url, member.account_id, 'viewer', session.id)
+    with _lock:
+        session.carrier_account_id = carrier.account_id
     cfg = cfg or load_config()
     # Asked of the member being launched, never carried over from the play's first one: a
     # failover and a game put on from the waiting screen get that channel's own answer.
@@ -4049,7 +4076,8 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
         raise FeedRefused(f'Could not start ffmpeg: {detail}', 500)
 
     leg = PlayStretch(member.id, member.name, member.account_id, host=host_of(launch_url) or '',
-                      login_id=session.login_id, event_id=session.event_id)
+                      login_id=session.login_id, carrier_account_id=carrier.account_id,
+                      event_id=session.event_id)
     reader = _adopt(session, proc, account_id=member.account_id, leg=leg)
     if reader is None:
         # The seat taken above is this play's whatever _finish() released before it.
@@ -4061,17 +4089,25 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
     _describe_leg(leg)
 
 
-def _seat_refusal(member) -> str:
-    """Why `member`'s account gave no seat, as a sentence: blocked or unusable, else at its
-    connection limit and what is using it. A refused first play's detail, and what a walk that
-    passed the channel over says of it (_note_skip)."""
+def _seat_refusal(member, carriers=None) -> str:
+    """Why `member`'s account gave no seat, as a sentence: blocked or unusable, every login it
+    streams through belonging to an account outside `carriers` (the accounts the play may come
+    from), else at its connection limit and what is using it. A refused first play's detail,
+    and what a walk that passed the channel over says of it (_note_skip)."""
     from .account_blocks import blocked_reason
-    from .account_links import unusable_reason
+    from .account_links import logins_for_account, unusable_reason
     account_name = member.account.name if member.account else f'account {member.account_id}'
     blocked = (unusable_reason(member.account_id, account_name, capital=True)
                or blocked_reason(member.account_id, account_name, capital=True))
     if blocked:
         return f'{blocked}.'
+    if carriers is not None:
+        # connection_limits._carried()'s rule, so the words and the refusal agree: a login with
+        # no home recorded is usable, and then the account was simply full.
+        homes = [lg.home_account_id for lg in logins_for_account(member.account_id)]
+        if homes and all(home is not None and home not in carriers for home in homes):
+            return (f'{account_name} streams through the logins of accounts this play is not '
+                    f'allowed to play from.')
     who = connlim.describe_holders(member.account_id)
     return f'{account_name} is at its connection limit' + (f' ({who} is using it)' if who else '') + '.'
 
@@ -4541,11 +4577,14 @@ def stop_category(category_id: int, cfg=None, reason: str = REASON_CATEGORY_HIDD
 def stop_account(account_id: int, reason: str = REASON_ACCOUNT_OFF) -> int:
     """End every live play coming from `account_id`, by name, and every picture-in-picture
     picture on it, whose window then says why, when the output's list stops naming the account.
+    A play comes from the account its channel is on and from the one carrying it, the seat's
+    login's home account, so a curated list's channel streaming on this account's login ends
+    too (DESIGN-provider-lineups.md 6.2).
     How many it ended. A play whose login has accounts of its own (RelaySession.login_accounts)
     does not play from the output's list and is left alone (dev/changelog/1765)."""
     with _lock:
         live = [s for s in _all_live_locked()
-                if s.account_id == account_id and s.login_accounts is None]
+                if account_id in (s.account_id, s.carrier_account_id) and s.login_accounts is None]
     # A picture is not a play: it is ended here and counted nowhere.
     return sum(1 for s in live if _finish(s, reason) and not s.internal)
 
@@ -4994,7 +5033,9 @@ def _stretch_row(play_id: int, position: int, leg: dict):
     return OutputFeedPlayStretch(
         play_id=play_id, position=position, channel_id=leg.get('channel_id'),
         channel_name=leg.get('channel_name') or '', account_id=leg.get('account_id'),
-        login_name=leg.get('login_name'), host=leg.get('host'), started_at=started,
+        login_name=leg.get('login_name'), host=leg.get('host'),
+        carrier_account_id=leg.get('carrier_account_id'), login_id=leg.get('login_id'),
+        started_at=started,
         ended_at=when(leg.get('ended_at')) or started, seconds=int(leg.get('seconds') or 0),
         left_reason=leg.get('left_reason'), program=leg.get('program'),
         program_start=when(leg.get('program_start')), program_stop=when(leg.get('program_stop')),
@@ -5242,6 +5283,8 @@ def _move_play(session: RelaySession, recording_id: int) -> tuple:
                 # recording that starts on the new account from here on finds the play and ends
                 # it (preempt_for_account matches on the account).
                 session.account_id = member.account_id
+                # The account it left no longer carries it; _launch names the new carrier.
+                session.carrier_account_id = None
                 session.copy_group_id = play.copy_group_id
                 session.preempted, session.preempted_by = False, None
                 session._moving = False
@@ -6090,7 +6133,8 @@ def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refuse
         if allows(c) and not (group is not None and is_streaking(c))]
     if not pairs:
         return None
-    standing = _viewer_standing({c.account_id for _shared, c in pairs}, session.id)
+    standing = _viewer_standing({c.account_id for _shared, c in pairs}, session.id,
+                                _carriers(session, cfg))
     ranked = sorted(enumerate(pairs), key=lambda r: (
         r[1][0], standing.get(r[1][1].account_id) != connlim.SEAT_FREE, r[0]))
     for _order, (_shared, copy) in ranked:
@@ -6168,6 +6212,7 @@ def _put_on_screen(session: RelaySession, play: Play, cfg: dict, failed_name: st
         _close_phase_locked(session)
         session.state = STATE_WAITING
         session.account_id = session.channel_id = session.group_id = session.event_id = None
+        session.carrier_account_id = None
         session.channel_name = ''
         session.label = play.label
         session.sports_row_id = row_id
@@ -6440,7 +6485,8 @@ def _next_channel_or_refuse(session: RelaySession) -> None:
         member = play.member
         if member.account_id == session.account_id:
             return
-        standing = _viewer_standing({member.account_id}, session.id).get(member.account_id)
+        standing = _viewer_standing({member.account_id}, session.id,
+                                    _carriers(session, cfg)).get(member.account_id)
         if standing == connlim.SEAT_FREE:
             return
         full.append(member)
@@ -7058,6 +7104,7 @@ def _own_seat(session: RelaySession, member) -> bool:
         seated = not ending and session.id in connlim.seated_holder_ids('viewer')
         if seated:
             session.account_id = member.account_id
+            session.carrier_account_id = None   # as above: the next launch names it
     if ending:
         connlim.release(member.account_id, 'viewer', session.id)
     elif not seated:
@@ -7099,11 +7146,13 @@ def _seat_for(session: RelaySession, member, event_id, cfg: dict, refused=()):
     out of connections. `refused` are the ones already refused a seat, which are not asked again.
     Each one passed over is kept for the stretch the walk opens (_note_skip)."""
     tried = {m.id for m in refused}
+    carriers = _carriers(session, cfg)
     while member is not None:
-        if member.id not in tried and connlim.try_acquire(member.account_id, 'viewer', session.id):
+        if member.id not in tried and connlim.try_acquire(member.account_id, 'viewer', session.id,
+                                                          carriers):
             return member
         if member.id not in tried:
-            _note_skip(session, member.name, _seat_refusal(member))
+            _note_skip(session, member.name, _seat_refusal(member, carriers))
         tried.add(member.id)
         more = _resolve_again(session, cfg, frozenset(tried | session.failed_ids), event_id)
         member = more.member if more is not None else None
@@ -7333,6 +7382,7 @@ def _put_on_card(session: RelaySession, play: Play, cfg: dict, held: str = None)
         _close_phase_locked(session)
         session.state = STATE_CARD
         session.account_id = session.channel_id = session.group_id = session.event_id = None
+        session.carrier_account_id = None
         session.channel_name = ''
         session.label = play.label
         session.preempted, session.preempted_by = False, None

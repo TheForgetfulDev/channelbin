@@ -28,6 +28,7 @@ from tests.support.seed import make_account, make_channel, make_epg_entry, make_
 
 import app.connection_limits as connlim  # noqa: E402
 import app.output_feed as feed  # noqa: E402
+import app.account_links as links  # noqa: E402
 from app import db  # noqa: E402
 from app.database import (AccountLogin, Login, OutputFeedPlay, OutputFeedPlayStretch,  # noqa: E402
                           detach_channel_references)
@@ -270,7 +271,9 @@ class LaunchNamesTests(_Case):
         s = self.session(self.a)
         self.assertTrue(connlim.try_acquire(self.account.id, 'viewer', s.id))
         url = 'http://cdn.example.test:8080/live/secret-user/secret-pass/1.ts'
-        with mock.patch('app.account_links.render_held_login', return_value=(url, login.id, None)), \
+        with mock.patch('app.account_links.render_held_login', return_value=links.HeldLaunch(
+                url, login.id, None, links.Carrier(self.account.id, login.id, 'spare',
+                                                   'cdn.example.test:8080'))), \
                 mock.patch.object(feed.subprocess, 'Popen', side_effect=lambda *a, **k: _sleeper()):
             feed._launch(s, self.a, None, first=False)
         leg = s.stretches[-1]
