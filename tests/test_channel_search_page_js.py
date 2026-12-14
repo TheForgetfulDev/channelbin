@@ -651,10 +651,17 @@ class RestyleTests(_PageJs, unittest.TestCase):
                       self.obs['matched_as_tip'])
         self.assertEqual(self.obs['restyle_extra_errors'], [])
 
-    def test_the_account_cell_names_every_account_that_carries_it(self):
-        self.assertEqual(self.obs['account_pills'], ['Alpha', 'Beta'])
-        self.assertIn('Lists it as "Other name" in Sky.', self.obs['account_pill_tips'][1])
-        self.assertIn('Not in its feed right now.', self.obs['account_pill_tips'][1])
+    def test_the_account_cell_draws_one_account_and_names_the_rest_in_its_count(self):
+        """dev/docs/BUGS.md 2026-12-14 @ 05:59 PM: the cell is one line of fixed width, and a
+        pill per account ran past it, cut off with no way to reach the others."""
+        self.assertEqual(self.obs['account_pills'], ['Alpha'])
+        self.assertEqual(self.obs['account_more_text'], '+1')
+        tip = self.obs['account_more_tip']
+        self.assertIn('On 2 accounts.', tip)
+        self.assertIn('Beta: "Other name" in Sky (not in its feed right now)', tip)
+
+    def test_a_card_draws_every_account(self):
+        self.assertEqual(self.obs['card_account_pills'], ['Alpha', 'Beta'])
 
     def test_the_category_cell_is_a_chip_per_category(self):
         self.assertEqual(self.obs['category_chips'], ['Sports', 'Sky'])

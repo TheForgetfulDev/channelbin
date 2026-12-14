@@ -1534,7 +1534,7 @@
      like. `tip` comes back separately rather than baked into the markup because
      the two wrappers want it in different places - on the ellipsising cell up
      here, on the wrapping value span down there. */
-  function fieldValue(key, row) {
+  function fieldValue(key, row, wide = false) {
     switch (key) {
       case 'category': {
         // A provider channel is listed under every category one of its accounts files it in,
@@ -1574,7 +1574,14 @@
           return `<a href="${CFG.accountUrlBase}${a.id}" class="a-name"
             data-tip="${tipAttr(`${a.name}${listed}\n\nOpens this account.`)}">${dot} ${esc(a.name || '')}</a>`;
         });
-        return { html: pills.join(' ') };
+        // A table cell is one line of fixed width, so it draws the first account and how
+        // many more, with every one named in the count's tooltip; a card wraps and draws
+        // them all. Drawn whole in the cell, the others were cut off and unreachable.
+        if (wide || pills.length < 2) return { html: pills.join(' ') };
+        const every = carriers.map((k) => `${(k.account || {}).name || 'no account'}: "${k.name}"${k.category ? ` in ${k.category}` : ''}${k.missing ? ' (not in its feed right now)' : ''}`);
+        const more = `<span class="cs-mark cs-mark-more" data-tip="${tipAttr(`On ${pills.length} accounts.\n${every.join('\n')}\n\nThe channel's page lists them.`)}"`
+          + ` aria-label="${esc(`and ${pills.length - 1} more account${pills.length === 2 ? '' : 's'}`)}">+${pills.length - 1}</span>`;
+        return { html: `${pills[0]} ${more}` };
       }
       case 'sid':
         return { html: row.stream_id ? highlight(String(row.stream_id)) : '--' };
@@ -1776,7 +1783,7 @@
 
   function cardHtml(row) {
     const rows = COLUMNS.filter((c) => cardFields().has(c.key))
-      .map((c) => ({ c, html: fieldValue(c.key, row).html }))
+      .map((c) => ({ c, html: fieldValue(c.key, row, true).html }))
       .filter((p) => p.html)
       .map((p) => `<span class="cr-l">${esc(p.c.short)}</span><span class="cr-v">${p.html}</span>`)
       .join('');
