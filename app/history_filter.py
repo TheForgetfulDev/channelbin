@@ -34,9 +34,11 @@ TIMELINE_FILTERS = (
     (ALL, 'All'),
     ('tests', 'Health tests'),
     ('recordings', 'Recordings'),
+    ('plays', 'IPTV output plays'),
     ('changes', 'Changes'),
 )
 TIMELINE_KIND_BUCKETS = {
+    'play': 'plays',
     'test': 'tests',
     'recording': 'recordings',
     'channel_event': 'changes',

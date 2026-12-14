@@ -372,6 +372,63 @@ def unlisted_stream_host(account, hosts):
     return host
 
 
+def holder_views(held_by: dict, account_id, names) -> dict:
+    """{key: [what holds each seat]} for the Logins card (dev/changelog/2020): `held_by` is
+    {key: [(holder kind, holder id, account it came through or None)]}, from
+    connection_limits.pool_holders() or account_holders(). Each holder is a list of parts,
+    (words, link or ''): a recording links to its page, a health test and a live preview to
+    the channel, an IPTV player to Watching now and the channel it plays, a holder that came
+    through another account sharing the login names that account (`names`, {id: name}, None
+    when no other account can hold one). A holder no longer known (it ended between the two
+    reads) keeps its kind's words. One query for the recordings and one for the channels,
+    whatever the count; the plays and previews come from memory."""
+    from .. import connection_limits as connlim, output_feed, preview
+    from ..database import Recording
+    from ..output_feed_view import TAB_PIP
+    every = [h for held in held_by.values() for h in held]
+    if not every:
+        return {}
+    rec_ids = {hid for kind, hid, _o in every if kind == 'recording'}
+    recordings = (dict(db.session.query(Recording.id, Recording.name)
+                       .filter(Recording.id.in_(rec_ids)).all()) if rec_ids else {})
+    test_ids = {hid for kind, hid, _o in every if kind == 'test'}
+    channel_names = (dict(db.session.query(Channel.id, Channel.name)
+                          .filter(Channel.id.in_(test_ids)).all()) if test_ids else {})
+    plays = output_feed.seat_sessions({hid for kind, hid, _o in every if kind == 'viewer'})
+    previews = {hid: preview.get_session(hid) for kind, hid, _o in every if kind == 'preview'}
+
+    def channel(cid, name):
+        return (f'"{name}"', url_for('channels.channel_detail', channel_id=cid))
+
+    def view(kind, hid, owner):
+        if kind == 'recording' and hid in recordings:
+            parts = [('Recording', ''),
+                     (f'"{recordings[hid]}"', url_for('recordings.recording_detail', recording_id=hid))]
+        elif kind == 'test' and hid in channel_names:
+            parts = [('Health test of', ''), channel(hid, channel_names[hid])]
+        elif kind == 'preview' and previews.get(hid) is not None and previews[hid].channel_id is not None:
+            parts = [('Live preview of', ''), channel(previews[hid].channel_id, previews[hid].channel_name)]
+        elif kind == 'viewer' and hid in plays and plays[hid].channel_id is not None:
+            s = plays[hid]
+            if s.internal:
+                lead = ('Picture-in-picture picture', url_for('iptv_output.page', tab=TAB_PIP))
+            else:
+                lead = (f'IPTV player {s.client}' if s.client else 'IPTV player', url_for('iptv_output.page'))
+            parts = [lead, ('on', ''), channel(s.channel_id, s.channel_name)]
+        elif kind in connlim.HOLDER_LABELS:
+            # Ended, or between channels, since the seat was read.
+            word = connlim.HOLDER_LABELS[kind]
+            parts = [(f'{word[:1].upper()}{word[1:]}', '')]
+        else:
+            raise ValueError(f'Unknown seat holder kind "{kind}"')
+        if names is not None and owner not in (None, account_id):
+            parts.append((f'on account {names.get(owner, f"account {owner}")}', ''))
+        return parts
+
+    return {key: [view(kind, hid, owner) for kind, hid, owner in held]
+            for key, held in held_by.items()}
+
+
 def own_login_view(account, logins):
     """The Logins card's row for the account's own login - its username and password on the
     account itself, which every sync uses (dev/changelog/1176). With nothing listed it is
@@ -394,13 +451,13 @@ def own_login_view(account, logins):
             # (dev/changelog/1671).
             return None
         return {'same_as': None, 'username': account.username, 'syncs_only': True}
-    held = connlim.holder_counts().get(account.id, 0)
+    held = [(kind, hid, account.id) for kind, hid in connlim.account_holders(account.id)]
     return {
         'same_as': None,
         'username': account.username,
         'syncs_only': False,
-        'held': held,
-        'holders': connlim.describe_holders(account.id) if held else '',
+        'held': len(held),
+        'holders': holder_views({'own': held}, account.id, None).get('own', []),
     }
 
 
@@ -415,7 +472,8 @@ def login_views(account_id, cfg):
         return []
     # A shared login is one pool: its count and its holder line cover every account that
     # holds it, and name the other account's holders (dev/changelog/1170).
-    held = connlim.login_pool_counts([row.id for row in rows])
+    # One read of who holds each pool: its length is the count, so the two never disagree.
+    held = connlim.pool_holders([row.id for row in rows])
     shares = login_shares(account_id, [row.id for row in rows])
     names = None
     if shares or any(row.playlist_account_id not in (None, account_id) for row in rows):
@@ -443,6 +501,7 @@ def login_views(account_id, cfg):
     # (app/account_expiry.py): its end date is that account's.
     subs = account_expiry.login_subscriptions(rows, account_id)
     tz, h24 = get_display_tz(), is_24h()
+    holders = holder_views(held, account_id, names)
     out = []
     for i, row in enumerate(rows):
         own = by_login.get(row.id, [])
@@ -464,9 +523,8 @@ def login_views(account_id, cfg):
             'sync_listed': row.playlist_account_id is not None and row.max_connections is None,
             'is_account_login': own_pair is not None and bool(own_pair[0])
                                 and (row.username, row.password) == tuple(own_pair),
-            'held': held.get(row.id, 0),
-            'holders': (connlim.describe_pool_holders(row.id, account_id=account_id, names=names)
-                        if held.get(row.id) else ''),
+            'held': len(held.get(row.id, ())),
+            'holders': holders.get(row.id, []),
             'shared_with': shares.get(row.id, []),
             # A block on the login itself (dev/changelog/1672): {'id', 'stop', 'stop_label'}.
             'blocked': blocks.get(row.id),

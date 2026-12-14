@@ -79,6 +79,12 @@
 {%- if entries | length > 5 %}, <details class="acct-act-more"><summary>and {{ '{:,}'.format(entries | length - 5) }} more</summary>{% for c in entries[5:] %}{% if not loop.first %}, {% endif %}{{ category_link(c, account_id) }}{% endfor %}</details>{% endif -%}
 {%- endmacro %}
 
+{# What holds a login's seats right now, one line each, linked (routes/accounts.py::holder_views,
+   dev/changelog/2020). `holders` is a list of holders, each a list of (words, link or ''). #}
+{% macro seat_holders(holders) -%}
+{%- for h in holders %}<div class="small">{% for words, url in h %}{% if url %}<a href="{{ url }}">{{ words }}</a>{% else %}<span class="text-faint">{{ words }}</span>{% endif %}{{ ' ' if not loop.last }}{% endfor %}</div>{% endfor %}
+{%- endmacro %}
+
 {% block content %}
 {{ m.page_head('Accounts', back=(url_for('accounts.accounts_list'), 'All Accounts')) }}
 
@@ -531,11 +537,11 @@
     <div class="card-head" id="acct-logins-head"><h2>Logins <span class="cnt">{{ login_rows }}</span></h2>
       <div class="card-head-actions">
         <button class="btn btn-sm" data-act="login-add"
-                data-tip="Add another username and password this account accepts, with its own seats. Recordings, health checks and previews take a seat on one login at a time and are launched with its credentials.">+ Add login</button>
+                data-tip="Add another username and password this account accepts, with its own seats. Recordings, health checks, previews and IPTV output plays take a seat on one login at a time and are launched with its credentials.">+ Add login</button>
       </div>
     </div>
     <div class="card-body" id="acct-logins-body">
-      <p class="card-note">{% if logins %}Each login is good for its seats, so two logins means two streams at once. Recordings, health checks and previews take a seat on the first login that's turned on, isn't blocked and has one free. {% if logins_on > 1 %}A login the server refuses is skipped for a while, and an alert says so.{% else %}If the server refuses it, an alert says so, and with no other login to take over, captures keep trying it.{% endif %} A login that lists hosts of its own streams on those; one that lists none uses this account's. Turn off any login you don't want used, including the one from the playlist.{% else %}Add another login to run more streams at once or keep a spare.{% endif %}</p>
+      <p class="card-note">{% if logins %}Each login is good for its seats, so two logins means two streams at once. Recordings, health checks, previews and IPTV output plays take a seat on the first login that's turned on, isn't blocked and has one free, and each seat in use is named under Seats. {% if logins_on > 1 %}A login the server refuses is skipped for a while, and an alert says so.{% else %}If the server refuses it, an alert says so, and with no other login to take over, captures keep trying it.{% endif %} A login that lists hosts of its own streams on those; one that lists none uses this account's. Turn off any login you don't want used, including the one from the playlist.{% else %}Add another login to run more streams at once or keep a spare.{% endif %}</p>
       <div class="table-scroll">
         <table class="tbl tbl-cards">
           <thead><tr><th>Login</th><th>Use</th><th>Seats</th><th>Refused</th><th></th></tr></thead>
@@ -560,11 +566,11 @@
               <template data-login-hosts="{{ lg.id }}">{% include '_login_hosts_dialog.html' %}</template></td>
             <td data-label="Use"><label class="switch" aria-label="Use login {{ lg.username }}"><input type="checkbox" data-switch="login" data-login-id="{{ lg.id }}"{% if lg.enabled %} checked{% endif %}><span class="knob"></span></label></td>
             <td data-label="Seats">
-              {% if not lg.enabled %}<span class="text-faint">Off</span>{% if lg.switched_at %}<div class="text-faint small">since {{ lg.switched_at | local_time }}</div>{% endif %}{% if lg.held %}<div class="text-faint small">{{ lg.holders }} still on it</div>{% endif %}
-              {% elif lg.blocked %}<span class="text-warning">Blocked until {{ lg.blocked.stop_label }}</span>{% if lg.held %}<div class="text-faint small">{{ lg.holders }} still on it</div>{% endif %}
-              {% elif lg.no_host == 'own' %}<span class="text-warning tip-plain" data-tip="No hosts on.&#10;Every host on this login's own list is off, so it takes no new stream, on any account that holds it. Turn one on with Hosts... in its menu.">No hosts on</span>{% if lg.held %}<div class="text-faint small">{{ lg.holders }} still on it</div>{% endif %}
-              {% elif lg.no_host == 'account' %}<span class="text-warning tip-plain" data-tip="No hosts on.&#10;This login uses this account's hosts, and every one is off, so it takes no new stream here. Give it hosts of its own with Hosts... in its menu, or turn on a host on the Hosts card.">No hosts on</span>{% if lg.held %}<div class="text-faint small">{{ lg.holders }} still on it</div>{% endif %}
-              {% else %}{{ lg.held }} of {{ lg.max_connections }} in use{% if lg.holders %}<div class="text-faint small">{{ lg.holders }}</div>{% endif %}
+              {% if not lg.enabled %}<span class="text-faint">Off</span>{% if lg.switched_at %}<div class="text-faint small">since {{ lg.switched_at | local_time }}</div>{% endif %}{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
+              {% elif lg.blocked %}<span class="text-warning">Blocked until {{ lg.blocked.stop_label }}</span>{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
+              {% elif lg.no_host == 'own' %}<span class="text-warning tip-plain" data-tip="No hosts on.&#10;Every host on this login's own list is off, so it takes no new stream, on any account that holds it. Turn one on with Hosts... in its menu.">No hosts on</span>{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
+              {% elif lg.no_host == 'account' %}<span class="text-warning tip-plain" data-tip="No hosts on.&#10;This login uses this account's hosts, and every one is off, so it takes no new stream here. Give it hosts of its own with Hosts... in its menu, or turn on a host on the Hosts card.">No hosts on</span>{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
+              {% else %}{{ lg.held }} of {{ lg.max_connections }} in use{{ seat_holders(lg.holders) }}
               {% endif %}</td>
             <td data-label="Refused">
               {% if lg.refused %}{{ m.status_badge('b-fail', 'Yes') }}<div class="small">{{ lg.last_refused_at | local_time }}: {{ lg.last_refused_detail }}</div><div class="text-faint small">{% if logins_on > 1 %}Skipped while another login has a free seat.{% else %}Still used: it is this account's only login turned on, so captures keep trying it.{% endif %}</div>
@@ -605,8 +611,8 @@
             <td data-label="Login"><strong>Account's own</strong><div class="text-faint small">{% if own_login.username %}<code>{{ own_login.username }}</code>{% else %}from the playlist{% endif %}</div></td>
             <td data-label="Use">{% if own_login.syncs_only %}<span class="text-faint tip-plain" data-tip="Syncs always use the account's own login, and a sync takes no seat. Streams never use this row, so it has no switch.">Not for streams</span>{% else %}<span class="text-faint tip-plain" data-tip="When the playlist's stream URLs carry a username and password, the next sync lists them as a row with a switch, and so does adding a login. Until then this row has no switch.">Not listed yet</span>{% endif %}</td>
             <td data-label="Seats">
-              {% if own_login.syncs_only %}<span class="text-faint tip-plain" data-tip="Recordings, health checks and previews use the logins above. Syncs use this one, and a sync takes no seat.">Syncs only</span>
-              {% else %}{{ own_login.held }} of {{ settings.max_connections }} in use{% if settings.max_connections_inherited %} <span class="text-faint">(global)</span>{% endif %}{% if own_login.holders %}<div class="text-faint small">{{ own_login.holders }}</div>{% endif %}
+              {% if own_login.syncs_only %}<span class="text-faint tip-plain" data-tip="Recordings, health checks, previews and IPTV output plays use the logins above. Syncs use this one, and a sync takes no seat.">Syncs only</span>
+              {% else %}{{ own_login.held }} of {{ settings.max_connections }} in use{% if settings.max_connections_inherited %} <span class="text-faint">(global)</span>{% endif %}{{ seat_holders(own_login.holders) }}
               {% endif %}</td>
             <td data-label="Refused"><span class="text-faint tip-plain" data-tip="Refusals are tracked on listed logins, where another login can take over.">Not tracked</span></td>
             <td class="num">

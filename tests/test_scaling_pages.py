@@ -161,6 +161,24 @@ def _seed_channel_history(n):
                                     source='remove', created_at=base))
         db.session.add(ChannelAvoid(channel_id=ch.id, reach='stream', scope='league', league_id=league.id,
                                     reason='picture', source='move', created_at=base))
+    # And n IPTV output plays on it of each kind the Activity timeline lists (dev/changelog/2020):
+    # a stretch of a play that moved, a redirect-mode tune-in and a play kept before stretches
+    # were, each on its own account, so the rows' names and accounts are read once, never per play.
+    from app.database import OutputFeedPlay, OutputFeedPlayStretch
+    for i in range(n):
+        acct = seed.make_account(name=f'Scaling play account {i}')
+        for kind, moves in (('ended', 1), ('redirected', 0), ('ended', 0)):
+            play = OutputFeedPlay(kind=kind, at=base, first_at=base, feed_id=700000 + i, label=f'play {i}',
+                                  client='10.0.0.1', feed_login='tv', channel_id=ch.id, channel_name=ch.name,
+                                  account_id=acct.id, seconds=60, moves=moves)
+            db.session.add(play)
+            db.session.flush()
+            if moves:
+                db.session.add(OutputFeedPlayStretch(
+                    play_id=play.id, channel_id=ch.id, channel_name=ch.name, account_id=acct.id,
+                    login_name='main', host='cdn.example.test', started_at=base, ended_at=base,
+                    seconds=60, left_reason='client_gone', program=f'Show {i}',
+                    skipped='[{"name": "Other", "why": "It was busy."}]'))
     db.session.commit()
 
 
@@ -1276,6 +1294,34 @@ def _scaling_account_id():
     return Account.query.filter_by(name='Scaling Account Detail').one().id
 
 
+def _seed_account_with_seat_holders(n):
+    """_seed_account_history(n) and n running recordings on its channels, for
+    _holding_seats() to seat: the Logins card names and links each holder (dev/changelog/2020)
+    from one query for the recordings and one for the channels, never one per holder."""
+    _seed_account_history(n)
+    acc = Account.query.filter_by(name='Scaling Account Detail').one()
+    for ch in Channel.query.filter_by(account_id=acc.id).all():
+        seed.make_recording(status='IN_PROGRESS', name=f'held {ch.id}', channel_id=ch.id)
+    db.session.commit()
+
+
+@contextlib.contextmanager
+def _holding_seats():
+    """Around the measured request: every seeded recording and a health test of every channel
+    hold a seat on the account's logins, and give them back after."""
+    from app import connection_limits as connlim
+    acc_id = _scaling_account_id()
+    held = [('recording', r.id) for r in Recording.query.filter(Recording.name.like('held %')).all()]
+    held += [('test', c.id) for c in Channel.query.filter_by(account_id=acc_id).all()]
+    seated = [h for h in held if connlim.try_acquire(acc_id, *h)]
+    assert len(seated) > len(held) // 2, 'the logins took the holders'
+    try:
+        yield
+    finally:
+        for kind, hid in seated:
+            connlim.release(acc_id, kind, hid)
+
+
 def _seed_name_match_review(n):
     """One source whose directory names n channels, each proposed by name: a third of them
     disagreeing with a provider id, and a third already rejected - the name-match review
@@ -1851,6 +1897,11 @@ class PageScalingTests(unittest.TestCase):
     def test_account_detail_page(self):
         self._assert_row_independent(_seed_account_history,
                                      lambda: f'/accounts/{_scaling_account_id()}')
+
+    def test_account_detail_page_with_seat_holders(self):
+        self._assert_row_independent(_seed_account_with_seat_holders,
+                                     lambda: f'/accounts/{_scaling_account_id()}',
+                                     prepare=_holding_seats)
 
     def test_epg_source_review_page(self):
         for view in ('proposals', 'disagreements', 'rejected', 'shared'):

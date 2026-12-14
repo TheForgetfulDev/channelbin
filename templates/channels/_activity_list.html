@@ -12,6 +12,7 @@
     names it is the row's name and is never cut short inside a chip. #}
 {% from 'channels/_timeline_kinds.html' import ch_dot %}
 {% import '_macros.html' as am %}
+{% import '_iptv_output_parts.html' as aop %}
 <ul class="act-list">
   {% for entry in entries %}
   {% set test_in_progress = entry.kind == 'test' and in_progress_test_id is defined
@@ -27,6 +28,10 @@
         {{- am.status_badge(entry.obj.status | rec_status_badge, entry.obj.status | rec_status_label(entry.obj.postprocess_waiting_since)) }}
       {%- elif entry.kind == 'copy_observation' %}
         {{- am.status_badge('b-neutral', 'From a copy') }}
+      {%- elif entry.kind == 'play' %}
+        {%- if entry.play.redirect %}{{ am.status_badge('b-sched', 'Sent to provider') }}
+        {%- elif entry.play.leg.live %}{{ am.status_badge('b-running', 'Playing') }}
+        {%- else %}{{ am.status_badge('b-done', 'Played') }}{% endif %}
       {%- elif tone in ('failed', 'aborted') %}
         {{- am.status_badge('b-warn', 'Problem') }}
       {%- else %}
@@ -54,6 +59,21 @@
       <div class="row-sub">
         <span>{{ entry.label }}</span>
         <a href="{{ url_for('channels.channel_detail', channel_id=entry.copy_channel_id) }}">Open that copy</a>
+      {% elif entry.kind == 'play' %}
+      {#- A channel's own stretch of an IPTV output play (output_feed_view.channel_plays(),
+          dev/changelog/2020), in the words _timeline.html uses. #}
+      {% set p = entry.play %}
+      <div class="row-name">{{ p.name }}</div>
+      <div class="row-sub">
+        <span>IPTV output play</span>
+        {{ aop.play_account(p.leg.account) }}{{ aop.login_host(p.leg.login, p.leg.host) }}
+        <span>{% if p.redirect %}sent straight to the provider, so ChannelBin cannot see when it stopped{% else %}{{ 'playing now, for ' if p.leg.live else 'for ' }}{{ p.leg.for }}{% endif %}</span>
+        <span>{{ p.client }}{% if p.feed_login %} · {{ p.feed_login }}{% endif %}</span>
+        {% if p.moves_text %}<span>{{ p.moves_text }}</span>{% endif %}
+        {% if p.leg.program %}<span>On: {{ p.leg.program }}{% if p.leg.program_times %} ({{ p.leg.program_times }}){% endif %}</span>{% endif %}
+        {% if p.leg.left %}<span>Left it: {{ p.leg.left }}</span>{% endif %}
+        {% for x in p.leg.skipped %}<span>Passed over "{{ x.name }}" to get here: {{ x.why }}</span>{% endfor %}
+        <a href="{{ p.url }}">{{ 'Watching now' if p.running else 'Recent plays' }} {{ icon('forward') }}</a>
       {% else %}
       <div class="row-name">{{ entry.obj.event_type | event_label }}</div>
       <div class="row-sub">

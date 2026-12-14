@@ -675,7 +675,7 @@ class _ListPagination:
 
 
 def _build_channel_timeline(channel_id):
-    """Merge ChannelTest + Recording + ChannelEvent rows for one channel into a single
+    """Merge ChannelTest + Recording + ChannelEvent rows and IPTV output plays for one channel into a single
     chronological (newest-first) list of dicts, for the Activity Timeline section.
 
     Each entry carries `excluded`: True when the user has rolled the health score back past
@@ -684,6 +684,9 @@ def _build_channel_timeline(channel_id):
     that number no longer matches the channel's score - saying so is the point, since a row
     that silently disagrees with the score is the unexplainable number this app exists to
     avoid. One query for the whole set, not one per row.
+
+    Its IPTV output plays are `play` entries, each the stretch of a play this channel served
+    (output_feed_view.channel_plays()).
 
     Each of the channel's own observations carries `scope`, the words for whose fact it was
     (app/stream_outcome.py), and a fact about the stream that was observed on another
@@ -702,6 +705,7 @@ def _build_channel_timeline(channel_id):
                             CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
                             CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION)
 
+    from ..output_feed_view import channel_plays
     from ..stream_outcome import SCOPE_SHORT, SCOPE_WORDS
 
     def scope_words(scope):
@@ -744,8 +748,9 @@ def _build_channel_timeline(channel_id):
                          'blend_breakdown': extra.get('blend_breakdown'),
                          'excluded': kind is not None and (kind, e.id) in excluded,
                          'scope': scope_words(extra.get('scope')) if kind is not None else None})
+    cfg = load_config()
     # The stream's facts this channel's score read from its other copies.
-    for o in observation_ledger(channel_id, load_config()):
+    for o in observation_ledger(channel_id, cfg):
         if not o.from_copy:
             continue
         entries.append({
@@ -753,6 +758,9 @@ def _build_channel_timeline(channel_id):
             'copy_channel_id': o.channel_id, 'excluded': o.excluded,
             'bucket': ('tests' if o.kind == SOURCE_TEST
                        else 'recordings' if o.kind in RECORDING_SOURCE_KINDS else 'changes')})
+    # The IPTV output plays it served, each its own stretch of the play (dev/changelog/2020).
+    for ts, play in channel_plays(channel_id, cfg):
+        entries.append({'kind': 'play', 'ts': ts, 'obj': None, 'play': play})
     entries.sort(key=lambda e: e['ts'], reverse=True)
     return entries
 
