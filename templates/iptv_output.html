@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import page_head, beta_mark, page_about, preview_btn, icon_tile, logo_tile, customize_btn %}
-{% from "_iptv_output_parts.html" import output_power, output_lede, output_about, output_tabs, play_menu, past_play_menu, play_status, watching_row, play_account, login_host, play_chain, play_program, play_source %}
+{% from "_iptv_output_parts.html" import output_power, output_lede, output_about, output_tabs, play_menu, past_play_menu, play_status, watching_row, play_account, login_host, play_chain, play_program, play_source, linked_text %}
 {% from "_macros.html" import field_shell with context %}
 {% block title %}IPTV Output - ChannelBin{% endblock %}
 
@@ -87,7 +87,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
       {%- for p in recent.latest %}
       <div class="band-row side-row of-play-row">
         <div class="row-lead">{{ logo_tile(p.lead.logo_url, p.lead.initials, 'sm') }}</div>
-        <div class="row-main"><div class="row-name">{{ p.name }}</div><div class="row-sub">{% if p.played %}{{ p.played.lead }} {{ p.played.channel.name }}{{ p.played.tail }}{% if p.moves_text %}, {{ play_chain('o-' ~ p.id, p.name, p.chain, p.moves_text) }}{% endif %}{% else %}{{ p.text or p.detail }}{% endif %}</div>{% if p.program %}<div class="row-sub">{{ p.program }}</div>{% endif %}</div>
+        <div class="row-main"><div class="row-name">{{ p.name }}</div><div class="row-sub">{% if p.played %}{{ p.played.lead }} {{ p.played.channel.name }}{{ p.played.tail }}{% if p.moves_text %}, {{ play_chain('o-' ~ p.id, p.name, p.chain, p.moves_text) }}{% endif %}{% else %}{% if p.text %}{{ linked_text(p.text_parts) }}{% else %}{{ p.detail }}{% endif %}{% endif %}</div>{% if p.program %}<div class="row-sub">{{ p.program }}</div>{% endif %}</div>
         <div class="row-acts"><span class="badge {{ p.badge[0] }}">{{ p.badge[1] }}</span><span class="of-when">{{ p.when }}</span>{{ past_play_menu(p) }}</div>
       </div>
       {%- endfor %}
@@ -381,7 +381,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
       <tbody>
         {% for p in recent.lines %}
         <tr>
-          <td class="pc-main rl-prog of-plays"><div class="of-ch">{{ logo_tile(p.lead.logo_url, p.lead.initials, 'sm') }}<div><span class="t row-name">{{ p.name }}</span><span class="s">{{ p.text }}{% if p.text and (p.played or p.detail) %} · {% endif %}{% if p.played %}{{ p.played.lead }} {% if p.played.channel.url %}<a class="name-link" href="{{ p.played.channel.url }}">{{ p.played.channel.name }}</a>{% else %}<span>{{ p.played.channel.name }}</span>{% endif %}{{ play_account(p.played.account) }}{{ p.played.tail }}{% if p.moves_text %}, {{ play_chain('r-' ~ p.id, p.name, p.chain, p.moves_text) }}{% elif p.chain %}{% set leg = p.chain[0] %}{% if leg.login or leg.host %} · {{ login_host(leg.login, leg.host) }}{% endif %}{% if leg.skipped %} · {{ play_chain('r-' ~ p.id, p.name, p.chain, 'what it passed over') }}{% endif %}{% endif %}{% else %}{{ p.detail }}{% endif %}</span>{% if p.program %}<span class="s">On at the tune-in: {{ p.program }}</span>{% endif %}
+          <td class="pc-main rl-prog of-plays"><div class="of-ch">{{ logo_tile(p.lead.logo_url, p.lead.initials, 'sm') }}<div><span class="t row-name">{{ p.name }}</span><span class="s">{{ linked_text(p.text_parts) }}{% if p.text and (p.played or p.detail) %} · {% endif %}{% if p.played %}{{ p.played.lead }} {% if p.played.channel.url %}<a class="name-link" href="{{ p.played.channel.url }}">{{ p.played.channel.name }}</a>{% else %}<span>{{ p.played.channel.name }}</span>{% endif %}{{ play_account(p.played.account) }}{{ p.played.tail }}{% if p.moves_text %}, {{ play_chain('r-' ~ p.id, p.name, p.chain, p.moves_text) }}{% elif p.chain %}{% set leg = p.chain[0] %}{% if leg.login or leg.host %} · {{ login_host(leg.login, leg.host) }}{% endif %}{% if leg.skipped %} · {{ play_chain('r-' ~ p.id, p.name, p.chain, 'what it passed over') }}{% endif %}{% endif %}{% else %}{{ p.detail }}{% endif %}</span>{% if p.program %}<span class="s">On at the tune-in: {{ p.program }}</span>{% endif %}
             <span class="s pc-only">{{ p.when }}{% if p.login %} · {{ p.login }}{% endif %} · {{ p.client }}</span></div></div></td>
           <td class="pc-chips"><span class="badge {{ p.badge[0] }}">{{ p.badge[1] }}</span></td>
           <td class="nowrap">{{ p.when }}</td>

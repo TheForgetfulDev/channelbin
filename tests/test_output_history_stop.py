@@ -229,5 +229,41 @@ class PastPlayMenuTests(_Base):
         self.assertEqual(self.items(html, gone.id), [])
 
 
+class PlayLineLinksTests(_Base):
+    """The Activity tab's line for a play that moved links every channel its message names that
+    the play was on, not only the one it ended on, so each can be opened to block it."""
+
+    def page(self):
+        return self.client.get('/iptv-output').get_data(as_text=True)
+
+    def link(self, channel):
+        return f'<a class="name-link" href="/channels/{channel.id}">{channel.name}</a>'
+
+    def test_every_channel_the_message_names_is_a_link(self):
+        message = ('The IPTV player stopped watching. Moved from "Alpha" to "Beta": "Alpha" sent the provider\'s '
+                   '"channel offline" clip. Moved from "Beta" to "Member": "Beta" kept sending the same video again.')
+        self.add_play([self.leg(self.alpha), self.leg(self.beta), self.leg(self.member)], message=message)
+        html = self.page()
+        for ch in (self.alpha, self.beta):
+            self.assertIn(f'Moved from "{self.link(ch)}"', html.replace('&#34;', '"'))
+        self.assertIn(f'to "{self.link(self.member)}"', html.replace('&#34;', '"'))
+        self.assertIn('"channel offline" clip', html.replace('&#34;', '"'), 'a quote that names no channel stays text')
+
+    def test_a_name_two_of_the_plays_channels_share_and_a_channel_not_on_the_play_stay_text(self):
+        third = make_account('Third', max_connections=1)
+        copy = make_channel(third, name='Alpha')
+        message = 'Moved from "Alpha" to "Alpha": "Alpha" stopped sending. Started on "Alpha": "Loose" was on it.'
+        self.add_play([self.leg(self.alpha), self.leg(copy)], message=message)
+        html = self.page().replace('&#34;', '"')
+        self.assertIn(message, html)
+        self.assertNotIn(self.link(self.alpha), html.split('Moved from')[1].split('</span>')[0])
+
+    def test_a_deleted_channel_reads_as_text(self):
+        self.add_play([dict(channel_id=None, channel_name='Gone', account_id=None, seconds=300),
+                       self.leg(self.alpha)], message='Moved from "Gone" to "Alpha": "Gone" stopped sending.')
+        html = self.page().replace('&#34;', '"')
+        self.assertIn('Moved from "Gone" to "' + self.link(self.alpha) + '"', html)
+
+
 if __name__ == '__main__':
     unittest.main()
