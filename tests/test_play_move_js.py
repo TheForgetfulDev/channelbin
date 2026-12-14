@@ -1,7 +1,12 @@
 """Watching now's "Move to another channel" in the browser (static/js/play-move.js), driven in
 jsdom by tests/support/play_move.mjs: it opens the stop-using dialog (avoid-channel.js), which
-waits for a reason and starts on Just this play, posts the answer once to the play's own address,
-and shows the server's sentence. dev/changelog/1675, 1889. No dev/docs/BUGS.md entry: a feature.
+waits for a reason and starts on Just this play, posts the answer once to the play's own address
+with the channel it was opened on, and shows the server's sentence. dev/changelog/1675, 1889.
+
+The dialog stays open with the error when the server could not keep the answer, and closes when
+it was kept even though the play did not move (dev/docs/BUGS.md 2026-12-13 @ 07:17:52 PM, a
+refused move that lost "Hide it everywhere"). A finished play's Stop using opens the same dialog
+with nothing to move (dev/changelog/2018).
   python3 -m unittest tests.test_play_move_js
 """
 import json
@@ -48,17 +53,50 @@ class PlayMoveScriptTests(unittest.TestCase):
         moved = self.obs['moved']
         self.assertEqual([p['call'] for p in moved['posts']], ['POST /api/iptv-output/plays/s%2F1/move'])
         self.assertEqual(moved['posts'][0]['body'],
-                         {'keep': 'play', 'reach': 'one', 'reason': 'picture', 'note': '', 'channel_ids': [11, 12]})
+                         {'keep': 'play', 'reach': 'one', 'reason': 'picture', 'note': '', 'channel_ids': [11, 12],
+                          'channel_id': 11})
         self.assertTrue(moved['result'])
         self.assertEqual(len(moved['toasts']), 1)
         self.assertIn('Moved to "Feed b".', moved['toasts'][0]['text'])
 
-    def test_a_score_that_could_not_be_saved_is_a_warning(self):
-        self.assertIn('warning', self.obs['unsaved']['toasts'][0]['cls'])
+    def test_a_kept_answer_whose_move_was_refused_closes_with_a_warning_saying_both(self):
+        kept = self.obs['keptNotMoved']
+        self.assertFalse(kept['stayed'])
+        self.assertTrue(kept['result'], 'the page redraws: the channel is hidden now')
+        self.assertEqual(kept['posts'][0]['body']['keep'], 'hide')
+        self.assertIn('warning', kept['toasts'][0]['cls'])
+        self.assertIn('is hidden', kept['toasts'][0]['text'])
+        self.assertIn('It could not move', kept['toasts'][0]['text'])
         self.assertNotIn('warning', self.obs['moved']['toasts'][0]['cls'])
 
-    def test_a_refusal_says_why_and_still_asks_the_page_to_redraw(self):
+    def test_an_answer_that_could_not_be_saved_leaves_the_dialog_open_with_why(self):
+        unsaved = self.obs['unsaved']
+        self.assertTrue(unsaved['stayed'], 'nothing the person chose is lost')
+        self.assertEqual(unsaved['footAfter'], 'What you chose could not be saved, so nothing changed.')
+        self.assertFalse(unsaved['result'], 'nothing changed, so the page need not redraw')
+
+    def test_a_finished_play_opens_the_same_dialog_with_nothing_to_move(self):
+        past = self.obs['past']
+        shown = past['shown']
+        self.assertEqual(shown['title'], 'Stop using "Feed a"')
+        self.assertEqual(shown['confirm'], 'Save')
+        self.assertNotIn('play', shown['keeps'], 'Just this play: nothing is playing')
+        self.assertIn('Nothing is playing now, so nothing moves', shown['intro'])
+        self.assertIn('The game it played is no longer stored.', shown['intro'])
+        self.assertIn('/api/iptv-output/history/7/stop-options?channel_id=11', self.obs['gets'])
+        self.assertEqual([p['call'] for p in past['posts']], ['POST /api/iptv-output/history/7/stop'])
+        self.assertEqual(past['posts'][0]['body']['channel_id'], 11)
+        self.assertFalse(past['stayed'])
+        self.assertIn('success', past['toasts'][0]['cls'])
+
+    def test_a_finished_plays_answer_that_was_refused_stays_open(self):
+        refused = self.obs['pastRefused']
+        self.assertTrue(refused['stayed'])
+        self.assertEqual(refused['footAfter'], 'The channel it played is no longer stored.')
+
+    def test_a_refusal_of_just_this_play_closes_saying_why_and_asks_the_page_to_redraw(self):
         refused = self.obs['refused']
+        self.assertFalse(refused['stayed'], 'Just this play has nothing to keep, so it closes as before')
         self.assertTrue(refused['result'])
         self.assertIn('No other channel can play it right now.', refused['toasts'][0]['text'])
         self.assertIn('error', refused['toasts'][0]['cls'])

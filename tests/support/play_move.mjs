@@ -1,8 +1,9 @@
-/* Drives static/js/play-move.js::movePlay() in jsdom and prints what it observed as JSON. Called
+/* Drives static/js/play-move.js::movePlay() and avoid-channel.js::stopUsingPast() in jsdom and prints what it observed as JSON. Called
    by tests/test_play_move_js.py, which owns every assertion - this file only reports. The
    shipped util.js, avoid-channel.js (the stop-using dialog, dev/changelog/1889) and play-move.js
-   are evaluated as the pages' <script src> tags would; only fetch is stood in for: the play's
-   move-options, then each move answered from a queue the run sets.
+   are evaluated as the pages' <script src> tags would; only fetch is stood in for: the dialog's
+   options (one answer for a live and a finished play alike), then each post answered from a
+   queue the run sets.
 
    argv: <repo root>. */
 import fs from 'fs';
@@ -18,7 +19,7 @@ const PAGE = `<!doctype html><html><head><meta name="csrf-token" content="t"></h
 
 // A group's play with no game, on one stream carried by two accounts.
 const OPTIONS = {
-  success: true, game: null,
+  success: true, game: null, game_note: 'The game it played is no longer stored.',
   streams: [{ channel_id: 11, name: 'Feed a', copies: [
     { account: { id: 1, name: 'Account One', color: null }, channel_ids: [11], held: false },
     { account: { id: 2, name: 'Account Two', color: null }, channel_ids: [12], held: false }] }],
@@ -38,10 +39,14 @@ const dom = new JSDOM(PAGE, {
 const w = dom.window;
 const d = w.document;
 const posts = [];
+const gets = [];
 const answers = [];
 w.fetch = async (url, opts = {}) => {
   const method = (opts.method || 'GET').toUpperCase();
-  if (method === 'GET') return { ok: true, status: 200, statusText: '200', json: async () => OPTIONS };
+  if (method === 'GET') {
+    gets.push(url);
+    return { ok: true, status: 200, statusText: '200', json: async () => OPTIONS };
+  }
   posts.push({ call: `${method} ${url}`, body: opts.body ? JSON.parse(opts.body) : null });
   const [status, body] = answers.shift();
   return { ok: status < 400, status, statusText: String(status), json: async () => body };
@@ -54,10 +59,14 @@ const toasts = () => Array.from(d.querySelectorAll('.toast')).map((t) => ({
 const modal = () => d.querySelector('.modal');
 const tick = async () => { for (let i = 0; i < 4; i += 1) await new Promise((r) => setTimeout(r, 0)); };
 
-async function run(answer, confirm, reason = 'picture') {
+/* Opens the dialog through `open` (movePlay, or stopUsingPast for a finished play), reads what it
+   shows, picks a reason (and a "Keep it off" answer when `keep` is given), presses the confirm
+   button or Cancel, and reports whether the dialog stayed open and what its foot said then. A
+   dialog left open is cancelled after that, so the run always ends. */
+async function run(answer, confirm, { reason = 'picture', keep = null, open = () => w.movePlay(d.getElementById('move')) } = {}) {
   if (answer) answers.push(answer);
   const before = posts.length;
-  const p = w.movePlay(d.getElementById('move'));
+  const p = open();
   await tick();
   const ov = modal();
   const text = (sel) => ((ov.querySelector(sel) || {}).textContent || '').replace(/\s+/g, ' ').trim();
@@ -65,6 +74,7 @@ async function run(answer, confirm, reason = 'picture') {
     title: text('.modal-head h2'),
     intro: text('.notice'),
     keep: ov.querySelector('select[data-av="scope"]').value,
+    keeps: Array.from(ov.querySelectorAll('select[data-av="scope"] option')).map((o) => o.value),
     what: text('[data-av-what]'),
     note: text('.modal-foot-note'),
     confirm: Array.from(ov.querySelectorAll('.modal-foot .btn')).pop().textContent,
@@ -73,22 +83,41 @@ async function run(answer, confirm, reason = 'picture') {
     const sel = ov.querySelector('select[data-av="reason"]');
     sel.value = reason;
     sel.dispatchEvent(new w.Event('change', { bubbles: true }));
+    if (keep) {
+      const scope = ov.querySelector('select[data-av="scope"]');
+      scope.value = keep;
+      scope.dispatchEvent(new w.Event('change', { bubbles: true }));
+    }
   }
   const btns = Array.from(ov.querySelectorAll('.modal-foot .btn'));
   (confirm ? btns[btns.length - 1] : btns[0]).click();
   await tick();
+  const stayed = Boolean(modal());
+  const footAfter = stayed ? text('.modal-foot-note') : null;
+  if (stayed) {
+    modal().querySelectorAll('.modal-foot .btn')[0].click();
+    await tick();
+  }
   const result = await p;
   await tick();
-  const out = { shown, result, posts: posts.slice(before), toasts: toasts() };
+  const out = { shown, result, stayed, footAfter, posts: posts.slice(before), toasts: toasts() };
   d.querySelectorAll('.toast').forEach((t) => t.remove());
   while (modal()) modal().remove();
   return out;
 }
 
+const past = () => w.stopUsingPast({ play: '7', channel: '11', client: '10.0.0.9', name: 'Game feeds' });
 const out = {};
 out.cancelled = await run(null, false);
-out.moved = await run([200, { success: true, message: 'Moved to "Feed b".', warning: false }], true);
-out.unsaved = await run([200, { success: true, message: 'Moved, not saved.', warning: true }], true);
+out.moved = await run([200, { success: true, moved: true, message: 'Moved to "Feed b".', warning: false }], true);
+out.keptNotMoved = await run([200, { success: true, moved: false, warning: true,
+  message: '"Feed a" is hidden, and listed with your hidden channels. It could not move: No other channel.' }],
+true, { keep: 'hide' });
+out.unsaved = await run([503, { error: 'What you chose could not be saved, so nothing changed.' }], true, { keep: 'hide' });
 out.refused = await run([409, { error: 'No other channel can play it right now.' }], true);
+out.past = await run([200, { success: true, message: '"Feed a" is hidden, and listed with your hidden channels.' }],
+  true, { keep: 'hide', open: past });
+out.pastRefused = await run([404, { error: 'The channel it played is no longer stored.' }], true, { keep: 'last', open: past });
+out.gets = gets;
 out.errors = errors;
 process.stdout.write(JSON.stringify(out));

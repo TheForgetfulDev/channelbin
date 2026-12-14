@@ -189,7 +189,8 @@ class IptvOutputPageConformanceTests(FeedCase):
         parser = _Tables()
         parser.feed(_panel(self.render(), 'activity'))
         heads = [t['heads'] for t in parser.tables]
-        self.assertIn(['Channel', 'Status', 'When', 'Login', 'Player address'], heads)
+        # The last, headless column is each finished play's row menu (dev/changelog/2018).
+        self.assertIn(['Channel', 'Status', 'When', 'Login', 'Player address', ''], heads)
 
     def test_the_setup_dialog_is_the_shared_modal_and_steps_back_through_its_hooks(self):
         with open(os.path.join(REPO, 'static', 'js', 'pip-setup.js'), encoding='utf-8') as fh:

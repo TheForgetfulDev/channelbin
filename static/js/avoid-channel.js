@@ -1,12 +1,15 @@
 /* The stop-using dialog (app/channel_avoids.py, mockup 78, dev/changelog/1889): one dialog for a
-   game's Remove... (the listings dialog, the game page) and Watching now's Move, asking why, how
-   far or how long, and which copies of the provider stream. Loaded by the pages that use it:
-   Sports, a game's page, the dashboard and the IPTV Output page.
+   game's Remove... (the listings dialog, the game page), Watching now's Move and a finished
+   play's Stop using (dev/changelog/2018), asking why, how far or how long, and which copies of
+   the provider stream. Loaded by the pages that use it: Sports, a game's page, the dashboard and
+   the IPTV Output page.
 
-   removeFromGame({ eventId, channelIds, wording, onDone }) and moveOffPlay({ id, client, name,
-   onDone }) ask the server for the dialog's facts (the game, the channels as streams with every
-   account's copy, the reasons), open it and send the answer. The server checks every answer
-   again; this side only says what it will do before anything does. */
+   removeFromGame({ eventId, channelIds, wording, onDone }), moveOffPlay({ id, client, name }) and
+   stopUsingPast({ play, channel, client, name }) ask the server for the dialog's facts (the game,
+   the channels as streams with every account's copy, the reasons), open it and send the answer.
+   The server checks every answer again; this side only says what it will do before anything
+   does. An answer the server could not keep leaves the dialog open with why, so nothing the
+   person chose is lost; it closes once the answer is kept, whatever came of a move. */
 
 function avoidOpt(v, label, on) {
   return `<option value="${escHtml(v)}"${on ? ' selected' : ''}>${escHtml(label)}</option>`;
@@ -18,7 +21,10 @@ function avoidInline(label) {
 }
 
 function openAvoidDialog(ctx) {
+  // 'move': a live play, 'past': a finished one (nothing is playing), 'remove': a game's channels.
   const move = ctx.mode === 'move';
+  const past = ctx.mode === 'past';
+  const play = move || past;
   const streams = ctx.streams;
   const many = streams.length > 1;
   const first = streams[0];
@@ -27,20 +33,21 @@ function openAvoidDialog(ctx) {
   const reasons = ctx.reasons;
   const reasonOf = (code) => reasons.find((r) => r.code === code);
   const gameScopes = ['game', 'league', 'sport', 'all'];
-  const scopes = move ? ['play', ...(game ? gameScopes : []), 'last', 'hide'] : [...gameScopes, 'last', 'hide'];
+  const scopes = move ? ['play', ...(game ? gameScopes : []), 'last', 'hide']
+    : past ? [...(game ? gameScopes : []), 'last', 'hide'] : [...gameScopes, 'last', 'hide'];
   const accounts = [];
   streams.forEach((s) => s.copies.forEach((cp) => { if (!accounts.some((a) => a.id === cp.account.id)) accounts.push(cp.account); }));
-  const st = { reason: '', scope: scopes[0], reach: null, reachTouched: false, account: move ? ctx.playAccount.id : accounts[0].id, note: '' };
+  const st = { reason: '', scope: scopes[0], reach: null, reachTouched: false, account: play ? ctx.playAccount.id : accounts[0].id, note: '' };
   const one = game ? game.one : 'game';
   const what = many ? counted(streams.length, 'channel') : `"${first.name}"`;
-  const thisGame = !move ? ` It also stops counting for ${game.name}.` : '';
+  const thisGame = !play ? ` It also stops counting for ${game.name}.` : '';
   const held = () => copiesChosen().some((cp) => cp.held);
 
   const scopeText = (k) => {
     if (k === 'play') return ['Just this play', 'This play does not go back to it. Nothing is kept, so a new play, a recording or a game may still use it.'];
     if (k === 'game') {
-      return [`This ${one}`, move ? `ChannelBin does not take ${game.name} from it again: not this play, a recording, a rule or a sports channel.`
-        : `Its listings of ${game.name} count nowhere.`];
+      if (!play) return [`This ${one}`, `Its listings of ${game.name} count nowhere.`];
+      return [`This ${one}`, `ChannelBin does not take ${game.name} from it again: not ${move ? 'this play' : 'a play'}, a recording, a rule or a sports channel.`];
     }
     if (k === 'league') return [`Every ${game.league} ${game.league_one}`, `Now and later: its listings of any ${game.league} ${game.league_one} count nowhere, and no ${game.league} ${game.league_one} is taken from it.`];
     if (k === 'sport') {
@@ -57,14 +64,16 @@ function openAvoidDialog(ctx) {
 
   const intro = move
     ? `The IPTV player at ${ctx.client} moves off "${first.name}" to the next best channel that plays ${ctx.playName}. Say why, and how long ChannelBin should keep it off "${first.name}".`
-    : `${many ? `The ${counted(streams.length, 'channel')}${ctx.wording ? ` listing it as "${ctx.wording}"` : ''}` : `"${first.name}"`} ${many ? 'stop' : 'stops'} counting for ${game.name}. Say why, and how far that should go.`;
+    : past
+      ? `The IPTV player at ${ctx.client} played ${ctx.playName} on "${first.name}". Nothing is playing now, so nothing moves: say why, and how long ChannelBin should keep it off "${first.name}".${ctx.gameNote ? ` ${ctx.gameNote}` : ''}`
+      : `${many ? `The ${counted(streams.length, 'channel')}${ctx.wording ? ` listing it as "${ctx.wording}"` : ''}` : `"${first.name}"`} ${many ? 'stop' : 'stops'} counting for ${game.name}. Say why, and how far that should go.`;
 
   const body = document.createElement('div');
   const modal = buildModal({
-    title: move ? `Move off "${first.name}"` : `Remove ${what} from this ${one}`,
+    title: move ? `Move off "${first.name}"` : past ? `Stop using "${first.name}"` : `Remove ${what} from this ${one}`,
     body,
     footer: [{ label: 'Cancel', class: 'btn' },
-      { label: move ? 'Move' : 'Remove', class: move ? 'btn btn-primary' : 'btn btn-danger', onClick: (close) => submit(close) }],
+      { label: move ? 'Move' : past ? 'Save' : 'Remove', class: play ? 'btn btn-primary' : 'btn btn-danger', onClick: (close) => submit(close) }],
     footNote: true,
   });
 
@@ -103,9 +112,9 @@ function openAvoidDialog(ctx) {
     return `${lead} ${what}${on} ${many ? 'stop' : 'stops'} counting for ${avoidInline(scopeText(st.scope)[0])}, kept as "${r}". Undo it from the channel's page, or from Removed in any ${one} it reached.`.trim();
   }
   const draw = () => {
-    if (!st.reachTouched) st.reach = st.reason ? reasonOf(st.reason).reach : (move ? 'one' : 'stream');
+    if (!st.reachTouched) st.reach = st.reason ? reasonOf(st.reason).reach : (play ? 'one' : 'stream');
     const r = st.reason ? reasonOf(st.reason) : null;
-    const reachCtl = move
+    const reachCtl = play
       ? `<select data-av="reach">${avoidOpt('stream', 'Every account\'s copy', st.reach === 'stream')}${avoidOpt('one', `Only on ${ctx.playAccount.name}`, st.reach === 'one')}</select>`
       : `<select data-av="reach">${avoidOpt('stream', many ? 'Every account\'s copy of each' : 'Every account\'s copy', st.reach === 'stream')}${accounts.map((a) => avoidOpt(`one:${a.id}`, `Only on ${a.name}`, st.reach === 'one' && st.account === a.id)).join('')}</select>`;
     const needNote = st.reason === 'other';
@@ -116,7 +125,7 @@ function openAvoidDialog(ctx) {
         ${fieldRow({ label: 'Reminder', meta: needNote ? 'A note for yourself on why. Something else needs one.' : 'A note for yourself on why. Optional.', stack: true,
     control: `<textarea class="form-control" data-av="note" rows="2" maxlength="500" placeholder="${needNote ? 'What is wrong with it?' : 'For example: Polish commentary'}">${escHtml(st.note)}</textarea>` })}
       </fieldset>
-      <fieldset class="gd-fset"><div class="gd-fset-head">${move ? 'How long' : 'How far'}</div>
+      <fieldset class="gd-fset"><div class="gd-fset-head">${play ? 'How long' : 'How far'}</div>
         ${fieldRow({ label: 'Keep it off', meta: escHtml(scopeText(st.scope)[1]), wide: true,
     control: `<select data-av="scope">${offered.map((k) => avoidOpt(k, scopeText(k)[0], st.scope === k)).join('')}</select>` })}
         ${reachShown() ? fieldRow({ label: 'Which copies', meta: reachMeta(), wide: true, control: reachCtl }) : ''}
@@ -157,9 +166,14 @@ function openAvoidDialog(ctx) {
     copiesChosen().forEach((cp) => cp.channel_ids.forEach((i) => ids.push(i)));
     const answer = { keep: st.scope, reach: st.reach, reason: st.reason, note: st.note.trim(), channel_ids: ids };
     const said = summary();
+    // An answer the server did not keep keeps the dialog open, with why beside its buttons.
     ctx.send(answer, said)
       .then(() => close())
-      .catch((err) => { sending = false; showToast(err.message, { type: 'error' }); });
+      .catch((err) => {
+        sending = false;
+        modal.footNote.textContent = err.message;
+        showToast(err.message, { type: 'error' });
+      });
     return false;
   }
   draw();
@@ -187,8 +201,12 @@ async function removeFromGame({ eventId, channelIds, wording = '', onDone = null
   });
 }
 
-/* Watching now's Move to another channel, on the dashboard and the IPTV Output page. Resolves
-   true when the move was asked for, whatever came of it, so the page redraws its plays. */
+/* Watching now's Move to another channel, on the dashboard and the IPTV Output page. The server
+   keeps the answer before it asks the play to move (dev/changelog/2018): kept, the dialog closes
+   and the toast says what was kept and what came of the move, a warning when the play did not
+   move. Not kept, the dialog stays open with why. Just this play keeps nothing, so a refused move
+   closes it with the reason, as it always has. Resolves true when anything was done, so the page
+   redraws its plays. */
 async function moveOffPlay({ id, client, name }) {
   let opts;
   try {
@@ -202,14 +220,16 @@ async function moveOffPlay({ id, client, name }) {
     const modal = openAvoidDialog({
       mode: 'move', streams: opts.streams, game: opts.game, reasons: opts.reasons, client, playName: name,
       playAccount: opts.play_account,
-      send: (answer) => jsonFetch(`/api/iptv-output/plays/${encodeURIComponent(id)}/move`, { method: 'POST', body: JSON.stringify(answer) })
+      send: (answer) => jsonFetch(`/api/iptv-output/plays/${encodeURIComponent(id)}/move`,
+        { method: 'POST', body: JSON.stringify({ ...answer, channel_id: opts.streams[0].channel_id }) })
         .then((r) => {
           asked = true;
           showToast(r.message, { type: r.warning ? 'warning' : 'success' });
         })
         .catch((err) => {
-          // A refused move leaves the play as it was, an ended one is gone: either way the page
-          // redraws, and the dialog closes with the reason said.
+          if (answer.keep !== 'play') throw err;
+          // Just this play: nothing was kept, the play is as it was or gone. The page redraws and
+          // the dialog closes with the reason said.
           asked = true;
           showToast(err.message, { type: 'error' });
         }),
@@ -217,5 +237,25 @@ async function moveOffPlay({ id, client, name }) {
     // Every way the dialog closes (Cancel, Escape, the backdrop, a sent answer) takes it out of the page.
     const watch = new MutationObserver(() => { if (!modal.isConnected) { watch.disconnect(); resolve(asked); } });
     watch.observe(document.body, { childList: true });
+  });
+}
+
+/* Stop using a channel a finished play was on, from Recent plays and the Activity tab
+   (dev/changelog/2018): the same dialog with nothing to move. `play` is the stored play's id,
+   `channel` the channel's. */
+async function stopUsingPast({ play, channel, client, name }) {
+  let opts;
+  try {
+    opts = await jsonFetch(`/api/iptv-output/history/${play}/stop-options?channel_id=${channel}`);
+  } catch (err) {
+    showToast(err.message, { type: 'error' });
+    return;
+  }
+  openAvoidDialog({
+    mode: 'past', streams: opts.streams, game: opts.game, gameNote: opts.game_note, reasons: opts.reasons,
+    client, playName: name, playAccount: opts.play_account,
+    send: (answer) => jsonFetch(`/api/iptv-output/history/${play}/stop`,
+      { method: 'POST', body: JSON.stringify({ ...answer, channel_id: Number(channel) }) })
+      .then((r) => showToast(r.message, { type: 'success' })),
   });
 }

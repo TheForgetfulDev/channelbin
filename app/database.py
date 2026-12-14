@@ -4807,9 +4807,9 @@ class SportsMatch(db.Model):
 
 
 class ChannelAvoid(db.Model):
-    """A person's answer that a channel stays off games: Remove on a game's listings, or Move on
-    Watching now, with why (app/channel_avoids.py, dev/changelog/1889). The one writer is
-    channel_avoids.py.
+    """A person's answer that a channel stays off games: Remove on a game's listings, Move on
+    Watching now, or Stop using on a finished play in the IPTV output's history (dev/changelog/2018),
+    with why (app/channel_avoids.py, dev/changelog/1889). The one writer is channel_avoids.py.
 
     `reach` says which rows it covers: REACH_STREAM is every copy of the channel's provider
     stream, read live from the stored fold whenever it is applied, never a stored list of copies,

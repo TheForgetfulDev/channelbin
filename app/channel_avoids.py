@@ -1,7 +1,8 @@
 """A person's answer that a channel stays off games, with why (dev/changelog/1889).
 
-Two buttons say "not this channel": Remove on a game's listings (the game's dialog, its page)
-and Move on Watching now. Both open one dialog that asks why, how far or how long, and which
+Three buttons say "not this channel": Remove on a game's listings (the game's dialog, its page),
+Move on Watching now, and Stop using on a finished play in the IPTV output's history. All open
+one dialog that asks why, how far or how long, and which
 copies of the provider stream, and the answers that reach past one play are kept here, in
 `channel_avoids`, as ChannelAvoid rows. This module is the one writer of that table and,
 beside the matcher applying its answers (sports_match._apply_answer), of `SportsMatch.avoid_id`.
@@ -74,7 +75,14 @@ KEEPS = (KEEP_PLAY,) + AVOID_SCOPES + (KEEP_LAST, KEEP_HIDE)
 
 SOURCE_REMOVE = 'remove'
 SOURCE_MOVE = 'move'
-SOURCES = (SOURCE_REMOVE, SOURCE_MOVE)
+SOURCE_HISTORY = 'history'  # a finished play in the IPTV output's history (dev/changelog/2018)
+SOURCES = (SOURCE_REMOVE, SOURCE_MOVE, SOURCE_HISTORY)
+
+# What keep_off_channel() wrote, one per answer it keeps (Just this play keeps none).
+KEPT_OFF = 'kept_off'       # an answer keeps the channel off games
+KEPT_ADJUSTED = 'adjusted'  # the chosen copies now have LAST_ADJUSTMENT
+KEPT_ALREADY = 'already'    # every chosen copy already had it, so nothing was written
+KEPT_HIDDEN = 'hidden'      # the chosen copies are hidden by hand
 
 #: The cause a score adjustment or a hide override set from the dialog carries in its event's
 #: extra_data, which the channel page reads to say where it came from.
@@ -127,6 +135,19 @@ def clean_answer(reason, note) -> str:
     if reason == REASON_OTHER and not note:
         raise AvoidRefused('Write a reminder for Something else.')
     return note
+
+
+def set_from(source: str, game_name: str = '') -> str:
+    """Where an answer was given, as the channel page's Kept off games card and a game's Removed
+    section say it: "a move from Watching now", "a past play on IPTV Output" (dev/changelog/2018),
+    or a game's listings (named when `game_name` is given)."""
+    if source == SOURCE_MOVE:
+        return 'a move from Watching now'
+    if source == SOURCE_HISTORY:
+        return 'a past play on IPTV Output'
+    if source == SOURCE_REMOVE:
+        return f'{game_name}\'s listings' if game_name else 'a game\'s listings'
+    raise ValueError(f'Unknown avoid source "{source}"')
 
 
 def said(reason, note) -> str:
@@ -265,7 +286,8 @@ def _target_check(scope, event_id, league_id, sport) -> tuple:
 def keep(channel_ids, scope: str, reach: str, reason: str, note, source: str, event_id=None,
          league_id=None, sport=None, now: datetime = None) -> list:
     """Keep one answer per channel id, each with its CHANNEL_AVOID_CHANGED event, and reject the
-    listings each covers now. Does not commit: the caller's retry_on_locked unit does, and then
+    listings each covers now; a row that already has the same answer (same copies, same games)
+    keeps the one it has, which is returned with the new ones. Does not commit: the caller's retry_on_locked unit does, and then
     queues a match run (scheduler.queue_sports_match). Raises AvoidRefused for an answer that
     cannot be kept: an unknown reason, Something else with no reminder, a scope whose game,
     league or sport is missing, or no such channel."""
@@ -280,20 +302,33 @@ def keep(channel_ids, scope: str, reach: str, reason: str, note, source: str, ev
     if not found:
         raise AvoidRefused('Those channels are no longer stored.', 404)
     now = now or datetime.utcnow()
-    rows = []
+    # The same answer already standing on a row is that row's answer: a second would show twice on
+    # the channel's page, and undoing one would leave the other in force (dev/changelog/2018).
+    same = ChannelAvoid.query.filter(
+        ChannelAvoid.channel_id.in_(sorted(found)), ChannelAvoid.reach == reach, ChannelAvoid.scope == scope,
+        ChannelAvoid.event_id.is_(None) if event_id is None else ChannelAvoid.event_id == event_id,
+        ChannelAvoid.league_id.is_(None) if league_id is None else ChannelAvoid.league_id == league_id,
+        ChannelAvoid.sport.is_(None) if sport is None else ChannelAvoid.sport == sport).all()
+    standing = {a.channel_id: a for a in same}
+    rows, kept = [], []
     for cid in ids:
         if cid not in found:
+            continue
+        if cid in standing:
+            kept.append(standing[cid])
             continue
         a = ChannelAvoid(channel_id=cid, reach=reach, scope=scope, event_id=event_id, league_id=league_id,
                          sport=sport, reason=reason, note=note or None, source=source, created_at=now)
         db.session.add(a)
         rows.append(a)
+    if not rows:
+        return kept
     db.session.flush()
     games, leagues = _names(rows[:1])
     for a in rows:
         _event(a, 'set', now, _label(a, games, leagues))
     _mark(rows, now)
-    return rows
+    return kept + rows
 
 
 def _event(a, action: str, now: datetime, label: str) -> None:
@@ -482,7 +517,7 @@ def check(choice: str, reach: str, reason: str, note, source: str, has_game: boo
         raise AvoidRefused(f'"{choice}" is not something a channel can be kept off.')
     if reach not in REACHES:
         raise AvoidRefused('Say which copies of the stream.')
-    if source == SOURCE_REMOVE and choice == KEEP_PLAY:
+    if source != SOURCE_MOVE and choice == KEEP_PLAY:
         raise AvoidRefused('Just this play is for a move from Watching now.')
     if not has_game and choice in AVOID_SCOPES:
         raise AvoidRefused('This play is not of a game, so there is no game to keep it off.', 409)
@@ -554,6 +589,71 @@ def act(choice: str, channel_ids, reach: str, reason: str, note, source: str, ev
     raise ValueError(f'Unknown keep choice "{choice}"')
 
 
+class Kept:
+    """What keep_off_channel() wrote for one channel: one of the KEPT_* outcomes, the answer kept
+    (`choice`, one of KEEPS), the channel's name as it is now, how many other rows of its stream were given the adjustment or hidden
+    (`copies_marked`), for KEPT_OFF what it is kept off as the dialog said it ("Every NHL game"),
+    and for KEPT_HIDDEN the names of the hidden rows that stay visible while they are in the TV
+    Guide or a channel group."""
+
+    def __init__(self, choice: str, name: str, outcome: str, copies_marked: int = 0, kept_off: str = '',
+                 deferred=()):
+        self.choice, self.name, self.outcome = choice, name, outcome
+        self.copies_marked, self.kept_off, self.deferred = copies_marked, kept_off, list(deferred)
+
+
+def keep_off_channel(choice: str, channel_id: int, reach: str, reason: str, note, source: str,
+                     event_id=None, where: str = '') -> Kept:
+    """Keep the stop-using dialog's answer for the one channel a play was on (act()), in its own
+    unit, committed: a move from Watching now saves it BEFORE it asks the play to move, so a move
+    that is refused or ends the play never loses it, and a finished play in the history has no
+    play to move at all (dev/changelog/2018). `event_id` is the play's game, if it had one.
+
+    Raises AvoidRefused with nothing written when the answer cannot be kept: an unusable answer,
+    the channel no longer stored (404), its game no longer stored (409), or Just this play, which
+    has nothing to keep. A kept answer queues a match run, as Remove does."""
+    from .db_utils import retry_on_locked
+    if choice == KEEP_PLAY:
+        raise AvoidRefused('Just this play is for a move from Watching now.')
+
+    @retry_on_locked()
+    def _keep_and_commit():
+        ch = db.session.get(Channel, channel_id)
+        if ch is None:
+            raise AvoidRefused('The channel it played is no longer stored.', 404)
+        event = db.session.get(SportsEvent, event_id) if event_id is not None else None
+        if event_id is not None and event is None and choice in AVOID_SCOPES:
+            # The play's game was pruned since: there is no game left to keep it off.
+            raise AvoidRefused('Its game is no longer stored.', 409)
+        done = act(choice, [channel_id], reach, reason, note, source, event=event, where=where)
+        label = ''
+        if choice in AVOID_SCOPES:
+            ctx = game_context(event)
+            label = scope_label(choice, game_name=ctx['name'], league_name=ctx['league'],
+                                league_sport=ctx['sport'] or None, sport=ctx['sport'], one=ctx['one'])
+        name = ch.name
+        db.session.commit()
+        return done, label, name
+
+    try:
+        done, label, name = _keep_and_commit()
+    except AvoidRefused:
+        db.session.rollback()
+        raise
+    if done.answers:
+        # A kept answer rejects listings, which can move a game's start, first airing and trust.
+        from .scheduler import queue_sports_match
+        queue_sports_match(reason='a stop-using answer kept a channel off games')
+    marked = sum(1 for i in done.touched if i != channel_id)
+    if choice in AVOID_SCOPES:
+        return Kept(choice, name, KEPT_OFF, kept_off=label)
+    if choice == KEEP_LAST:
+        return Kept(choice, name, KEPT_ADJUSTED if done.touched else KEPT_ALREADY, copies_marked=marked)
+    if choice == KEEP_HIDE:
+        return Kept(choice, name, KEPT_HIDDEN, copies_marked=marked, deferred=done.deferred)
+    raise ValueError(f'Unknown keep choice "{choice}"')
+
+
 # ---------------------------------------------------------------------------
 # What the pages show
 # ---------------------------------------------------------------------------
@@ -613,6 +713,7 @@ def answers_view(avoid_ids, tz, h24: bool) -> dict:
             'id': a.id, 'reason': a.reason, 'reason_label': REASON_LABELS[a.reason], 'note': a.note or '',
             'scope': a.scope, 'scope_label': _label(a, games, leagues),
             'reach': a.reach, 'account': accounts.get(a.channel_id, ''), 'source': a.source,
+            'from': set_from(a.source),
             'at': format_local(a.created_at, 'day_datetime', tz=tz, h24=h24),
         }
     return out
@@ -739,13 +840,7 @@ def channel_card(channel, tz, h24: bool) -> dict | None:
             which = 'This channel only'
         else:
             which = f'Not this channel: only its copy on {names.get(copies.get(a.channel_id), "")}'
-        game = games.get(a.event_id, '')
-        if a.source == SOURCE_MOVE:
-            where = 'a move from Watching now'
-        elif game:
-            where = f'{game}\'s listings'
-        else:
-            where = 'a game\'s listings'
+        where = set_from(a.source, games.get(a.event_id, ''))
         rows.append({'id': a.id, 'here': here, 'reason_label': REASON_LABELS[a.reason], 'note': a.note or '',
                      'kept_off': _label(a, games, leagues), 'which': which,
                      'set': f'{format_local(a.created_at, "day_datetime", tz=tz, h24=h24)}, from {where}',

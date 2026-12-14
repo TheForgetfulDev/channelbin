@@ -17,6 +17,15 @@
   <div class="menu pop-left">{% if s.move_offered %}<button class="menu-item" data-act="move-play" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}" data-channel="{{ s.channel_name }}">Move to another channel</button>{% elif s.move_why %}<button class="menu-item" disabled>{{ s.move_why }}</button>{% endif %}<button class="menu-item danger" data-act="stop" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}">Stop this play</button></div></span>
 {%- endmacro %}
 
+{#- A finished play's row menu (dev/changelog/2018): Stop using each channel it was on, through the
+    stop-using dialog (static/js/avoid-channel.js::stopUsingPast). `p` is a Recent plays line;
+    nothing is drawn when it names no channel (a refused play, a channel deleted since). -#}
+{% macro past_play_menu(p) -%}
+{%- if p.stop %}<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ p.name }}">{{ icon('more') }}</button>
+  <div class="menu pop-left">{% for c in p.stop %}<button class="menu-item" data-act="stop-using" data-play="{{ p.id }}" data-channel="{{ c.id }}" data-client="{{ p.client }}" data-name="{{ p.name }}">Stop using "{{ c.name }}"</button>{% endfor %}</div></span>
+{%- endif %}
+{%- endmacro %}
+
 {% macro play_status(s) -%}
 {% if s.starting %}<span class="badge b-sched tip-plain" data-tip="The stream has been asked for and nothing has reached the IPTV player yet.">Connecting</span>{% elif s.showing %}<span class="badge b-running tip-plain" data-tip="An Up next channel: ChannelBin's own picture of the coming games.">Up next</span>{% elif s.on_card %}<span class="badge b-sched tip-plain" data-tip="The picture-in-picture channel has nothing to play right now, so the IPTV player is shown a card saying why.">Card</span>{% elif s.waiting %}<span class="badge b-sched tip-plain" data-tip="The sports channel has no game to play right now, so the IPTV player is shown what is on next.">Waiting screen</span>{% else %}<span class="badge b-running"><span class="pulse"></span>Watching</span>{% endif %}
 {%- endmacro %}

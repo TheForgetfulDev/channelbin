@@ -576,6 +576,7 @@
     else if (act === 'sections') { if (sectionLayout) sectionLayout.open(); }
     else if (act === 'stop') stopPlay(t).then((asked) => { if (asked) refresh(CARDS); });
     else if (act === 'move-play') movePlay(t).then((asked) => { if (asked) refresh(CARDS); });
+    else if (act === 'stop-using') stopUsingPast({ play: t.dataset.play, channel: t.dataset.channel, client: t.dataset.client, name: t.dataset.name });
     else if (act === 'preview') previewFrom(t);
     else if (act === 'tab') { view.tab = t.dataset.tab; applyTab(); }
     else if (act === 'hide-address-notice') guarded(hideAddressNotice)(t);
