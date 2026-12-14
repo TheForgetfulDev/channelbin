@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import page_head, beta_mark, page_about, preview_btn, icon_tile, logo_tile, customize_btn %}
-{% from "_iptv_output_parts.html" import output_power, output_lede, output_about, output_tabs, play_menu, play_status, watching_row, play_account, login_host, play_chain %}
+{% from "_iptv_output_parts.html" import output_power, output_lede, output_about, output_tabs, play_menu, past_play_menu, play_status, watching_row, play_account, login_host, play_chain %}
 {% from "_macros.html" import field_shell with context %}
 {% block title %}IPTV Output - ChannelBin{% endblock %}
 
@@ -88,7 +88,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
       <div class="band-row side-row of-play-row">
         <div class="row-lead">{{ logo_tile(p.lead.logo_url, p.lead.initials, 'sm') }}</div>
         <div class="row-main"><div class="row-name">{{ p.name }}</div><div class="row-sub">{% if p.played %}{{ p.played.lead }} {{ p.played.channel.name }}{{ p.played.tail }}{% if p.moves_text %}, {{ play_chain('o-' ~ p.id, p.name, p.chain, p.moves_text) }}{% endif %}{% else %}{{ p.text or p.detail }}{% endif %}</div>{% if p.program %}<div class="row-sub">{{ p.program }}</div>{% endif %}</div>
-        <div class="row-acts"><span class="badge {{ p.badge[0] }}">{{ p.badge[1] }}</span><span class="of-when">{{ p.when }}</span></div>
+        <div class="row-acts"><span class="badge {{ p.badge[0] }}">{{ p.badge[1] }}</span><span class="of-when">{{ p.when }}</span>{{ past_play_menu(p) }}</div>
       </div>
       {%- endfor %}
     {%- else %}
@@ -377,7 +377,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
     </div></div>
     {% if recent.lines %}
     <div class="table-scroll"><table class="tbl pcard">
-      <thead><tr><th>Channel</th><th>Status</th><th>When</th><th>Login</th><th>Player address</th></tr></thead>
+      <thead><tr><th>Channel</th><th>Status</th><th>When</th><th>Login</th><th>Player address</th><th></th></tr></thead>
       <tbody>
         {% for p in recent.lines %}
         <tr>
@@ -387,6 +387,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
           <td class="nowrap">{{ p.when }}</td>
           <td>{% if p.login %}{{ p.login }}{% else %}<span class="sp-none">-</span>{% endif %}</td>
           <td class="nowrap">{{ p.client }}</td>
+          <td class="pc-menu row-menu">{{ past_play_menu(p) }}</td>
         </tr>
         {% endfor %}
       </tbody></table></div>

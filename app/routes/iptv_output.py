@@ -689,64 +689,220 @@ def move_play_options(session_id):
                     'reasons': channel_avoids.reason_options(event is not None)})
 
 
+def _kept_said(kept) -> str:
+    """The sentence the stop-using dialog's toast says for what channel_avoids.keep_off_channel()
+    kept: the live Move's and a finished play's alike (dev/changelog/2018)."""
+    from .. import channel_avoids
+    name = f'"{kept.name}"'
+    copies = ''
+    if kept.copies_marked:
+        copies = (f' {counted(kept.copies_marked, "other copy", "other copies")} of its stream '
+                  f'{"was" if kept.copies_marked == 1 else "were"} given the same.')
+    if kept.outcome == channel_avoids.KEPT_OFF:
+        # A game's name keeps its casing; "Every NHL game" drops only its first letter.
+        off = kept.kept_off if kept.choice == channel_avoids.AVOID_GAME else lower_first(kept.kept_off)
+        return f'{name} is kept off {off}.'
+    if kept.outcome == channel_avoids.KEPT_ADJUSTED:
+        return (f'{name} now has a score adjustment of {channel_avoids.LAST_ADJUSTMENT}, so a channel '
+                f'group, a game or a recording tries it last, until you set it back on its channel '
+                f'page.{copies}')
+    if kept.outcome == channel_avoids.KEPT_ALREADY:
+        return f'{name} already had a score adjustment of {channel_avoids.LAST_ADJUSTMENT}.'
+    if kept.outcome == channel_avoids.KEPT_HIDDEN:
+        said = f'{name} is hidden, and listed with your hidden channels.{copies}'
+        if kept.deferred:
+            names = join_labels([f'"{n}"' for n in kept.deferred])
+            said += (f' {names} {"stays" if len(kept.deferred) == 1 else "stay"} visible while in the TV '
+                     f'Guide or a channel group.')
+        return said
+    raise ValueError(f'Unknown kept outcome "{kept.outcome}"')
+
+
+def _keep_answer(choice, channel_id, data, source, event_id, where):
+    """Keep the dialog's answer in its own unit (channel_avoids.keep_off_channel()). Returns
+    (Kept, None), or (None, a JSON error response) when nothing could be kept: the dialog stays
+    open with the error in it, and nothing else is asked."""
+    from sqlalchemy.exc import SQLAlchemyError
+    from .. import channel_avoids
+    try:
+        return channel_avoids.keep_off_channel(choice, channel_id, data.get('reach'), data.get('reason'),
+                                               data.get('note'), source, event_id=event_id, where=where), None
+    except channel_avoids.AvoidRefused as exc:
+        return None, (jsonify({'error': exc.message}), exc.status)
+    except SQLAlchemyError:
+        db.session.rollback()
+        log.exception('Channel %d: a stop-using answer could not be written', channel_id)
+        return None, (jsonify({'error': 'What you chose could not be saved, so nothing changed. Try again '
+                                        'in a moment.'}), 503)
+
+
+def _requested_channel(data, default):
+    """The `channel_id` the dialog was opened on, or `default` when none was sent; None when the
+    value is not a whole number."""
+    raw = data.get('channel_id', default)
+    if isinstance(raw, bool):
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 @iptv_output_bp.route('/api/iptv-output/plays/<session_id>/move', methods=['POST'])
 def move_play(session_id):
     """Watching now's "Move to another channel", on the dashboard and this page
     (output_feed.move_by_hand, dev/changelog/1675), with the stop-using dialog's answer
-    (dev/changelog/1889): `keep` (channel_avoids.KEEPS), `reach`, `reason` and `note`. A missing or
-    unusable answer is refused before the play moves. `message` is the sentence both pages show."""
+    (dev/changelog/1889): `keep` (channel_avoids.KEEPS), `reach`, `reason`, `note`, and
+    `channel_id`, the channel the dialog was opened on.
+
+    The answer is kept FIRST, in its own unit, and only then is the play asked to move
+    (dev/changelog/2018), so a move that is refused, ends the play or finds the play already
+    gone never loses it. An answer that cannot be kept is an error and nothing moves: the dialog
+    stays open with it. Once it is kept the reply is a success whatever came of the move, with
+    `moved` and a `message` saying both; Just this play keeps nothing, so a refused move is an
+    error as it always was."""
     from .. import channel_avoids
     data = request.get_json(silent=True) or {}
-    answer = output_feed.MoveAnswer(data.get('keep'), data.get('reach'), data.get('reason'), data.get('note'))
+    session = output_feed.get_session(session_id)
+    if session is None:
+        if data.get('keep') in (None, channel_avoids.KEEP_PLAY):
+            return jsonify({'error': 'That play has already ended.'}), 404
+        return jsonify({'error': 'That play has already ended and is no longer held here, so nothing was '
+                                 'saved. Stop using the channel from the play\'s line under Recent plays.'}), 404
+    offer = output_feed.move_offer(session) if session.live else output_feed.MOVE_NO_CHANNEL
+    if offer in (output_feed.MOVE_NOWHERE, output_feed.MOVE_TWO_PICTURES):
+        # Never offered the dialog: nothing it could have asked is kept.
+        return jsonify({'error': session.to_dict().get('move_why') or 'That play cannot be moved.'}), 409
+    channel_id = _requested_channel(data, session.channel_id)
+    if channel_id is None and 'channel_id' not in data:
+        return jsonify({'error': 'That play is not on a channel right now.'}), 409
+    played = output_feed.played_channels(session)
+    if channel_id is None or channel_id not in played:
+        return jsonify({'error': 'That play was not on that channel.'}), 409
+    # The game that channel played: a sports play that moved on to the next game by itself keeps
+    # a channel it left off the game it carried, never the one playing now.
+    event_id = played[channel_id]
+    choice = data.get('keep')
+    answer = output_feed.MoveAnswer(choice, data.get('reach'), data.get('reason'), data.get('note'))
     try:
-        done = output_feed.move_by_hand(session_id, answer)
-    except output_feed.FeedRefused as exc:
+        answer.note = channel_avoids.check(choice, answer.reach, answer.reason, answer.note,
+                                           channel_avoids.SOURCE_MOVE, event_id is not None)
+    except channel_avoids.AvoidRefused as exc:
         return jsonify({'error': exc.message}), exc.status
-    left = f'"{done.from_name}"'
-    # A move that did not land keeps nothing of the answer, and says so.
-    unkept = (f' Nothing you asked to keep about {left} was saved.'
-              if answer.choice != channel_avoids.KEEP_PLAY else '')
-    if done.outcome == output_feed.MOVE_ENDED:
-        session = output_feed.get_session(session_id)
-        why = ' '.join(x for x in (session.reason_text(), session.detail) if x) if session else ''
-        return jsonify({'error': f'Nothing else would start, so the play ended. {why}'.strip() + unkept}), 409
-    if done.outcome == output_feed.MOVE_TO_CARD:
-        return jsonify({'error': 'Nothing else would start, so it is showing its card. It tries again by '
-                                 f'itself.{unkept}'}), 409
-    copies = ''
-    if done.copies_marked:
-        copies = (f' {counted(done.copies_marked, "other copy", "other copies")} of its stream '
-                  f'{"was" if done.copies_marked == 1 else "were"} given the same.')
-    if done.outcome == output_feed.MOVE_JUST_PLAY:
-        said = f' Nothing else changes: {left} is still used everywhere else.'
-    elif done.outcome == output_feed.MOVE_KEPT_OFF:
-        # A game's name keeps its casing; "Every NHL game" drops only its first letter.
-        kept = done.kept_off if answer.choice == channel_avoids.AVOID_GAME else lower_first(done.kept_off)
-        said = f' {left} is kept off {kept}.'
-    elif done.outcome == output_feed.MOVE_ADJUSTED:
-        said = (f' {left} now has a score adjustment of {channel_avoids.LAST_ADJUSTMENT}, so a channel '
-                f'group, a game or a recording tries it last, until you set it back on its channel '
-                f'page.{copies}')
-    elif done.outcome == output_feed.MOVE_ALREADY:
-        said = f' {left} already had a score adjustment of {channel_avoids.LAST_ADJUSTMENT}.'
-    elif done.outcome == output_feed.MOVE_HIDDEN:
-        said = f' {left} is hidden, and listed with your hidden channels.{copies}'
-        if done.deferred:
-            names = join_labels([f'"{n}"' for n in done.deferred])
-            said += (f' {names} {"stays" if len(done.deferred) == 1 else "stay"} visible while in the TV '
-                     f'Guide or a channel group.')
-    elif done.outcome == output_feed.MOVE_CHANNEL_GONE:
-        said = f' {left} is no longer in your channels.'
-    elif done.outcome == output_feed.MOVE_UNSAVED:
-        said = f' What you asked to keep about {left} could not be saved, so it may be picked again: {done.error}'
-    else:
+    kept = None
+    if choice != channel_avoids.KEEP_PLAY:
+        kept, failed = _keep_answer(choice, channel_id, data, channel_avoids.SOURCE_MOVE, event_id,
+                                    'Watching now')
+        if failed:
+            return failed
+    saved = _kept_said(kept) if kept else ''
+
+    def kept_but(why):
+        log.info('IPTV output: play %s kept channel %d off (%s, %s, %s) but did not move: %s',
+                 session_id, channel_id, choice, answer.reach, answer.reason, why)
+        return jsonify({'success': True, 'moved': False, 'kept': kept.outcome, 'warning': True,
+                        'message': f'{saved} {why}'})
+
+    if channel_id != session.channel_id:
+        # Judged on a channel the play has since left by itself: nothing to move off.
+        why = output_feed.moved_off_text(session.channel_name)
+        if kept is None:
+            return jsonify({'error': why}), 409
+        return kept_but(why)
+    try:
+        done = output_feed.move_by_hand(session_id, answer, expect_channel=channel_id)
+    except output_feed.FeedRefused as exc:
+        if kept is None:
+            return jsonify({'error': exc.message}), exc.status
+        return kept_but(f'It could not move: {exc.message}')
+    if done.outcome in (output_feed.MOVE_ENDED, output_feed.MOVE_TO_CARD):
+        if done.outcome == output_feed.MOVE_ENDED:
+            why = ' '.join(x for x in (session.reason_text(), session.detail) if x)
+            said = f'Nothing else would start, so the play ended. {why}'.strip()
+        else:
+            said = 'Nothing else would start, so it is showing its card. It tries again by itself.'
+        if kept is None:
+            return jsonify({'error': said}), 409
+        return kept_but(said)
+    if done.outcome != output_feed.MOVE_MOVED:
         raise ValueError(f'Unknown move outcome "{done.outcome}"')
+    left = f'"{done.from_name}"'
+    said = saved or f'Nothing else changes: {left} is still used everywhere else.'
     log.info('IPTV output: play %s moved by hand from %s to "%s" (%s, %s, %s; %d other copies marked)',
-             session_id, left, done.to_name, answer.choice, answer.reach, answer.reason, done.copies_marked)
-    return jsonify({'success': True, 'moved_to': done.to_name, 'left': done.from_name,
-                    'left_channel_id': done.from_id, 'outcome': done.outcome,
-                    'warning': done.outcome == output_feed.MOVE_UNSAVED,
-                    'message': f'Moved to "{done.to_name}".{said}'})
+             session_id, left, done.to_name, choice, answer.reach, answer.reason,
+             kept.copies_marked if kept else 0)
+    return jsonify({'success': True, 'moved': True, 'moved_to': done.to_name, 'left': done.from_name,
+                    'left_channel_id': done.from_id, 'kept': kept.outcome if kept else None,
+                    'warning': False, 'message': f'Moved to "{done.to_name}". {said}'})
+
+
+def _past_play(play_id: int, channel_id):
+    """A finished play in the history and the channel the dialog is about (dev/changelog/2018):
+    (play, the channel's last stretch or None, None), or (None, None, a JSON error) when the play
+    is no longer kept or the channel is not one it names. A channel's delete clears its id from
+    the play and its stretches (detach_channel_references), so a deleted channel reads as no
+    longer stored, the way the live path answers."""
+    from ..database import OutputFeedPlay, OutputFeedPlayStretch
+    if channel_id is None:
+        return None, None, (jsonify({'error': 'Say which channel the play was on.'}), 400)
+    play = db.session.get(OutputFeedPlay, play_id)
+    if play is None:
+        return None, None, (jsonify({'error': 'That play is no longer kept.'}), 404)
+    legs = (OutputFeedPlayStretch.query.filter_by(play_id=play.id)
+            .order_by(OutputFeedPlayStretch.position).all())
+    named = {leg.channel_id for leg in legs} | {play.channel_id}
+    named.discard(None)
+    if channel_id not in named:
+        return None, None, (jsonify({'error': 'The channel it played is no longer stored.'}), 404)
+    on = [leg for leg in legs if leg.channel_id == channel_id]
+    return play, (on[-1] if on else None), None
+
+
+@iptv_output_bp.route('/api/iptv-output/history/<int:play_id>/stop-options')
+def past_play_options(play_id):
+    """What the stop-using dialog needs for a channel a finished play was on (Recent plays and
+    the Activity tab, dev/changelog/2018): the channel as a provider stream with every account's
+    copy, its account, the reasons, and the game the play was on that channel when it stored one.
+    A game pruned since offers only the answers that need no game, and `game_note` says so."""
+    from .. import channel_avoids
+    from ..database import Channel, SportsEvent
+    channel_id = request.args.get('channel_id', type=int)
+    _play, leg, failed = _past_play(play_id, channel_id)
+    if failed:
+        return failed
+    streams = channel_avoids.streams_of([channel_id])
+    channel = db.session.get(Channel, channel_id)
+    if not streams or channel is None:
+        return jsonify({'error': 'The channel it played is no longer stored.'}), 404
+    event_id = leg.event_id if leg is not None else None
+    event = db.session.get(SportsEvent, event_id) if event_id is not None else None
+    note = ('The game it played is no longer stored, so only the answers that need no game are offered.'
+            if event_id is not None and event is None else '')
+    account = db.session.get(Account, channel.account_id)
+    return jsonify({'success': True, 'game': channel_avoids.game_context(event) if event is not None else None,
+                    'game_note': note, 'streams': streams,
+                    'play_account': {'id': channel.account_id, 'name': account.name if account else ''},
+                    'reasons': channel_avoids.reason_options(event is not None)})
+
+
+@iptv_output_bp.route('/api/iptv-output/history/<int:play_id>/stop', methods=['POST'])
+def past_play_stop(play_id):
+    """Keep a channel a finished play was on off what the stop-using dialog says (dev/changelog/
+    2018): `channel_id`, `keep` (any of channel_avoids.KEEPS but Just this play: nothing is
+    playing), `reach`, `reason` and `note`. Nothing moves; the answer is kept in one unit."""
+    from .. import channel_avoids
+    data = request.get_json(silent=True) or {}
+    channel_id = _requested_channel(data, None)
+    _play, leg, failed = _past_play(play_id, channel_id)
+    if failed:
+        return failed
+    kept, failed = _keep_answer(data.get('keep'), channel_id, data, channel_avoids.SOURCE_HISTORY,
+                                leg.event_id if leg is not None else None, 'a past play on IPTV Output')
+    if failed:
+        return failed
+    log.info('IPTV output: channel %d kept off from past play %d (%s, %s, %s)', channel_id, play_id,
+             data.get('keep'), data.get('reach'), data.get('reason'))
+    return jsonify({'success': True, 'kept': kept.outcome, 'message': _kept_said(kept)})
 
 
 @iptv_output_bp.route('/api/iptv-output/accounts/<int:account_id>', methods=['POST'])

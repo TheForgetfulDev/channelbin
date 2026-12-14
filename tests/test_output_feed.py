@@ -39,6 +39,7 @@ from tests.support.seed import (make_account, make_channel,  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
 import app.output_feed as feed  # noqa: E402
+from app import channel_avoids  # noqa: E402
 from app import db  # noqa: E402
 from app.config import load_config  # noqa: E402
 from app.database import (Alert, ChannelGroupEvent, RecordingEvent, XtreamAccount,  # noqa: E402
@@ -2465,7 +2466,7 @@ class RelayCopyCapTests(_Relay):
         session = self._session()
         self.assertTrue(_wait(lambda: session.state == feed.STATE_STREAMING, 15))
         result = feed.move_by_hand(session.id)
-        self.assertEqual(result.outcome, feed.MOVE_JUST_PLAY)
+        self.assertEqual(result.outcome, feed.MOVE_MOVED)
         self.assertEqual(session.channel_id, copy.id)
 
     def test_a_stream_found_down_earlier_is_a_last_resort_never_a_refusal(self):
@@ -2512,7 +2513,7 @@ class RelayCopyCapTests(_Relay):
         # A copy owed to a stream left earlier, which will not start.
         session.copy_owed[987654] = feed._Owed(987654, 'Gone', self.account.id, 'Acct', [], None)
         result = feed.move_by_hand(session.id)
-        self.assertEqual(result.outcome, feed.MOVE_JUST_PLAY)
+        self.assertEqual(result.outcome, feed.MOVE_MOVED)
         self.assertEqual(session.channel_id, copy.id)
 
     def test_a_copy_owed_in_one_game_is_no_answer_for_the_next(self):
@@ -2833,7 +2834,9 @@ class HandMoveTests(_Relay):
     a play moves off the channel it is on at a person's word and never comes back to it, and what
     else is kept about the channel it left is the stop-using dialog's answer (dev/changelog/1889):
     with Try it last everywhere it is passed over by everything else until its score adjustment
-    is set back. When there is nowhere to go the play is left exactly as it was."""
+    is set back. When there is nowhere to go the play is left exactly as it was. The answer is
+    kept BEFORE the move is asked for, so a refused move or one that ends the play keeps it
+    (dev/docs/BUGS.md 2026-12-13 @ 07:17:52 PM, dev/changelog/2018)."""
 
     def _group(self, accounts=None):
         other = make_account('Other', max_connections=1)
@@ -2864,7 +2867,7 @@ class HandMoveTests(_Relay):
         self.assertEqual(body['moved_to'], 'Feed b')
         self.assertIn('score adjustment of -100, so a channel group, a game or a recording tries it last',
                       body['message'])
-        self.assertEqual(body['outcome'], feed.MOVE_ADJUSTED)
+        self.assertEqual((body['moved'], body['kept'], body['warning']), (True, channel_avoids.KEPT_ADJUSTED, False))
         self.assertIsNotNone(old_proc.poll(), 'the channel it left is stopped')
         self.assertTrue(session.live)
         self.assertEqual((session.channel_id, session.account_id), (b.id, other.id))
@@ -2909,14 +2912,16 @@ class HandMoveTests(_Relay):
         session = self._session()
         self._move(session)
         proc = session.proc
-        body = self._move(session, expect=409)
+        body = self._move(session, expect=409, keep='play', reach='one', reason='picture')
         self.assertIn('No other channel', body['error'])
         self.assertIn('stays on "Feed b"', body['error'])
         self.assertIs(session.proc, proc)
         self.assertEqual(session.channel_id, b.id)
         self.assertEqual(len(session.failovers), 1)
 
-    def test_with_nowhere_to_go_the_play_and_the_channel_are_left_alone(self):
+    def test_with_nowhere_to_go_the_play_is_left_alone_and_the_answer_is_kept(self):
+        """The answer is kept before the move is asked for, so a refused move keeps it and says both
+        (dev/docs/BUGS.md 2026-12-13 @ 07:17:52 PM): the person can stop and tune in again."""
         from app.database import Channel
         other, a, b, group = self._group()
         self.assertTrue(connlim.try_acquire(other.id, 'recording', 4242))
@@ -2925,18 +2930,136 @@ class HandMoveTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         proc = session.proc
-        body = self._move(session, expect=409)
-        self.assertIn('"Feed b"', body['error'])
-        self.assertIn('no connection free', body['error'])
+        body = self._move(session)
+        self.assertEqual((body['success'], body['moved'], body['warning']), (True, False, True))
+        self.assertEqual(body['kept'], channel_avoids.KEPT_ADJUSTED)
+        self.assertIn('"Feed a" now has a score adjustment of -100', body['message'])
+        self.assertIn('It could not move: The only other channel that could play it now, "Feed b"', body['message'])
+        self.assertIn('no connection free', body['message'])
         self.assertIsNone(proc.poll(), 'nothing was stopped')
         self.assertIs(session.proc, proc)
         self.assertEqual((session.channel_id, session.failovers, session.failed_ids), (a.id, [], set()))
         self.assertFalse(session._failing_over)
         db.session.expire_all()
-        self.assertEqual(db.session.get(Channel, a.id).manual_health_adjustment, 0)
+        self.assertEqual(db.session.get(Channel, a.id).manual_health_adjustment, -100)
         before = session.bytes_sent
         self._read(resp, 2)
         self.assertGreater(session.bytes_sent, before)
+
+    def test_a_refused_move_with_hide_leaves_the_channel_hidden(self):
+        """Hide it everywhere was chosen twice on a Spanish-audio channel and both moves were
+        refused; nothing was kept and every retune went back to it (dev/docs/BUGS.md 2026-12-13 @
+        07:17:52 PM)."""
+        from app.database import Channel, ChannelAvoid
+        other, a, b, group = self._group()
+        self.assertTrue(connlim.try_acquire(other.id, 'recording', 4242))
+        self.addCleanup(connlim.release, other.id, 'recording', 4242)
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        body = self._move(session, keep='hide', reach='one', reason='language')
+        self.assertEqual((body['moved'], body['kept']), (False, channel_avoids.KEPT_HIDDEN))
+        self.assertIn('"Feed a" is hidden, and listed with your hidden channels.', body['message'])
+        self.assertIn('It could not move', body['message'])
+        self.assertEqual(session.channel_id, a.id)
+        db.session.expire_all()
+        self.assertTrue(db.session.get(Channel, a.id).hidden_override)
+        (ans,) = ChannelAvoid.query.all()
+        self.assertEqual((ans.channel_id, ans.scope, ans.source), (a.id, 'all', 'move'))
+
+    def test_just_this_play_with_nowhere_to_go_is_refused_as_before(self):
+        from app.database import Channel, ChannelEvent
+        other, a, b, group = self._group()
+        self.assertTrue(connlim.try_acquire(other.id, 'recording', 4242))
+        self.addCleanup(connlim.release, other.id, 'recording', 4242)
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        body = self._move(session, expect=409, keep='play', reach='one', reason='picture')
+        self.assertIn('no connection free', body['error'])
+        self.assertEqual(session.channel_id, a.id)
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Channel, a.id).manual_health_adjustment, 0)
+        self.assertEqual(ChannelEvent.query.filter_by(channel_id=a.id).count(), 0)
+
+    def test_an_answer_that_cannot_be_kept_moves_nothing(self):
+        """Save fails: the move is never asked for, so the dialog can stay open with the error."""
+        from sqlalchemy.exc import SQLAlchemyError
+        _other, a, _b, group = self._group()
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        proc = session.proc
+        with mock.patch('app.channel_avoids.act', side_effect=SQLAlchemyError('disk on fire')):
+            body = self._move(session, expect=503)
+        self.assertIn('could not be saved, so nothing changed', body['error'])
+        self.assertIs(session.proc, proc)
+        self.assertEqual((session.channel_id, session.failovers), (a.id, []))
+
+    def test_a_play_that_moved_by_itself_keeps_the_answer_for_the_channel_judged_and_stays(self):
+        """The dialog names the channel it was opened on: when the play has since moved off it by
+        itself, the answer is kept for that channel and the play is not moved again off one nobody
+        judged (dev/changelog/2018)."""
+        from app.database import Channel
+        _other, a, b, group = self._group()
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        self._move(session, keep='play', reach='one', reason='picture')
+        self.assertEqual(session.channel_id, b.id)
+        proc = session.proc
+        body = self._move(session, channel_id=a.id)
+        self.assertEqual((body['moved'], body['kept']), (False, channel_avoids.KEPT_ADJUSTED))
+        self.assertIn('It had already moved to "Feed b" by itself.', body['message'])
+        self.assertIs(session.proc, proc)
+        self.assertEqual(session.channel_id, b.id)
+        self.assertFalse(session._failing_over)
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Channel, a.id).manual_health_adjustment, -100)
+        self.assertEqual(db.session.get(Channel, b.id).manual_health_adjustment, 0)
+
+    def test_a_channel_left_keeps_the_game_it_played_not_the_one_on_now(self):
+        """A sports play that moved on by itself to the next game keeps a channel it left off the
+        game that channel carried (its stretch's event_id), never the game playing now."""
+        from app.database import ChannelAvoid, SportsEvent, SportsLeague
+        _other, a, b, group = self._group()
+        league = SportsLeague(tsdb_id=9300, name='Pretend League', sport='Pretend Ball')
+        db.session.add(league)
+        db.session.flush()
+        first, second = (SportsEvent(tsdb_id=9301 + i, league_id=league.id, name=n, start_at=datetime.utcnow(),
+                                     local_date=datetime.utcnow().date()) for i, n in enumerate(('A vs B', 'C vs D')))
+        db.session.add_all([first, second])
+        db.session.commit()
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        self._move(session, keep='play', reach='one', reason='picture')
+        with feed._lock:
+            for leg in session.stretches:
+                leg.event_id = first.id if leg.channel_id == a.id else second.id
+        session.event_id = second.id
+        proc = session.proc
+        with mock.patch('app.scheduler.queue_sports_match'):
+            body = self._move(session, channel_id=a.id, keep='game', reach='one', reason='wrong_game')
+        self.assertEqual((body['moved'], body['kept']), (False, channel_avoids.KEPT_OFF))
+        self.assertIn('"Feed a" is kept off A vs B.', body['message'])
+        self.assertIs(session.proc, proc)
+        (ans,) = ChannelAvoid.query.all()
+        self.assertEqual((ans.channel_id, ans.event_id), (a.id, first.id))
+
+    def test_a_channel_the_play_was_never_on_is_refused_and_nothing_kept(self):
+        from app.database import Channel
+        _other, a, b, group = self._group()
+        stranger = self._clip_channel('Stranger', clip='a.ts')
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        for bad in (stranger.id, 'x', True):
+            with self.subTest(channel_id=bad):
+                self._move(session, expect=409, channel_id=bad)
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Channel, stranger.id).manual_health_adjustment, 0)
+        self.assertEqual(session.channel_id, a.id)
 
     def test_a_move_goes_past_a_channel_on_a_full_account_to_one_with_a_connection_free(self):
         """The pick's own preference for a free account (resolve_play, dev/changelog/1642) is
@@ -2968,9 +3091,11 @@ class HandMoveTests(_Relay):
         session = self._session()
         old_proc = session.proc
         with mock.patch.object(feed, '_launch', side_effect=RuntimeError('boom')):
-            body = self._move(session, expect=409)
-        self.assertIn('Nothing else would start, so the play ended.', body['error'])
-        self.assertIn('boom', body['error'])
+            body = self._move(session)
+        self.assertEqual((body['moved'], body['kept'], body['warning']), (False, channel_avoids.KEPT_ADJUSTED, True))
+        self.assertIn('"Feed a" now has a score adjustment of -100', body['message'])
+        self.assertIn('Nothing else would start, so the play ended.', body['message'])
+        self.assertIn('boom', body['message'])
         self.assertIsNotNone(old_proc.poll())
         self.assertFalse(session.live, 'a play with no ffmpeg is never reaped, so it is ended here')
         self.assertEqual(session.reason, feed.REASON_LAUNCH_FAILED)
@@ -3059,20 +3184,23 @@ class HandMoveTests(_Relay):
     def test_an_answer_for_every_copy_never_moves_to_a_copy(self):
         """An answer kept for every copy says the stream is not wanted (dev/changelog/1889), so the
         play does not move to another account's copy of it: a plain channel, whose only other rows
-        are copies, is refused before anything moves, and nothing is written."""
+        are copies, is refused before anything moves. The answer was kept first, so every copy
+        has it (dev/changelog/2018)."""
         from app.database import Channel
         ch, copy, copy3, _second = self._plain_with_copies()
         resp = self._play(feed.feed_id_for_channel(ch.id))
         self._read(resp, 1)
         session = self._session()
         proc = session.proc
-        body = self._move(session, expect=409)
-        self.assertIn('No other channel', body['error'])
+        body = self._move(session)
+        self.assertFalse(body['moved'])
+        self.assertIn('It could not move: No other channel', body['message'])
+        self.assertIn('2 other copies of its stream were given the same.', body['message'])
         self.assertIs(session.proc, proc)
         self.assertEqual((session.channel_id, session.failed_ids), (ch.id, set()))
         db.session.expire_all()
         for cid in (ch.id, copy.id, copy3.id):
-            self.assertEqual(db.session.get(Channel, cid).manual_health_adjustment, 0)
+            self.assertEqual(db.session.get(Channel, cid).manual_health_adjustment, -100)
 
     def test_a_group_move_for_every_copy_passes_the_copies_over(self):
         from app.database import ChannelAvoid
@@ -3092,7 +3220,7 @@ class HandMoveTests(_Relay):
         self.assertIn('not of a game', body['error'])
         body = self._move(session, keep='hide', reach='stream', reason='language')
         self.assertEqual(session.channel_id, c.id, 'the copy of the stream left is passed over')
-        self.assertEqual(body['outcome'], feed.MOVE_HIDDEN)
+        self.assertEqual(body['kept'], channel_avoids.KEPT_HIDDEN)
         (ans,) = ChannelAvoid.query.all()
         self.assertEqual((ans.channel_id, ans.reach), (a.id, 'stream'))
 
@@ -3112,10 +3240,10 @@ class HandMoveTests(_Relay):
         db.session.add(SportsMatch(event_id=event.id, channel_id=a.id, kind='guide', strength='strong',
                                    airing='first', reason='x', program_start_time=event.start_at, title_key='a'))
         db.session.commit()
-        answer = feed.MoveAnswer('league', 'one', 'language', '')
         with mock.patch('app.scheduler.queue_sports_match') as queued:
-            done = feed._avoid_left_channel(a.id, 'Feed a', 'Feed b', None, answer, event.id)
-        self.assertEqual(done.outcome, feed.MOVE_KEPT_OFF)
+            done = channel_avoids.keep_off_channel('league', a.id, 'one', 'language', '', channel_avoids.SOURCE_MOVE,
+                                                   event_id=event.id, where='Watching now')
+        self.assertEqual(done.outcome, channel_avoids.KEPT_OFF)
         self.assertEqual(done.kept_off, 'Every Pretend League game')
         self.assertEqual(queued.call_count, 1)
         db.session.expire_all()
@@ -3132,7 +3260,7 @@ class HandMoveTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         body = self._move(session, keep='play', reach='one', reason='picture')
-        self.assertEqual(body['outcome'], feed.MOVE_JUST_PLAY)
+        self.assertEqual((body['moved'], body['kept']), (True, None))
         self.assertIn('Nothing else changes', body['message'])
         self.assertEqual(session.channel_id, b.id)
         self.assertIn(a.id, session.failed_ids)
@@ -3167,7 +3295,7 @@ class HandMoveTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         body = self._move(session, keep='hide', reach='one', reason='picture')
-        self.assertEqual(body['outcome'], feed.MOVE_HIDDEN)
+        self.assertEqual(body['kept'], channel_avoids.KEPT_HIDDEN)
         db.session.expire_all()
         self.assertTrue(db.session.get(Channel, a.id).hidden_override)
         self.assertIsNone(db.session.get(Channel, a_copy.id).hidden_override)

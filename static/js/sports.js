@@ -586,8 +586,7 @@
     if (!a) return `Marked a wrong match on ${row.marked_at}, before ChannelBin asked why. No reason kept.`;
     const far = a.scope === 'game' ? `This ${one}` : a.scope_label;
     const reach = a.reach === 'stream' ? 'every account\'s copy' : `only the copy on ${a.account}`;
-    const from = a.source === 'move' ? 'a move from Watching now' : 'a game\'s listings';
-    return `${a.reason_label}. ${far}, ${reach}. Set ${a.at} from ${from}.${a.note ? ` "${a.note}"` : ''}`;
+    return `${a.reason_label}. ${far}, ${reach}. Set ${a.at} from ${a.from}.${a.note ? ` "${a.note}"` : ''}`;
   }
 
   /* The Removed section: the channels taken off this game, one row per stream and per answer,

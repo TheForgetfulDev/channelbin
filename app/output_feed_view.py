@@ -782,6 +782,23 @@ def _waiting_text(s) -> str:
     return f'{game}. {why}' if why else game
 
 
+def stop_channels(play, legs) -> list:
+    """The channels a finished play's line offers the stop-using dialog for (dev/changelog/2018):
+    each channel it was on, in the order it played them, once each, as {'id', 'name'}. A
+    stretch's channel when it kept stretches, else the one the line names; a channel deleted since
+    has had its id cleared (detach_channel_references) and is not offered. A refused play names
+    none."""
+    if play.kind == FEED_PLAY_REFUSED:
+        return []
+    out, seen = [], set()
+    for cid, name in [(leg.channel_id, leg.channel_name) for leg in legs] or [(play.channel_id, play.channel_name)]:
+        if cid is None or cid in seen:
+            continue
+        seen.add(cid)
+        out.append({'id': cid, 'name': name or '-'})
+    return out
+
+
 def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dict:
     """One page of Recent plays and the chips' counts: two queries, and one more for the stretches
     of every line shown (dev/changelog/2017). A line that names the channel it played links it and
@@ -879,6 +896,7 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
                 raise ValueError(f'Unknown small-picture line "{play.reason}"')
         else:
             raise ValueError(f'Unknown play kind "{play.kind}"')
+        line['stop'] = stop_channels(play, legs.get(play.id, ()))
         return line
 
     lines = [line_of(play) for play in found]
