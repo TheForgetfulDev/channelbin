@@ -79,6 +79,12 @@
     dialog (static/js/play-move.js::openPlayChain), drawn from the template beside it, so a
     region the page swaps brings its chain with it. `chain` is output_feed_view._stretch_view()s;
     with none (a play written before stretches were kept), `label` is plain words. -#}
+{#- A play line's stored message, each channel it names that the play was on a link
+    (output_feed_view.linked_text()). -#}
+{% macro linked_text(parts) -%}
+{%- for part in parts %}{% if part.url %}<a class="name-link" href="{{ part.url }}">{{ part.text }}</a>{% else %}{{ part.text }}{% endif %}{% endfor %}
+{%- endmacro %}
+
 {% macro play_chain(key, title, chain, label) -%}
 {%- if chain %}<button type="button" class="of-chain-link" data-act="play-chain" data-chain="{{ key }}" data-title="{{ title }}">{{ label }}</button><template data-chain-for="{{ key }}"><ol class="of-chain">
   {%- for leg in chain %}

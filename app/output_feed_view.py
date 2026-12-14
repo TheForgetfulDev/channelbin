@@ -11,6 +11,7 @@ where the password goes, so the page source holds no secret.
 """
 import json
 import logging
+import re
 import time
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlsplit
@@ -799,6 +800,28 @@ def stop_channels(play, legs) -> list:
     return out
 
 
+def linked_text(text: str, channels: list) -> list:
+    """A play line's stored message as [{'text', 'url'}] parts, each quoted channel name the play
+    was on a link to that channel's page, so every channel it moved between can be opened from
+    the line, not only the last. `channels` is stop_channels()' list. The message keeps names,
+    not ids, so a name two of the play's channels share (copies of one stream on two accounts)
+    stays text: the line's chain names each with its account."""
+    ids = {}
+    for ch in channels:
+        ids.setdefault(ch['name'], set()).add(ch['id'])
+    names = sorted((n for n, found in ids.items() if len(found) == 1), key=len, reverse=True)
+    if not text or not names:
+        return [{'text': text, 'url': ''}] if text else []
+    parts, at = [], 0
+    for m in re.finditer('"(' + '|'.join(re.escape(n) for n in names) + ')"', text):
+        (cid,) = ids[m.group(1)]
+        parts.append({'text': text[at:m.start(1)], 'url': ''})
+        parts.append({'text': m.group(1), 'url': url_for('channels.channel_detail', channel_id=cid)})
+        at = m.end(1)
+    parts.append({'text': text[at:], 'url': ''})
+    return [p for p in parts if p['text']]
+
+
 def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dict:
     """One page of Recent plays and the chips' counts: two queries, and one more for the stretches
     of every line shown (dev/changelog/2017). A line that names the channel it played links it and
@@ -897,6 +920,7 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
         else:
             raise ValueError(f'Unknown play kind "{play.kind}"')
         line['stop'] = stop_channels(play, legs.get(play.id, ()))
+        line['text_parts'] = linked_text(text, line['stop'])
         return line
 
     lines = [line_of(play) for play in found]
