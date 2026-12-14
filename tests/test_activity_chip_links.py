@@ -212,14 +212,14 @@ class ChipsDoNotNavigateTests(unittest.TestCase):
     def test_no_chip_is_a_link(self):
         self.assertNotIn('<a ', self.macro)
         self.assertNotIn('href', self.macro)
-        self.assertEqual(self.macro.count('<button type="button" class="topchip'), 5)
+        self.assertEqual(self.macro.count('<button type="button" class="topchip'), 6)
 
     def test_every_chip_names_itself_for_a_screen_reader(self):
         """Several carry only a number; each says what it counts."""
-        self.assertEqual(len(re.findall(r'aria-label="[^"]+"', self.macro)), 5)
+        self.assertEqual(len(re.findall(r'aria-label="[^"]+"', self.macro)), 6)
 
-    def test_the_four_that_open_a_list_say_which(self):
-        self.assertEqual(re.findall(r'data-pop="(\w+)"', self.macro), ['stats', 'jobs', 'rec', 'bell'])
+    def test_the_five_that_open_a_list_say_which(self):
+        self.assertEqual(re.findall(r'data-pop="(\w+)"', self.macro), ['stats', 'jobs', 'watch', 'rec', 'bell'])
 
 
 if __name__ == '__main__':

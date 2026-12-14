@@ -3941,6 +3941,59 @@ class DashboardRightNowTests(_FeedCase):
         self.t.sandbox_config(_feed_cfg(enabled=False))
         self.assertEqual(self._sig(), '')
 
+    # The top bar's IPTV output chip (dev/changelog/2019) counts the plays this card lists, and
+    # its list is this card's rows.
+
+    def _streaming(self, sid):
+        s = self._session(sid, state=feed.STATE_STREAMING)
+        s.stretches = [feed.PlayStretch(self.ch.id, 'Alpha', self.account.id, host='h1.example.test:8080',
+                                        login_name='Second login', started_at=datetime.utcnow())]
+        s._leg = s.stretches[0]
+        return s
+
+    def _count(self):
+        return self.client.get('/api/nav-status').get_json()['watching_count']
+
+    def test_the_poll_counts_the_plays_through_channelbin_and_not_an_ended_one(self):
+        self.assertEqual(self._count(), 0)
+        self._streaming('live')
+        self._session('screen', state=feed.STATE_WAITING)
+        self._ended('fresh', 5, 'ended a moment ago')
+        self.assertEqual(self._count(), 2)
+
+    def test_the_count_is_zero_while_the_feed_is_off(self):
+        self._streaming('live')
+        self.t.sandbox_config(_feed_cfg(enabled=False))
+        self.assertEqual(self._count(), 0)
+
+    def test_the_list_names_where_each_play_comes_from(self):
+        self._streaming('live')
+        self._ended('fresh', 5, 'ended a moment ago')
+        d = self.client.get('/api/iptv-output/watching').get_json()
+        self.assertTrue(d['success'])
+        self.assertEqual(d['count'], 1)
+        html = d['html']
+        self.assertEqual(html.count('class="pop-row"'), 1)
+        self.assertEqual(html.count(f'href="/channels/{self.ch.id}"'), 1,
+                         'a row that is the channel itself names it once, as Watching now does')
+        self.assertIn(f'href="/accounts/{self.account.id}"', html)
+        self.assertIn('login Second login on h1.example.test:8080', html)
+        self.assertIn('10.0.0.9', html)
+        self.assertNotIn('ended a moment ago', html)
+        self.assertNotIn('Stop this play', html, 'links only: Stop and Move are on Watching now')
+
+    def test_a_play_on_the_waiting_screen_says_so(self):
+        self._session('screen', state=feed.STATE_WAITING)
+        d = self.client.get('/api/iptv-output/watching').get_json()
+        self.assertEqual(d['count'], 1)
+        self.assertIn('Waiting screen', d['html'])
+
+    def test_the_list_is_empty_while_the_feed_is_off(self):
+        self._streaming('live')
+        self.t.sandbox_config(_feed_cfg(enabled=False))
+        self.assertEqual(self.client.get('/api/iptv-output/watching').get_json(),
+                         {'success': True, 'count': 0, 'html': ''})
+
 
 class ChannelChangeTakeOverTests(_Relay):
     """dev/docs/BUGS.md 2026-11-26 @ 12:53:03 AM: an IPTV player changing channel kept the old

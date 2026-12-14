@@ -40,6 +40,41 @@
 {%- if login or host %}<span class="of-via">{% if login %}login {{ login }}{% endif %}{% if login and host %} on {% endif %}{{ host }}</span>{% endif %}
 {%- endmacro %}
 
+{#- What a live play shows: the program, the game or its own picture. Activity's Watching now
+    table and the top bar's list say it in the same words. -#}
+{% macro play_program(s) -%}
+{%- if s.showing %}<span class="t">The coming games</span>{% elif s.pip %}<span class="t">{{ s.pip.big }}</span><span class="s">and {{ s.pip.small }}</span>{% elif s.on_card %}<span class="t">Nothing set up</span>{% elif s.waiting %}<span class="t">{{ s.waiting_text }}</span>{% elif s.program %}<span class="t">{{ s.program }}</span>{% if s.program_times %}<span class="s">{{ s.program_times }}</span>{% endif %}{% else %}<span class="sp-none">No listing in the guide right now</span>{% endif %}
+{%- endmacro %}
+
+{#- Where a live play on a channel plays from: the channel, its account, the provider login and
+    host, or a picture-in-picture play's two pictures. Not for a play on ChannelBin's own picture
+    (Up next, a card, the waiting screen), which plays from no channel. -#}
+{% macro play_source(s) -%}
+{%- if s.pip_live %}{% for w in s.pip_live %}<span class="s{{ ' text-warning' if w.warn else '' }}"><span class="pip-k">{{ w.label }}</span>{% if w.channel %}<a class="name-link" href="{{ w.channel.url }}">{{ w.channel.name }}</a>{{ play_account(w.account) }}{% else %}{{ w.text }}{% endif %}</span>{% endfor %}
+{%- else %}{% if s.pip %}<span class="pip-k">Big</span>{% endif %}<a class="name-link" href="{{ s.channel_url }}">{{ s.channel_name }}</a>{{ play_account(s.account) }}{% if s.provider_login or s.host %}<span class="s">{{ login_host(s.provider_login, s.host) }}</span>{% endif %}{% if s.pip %}<span class="s text-warning"><span class="pip-k">Small</span>Off, so the big picture plays alone. {{ s.combine_off }}</span>{% endif %}{% endif %}
+{%- endmacro %}
+
+{#- The top bar's IPTV output list (static/js/nav-alerts.js, /api/iptv-output/watching): one row
+    per play, from Watching now's own rows. Links only: Stop and Move are on Watching now. -#}
+{% macro watching_pop_rows(rows) -%}
+{%- for s in rows %}
+<div class="pop-row">{{ logo_tile(s.lead.logo_url, s.lead.initials, 'sm') }}<span class="pop-tx">
+  <span class="pop-t">{% if s.row_url %}<a href="{{ s.row_url }}">{{ s.name }}</a>{% else %}{{ s.name }}{% endif %}</span>
+  <span class="pop-d pop-wrap pop-prog">{{ play_program(s) }}</span>
+  {%- if s.on_card %}
+  <span class="pop-d pop-wrap">Its card{% if s.card_text %}: {{ s.card_text }}{% endif %}</span>
+  {%- elif s.showing or s.waiting %}{#- ChannelBin's own picture, from no channel. #}
+  {%- elif s.via or s.pip_live %}
+  <span class="pop-d pop-wrap">{{ play_source(s) }}</span>
+  {%- elif s.account %}
+  {#- The row is the channel itself, named above, as watching_row() leaves it out. #}
+  <span class="pop-d pop-wrap">{{ play_account(s.account) }}{{ login_host(s.provider_login, s.host) }}</span>
+  {%- endif %}
+  <span class="pop-d pop-wrap">{{ s.client }}{% if s.login %} · Login {{ s.login }}{% endif %} · {{ '-' if s.starting else s.elapsed }}</span>
+</span><span class="pop-st">{{ play_status(s) }}</span></div>
+{%- endfor %}
+{%- endmacro %}
+
 {#- A play's chain of channels (dev/changelog/2017): `label` is a button that opens it in a
     dialog (static/js/play-move.js::openPlayChain), drawn from the template beside it, so a
     region the page swaps brings its chain with it. `chain` is output_feed_view._stretch_view()s;

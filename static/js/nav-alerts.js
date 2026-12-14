@@ -1,12 +1,14 @@
 /* The top bar (design/standard.md §4.16, §5.2, §5.3; dev/changelog/1964): the bell, the
-   recordings, jobs and box chips with the list each opens in place, wide mode, and the
-   phone's More sheet. Loaded by base.html on every page.
+   recordings, jobs, IPTV output and box chips with the list each opens in place, wide mode,
+   and the phone's More sheet. Loaded by base.html on every page.
 
-   Three updaters, one per kind of fact, each fed by /api/nav-status:
+   Four updaters, one per kind of fact, each fed by /api/nav-status:
      window.__applyAlerts(alerts)        the bell's count and list (app/routes/alerts.py::
                                          _unread_alert_summary). The Alerts page calls it
                                          with just the counts, so they move on a click.
      window.__applyIndicators(activity)  the recordings and jobs chips and their lists.
+     window.__applyWatching(n, signature) the IPTV output chip. Its list alone is not in the
+                                         payload: it is asked for while it is open (below).
      window.__applyStats(stats)          the box chip, its list and the System page's numbers.
    Each chip exists twice (the desktop top bar and the phone's), so every write selects by
    class and reaches both. The open list is the one .pop-panel, rebuilt from the last payload
@@ -22,6 +24,9 @@
   let alerts = null;
   let activity = null;
   let stats = null;
+  // The IPTV output's plays: `count` and `sig` from every poll, `rows` (server-drawn) and `n`
+  // from the last read of /api/iptv-output/watching, at `readSig` and `readAt`.
+  const watch = { count: 0, sig: '', rows: null, n: 0, readSig: null, readAt: 0, loading: false, failed: '' };
   let openKind = null;
   let openChip = null;
   let shownHtml = null;
@@ -90,6 +95,52 @@
     });
   }
 
+  // The IPTV output's plays (dev/changelog/2019): the chip counts the plays Watching now lists,
+  // from the poll; the list is Watching now's own rows, drawn by the server, and asked for only
+  // while it is open, since building them reads the catalog and the listings.
+  function watchHtml() {
+    if (!watch.count) return null;
+    let rows;
+    let n = watch.n;
+    if (watch.rows === null) {
+      n = watch.count;
+      rows = watch.failed ? `<div class="pop-none">Could not read who is watching: ${escHtml(watch.failed)}</div>`
+        : '<div class="pop-none">Reading who is watching...</div>';
+    } else if (!watch.n) {
+      rows = '<div class="empty-state pop-empty"><b>Nobody is watching</b><span>The play just ended.</span></div>';
+    } else {
+      rows = watch.rows;
+    }
+    return shell({
+      tile: 'nav-iptv-output', tone: 'blue', title: 'Watching now', n,
+      rows, foot: `<span>${counted(n, 'play')} through ChannelBin</span>${more('/iptv-output', 'IPTV Output')}`,
+    });
+  }
+
+  // A read is stale when the plays changed since, or a minute has passed (how long each has
+  // played moves on).
+  const watchStale = () => watch.readSig !== watch.sig || Date.now() - watch.readAt > 60000;
+
+  function loadWatching() {
+    if (watch.loading) return;
+    watch.loading = true;
+    const sig = watch.sig;
+    jsonFetch('/api/iptv-output/watching')
+      .then((d) => {
+        watch.rows = d.html || '';
+        watch.n = d.count || 0;
+        watch.failed = '';
+        watch.readSig = sig;
+        watch.readAt = Date.now();
+      })
+      .catch((err) => {
+        // The rows of the read before are not shown on: they may name a play that ended.
+        watch.rows = null;
+        watch.failed = err.message || 'no answer';
+      })
+      .finally(() => { watch.loading = false; if (openKind === 'watch') render(); });
+  }
+
   // Only running and queued work: a job scheduled for later is on the Jobs page (dev/changelog/1964).
   function jobsHtml() {
     const b = activity && activity.background;
@@ -142,7 +193,7 @@
     });
   }
 
-  const BUILD = { bell: bellHtml, rec: recHtml, jobs: jobsHtml, stats: statsHtml };
+  const BUILD = { bell: bellHtml, rec: recHtml, jobs: jobsHtml, stats: statsHtml, watch: watchHtml };
 
   // ---------- Opening and closing ----------
   function place() {
@@ -178,6 +229,12 @@
 
   function open(kind, chipEl, byKeyboard) {
     close();
+    // A stale list is never shown as if it were now: it waits for its read.
+    if (kind === 'watch' && watchStale()) {
+      watch.rows = null;
+      watch.failed = '';
+      loadWatching();
+    }
     const html = BUILD[kind] && BUILD[kind]();
     if (!html) return;
     openKind = kind;
@@ -268,14 +325,14 @@
     if (openKind === 'bell') render();
   };
 
-  // ---------- The recordings and jobs chips ----------
-  // Shown while something is recording, or running or waiting; hidden otherwise. The
-  // server's 'dim' state (something scheduled, nothing running) is hidden here on purpose:
-  // the chips are for what is happening now (dev/changelog/1964).
-  function applyChip(sel, count, word) {
+  // ---------- The recordings, jobs and IPTV output chips ----------
+  // Shown while something is recording, running or waiting, or someone watches; hidden
+  // otherwise. The server's 'dim' state (something scheduled, nothing running) is hidden here
+  // on purpose: the chips are for what is happening now (dev/changelog/1964).
+  function applyChip(sel, count, word, words = `${word}s`) {
     document.querySelectorAll(sel).forEach((el) => {
       el.querySelector('.chip-n').textContent = count;
-      el.querySelector('.chip-w').textContent = ` ${count === 1 ? word : `${word}s`}`;
+      el.querySelector('.chip-w').textContent = ` ${count === 1 ? word : words}`;
       setShown(el, count > 0);
     });
   }
@@ -288,6 +345,17 @@
     applyChip('.chip-rec', (rec.active || []).length, 'recording');
     applyChip('.chip-job', (bg.tasks || []).length + (bg.queued || []).length, 'job');
     if (openKind === 'rec' || openKind === 'jobs') render();
+  };
+
+  // Every play through ChannelBin, its waiting screen and card included; 0 while the output is
+  // off. Never a play sent straight to the provider, which ChannelBin cannot see end.
+  window.__applyWatching = (count, sig) => {
+    watch.count = count || 0;
+    watch.sig = sig || '';
+    applyChip('.chip-watch', watch.count, 'watching', 'watching');
+    if (openKind !== 'watch') return;
+    if (watch.count && watchStale()) loadWatching();
+    render();
   };
 
   // The System page's number row (templates/_system_tabs.html), from the same reading as the

@@ -1342,11 +1342,12 @@ class RowFacts:
 
 def watching_rows(cfg: dict) -> list:
     """Watching now's rows for a page that shows them without the rest of this one (Home): the
-    IPTV Output page's own _watching() answer, so the two cards can never say different things.
-    No catalog read while nobody is watching; with someone watching, the reads page_context()
-    makes for the same card. A play needs a login, so the live plays are asked for whenever the
-    output is on, with no login count of their own (dashboard.current_feed_signature asks the
-    same, on every nav poll)."""
+    IPTV Output page's own _watching() answer, so the two cards can never say different things;
+    the top bar's IPTV output list draws them too (/api/iptv-output/watching). No catalog read
+    while nobody is watching; with someone watching, the reads page_context() makes for the same
+    card. A play needs a login, so the live plays are asked for whenever the output is on, with
+    no login count of their own (dashboard.current_feed_watching asks the same, on every nav
+    poll)."""
     fcfg = output_feed.feed_config(cfg)
     if not output_feed.is_enabled(fcfg):
         return []

@@ -115,15 +115,17 @@ def feed_signature(sessions, mode: str) -> str:
     return hashlib.blake2s(repr(key).encode(), digest_size=8).hexdigest()
 
 
-def current_feed_signature(cfg=None) -> str:
-    """feed_signature() of the plays Watching now would show now, '' while the IPTV output is
-    off (Home has no Watching now then)."""
+def current_feed_watching(cfg=None) -> tuple:
+    """(feed_signature(), how many plays) of the plays Watching now would show now, ('', 0)
+    while the IPTV output is off (Home has no Watching now then). The top bar's IPTV output chip
+    counts this list, so the chip and Watching now never disagree; read from memory."""
     from .. import output_feed
     from ..output_feed_view import STATE_ON, seen_sessions
     fcfg = output_feed.feed_config(cfg)
     if not output_feed.is_enabled(fcfg):
-        return ''
-    return feed_signature(seen_sessions(fcfg, STATE_ON), output_feed.mode_of(fcfg))
+        return '', 0
+    sessions = seen_sessions(fcfg, STATE_ON)
+    return feed_signature(sessions, output_feed.mode_of(fcfg)), len(sessions)
 
 
 def _carried_layout():
@@ -1223,7 +1225,9 @@ def nav_status():
     recording regions (dev/changelog/1143). `health_check` is
     `channel_tester.health_check_signature()`, which the Groups list and the Channel page
     follow a test run on (dev/changelog/1158). `feed_signature` is the Dashboard's Watching
-    now trigger, '' while the output feed is off.
+    now trigger, '' while the output feed is off, and `watching_count` the number of its plays,
+    which the top bar's IPTV output chip shows (its list is /api/iptv-output/watching, read
+    only when it is opened).
     """
     from .system import _system_stats_dict
     from ..channel_tester import health_check_signature
@@ -1232,6 +1236,7 @@ def nav_status():
     sync_sig = sync_signature()
     # The sidebar's Recordings count, the same COUNT inject_globals renders it from.
     recordings_total = db.session.query(func.count(Recording.id)).scalar() or 0
+    feed_sig, watching_count = current_feed_watching()
     payload = dict(
         stats=_system_stats_dict(),
         alerts=_unread_alert_summary(),
@@ -1240,7 +1245,8 @@ def nav_status():
         account_sync=sync_sig,
         alert_signature=alert_signature(),
         recording_signature=recording_signature(),
-        feed_signature=current_feed_signature(),
+        feed_signature=feed_sig,
+        watching_count=watching_count,
         recordings_total=recordings_total,
         health_check=health_check_signature(),
     )
