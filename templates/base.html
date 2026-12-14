@@ -134,8 +134,8 @@
   {# The top bar's chips (design/standard.md §4.16), drawn in both bars: each opens its list
      in place, under it, and never navigates itself, so a phone can read the list without
      leaving the page (dev/changelog/949). The rows and the foot are the links. No ids: two
-     copies, so every applier selects by class. The jobs and recordings chips show only while
-     they have something; wide mode and the box's numbers are a desktop's only. #}
+     copies, so every applier selects by class. The jobs, IPTV output and recordings chips show
+     only while they have something; wide mode and the box's numbers are a desktop's only. #}
   {% macro top_chips(desk) %}
     {% if desk %}
     <button type="button" class="topchip top-wide{% if wide_mode %} on{% endif %}" data-wide aria-pressed="{{ 'true' if wide_mode else 'false' }}" aria-label="Wide mode"
@@ -143,6 +143,7 @@
     <button type="button" class="topchip chip-stats" data-pop="stats" aria-expanded="false" aria-label="This box: CPU, memory and disk">{{ icon('stats') }}<span class="tc-w">CPU </span><span data-ss="cpu">-</span>%</button>
     {% endif %}
     <button type="button" class="topchip chip-job" data-pop="jobs" aria-expanded="false" aria-label="Background jobs" style="display:none">{{ icon('nav-jobs') }}<span class="chip-n">0</span><span class="tc-w chip-w"></span></button>
+    <button type="button" class="topchip chip-watch" data-pop="watch" aria-expanded="false" aria-label="Watching on the IPTV output" style="display:none">{{ icon('nav-iptv-output') }}<span class="chip-n">0</span><span class="tc-w chip-w"></span></button>
     <button type="button" class="topchip chip-rec" data-pop="rec" aria-expanded="false" aria-label="Recording now" style="display:none"><span class="pulse"></span><span class="chip-n">0</span><span class="tc-w chip-w"></span></button>
     <button type="button" class="topchip bell" data-pop="bell" aria-expanded="false" aria-label="Alerts">{{ icon('nav-alerts') }}<span class="bell-n" style="display:none"></span></button>
   {% endmacro %}
@@ -450,6 +451,7 @@
           if (window.__applyStats)      window.__applyStats(d.stats);
           if (window.__applyAlerts)     window.__applyAlerts(d.alerts);
           if (window.__applyIndicators) window.__applyIndicators(d.activity);
+          if (window.__applyWatching)   window.__applyWatching(d.watching_count, d.feed_signature);
           if (window.__applySearchReadiness) window.__applySearchReadiness(d.search);
           if (window.__applyAccountSync) window.__applyAccountSync(d.account_sync);
           if (window.__applyAlertSignature) window.__applyAlertSignature(d.alert_signature);

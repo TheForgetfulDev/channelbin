@@ -9,7 +9,7 @@ is here are the actions that route has no shape for.
 import json
 import logging
 
-from flask import Blueprint, abort, current_app, jsonify, render_template, request
+from flask import Blueprint, abort, current_app, get_template_attribute, jsonify, render_template, request
 from sqlalchemy.exc import IntegrityError
 
 from .. import db, output_feed, output_feed_view, pip_channels, proxy_trust
@@ -656,6 +656,17 @@ def clear_lockout():
         log.info('IPTV output: the wrong-login lockout of %s was cleared from the IPTV Output '
                  'page, with its count of past lockouts', lockout_key(address))
     return jsonify({'success': True, 'cleared': cleared})
+
+
+@iptv_output_bp.route('/api/iptv-output/watching')
+def watching_list():
+    """The top bar's IPTV output list: Watching now's own rows (output_feed_view.watching_rows()),
+    drawn by _iptv_output_parts.html::watching_pop_rows, so the list and the card never say
+    different things. Asked only when the chip is opened: building the rows reads the catalog and
+    the listings, which the nav poll of every open tab must not."""
+    rows = output_feed_view.watching_rows(load_config())
+    draw = get_template_attribute('_iptv_output_parts.html', 'watching_pop_rows')
+    return jsonify({'success': True, 'count': len(rows), 'html': str(draw(rows))})
 
 
 @iptv_output_bp.route('/api/iptv-output/plays/<session_id>/stop', methods=['POST'])

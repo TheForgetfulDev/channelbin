@@ -276,5 +276,53 @@ class MoreSheetTests(_Base):
         self.assertEqual(self.obs['moreEscape'], {'count': 0})
 
 
+
+class WatchingChipTests(_Base):
+    """The IPTV output's chip (dev/changelog/2019): counted from the nav poll, its list asked for
+    only while it is open."""
+
+    def test_nobody_watching_hides_the_chip(self):
+        self.assertEqual([c['shown'] for c in self.obs['watchNone']], [False, False])
+
+    def test_it_shows_the_count_and_watching_in_both_bars(self):
+        self.assertEqual(len(self.obs['watchOne']), 2, 'the desktop bar and the phone bar each carry one')
+        for one, three in zip(self.obs['watchOne'], self.obs['watchThree']):
+            self.assertEqual((one['shown'], one['n'], one['word']), (True, '1', ' watching'))
+            self.assertEqual((three['shown'], three['n'], three['word']), (True, '3', ' watching'))
+
+    def test_the_poll_never_reads_the_list(self):
+        self.assertEqual(self.obs['watchNoReadBeforeOpen'], 0)
+
+    def test_opening_reads_the_list_once_and_says_it_is_reading(self):
+        self.assertEqual(self.obs['watchReading'], {'open': True, 'reading': True, 'calls': 1})
+
+    def test_the_list_is_the_servers_rows_with_their_links(self):
+        o = self.obs['watchOpen']
+        self.assertEqual(o['cls'], 'pop-panel pop-watch')
+        self.assertEqual([r['href'] for r in o['rows']],
+                         ['/channels/1', '/channels/2', '/accounts/3'] * 2)
+        self.assertEqual(o['head'], 'Watching now 2')
+        self.assertEqual(o['footText'], '2 plays through ChannelBin')
+        self.assertEqual(o['foot'], ['/iptv-output'])
+
+    def test_a_poll_reads_it_again_only_when_the_plays_changed(self):
+        self.assertEqual(self.obs['watchSamePoll'], 0)
+        self.assertEqual(self.obs['watchChangedPoll'],
+                         {'calls': 1, 'rows': ['/channels/1', '/channels/2', '/accounts/3']})
+
+    def test_opened_again_on_the_same_plays_it_reads_nothing(self):
+        self.assertEqual(self.obs['watchReopen'], {'calls': 0, 'rows': 3})
+
+    def test_a_failed_read_says_so(self):
+        self.assertTrue(self.obs['watchFailed'])
+
+    def test_the_last_play_ending_closes_the_list_and_hides_the_chip(self):
+        self.assertTrue(self.obs['watchEnded']['closed'])
+        self.assertEqual([c['shown'] for c in self.obs['watchEnded']['chips']], [False, False])
+
+    def test_a_failed_read_while_open_drops_the_old_rows_and_says_so(self):
+        self.assertEqual(self.obs['watchFailedOpen'], {'error': True, 'rows': 0, 'head': 'Watching now 2'})
+
+
 if __name__ == '__main__':
     unittest.main()

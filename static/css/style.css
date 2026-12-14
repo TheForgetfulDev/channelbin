@@ -849,6 +849,8 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .chip-rec { background: var(--bad-soft); border-color: transparent; }
 .chip-rec .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 3px var(--bad-soft); animation: pulse 1.6s infinite; }
 .chip-job .icon { color: var(--tile-violet-fg); }
+.chip-watch { background: var(--accent-soft); border-color: transparent; }
+.chip-watch .icon { color: var(--accent-text); }
 .chip-stats .icon { color: var(--tile-teal-fg); }
 .chip-stats.v-warn { color: var(--warn-text); }
 .chip-stats.v-bad { color: var(--bad-text); }
@@ -890,6 +892,9 @@ a.pop-row:hover .pop-t, .pop-main:hover .pop-t { color: var(--accent-hover); }
 .pop-d { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-muted); font-size: var(--fs-md); }
 .pop-d .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .pop-d .nowrap { flex: none; white-space: nowrap; }
+/* A line of several parts that may run past the list's width: the IPTV output list's rows. */
+.pop-wrap { flex-wrap: wrap; column-gap: 6px; row-gap: 2px; }
+.pop-prog .t { color: var(--text); }
 .pop-st { margin-top: 2px; }
 .pop-go { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-hover); font-size: var(--fs-md); }
 .pop-go .icon { width: 14px; height: 14px; }

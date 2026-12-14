@@ -1775,6 +1775,13 @@ class PageScalingTests(unittest.TestCase):
                                      prepare=_relays_stopped_after,
                                      configure=_enable_output_feed_wide)
 
+    def test_top_bar_iptv_output_list(self):
+        """The top bar's IPTV output list: Watching now's rows, n players on n channels, each
+        naming its channel, account, login and host (dev/changelog/2019)."""
+        self._assert_row_independent(_seed_iptv_output, '/api/iptv-output/watching',
+                                     prepare=_relays_stopped_after,
+                                     configure=_enable_output_feed_wide)
+
     def test_iptv_output_arrange_page(self):
         """The Arrange page: every category and every row the output lists, with both names
         (dev/changelog/1800)."""

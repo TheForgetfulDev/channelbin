@@ -284,8 +284,8 @@ class TopBarTests(_Page):
         desk = _slice(html, '<header class="topbar">', '</header>')
         phone = _slice(html, '<nav class="topnav"', '</nav>')
         pops = lambda bar: re.findall(r'data-pop="(\w+)"', bar)  # noqa: E731
-        self.assertEqual(pops(desk), ['stats', 'jobs', 'rec', 'bell'])
-        self.assertEqual(pops(phone), ['jobs', 'rec', 'bell'])
+        self.assertEqual(pops(desk), ['stats', 'jobs', 'watch', 'rec', 'bell'])
+        self.assertEqual(pops(phone), ['jobs', 'watch', 'rec', 'bell'])
         self.assertIn('data-wide', desk)
         self.assertNotIn('data-wide', phone)
         for bar in (desk, phone):
@@ -294,7 +294,7 @@ class TopBarTests(_Page):
     def test_the_activity_chips_start_hidden(self):
         """The nothing-active state: the poll shows them."""
         html = self.get('/')
-        self.assertEqual(len(re.findall(r'class="topchip chip-(?:job|rec)"[^>]*style="display:none"', html)), 4)
+        self.assertEqual(len(re.findall(r'class="topchip chip-(?:job|watch|rec)"[^>]*style="display:none"', html)), 6)
 
     def test_the_phone_bar_comes_before_the_shell(self):
         html = self.get('/')

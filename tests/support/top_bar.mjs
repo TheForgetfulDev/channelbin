@@ -75,13 +75,16 @@ async function main() {
 
   const calls = [];
   let fetchOk = true;
+  // What /api/iptv-output/watching answers: the server draws the rows.
+  let watching = { success: true, count: 0, html: '' };
   w.fetch = (url, opts = {}) => {
     const u = String(url);
     if (u.includes('/api/nav-status')) return new Promise(() => {});
     calls.push({ url: u, method: (opts.method || 'GET').toUpperCase(), body: opts.body || null });
     const ok = fetchOk;
+    const body = u.includes('/api/iptv-output/watching') ? watching : { success: true };
     return Promise.resolve({ ok, status: ok ? 200 : 500, statusText: ok ? 'OK' : 'Server Error',
-      json: async () => (ok ? { success: true } : { error: 'boom' }) });
+      json: async () => (ok ? body : { error: 'boom' }) });
   };
   w.setInterval = () => 0;
   w.matchMedia = w.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
@@ -201,6 +204,57 @@ async function main() {
   click(d.querySelector('main'));
   w.__applyIndicators({ recording: REC(0, 0), background: BG(1, 0) });
   out.oneJob = chips('.chip-job');
+
+  // ---------- The IPTV output ----------
+  const watchRow = (name, channel) => `<div class="pop-row"><span class="pop-tx"><span class="pop-t"><a href="/channels/1">${name}</a></span>`
+    + `<span class="pop-d"><a class="name-link" href="/channels/2">${channel}</a><a class="ch-pill acct-pill" href="/accounts/3">Acct</a></span></span></div>`;
+  const watchCalls = () => calls.filter((c) => c.url.includes('/api/iptv-output/watching')).length;
+  w.__applyWatching(0, '');
+  out.watchNone = chips('.chip-watch');
+  w.__applyWatching(1, 'sig-a');
+  out.watchOne = chips('.chip-watch');
+  w.__applyWatching(3, 'sig-b');
+  out.watchThree = chips('.chip-watch');
+  out.watchNoReadBeforeOpen = watchCalls();
+  watching = { success: true, count: 2, html: watchRow('NFL 10', 'Fox 6') + watchRow('ESPN', 'ESPN HD') };
+  calls.length = 0;
+  click(deskChip('watch'));
+  out.watchReading = { open: !panel.hidden, reading: panel.textContent.includes('Reading who is watching'), calls: watchCalls() };
+  await settle();
+  out.watchOpen = { ...pop(), head: panel.querySelector('.pop-head').textContent.replace(/\s+/g, ' ').trim(),
+    footText: panel.querySelector('.pop-foot span').textContent };
+  // A poll with the same plays inside the minute asks nothing; changed plays read the list again.
+  calls.length = 0;
+  w.__applyWatching(3, 'sig-b');
+  await settle();
+  out.watchSamePoll = watchCalls();
+  watching = { success: true, count: 1, html: watchRow('NFL 10', 'Fox 9') };
+  w.__applyWatching(1, 'sig-c');
+  await settle();
+  out.watchChangedPoll = { calls: watchCalls(), rows: pop().rows.map((r) => r.href) };
+  // Closed and opened again on the same plays inside the minute: the last read, no new one.
+  click(d.querySelector('main'));
+  calls.length = 0;
+  click(deskChip('watch'));
+  out.watchReopen = { calls: watchCalls(), rows: pop().rows.length };
+  // A read again while it is open that fails drops the old rows rather than leave them as now.
+  fetchOk = false;
+  w.__applyWatching(2, 'sig-e');
+  await settle();
+  out.watchFailedOpen = { error: panel.textContent.includes('Could not read who is watching: boom'),
+    rows: pop().rows.length, head: panel.querySelector('.pop-head').textContent.replace(/\s+/g, ' ').trim() };
+  fetchOk = true;
+  // A read that fails says so in the list.
+  click(d.querySelector('main'));
+  fetchOk = false;
+  w.__applyWatching(1, 'sig-d');
+  click(deskChip('watch'));
+  await settle();
+  out.watchFailed = panel.textContent.includes('Could not read who is watching: boom');
+  fetchOk = true;
+  // The output turned off, or the last play ended: the chip goes and its list with it.
+  w.__applyWatching(0, '');
+  out.watchEnded = { closed: panel.hidden, chips: chips('.chip-watch') };
 
   // ---------- The box's numbers ----------
   w.__applyStats(STATS(88));
