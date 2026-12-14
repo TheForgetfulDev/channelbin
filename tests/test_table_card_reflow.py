@@ -187,10 +187,10 @@ class LabelledCellTests(unittest.TestCase):
         html = self.client.get(f'/channels/{self.channel_id}').get_data(as_text=True)
         tables = _card_tables(html)
         self.assertEqual(
-            2, len(tables),
+            3, len(tables),
             'The seeded channel has one test, no recording observations and one EPG source, '
-            'so the Guide source table and one of the two history tables should render as '
-            '.tbl-cards')
+            'so the Guide source table, the carriers table and one of the two history tables '
+            'should render as .tbl-cards')
         for table in tables:
             self._assert_labelled('/channels/<id>', table)
 

@@ -75,7 +75,7 @@ from sqlalchemy.orm import aliased
 
 from . import db, health_bands
 from .channel_groups import guide_scope_channel_ids, guide_scope_group_member_ids
-from .duplicate_streams import effective_health, in_any_group_expr  # noqa: F401 - re-exported: the search's callers read them here
+from .duplicate_streams import effective_health, in_any_group_expr, stream_key  # noqa: F401 - re-exported: the search's callers read them here
 from .database import (Account, AccountSyncLog, Channel, ChannelGroup,
                        ChannelGroupMember, ChannelReplacement, EPGEntry, Tag,
                        SYNC_LOG_IMPORTED, SYNC_LOG_SKIPPED)
@@ -825,8 +825,14 @@ STANDING_OPTIONS = (
     # On by default since dev/changelog/1458: a duplicate hidden by default is a channel the
     # page answers "no such channel" for, to the person looking for it. Hiding them is one
     # untick away, and the count line says how many that took out.
+    #
+    # The airing grain only (dev/changelog/2030). A channel-grain row is a provider channel,
+    # so there is no copy to show or hide there (`lists_provider_channels()`); each account's
+    # copy still has a guide of its own, which is what this option is about on this grain.
+    # A stored or bookmarked channel search that still names the key parses and the key does
+    # nothing, as any out-of-grain option does.
     StandingOption('showdup', 'Show duplicates', True, cluster=True,
-                   noun='duplicates', hides_when_on=False),
+                   grain=GRAIN_AIRINGS, noun='duplicates', hides_when_on=False),
     StandingOption('shownotnorm', 'Show "not normalized" URLs', False,
                    noun='not normalized', hides_when_on=False),
     StandingOption('shownoepg', 'Show channels with no EPG data', True,
@@ -2690,25 +2696,100 @@ def _any_value_predicate(dim_key: str, values, ctx: 'SearchContext', grain: str,
 
 def _folds_url_duplicates_only(state, ctx: 'SearchContext') -> bool:
     """Does this search keep provider-keyed duplicates on screen while "Show duplicates" is
-    off. Two places do, and both because the copies are not interchangeable there
-    (DESIGN-account-providers.md §8.4, §8.5):
+    off. The airing grain does, because the copies are not interchangeable there
+    (DESIGN-account-providers.md §8.4): they come from different accounts with different
+    guides and the point is to search every guide. Two rows with the same URL are the same
+    row everywhere, so those still fold. The channel grain has no such option
+    (`lists_provider_channels()`)."""
+    return state is not None and state.grain == GRAIN_AIRINGS
 
-    * the airing grain, where the copies come from different accounts with different guides
-      and the point is to search every guide;
-    * a group's `+ Add channels`, but only while `recording.use_stream_copies` is off. With
-      it on a member brings its copies on other accounts by itself
-      (DESIGN-provider-streams.md 8.3, dev/changelog/1891), so there is no backup left to
-      add and the picker folds them as every channel search does. With it off the unfolded
-      copy is the only way to have the backup, and a copy the list folded away is a backup
-      nobody adds.
 
-    Two rows with the same URL are the same row everywhere, so those still fold."""
-    if state is None:
+def lists_provider_channels(state, ctx: 'SearchContext') -> bool:
+    """Is a row of this search a provider channel: one row per stream, however many accounts
+    carry it (DESIGN-provider-lineups.md 7.1, dev/changelog/2030). Every channel-grain search
+    but one.
+
+    The one: a group's `+ Add channels` while `recording.use_stream_copies` is off. A group
+    member is still one account's row, and with that setting off a member does not bring its
+    copies on other accounts (DESIGN-provider-streams.md 8.3), so the row of another account
+    is the only way to add the backup. That search lists every row, a same-URL copy
+    included: leaving one out whatever was typed is the search answering "no such channel"
+    for a row that exists (dev/changelog/1435).
+    """
+    if state is None or state.grain != GRAIN_CHANNELS:
         return False
-    if state.grain == GRAIN_AIRINGS:
+    if state.add_to_group is None:
         return True
     from .recording_copies import enabled
-    return state.add_to_group is not None and not enabled(ctx.cfg)
+    return enabled(ctx.cfg)
+
+
+def folds_duplicates(state) -> bool:
+    """Is "Show duplicates" hiding copies in this search. Never on the channel grain, where
+    the option does not exist; read here so no caller tests the key against a grain that has
+    no such key and gets "applied" for its absence."""
+    return (state is not None and _in_grain(STANDING_BY_KEY['showdup'], state.grain)
+            and standing_applied(state.standing, 'showdup'))
+
+
+#: The standing options whose answer for a provider channel is its lead carrier's own. Hidden:
+#: the fold's keep order puts a visible copy first (duplicate_streams.keep_order()), so the
+#: lead is hidden only when every carrier is.
+_LEAD_EXACT_STANDING = frozenset({'showhidden'})
+
+
+def _lead_answers(state, ctx: 'SearchContext', narrowing) -> bool:
+    """Can this search be answered from the lead carriers alone: nothing narrows it, and every
+    standing option taking rows out gives a channel the answer its lead carrier has.
+
+    The unfiltered page is the case. Asked the general way it reads every carrier to find
+    which channels have one that passes: measured on a copy of the production channel table
+    (330,651 rows, 182,434 streams), 184 ms for the first page against 39 ms from the leads
+    (dev/changelog/2030). `shownotnorm` joins the set unless only some accounts normalize:
+    copies share a URL, or a provider id only a normalizable URL has.
+    """
+    if narrowing:
+        return False
+    exact = set(_LEAD_EXACT_STANDING)
+    if not 0 < len(ctx.normalizing_account_ids) < len(ctx.accounts_by_id):
+        exact.add('shownotnorm')
+    return all(s.key in exact for s in active_standing(state))
+
+
+def _is_lead():
+    """This row is its provider channel's lead carrier: the copy the fold keeps
+    (ProviderChannel.lead_channel_id names the same row), or a row that is its stream's only
+    one. One per stream."""
+    return Channel.is_duplicate_loser.is_(False)
+
+
+def channel_row_filters(state, ctx: 'SearchContext', narrowing: list, kept: list) -> list:
+    """What the channel grain's row query is filtered by.
+
+    A provider channel is in the results when ONE of its carriers passes the whole search,
+    text and filters and standing options together, and its row is its lead carrier's. So
+    another account's name or category for a stream finds the stream, and the row keeps the
+    channel's own name (DESIGN-provider-lineups.md 7.1).
+
+    The carriers that pass are read first and the leads looked up from them, as
+    `_kept_in_results` reads kept copies: `correlate(None)` because the subquery asks about
+    other rows of `channels` than the one being tested. A row a sync inserted that the fold
+    has not reached yet names no provider channel and answers for itself.
+
+    Nothing is asked of the lead beyond being the lead, so the count line
+    (`_provider_channel_breakdown`) and the facets, which read the same carriers, cannot
+    disagree with the rows.
+    """
+    passing = list(narrowing) + list(kept)
+    if not lists_provider_channels(state, ctx):
+        return passing
+    if _lead_answers(state, ctx, narrowing):
+        return [_is_lead(), *passing]
+    carriers = (select(Channel.provider_channel_id)
+                .where(Channel.provider_channel_id.isnot(None), *passing).correlate(None))
+    return [_is_lead(),
+            or_(Channel.provider_channel_id.in_(carriers),
+                and_(Channel.provider_channel_id.is_(None), *passing))]
 
 
 def _provider_keyed(ctx: 'SearchContext'):
@@ -2815,15 +2896,31 @@ def _standing_reject(key: str, ctx: 'SearchContext', row_preds=(), state=None):
             return db.false()
         gates = _group_row_filters(state, ctx)
         if len(gates) == 1:
-            return and_(Channel.in_guide.is_(False),  # guide-flag-read-ok: the via-group facet is "no own row AND a member"
-                        Channel.id.in_(ctx.group_member_channel_ids))
-        member_of = (select(ChannelGroupMember.channel_id)
-                     .select_from(ChannelGroupMember)
-                     .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-                     .where(ChannelGroupMember.channel_id == Channel.id, *gates)
-                     .correlate(Channel))
-        return and_(Channel.in_guide.is_(False),  # guide-flag-read-ok: the via-group facet, gated per group
-                    Channel.id.in_(ctx.group_member_channel_ids), member_of.exists())
+            folded = and_(Channel.in_guide.is_(False),  # guide-flag-read-ok: the via-group facet is "no own row AND a member"
+                          Channel.id.in_(ctx.group_member_channel_ids))
+        else:
+            member_of = (select(ChannelGroupMember.channel_id)
+                         .select_from(ChannelGroupMember)
+                         .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
+                         .where(ChannelGroupMember.channel_id == Channel.id, *gates)
+                         .correlate(Channel))
+            folded = and_(Channel.in_guide.is_(False),  # guide-flag-read-ok: the via-group facet, gated per group
+                          Channel.id.in_(ctx.group_member_channel_ids), member_of.exists())
+        if not lists_provider_channels(state, ctx):
+            return folded
+        # Where a row is a provider channel the fold is the channel's: its group's row
+        # stands for it when its LEAD carrier is the folded member, whichever account's row
+        # is being asked. Asked of each row for itself, another account's copy in no group
+        # would put the channel back beside its group's row, and the rows, the count line
+        # and the facets all read this one answer (dev/changelog/2030).
+        leads = (select(Channel.provider_channel_id)
+                 .where(Channel.provider_channel_id.isnot(None), _is_lead(), folded)
+                 .correlate(None))
+        # Both arms name the NULL case: `NULL IN (...)` is NULL, and this answer is negated
+        # by its callers, which would drop a row the fold has not reached yet.
+        return or_(and_(Channel.provider_channel_id.isnot(None),
+                        Channel.provider_channel_id.in_(leads)),
+                   and_(Channel.provider_channel_id.is_(None), folded))
     if key == 'showpast':
         # The `+` is a SQLite no-op prefix, and it is load-bearing. Written as
         # `EPGEntry.stop_time <= ctx.now` this negates to an indexable range that matches
@@ -3903,8 +4000,9 @@ def search_counts(state: SearchState, ctx: SearchContext) -> tuple:
 def matching_channels(state: SearchState, ctx: SearchContext | None = None) -> list:
     """Every channel a channel-grain search finds, as (id, name, account_id, last_seen_at) rows:
     the whole result with no paging, order, counts or facets, for a caller that keeps a list in
-    step with a search (app/dynamic_categories.py, dev/changelog/1869). The same narrowing and
-    standing predicates the page's rows are filtered by, in one statement. Group rows are a
+    step with a search (app/dynamic_categories.py, dev/changelog/1869). The page's own row
+    filters (`channel_row_filters()`), so a row is a provider channel's lead carrier, in one
+    statement. Group rows are a
     separate row kind and are not among them (matching_group_rows())."""
     if state.grain != GRAIN_CHANNELS:
         raise SearchStateError('only a channel search has channels to list')
@@ -3912,7 +4010,7 @@ def matching_channels(state: SearchState, ctx: SearchContext | None = None) -> l
     narrowing = text_predicates(state, ctx) + dimension_predicates(state, ctx)
     kept = standing_predicates(state, ctx, narrowing)
     return (db.session.query(Channel.id, Channel.name, Channel.account_id, Channel.last_seen_at)
-            .filter(*narrowing, *kept).all())
+            .filter(*channel_row_filters(state, ctx, narrowing, kept)).all())
 
 
 def matching_group_rows(state: SearchState, ctx: SearchContext | None = None) -> list:
@@ -4115,7 +4213,7 @@ def _search_channels(state: SearchState, ctx: SearchContext,
     else:
         hidden, channel_total, total, pages = None, None, None, None
 
-    query = Channel.query.filter(*narrowing, *kept)
+    query = Channel.query.filter(*channel_row_filters(state, ctx, narrowing, kept))
     order = list(SORTS[state.sort]())
     if state.sort_desc:
         order = [o.desc() for o in order]
@@ -4407,6 +4505,8 @@ def _standing_breakdown_compute(state: SearchState, ctx: SearchContext, narrowin
     number would be either a restatement or a lie.
     """
     airings = state.grain == GRAIN_AIRINGS
+    if lists_provider_channels(state, ctx):
+        return _provider_channel_breakdown(state, ctx, narrowing)
     counted = EPGEntry.id if airings else Channel.id
     channels = func.count(func.distinct(EPGEntry.channel_id))
     active = active_standing(state)
@@ -4439,6 +4539,41 @@ def _standing_breakdown_compute(state: SearchState, ctx: SearchContext, narrowin
     return {k: n for k, n in counts.items() if n and STANDING_BY_KEY[k].reported}, total, matched
 
 
+def _provider_channel_breakdown(state: SearchState, ctx: SearchContext, narrowing: list):
+    """`_standing_breakdown_compute` where a row is a provider channel: the same three values,
+    counted in channels.
+
+    A channel is visible when one carrier passing the text and filters is taken out by no
+    option, which is the row query's own rule (`channel_row_filters`). One that is not is
+    counted under the first option, in the CASE's order, that took out any of its carriers,
+    so the numbers still add up to the channels the text and filters find.
+
+    Grouped by stream in a subquery, then by bucket. With nothing narrowing and only options a
+    lead carrier answers for, the leads are counted directly (`_lead_answers`).
+    """
+    active = active_standing(state)
+    key = stream_key()
+    if not active:
+        total = (db.session.query(func.count(func.distinct(key)))
+                 .select_from(Channel).filter(*narrowing).scalar())
+        return {}, total or 0, None
+    ordered = [s for s in active if not s.reported] + [s for s in active if s.reported]
+    rank = case(*[(_standing_reject(s.key, ctx, (), state), n)
+                  for n, s in enumerate(ordered, start=1)], else_=0)
+    if _lead_answers(state, ctx, narrowing):
+        rows = (db.session.query(rank.label('bucket'), func.count(Channel.id))
+                .select_from(Channel).filter(_is_lead()).group_by('bucket').all())
+    else:
+        per_stream = (select(key.label('stream'), func.min(rank).label('bucket'))
+                      .select_from(Channel).where(*narrowing).group_by('stream').subquery())
+        rows = db.session.execute(
+            select(per_stream.c.bucket, func.count())
+            .group_by(per_stream.c.bucket)).all()
+    counts = {ordered[bucket - 1].key: n for bucket, n in rows if bucket}
+    total = sum(n for bucket, n in rows if not bucket)
+    return {k: n for k, n in counts.items() if n and STANDING_BY_KEY[k].reported}, total, None
+
+
 def cluster_is_folded(row, state: SearchState, ctx: 'SearchContext') -> bool:
     """Is this channel in a duplicate cluster this search hides copies of? The Python half of
     `_standing_reject('showdup')`, for rows already on the page.
@@ -4446,8 +4581,7 @@ def cluster_is_folded(row, state: SearchState, ctx: 'SearchContext') -> bool:
     A page can hold group rows too, and a group has no stream to duplicate. Asked by attribute
     rather than by isinstance so this keeps working for any row kind added later that is equally
     not a channel."""
-    if (not standing_applied(state.standing, 'showdup')
-            or getattr(row, 'duplicate_cluster_id', None) is None):
+    if not folds_duplicates(state) or getattr(row, 'duplicate_cluster_id', None) is None:
         return False
     return not (_folds_url_duplicates_only(state, ctx) and row.provider_stream_id is not None
                 and row.account_id in ctx.provider_account_ids)
@@ -4605,8 +4739,12 @@ def compute_facets(state: SearchState, ctx: SearchContext,
     # on channels: four separate passes cost 677 + 4609 + 4327 + 3908 = 13,521ms against
     # 2117ms for the one grouped scan (710 groups), which took ~11.4s off the rail request.
     filtered = {f.key for f in state.filters if f.values or f.ex}
+    # Not where a row is a provider channel: a channel is counted once per VALUE there, under
+    # each account and category any of its carriers has, and the shared scan sums one count
+    # down a cross product, which would count such a channel once per carrier.
     shared = tuple(d.key for d in wanted
-                   if d.key in _SCAN_DIMENSIONS and d.key not in filtered)
+                   if d.key in _SCAN_DIMENSIONS and d.key not in filtered
+                   and not lists_provider_channels(state, ctx))
 
     out = {}
     if shared:
@@ -4850,11 +4988,12 @@ def _facet_over(airings: bool, *cols):
     return query.select_from(Channel)
 
 
-def _group_facet_query(airings: bool, counted):
+def _group_facet_query(airings: bool, counted, by_stream: bool = False):
     """(group name, count) per group, driven from the membership table - see `_facet_counts`
     for why that end."""
     query = (db.session.query(ChannelGroup.name,
-                              func.count(counted if airings else func.distinct(Channel.id)))
+                              func.count(counted if airings or by_stream
+                                         else func.distinct(Channel.id)))
              .select_from(ChannelGroupMember)
              .join(Channel, Channel.id == ChannelGroupMember.channel_id))
     if airings:
@@ -4871,7 +5010,15 @@ def _facet_counts(dim: Dimension, state: SearchState, ctx: SearchContext,
     # What one facet counts, and where the count is taken from. Every value below describes
     # the CHANNEL either way (§1); the grain only changes whether a channel is counted once
     # or once per showing on it, which is what makes the counts add up to the list's total.
+    #
+    # Where a row is a provider channel the count is of streams with a carrier that passes
+    # and has the value: what picking the value lists (`channel_row_filters`). A stream two
+    # accounts file under two categories counts under both, so a dimension's counts can add
+    # up to more than the total.
     counted = EPGEntry.id if airings else Channel.id
+    by_stream = lists_provider_channels(state, ctx)
+    if by_stream:
+        counted = func.distinct(stream_key())
 
     def over(*cols):
         return (_unfolded_over if channels_first else _facet_over)(airings, *cols)
@@ -4959,7 +5106,7 @@ def _facet_counts(dim: Dimension, state: SearchState, ctx: SearchContext,
         # the other way round - `select_from(Channel).join(members)` - the planner scans
         # every channel and this facet costs 88ms instead of 1.4ms. The airing grain hangs
         # epg_entries off the same small end rather than reversing it.
-        rows = _group_facet_query(airings, counted).filter(*preds).group_by(
+        rows = _group_facet_query(airings, counted, by_stream).filter(*preds).group_by(
             ChannelGroup.name).all()
         counts = {name: n for name, n in rows}
         # "In any group at all" spans every membership a row has, so a channel in two groups
@@ -5159,7 +5306,7 @@ def _add_back_unfolded(out: dict, wanted: list, state: SearchState, ctx: SearchC
     dimension, and the scan's whole saving is that they do not. Each statement here reads only
     the foldable rows.
     """
-    if not standing_applied(state.standing, 'showdup'):
+    if not folds_duplicates(state):
         return
 
     def merge(key, counts):
@@ -5259,7 +5406,7 @@ def _collapsed_scan(dim_keys: tuple, state: SearchState, ctx: SearchContext, tex
     gates = []
     if standing_applied(state.standing, 'firstonly'):
         gates.append(_standing_reject('firstonly', ctx, scope))
-    if standing_applied(state.standing, 'showdup'):
+    if folds_duplicates(state):
         gates.append(_standing_reject('showdup', ctx, state=state))
     gated = (case((or_(*gates), 1), else_=0) if gates else literal(0)).label('gated')
     # The partition's times are only compared, never read, so they come back as the stored text

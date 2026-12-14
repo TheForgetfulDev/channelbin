@@ -40,8 +40,7 @@ from app.channel_search import (  # noqa: E402
     GRAIN_AIRINGS, GRAIN_CHANNELS, GROUP_ANY, OTHER_DUP_URL, OTHER_PROVIDER, DimensionFilter,
     SearchContext, SearchState, clear_standing_breakdown_cache, default_standing_for, search,
     search_counts, search_facets)
-from app.channel_search_rows import (  # noqa: E402
-    KEEP_REASON_HEALTH, KEEP_REASON_ID, KEEP_REASON_IN_FEED, build_rows)
+from app.channel_search_rows import build_rows  # noqa: E402
 from app.accounts import NORM_DISABLED, NORM_MPEGTS  # noqa: E402
 from app.database import (  # noqa: E402
     Account, Channel, ChannelGroupMember, EPGEntry, Tag, TagPattern)
@@ -171,7 +170,9 @@ class UnlinkedIsUnchangedTests(_Case):
         self.channel(self.direct, 1, host='shared.example', name='folded')
         self.fold()
         self.assertEqual(self.names(), ['kept'])
-        self.assertEqual(self.names(standing=only_hiding()), ['folded', 'kept'])
+        # A row is a provider channel, with or without the key that used to show copies.
+        self.assertEqual(self.names(standing=only_hiding()), ['kept'])
+        self.assertEqual(self.names(q='folded'), ['kept'])
 
 
 class ProviderKeyTests(_Case):
@@ -242,20 +243,25 @@ class ProviderKeyTests(_Case):
         self.assertEqual(self.clustered(), [])
         self.assertEqual(self.losers(), [])
 
-    def test_the_row_says_what_made_it_a_duplicate(self):
-        """§8.2: the badge names the key, so the payload has to carry it."""
+    def test_the_row_carries_every_row_of_its_stream(self):
+        """Either key makes rows one stream, and the row lists them (dev/changelog/2030)."""
         self.link(self.curated, self.direct)
         url_a = self.channel(self.other, 9, host='shared.example', name='url a')
-        self.channel(self.other, 9, host='shared.example', name='url b')
+        url_b = self.channel(self.other, 9, host='shared.example', name='url b')
         self.fold()
         state = SearchState(standing=only_hiding(), facets=())
         ctx = SearchContext.build()
         rows = {r['name']: r for r in build_rows(search(state, ctx), state, ctx)}
-        self.assertEqual(rows['direct Freeform']['dup']['key'],
-                         {'kind': 'provider', 'stream_id': '4471', 'provider': 'skyline'})
-        self.assertEqual(rows['direct Freeform']['dup']['kept_id'], self.cur.id)
-        self.assertEqual(rows['url b']['dup']['key'], {'kind': 'url'})
-        self.assertEqual(rows['url b']['dup']['kept_id'], url_a.id)
+        self.assertNotIn('direct Freeform', rows)
+        self.assertNotIn('url b', rows)
+        self.assertEqual([c['id'] for c in rows['curated Freeform']['stream']['carriers']],
+                         [self.cur.id, self.dir.id])
+        self.assertEqual([c['account']['name'] for c in rows['curated Freeform']['stream']['carriers']],
+                         ['skyline-curated', 'skyline-direct'])
+        self.assertEqual([c['id'] for c in rows['url a']['stream']['carriers']],
+                         [url_a.id, url_b.id])
+        self.assertEqual([c['id'] for c in rows['harbor 4471']['stream']['carriers']],
+                         [self.oth.id])
 
     def test_the_channel_page_names_the_key_and_lists_the_other_copy(self):
         self.link(self.curated, self.direct)
@@ -270,9 +276,9 @@ class ProviderKeyTests(_Case):
             f = DimensionFilter('other', () if ex else (value,), (value,) if ex else ())
             return self.names(standing=only_hiding(), filters=(f,))
 
-        self.assertEqual(filtered(OTHER_PROVIDER), ['curated Freeform', 'direct Freeform'])
+        self.assertEqual(filtered(OTHER_PROVIDER), ['curated Freeform'])
         self.assertEqual(filtered(OTHER_PROVIDER, ex=True), ['harbor 4471'])
-        self.assertEqual(filtered(OTHER_DUP_URL), ['curated Freeform', 'direct Freeform'])
+        self.assertEqual(filtered(OTHER_DUP_URL), ['curated Freeform'])
 
     def test_deleting_the_account_that_held_the_kept_copy_unfolds_the_other(self):
         """The stored answer must not outlive the row it points at: the copy on the
@@ -304,13 +310,15 @@ class FeedRungTests(_Case):
         self.assertEqual(self.losers(), ['dropped copy'])
         self.assertEqual(self.names(), ['live copy'])
 
-    def test_the_badge_says_the_feed_decided_it(self):
+    def test_the_row_says_which_copy_left_its_feed(self):
         self.fold()
         state = SearchState(standing=only_hiding(), facets=())
         ctx = SearchContext.build()
         rows = {r['name']: r for r in build_rows(search(state, ctx), state, ctx)}
-        self.assertEqual(rows['live copy']['dup']['kept_id'], self.live.id)
-        self.assertEqual(rows['live copy']['dup']['kept_reason'], KEEP_REASON_IN_FEED)
+        stream = rows['live copy']['stream']
+        self.assertEqual([(c['id'], c['missing']) for c in stream['carriers']],
+                         [(self.live.id, False), (self.gone.id, True)])
+        self.assertTrue(stream['carried'])
 
     def test_hidden_still_outranks_the_feed(self):
         """A hidden channel must never win a cluster, even against a copy that is gone -
@@ -390,18 +398,11 @@ class StoredAnswerStaysCurrentTests(_Case):
             db.session.commit()
             self.assertEqual(len(self.losers()), 1)
 
-    def test_the_kept_reason_follows_the_re_rank(self):
-        state = SearchState(standing=only_hiding(), facets=())
-
-        def reason():
-            ctx = SearchContext.build()
-            rows = {r['name']: r for r in build_rows(search(state, ctx), state, ctx)}
-            return rows['first']['dup']['kept_reason']
-
-        self.assertEqual(reason(), KEEP_REASON_ID)
+    def test_the_row_follows_the_re_rank(self):
+        self.assertEqual(self.names(), ['first'])
         self.second.health_score = 90.0
         db.session.commit()
-        self.assertEqual(reason(), KEEP_REASON_HEALTH)
+        self.assertEqual(self.names(), ['second'])
 
     def test_a_channel_in_no_cluster_costs_no_write(self):
         lone = self.channel(self.other, 99, name='lone')
@@ -439,32 +440,22 @@ class WhereTheFoldIsOffTests(_Case):
         """A copy on another account is a backup the group already has, so the picker
         lists a stream once, as the channel search does."""
         self.assertEqual(self.names(add_to_group=self.group.id), ['provider kept', 'url kept'])
-        state = SearchState(standing=only_hiding('showdup'), facets=(),
-                            add_to_group=self.group.id)
-        result = search(state, SearchContext.build())
-        kept = sorted(r.name for r in result.rows if r.id in result.kept_ids)
-        self.assertEqual(kept, ['provider kept', 'url kept'])
 
-    def test_with_copies_turned_off_the_picker_shows_provider_copies_and_folds_url_copies(self):
-        """Then the unfolded copy is the only way to have the backup."""
+    def test_with_copies_turned_off_the_picker_lists_every_row(self):
+        """Then the other account's row is the only way to have the backup. A same-URL copy
+        is listed too: left out whatever was typed, it would be a row the picker cannot find."""
         self.copies_off()
         self.assertEqual(self.names(add_to_group=self.group.id),
-                         ['provider copy', 'provider kept', 'url kept'])
+                         ['provider copy', 'provider kept', 'url copy', 'url kept'])
+        self.assertEqual(self.names(add_to_group=self.group.id, q='url copy'), ['url copy'])
 
-    def test_the_picker_calls_no_provider_copy_the_kept_one(self):
-        """Nothing was folded away from that cluster there, so KEPT would be a claim about
-        a choice the list did not make."""
+    def test_the_pickers_count_and_facets_follow_its_rows(self):
         self.copies_off()
-        state = SearchState(standing=only_hiding('showdup'), facets=(),
-                            add_to_group=self.group.id)
+        state = SearchState(standing=only_hiding(), add_to_group=self.group.id)
         result = search(state, SearchContext.build())
-        kept = sorted(r.name for r in result.rows if r.id in result.kept_ids)
-        self.assertEqual(kept, ['url kept'])
-
-        plain = SearchState(standing=only_hiding('showdup'), facets=())
-        result = search(plain, SearchContext.build())
-        kept = sorted(r.name for r in result.rows if r.id in result.kept_ids)
-        self.assertEqual(kept, ['provider kept', 'url kept'])
+        self.assertEqual(result.channel_total, 4)
+        self.assertEqual(sum(result.facets['acct'].values()), 4)
+        self.assertEqual(result.kept_ids, frozenset())
 
     def test_the_airing_grain_searches_every_guide(self):
         state = SearchState(grain=GRAIN_AIRINGS, facets=(),
@@ -483,7 +474,8 @@ class WhereTheFoldIsOffTests(_Case):
     def test_the_picker_endpoint_carries_the_same_answer(self):
         self.assertEqual(self.picker_names(), ['provider kept', 'url kept'])
         self.copies_off()
-        self.assertEqual(self.picker_names(), ['provider copy', 'provider kept', 'url kept'])
+        self.assertEqual(self.picker_names(),
+                         ['provider copy', 'provider kept', 'url copy', 'url kept'])
 
 
 def _cat(*values):
@@ -510,9 +502,11 @@ class FoldFollowsTheResultsTests(_Case):
         kw.setdefault('facets', ())
         return search(SearchState(**kw), SearchContext.build())
 
-    def test_a_filter_that_removes_the_kept_copy_brings_the_other_back(self):
+    def test_a_filter_only_the_other_copy_passes_still_lists_the_channel(self):
+        """The reported bug was the channel appearing in neither. It is listed, once, as the
+        channel: a row is a provider channel (dev/changelog/2030)."""
         self.assertEqual(self.names(filters=_cat('NHL Package')),
-                         ['Hockey Night', 'US NHL Network'])
+                         ['Hockey Night', 'NHL Network'])
 
     def test_the_count_line_follows_the_rows(self):
         """"1 duplicates" beside a list that does not show the kept copy is the reported bug."""
@@ -520,43 +514,43 @@ class FoldFollowsTheResultsTests(_Case):
         self.assertEqual(result.total, 2)
         self.assertEqual(result.standing_hidden, {})
 
-    def test_with_the_kept_copy_out_every_other_copy_shows(self):
-        """None of them was the one chosen, so none of them folds into another."""
+    def test_two_copies_passing_a_filter_the_kept_copy_fails_are_one_row(self):
+        """Both carry the stream, and the stream is one channel."""
         self.channel(self.other, 1, host='shared.example', name='Third copy',
                      category_name='NHL Package')
         self.fold()
         result = self.result(filters=_cat('NHL Package'))
-        self.assertEqual(sorted(r.name for r in result.rows),
-                         ['Hockey Night', 'Third copy', 'US NHL Network'])
+        self.assertEqual(sorted(r.name for r in result.rows), ['Hockey Night', 'NHL Network'])
+        self.assertEqual(result.total, 2)
         self.assertEqual(result.standing_hidden, {})
 
     def test_the_kept_copy_in_the_results_still_folds_the_other(self):
         result = self.result()
         self.assertEqual(sorted(r.name for r in result.rows), ['Hockey Night', 'NHL Network'])
-        self.assertEqual(result.standing_hidden, {'showdup': 1})
+        self.assertEqual(result.standing_hidden, {})
 
     def test_a_filter_both_copies_pass_still_folds(self):
         self.copy.category_name = 'TV Guide'
         db.session.commit()
         self.assertEqual(self.names(filters=_cat('TV Guide')), ['NHL Network'])
 
-    def test_an_account_filter_that_removes_the_kept_copy_brings_the_other_back(self):
+    def test_an_account_filter_only_the_other_copy_passes_still_lists_the_channel(self):
         self.link(self.curated, self.direct)
         self.channel(self.curated, 7, name='Curated copy', in_guide=True)
         self.channel(self.direct, 7, name='Direct copy')
         self.fold()
         by_account = (DimensionFilter('acct', (str(self.direct.id),)),)
-        self.assertEqual(self.names(filters=by_account), ['Direct copy'])
+        self.assertEqual(self.names(filters=by_account), ['Curated copy'])
 
-    def test_typed_text_that_misses_the_kept_copy_brings_the_other_back(self):
+    def test_typed_text_only_the_other_copy_matches_still_finds_the_channel(self):
         """Names differ on most hidden copies on the production database, so a search for one
         found nothing and reported a duplicate of something it did not show."""
-        self.assertEqual(self.names(q='"US NHL"'), ['US NHL Network'])
+        self.assertEqual(self.names(q='"US NHL"'), ['NHL Network'])
 
     def test_typed_text_matching_both_copies_still_folds(self):
         result = self.result(q='Network')
         self.assertEqual([r.name for r in result.rows], ['NHL Network'])
-        self.assertEqual(result.standing_hidden, {'showdup': 1})
+        self.assertEqual(result.standing_hidden, {})
 
     def test_which_copy_is_kept_does_not_move(self):
         self.names(filters=_cat('NHL Package'))
@@ -564,18 +558,18 @@ class FoldFollowsTheResultsTests(_Case):
         result = self.result(filters=_cat('NHL Package'))
         self.assertEqual(result.kept_ids, frozenset())
 
-    def test_a_standing_option_that_removes_the_kept_copy_brings_the_other_back(self):
-        """"Show channels with no EPG data" off takes out a kept copy with no guide. Hiding its
-        duplicate as well, which has one, would lose the channel."""
+    def test_a_standing_option_only_the_other_copy_passes_still_lists_the_channel(self):
+        """The kept copy has no guide and the other has one. "Show channels with no EPG data"
+        off takes out a channel only when every row of it has none."""
         seed.make_epg_entry(self.copy, title='Hockey')
         db.session.commit()
-        names = self.names(standing=only_hiding('showdup', 'shownoepg'))
-        self.assertEqual(names, ['US NHL Network'])
+        names = self.names(standing=only_hiding('shownoepg'))
+        self.assertEqual(names, ['NHL Network'])
 
-    def test_not_normalized_takes_a_kept_copy_only_where_accounts_differ(self):
-        """One account normalizes and one does not, so the option can take the kept copy and leave
-        the other. Where both do, it takes the pair, which the unfiltered page relies on to skip
-        the check."""
+    def test_not_normalized_takes_a_channel_only_when_it_takes_every_row(self):
+        """One account normalizes and one does not, so the option takes the kept copy and leaves
+        the other, and the channel is still listed. Where both do, it takes the pair, which the
+        unfiltered page relies on to answer from the kept copies alone."""
         hiding = only_hiding('showdup', 'shownotnorm')
         normalizes = seed.make_account(name='normalizes', url_normalization=NORM_MPEGTS,
                                        last_sync_at=self.now)
@@ -589,7 +583,9 @@ class FoldFollowsTheResultsTests(_Case):
         kept.provider_stream_id = copy.provider_stream_id = None
         self.fold()
         self.assertEqual(self.losers().count('Raw copy'), 1)
-        self.assertIn('Raw copy', self.names(standing=hiding))
+        names = self.names(standing=hiding)
+        self.assertIn('Raw kept', names)
+        self.assertNotIn('Raw copy', names)
 
         Account.query.update({'url_normalization': NORM_MPEGTS})
         db.session.commit()
@@ -606,27 +602,20 @@ class FoldFollowsTheResultsTests(_Case):
         names = self.names(standing=only_hiding('showdup', 'showmembers'))
         self.assertEqual(names, ['Hockey Night'])
 
-    def test_show_duplicates_ticked_shows_every_copy_as_before(self):
-        self.assertEqual(self.names(standing=only_hiding()),
-                         ['Hockey Night', 'NHL Network', 'US NHL Network'])
+    def test_naming_show_duplicates_changes_nothing_on_this_grain(self):
+        self.assertEqual(self.names(standing=only_hiding()), ['Hockey Night', 'NHL Network'])
+        self.assertEqual(self.names(standing=only_hiding('showdup')),
+                         ['Hockey Night', 'NHL Network'])
 
-    def test_the_row_says_why_it_is_on_the_page(self):
-        """Principle 1: a copy the option would normally hide says why it is here. The kept copy
-        leads `others`, which is what the tooltip names."""
-        state = SearchState(standing=only_hiding('showdup'), facets=(), filters=_cat('NHL Package'))
+    def test_the_row_lists_the_category_that_found_it(self):
+        """Principle 1: a channel found through another row's category shows that category."""
+        state = SearchState(standing=only_hiding(), facets=(), filters=_cat('NHL Package'))
         ctx = SearchContext.build()
         rows = {r['name']: r for r in build_rows(search(state, ctx), state, ctx)}
-        dup = rows['US NHL Network']['dup']
-        self.assertTrue(dup['kept_absent'])
-        self.assertEqual(dup['others'][0]['id'], self.kept.id)
-        self.assertEqual(dup['kept_id'], self.kept.id)
-
-    def test_the_row_makes_no_such_claim_when_nothing_is_being_hidden(self):
-        state = SearchState(standing=only_hiding(), facets=())
-        ctx = SearchContext.build()
-        rows = {r['name']: r for r in build_rows(search(state, ctx), state, ctx)}
-        self.assertFalse(rows['US NHL Network']['dup']['kept_absent'])
-        self.assertFalse(rows['NHL Network']['dup']['kept_absent'])
+        stream = rows['NHL Network']['stream']
+        self.assertEqual(stream['categories'], ['TV Guide', 'NHL Package'])
+        self.assertEqual([o['name'] for o in stream['also']], ['US NHL Network'])
+        self.assertNotIn('dup', rows['NHL Network'])
 
     def test_the_row_makes_no_such_claim_for_a_provider_copy_left_unfolded(self):
         """The airing grain never hides these, so being there says nothing about the kept copy."""
@@ -933,11 +922,12 @@ class FacetsAgreeWithTheirFilterTests(_Case):
                 facets = search_facets(state, SearchContext.build())
                 self.assertEqual(facets[key][value], self.total_for(state, key, value))
 
-    def test_show_duplicates_ticked_adds_nothing_back(self):
-        """The counts are of every copy already, so adding the hidden ones back would double them."""
+    def test_a_stream_filed_under_two_categories_counts_under_both(self):
+        """Hockey and Linked are each one channel in two categories, so the category counts
+        add up to two more than the channels (dev/changelog/2030)."""
         facets = search_facets(SearchState(standing=only_hiding()), SearchContext.build())
-        self.assertEqual(sum(facets['cat'].values()), Channel.query.count())
-
+        streams = Channel.query.filter_by(is_duplicate_loser=False).count()
+        self.assertEqual(sum(facets['cat'].values()), streams + 2)
 
 if __name__ == '__main__':
     unittest.main()

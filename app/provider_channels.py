@@ -94,6 +94,21 @@ def carriers(provider_channel_id) -> list:
         .order_by(Channel.id.asc())).scalars())
 
 
+def with_other_carriers(channel_ids) -> list:
+    """These channel rows and every other row of the provider channels they carry, sorted:
+    what an answer a person gives about a channel is written to, while it is still stored on
+    each account's row (a hide from the search, dev/changelog/2030). A row that names no
+    provider channel yet stands for itself. Two queries per 900 ids."""
+    ids = sorted({int(c) for c in channel_ids if c is not None})
+    out = set(ids)
+    for chunk in chunked(ids, 900):
+        streams = select(Channel.provider_channel_id).where(
+            Channel.id.in_(chunk), Channel.provider_channel_id.isnot(None))
+        out.update(db.session.execute(
+            select(Channel.id).where(Channel.provider_channel_id.in_(streams))).scalars())
+    return sorted(out)
+
+
 # ---------------------------------------------------------------------------
 # Reading the fold's groups
 # ---------------------------------------------------------------------------

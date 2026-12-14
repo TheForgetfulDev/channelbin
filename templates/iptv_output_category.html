@@ -186,7 +186,6 @@
       </div>
       <p class="card-note">
         {%- if fills.found is not none %}The search finds {{ fills.found }} channel{{ '' if fills.found == 1 else 's' }} right now.
-        {%- if fills.copies %} It keeps one copy of each stream; <a href="{{ fills.copies_url }}">the copies are {{ fills.copies }} more</a>.{% endif %}
         {%- if fills.hidden %} <a href="{{ fills.hidden_url }}">{{ fills.hidden }} more {{ 'is a hidden channel' if fills.hidden == 1 else 'are hidden channels' }}</a>, which a category never holds.{% endif %}
         {% endif %}
         {%- if fills.refreshed %} Last run {{ fills.refreshed }}{{ ', ' ~ fills.trigger if fills.trigger else '' }}.{% endif %}</p>

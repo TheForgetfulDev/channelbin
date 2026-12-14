@@ -46,12 +46,12 @@ from app import channel_tester  # noqa: E402
 from app.database import (AccountSyncLog, Channel, ChannelGroup,  # noqa: E402
                           ChannelGroupMember, EPGEntry, OnDemandTestJob, Tag, TagPattern)
 from app.channel_search import (  # noqa: E402
-    DEFAULT_FIELDS, DEFAULT_SORT, DEFAULT_STANDING, GRAIN_AIRINGS, GROUP_ANY,
+    DEFAULT_FIELDS, DEFAULT_SORT, DEFAULT_STANDING, GRAIN_AIRINGS, GRAIN_CHANNELS, GROUP_ANY,
     HEALTH_VALUES, MAX_PAGE_SIZE, OTHER_DUP_URL, OTHER_GUIDE_OWN_ROW, OTHER_GUIDE_VIA_GROUP,
     OTHER_IN_GUIDE, OTHER_MONITORED, OTHER_NEW, OTHER_PROVIDER, OTHER_REMOVED, OTHER_REPLACED,
     OTHER_SOURCE_OVERRIDE, OTHER_UNLISTED, OTHER_VALUES,
     STANDING_OPTIONS, DimensionFilter, SearchContext, SearchState, SearchStateError,
-    search, standing_applied)
+    matching_channels, search, standing_applied, standing_options_for)
 from app.search_index import rebuild_search_indexes  # noqa: E402
 
 # The config the engine is handed, spelled out rather than read from the real config.yaml:
@@ -64,10 +64,14 @@ class _EngineTestCase(unittest.TestCase):
     """A temp app plus a small corpus exercising every dimension at once.
 
     The corpus is deliberately shaped like the real data rather than like a fixture: a
-    duplicate cluster sharing one stream URL, a channel whose only match is in a program
-    description, an untested channel, a provider-removed channel, and the `US| ESPN2 HD`
-    name shape that a word-based tokenizer would fail on.
+    channel whose only match is in a program description, an untested channel, a
+    provider-removed channel, and the `US| ESPN2 HD` name shape that a word-based tokenizer
+    would fail on. A class that sets `ONE_STREAM` gets three of the rows on one stream URL,
+    which makes them one provider channel (ProviderChannelRowTests).
     """
+
+    #: Put espn2 and the two Sky rows on one stream URL: one provider channel, three carriers.
+    ONE_STREAM = False
 
     def setUp(self):
         self.t = make_test_app()
@@ -102,16 +106,19 @@ class _EngineTestCase(unittest.TestCase):
         self.futbol = self._channel('FUTBOL Total', category_name='Sports',
                                     health_score=75.0, account=self.acct_b,
                                     url_normalizable=False)
+        # Its own address: the seed numbers streams per account, and one URL is one stream.
+        self.futbol.stream_url = 'http://beta.example.test/live/futbol'
 
-        # The duplicate cluster: three rows on one stream URL. espn2 is in_guide, so it wins
-        # the first rung of the keep-rule cascade; dup_high would win on health alone, which
-        # is what makes the cascade visible.
+        # Under ONE_STREAM, three rows on one stream URL. espn2 is in_guide, so it wins the
+        # first rung of the keep-rule cascade; dup_high would win on health alone, which is
+        # what makes the cascade visible.
         self.dup_high = self._channel('Sky Sports Action', category_name='Sports',
                                       health_score=99.0)
         self.dup_low = self._channel('Sky Sports Action HD', category_name='Sports',
                                      health_score=10.0)
-        for ch in (self.espn2, self.dup_high, self.dup_low):
-            ch.stream_url = 'http://example.test/live/shared'
+        if self.ONE_STREAM:
+            for ch in (self.espn2, self.dup_high, self.dup_low):
+                ch.stream_url = 'http://example.test/live/shared'
         duplicate_streams.recompute()
 
         # Provider-removed: last seen before the cutoff, on an account that has synced since.
@@ -497,8 +504,11 @@ class TextMatchingTests(_EngineTestCase):
         self.build_indexes()
         self.assertEqual(self.names(self.no_standing(q='Docs', fields=('cat',))),
                          ['A & E', 'Discovery Channel', 'Gone Fishing TV'])
-        self.assertEqual(self.names(self.no_standing(q='live/shared', fields=('url',))),
-                         ['Sky Sports Action', 'Sky Sports Action HD', 'US| ESPN2 HD'])
+        self.espn2.stream_url = 'http://example.test/live/odd-one-out'
+        db.session.commit()
+        self.build_indexes()
+        self.assertEqual(self.names(self.no_standing(q='live/odd-one', fields=('url',))),
+                         ['US| ESPN2 HD'])
 
     def test_stream_id_is_searchable_as_text(self):
         """stream_id is an INTEGER the user types as text, and it is the one field with no
@@ -726,8 +736,7 @@ class DimensionFilterTests(_EngineTestCase):
         # below is where that distinction is pinned down.
         self.assertEqual(self.filtered('other', [OTHER_IN_GUIDE]),
                          ['BBC World News', 'US| ESPN2 HD'])
-        self.assertEqual(self.filtered('other', [OTHER_DUP_URL]),
-                         ['Sky Sports Action', 'Sky Sports Action HD', 'US| ESPN2 HD'])
+        self.assertEqual(self.filtered('other', [OTHER_DUP_URL]), [])
         self.assertEqual(self.filtered('other', [OTHER_REMOVED]), ['Gone Fishing TV'])
 
     def test_removed_reads_the_configured_window(self):
@@ -1096,63 +1105,6 @@ class MonitoredFilterTests(_EngineTestCase):
 class StandingOptionTests(_EngineTestCase):
     """Preferences that survive every search - and are counted, never silently applied."""
 
-    def test_hide_duplicates_keeps_exactly_one_per_cluster(self):
-        state = SearchState(standing=only_hiding('showdup'), facets=())
-        kept = self.names(state)
-        self.assertIn('US| ESPN2 HD', kept)
-        self.assertNotIn('Sky Sports Action', kept)
-        self.assertNotIn('Sky Sports Action HD', kept)
-
-    def test_the_keep_rule_is_a_cascade_not_four_separate_rules(self):
-        """In guide, then in a channel group, then health, then lowest id - each rung only
-        gets a say when the one above it ties. dup_high has the best health by far and
-        still loses twice over, which is the whole point of a cascade.
-
-        The group rung was added by dev/changelog/759: with the auto-hide gone, the copy
-        the user deliberately put in a group is the one worth keeping, and before it that
-        copy could be hidden in favour of an untouched one."""
-        state = SearchState(standing=only_hiding('showdup'), facets=())
-        self.assertIn('US| ESPN2 HD', self.names(state))
-
-        self.espn2.in_guide = False
-        db.session.commit()
-        self.assertIn('US| ESPN2 HD', self.names(state))          # group rung decides
-
-        # Every membership goes, or health is never consulted for this cluster.
-        # Through the ORM, as the app's own removals go: the stored fold re-ranks a cluster
-        # when a membership it reads is flushed (app/duplicate_streams.py).
-        for member in ChannelGroupMember.query.filter_by(channel_id=self.espn2.id).all():
-            db.session.delete(member)
-        db.session.commit()
-        self.assertIn('Sky Sports Action', self.names(state))     # health rung decides
-
-        self.dup_high.health_score = self.espn2.health_score = self.dup_low.health_score
-        db.session.commit()
-        survivor = min((self.espn2, self.dup_high, self.dup_low), key=lambda c: c.id)
-        self.assertIn(survivor.name, self.names(state))           # id rung decides
-
-    def test_which_copy_survives_does_not_depend_on_what_was_typed(self):
-        """The cascade is computed over the whole channels table on purpose. Scoped to the
-        filtered set instead, searching for the loser's name would promote it to survivor
-        and the KEPT badge would move around as the user types.
-
-        The copy itself IS shown, since its kept copy is not in these results
-        (dev/docs/BUGS.md 2026-11-04). It is shown as a duplicate, not as the one kept."""
-        self.build_indexes()
-        state = SearchState(q='Sky Sports Action HD', standing=only_hiding('showdup'), facets=())
-        result = self.run_search(state)
-        self.assertEqual([r.name for r in result.rows], ['Sky Sports Action HD'])
-        self.assertEqual(result.kept_ids, frozenset())
-        db.session.expire_all()
-        self.assertFalse(self.espn2.is_duplicate_loser)
-        self.assertTrue(result.rows[0].is_duplicate_loser)
-
-    def test_kept_ids_only_mean_something_while_hide_duplicates_is_on(self):
-        with_dup = self.run_search(SearchState(standing=only_hiding('showdup'), facets=()))
-        self.assertEqual(with_dup.kept_ids, frozenset({self.espn2.id}))
-        without = self.run_search(SearchState(standing=only_hiding(), facets=()))
-        self.assertEqual(without.kept_ids, frozenset())
-
     def test_hide_unnormalizable_urls_only_applies_to_normalizing_accounts(self):
         """With normalization disabled on an account, "normalization left this URL alone"
         describes every one of its channels rather than a property worth hiding."""
@@ -1178,12 +1130,12 @@ class StandingOptionTests(_EngineTestCase):
         self.assertNotIn('BBC World News', kept)
 
     def test_the_breakdown_counts_what_each_option_took_out_and_adds_up(self):
-        """"412 duplicates hidden" has to mean 412 rows this search would give back by
-        turning the option off - a number the user cannot act on is worse than no number."""
-        state = SearchState(standing=only_hiding('showdup', 'showuntested'), facets=())
+        """"412 hidden" has to mean 412 rows this search would give back by turning the
+        option off - a number the user cannot act on is worse than no number."""
+        state = SearchState(standing=only_hiding('shownotnorm', 'showuntested'), facets=())
         result = self.run_search(state)
         everything = self.run_search(SearchState(standing=only_hiding(), facets=()))
-        self.assertEqual(result.standing_hidden, {'showdup': 2, 'showuntested': 1})
+        self.assertEqual(result.standing_hidden, {'shownotnorm': 1, 'showuntested': 1})
         self.assertEqual(result.total + sum(result.standing_hidden.values()),
                          everything.total)
 
@@ -1191,32 +1143,24 @@ class StandingOptionTests(_EngineTestCase):
         """The attribution CASE is ordered, so a row two options both hide is counted
         against the first in registry order. Counting it twice would make the numbers stop
         adding up to the total, which is worse than a slightly arbitrary attribution."""
-        self.dup_low.health_score = None          # now hidden by dup AND by untested
+        self.ae.health_score = None          # now hidden by notnorm AND by untested
         db.session.commit()
-        result = self.run_search(SearchState(standing=only_hiding('showdup', 'showuntested'),
-                                             facets=()))
+        result = self.run_search(SearchState(
+            standing=only_hiding('shownotnorm', 'showuntested'), facets=()))
         everything = self.run_search(SearchState(standing=only_hiding(), facets=()))
         self.assertEqual(sum(result.standing_hidden.values()) + result.total,
                          everything.total)
-        self.assertEqual(result.standing_hidden.get('showdup'), 2)
+        self.assertEqual(result.standing_hidden, {'shownotnorm': 1, 'showuntested': 1})
 
     def test_the_breakdown_is_scoped_to_the_current_search(self):
         self.build_indexes()
-        hiding = only_hiding('showdup')
-        here = self.run_search(SearchState(filters=(DimensionFilter('cat', ('Sports',)),),
+        hiding = only_hiding('showuntested')
+        here = self.run_search(SearchState(filters=(DimensionFilter('cat', ('News',)),),
                                            standing=hiding, facets=()))
-        self.assertEqual(here.standing_hidden, {'showdup': 2})
+        self.assertEqual(here.standing_hidden, {'showuntested': 1})
         elsewhere = self.run_search(SearchState(filters=(DimensionFilter('cat', ('Docs',)),),
                                                 standing=hiding, facets=()))
         self.assertEqual(elsewhere.standing_hidden, {})
-
-    def test_the_breakdown_does_not_count_a_copy_whose_kept_copy_is_not_in_the_search(self):
-        """Those two copies are on the page instead (dev/docs/BUGS.md 2026-11-04)."""
-        self.build_indexes()
-        result = self.run_search(SearchState(q='Sky', standing=only_hiding('showdup'),
-                                             facets=()))
-        self.assertEqual(result.standing_hidden, {})
-        self.assertEqual(result.total, 2)
 
     def test_no_active_options_reports_nothing_hidden(self):
         result = self.run_search(SearchState(standing=only_hiding(), facets=()))
@@ -1231,8 +1175,8 @@ class StandingOptionTests(_EngineTestCase):
         means it is not offered anywhere, so every surface built on this engine inherits the
         default and only the channel search itself can turn it off.
 
-        Duplicates left the list in dev/changelog/1458: a duplicate hidden by default was a
-        channel the page could not find for the person looking for it.
+        Duplicates left the list in dev/changelog/1458, and the option left this grain in
+        dev/changelog/2030: a row here is a provider channel, so there is no copy to hide.
 
         Asserted twice on purpose since the inversion (dev/changelog/778). The BEHAVIOR is
         the contract - these two remove rows from a link that says nothing about standing
@@ -1244,7 +1188,182 @@ class StandingOptionTests(_EngineTestCase):
              and not s.grain},
             {'showhidden', 'shownotnorm'})
         self.assertEqual(DEFAULT_STANDING,
-                         frozenset({'showdup', 'shownoepg', 'showuntested', 'showmembers'}))
+                         frozenset({'shownoepg', 'showuntested', 'showmembers'}))
+
+
+class ProviderChannelRowTests(_EngineTestCase):
+    """A row of the channel grain is a provider channel: one stream, however many rows carry
+    it (dev/changelog/2030, DESIGN-provider-lineups.md 7.1). espn2 and the two Sky rows are
+    one stream here, and espn2 is the copy the fold keeps."""
+
+    ONE_STREAM = True
+
+    def test_one_stream_is_one_row_and_it_is_the_lead_carriers(self):
+        names = self.names(self.no_standing())
+        self.assertIn('US| ESPN2 HD', names)
+        self.assertNotIn('Sky Sports Action', names)
+        self.assertNotIn('Sky Sports Action HD', names)
+        self.assertEqual(len(names), Channel.query.count() - 2)
+
+    def test_another_carriers_name_finds_the_channel(self):
+        """The index holds every account's name for a stream, so a search for one of the
+        others finds the channel, and the row is still the channel's own."""
+        self.build_indexes()
+        for q in ('Sky Sports Action HD', 'Sky'):
+            result = self.run_search(self.no_standing(q=q))
+            self.assertEqual([r.name for r in result.rows], ['US| ESPN2 HD'], q)
+            self.assertEqual(result.total, 1, q)
+
+    def test_the_like_path_finds_it_under_another_name_too(self):
+        self.assertEqual(self.names(self.no_standing(q='Sk')), ['US| ESPN2 HD'])
+
+    def test_a_filter_only_another_carrier_passes_still_lists_the_channel(self):
+        """One carrier has to pass the WHOLE search. dup_high is the only carrier in the
+        `great` band (99), so the band finds the channel through it."""
+        self.espn2.health_score = 60.0
+        db.session.commit()
+        great = self.names(self.no_standing(filters=(DimensionFilter('health', ('great',)),)))
+        self.assertIn('US| ESPN2 HD', great)
+
+    def test_text_and_filter_have_to_be_passed_by_the_same_carrier(self):
+        """dup_low matches the text and is not in the band; dup_high is in the band and does
+        not match the text. No one carrier passes both, so the channel is not listed."""
+        self.espn2.health_score = 60.0
+        db.session.commit()
+        self.build_indexes()
+        state = self.no_standing(q='Action HD',
+                                 filters=(DimensionFilter('health', ('great',)),))
+        self.assertEqual(self.names(state), [])
+
+    def test_the_total_and_the_pages_count_channels(self):
+        result = self.run_search(self.no_standing())
+        self.assertEqual(result.channel_total, Channel.query.count() - 2)
+        self.assertEqual(result.standing_hidden, {})
+
+    def test_a_channel_is_taken_out_only_when_every_carrier_is(self):
+        """dup_low alone never tested: the channel stays, and nothing is counted as hidden
+        for it. All three never tested: it goes, counted once."""
+        hiding = only_hiding('showuntested')
+        self.dup_low.health_score = None
+        db.session.commit()
+        one = self.run_search(SearchState(standing=hiding, facets=()))
+        self.assertIn('US| ESPN2 HD', [r.name for r in one.rows])
+        self.assertEqual(one.standing_hidden, {'showuntested': 1})      # BBC World News
+
+        self.espn2.health_score = self.dup_high.health_score = None
+        db.session.commit()
+        every = self.run_search(SearchState(standing=hiding, facets=()))
+        self.assertNotIn('US| ESPN2 HD', [r.name for r in every.rows])
+        self.assertEqual(every.standing_hidden, {'showuntested': 2})
+        everything = self.run_search(self.no_standing())
+        self.assertEqual(every.channel_total + 2, everything.channel_total)
+
+    def test_the_count_matches_the_rows_with_group_members_folded(self):
+        """espn2 leads, and is behind its group's row with the fold on. dup_high is in no
+        group, and the channel still stays behind the group's row: the fold is the
+        channel's. The count line and the facets say the same as the rows."""
+        self.espn2.in_guide = False
+        db.session.commit()
+        hiding = only_hiding('showmembers')
+        result = self.run_search(SearchState(standing=hiding))
+        channel_rows = [r for r in result.rows if isinstance(r, Channel)]
+        self.assertNotIn('US| ESPN2 HD', [r.name for r in channel_rows])
+        self.assertNotIn('Sky Sports Action', [r.name for r in channel_rows])
+        self.assertEqual(result.channel_total, len(channel_rows))
+        self.assertEqual(result.standing_hidden.get('showmembers'), 2)   # the channel, and BBC
+        self.assertEqual(result.facets['cat']['Sports'], 2)              # Deportes, FUTBOL
+
+    def test_the_default_page_and_its_count_agree_when_a_copy_is_hidden(self):
+        """The unfiltered page is answered from the lead carriers alone. A hidden copy does
+        not hide the channel, and the count line says nothing is hidden for it."""
+        self.dup_low.hidden = True
+        db.session.commit()
+        duplicate_streams.recompute()
+        db.session.commit()
+        result = self.run_search(SearchState(facets=()))
+        self.assertIn('US| ESPN2 HD', [r.name for r in result.rows])
+        self.assertEqual(result.total, len(result.rows))
+        self.assertNotIn('showhidden', result.standing_hidden)
+
+    def test_a_facet_counts_a_channel_once_under_each_value_it_has(self):
+        """Three carriers in Sports are one channel in Sports. Move one to another category
+        and the channel counts under both, so the counts add up to more than the total."""
+        state = SearchState(standing=only_hiding())
+        cats = self.run_search(state).facets['cat']
+        self.assertEqual(cats['Sports'], 3)          # the channel, ESPN Deportes, FUTBOL Total
+        self.dup_low.category_name = 'Sky'
+        db.session.commit()
+        result = self.run_search(state)
+        self.assertEqual(result.facets['cat']['Sports'], 3)
+        self.assertEqual(result.facets['cat']['Sky'], 1)
+        self.assertGreater(sum(result.facets['cat'].values()), result.channel_total)
+
+    def test_picking_a_category_only_another_carrier_has_lists_the_channel(self):
+        self.dup_low.category_name = 'Sky'
+        db.session.commit()
+        self.assertEqual(self.names(self.no_standing(
+            filters=(DimensionFilter('cat', ('Sky',)),))), ['US| ESPN2 HD'])
+
+    def test_the_account_facet_counts_the_channel_under_every_account_that_carries_it(self):
+        self.dup_low.account_id = self.acct_b.id
+        self.dup_low.stream_id = 900
+        db.session.commit()
+        accts = self.run_search(SearchState(standing=only_hiding())).facets['acct']
+        streams = Channel.query.count() - 2
+        self.assertEqual(sum(accts.values()), streams + 1)
+        self.assertEqual(self.names(self.no_standing(
+            filters=(DimensionFilter('acct', (str(self.acct_b.id),)),))),
+            ['FUTBOL Total', 'US| ESPN2 HD'])
+
+    def test_show_duplicates_is_not_an_option_here_and_naming_it_changes_nothing(self):
+        """A stored or bookmarked search that still names the key parses, and lists the same
+        rows as one that does not."""
+        self.assertNotIn('showdup', {s.key for s in standing_options_for(GRAIN_CHANNELS)})
+        named = SearchState.from_params(MultiDict(
+            [('standing', k) for k in sorted(only_hiding() | {'showdup'})]))
+        self.assertEqual(self.names(named), self.names(self.no_standing()))
+        self.assertEqual(self.run_search(named).standing_hidden, {})
+
+    def test_which_copy_leads_follows_the_keep_rule(self):
+        """In guide, then in a channel group, then health, then lowest id."""
+        state = self.no_standing()
+        self.assertIn('US| ESPN2 HD', self.names(state))
+        self.espn2.in_guide = False
+        db.session.commit()
+        self.assertIn('US| ESPN2 HD', self.names(state))          # group rung decides
+        for member in ChannelGroupMember.query.filter_by(channel_id=self.espn2.id).all():
+            db.session.delete(member)
+        db.session.commit()
+        names = self.names(state)
+        self.assertIn('Sky Sports Action', names)                 # health rung decides
+        self.assertNotIn('US| ESPN2 HD', names)
+
+    def test_a_row_the_fold_has_not_reached_is_listed_and_counted(self):
+        """A sync inserts a row a moment before the recompute gives it a provider channel."""
+        fresh = self._channel('Just Synced', category_name='News')
+        fresh.stream_url = 'http://example.test/live/just-synced'
+        db.session.commit()
+        self.assertIsNone(fresh.provider_channel_id)
+        self.build_indexes()
+        result = self.run_search(self.no_standing(q='Just Synced'))
+        self.assertEqual([r.name for r in result.rows], ['Just Synced'])
+        self.assertEqual(result.total, 1)
+        self.assertEqual(self.run_search(SearchState(standing=only_hiding())).facets['cat']['News'], 2)
+
+    def test_adding_to_a_group_lists_every_row_while_copies_are_off(self):
+        """A group member is one account's row, and with recording.use_stream_copies off
+        another row of the stream is the only way to add the backup."""
+        off = SearchContext.build({**TEST_CFG, 'recording': {'use_stream_copies': False}})
+        on = SearchContext.build({**TEST_CFG, 'recording': {'use_stream_copies': True}})
+        state = self.no_standing(add_to_group=self.group.id)
+        self.assertIn('Sky Sports Action HD', self.names(state, off))
+        self.assertEqual(self.run_search(state, off).channel_total, Channel.query.count())
+        self.assertNotIn('Sky Sports Action HD', self.names(state, on))
+
+    def test_matching_channels_is_the_pages_own_rows(self):
+        self.build_indexes()
+        found = matching_channels(self.no_standing(q='Sky'), self.context())
+        self.assertEqual([row.name for row in found], ['US| ESPN2 HD'])
 
 
 class SourceOverrideFilterTests(_EngineTestCase):
@@ -1300,8 +1419,9 @@ class FacetCountTests(_EngineTestCase):
     def test_standing_options_gate_the_counts(self):
         """A count that ignored the standing options would offer rows the list is hiding."""
         self.assertEqual(self.facets()['cat']['Sports'], 5)
-        with_dup = self.run_search(SearchState(standing=only_hiding('showdup'))).facets['cat']
-        self.assertEqual(with_dup['Sports'], 3)
+        tested = self.run_search(SearchState(standing=only_hiding('showuntested'))).facets['cat']
+        self.assertNotIn('News', tested)
+        self.assertEqual(tested['Sports'], 5)
 
     def test_fixed_vocabulary_dimensions_are_seeded_at_zero(self):
         """The rail's three-state control has to render a value the user can still exclude,
