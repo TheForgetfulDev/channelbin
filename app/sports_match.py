@@ -29,7 +29,7 @@ from datetime import datetime, time, timedelta
 from sqlalchemy import and_, or_
 
 from . import admission, channel_avoids, db, event_names, sports_skips, sports_words
-from .duplicate_streams import stream_key
+from .duplicate_streams import own_key, stream_key
 from .database import (
     Account, Channel, EPGEntry, SPORTS_AIRING_FIRST, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN,
     SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_KIND_GUIDE, SPORTS_MATCH_STRONG, SPORTS_MATCH_WEAK, SportsEvent, SportsLeague,
@@ -457,7 +457,7 @@ class Row:
     def voter(self) -> int:
         """What one vote on a start is: the provider stream, so a stream carried on four accounts of
         one provider votes once, as a game's counts count it (dev/changelog/1879, 1881)."""
-        return self.channel_id if self.stream is None else self.stream
+        return own_key(self.channel_id) if self.stream is None else self.stream
 
     @property
     def minutes(self) -> float:

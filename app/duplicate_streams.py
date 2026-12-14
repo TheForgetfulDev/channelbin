@@ -117,6 +117,19 @@ def missing_expr(cfg=None, joined: bool = False):
     return missing_channel_expr(_missing_days_cfg(cfg), joined=joined)
 
 
+def key_columns() -> tuple:
+    """(keyed, key_provider, key, key_own): the fold's key as SQL over `Channel` joined to
+    its `Account`, and its one spelling. Rows are one stream when all three of the last
+    values match. `keyed` says the row is keyed on (provider, stream id) and not on its URL.
+    A URL with no scheme is malformed or truncated, not a duplicate signal: `key_own` is the
+    row's own id there, so it never shares a partition."""
+    keyed = and_(Channel.provider_stream_id.isnot(None), Account.provider_id.isnot(None))
+    return (keyed,
+            case((keyed, Account.provider_id), else_=null()),
+            case((keyed, Channel.provider_stream_id), else_=Channel.stream_url),
+            case((Channel.stream_url.contains('://'), null()), else_=Channel.id))
+
+
 def _ranking_inputs(cfg, *where):
     """One row per channel carrying its key and everything the keep rule reads, as a
     subquery joined to its account.
@@ -125,15 +138,12 @@ def _ranking_inputs(cfg, *where):
     correlated expressions inside the window: on 201,057 channels the same recompute took
     3.4s with the account lookups inside the PARTITION BY and ORDER BY and 1.2s with them
     resolved first (dev/changelog/1172)."""
-    keyed = and_(Channel.provider_stream_id.isnot(None), Account.provider_id.isnot(None))
+    _keyed, key_provider, key, key_own = key_columns()
     stmt = select(
         Channel.id.label('id'),
-        # The key: (provider, stream id) for a channel on a provider, its URL otherwise.
-        case((keyed, Account.provider_id), else_=null()).label('key_provider'),
-        case((keyed, Channel.provider_stream_id), else_=Channel.stream_url).label('key'),
-        # A URL with no scheme is malformed or truncated, not a duplicate signal: it keys
-        # on its own id and so never shares a partition.
-        case((Channel.stream_url.contains('://'), null()), else_=Channel.id).label('key_own'),
+        key_provider.label('key_provider'),
+        key.label('key'),
+        key_own.label('key_own'),
         Channel.duplicate_cluster_id.label('cluster'),
         Channel.hidden.label('hidden'),
         missing_expr(cfg, joined=True).label('missing'),
@@ -189,16 +199,21 @@ def recompute(cfg=None) -> int:
     ).subquery()
     cluster = case((ranked.c.n > 1, ranked.c.first_id), else_=null())
     loser = case((and_(ranked.c.n > 1, ranked.c.rn > 1), True), else_=False)
-    result = db.session.execute(
+    changed = db.session.execute(
         update(Channel)
         .where(Channel.id == ranked.c.id,
                or_(Channel.duplicate_cluster_id.is_distinct_from(cluster),
                    Channel.is_duplicate_loser != loser))
-        .values(duplicate_cluster_id=cluster, is_duplicate_loser=loser),
-        execution_options={'synchronize_session': False})
-    if result.rowcount:
+        .values(duplicate_cluster_id=cluster, is_duplicate_loser=loser)
+        .returning(Channel.id),
+        execution_options={'synchronize_session': False}).scalars().all()
+    if changed:
         _queue_rescores(before)
-    return result.rowcount
+    # Every recompute, whether or not a cluster moved: a new row that shares its key with
+    # nobody changes no fold column and still needs its provider channel.
+    from . import provider_channels
+    provider_channels.assign(cfg, changed)
+    return len(changed)
 
 
 def _observed_streams() -> dict:
@@ -271,12 +286,22 @@ def rerank(channel_ids, cfg=None) -> int:
 
 
 def stream_key():
-    """Which stream a channel row is, as a SQL expression over `Channel`: its cluster, or the
-    channel itself when it shares its key with nobody. Two rows with one value are one provider
-    stream however many accounts carry it; rows of one name on one account with different
-    provider stream ids are different streams and get different values. The one spelling of
-    the unit a game's counts are taken in (dev/changelog/1879)."""
-    return func.coalesce(Channel.duplicate_cluster_id, Channel.id)
+    """Which stream a channel row is, as a SQL expression over `Channel`: the id of its
+    provider channel (app/provider_channels.py), which never changes. Two rows with one value
+    are one provider stream however many accounts carry it; rows of one name on one account
+    with different provider stream ids are different streams and get different values. The
+    one spelling of the unit a game's counts are taken in (dev/changelog/1879).
+
+    A row a sync inserted and the recompute has not reached yet names no provider channel;
+    it keys as `own_key()` of itself, a negative number no provider channel id can equal."""
+    return func.coalesce(Channel.provider_channel_id, -Channel.id)
+
+
+def own_key(channel_id) -> int:
+    """The stream key of a channel row that names no provider channel: a row the recompute
+    has not reached, or one that is gone. What a `{channel id: stream key}` lookup falls back
+    to, never the bare channel id, which is a number some provider channel also has."""
+    return -int(channel_id)
 
 
 def stream_keys(channel_ids) -> dict:
@@ -380,7 +405,7 @@ def playable_copies(channel, cfg=None) -> list:
 
 
 def playable_rows_by_stream(channels, cfg=None) -> dict:
-    """{cluster id: [rows]} for the clusters `channels` are in: every row of each that the
+    """{row_key(): [rows]} for the clusters `channels` are in: every row of each that the
     provider still lists, `channels`' own among them, best first as playable_copies() orders
     one. The batched form for a caller holding many rows at once (a group's members): one
     query per 500 clusters, none when no row is in a cluster."""
@@ -392,7 +417,7 @@ def playable_rows_by_stream(channels, cfg=None) -> dict:
                 select(Channel)
                 .where(Channel.duplicate_cluster_id.in_(chunk), ~missing_expr(cfg))
                 .order_by(effective_health().desc(), Channel.id.asc())).scalars():
-            out.setdefault(row.duplicate_cluster_id, []).append(row)
+            out.setdefault(row_key(row), []).append(row)
     return out
 
 
@@ -427,8 +452,8 @@ def usable_copies(channel, cfg=None, blocked=None, allowed=None) -> list:
 
 
 def row_key(channel):
-    """stream_key() for a loaded Channel row: its cluster, or its own id."""
-    return channel.duplicate_cluster_id or channel.id
+    """stream_key() for a loaded Channel row, or for a stand-in with no such column."""
+    return getattr(channel, 'provider_channel_id', None) or own_key(channel.id)
 
 
 def copies_by_independence(first, copies) -> list:
@@ -469,6 +494,9 @@ def _rerank_ids(session, ids, cfg=None) -> int:
         .where(Channel.id == ranked.c.id, Channel.is_duplicate_loser != loser)
         .values(is_duplicate_loser=loser),
         execution_options={'synchronize_session': False})
+    if result.rowcount:
+        from . import provider_channels
+        provider_channels.relead(touched.correlate(None))
     return result.rowcount
 
 

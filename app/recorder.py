@@ -4881,7 +4881,7 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
         return StartMove()
     cfg = load_config()
     old = rec.channel
-    from .duplicate_streams import playable_copies
+    from .duplicate_streams import playable_copies, row_key
     elsewhere = any(c.account_id != old.account_id for c in playable_copies(old, cfg))
     if not elsewhere:
         return StartMove()
@@ -4916,7 +4916,7 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
             RECORDING_MOVED_TO_COPY, detail,
             {'from_channel_id': old_id, 'from_account_id': account_id,
              'to_channel_id': ch.id, 'to_account_id': ch.account_id,
-             'stream_key': old.duplicate_cluster_id, 'why': why,
+             'stream_key': row_key(old), 'why': why,
              # False = a row the group brought in; None for a recording outside a group.
              'to_member': to_member},
             statuses=statuses)

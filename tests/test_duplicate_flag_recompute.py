@@ -195,10 +195,21 @@ class RecomputeStatementShapeTests(_Base):
         self._seed(n_dup_pairs=6, n_unique=8, n_stale_flags=4)
         with IOCounter(all_engines()) as c:
             _recompute_duplicate_stream_urls()
-        self.assertEqual(c.queries, 2, c.statements)
-        updates = [s for s in c.statements if s.strip().upper().startswith('UPDATE')]
+        fold = c.statements[:2]
+        self.assertIn('stream_observed', fold[0])
+        self.assertTrue(fold[1].strip().upper().startswith('UPDATE CHANNELS'), fold[1])
+        updates = [s for s in c.statements
+                   if s.strip().upper().startswith('UPDATE CHANNELS SET DUPLICATE_CLUSTER_ID')]
         self.assertEqual(len(updates), 1, c.statements)
-        self.assertIn('stream_observed', c.statements[0])
+        # Everything after the fold's own write is the provider channels being settled
+        # against it (app/provider_channels.py), whose own statement count is pinned in
+        # tests/test_provider_channels.py.
+        self.assertTrue(all('provider_channel' in s for s in c.statements[2:]), c.statements)
+        first = len(c.statements)
+        with IOCounter(all_engines()) as again:
+            _recompute_duplicate_stream_urls()
+        self.assertLessEqual(again.queries, 9, again.statements)
+        self.assertLess(again.queries, first)
 
     def test_recompute_leaves_nothing_dirty_in_the_session(self):
         """The flip lands in the transaction, not in pending ORM state - which is what lets

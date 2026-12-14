@@ -232,7 +232,7 @@ def progress(events, cfg: dict, now: datetime) -> dict:
     each (one query), and what carries each and works (game_check.summaries(), a fixed handful)."""
     from . import db
     from .database import TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, ChannelTest
-    from .duplicate_streams import stream_keys
+    from .duplicate_streams import own_key, stream_keys
     events = [e for e in events if e is not None]
     ids = [e.id for e in events]
     if not ids:
@@ -243,7 +243,7 @@ def progress(events, cfg: dict, now: datetime) -> dict:
     stream_of = stream_keys({cid for _e, cid in stamped})
     checked = {}
     for event_id, cid in stamped:
-        checked.setdefault(event_id, set()).add(stream_of.get(cid, cid))
+        checked.setdefault(event_id, set()).add(stream_of.get(cid, own_key(cid)))
     sums = gc.summaries(events, cfg, now)
     out = {}
     for e in events:

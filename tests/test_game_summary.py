@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_channel_test, make_epg_entry  # noqa: E402
+from tests.support.seed import one_stream  # noqa: E402
 
 from app import db, game_check, sports_match, sports_view  # noqa: E402
 from app.database import (  # noqa: E402
@@ -182,8 +183,7 @@ class ProviderStreamTests(SummaryCase):
     def copies(self, n):
         """`n` carriers that are one stream, as the duplicate fold stores it."""
         chans = [self.carrier() for _ in range(n)]
-        for ch in chans:
-            ch.duplicate_cluster_id = chans[0].id
+        one_stream(*chans)
         db.session.flush()
         return chans
 

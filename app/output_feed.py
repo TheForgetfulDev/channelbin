@@ -2381,7 +2381,7 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     one-copy cap (_copy_after_failure)."""
     from .channel_groups import member_eager_options
     from .database import Channel, ChannelGroup
-    from .duplicate_streams import narrow_copies, playable_rows_by_stream
+    from .duplicate_streams import narrow_copies, playable_rows_by_stream, row_key
     from .recording_copies import enabled
     from .test_lookup import latest_tests_by_channel
     if cfg is None:
@@ -2400,7 +2400,7 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     usable = {c.id for c in narrow_copies(
         list({r.id: r for rows in by_stream.values() for r in rows if r.id not in singles}.values()),
         blocked, allowed)}
-    copies_of = {ch.id: [r for r in by_stream.get(ch.duplicate_cluster_id, ()) if r.id in usable]
+    copies_of = {ch.id: [r for r in by_stream.get(row_key(ch), ()) if r.id in usable]
                  for ch in singles.values() if ch.duplicate_cluster_id is not None}
     single_standing = (_viewer_standing({c.account_id for c in singles.values()}
                                         | {c.account_id for rows in copies_of.values() for c in rows},
@@ -5679,11 +5679,13 @@ def _judge_departure(session: RelaySession, reason: str, detail: str) -> Optiona
     refusal the account gave while it still held the connection a failover had just closed is
     the account's (_opened_too_soon). Updates the play's own memory; reads nothing."""
     from .database import SCOPE_ACCOUNT
+    from .duplicate_streams import own_key
     from .stream_outcome import judge_departure
     if reason not in FEED_VERDICTS or session.channel_id is None:
         return None
     scope = SCOPE_ACCOUNT if _opened_too_soon(session, reason) else _departure_scope(reason, detail)
-    key = session.stream_key if session.stream_key is not None else session.channel_id
+    key = (session.stream_key if session.stream_key is not None
+           else own_key(session.channel_id))
     judged = judge_departure(session.dead_stream_keys, session.unconfirmed_left, key,
                              session.account_id, scope)
     return _Departure(key, scope, judged.stream_scope or scope, [], judged.confirmed,

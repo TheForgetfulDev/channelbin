@@ -276,6 +276,10 @@ def create_app(config_overrides=None, start_scheduler=True):
         # Migration 88's: the fold's ranking reads sync.channel_missing_after_days from the
         # cfg held here (dev/changelog/1172).
         duplicate_streams.backfill_fold(cfg)
+        # Migration 176's: a provider channel is written by the fold's recompute, which
+        # reads the same cfg (dev/changelog/2029).
+        from . import provider_channels
+        provider_channels.backfill(cfg)
         # Migration 98's: a default hide rule hides nothing until the one writer of
         # Channel.hidden runs, which is ORM code (dev/changelog/1276).
         from . import channel_hiding

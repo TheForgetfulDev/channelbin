@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry  # noqa: E402
+from tests.support.seed import one_stream  # noqa: E402
 
 from app import db, sports_match, sports_view  # noqa: E402
 from app.database import (  # noqa: E402
@@ -61,7 +62,7 @@ class _Case(unittest.TestCase):
         e1, e2, e3 = self.events
         a1c1 = make_channel(a1, name='PFL 1')
         a2c1 = make_channel(a2, name='PFL 1')
-        a1c1.duplicate_cluster_id = a2c1.duplicate_cluster_id = a1c1.id
+        one_stream(a1c1, a2c1)
         a1c2 = make_channel(a1, name='PFL: Gulls vs Bears 0')
         b1 = make_channel(dream, name='Dream PFL')
         hidden = make_channel(dream, name='Dream PFL hidden', hidden=True)

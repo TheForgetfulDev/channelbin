@@ -115,9 +115,9 @@ def _own_rank_key(ch, latest_by_channel, streak_threshold) -> tuple:
 
 
 def member_stream_key(ch):
-    """Which provider stream a member row is: duplicate_streams.row_key() for a row that may
-    be a test's stand-in with no such column."""
-    return getattr(ch, 'duplicate_cluster_id', None) or ch.id
+    """Which provider stream a member row is: duplicate_streams.row_key()."""
+    from .duplicate_streams import row_key
+    return row_key(ch)
 
 
 def stream_count(channels) -> int:

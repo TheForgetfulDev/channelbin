@@ -161,6 +161,9 @@ _BF_OUTPUT_ARRANGEMENT = 'm159.output_arrangement'
 _BF_OUTPUT_LOGIN_WATCHED = 'm165.output_login_watched'
 _BF_OUTPUT_SORTS = 'm166.output_sorts'
 _BF_LOGIN_HOME_ACCOUNT = 'm175.login_home_account'
+#: Discharged by provider_channels.backfill() from create_app(): a provider channel is
+#: written by the fold's recompute, which is ORM code and reads config (dev/changelog/2029).
+_BF_PROVIDER_CHANNELS = 'm176.provider_channels'
 
 
 def _register_backfill(conn, cur, name: str):
@@ -4695,6 +4698,47 @@ def _m175_carrier_attribution(conn, cur):
     conn.commit()
 
 
+def _m176_provider_channels(conn, cur):
+    """provider_channels and channels.provider_channel_id: one stored row per stream, with an
+    id that never changes (DESIGN-provider-lineups.md 3.2, dev/changelog/2029).
+
+    The obligation to give every channel row its provider channel is registered before the
+    ALTER and discharged by provider_channels.backfill() from create_app(), since the writer
+    is the fold's recompute. Until then a row's stream key is its own (duplicate_streams.
+    stream_key()), so a reader sees streams of one row each and nothing wrong.
+
+    Guarded throughout, so the step is re-runnable from the top."""
+    cur.executescript("""
+        CREATE TABLE IF NOT EXISTS provider_channels (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            provider_id INTEGER,
+            key_kind VARCHAR(8) NOT NULL,
+            stream_key TEXT,
+            merged_into_id INTEGER,
+            lead_channel_id INTEGER,
+            carried BOOLEAN NOT NULL DEFAULT 0,
+            first_seen_at DATETIME NOT NULL,
+            last_carried_at DATETIME
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_provider_channels_key
+            ON provider_channels (provider_id, stream_key) WHERE key_kind = 'id';
+        CREATE INDEX IF NOT EXISTS ix_provider_channels_lead
+            ON provider_channels (lead_channel_id);
+        CREATE INDEX IF NOT EXISTS ix_provider_channels_merged
+            ON provider_channels (merged_into_id) WHERE merged_into_id IS NOT NULL;
+    """)
+    conn.commit()
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(channels)').fetchall()}
+    if not cols:
+        return
+    if 'provider_channel_id' not in cols:
+        _register_backfill(conn, cur, _BF_PROVIDER_CHANNELS)
+        cur.execute('ALTER TABLE channels ADD COLUMN provider_channel_id INTEGER')
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_channels_provider_channel_id '
+                'ON channels (provider_channel_id)')
+    conn.commit()
+
+
 def _m163_channel_group_delete_at(conn, cur):
     """channel_groups.delete_at: when a person wants the group and its health check deleted
     (app/channel_groups.py::set_delete_at, dev/changelog/1839). No backfill and no obligation to
@@ -5785,6 +5829,8 @@ SCHEMA_MIGRATIONS = [
     (175, 'who carried it: logins rebuilt so an id is never reused, logins.home_account_id, the '
           'carrier on recording_segments, channel_tests, output_feed_play_stretches and '
           'channel_events, account_stat_login_days', _m175_carrier_attribution),
+    (176, 'provider_channels + channels.provider_channel_id: one stored row per stream',
+     _m176_provider_channels),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

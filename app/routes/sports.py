@@ -503,7 +503,7 @@ def league_auto_check(league_id):
     from ..channel_tester import health_check_profile_payload
     from ..config import load_config
     from ..database import Channel, HealthCheckProfile, SportsEvent, SportsFollow, SportsTeam
-    from ..duplicate_streams import stream_keys
+    from ..duplicate_streams import own_key, stream_keys
     from ..game_quality import SIDE_RECORD, Choice
     league = db.session.get(SportsLeague, league_id)
     if league is None:
@@ -547,7 +547,7 @@ def league_auto_check(league_id):
     for e in sorted(events, key=lambda ev: gc.game_start(ev) or now):
         firsts = {}
         for cid in sorted(carried.get(e.id, ())):
-            firsts.setdefault(stream_of.get(cid, cid), cid)
+            firsts.setdefault(stream_of.get(cid, own_key(cid)), cid)
         reps = sorted(firsts.values())
         prog = have.get(e.id, gac.Progress())
         start = gc.game_start(e)

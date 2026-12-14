@@ -642,7 +642,7 @@ def walk_note(found, event, now: datetime, one: str = 'game') -> str:
     (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM)."""
     from . import db
     from .database import ChannelGroupMember
-    from .duplicate_streams import stream_keys
+    from .duplicate_streams import own_key, stream_keys
     from .sports_match import carrying_channel_ids
     listed_rows, walked_rows = carrying_channel_ids(event.id, now), {c.id for c in found.channels}
     if not listed_rows:
@@ -650,7 +650,7 @@ def walk_note(found, event, now: datetime, one: str = 'game') -> str:
     stream_of = stream_keys(listed_rows | walked_rows)
 
     def streams(rows):
-        return {stream_of.get(cid, cid) for cid in rows}
+        return {stream_of.get(cid, own_key(cid)) for cid in rows}
     listed, walked = streams(listed_rows), streams(walked_rows)
     added, left = walked - listed, listed - walked
     if not added and not left:
@@ -658,11 +658,11 @@ def walk_note(found, event, now: datetime, one: str = 'game') -> str:
     grouped = added & streams(walked_rows & set(found.group_ids))
     # A stream left out is put down to Recording off only when every copy that lists the game is
     # a member with it off; anything less is named without a reason.
-    left_rows = {cid for cid in listed_rows if stream_of.get(cid, cid) in left}
+    left_rows = {cid for cid in listed_rows if stream_of.get(cid, own_key(cid)) in left}
     off_rows = {cid for (cid,) in db.session.query(ChannelGroupMember.channel_id).filter(
         ChannelGroupMember.channel_id.in_(sorted(left_rows)),
         ChannelGroupMember.recording_enabled.is_(False))} if left_rows else set()
-    off = {k for k in left if all(cid in off_rows for cid in left_rows if stream_of.get(cid, cid) == k)}
+    off = {k for k in left if all(cid in off_rows for cid in left_rows if stream_of.get(cid, own_key(cid)) == k)}
 
     def one_or_many(n, single, several):
         return single if n == 1 else several
@@ -806,7 +806,7 @@ def _screen(channels, at: datetime, now: datetime) -> List[Row]:
         name = names.get(a) or f'account {a}'
         why_account[a] = (unusable_reason(a, name) if a in unusable else blocked_reason(a, name, at=at)) or \
             f'{name} cannot be used right now'
-    from .duplicate_streams import stream_keys
+    from .duplicate_streams import own_key, stream_keys
     latest = latest_tests_by_channel([c.id for c in channels])
     streams = stream_keys(c.id for c in channels)
     out = []
@@ -815,7 +815,7 @@ def _screen(channels, at: datetime, now: datetime) -> List[Row]:
         recent = (t is not None and t.status == TEST_STATUS_COMPLETED
                   and (t.test_ended_at or t.test_started_at) >= now - RECENT_PASS)
         cand = Candidate(c.id, c.name, c.account_id, names.get(c.account_id) or f'account {c.account_id}', recent,
-                         stream_key=streams.get(c.id, c.id))
+                         stream_key=streams.get(c.id, own_key(c.id)))
         if not c.test_enabled:
             why = 'Health checks are off for this channel.'
         elif c.account_id in why_account:
@@ -1440,7 +1440,7 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     from .database import TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, Channel, SportsLeague
     from .game_quality import Choice, judge, load_window
     from .test_lookup import latest_tests_by_channel
-    from .duplicate_streams import stream_keys
+    from .duplicate_streams import own_key, stream_keys
     from .sports_match import carried_at_start, carrying_channels
     from .sports_times import SIDE_RECORD, Rules
     events = [e for e in events if e is not None]
@@ -1467,7 +1467,7 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     window = next((w for w in (load_window(ids, c, cfg) for c in choices.values()) if w is not None), None)
 
     def streams(pairs):
-        return {stream_of.get(c.id, c.id) for c, _t in pairs}
+        return {stream_of.get(c.id, own_key(c.id)) for c, _t in pairs}
     out = {}
     for e in events:
         mine = [channels[cid] for cid in sorted(carried.get(e.id, ())) if cid in channels]
@@ -1484,7 +1484,7 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
                             if verdict.key is not None and format_key(t) == verdict.key)
         passed_over = verdict.passed_ids
         kept = [(c, t) for c, t in works if c.id not in passed_over]
-        carrying = frozenset(stream_of.get(c.id, c.id) for c in mine)
+        carrying = frozenset(stream_of.get(c.id, own_key(c.id)) for c in mine)
         out[e.id] = Summary(
             carrying=len(carrying), works=len(working),
             failed=len(checked - working),

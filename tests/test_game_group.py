@@ -24,6 +24,7 @@ from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import (  # noqa: E402
     make_account, make_channel, make_group, make_guide_match, make_recording,
 )
+from tests.support.seed import one_stream  # noqa: E402
 
 from app import db  # noqa: E402
 from app.channel_groups import (  # noqa: E402
@@ -111,7 +112,7 @@ class GroupOfferTests(Case):
         stream and the league page counts the stream once, so the flow is told both numbers."""
         ev = self.game(self.league())
         a, b, c = self.channel(70), self.channel(60), self.channel(50)
-        b.duplicate_cluster_id = a.duplicate_cluster_id = a.id
+        one_stream(a, b)
         for ch in (a, b, c):
             make_guide_match(ev, ch, start=self.kickoff)
         db.session.commit()
