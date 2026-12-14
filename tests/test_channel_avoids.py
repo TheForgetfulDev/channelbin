@@ -580,6 +580,15 @@ class KeptOffListTests(Case):
         last = next(r for r in rows if r['kind'] == 'last')
         self.assertEqual((last['channel_ids'], last['channel']['name']), ([lone.id], 'WNYC'))
 
+    def test_the_copies_cell_names_a_copys_account_no_listed_row_is_on(self):
+        """dev/docs/BUGS.md 2026-12-14 08:16:23 AM: the Copies cell read "its copies on , Account
+        Two" when no listed row was on the copy's account."""
+        a, _b = self.rig.stream()
+        db.session.commit()
+        self.keep([a.id], channel_avoids.AVOID_LEAGUE)
+        (row,) = self.listed()
+        self.assertEqual(row['which'], 'This channel, and its copies on Account Two')
+
     def test_a_setting_changed_on_its_page_since_is_not_listed(self):
         from app.health_score import set_manual_adjustment
         ch = self.rig.channel('WNYC')

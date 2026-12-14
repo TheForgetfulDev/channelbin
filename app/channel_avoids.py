@@ -933,7 +933,9 @@ def standing_list(tz, h24: bool) -> list:
         for cluster, acct in db.session.execute(select(Channel.duplicate_cluster_id, Channel.account_id)
                                                 .where(Channel.duplicate_cluster_id.in_(chunk))).all():
             cluster_accounts.setdefault(cluster, set()).add(acct)
-    accounts = {a.id: a for a in Account.query.filter(Account.id.in_({c.account_id for c in chans.values()})).all()}
+    # Every account the Copies cell names too, not only the listed rows' own.
+    account_ids = {c.account_id for c in chans.values()}.union(*cluster_accounts.values())
+    accounts = {a.id: a for a in Account.query.filter(Account.id.in_(sorted(account_ids))).all()}
     names = {i: a.name for i, a in accounts.items()}
     games, leagues = _names(answers)
 

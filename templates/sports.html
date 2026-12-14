@@ -178,7 +178,7 @@
     answer, filtered by why and by what it keeps the channel off, each with its Undo. -#}
 <section class="card band-list" id="sp-kept" data-filter="{{ kept_filter | tojson | forceescape }}">
   <div class="card-head"><h2>{{ icon_tile('kept-off', 'red') }}Channels kept off{% if kept %} <span class="cnt">{{ kept | length }}</span>{% endif %}</h2></div>
-  <p class="card-note">What you answered with Remove on an event, or Move or Stop using on a play on your IPTV output. While one stands, ChannelBin takes none of those events from the channel, tries it last, or keeps it hidden.</p>
+  <p class="card-note side-note">What you answered with Remove on an event, or Move or Stop using on a play on your IPTV output. While one stands, ChannelBin takes none of those events from the channel, tries it last, or keeps it hidden.</p>
   {%- if kept %}
   <div class="toolbar list-bar">
     <div class="chips" id="kept-chips">
@@ -206,7 +206,7 @@
           <td>{{ r.kept_off }}</td>
           <td>{{ r.which }}</td>
           <td class="text-muted small">{{ r.set }}</td>
-          <td class="pc-menu c-actions"><button type="button" class="btn btn-sm" data-act="kept-undo">Undo</button></td>
+          <td class="pc-menu"><div class="c-actions"><button type="button" class="btn btn-sm" data-act="kept-undo">Undo</button></div></td>
         </tr>
       {%- endfor %}
       </tbody>
