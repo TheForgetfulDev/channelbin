@@ -459,6 +459,9 @@ class MissingDeleteRouteTests(unittest.TestCase):
         seed.make_epg_entry(ch)
         db.session.commit()
         ch_id = ch.id
+        # A listing is the provider channel's and goes with the last row of the stream
+        # (dev/changelog/2039); this row is its stream's only one.
+        stream = seed.stream_of(ch)
 
         resp = self._post(self.account.id)
         self.assertEqual(resp.status_code, 200)
@@ -469,7 +472,7 @@ class MissingDeleteRouteTests(unittest.TestCase):
         self.assertIsNone(db.session.get(Channel, ch_id))
         self.assertEqual(ChannelTest.query.filter_by(channel_id=ch_id).count(), 0)
         self.assertEqual(ChannelEvent.query.filter_by(channel_id=ch_id).count(), 0)
-        self.assertEqual(EPGEntry.query.filter_by(channel_id=ch_id).count(), 0)
+        self.assertEqual(EPGEntry.query.filter_by(provider_channel_id=stream).count(), 0)
 
     def test_terminal_recording_survives_with_channel_id_nulled(self):
         ch = _missing_channel(self.account, 1)

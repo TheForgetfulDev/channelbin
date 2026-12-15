@@ -399,7 +399,7 @@ class NascarScenarioTests(_LedgerCase):
                         want_counts=False, want_facets=False)
         self.assertTrue(result.rows)
         for e in result.rows:
-            with self.subTest(listing=(e.channel_id, e.start_time)):
+            with self.subTest(listing=(e.provider_channel_id, e.start_time)):
                 anchors = [m for m in rows if m.program_start_time == e.start_time
                            and m.title_key == title_key(e.title)]
                 self.assertEqual(len(anchors), 1)

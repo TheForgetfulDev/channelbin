@@ -51,7 +51,7 @@ from ..epg_sources import (MATCH_DISAGREE, MATCH_NEW, REFRESH_HOURS_CHOICES, com
                            directory_row_summary,
                            case_sensitive_matching,
                            accept_name_matches, account_reach, account_sources_view, filled_counts_by_accounts, place_stretches,
-                           stretch_channel_ids,
+                           stretch_channel_ids, first_sources_of_pcs,
                            accounts_reach, inline_day, reach_words,
                            add_url_source, borrowable_sources, clean_url_source_fields,
                            delete_sources_for_account, delete_url_source,
@@ -1073,18 +1073,17 @@ def _delete_account_and_jobs(account_id):
                        'account once that has finished.')
     owned_source_ids = [src.id for src in owned_sources]
     source_names = {src.id: src.name for src in owned_sources}
-    # Other accounts reading this account's sources, and their channels whose guide comes
-    # from one, read while the pointers still exist - the delete clears them
+    # Other accounts reading this account's sources, and the provider channels whose guide
+    # comes from one, read while the pointers still exist - the delete clears them
     # (DESIGN-epg-sources.md §9.5, dev/changelog/763). And the sources this account reads
     # from others, which are recounted once it has gone.
     readers = foreign_readers(owned_source_ids, account_id)
     guided_elsewhere = foreign_guided_channels(owned_source_ids, account_id)
-    # Other accounts' channels whose guide one of these sources continues: a source behind
-    # it may reach past the end once it is gone (epg_sources.place_stretches()).
-    mine = {cid for (cid,) in db.session.query(Channel.id).filter(
-        Channel.account_id == account_id)} if owned_source_ids else set()
-    filled_elsewhere = sorted({cid for sid in owned_source_ids
-                               for cid in stretch_channel_ids(sid)} - mine)
+    # The provider channels whose guide one of these sources continues: a source behind it
+    # may reach past the end once it is gone (epg_sources.place_stretches()). One that goes
+    # with this account is simply not there to place afterward.
+    filled_elsewhere = sorted({pid for sid in owned_source_ids
+                               for pid in stretch_channel_ids(sid)})
     read_elsewhere = [sid for (sid,) in db.session.query(EpgSourceSubscription.source_id)
                       .join(EpgSource, EpgSource.id == EpgSourceSubscription.source_id)
                       .filter(EpgSourceSubscription.account_id == account_id,
@@ -2268,8 +2267,7 @@ def delete_epg_source_api(account_id, source_id):
     resolve_source_alerts(source_id)
     recheck_soon(f'EPG source #{source_id} deleted')
     if readers:
-        outcome = dict(db.session.query(Channel.id, Channel.epg_source_id).filter(
-            Channel.id.in_(list(guided_elsewhere)))) if guided_elsewhere else {}
+        outcome = first_sources_of_pcs(guided_elsewhere)
         report_source_removed(source_id, name, f'by hand on "{_account.name}"', readers,
                               guided_elsewhere, outcome)
     if done is None:

@@ -1517,12 +1517,17 @@ _UNFINISHED_LOOKBACK = timedelta(hours=24)
 
 def recording_channel_ids(rec) -> list:
     """The channels a recording's listing can be on: its own, and every member of its group, since
-    a group's guide row comes from one member and the recording may be on another."""
+    a group's guide row comes from one member and the recording may be on another. Every account's
+    row of each: a listing is its provider channel's, and its guide match is stored on one row of
+    the stream, whichever was its lead when the matcher ran (dev/changelog/2039)."""
+    from .provider_channels import with_other_carriers
     ids = {rec.channel_id} if rec.channel_id else set()
+    if rec.source_channel_id:
+        ids.add(rec.source_channel_id)
     if rec.group_id:
         ids |= {i for (i,) in db.session.query(ChannelGroupMember.channel_id).filter(
             ChannelGroupMember.group_id == rec.group_id, ChannelGroupMember.channel_id.isnot(None))}
-    return sorted(ids)
+    return with_other_carriers(ids)
 
 
 def recording_matches(rec, rejected: bool = False) -> list:
@@ -1531,6 +1536,7 @@ def recording_matches(rec, rejected: bool = False) -> list:
     reword a title after the recording was set up; a channel lists one program at a time."""
     if rec.program_start_time is None:
         return []
+    from .provider_channels import with_other_carriers
     ids = recording_channel_ids(rec)
     if not ids:
         return []
@@ -1541,7 +1547,7 @@ def recording_matches(rec, rejected: bool = False) -> list:
     if rec.source_channel_id is not None and rec.source_channel_id in ids:
         # The listing it was made from first: a group of local stations lists one game on some
         # members and another on the rest at the same time (dev/changelog/1690).
-        own = q.filter(SportsMatch.channel_id == rec.source_channel_id).all()
+        own = q.filter(SportsMatch.channel_id.in_(with_other_carriers([rec.source_channel_id]))).all()
         if own:
             return own
     return q.filter(SportsMatch.channel_id.in_(ids)).all()

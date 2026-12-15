@@ -294,6 +294,10 @@ def create_app(config_overrides=None, start_scheduler=True):
         # (dev/changelog/2036).
         from . import output_feed
         output_feed.backfill_provider_channels()
+        # Migration 180's: each stream's copies of the guide fold into the one its provider
+        # channel keeps, by the resolver an import uses (dev/changelog/2039).
+        from . import epg_sources
+        epg_sources.backfill_provider_guides(cfg)
         # Migration 98's: a default hide rule hides nothing until the one writer of
         # Channel.hidden runs, which is ORM code (dev/changelog/1276).
         from . import channel_hiding
@@ -312,6 +316,8 @@ def create_app(config_overrides=None, start_scheduler=True):
         # (HealthRescorePending, dev/changelog/1883). After the fold's own backfill above.
         from .health_recompute import settle_stream_changes
         settle_stream_changes(cfg, resumed=True)
+        # A guide re-resolve a merge of provider channels left owed (dev/changelog/2039).
+        epg_sources.settle_owed_guides(epg_sources.case_sensitive_matching(cfg), resumed=True)
         _ensure_system_health_job()
         _retire_sports_file_names()
         _move_main_output_login()

@@ -252,7 +252,7 @@ class GroupProgramLookupTests(unittest.TestCase):
     def test_the_listing_is_found_on_a_sibling_member(self):
         entry = find_program_entry(self.rec)
         self.assertIsNotNone(entry)
-        self.assertEqual(entry.channel_id, self.scheduled_on.id)
+        self.assertEqual(entry.provider_channel_id, self.scheduled_on.provider_channel_id)
 
     def test_the_refresh_takes_it(self):
         refresh_from_guide(self.rec.id)
@@ -264,12 +264,12 @@ class GroupProgramLookupTests(unittest.TestCase):
         """Two members carrying the same airing must resolve the same way on every run,
         or the same recording gets a different synopsis depending on query order."""
         db.session.add(EPGEntry(
-            channel_id=self.serving.id, title='The Big Race', start_time=self.air,
+            provider_channel_id=self.serving.provider_channel_id, title='The Big Race', start_time=self.air,
             stop_time=self.air + timedelta(hours=1),
             description='The serving feed\'s own wording.'))
         db.session.commit()
         entry = find_program_entry(self.rec)
-        self.assertEqual(entry.channel_id, self.serving.id)
+        self.assertEqual(entry.provider_channel_id, self.serving.provider_channel_id)
 
     def test_a_program_on_a_channel_outside_the_group_is_not_matched(self):
         outsider = seed.make_channel(self.account, name='Unrelated', in_guide=True)

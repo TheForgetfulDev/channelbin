@@ -54,6 +54,7 @@ from app.epg_sources import (ChannelForMatch, DirectoryEntry, MATCH_DISAGREE,  #
                              delete_sources_for_account, delete_url_source, key_answers,
                              set_channel_key, stop_using_source)
 from tests.support import make_test_app, seed  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 
 ET = ZoneInfo('America/New_York')
 CFG = {'sync': {'epg_collapse_threshold_percent': 20}}
@@ -431,7 +432,7 @@ class LookupIndexTests(_Fixture):
             select(Channel.id, Channel.account_id, Channel.hidden).where(
                 func.lower(Channel.epg_channel_id) == 'one.test')))
         self.assertIn('ix_epg_channel_keys_lower_key', self._plan(
-            select(EpgChannelKey.channel_id).where(EpgChannelKey.source_id == 1,
+            select(EpgChannelKey.provider_channel_id).where(EpgChannelKey.source_id == 1,
                                                    func.lower(EpgChannelKey.key) == 'x')))
         self.assertIn('ix_epg_source_channels_lower_id', self._plan(
             select(EpgSourceChannel.xml_id).where(
@@ -445,8 +446,9 @@ class LookupIndexTests(_Fixture):
                         'two.b', case_sensitive=False)
         db.session.commit()
         self.assertEqual(set(key_answers([self.b.id])),
-                         {(self.one.id, self.b.id), (self.two.id, self.b.id)})
-        self.assertEqual(set(key_answers([self.b.id], [self.two.id])), {(self.two.id, self.b.id)})
+                         {(pc(self.one), self.b.id), (pc(self.two), self.b.id)})
+        self.assertEqual(set(key_answers([self.b.id], [pc(self.two)])),
+                         {(pc(self.two), self.b.id)})
 
 
 # ── Accept all, in a DOM ──────────────────────────────────────────────────────

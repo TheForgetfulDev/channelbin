@@ -118,7 +118,7 @@ def _seed_corpus():
             last_seen_at=now - timedelta(days=30))
 
     db.session.add(EPGEntry(
-        channel_id=discovery.id, title='Wembley Cup Final', sub_title='Semi Final',
+        provider_channel_id=discovery.provider_channel_id, title='Wembley Cup Final', sub_title='Semi Final',
         description='Liverpool play at Wembley',
         start_time=now - timedelta(minutes=10), stop_time=now + timedelta(minutes=50)))
     # Two more showings ON THE SAME CHANNEL, so the airing grain has all three record
@@ -126,15 +126,15 @@ def _seed_corpus():
     # option counts channels, and giving another channel an entry would move every
     # channel-grain observation in this module.
     db.session.add(EPGEntry(
-        channel_id=discovery.id, title='Yesterday Match', sub_title='Replay',
+        provider_channel_id=discovery.provider_channel_id, title='Yesterday Match', sub_title='Replay',
         start_time=now - timedelta(hours=4), stop_time=now - timedelta(hours=3)))
     upcoming = EPGEntry(
-        channel_id=discovery.id, title='Tomorrow Final', sub_title='Live',
+        provider_channel_id=discovery.provider_channel_id, title='Tomorrow Final', sub_title='Live',
         start_time=now + timedelta(days=1), stop_time=now + timedelta(days=1, hours=2))
     db.session.add(upcoming)
     # Thirty hours either side of now, which is on two calendar days in every timezone.
     db.session.add(EPGEntry(
-        channel_id=discovery.id, title='Marathon Across Midnight',
+        provider_channel_id=discovery.provider_channel_id, title='Marathon Across Midnight',
         start_time=now - timedelta(hours=30), stop_time=now + timedelta(hours=30)))
     db.session.flush()
     # A SCHEDULED recording overlapping that one, so `record_state` is 'scheduled' on it
@@ -599,18 +599,14 @@ class PhoneMarksTests(_PageJs, unittest.TestCase):
     def test_a_card_draws_no_word_chips(self):
         self.assertEqual(self.obs['card_word_chips'], 0)
 
-    def test_a_channel_card_carries_no_duplicate_mark(self):
-        """A channel card is a provider channel (dev/changelog/2030): its other accounts are
-        on it, not behind a mark that drills into copies."""
-        self.assertEqual(self.obs['card_dup_marks'], 0)
-
     def test_an_airing_card_marks_its_group_first_and_says_its_recording_in_words(self):
         self.assertEqual(self.obs['acard_marks'][:2], ['Group', '1080p'])
         self.assertEqual(self.obs['acard_words'], ['Scheduled'])
 
     def test_a_programs_cards_channel_row_draws_every_mark(self):
         self.assertEqual(self.obs['chan_row_marks'],
-                         ['In Guide', 'In guide via Fox', 'DUP: 2 channels', 'New 2026-12-10'])
+                         ['Also listed under another name', 'In Guide', 'In guide via Fox',
+                          'New 2026-12-10'])
 
     def test_the_pills_verb_is_its_own_span(self):
         self.assertEqual(self.obs['pill_verbs'], ['Search ', 'Search '])
@@ -788,54 +784,6 @@ class TableTests(_PageJs, unittest.TestCase):
         self.assertFalse(self.obs['bar_after_deselect'])
         self.assertEqual(self.obs['note_after_deselect'], '')
 
-    def test_the_duplicate_drill_in_goes_by_channel_id_never_by_the_stream_url(self):
-        """The row payload MASKS stream URLs (they routinely carry account credentials),
-        so the text on screen is not the text in the database and searching it matches
-        nothing. `dup.ids` carries the whole cluster; `dup.others` is the tooltip's list
-        and is truncated at four. From a Programs row: a channel row is a provider channel
-        and has no copies to drill into (dev/changelog/2030)."""
-        self.assertEqual(self.obs['channel_rows_with_a_dup_badge'], 0)
-        self.assertEqual(self.obs['dup_errors'], [])
-        self.assertTrue(self.obs['dup_badge_rendered'])
-        self.assertEqual(len(self.obs['dup_payload_ids']), self.obs['dup_payload_count'])
-        self.assertEqual(sorted(self.obs['drill_in_filters']),
-                         sorted(str(i) for i in self.obs['dup_payload_ids']))
-
-    def test_the_dup_badge_names_what_made_the_cluster_one_stream(self):
-        """dev/changelog/1172: the fold has two keys, and the tooltip says which one from
-        the row's `dup.key` rather than assuming a shared URL. This corpus's cluster is a
-        URL one; the provider wording is the same function's other branch."""
-        self.assertIn('3 channels share this stream URL', self.obs['dup_badge_tip'])
-
-    def test_a_copy_on_the_page_because_its_kept_copy_is_not_says_so(self):
-        """dev/docs/BUGS.md 2026-11-04: it carries the DUP badge with "Show duplicates" off,
-        which needs explaining, and only when the server says that is why it is there."""
-        tip = self.obs['kept_absent_tip']
-        self.assertIn(f"the copy kept, {self.obs['kept_absent_kept_name']}, is not in these results",
-                      tip)
-        self.assertNotIn('is not in these results', self.obs['dup_badge_tip'])
-        self.assertNotIn('hidden right now', tip)
-
-    def test_a_cluster_longer_than_the_tooltip_says_how_many_more(self):
-        """dev/docs/BUGS.md 2026-12-06 @ 08:38 PM: the count of copies the short list left out was read
-        as "some are hidden because Show duplicates is off", whatever that option said."""
-        tip = self.obs['big_cluster_tip']
-        self.assertIn('+ 3 more', tip)
-        self.assertNotIn('hidden right now', tip)
-
-    def test_the_drill_in_turns_show_duplicates_on(self):
-        """Otherwise the copies it just went to look at are the very rows that are hidden
-        without it. ADDS the key rather than removing one (dev/changelog/778) - the old
-        spelling deleted `dup`, which after the rename is a no-op that leaves the drill-in
-        showing a single row and calling it the cluster."""
-        self.assertIn('showdup', self.obs['drill_in_standing'])
-
-    def test_the_way_back_restores_the_search_that_was_there_before(self):
-        self.assertTrue(self.obs['back_button_offered'])
-        self.assertEqual(self.obs['address_bar_after_back'],
-                         self.obs['address_bar_before_drill_in'])
-        self.assertFalse(self.obs['back_button_after_use'])
-
     def test_every_row_is_a_link_to_its_channel(self):
         self.assertGreater(self.obs['open_channel_targets'], 0)
 
@@ -925,9 +873,9 @@ class SavedSearchTests(_PageJs, unittest.TestCase):
 
     def test_loading_one_applies_its_filters_and_its_standing_options(self):
         """The case the rule exists for: you cannot clean up duplicates while a standing
-        option is hiding them, so the saved search carries `showdup`."""
+        option is hiding them, so the saved search carries `showhidden`."""
         self.assertEqual(self.obs['loaded_filters'], ['dupurl'])
-        self.assertIn('showdup', self.obs['loaded_standing'])
+        self.assertIn('showhidden', self.obs['loaded_standing'])
 
     def test_loading_closes_the_panel_and_names_what_is_being_shown(self):
         self.assertFalse(self.obs['panel_open_after_load'])
@@ -950,7 +898,7 @@ class SavedSearchTests(_PageJs, unittest.TestCase):
         self.assertIn('/api/user-prefs/channel_search_saved', self.obs['save_post_url'])
         self.assertEqual(self.obs['saved_names'],
                          ['Needs a check', 'Duplicate cleanup', 'My new search'])
-        self.assertIn('showdup', self.obs['saved_record_standing'])
+        self.assertIn('showhidden', self.obs['saved_record_standing'])
         self.assertEqual(self.obs['saved_record_filters'], ['dupurl'])
         # `facets` says which counts one REQUEST asked for, not what the search is.
         self.assertFalse(self.obs['saved_record_has_facets'])
@@ -1469,29 +1417,6 @@ class MobileSheetTests(_PageJs, unittest.TestCase):
         disagree about what is selected."""
         self.assertTrue(self.obs['card_ticked_after_selecting_in_the_sheet'])
         self.assertTrue(self.obs['row_sheet_says_deselect_now'])
-
-    def test_the_dup_badge_opens_a_sheet_rather_than_drilling_straight_in(self):
-        """Touch has no hover, and the hover tooltip is what said what the cluster was
-        - DESIGN.md 13.1 forbids information reachable only that way. So the sheet says
-        it, and the drill-in is a button inside it."""
-        self.assertEqual(self.obs['phone_dup_errors'], [])
-        self.assertTrue(self.obs['card_badge_opened_a_sheet'])
-        self.assertTrue(self.obs['card_badge_did_not_drill_in'],
-                        'the card badge drilled straight in, so the cluster was never explained')
-        self.assertEqual(self.obs['dup_sheet_title'], 'Duplicated stream')
-        self.assertTrue(self.obs['dup_sheet_lists_others'])
-        self.assertTrue(self.obs['dup_sheet_says_kept_reason'])
-        self.assertTrue(self.obs['dup_sheet_has_drill_button'])
-
-    def test_the_drill_in_is_by_channel_id_and_turns_hide_duplicates_off(self):
-        """The row payload MASKS stream URLs, so searching the text on screen matches
-        nothing - `dup.ids` is the whole cluster. And Show duplicates has to come on,
-        or the copies it just went to look at are the very rows that option hides."""
-        params = self.obs['after_drill_params']
-        self.assertEqual(sorted(params.get('f.chan', [])), sorted(self.obs['dup_cluster_ids']))
-        self.assertNotIn('dup', params.get('standing', []))
-        self.assertTrue(self.obs['dup_sheet_closed_after_drill'])
-
 
 class AiringGrainTests(_PageJs, unittest.TestCase):
     """The second grain, drawn (dev/changelog/414).

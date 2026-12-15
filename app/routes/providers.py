@@ -309,10 +309,9 @@ def _removal_facts(source_ids):
 
 def _report_removed(facts, deleted, cause: str) -> None:
     from ..accounts import report_source_removed
-    from ..database import Channel
     names, readers, guided = facts
-    outcome = dict(db.session.query(Channel.id, Channel.epg_source_id).filter(
-        Channel.id.in_(list(guided)))) if guided else {}
+    from ..epg_sources import first_sources_of_pcs
+    outcome = first_sources_of_pcs(guided)
     for sid in deleted:
         if sid in names:
             report_source_removed(sid, names[sid], cause, readers, guided, outcome)

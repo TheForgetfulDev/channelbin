@@ -240,7 +240,10 @@ class MatcherTests(Case):
         make_epg_entry(late, title=TITLE, sub_title=SUB, start_time=self.rig.start, duration_minutes=180)
         db.session.commit()
         self.run_match()
-        (m,) = SportsMatch.query.filter_by(event_id=self.rig.game.id, channel_id=late.id).all()
+        # One game on one stream is one match, kept on the stream's lead row whichever
+        # account's copy the listing arrived with (dev/changelog/2039).
+        (m,) = SportsMatch.query.filter_by(event_id=self.rig.game.id).all()
+        self.assertIn(m.channel_id, (a.id, late.id))
         self.assertEqual((m.rejected_at is not None, m.avoid_id), (True, ans.id))
 
     def test_an_undone_answer_stays_undone_through_the_next_run(self):
@@ -290,7 +293,8 @@ class ReadersTests(Case):
         self.rig.listing(good)
         self.rig.listing(poor)
         db.session.commit()
-        entry = {e.channel_id: e.id for e in EPGEntry.query.all()}
+        from tests.support.search import shown_on_id
+        entry = {shown_on_id(e): e.id for e in EPGEntry.query.all()}
         before = self.client.get(f'/api/sports/events/{self.rig.game.id}/record').get_json()
         self.assertEqual(before.get('epg_id'), entry[good.id], before)
         self.keep([good.id], channel_avoids.AVOID_LEAGUE)

@@ -38,6 +38,7 @@ from app.database import (Account, Alert, Channel, ChannelEvent, EPGEntry,  # no
                           EpgSourceSubscription, XtreamAccount, CHANNEL_EPG_SOURCE_CHANGED)
 from tests.support import make_test_app, seed  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 from tests.test_epg_sources import CFG, REAL, _Fixture, _schedule, _xmltv  # noqa: E402
 
 OTHER = ['Other News', 'Other Film', 'Other Sport']
@@ -199,7 +200,7 @@ class RemovalTests(_RouteFixture):
 
     def test_everything_the_source_owned_goes_with_it(self):
         self._import_both()
-        db.session.add(EpgChannelKey(channel_id=self.ch.id, source_id=self.src.id,
+        db.session.add(EpgChannelKey(provider_channel_id=pc(self.ch), source_id=self.src.id,
                                      key='x', origin='manual', status='accepted'))
         db.session.add(Alert(alert_type='EPG_SOURCE_FETCH_FAILED', severity='WARN',
                              title='t', body='b', source=f'epg-source:{self.src.id}:fetch'))
@@ -502,7 +503,7 @@ class SurfaceTests(_Fixture):
         from app.routes.guide import _program_dict, epg_source_names
         ch = self._channel('Alpha One', 'a1.test')
         import_source(self.src, _xmltv(_schedule('a1.test', REAL)), epg_days=3, cfg=CFG)
-        entry = EPGEntry.query.filter_by(channel_id=ch.id).first()
+        entry = EPGEntry.query.filter_by(provider_channel_id=pc(ch)).first()
         with self.t.app.test_request_context():
             prog = _program_dict(db.session.get(Channel, ch.id), entry, entry.start_time,
                                  entry.stop_time, stream_url='', template='{title}',

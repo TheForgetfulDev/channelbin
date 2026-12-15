@@ -139,7 +139,12 @@ class CollapseChannelGroupsIsUnaffectedTests(unittest.TestCase):
 
     def _names(self, standing):
         state = SearchState(grain='airings', standing=frozenset(standing), facets=())
-        return sorted(r.channel.name for r in search(state, SearchContext.build({})).rows)
+        # A showing names a provider channel; the row it is shown on is that channel's lead
+        # carrier (dev/changelog/2039).
+        from app.database import Channel
+        from tests.support.search import shown_on_id
+        return sorted(db.session.get(Channel, shown_on_id(r)).name
+                      for r in search(state, SearchContext.build({})).rows)
 
     def test_both_showings_are_listed_with_the_option_off(self):
         self.assertEqual(self._names({'past'}),

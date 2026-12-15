@@ -49,3 +49,14 @@ def unfolded_query(grain=None) -> str:
     from app.channel_search import GRAIN_CHANNELS, default_standing_for
     keys = set(default_standing_for(grain or GRAIN_CHANNELS)) | {'showmembers'}
     return '&'.join(f'standing={k}' for k in sorted(keys))
+
+
+def shown_on_id(entry):
+    """The id of the channel row a showing is shown on: its provider channel's lead carrier
+    (channel_search._shown_on(), dev/changelog/2039). What an airing-grain test compares a
+    result row against, since a listing names a provider channel and not a row."""
+    from app import db
+    from app.database import Channel
+    return db.session.query(Channel.id).filter(
+        Channel.provider_channel_id == entry.provider_channel_id,
+        Channel.is_duplicate_loser.is_(False)).scalar()

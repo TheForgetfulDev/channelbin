@@ -25,7 +25,7 @@ from app.database import EPGEntry, SearchIndexState  # noqa: E402
 def _rows():
     return sorted(
         (tuple(r) for r in db.session.execute(text(
-            'SELECT channel_id, title, sub_title, description FROM chan_prog')).fetchall()),
+            'SELECT provider_channel_id, title, sub_title, description FROM chan_prog')).fetchall()),
         key=repr)
 
 
@@ -68,7 +68,7 @@ class _Rig(unittest.TestCase):
         self.t.cleanup()
 
     def _air(self, channel, title, sub=None, desc=None, hours=1):
-        db.session.add(EPGEntry(channel_id=channel.id, title=title, sub_title=sub,
+        db.session.add(EPGEntry(provider_channel_id=channel.provider_channel_id, title=title, sub_title=sub,
                                 description=desc,
                                 start_time=self.now + timedelta(hours=hours),
                                 stop_time=self.now + timedelta(hours=hours + 1)))

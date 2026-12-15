@@ -31,7 +31,8 @@ from ..epg_sources import (CMP_DESCRIPTIONS, CMP_IDENTICAL, CMP_MOSTLY, CMP_NO_O
                            CMP_SHIFTED, CMP_UNRELATED, account_order_view, account_sources_view,
                            case_sensitive_matching, last_local_day, norm_key, of_sources,
                            provider_lists_view, refresh_busy_message, refreshing_source_names,
-                           set_source_override, shared_ids, subscriptions_for, to_local_date)
+                           set_source_override, shared_ids, subscriptions_for, to_local_date,
+                           unit_of, unit_order)
 from ..config import load_config
 from ..fmt_utils import counted, iso_or_none, plural
 from ..tz_utils import date_label, format_local, get_display_tz, is_24h
@@ -212,7 +213,9 @@ def channel_listings_api(channel_id):
     channel = db.session.get(Channel, channel_id)
     if channel is None:
         return jsonify({'error': 'Channel not found.'}), 404
-    order = subscriptions_for([channel.account_id])[channel.account_id]
+    # The guide is the provider channel's: its sources are its carriers' merged order.
+    unit = unit_of(channel)
+    order = unit_order(unit, subscriptions_for(unit.account_ids)) if unit is not None else []
     now = datetime.utcnow()
     end = now + timedelta(hours=PEEK_HOURS)
     out: dict[str, list] = {str(sid): [] for sid in order}
@@ -220,7 +223,7 @@ def channel_listings_api(channel_id):
         for model in (EPGEntry, EpgAlternateEntry):
             rows = (db.session.query(model.source_id, model.start_time, model.stop_time,
                                      model.title, model.sub_title, model.description)
-                    .filter(model.channel_id == channel_id, of_sources(model, order),
+                    .filter(model.provider_channel_id == unit.id, of_sources(model, order),
                             model.stop_time > now, model.start_time < end))
             for sid, start, stop, title, sub, desc in rows:
                 out[str(sid)].append([iso_or_none(start), iso_or_none(stop), title, sub or '',
@@ -228,7 +231,8 @@ def channel_listings_api(channel_id):
     for listings in out.values():
         listings.sort(key=lambda x: x[0])
     return jsonify({'success': True, 'channel_id': channel_id, 'hours': PEEK_HOURS,
-                    'current': channel.epg_source_id, 'listings': out})
+                    'current': unit.epg_source_id if unit is not None else None,
+                    'listings': out})
 
 
 @epg_manager_bp.route('/api/epg-manager/accounts/<int:account_id>/shared')

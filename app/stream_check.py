@@ -166,8 +166,10 @@ def _candidates(account_id: int, now: datetime) -> list:
             .all())
     if not rows:
         return []
-    listed = {cid for (cid,) in db.session.query(EPGEntry.channel_id)
-              .join(Channel, Channel.id == EPGEntry.channel_id)
+    # A guide is the provider channel's (dev/changelog/2039): a row has listings when its
+    # stream does.
+    listed = {cid for (cid,) in db.session.query(Channel.id)
+              .join(EPGEntry, EPGEntry.provider_channel_id == Channel.provider_channel_id)
               .filter(Channel.account_id == account_id,
                       EPGEntry.stop_time > now,
                       EPGEntry.start_time < now + timedelta(hours=LISTINGS_HOURS))

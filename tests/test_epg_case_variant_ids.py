@@ -29,7 +29,7 @@ from app import db  # noqa: E402
 from app.accounts import _count_projected_epg_entries, import_source  # noqa: E402
 from app.database import Channel, EpgSource  # noqa: E402
 from app.epg_sources import (KEY_COPIED, _channel_directory, set_channel_key,  # noqa: E402
-                             subscribe_to_source)
+                             subscribe_to_source, unit_of)
 from tests.support import seed  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
 from tests.test_epg_sources import CFG, _Fixture, _schedule, _xmltv  # noqa: E402
@@ -154,6 +154,6 @@ class ChannelDirectoryTests(_VariantFixture):
         ch = self._channel('ESPN', 'espn.us')
         import_source(self.src, _both(upper=UPPER + ['Upper Late']), epg_days=3, cfg=CFG)
         _keys, _wanted, directory = _channel_directory(
-            db.session.get(Channel, ch.id), [self.src.id], False)
+            unit_of(db.session.get(Channel, ch.id)), [self.src.id], False)
         self.assertEqual(directory[self.src.id].xml_id, 'espn.us',
                          'its own spelling, though the other variant lists more programs')

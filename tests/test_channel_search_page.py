@@ -420,7 +420,7 @@ class RecordContextEndpointTests(_PageTestCase):
         from app.database import EPGEntry
         from datetime import timedelta
         now = datetime.utcnow()
-        entry = EPGEntry(channel_id=self.a_sports.id, title='Wembley Cup Final',
+        entry = EPGEntry(provider_channel_id=self.a_sports.provider_channel_id, title='Wembley Cup Final',
                          sub_title='Semi Final', description='at Wembley',
                          start_time=now + timedelta(hours=1),
                          stop_time=now + timedelta(hours=3))

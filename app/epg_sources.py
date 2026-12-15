@@ -7,8 +7,16 @@ channel's listings in the guide table (`epg_entries`) or the alternates table
 is `accounts.import_source()`, which calls in here; nothing in this module fetches or
 parses a feed.
 
-The two user-owned EPG facts - `EpgChannelKey` and `Channel.epg_source_override_id` - are
-read here and never written here by anything a sync reaches (DESIGN-epg-sources.md §6).
+The two user-owned EPG facts - `EpgChannelKey` and
+`ProviderChannel.epg_source_override_id` - are read here and never written here by anything
+a sync reaches (DESIGN-epg-sources.md §6).
+
+**The channel this module resolves, keys, places and moves is a provider channel**
+(dev/changelog/2039, DESIGN-provider-lineups.md 8): one guide per stream, whichever
+account's row plays it. A `pc_id` is a `provider_channels.id`; a function handed a `Channel`
+acts on that row's provider channel. Its sources are its visible carriers' subscriptions
+merged by rank (unit_order()), and its key into a source is a person's answer, else one of
+its carriers' own guide ids (unit_key()). load_units() is the one loader.
 """
 from __future__ import annotations
 
@@ -38,6 +46,7 @@ from .database import (Account, Channel, ChannelEvent, CHANNEL_EPG_FILL_CHANGED,
                        EpgFinding, EpgSource, EpgSourceAgreement, EpgSourceChannel, EpgSourceGames,
                        EpgSourceRefresh,
                        EpgSourceSubscription, EPG_KEY_ACCEPTED, EPG_ORDER_FOLLOW, EPG_ORDER_MODES,
+                       ProviderChannel,
                        EPG_ORDER_OWN, PROVIDER_ORDER_OWN_GUIDE, PROVIDER_ORDER_SOURCE, Provider,
                        ProviderEpgOrder,
                        EPG_KEY_IGNORED, EPG_REFRESH_HISTORY_LIMIT, EPG_KEY_ORIGIN_MANUAL, EPG_KEY_ORIGIN_NAME_MATCH, EPG_KEY_REJECTED,
@@ -181,7 +190,7 @@ def folded_variants(source_id: int, case_sensitive: bool,
 
 
 class KeyRead(NamedTuple):
-    source_id: int | None   # the channel's active source, Channel.epg_source_id
+    source_id: int | None   # the source its provider channel's guide starts with
     key: str | None         # channel_key() into that source
     file_id: str | None     # the id of its file the import reads for the key, or None
 
@@ -195,11 +204,12 @@ def keys_read(channels, case_sensitive: bool) -> dict[int, KeyRead]:
     enough: a file listing both spellings gives each its own schedule (dev/changelog/1139).
 
     `file_id` is None when the directory lists no programs under any spelling of the key
-    (a source never refreshed, or an id the file does not carry). Two queries whatever the
-    channel count."""
+    (a source never refreshed, or an id the file does not carry). A fixed number of queries
+    whatever the channel count."""
     channels = list(channels)
-    reads = keys_read_into([(ch, ch.epg_source_id) for ch in channels], case_sensitive)
-    return {ch.id: reads[(ch.id, ch.epg_source_id)] for ch in channels}
+    first = first_sources_of(channels)
+    reads = keys_read_into([(ch, first.get(ch.id)) for ch in channels], case_sensitive)
+    return {ch.id: reads[(ch.id, first.get(ch.id))] for ch in channels}
 
 
 def keys_read_into(pairs, case_sensitive: bool) -> dict[tuple[int, int | None], KeyRead]:
@@ -207,37 +217,54 @@ def keys_read_into(pairs, case_sensitive: bool) -> dict[tuple[int, int | None], 
     rather than the channel's active one, so the listings a source holds for a channel as
     an alternate (epg_alternate_entries) can be named by the schedule they are: the same
     (source, file id) identity, whichever table the rows sit in. `pairs` is an iterable of
-    (Channel, source id or None); a channel may appear with several sources. Two queries
-    whatever the pair count; the directory is read in one IN list over every key wanted
-    (chunked when the list is long), so a guide-wide caller pays it once."""
+    (Channel, source id or None); a channel may appear with several sources. The key is its
+    provider channel's (unit_key()), so two rows of one stream read the same schedule. A
+    fixed number of queries whatever the pair count; the directory is read in one IN list
+    over every id a channel could be keyed on (chunked when the list is long), so a
+    guide-wide caller pays it once."""
     pairs = list(pairs)
     sids = {sid for _ch, sid in pairs if sid is not None}
     user = key_answers(sids)
-    out: dict[tuple[int, int | None], KeyRead] = {}
-    wanted: dict[int, set] = {}
+    units = units_of_rows([ch for ch, _sid in pairs])
+    subs = subscriptions_for({c.account_id for u in units.values() for c in u.carriers})
+    possible: dict[int, set] = {}
     for ch, sid in pairs:
-        key = channel_key(ch.epg_channel_id, user.get((ch.id, sid))) if sid is not None \
-            else (ch.epg_channel_id or None)
-        out[(ch.id, sid)] = KeyRead(sid, key, None)
-        if sid is not None and key:
-            wanted.setdefault(sid, set()).add(key.lower())
-    if not wanted:
-        return out
+        if sid is None:
+            continue
+        u = units.get(ch.id)
+        answer = user.get((u.id, sid)) if u is not None else None
+        if answer and not isinstance(answer, IgnoredId):
+            ids = [answer]
+        elif u is not None:
+            ids = [eid for eid, _aid in unit_candidates(u, sid, subs)]
+        else:
+            ids = [ch.epg_channel_id] if ch.epg_channel_id else []
+        possible.setdefault(sid, set()).update(k.lower() for k in ids)
     variants: dict[tuple[int, str], dict[str, int]] = {}
-    lowered = sorted(set().union(*wanted.values()))
+    lowered = sorted(set().union(*possible.values())) if possible else []
     for piece in chunked(lowered, 500):
         for source_id, xml_id, n in (
                 db.session.query(EpgSourceChannel.source_id, EpgSourceChannel.xml_id,
                                  EpgSourceChannel.entry_count)
-                .filter(EpgSourceChannel.source_id.in_(list(wanted)),
+                .filter(EpgSourceChannel.source_id.in_(list(possible)),
                         EpgSourceChannel.entry_count > 0,
                         func.lower(EpgSourceChannel.xml_id).in_(piece))):
-            if xml_id.lower() in wanted[source_id]:
+            if xml_id.lower() in possible[source_id]:
                 variants.setdefault((source_id, norm_key(xml_id, case_sensitive)), {})[xml_id] = n
-    for unit, kr in out.items():
-        if kr.source_id is not None and kr.key:
-            fid = file_id_for(kr.key, variants.get((kr.source_id, norm_key(kr.key, case_sensitive)), {}))
-            out[unit] = kr._replace(file_id=fid)
+    listed: dict[int, set] = {}
+    for (source_id, nk) in variants:
+        listed.setdefault(source_id, set()).add(nk)
+    out: dict[tuple[int, int | None], KeyRead] = {}
+    for ch, sid in pairs:
+        u = units.get(ch.id)
+        if sid is None or u is None:
+            key = ch.epg_channel_id or None
+        else:
+            key = unit_key(u, sid, subs, user, listed.get(sid), case_sensitive)
+        fid = None
+        if sid is not None and key:
+            fid = file_id_for(key, variants.get((sid, norm_key(key, case_sensitive)), {}))
+        out[(ch.id, sid)] = KeyRead(sid, key, fid)
     return out
 
 
@@ -320,8 +347,8 @@ class IgnoredId(NamedTuple):
     provider_id: str
 
 
-def key_answers(source_ids, channel_ids=None) -> dict[tuple[int, int], str | IgnoredId]:
-    """{(channel_id, source_id): answer} for every user answer about a channel's key on
+def key_answers(source_ids, pc_ids=None) -> dict[tuple[int, int], str | IgnoredId]:
+    """{(pc_id, source_id): answer} for every user answer about a provider channel's key on
     these sources: the accepted key (a str), or an IgnoredId for a provider id the user
     stopped using. Every reader hands the answer to channel_key(), the one place that turns
     it into the key a channel matches on. Rejected rows are not answers about the key.
@@ -330,20 +357,20 @@ def key_answers(source_ids, channel_ids=None) -> dict[tuple[int, int], str | Ign
     so it is small, where a channel IN (...) over a large account would not be. A caller
     asking about a handful of channels passes `channel_ids`: a bulk accept of name matches
     grows the table by thousands of rows, and reading all of them per channel made that
-    accept quadratic (dev/changelog/1718)."""
+    accept quadratic (dev/changelog/1718). A caller asking about a handful passes `pc_ids`."""
     source_ids = list(source_ids)
     if not source_ids:
         return {}
-    q = (db.session.query(EpgChannelKey.channel_id, EpgChannelKey.source_id,
+    q = (db.session.query(EpgChannelKey.provider_channel_id, EpgChannelKey.source_id,
                           EpgChannelKey.key, EpgChannelKey.status)
          .filter(EpgChannelKey.source_id.in_(source_ids),
                  EpgChannelKey.status.in_((EPG_KEY_ACCEPTED, EPG_KEY_IGNORED)),
                  EpgChannelKey.key.isnot(None), EpgChannelKey.key != ''))
-    if channel_ids is None:
+    if pc_ids is None:
         rows = q.all()
     else:
-        rows = [r for piece in chunked(sorted(set(channel_ids)), 500)
-                for r in q.filter(EpgChannelKey.channel_id.in_(piece))]
+        rows = [r for piece in chunked(sorted(set(pc_ids)), 500)
+                for r in q.filter(EpgChannelKey.provider_channel_id.in_(piece))]
     return {(ch, src): (IgnoredId(key) if status == EPG_KEY_IGNORED else key)
             for ch, src, key, status in rows}
 
@@ -366,19 +393,292 @@ def channel_key(epg_channel_id: str | None, user_key) -> str | None:
     return user_key or epg_channel_id or None
 
 
+class Carrier(NamedTuple):
+    """One visible account row of a provider channel: a way its guide can be keyed."""
+    account_id: int
+    epg_channel_id: str | None
+    channel_id: int
+    # The account's own guide (own_guide_ids()), None when it has none: the source its
+    # rows' guide ids were written for (unit_candidates()).
+    own_source_id: int | None = None
+
+
+class Unit(NamedTuple):
+    """A provider channel as this module reads it (dev/changelog/2039). `carriers` are its
+    VISIBLE rows, by account then row id: a hidden row brings no source and no id, and a
+    channel whose every row is hidden (or that has no row) is `hidden` and takes nothing
+    from any source. `name` and `lead_channel_id` are the row it shows as, which is also
+    the row a guide event is written on."""
+    id: int
+    hidden: bool
+    epg_source_id: int | None
+    epg_source_override_id: int | None
+    name: str | None
+    carriers: tuple
+    lead_channel_id: int | None
+
+    @property
+    def account_ids(self) -> list[int]:
+        return list(dict.fromkeys(c.account_id for c in self.carriers))
+
+
+def load_units(pc_ids) -> list[Unit]:
+    """The Units of these provider channels, in id order. An id that names no provider
+    channel is left out. Two queries per chunk."""
+    out = []
+    for chunk in _chunks(sorted({int(p) for p in pc_ids if p is not None})):
+        stored = {pid: (src, ovr, lead) for pid, src, ovr, lead in db.session.query(
+            ProviderChannel.id, ProviderChannel.epg_source_id,
+            ProviderChannel.epg_source_override_id, ProviderChannel.lead_channel_id)
+            .filter(ProviderChannel.id.in_(chunk))}
+        rows: dict[int, list] = {}
+        for pid, cid, aid, eid, hidden, name in (
+                db.session.query(Channel.provider_channel_id, Channel.id, Channel.account_id,
+                                 Channel.epg_channel_id, Channel.hidden, Channel.name)
+                .filter(Channel.provider_channel_id.in_(chunk))
+                .order_by(Channel.account_id, Channel.id)):
+            rows.setdefault(pid, []).append((cid, aid, eid, hidden, name))
+        own = own_guide_ids({r[1] for mine in rows.values() for r in mine})
+        for pid in chunk:
+            if pid not in stored:
+                continue
+            src, ovr, lead = stored[pid]
+            mine = rows.get(pid, [])
+            visible = tuple(Carrier(aid, eid, cid, own.get(aid))
+                            for cid, aid, eid, hidden, _n in mine if not hidden)
+            names = {cid: name for cid, _a, _e, _h, name in mine}
+            shown = lead if lead in names else (mine[0][0] if mine else None)
+            out.append(Unit(pid, not visible, src, ovr, names.get(shown), visible, shown))
+    return out
+
+
+def load_unit(pc_id) -> Unit | None:
+    units = load_units([pc_id]) if pc_id is not None else []
+    return units[0] if units else None
+
+
+def unit_of(channel: Channel) -> Unit | None:
+    """The Unit a channel row belongs to; None for a row no recompute has given a provider
+    channel yet, which has no guide."""
+    db.session.flush()
+    pc_id = db.session.query(Channel.provider_channel_id).filter(
+        Channel.id == channel.id).scalar()
+    return load_unit(pc_id)
+
+
+def units_of_rows(channels) -> dict[int, Unit]:
+    """{channel row id: its Unit} for the rows that name a provider channel."""
+    from .provider_channels import of_rows
+    pcs = of_rows([ch.id for ch in channels])
+    units = {u.id: u for u in load_units(set(pcs.values()))}
+    return {cid: units[pid] for cid, pid in pcs.items() if pid in units}
+
+
+def account_pc_ids(account_ids, visible_only: bool = False) -> list[int]:
+    """The provider channels these accounts carry, sorted: what an account's guide numbers
+    count and what an import for its subscriptions can say anything about."""
+    account_ids = list(account_ids)
+    if not account_ids:
+        return []
+    q = db.session.query(Channel.provider_channel_id).filter(
+        Channel.account_id.in_(account_ids), Channel.provider_channel_id.isnot(None))
+    if visible_only:
+        q = q.filter(Channel.hidden.is_(False))
+    return sorted({pid for (pid,) in q.distinct()})
+
+
+def account_pcs_q(account_id: int, visible_only: bool = False):
+    """A SELECT of the provider channel ids one account carries, for an IN (...)."""
+    q = select(Channel.provider_channel_id).where(
+        Channel.account_id == account_id, Channel.provider_channel_id.isnot(None))
+    if visible_only:
+        q = q.where(Channel.hidden.is_(False))
+    return q
+
+
+def row_first_source():
+    """SQL, correlated on Channel: the source the guide of the row's provider channel
+    starts with. A row's own column no longer says (dev/changelog/2039)."""
+    return (select(ProviderChannel.epg_source_id)
+            .where(ProviderChannel.id == Channel.provider_channel_id)
+            .correlate(Channel).scalar_subquery())
+
+
+def row_override():
+    """SQL, correlated on Channel: the source a person chose for the row's provider channel."""
+    return (select(ProviderChannel.epg_source_override_id)
+            .where(ProviderChannel.id == Channel.provider_channel_id)
+            .correlate(Channel).scalar_subquery())
+
+
+def first_sources_of(channels) -> dict[int, int | None]:
+    """{channel row id: the source its provider channel's guide starts with}. One query per
+    chunk."""
+    out: dict[int, int | None] = {}
+    for chunk in _chunks([ch.id for ch in channels]):
+        out.update(db.session.query(Channel.id, ProviderChannel.epg_source_id)
+                   .join(ProviderChannel, ProviderChannel.id == Channel.provider_channel_id)
+                   .filter(Channel.id.in_(chunk)))
+    return out
+
+
+def first_sources_of_pcs(pc_ids) -> dict[int, int | None]:
+    """{pc_id: the source its guide starts with} for the provider channels that exist."""
+    out: dict[int, int | None] = {}
+    for chunk in _chunks(pc_ids):
+        out.update(db.session.query(ProviderChannel.id, ProviderChannel.epg_source_id)
+                   .filter(ProviderChannel.id.in_(chunk)))
+    return out
+
+
+def unit_order(u: Unit, subs: dict) -> list[int]:
+    """A provider channel's sources in order: its carriers' subscription orders merged by
+    rank - every carrier's first source, then every carrier's second - with carriers in
+    account order and a source kept where it first appears. For accounts following one
+    provider's list this is that list with each carrier's own guide in the slot in turn;
+    for a channel one account carries it is that account's order (`subs` is
+    subscriptions_for())."""
+    lists = [subs.get(aid, []) for aid in u.account_ids]
+    out: list[int] = []
+    for rank in range(max((len(x) for x in lists), default=0)):
+        for x in lists:
+            if rank < len(x) and x[rank] not in out:
+                out.append(x[rank])
+    return out
+
+
+def unit_candidates(u: Unit, source_id: int, subs: dict) -> list[tuple[str, int]]:
+    """[(guide id, account id)] a provider channel could be keyed on in one source: the ids
+    of the carriers whose account reads it; of every carrier when no account reads it any
+    more (a first source that was unsubscribed still names its rows).
+
+    An id is tried first in the guide it was written for: a carrier whose account's own
+    guide is this source, or whose account has no guide of its own and reads this source
+    first (a curated list that came with this guide), goes ahead of the others, each kind
+    in carrier order. A provider's own id found in a curator's file is often a neighbor's
+    (the base channel's id on its +1): on a copy of prod the curated guide's listings for
+    2,790 showings on 106 channels were lost to that before this order
+    (dev/changelog/2039)."""
+    readers = [c for c in u.carriers if source_id in subs.get(c.account_id, ())]
+
+    def written_for(c):
+        if c.own_source_id is not None:
+            return c.own_source_id == source_id
+        return (subs.get(c.account_id) or [None])[0] == source_id
+
+    pool = readers or list(u.carriers)
+    out, seen = [], set()
+    for c in [c for c in pool if written_for(c)] + [c for c in pool if not written_for(c)]:
+        if c.epg_channel_id and c.epg_channel_id not in seen:
+            seen.add(c.epg_channel_id)
+            out.append((c.epg_channel_id, c.account_id))
+    return out
+
+
+#: How many times the listings of the id tried first another of a channel's ids must hold
+#: before it is read instead (pick_listed_id()).
+KEY_LONGER_BY = 1.5
+
+
+def pick_listed_id(ids, listed):
+    """Which of a channel's candidate guide ids (`ids`, in unit_candidates()' order) it reads
+    in one source. `listed(id)` is that source's Coverage of the id, None when the source
+    lists nothing under it, or any other true value when only "listed" is known. None when
+    none is listed. Pure; the import applies it to the file it is about to write and every
+    resolver to the stored directory, so they pick the same id.
+
+    1. An id with a real schedule goes before one with a single program all day: a
+       curator's placeholder id never hides the real schedule the same file holds for the
+       channel under another of its ids.
+    2. Among those, the first in order, unless another holds at least KEY_LONGER_BY times
+       its listings: then the longest. Two ids of one channel usually differ in how many
+       days they reach (two against four), which is worth taking; a neighbor's id (the base
+       channel's on its +1) holds about the same number and so never wins this way.
+
+    Measured on a copy of prod (dev/changelog/2039)."""
+    found = [(eid, cov) for eid in ids if (cov := listed(eid))]
+    if not found:
+        return None
+    if not all(isinstance(cov, Coverage) for _eid, cov in found):
+        return found[0][0]
+    pool = [x for x in found if x[1].real_schedule] or found
+    first, longest = pool[0], max(pool, key=lambda x: x[1].entry_count)
+    if longest[1].entry_count >= KEY_LONGER_BY * max(first[1].entry_count, 1):
+        return longest[0]
+    return first[0]
+
+
+def unit_key(u: Unit, source_id: int, subs: dict, keys: dict, covered,
+             case_sensitive: bool) -> str | None:
+    """key(provider channel, source) (DESIGN-epg-sources.md §7.1, dev/changelog/2039): the
+    person's accepted key if there is one; else the one of unit_candidates() that
+    pick_listed_id() takes from the source's directory (`covered`, the source's entry of
+    directory_coverage(), or any container of normalized ids, which can only say "listed";
+    None or empty when there is no directory to ask); else the first candidate. An IgnoredId answer takes the carrier
+    id it names out of the candidates (ignores()). None = never matched. With one carrier
+    this is channel_key()."""
+    answer = keys.get((u.id, source_id))
+    if answer and not isinstance(answer, IgnoredId):
+        return answer
+    ids = [eid for eid, _aid in unit_candidates(u, source_id, subs) if not ignores(eid, answer)]
+    if not ids:
+        return None
+    if covered:
+        def listed(eid):
+            nk = norm_key(eid, case_sensitive)
+            hit = covered.get(nk) if isinstance(covered, dict) else None
+            if isinstance(hit, Coverage):
+                return hit
+            return True if nk in covered else None
+        picked = pick_listed_id(ids, listed)
+        if picked is not None:
+            return picked
+    return ids[0]
+
+
+def account_row_keys(account_id: int, order, listed: dict, case_sensitive: bool):
+    """({channel row id: pc id}, key_of) for one account's visible rows, where
+    key_of(row id, source id) is the key the row's provider channel reads in that source
+    (unit_key(), a person's answer included). `listed` is {source_id: container of the
+    normalized ids the source lists programs under}. For a page that lists an account's
+    rows against the sources it reads: the row's own guide id alone does not say, since
+    the channel may be keyed through another account's row (dev/changelog/2039)."""
+    pc_of = dict(db.session.query(Channel.id, Channel.provider_channel_id).filter(
+        Channel.account_id == account_id, Channel.hidden.is_(False),
+        Channel.provider_channel_id.isnot(None)))
+    units = {u.id: u for u in load_units(set(pc_of.values()))}
+    subs = subscriptions_for({aid for u in units.values() for aid in u.account_ids})
+    answers = key_answers(order)
+
+    def key_of(channel_id, source_id):
+        u = units.get(pc_of.get(channel_id))
+        if u is None:
+            return None
+        return unit_key(u, source_id, subs, answers, listed.get(source_id), case_sensitive)
+    return pc_of, key_of
+
+
+def unit_flagged(u: Unit, source_id: int, nk: str | None, flags: dict) -> bool:
+    """Whether the id a provider channel reads in a source is one the EPG check found
+    unrelated channels sharing on an account that carries it (_shared_id_flags())."""
+    return bool(nk) and any(nk in flags.get((aid, source_id), ()) for aid in u.account_ids)
+
+
 def keyed_channel_ids(channels) -> set[int]:
-    """The ids of these channels that have a key (channel_key()) into at least one source
-    their account reads: the ones a sync fills in. A channel with no tvg-id but a key the
-    user set or a name match they accepted is one; a channel whose provider id the user
-    stopped using everywhere is not. Never `Channel.epg_channel_id` alone (dev/changelog/1105).
-    Two queries whatever the channel count."""
+    """The ids of these channel rows whose provider channel has a key (unit_key()) into at
+    least one source its carriers read: the ones a sync fills in. A channel with no tvg-id
+    but a key the user set or a name match they accepted is one; a channel whose provider
+    id the user stopped using everywhere is not. Never `Channel.epg_channel_id` alone
+    (dev/changelog/1105). A fixed number of queries whatever the channel count."""
     channels = list(channels)
-    subs = subscriptions_for({ch.account_id for ch in channels if ch.account_id is not None})
+    units = units_of_rows(channels)
+    subs = subscriptions_for({c.account_id for u in units.values() for c in u.carriers})
     answers = key_answers({sid for sids in subs.values() for sid in sids},
-                          channel_ids=[ch.id for ch in channels])
-    return {ch.id for ch in channels
-            if any(channel_key(ch.epg_channel_id, answers.get((ch.id, sid)))
-                   for sid in subs.get(ch.account_id, ()))}
+                          pc_ids={u.id for u in units.values()})
+    keyed = {u.id for u in units.values()
+             if any(unit_key(u, sid, subs, answers, None, case_sensitive=False)
+                    for sid in unit_order(u, subs))}
+    return {cid for cid, u in units.items() if u.id in keyed}
 
 
 def directory_coverage(source_ids, case_sensitive: bool) -> dict[int, dict[str, Coverage]]:
@@ -485,7 +785,7 @@ def write_directory(source_id: int, rows) -> None:
 
 # ── Moving a channel's listings between the two tables ───────────────────────
 
-_ENTRY_COLUMNS = ('channel_id', 'title', 'sub_title', 'description', 'start_time',
+_ENTRY_COLUMNS = ('provider_channel_id', 'title', 'sub_title', 'description', 'start_time',
                   'stop_time', 'category', 'rating', 'is_live', 'is_new', 'source_id')
 
 
@@ -526,7 +826,7 @@ def _move_rows(channel_ids, source_id: int, src_model, dst_model, *,
     (§14.4)."""
     src_cols = [getattr(src_model, c) for c in _ENTRY_COLUMNS]
     dst_cols = [getattr(dst_model, c) for c in _ENTRY_COLUMNS]
-    where = [_of_source(src_model, source_id), src_model.channel_id.in_(list(channel_ids))]
+    where = [_of_source(src_model, source_id), src_model.provider_channel_id.in_(list(channel_ids))]
     if starting_from is not None:
         where.append(src_model.start_time >= starting_from)
     if starting_before is not None:
@@ -564,8 +864,8 @@ def holding_rows(source_ids, channel_ids) -> set[tuple[int, int]]:
     for sid in source_ids:
         for chunk in _chunks(channel_ids):
             for model in (EpgAlternateEntry, EPGEntry):
-                out.update((sid, cid) for (cid,) in db.session.query(model.channel_id)
-                           .filter(_of_source(model, sid), model.channel_id.in_(chunk))
+                out.update((sid, cid) for (cid,) in db.session.query(model.provider_channel_id)
+                           .filter(_of_source(model, sid), model.provider_channel_id.in_(chunk))
                            .distinct())
     return out
 
@@ -606,10 +906,10 @@ def held_coverage(source_ids, channel_ids) -> dict[int, dict[int, Coverage]]:
         for chunk in _chunks(channel_ids):
             for model in (EPGEntry, EpgAlternateEntry):
                 for cid, n, titles in (
-                        db.session.query(model.channel_id, func.count(model.id),
+                        db.session.query(model.provider_channel_id, func.count(model.id),
                                          func.count(func.distinct(model.title)))
-                        .filter(_of_source(model, sid), model.channel_id.in_(chunk))
-                        .group_by(model.channel_id)):
+                        .filter(_of_source(model, sid), model.provider_channel_id.in_(chunk))
+                        .group_by(model.provider_channel_id)):
                     prev = out[sid].get(cid)
                     out[sid][cid] = (Coverage(n, titles) if prev is None else Coverage(
                         prev.entry_count + n, max(prev.distinct_titles, titles)))
@@ -625,7 +925,7 @@ def add_held_coverage(cov: dict[int, Coverage], channel_id: int,
             cov.setdefault(sid, per[channel_id])
 
 
-def _channel_coverage(channel: Channel, source_ids, directory) -> dict[int, Coverage]:
+def _channel_coverage(channel: Unit, source_ids, directory) -> dict[int, Coverage]:
     """One channel's {source_id: Coverage}: the directory, plus held rows for the sources
     with no directory yet."""
     cov = _coverage_of(directory)
@@ -657,7 +957,7 @@ def demote_others(channel_ids, keep_source_id: int | None) -> int:
     cols_dst = [getattr(EpgAlternateEntry, c) for c in _ENTRY_COLUMNS]
     moved = 0
     for chunk in _chunks(channel_ids):
-        where = [EPGEntry.channel_id.in_(chunk)]
+        where = [EPGEntry.provider_channel_id.in_(chunk)]
         if keep_source_id is not None:
             where.append((EPGEntry.source_id + 0) != keep_source_id)
 
@@ -683,40 +983,56 @@ def drop_alternates(channel_ids) -> None:
         @retry_on_locked()
         def _drop_and_commit(chunk=chunk):
             EpgAlternateEntry.query.filter(
-                EpgAlternateEntry.channel_id.in_(chunk)).delete(synchronize_session=False)
+                EpgAlternateEntry.provider_channel_id.in_(chunk)).delete(synchronize_session=False)
             db.session.commit()
         _drop_and_commit()
 
 
 def _source_change_event(ch_id: int, old: int, new: int, source_names: dict[int, str],
                          reason: str) -> dict:
+    """The event row for a guide that moved between two sources. `ch_id` is the channel ROW
+    the event is written on: the provider channel's lead row."""
     return {'channel_id': ch_id, 'event_type': CHANNEL_EPG_SOURCE_CHANGED,
             'detail': (f'Guide now from {source_names.get(new, f"source {new}")} '
                        f'(was {source_names.get(old, f"source {old}")}): {reason}')}
 
 
+def lead_row_ids(pc_ids) -> dict[int, int]:
+    """{pc_id: the channel row it shows as} for the provider channels that have one: where
+    an event about a channel's guide is written."""
+    out: dict[int, int] = {}
+    for chunk in _chunks(pc_ids):
+        out.update((pid, lead) for pid, lead in db.session.query(
+            ProviderChannel.id, ProviderChannel.lead_channel_id).filter(
+            ProviderChannel.id.in_(chunk), ProviderChannel.lead_channel_id.isnot(None)))
+    return out
+
+
 def apply_winners(changes: dict[int, tuple[int | None, int | None]],
                   source_names: dict[int, str], reasons: dict[int, str]) -> None:
-    """Write `Channel.epg_source_id` for every channel whose winner changed, and log the
-    moves between two sources (DESIGN-epg-sources.md §5.4). `changes` is
-    {channel_id: (old_source_id, new_source_id)}; the row moves are the caller's, since only
-    it knows which table the incoming source's rows are about to land in."""
+    """Write `ProviderChannel.epg_source_id` for every provider channel whose first source
+    changed, and log the moves between two sources on each one's lead row
+    (DESIGN-epg-sources.md §5.4). `changes` is {pc_id: (old_source_id, new_source_id)}; the
+    row moves are the caller's, since only it knows which table the incoming source's rows
+    are about to land in."""
     by_new: dict[int | None, list[int]] = {}
-    for ch_id, (_old, new) in changes.items():
-        by_new.setdefault(new, []).append(ch_id)
+    for pc_id, (_old, new) in changes.items():
+        by_new.setdefault(new, []).append(pc_id)
     for new, ids in by_new.items():
         for chunk in _chunks(ids):
             @retry_on_locked()
             def _set_and_commit(chunk=chunk, new=new):
-                db.session.execute(update(Channel).where(Channel.id.in_(chunk))
+                db.session.execute(update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
                                    .values(epg_source_id=new)
                                    .execution_options(synchronize_session=False))
                 db.session.commit()
             _set_and_commit()
 
-    events = [_source_change_event(ch_id, old, new, source_names,
-                                   reasons.get(ch_id, REASON_PRIORITY))
-              for ch_id, (old, new) in changes.items() if old is not None and new is not None]
+    moved = [pc_id for pc_id, (old, new) in changes.items() if old is not None and new is not None]
+    leads = lead_row_ids(moved)
+    events = [_source_change_event(leads[pc_id], changes[pc_id][0], changes[pc_id][1],
+                                   source_names, reasons.get(pc_id, REASON_PRIORITY))
+              for pc_id in moved if pc_id in leads]
     for batch in chunked(events, _CHUNK):
 
         @retry_on_locked()
@@ -760,39 +1076,60 @@ def _key_outcome_text(outcome: str, source_name: str, donor_name: str | None = N
     }[outcome]
 
 
-def _channel_directory(channel: Channel, source_ids, case_sensitive: bool):
-    """For one channel over these sources: the user's key answers {source_id: (answer,
-    origin)} - an accepted key, or an IgnoredId (key_answers()) - the key each source is
-    matched on {source_id: key} (§7.1), and the directory row that key hits in each source
-    {source_id: EpgSourceChannel} - the one the import reads (file_id_for()), when
-    case-variant ids fold together. Three queries whatever the source count."""
+def _channel_directory(channel: Unit, source_ids, case_sensitive: bool, subs: dict | None = None):
+    """For one provider channel over these sources: the user's key answers {source_id:
+    (answer, origin)} - an accepted key, or an IgnoredId (key_answers()) - the key each
+    source is matched on {source_id: key} (unit_key()), and the directory row that key hits
+    in each source {source_id: EpgSourceChannel} - the one the import reads (file_id_for()),
+    when case-variant ids fold together. `subs` is subscriptions_for() over the channel's
+    carriers when the caller has it. A fixed number of queries whatever the source count."""
     source_ids = list(source_ids)
+    if subs is None:
+        subs = subscriptions_for(channel.account_ids)
     keys = {k.source_id: ((IgnoredId(k.key) if k.status == EPG_KEY_IGNORED else k.key),
                           k.origin)
             for k in EpgChannelKey.query.filter(
-                EpgChannelKey.channel_id == channel.id,
+                EpgChannelKey.provider_channel_id == channel.id,
                 EpgChannelKey.status.in_((EPG_KEY_ACCEPTED, EPG_KEY_IGNORED)),
                 EpgChannelKey.key.isnot(None), EpgChannelKey.key != '',
                 EpgChannelKey.source_id.in_(source_ids))} if source_ids else {}
+    answers = {(channel.id, sid): answer for sid, (answer, _origin) in keys.items()}
+    # Every id the channel could be keyed on, so the directory is read once and the key is
+    # chosen from what it lists.
+    possible: dict[int, set] = {}
+    for sid in source_ids:
+        ids = {eid for eid, _aid in unit_candidates(channel, sid, subs)}
+        answer = answers.get((channel.id, sid))
+        if answer and not isinstance(answer, IgnoredId):
+            ids = {answer}
+        if ids:
+            possible[sid] = ids
+    rows = []
+    if possible:
+        lowered = {k.lower() for ids in possible.values() for k in ids}
+        rows = EpgSourceChannel.query.filter(
+            EpgSourceChannel.source_id.in_(list(possible)),
+            func.lower(EpgSourceChannel.xml_id).in_(lowered)).all()
+    listed: dict[int, set] = {}
+    for r in rows:
+        if r.entry_count > 0:
+            listed.setdefault(r.source_id, set()).add(norm_key(r.xml_id, case_sensitive))
     wanted = {}
     for sid in source_ids:
-        k = channel_key(channel.epg_channel_id, keys.get(sid, (None,))[0])
+        k = unit_key(channel, sid, subs, answers, listed.get(sid), case_sensitive)
         if k:
             wanted[sid] = k
     directory = {}
-    if wanted:
-        rows = EpgSourceChannel.query.filter(EpgSourceChannel.source_id.in_(list(wanted))).filter(
-            func.lower(EpgSourceChannel.xml_id).in_({k.lower() for k in wanted.values()})).all()
-        hits: dict[int, dict[str, EpgSourceChannel]] = {}
-        for r in rows:
-            if norm_key(r.xml_id, case_sensitive) == norm_key(wanted[r.source_id],
-                                                              case_sensitive):
-                hits.setdefault(r.source_id, {})[r.xml_id] = r
-        for sid, by_id in hits.items():
-            listed = {x: r.entry_count for x, r in by_id.items() if r.entry_count > 0}
-            pick = (file_id_for(wanted[sid], listed)
-                    or (wanted[sid] if wanted[sid] in by_id else min(by_id)))
-            directory[sid] = by_id[pick]
+    hits: dict[int, dict[str, EpgSourceChannel]] = {}
+    for r in rows:
+        if r.source_id in wanted and norm_key(r.xml_id, case_sensitive) == norm_key(
+                wanted[r.source_id], case_sensitive):
+            hits.setdefault(r.source_id, {})[r.xml_id] = r
+    for sid, by_id in hits.items():
+        have = {x: r.entry_count for x, r in by_id.items() if r.entry_count > 0}
+        pick = (file_id_for(wanted[sid], have)
+                or (wanted[sid] if wanted[sid] in by_id else min(by_id)))
+        directory[sid] = by_id[pick]
     return keys, wanted, directory
 
 
@@ -801,10 +1138,11 @@ def _coverage_of(directory) -> dict[int, Coverage]:
             for sid, r in directory.items() if r.entry_count > 0}
 
 
-def _key_donor(channel: Channel, source: EpgSource, key: str, case_sensitive: bool):
-    """A visible channel on an account reading `source` whose key into it is `key` and which
-    holds that source's listings right now, as (channel id, name), or None. A donor's rows
-    may sit in either table or, where the source continues its guide (§14), in both.
+def _key_donor(channel: Unit, source: EpgSource, key: str, case_sensitive: bool):
+    """Another provider channel, visible and carried by an account reading `source`, whose
+    key into it is `key` and which holds that source's listings right now, as (pc id,
+    name, the channel row it shows as), or None. A donor's rows may sit in either table or, where the source continues
+    its guide (§14), in both.
 
     Its rows are exactly what the next import would write for `channel`: the importer maps
     every channel whose key reads the same file id (file_id_for()) onto the same programs
@@ -823,33 +1161,32 @@ def _key_donor(channel: Channel, source: EpgSource, key: str, case_sensitive: bo
     # statement SQLite can plan it through ix_channels_standing and scan, which made a key
     # write 23 ms slower per channel; an id is shared by a few hundred channels at most
     # (dev/changelog/1718).
-    subscribed_accounts = set(subscribers)
-    by_provider = {cid for cid, account_id, hidden in db.session.query(
-        Channel.id, Channel.account_id, Channel.hidden).filter(
+    subscribed = set(subscribers)
+    by_provider = {pid for pid, account_id, hidden in db.session.query(
+        Channel.provider_channel_id, Channel.account_id, Channel.hidden).filter(
         func.lower(Channel.epg_channel_id) == lowered)
-        if account_id in subscribed_accounts and not hidden and cid != channel.id}
-    by_user = {cid for (cid,) in db.session.query(EpgChannelKey.channel_id).filter(
+        if account_id in subscribed and not hidden and pid is not None and pid != channel.id}
+    by_user = {pid for (pid,) in db.session.query(EpgChannelKey.provider_channel_id).filter(
         EpgChannelKey.source_id == source.id, EpgChannelKey.status == EPG_KEY_ACCEPTED,
-        EpgChannelKey.channel_id != channel.id, func.lower(EpgChannelKey.key) == lowered)}
+        EpgChannelKey.provider_channel_id != channel.id, func.lower(EpgChannelKey.key) == lowered)}
     ids = sorted(by_provider | by_user)
     if not ids:
         return None
-    user_keys = {ch: k for (ch, _src), k in key_answers([source.id], ids).items()}
-    subscribed = set(subscribers)
-    for cid, name, provider_id, hidden, account_id in (
-            db.session.query(Channel.id, Channel.name, Channel.epg_channel_id, Channel.hidden,
-                             Channel.account_id)
-            .filter(Channel.id.in_(ids)).order_by(Channel.id)):
-        if hidden or account_id not in subscribed:
+    user_keys = key_answers([source.id], ids)
+    units = load_units(ids)
+    subs = subscriptions_for({c.account_id for u in units for c in u.carriers})
+    covered = {norm_key(x, case_sensitive) for x in variants}
+    for u in units:
+        if u.hidden or not any(aid in subscribed for aid in u.account_ids):
             continue
-        k = channel_key(provider_id, user_keys.get(cid))
+        k = unit_key(u, source.id, subs, user_keys, covered, case_sensitive)
         if (not k or norm_key(k, case_sensitive) != wanted
                 or file_id_for(k, variants) != target):
             continue
         for model in (EPGEntry, EpgAlternateEntry):
             if db.session.query(model.id).filter(_of_source(model, source.id),
-                                                 model.channel_id == cid).first():
-                return cid, name
+                                                 model.provider_channel_id == u.id).first():
+                return u.id, u.name, u.lead_channel_id
     return None
 
 
@@ -864,8 +1201,9 @@ def _reads_same_id(source_id: int, a: str, b: str, case_sensitive: bool) -> bool
     return file_id_for(a, variants) == file_id_for(b, variants)
 
 
-def _apply_key_now(channel: Channel, source: EpgSource, old_key: str | None,
-                   new_key: str | None, case_sensitive: bool) -> tuple[str, str | None]:
+def _apply_key_now(channel: Unit, source: EpgSource, old_key: str | None,
+                   new_key: str | None, case_sensitive: bool,
+                   subs: dict | None = None) -> tuple[str, str | None]:
     """Bring the channel's listings from `source` in line with its new key where the
     database already holds them, without committing. Returns (outcome, donor name).
 
@@ -883,15 +1221,16 @@ def _apply_key_now(channel: Channel, source: EpgSource, old_key: str | None,
         return KEY_NO_KEY, None
     if not has_directory(source.id):
         return KEY_UNREFRESHED, None
-    order = subscriptions_for([channel.account_id]).get(channel.account_id, [])
-    _keys, _wanted, directory = _channel_directory(channel, order, case_sensitive)
+    subs = subs if subs is not None else subscriptions_for(channel.account_ids)
+    order = unit_order(channel, subs)
+    _keys, _wanted, directory = _channel_directory(channel, order, case_sensitive, subs)
     coverage = _channel_coverage(channel, order, directory)
     if source.id not in coverage:
         return KEY_NOT_IN_FILE, None
     donor = _key_donor(channel, source, new_key, case_sensitive)
     if donor is None:
         return KEY_WAITS, None
-    donor_id, donor_name = donor
+    donor_id, donor_name, donor_row = donor
 
     old_winner = channel.epg_source_id
     winner, why = resolve_active_source(channel.epg_source_override_id, order, coverage)
@@ -899,37 +1238,40 @@ def _apply_key_now(channel: Channel, source: EpgSource, old_key: str | None,
         _move_rows([channel.id], old_winner, EPGEntry, EpgAlternateEntry)
     for model in (EPGEntry, EpgAlternateEntry):
         db.session.execute(delete(model).where(_of_source(model, source.id),
-                                               model.channel_id == channel.id))
+                                               model.provider_channel_id == channel.id))
     dst = EPGEntry if winner == source.id else EpgAlternateEntry
     for donor_model in (EPGEntry, EpgAlternateEntry):
-        src_cols = [literal(channel.id) if c == 'channel_id' else getattr(donor_model, c)
+        src_cols = [literal(channel.id) if c == 'provider_channel_id' else getattr(donor_model, c)
                     for c in _ENTRY_COLUMNS]
         db.session.execute(insert(dst).from_select(
             [getattr(dst, c) for c in _ENTRY_COLUMNS],
             select(*src_cols).where(_of_source(donor_model, source.id),
-                                    donor_model.channel_id == donor_id)))
+                                    donor_model.provider_channel_id == donor_id)))
     if winner is not None and winner not in (old_winner, source.id):
         _move_rows([channel.id], winner, EpgAlternateEntry, EPGEntry)
     _set_winner(channel, old_winner, winner, why)
-    place_channel_now(channel, case_sensitive, coverage)
-    return KEY_COPIED, f'{donor_name} (#{donor_id})'
+    place_unit_now(channel, case_sensitive, coverage)
+    return KEY_COPIED, f'{donor_name} (#{donor_row})'
 
 
-def _set_winner(channel: Channel, old_winner: int | None, winner: int | None,
+def _set_winner(channel: Unit, old_winner: int | None, winner: int | None,
                 why: str) -> None:
-    """Store a single channel's new winner and log a move between two sources (§5.4), after
-    the caller has moved the rows. Does not commit."""
+    """Store a single provider channel's new first source and log a move between two
+    sources on its lead row (§5.4), after the caller has moved the rows. Does not commit."""
     if winner == old_winner:
         return
-    channel.epg_source_id = winner
-    if old_winner is not None and winner is not None:
+    db.session.execute(update(ProviderChannel).where(ProviderChannel.id == channel.id)
+                       .values(epg_source_id=winner)
+                       .execution_options(synchronize_session=False))
+    if old_winner is not None and winner is not None and channel.lead_channel_id is not None:
         names = dict(db.session.query(EpgSource.id, EpgSource.name).filter(
             EpgSource.id.in_([old_winner, winner])))
         db.session.add(ChannelEvent(**_source_change_event(
-            channel.id, old_winner, winner, names, why)))
+            channel.lead_channel_id, old_winner, winner, names, why)))
 
 
-def _drop_source_now(channel: Channel, source: EpgSource, case_sensitive: bool) -> str:
+def _drop_source_now(channel: Unit, source: EpgSource, case_sensitive: bool,
+                     subs: dict | None = None) -> str:
     """The channel stopped matching `source` (its provider id is ignored there): delete what
     the source holds for it in both tables now, and when the source was its winner, hand the
     guide to the next source that holds listings for it. Without committing; nothing is
@@ -940,13 +1282,14 @@ def _drop_source_now(channel: Channel, source: EpgSource, case_sensitive: bool) 
         return KEY_HIDDEN
     for model in (EPGEntry, EpgAlternateEntry):
         db.session.execute(delete(model).where(_of_source(model, source.id),
-                                               model.channel_id == channel.id))
+                                               model.provider_channel_id == channel.id))
     old_winner = channel.epg_source_id
     if old_winner != source.id:
-        place_channel_now(channel, case_sensitive)
+        place_unit_now(channel, case_sensitive)
         return KEY_DROPPED
-    order = subscriptions_for([channel.account_id]).get(channel.account_id, [])
-    _keys, _wanted, directory = _channel_directory(channel, order, case_sensitive)
+    subs = subs if subs is not None else subscriptions_for(channel.account_ids)
+    order = unit_order(channel, subs)
+    _keys, _wanted, directory = _channel_directory(channel, order, case_sensitive, subs)
     winner, why = resolve_active_source(channel.epg_source_override_id, order,
                                         _channel_coverage(channel, order, directory))
     if winner is not None and (winner, channel.id) not in holding_rows([winner], [channel.id]):
@@ -955,16 +1298,42 @@ def _drop_source_now(channel: Channel, source: EpgSource, case_sensitive: bool) 
         _move_rows([channel.id], winner, EpgAlternateEntry, EPGEntry)
     else:
         db.session.execute(delete(EpgAlternateEntry).where(
-            EpgAlternateEntry.channel_id == channel.id))
+            EpgAlternateEntry.provider_channel_id == channel.id))
     _set_winner(channel, old_winner, winner, why)
-    place_channel_now(channel, case_sensitive)
+    place_unit_now(channel, case_sensitive)
     return KEY_DROPPED
+
+
+class KeyBatch:
+    """What set_channel_key() reads that is the same for every channel of one bulk change:
+    a source's directory coverage and an account's subscription order, each read once and
+    kept. A caller writing many keys in a loop makes one and hands it to every call, or a
+    whole directory is read per channel (the per-row I/O rule; a source's directory is tens
+    of thousands of rows). Nothing a key write changes is kept here: the channel's unit and
+    its key row are read fresh each time."""
+
+    def __init__(self, case_sensitive: bool):
+        self.case_sensitive = case_sensitive
+        self._covered: dict[int, dict] = {}
+        self._subs: dict[int, list[int]] = {}
+
+    def covered(self, source_id: int) -> dict:
+        if source_id not in self._covered:
+            self._covered.update(directory_coverage([source_id], self.case_sensitive))
+        return self._covered[source_id]
+
+    def subs(self, account_ids) -> dict[int, list[int]]:
+        missing = [aid for aid in account_ids if aid not in self._subs]
+        if missing:
+            self._subs.update(subscriptions_for(missing))
+        return {aid: self._subs[aid] for aid in account_ids}
 
 
 def set_channel_key(channel: Channel, source: EpgSource, key: str | None, *,
                     case_sensitive: bool, origin: str = EPG_KEY_ORIGIN_MANUAL,
                     matched_on: str | None = None,
-                    ignore_provider_id: bool = False) -> KeyChange | None:
+                    ignore_provider_id: bool = False,
+                    batch: KeyBatch | None = None) -> KeyChange | None:
     """The one writer of the user's per-channel, per-source key (DESIGN-epg-sources.md
     §6.1). A blank `key` clears it, and the channel goes back to the provider's id. Writes
     CHANNEL_EPG_KEY_CHANGED and applies what it can at once (`_apply_key_now`). Does not
@@ -978,11 +1347,24 @@ def set_channel_key(channel: Channel, source: EpgSource, key: str | None, *,
     Returns the outcome (KEY_*) and the event's text, or None when nothing changed. A
     rejected row is left alone by a clear: it records a name-match refusal, not a key; so
     is the refusal an ignored row carries in `matched_on`, which a clear turns back into a
-    rejected row."""
+    rejected row.
+
+    `batch` is a bulk caller's KeyBatch; without one the source's directory and the
+    channel's accounts' orders are read here, which is right for one channel and never for
+    a loop."""
     key = (key or '').strip() or None
     if ignore_provider_id and (key is not None or not channel.epg_channel_id):
         raise ValueError('ignoring needs a channel with a provider id and no key')
-    row = EpgChannelKey.query.filter_by(channel_id=channel.id, source_id=source.id).first()
+    unit = unit_of(channel)
+    if unit is None:
+        # A row no recompute has given a provider channel yet has no guide to key.
+        return None
+    if batch is None:
+        batch = KeyBatch(case_sensitive)
+    subs = batch.subs(unit.account_ids)
+    covered = batch.covered(source.id)
+    row = EpgChannelKey.query.filter_by(provider_channel_id=unit.id,
+                                        source_id=source.id).first()
     user_key = row.key if row is not None and row.status == EPG_KEY_ACCEPTED else None
     ignored = (row.key if row is not None and row.status == EPG_KEY_IGNORED
                and ignores(channel.epg_channel_id, IgnoredId(row.key or '')) else None)
@@ -992,11 +1374,11 @@ def set_channel_key(channel: Channel, source: EpgSource, key: str | None, *,
             return None
     elif key == user_key and ignored is None and (key is None or row.origin == origin):
         return None
-    old_key = channel_key(channel.epg_channel_id,
-                          IgnoredId(ignored) if ignored is not None else user_key)
+    old_key = unit_key(unit, source.id, subs, {(unit.id, source.id): (
+        IgnoredId(ignored) if ignored is not None else user_key)}, covered, case_sensitive)
     if ignore_provider_id:
         if row is None:
-            db.session.add(EpgChannelKey(channel_id=channel.id, source_id=source.id,
+            db.session.add(EpgChannelKey(provider_channel_id=unit.id, source_id=source.id,
                                          key=channel.epg_channel_id, origin=origin,
                                          status=EPG_KEY_IGNORED))
         else:
@@ -1010,7 +1392,7 @@ def set_channel_key(channel: Channel, source: EpgSource, key: str | None, *,
         else:
             db.session.delete(row)
     elif row is None:
-        db.session.add(EpgChannelKey(channel_id=channel.id, source_id=source.id, key=key,
+        db.session.add(EpgChannelKey(provider_channel_id=unit.id, source_id=source.id, key=key,
                                      origin=origin, status=EPG_KEY_ACCEPTED,
                                      matched_on=matched_on))
     else:
@@ -1018,10 +1400,11 @@ def set_channel_key(channel: Channel, source: EpgSource, key: str | None, *,
         row.origin, row.status, row.matched_on = origin, EPG_KEY_ACCEPTED, matched_on
     db.session.flush()
     if ignore_provider_id:
-        outcome, donor = _drop_source_now(channel, source, case_sensitive), None
+        outcome, donor = _drop_source_now(unit, source, case_sensitive, subs), None
     else:
-        new_key = channel_key(channel.epg_channel_id, key)
-        outcome, donor = _apply_key_now(channel, source, old_key, new_key, case_sensitive)
+        new_key = unit_key(unit, source.id, subs, {(unit.id, source.id): key}, covered,
+                           case_sensitive)
+        outcome, donor = _apply_key_now(unit, source, old_key, new_key, case_sensitive, subs)
 
     was = (f'your key "{user_key}"' if user_key
            else f'not using the provider id "{ignored}"' if ignored is not None
@@ -1086,30 +1469,37 @@ def set_source_override(channel: Channel, source: EpgSource | None, *,
     the winner is left alone rather than pointed at a source holding nothing for it; so it
     is when nothing covers the channel at all, since an override is never a reason to take
     a guide away - the source's next import settles both."""
+    unit = unit_of(channel)
+    if unit is None:
+        # A row no recompute has given a provider channel yet has no guide to key.
+        return None
     new_id = source.id if source is not None else None
-    old_id = channel.epg_source_override_id
+    old_id = unit.epg_source_override_id
     if new_id == old_id:
         return None
-    channel.epg_source_override_id = new_id
-    db.session.flush()
-    order = subscriptions_for([channel.account_id]).get(channel.account_id, [])
-    old_winner = winner = channel.epg_source_id
+    db.session.execute(update(ProviderChannel).where(ProviderChannel.id == unit.id)
+                       .values(epg_source_override_id=new_id)
+                       .execution_options(synchronize_session=False))
+    # epg-override-write-ok: the one writer
+    unit = unit._replace(epg_source_override_id=new_id)
+    subs = subscriptions_for(unit.account_ids)
+    order = unit_order(unit, subs)
+    old_winner = winner = unit.epg_source_id
     why = REASON_NONE
-    if not channel.hidden:
-        _keys, _wanted, directory = _channel_directory(channel, order, case_sensitive)
+    if not unit.hidden:
+        _keys, _wanted, directory = _channel_directory(unit, order, case_sensitive, subs)
         winner, why = resolve_active_source(new_id, order,
-                                            _channel_coverage(channel, order, directory))
+                                            _channel_coverage(unit, order, directory))
         if winner is None or (winner != old_winner
-                              and (winner, channel.id) not in holding_rows([winner],
-                                                                            [channel.id])):
+                              and (winner, unit.id) not in holding_rows([winner], [unit.id])):
             winner = old_winner
     if winner != old_winner:
         if old_winner is not None:
-            _move_rows([channel.id], old_winner, EPGEntry, EpgAlternateEntry)
+            _move_rows([unit.id], old_winner, EPGEntry, EpgAlternateEntry)
         if winner is not None:
-            _move_rows([channel.id], winner, EpgAlternateEntry, EPGEntry)
-        _set_winner(channel, old_winner, winner, why)
-        place_channel_now(channel, case_sensitive)
+            _move_rows([unit.id], winner, EpgAlternateEntry, EPGEntry)
+        _set_winner(unit, old_winner, winner, why)
+        place_unit_now(unit, case_sensitive)
     state = _override_state(new_id, why, winner, order)
 
     names = dict(db.session.query(EpgSource.id, EpgSource.name).filter(
@@ -1132,7 +1522,7 @@ def set_source_override(channel: Channel, source: EpgSource | None, *,
     elif state == OVERRIDE_WAITING:
         now += f"; {_name(new_id)}'s listings for it arrive at its next refresh"
     elif state == OVERRIDE_NOT_READ:
-        now += f'; this account does not read {_name(new_id)}'
+        now += f'; no account that carries this channel reads {_name(new_id)}'
     detail = f'{what}: {now}'
     db.session.add(ChannelEvent(
         channel_id=channel.id, event_type=CHANNEL_EPG_SOURCE_OVERRIDE_CHANGED, detail=detail,
@@ -1184,8 +1574,8 @@ def refresh_source_counts(source_id: int, covered_channels: int | None = None) -
          .filter(EPGEntry.source_id == source_id).scalar() or 0)
         + (db.session.query(func.count(EpgAlternateEntry.id))
            .filter(EpgAlternateEntry.source_id == source_id).scalar() or 0))
-    source.active_channel_count = db.session.query(func.count(Channel.id)).filter(
-        Channel.epg_source_id == source_id).scalar() or 0
+    source.active_channel_count = db.session.query(func.count(ProviderChannel.id)).filter(
+        ProviderChannel.epg_source_id == source_id).scalar() or 0
     if covered_channels is not None:
         source.channel_count = covered_channels
 
@@ -1207,21 +1597,26 @@ def prune_refresh_history(source_id: int) -> None:
 
 
 def active_counts_by_account(account_id: int) -> dict[int, int]:
-    """{source_id: channels on this account whose guide comes from it}. One grouped query."""
+    """{source_id: channels this account carries whose guide starts with it}. One grouped
+    query."""
     return active_counts_by_accounts([account_id]).get(account_id, {})
 
 
 def active_counts_by_accounts(account_ids) -> dict[int, dict[int, int]]:
-    """{account_id: active_counts_by_account()} for several accounts in one grouped query
-    (0.14s over prod's 136,130 channels). An account guiding nothing has no entry."""
+    """{account_id: active_counts_by_account()} for several accounts in one grouped query.
+    A provider channel counts once for each account that carries it, whichever account's
+    source its guide starts with, so the accounts' numbers can add up to more than the
+    guide holds (dev/changelog/2039). An account guiding nothing has no entry."""
     account_ids = [a for a in account_ids if a is not None]
     if not account_ids:
         return {}
     out: dict[int, dict[int, int]] = {}
     for aid in chunked(account_ids, 500):
-        rows = (db.session.query(Channel.account_id, Channel.epg_source_id, func.count(Channel.id))
-                .filter(Channel.account_id.in_(aid), Channel.epg_source_id.isnot(None))
-                .group_by(Channel.account_id, Channel.epg_source_id))
+        rows = (db.session.query(Channel.account_id, ProviderChannel.epg_source_id,
+                                 func.count(func.distinct(ProviderChannel.id)))
+                .join(ProviderChannel, ProviderChannel.id == Channel.provider_channel_id)
+                .filter(Channel.account_id.in_(aid), ProviderChannel.epg_source_id.isnot(None))
+                .group_by(Channel.account_id, ProviderChannel.epg_source_id))
         for account_id, sid, n in rows:
             out.setdefault(account_id, {})[sid] = n
     return out
@@ -1234,7 +1629,7 @@ def delete_sources_for_account(account_id: int) -> None:
     accounts' sources. Bulk statements, not the ORM cascade - a source can hold hundreds of
     thousands of rows. Does not commit; the caller's delete unit does.
 
-    A channel on ANOTHER account that was taking its guide from a deleted source has the
+    A provider channel that was taking its guide from a deleted source has the
     pointer cleared here, in the same commit, so a crash before the re-resolve leaves it
     with no winner rather than one that no longer exists. The caller collects those
     channels first (foreign_guided_channels), re-resolves them afterward and raises
@@ -1243,8 +1638,9 @@ def delete_sources_for_account(account_id: int) -> None:
              .filter(EpgSource.owner_account_id == account_id)]
     if owned:
         _delete_source_rows(owned)
-        for col in (Channel.epg_source_id, Channel.epg_source_override_id):
-            db.session.execute(update(Channel).where(col.in_(owned)).values({col: None})
+        # epg-override-write-ok: the source is gone, so the answer names nothing
+        for col in (ProviderChannel.epg_source_id, ProviderChannel.epg_source_override_id):
+            db.session.execute(update(ProviderChannel).where(col.in_(owned)).values({col: None})
                                .execution_options(synchronize_session=False))
         db.session.execute(delete(EpgSource).where(EpgSource.id.in_(owned)))
     db.session.execute(delete(EpgSourceSubscription)
@@ -1392,32 +1788,34 @@ def update_url_source(source: EpgSource, fields: dict) -> bool:
     return url_changed
 
 
-def resolve_row(r, order: list[int], keys: dict, coverage: dict,
-                 case_sensitive: bool, held=None) -> tuple[int | None, str]:
-    """resolve_active_source() for one channel row (id, epg_channel_id, hidden,
-    epg_source_override_id) over its account's `order`, from preloaded keys and directory
-    coverage, plus `held` (held_coverage()) for sources with no directory yet. Hidden
-    channels take nothing from any source."""
-    if r.hidden:
+def resolve_row(u: Unit, subs: dict, keys: dict, coverage: dict,
+                case_sensitive: bool, held=None) -> tuple[int | None, str]:
+    """resolve_active_source() for one provider channel over its carriers' merged order
+    (unit_order() over `subs`, subscriptions_for()), from preloaded keys and directory
+    coverage, plus `held` (held_coverage()) for sources with no directory yet. A channel
+    with no visible row takes nothing from any source."""
+    if u.hidden:
         return None, REASON_NONE
+    order = unit_order(u, subs)
     mine = {}
-    allowed = set(order) | ({r.epg_source_override_id} if r.epg_source_override_id
+    allowed = set(order) | ({u.epg_source_override_id} if u.epg_source_override_id
                             else set())
     for sid in allowed:
-        k = channel_key(r.epg_channel_id, keys.get((r.id, sid)))
-        hit = coverage.get(sid, {}).get(norm_key(k, case_sensitive)) if k else None
+        covered = coverage.get(sid, {})
+        k = unit_key(u, sid, subs, keys, covered, case_sensitive)
+        hit = covered.get(norm_key(k, case_sensitive)) if k else None
         if hit is not None:
             mine[sid] = hit
     if held:
-        add_held_coverage(mine, r.id, held, allowed)
-    return resolve_active_source(r.epg_source_override_id, order, mine)
+        add_held_coverage(mine, u.id, held, allowed)
+    return resolve_active_source(u.epg_source_override_id, order, mine)
 
 
-def reresolve_channels(channel_ids, case_sensitive: bool, *,
+def reresolve_channels(pc_ids, case_sensitive: bool, *,
                        previous: dict[int, int] | None = None,
                        source_names: dict[int, str] | None = None) -> dict[int, int | None]:
     """Re-decide the winner for these channels from the directory, move the listings to
-    match and write Channel.epg_source_id - the §5.4 moves, for a change that is not an
+    match and write ProviderChannel.epg_source_id - the §5.4 moves, for a change that is not an
     import (a source deleted, or an account no longer reading one). Nothing is fetched: the
     next source's listings are already in the alternates table.
 
@@ -1430,18 +1828,14 @@ def reresolve_channels(channel_ids, case_sensitive: bool, *,
 
     `previous` names the winner a channel had when the caller has already cleared its
     pointer (the source is gone), so the CHANNEL_EPG_SOURCE_CHANGED event can still say
-    what the guide came from. Returns {channel_id: new winner} for every channel whose
-    stored winner changed. Commits, in chunks."""
+    what the guide came from. `pc_ids` and both dicts are keyed on provider channels.
+    Returns {pc_id: new winner} for every channel whose stored winner changed. Commits, in
+    chunks."""
     previous = previous or {}
-    rows = []
-    for chunk in _chunks(channel_ids):
-        rows += db.session.query(
-            Channel.id, Channel.account_id, Channel.epg_channel_id, Channel.hidden,
-            Channel.epg_source_id, Channel.epg_source_override_id).filter(
-            Channel.id.in_(chunk)).all()
+    rows = load_units(pc_ids)
     if not rows:
         return {}
-    order = subscriptions_for({r.account_id for r in rows})
+    order = subscriptions_for({aid for r in rows for aid in r.account_ids})
     candidates = {sid for sids in order.values() for sid in sids}
     candidates |= {r.epg_source_override_id for r in rows if r.epg_source_override_id}
     keys = key_answers(candidates)
@@ -1451,8 +1845,7 @@ def reresolve_channels(channel_ids, case_sensitive: bool, *,
     held_rows = held_coverage(unrefreshed, [r.id for r in rows]) if unrefreshed else None
     decided = {}
     for r in rows:
-        new, why = resolve_row(r, order.get(r.account_id, []), keys, coverage,
-                                case_sensitive, held_rows)
+        new, why = resolve_row(r, order, keys, coverage, case_sensitive, held_rows)
         if new != r.epg_source_id:
             decided[r.id] = (new, why)
     held = holding_rows({new for new, _why in decided.values() if new is not None},
@@ -1507,7 +1900,7 @@ def reresolve_channels(channel_ids, case_sensitive: bool, *,
 
 class RanOut(NamedTuple):
     """What retire_expired_listings() found for one source."""
-    channel_ids: list[int]          # channels first found with nothing left from the source
+    channel_ids: list[int]          # provider channels first found with nothing left from the source
     outcome: dict[int, int | None]  # reresolve_channels()' answer for the ones that moved
     # Since the source's last good refresh, not only in this call: the channels its listings
     # ran out for that have no guide from any source now, and how many it was guiding in
@@ -1569,7 +1962,7 @@ def retire_expired_listings(source_id: int, case_sensitive: bool,
     Every channel still on the source with a retired row is re-resolved on each call, not
     only the rows retired by this one, so a run that died between the two commits is
     finished by the next. `channel_ids` names a channel once: when its row is retired, or
-    when its winner moves. `Channel.epg_source_override_id` is never touched."""
+    when its winner moves. A person's override is never touched."""
     now = now or datetime.utcnow()
     due = db.session.query(EpgSourceChannel.id, EpgSourceChannel.xml_id).filter(
         EpgSourceChannel.source_id == source_id, EpgSourceChannel.entry_count > 0,
@@ -1594,22 +1987,28 @@ def retire_expired_listings(source_id: int, case_sensitive: bool,
         EpgSourceChannel.xml_id).filter(EpgSourceChannel.source_id == source_id,
                                         EpgSourceChannel.entry_count > 0)}
     just_now = {norm_key(x, case_sensitive) for _id, x in due} & retired
-    on_source = db.session.query(Channel.id, Channel.epg_channel_id).filter(
-        Channel.epg_source_id == source_id, Channel.hidden.is_(False)).all()
+    live = {norm_key(x, case_sensitive) for (x,) in db.session.query(
+        EpgSourceChannel.xml_id).filter(EpgSourceChannel.source_id == source_id,
+                                        EpgSourceChannel.entry_count > 0)}
+    on_source = [u for u in load_units(
+        pid for (pid,) in db.session.query(ProviderChannel.id).filter(
+            ProviderChannel.epg_source_id == source_id)) if not u.hidden]
     keys = key_answers([source_id])
+    readers = subscriber_ids(source_id)
 
-    def retired_key(ch_id, epg_channel_id):
-        k = channel_key(epg_channel_id, keys.get((ch_id, source_id)))
+    def retired_key(u, subs):
+        k = unit_key(u, source_id, subs, keys, live, case_sensitive)
         k = norm_key(k, case_sensitive) if k else None
         return k if k in retired else None
 
+    subs = subscriptions_for({aid for u in on_source for aid in u.account_ids})
     dark, new = [], set()
-    for ch_id, epg_channel_id in on_source:
-        k = retired_key(ch_id, epg_channel_id)
+    for u in on_source:
+        k = retired_key(u, subs)
         if k is not None:
-            dark.append(ch_id)
+            dark.append(u.id)
             if k in just_now:
-                new.add(ch_id)
+                new.add(u.id)
     outcome = reresolve_channels(dark, case_sensitive) if dark else {}
     # A channel whose guide this source continued has nothing left from it either.
     filled = stretch_channel_ids(source_id)
@@ -1621,13 +2020,20 @@ def retire_expired_listings(source_id: int, case_sensitive: bool,
     # source at all. Read back from the tables, so it needs no tally kept between calls.
     waiting = sum(1 for c in dark if c not in outcome)
     left_now = sum(1 for c in dark if c in outcome and outcome[c] is None)
-    readers = subscriber_ids(source_id)
     no_source = 0
     if readers:
-        no_source = sum(1 for ch_id, epg_channel_id in db.session.query(
-            Channel.id, Channel.epg_channel_id).filter(
-            Channel.account_id.in_(readers), Channel.epg_source_id.is_(None),
-            Channel.hidden.is_(False)) if retired_key(ch_id, epg_channel_id) is not None)
+        # Rows first, cheaply: only a channel one of whose rows carries a retired id, or
+        # that a person keyed into this source, can be one of these.
+        keyed = {pid for (pid, sid) in keys if sid == source_id}
+        maybe = {pid for pid, eid in db.session.query(
+            Channel.provider_channel_id, Channel.epg_channel_id)
+            .join(ProviderChannel, ProviderChannel.id == Channel.provider_channel_id)
+            .filter(Channel.account_id.in_(readers), Channel.hidden.is_(False),
+                    ProviderChannel.epg_source_id.is_(None))
+            if pid in keyed or (eid and norm_key(eid, case_sensitive) in retired)}
+        unguided = load_units(maybe)
+        subs = subscriptions_for({aid for u in unguided for aid in u.account_ids})
+        no_source = sum(1 for u in unguided if retired_key(u, subs) is not None)
     return RanOut([c for c in dark if c in new or c in outcome], outcome,
                   dark_total=waiting + no_source,
                   guided=len(on_source) + max(no_source - left_now, 0))
@@ -1660,8 +2066,8 @@ def delete_url_source(source_id: int, case_sensitive: bool) -> SourceRemoval | N
     if source is None or source.kind != EPG_SOURCE_URL:
         return None
     name = source.name
-    affected = [cid for (cid,) in db.session.query(Channel.id)
-                .filter(Channel.epg_source_id == source_id)]
+    affected = [pid for (pid,) in db.session.query(ProviderChannel.id)
+                .filter(ProviderChannel.epg_source_id == source_id)]
     filled = stretch_channel_ids(source_id)
     # Its listings first, a span of ids per transaction as an import deletes its window, so
     # a source of a million rows never holds the write lock for the half minute one
@@ -1676,8 +2082,10 @@ def delete_url_source(source_id: int, case_sensitive: bool) -> SourceRemoval | N
     @retry_on_locked()
     def _delete_and_commit():
         _delete_source_rows([source_id])
-        for col in (Channel.epg_source_id, Channel.epg_source_override_id):
-            db.session.execute(update(Channel).where(col == source_id).values({col: None})
+        # epg-override-write-ok: the source is gone, so the answer names nothing
+        for col in (ProviderChannel.epg_source_id, ProviderChannel.epg_source_override_id):
+            db.session.execute(update(ProviderChannel).where(col == source_id)
+                               .values({col: None})
                                .execution_options(synchronize_session=False))
         db.session.execute(delete(EpgSource).where(EpgSource.id == source_id))
         db.session.commit()
@@ -1702,9 +2110,11 @@ def _disable_if_unread(source_id: int) -> None:
 def stop_using_source(account_id: int, source_id: int, case_sensitive: bool, *,
                       own_order_ok: bool = False) -> SourceRemoval | None:
     """The account stops reading a source it subscribes to (§3: "no subscription for
-    ignoring the result"). Its listings for this account's channels go - the next import
-    would not write them anyway - and each channel it was the guide for moves to its next
-    source. When nobody reads the source any more it is also disabled, so the fetch is
+    ignoring the result"). Its listings go for the channels this account carries that no
+    other account reading the source carries too - the next import would not write them
+    anyway - and each channel it was the guide for moves to its next source. A channel
+    another reader also carries keeps them: the guide is the channel's, not one account's
+    (dev/changelog/2039). When nobody reads the source any more it is also disabled, so the fetch is
     skipped too (§3: "enabled = 0 for skipping the fetch"). The source, its directory and
     the users' keys into it are kept, so Use again restores it. None if not subscribed.
 
@@ -1718,10 +2128,14 @@ def stop_using_source(account_id: int, source_id: int, case_sensitive: bool, *,
     goes_own = source_id in placed_for_account(account_id)
     if goes_own and not own_order_ok:
         raise NeedsOwnOrder(own_order_sentence(account_id))
-    affected = [cid for (cid,) in db.session.query(Channel.id).filter(
-        Channel.account_id == account_id, Channel.epg_source_id == source_id)]
+    carried = load_units(account_pc_ids([account_id]))
+    subs = subscriptions_for({aid for u in carried for aid in u.account_ids})
+    # The channels nothing else reads the source for once this account stops.
+    mine = [u.id for u in carried
+            if not any(source_id in subs.get(aid, ()) for aid in u.account_ids
+                       if aid != account_id)]
+    affected = [u.id for u in carried if u.epg_source_id == source_id]
     filled = stretch_channel_ids(source_id, account_id)
-    mine = select(Channel.id).where(Channel.account_id == account_id)
 
     @retry_on_locked()
     def _unsubscribe_and_commit():
@@ -1735,15 +2149,16 @@ def stop_using_source(account_id: int, source_id: int, case_sensitive: bool, *,
                                                     EpgFinding.source_id == source_id))
         db.session.execute(delete(EpgSourceGames).where(EpgSourceGames.account_id == account_id,
                                                         EpgSourceGames.source_id == source_id))
-        for model in (EPGEntry, EpgAlternateEntry):
-            db.session.execute(delete(model).where(_of_source(model, source_id),
-                                                   model.channel_id.in_(mine)))
-        db.session.execute(delete(EpgChannelStretch).where(
-            EpgChannelStretch.source_id == source_id,
-            EpgChannelStretch.channel_id.in_(mine)))
-        db.session.execute(update(Channel).where(
-            Channel.account_id == account_id, Channel.epg_source_id == source_id)
-            .values(epg_source_id=None).execution_options(synchronize_session=False))
+        for chunk in _chunks(mine):
+            for model in (EPGEntry, EpgAlternateEntry):
+                db.session.execute(delete(model).where(_of_source(model, source_id),
+                                                       model.provider_channel_id.in_(chunk)))
+            db.session.execute(delete(EpgChannelStretch).where(
+                EpgChannelStretch.source_id == source_id,
+                EpgChannelStretch.provider_channel_id.in_(chunk)))
+            db.session.execute(update(ProviderChannel).where(
+                ProviderChannel.id.in_(chunk), ProviderChannel.epg_source_id == source_id)
+                .values(epg_source_id=None).execution_options(synchronize_session=False))
         _disable_if_unread(source_id)
         refresh_source_counts(source_id)
         db.session.commit()
@@ -1859,7 +2274,7 @@ class ForeignReader(NamedTuple):
     source_id: int
     account_id: int
     account_name: str
-    guided: int      # its channels whose guide comes from the source right now
+    guided: int      # the channels it carries whose guide starts with the source right now
 
 
 def foreign_readers(source_ids, owner_account_id: int) -> list[ForeignReader]:
@@ -1869,10 +2284,12 @@ def foreign_readers(source_ids, owner_account_id: int) -> list[ForeignReader]:
     if not source_ids:
         return []
     guided = {(sid, aid): n for sid, aid, n in db.session.query(
-        Channel.epg_source_id, Channel.account_id, func.count(Channel.id))
-        .filter(Channel.epg_source_id.in_(source_ids),
+        ProviderChannel.epg_source_id, Channel.account_id,
+        func.count(func.distinct(ProviderChannel.id)))
+        .join(Channel, Channel.provider_channel_id == ProviderChannel.id)
+        .filter(ProviderChannel.epg_source_id.in_(source_ids),
                 Channel.account_id != owner_account_id)
-        .group_by(Channel.epg_source_id, Channel.account_id)}
+        .group_by(ProviderChannel.epg_source_id, Channel.account_id)}
     rows = (db.session.query(EpgSourceSubscription.source_id, Account.id, Account.name)
             .join(Account, Account.id == EpgSourceSubscription.account_id)
             .filter(EpgSourceSubscription.source_id.in_(source_ids),
@@ -1883,14 +2300,18 @@ def foreign_readers(source_ids, owner_account_id: int) -> list[ForeignReader]:
 
 
 def foreign_guided_channels(source_ids, owner_account_id: int) -> dict[int, int]:
-    """{channel_id: source_id} for channels on other accounts whose guide comes from these
-    sources. A delete collects this BEFORE it runs: the pointer is what answers the
-    question, and the delete clears it (dev/changelog/763)."""
+    """{pc_id: source_id} for the provider channels whose guide starts with one of these
+    sources and that an account other than the owner carries: the ones that outlive the
+    owner and need their next source. A delete collects this BEFORE it runs: the pointer is
+    what answers the question, and the delete clears it (dev/changelog/763). A channel the
+    owner and another account both carry is one of them (dev/changelog/2039)."""
     source_ids = list(source_ids)
     if not source_ids:
         return {}
-    return dict(db.session.query(Channel.id, Channel.epg_source_id).filter(
-        Channel.epg_source_id.in_(source_ids), Channel.account_id != owner_account_id))
+    return dict(db.session.query(ProviderChannel.id, ProviderChannel.epg_source_id)
+                .join(Channel, Channel.provider_channel_id == ProviderChannel.id)
+                .filter(ProviderChannel.epg_source_id.in_(source_ids),
+                        Channel.account_id != owner_account_id).distinct())
 
 
 def forget_reader(source_ids) -> None:
@@ -1929,10 +2350,9 @@ def borrowable_sources(account_id: int, case_sensitive: bool) -> list[dict]:
              .order_by(EpgSource.owner_account_id, EpgSource.id) if s.id not in order]
     if not cands:
         return []
-    rows = db.session.query(Channel.id, Channel.epg_channel_id, Channel.hidden,
-                            Channel.epg_source_override_id, Channel.epg_source_id).filter(
-        Channel.account_id == account_id, Channel.hidden.is_(False)).all()
-    ids = set(order) | {s.id for s in cands} | {
+    rows = load_units(account_pc_ids([account_id], visible_only=True))
+    subs = subscriptions_for({aid for r in rows for aid in r.account_ids} | {account_id})
+    ids = {sid for sids in subs.values() for sid in sids} | {s.id for s in cands} | {
         r.epg_source_override_id for r in rows if r.epg_source_override_id}
     keys = key_answers(ids)
     coverage = directory_coverage(ids, case_sensitive)
@@ -1943,14 +2363,14 @@ def borrowable_sources(account_id: int, case_sensitive: bool) -> list[dict]:
         covers = fills = switches = None
         if s.id not in unrefreshed:
             covers = fills = switches = 0
-            trial = order + [s.id]
+            trial = dict(subs)
+            trial[account_id] = order + [s.id]
             for r in rows:
-                k = channel_key(r.epg_channel_id, keys.get((r.id, s.id)))
+                k = unit_key(r, s.id, trial, keys, coverage[s.id], case_sensitive)
                 if not k or norm_key(k, case_sensitive) not in coverage[s.id]:
                     continue
                 covers += 1
-                new, _why = resolve_row(r, trial, keys, coverage, case_sensitive,
-                                         held_rows)
+                new, _why = resolve_row(r, trial, keys, coverage, case_sensitive, held_rows)
                 if new == s.id:
                     if r.epg_source_id is None:
                         fills += 1
@@ -1965,35 +2385,41 @@ def borrowable_sources(account_id: int, case_sensitive: bool) -> list[dict]:
     return out
 
 
+def _holding_pcs(source_id: int) -> set[int]:
+    """The provider channels the database holds any of a source's rows for, either table."""
+    holding: set[int] = set()
+    for model in (EPGEntry, EpgAlternateEntry):
+        holding.update(pid for (pid,) in db.session.query(model.provider_channel_id).filter(
+            model.source_id == source_id).distinct())
+    return holding
+
+
 def _held_listings(source_id: int, case_sensitive: bool,
                    variants: dict[str, dict[str, int]]) -> dict[str, int]:
-    """{file id: channel id} - for each id of the source's file, one visible
-    channel on an account reading it that holds the source's listings for it now. Any one
+    """{file id: pc id} - for each id of the source's file, one visible provider channel
+    carried by an account reading it that holds the source's listings for it now. Any one
     will do: the importer maps every channel whose key reads that id onto the same programs
     (§7.1), so their rows are identical. Keyed on the id read (file_id_for() over
     `variants`, folded_variants()), not the folded key: two keys differing only in case can
     read different ids (dev/changelog/1139)."""
-    readers = subscriber_ids(source_id)
+    readers = set(subscriber_ids(source_id))
     if not readers:
         return {}
     # In either table: a donor whose guide the source continues holds it in both (§14).
-    holding: set[int] = set()
-    for model in (EPGEntry, EpgAlternateEntry):
-        holding.update(cid for (cid,) in db.session.query(model.channel_id).filter(
-            model.source_id == source_id).distinct())
+    holding = _holding_pcs(source_id)
     if not holding:
         return {}
-    user = {ch: k for (ch, _sid), k in key_answers([source_id]).items()}
+    user = key_answers([source_id])
+    units = load_units(holding)
+    subs = subscriptions_for({aid for u in units for aid in u.account_ids})
     out: dict[str, int] = {}
-    for cid, provider_id in (db.session.query(Channel.id, Channel.epg_channel_id)
-                             .filter(Channel.account_id.in_(readers),
-                                     Channel.hidden.is_(False)).order_by(Channel.id)):
-        if cid not in holding:
+    for u in units:
+        if u.hidden or not readers.intersection(u.account_ids):
             continue
-        k = channel_key(provider_id, user.get(cid))
+        k = unit_key(u, source_id, subs, user, variants, case_sensitive)
         fid = file_id_for(k, variants.get(norm_key(k, case_sensitive), {})) if k else None
         if fid is not None:
-            out.setdefault(fid, cid)
+            out.setdefault(fid, u.id)
     return out
 
 
@@ -2004,7 +2430,7 @@ def _copy_listings(pairs, source_id: int, model) -> None:
         return
     mapping = union_all(*[select(literal(t).label('target'), literal(d).label('donor'))
                           for t, d in pairs]).subquery('m')
-    cols = [mapping.c.target if c == 'channel_id' else getattr(model, c)
+    cols = [mapping.c.target if c == 'provider_channel_id' else getattr(model, c)
             for c in _ENTRY_COLUMNS]
     # The donor ids are named in the WHERE as well as the join: given only the join, SQLite
     # read the source's whole run of rows once per chunk (1.2 s a chunk, 3 minutes to give
@@ -2012,8 +2438,8 @@ def _copy_listings(pairs, source_id: int, model) -> None:
     donors = sorted({d for _t, d in pairs})
     db.session.execute(insert(EpgAlternateEntry).from_select(
         [getattr(EpgAlternateEntry, c) for c in _ENTRY_COLUMNS],
-        select(*cols).join(mapping, model.channel_id == mapping.c.donor)
-        .where(_of_source(model, source_id), model.channel_id.in_(donors))))
+        select(*cols).join(mapping, model.provider_channel_id == mapping.c.donor)
+        .where(_of_source(model, source_id), model.provider_channel_id.in_(donors))))
 
 
 class Borrowed(NamedTuple):
@@ -2092,19 +2518,31 @@ def copy_pairs(account_id: int, source_id: int,
     variants = folded_variants(source_id, case_sensitive)
     donors = _held_listings(source_id, case_sensitive, variants)
     coverage = directory_coverage([source_id], case_sensitive)[source_id]
-    user = {ch: k for (ch, _sid), k in key_answers([source_id]).items()}
+    user = key_answers([source_id])
+    holding = _holding_pcs(source_id)
+    units = load_units(account_pc_ids([account_id], visible_only=True))
+    subs = subscriptions_for({aid for u in units for aid in u.account_ids} | {account_id})
+    if source_id not in subs.get(account_id, ()):
+        # Asked before the subscription exists (the reorder preview): as if it were read.
+        subs = dict(subs)
+        subs[account_id] = list(subs.get(account_id, ())) + [source_id]
     covered, pairs = 0, []
-    for cid, provider_id in db.session.query(Channel.id, Channel.epg_channel_id).filter(
-            Channel.account_id == account_id, Channel.hidden.is_(False)).order_by(Channel.id):
-        k = channel_key(provider_id, user.get(cid))
+    for u in units:
+        if u.hidden:
+            continue
+        k = unit_key(u, source_id, subs, user, coverage, case_sensitive)
         nk = norm_key(k, case_sensitive) if k else None
         if nk is None or nk not in coverage:
             continue
         covered += 1
+        # A channel another reader already carries holds the source's rows as its own:
+        # nothing to copy, and copying would take them out of its guide.
+        if u.id in holding:
+            continue
         fid = file_id_for(k, variants.get(nk, {}))
         donor = donors.get(fid)
-        if donor is not None and donor != cid:
-            pairs.append((cid, donor))
+        if donor is not None and donor != u.id:
+            pairs.append((u.id, donor))
     return covered, pairs
 
 
@@ -2123,7 +2561,7 @@ def copy_held_listings(account_id: int, source_id: int,
             targets = [t for t, _d in batch]
             for model in (EPGEntry, EpgAlternateEntry):
                 db.session.execute(delete(model).where(_of_source(model, source_id),
-                                                       model.channel_id.in_(targets)))
+                                                       model.provider_channel_id.in_(targets)))
             for model in (EPGEntry, EpgAlternateEntry):
                 _copy_listings(batch, source_id, model)
             db.session.commit()
@@ -2132,11 +2570,10 @@ def copy_held_listings(account_id: int, source_id: int,
 
 
 def reresolve_account(account_id: int, case_sensitive: bool) -> dict[int, int | None]:
-    """reresolve_channels() over every visible channel of one account - what a change to its
+    """reresolve_channels() over every provider channel one account carries with a visible row - what a change to its
     order owes. Commits."""
-    visible = [cid for (cid,) in db.session.query(Channel.id).filter(
-        Channel.account_id == account_id, Channel.hidden.is_(False))]
-    return reresolve_channels(visible, case_sensitive)
+    return reresolve_channels(account_pc_ids([account_id], visible_only=True),
+                              case_sensitive)
 
 
 # ── Provider-level sources (DESIGN-epg-sources.md §15, dev/changelog/1721) ─────
@@ -2382,14 +2819,14 @@ def settle_accounts(added: dict[int, list[int]], case_sensitive: bool,
 
 
 def _holding_channels(account_id: int, source_id: int) -> list[int]:
-    """The account's visible channels holding any of the source's listings, in either
-    table. A statement over the whole source, so it walks the source index rather than
+    """The provider channels the account carries with a visible row that hold any of the
+    source's listings, in either table. A statement over the whole source, so it walks the source index rather than
     going through _of_source() (whose channel-index plan suits a statement naming a few
     channels)."""
     out: set[int] = set()
     for model in (EPGEntry, EpgAlternateEntry):
-        out.update(cid for (cid,) in db.session.query(model.channel_id).join(
-            Channel, Channel.id == model.channel_id).filter(
+        out.update(pid for (pid,) in db.session.query(model.provider_channel_id).join(
+            Channel, Channel.provider_channel_id == model.provider_channel_id).filter(
             model.source_id == source_id, Channel.account_id == account_id,
             Channel.hidden.is_(False)).distinct())
     return sorted(out)
@@ -2674,8 +3111,8 @@ def provider_release_preview(provider_id: int) -> dict:
     sources = [sid for (sid,) in db.session.query(EpgSource.id).filter(
         EpgSource.owner_provider_id == provider_id)]
     unread = sum(1 for sid in sources if not subscriber_ids(sid))
-    guided = (db.session.query(func.count(Channel.id)).filter(
-        Channel.epg_source_id.in_(sources)).scalar() or 0) if sources else 0
+    guided = (db.session.query(func.count(ProviderChannel.id)).filter(
+        ProviderChannel.epg_source_id.in_(sources)).scalar() or 0) if sources else 0
     extended = sum(extended_counts(sources).values())
     return {'sources': len(sources), 'unread': unread, 'guided': guided,
             'extended': extended}
@@ -2696,9 +3133,10 @@ def provider_lists_view(provider_ids, tz=None, now: datetime | None = None) -> d
         EpgSourceSubscription.source_id, func.count(EpgSourceSubscription.id))
         .filter(EpgSourceSubscription.source_id.in_(list(sources) or [-1]))
         .group_by(EpgSourceSubscription.source_id))
-    guided: dict[int, int] = dict(db.session.query(Channel.epg_source_id, func.count(Channel.id))
-                                  .filter(Channel.epg_source_id.in_(list(sources) or [-1]))
-                                  .group_by(Channel.epg_source_id))
+    guided: dict[int, int] = dict(
+        db.session.query(ProviderChannel.epg_source_id, func.count(ProviderChannel.id))
+        .filter(ProviderChannel.epg_source_id.in_(list(sources) or [-1]))
+        .group_by(ProviderChannel.epg_source_id))
     extended = extended_counts(sources)
     if tz is None:
         from .tz_utils import get_display_tz
@@ -3120,13 +3558,15 @@ def stretch_note(outcome: str, after_name: str | None) -> str | None:
     raise ValueError(f'unknown EPG stretch outcome {outcome!r}')
 
 
-def _pending_keys(channel_id: int, sources: dict[int, EpgSource]) -> dict[int, str]:
+def _pending_keys(channel_ids, sources: dict[int, EpgSource]) -> dict[int, str]:
     """{source_id: KEY_* outcome} for each source whose latest key change for this channel
-    is still waiting for that source's next refresh. Derived, not stored: the change is
+    is still waiting for that source's next refresh. `channel_ids` is one channel row's id
+    or every row's of one provider channel: the event is on the row the key was set from. Derived, not stored: the change is
     waiting exactly while its event is newer than the source's last successful import,
     whose timestamp is when that import read the keys (accounts.import_source)."""
     events = (db.session.query(ChannelEvent.timestamp, ChannelEvent.extra_data)
-              .filter(ChannelEvent.channel_id == channel_id,
+              .filter(ChannelEvent.channel_id.in_(
+                  [channel_ids] if isinstance(channel_ids, int) else list(channel_ids)),
                       ChannelEvent.event_type == CHANNEL_EPG_KEY_CHANGED)
               .order_by(ChannelEvent.timestamp.desc(), ChannelEvent.id.desc()).limit(50))
     seen, out = set(), {}
@@ -3148,45 +3588,58 @@ def _pending_keys(channel_id: int, sources: dict[int, EpgSource]) -> dict[int, s
 def channel_guide_view(channel: Channel, case_sensitive: bool) -> dict:
     """The channel page's Guide section (DESIGN-epg-sources.md §9.3, §14.6): the source the
     guide starts with and why, the sources that continue it (`chain`, each with where its
-    part ends), then one row per source the channel's account subscribes to, saying what
-    each does past the end of the one before. A fixed number of queries per page, whatever
+    part ends), then one row per source the accounts that carry the channel subscribe to,
+    in the channel's merged order (unit_order()), saying what each does past the end of the
+    one before. The guide is the provider channel's, so every account's row of a stream
+    shows the same section (dev/changelog/2039). A fixed number of queries per page, whatever
     the source count.
 
     The "why" is recomputed from the directory with the same resolve_active_source() the
     import used, rather than stored. When it disagrees with the stored winner - a source not
     yet refreshed since the directory existed - the stored winner is what the guide shows,
     so the page says that and not the recomputation."""
-    subs = (EpgSourceSubscription.query.filter_by(account_id=channel.account_id)
-            .order_by(EpgSourceSubscription.priority).all())
-    source_ids = [sub.source_id for sub in subs]
-    by_id = {sub.source_id: sub.source for sub in subs}
-    for sid in (channel.epg_source_id, channel.epg_source_override_id):
+    u = unit_of(channel)
+    if u is None:
+        # A row no recompute has reached yet: it reads as a channel of its own with nothing
+        # stored.
+        u = Unit(0, bool(channel.hidden), None, None, channel.name,
+                 () if channel.hidden else (Carrier(channel.account_id, channel.epg_channel_id,
+                                                    channel.id),), channel.id)
+    subs = subscriptions_for(u.account_ids)
+    source_ids = unit_order(u, subs)
+    by_id = {s.id: s for s in EpgSource.query.filter(EpgSource.id.in_(source_ids))} \
+        if source_ids else {}
+    by_id = {sid: by_id[sid] for sid in source_ids if sid in by_id}
+    source_ids = list(by_id)
+    row_ids = [cid for (cid,) in db.session.query(Channel.id).filter(
+        Channel.provider_channel_id == u.id)] if u.id else [channel.id]
+    for sid in (u.epg_source_id, u.epg_source_override_id):
         if sid and sid not in by_id:
             extra = db.session.get(EpgSource, sid)
             if extra is not None:
                 by_id[extra.id] = extra
-    keys, wanted, directory = _channel_directory(channel, by_id, case_sensitive)
-    coverage = _channel_coverage(channel, by_id, directory)
-    pending = _pending_keys(channel.id, by_id)
+    keys, wanted, directory = _channel_directory(u, by_id, case_sensitive, subs)
+    coverage = _channel_coverage(u, by_id, directory)
+    pending = _pending_keys(row_ids, by_id)
     no_directory = sources_without_directory(by_id)
-    if channel.hidden:
+    if u.hidden:
         computed, why = None, REASON_NONE
     else:
-        computed, why = resolve_active_source(channel.epg_source_override_id, source_ids,
+        computed, why = resolve_active_source(u.epg_source_override_id, source_ids,
                                               coverage)
-    active = by_id.get(channel.epg_source_id) if channel.epg_source_id else None
-    others = [sid for sid in source_ids if sid != channel.epg_source_id]
+    active = by_id.get(u.epg_source_id) if u.epg_source_id else None
+    others = [sid for sid in source_ids if sid != u.epg_source_id]
     comparable = bool(active and others and any(db.session.query(
-        select(model.id).where(of_sources(model, others), model.channel_id == channel.id)
+        select(model.id).where(of_sources(model, others), model.provider_channel_id == u.id)
         .exists()).scalar() for model in (EpgAlternateEntry, EPGEntry)))
     stretches = {r.source_id: r for r in EpgChannelStretch.query.filter_by(
-        channel_id=channel.id).order_by(EpgChannelStretch.position)}
+        provider_channel_id=u.id).order_by(EpgChannelStretch.position)}
     # Where each source's part of the guide runs, read from the listings held (§14.4).
     part = {sid: (lo, hi) for sid, lo, hi in db.session.query(
         EPGEntry.source_id, func.min(EPGEntry.start_time), func.max(EPGEntry.stop_time))
-        .filter(EPGEntry.channel_id == channel.id).group_by(EPGEntry.source_id)}
+        .filter(EPGEntry.provider_channel_id == u.id).group_by(EPGEntry.source_id)}
     chain = []
-    if active is not None and not channel.hidden:
+    if active is not None and not u.hidden:
         chain = [{'name': by_id[sid].name, 'until': part[sid][1]}
                  for sid in [active.id] + [x for x, r in stretches.items()
                                            if r.outcome == EPG_STRETCH_FILLS]
@@ -3195,10 +3648,12 @@ def channel_guide_view(channel: Channel, case_sensitive: bool) -> dict:
     for sid in source_ids + [s for s in by_id if s not in source_ids]:
         s = by_id[sid]
         d = directory.get(sid) or coverage.get(sid)
-        stretch = stretches.get(sid) if not channel.hidden else None
+        stretch = stretches.get(sid) if not u.hidden else None
         after = by_id.get(stretch.after_source_id) if stretch is not None else None
         user_key, origin = keys.get(sid, (None, None))
-        ignored_id = (user_key.provider_id if ignores(channel.epg_channel_id, user_key)
+        ignored_id = (user_key.provider_id
+                      if any(ignores(eid, user_key) for eid in
+                             [c.epg_channel_id for c in u.carriers] + [channel.epg_channel_id])
                       else None)
         if isinstance(user_key, IgnoredId):
             user_key = None
@@ -3221,8 +3676,8 @@ def channel_guide_view(channel: Channel, case_sensitive: bool) -> dict:
             'ran_out': bool(d is not None and not d.entry_count
                             and getattr(d, 'horizon_until', None)),
             'refreshed': sid not in no_directory,
-            'active': sid == channel.epg_source_id,
-            'override': sid == channel.epg_source_override_id,
+            'active': sid == u.epg_source_id,
+            'override': sid == u.epg_source_override_id,
             # What it does for the guide past the end of the source before it (§14.6).
             'stretch': stretch.outcome if stretch is not None else None,
             'stretch_from': (part[sid][0] if stretch is not None and sid in part
@@ -3231,18 +3686,18 @@ def channel_guide_view(channel: Channel, case_sensitive: bool) -> dict:
                              if stretch is not None else None),
         })
     override = None
-    if channel.epg_source_override_id:
-        ov = by_id.get(channel.epg_source_override_id)
-        override = {'id': channel.epg_source_override_id,
-                    'name': ov.name if ov else f'source {channel.epg_source_override_id}',
-                    'state': _override_state(channel.epg_source_override_id, why,
-                                             channel.epg_source_id, source_ids)}
+    if u.epg_source_override_id:
+        ov = by_id.get(u.epg_source_override_id)
+        override = {'id': u.epg_source_override_id,
+                    'name': ov.name if ov else f'source {u.epg_source_override_id}',
+                    'state': _override_state(u.epg_source_override_id, why,
+                                             u.epg_source_id, source_ids)}
     # Whether the channel has a guide is asked of its keys, never of the tvg-id alone: a
     # channel with no tvg-id is guided by a key the user set or a name match they accepted.
     keyed = any(r['key'] for r in rows if r['subscribed'])
     return {
-        'active': active, 'reason': why if computed == channel.epg_source_id else None,
-        'hidden': channel.hidden, 'rows': rows, 'override': override,
+        'active': active, 'reason': why if computed == u.epg_source_id else None,
+        'hidden': u.hidden, 'rows': rows, 'override': override,
         'comparable': comparable, 'chain': chain,
         'key': wanted.get(active.id) if active is not None else None, 'keyed': keyed,
     }
@@ -3274,6 +3729,9 @@ class ChannelForMatch(NamedTuple):
     account_id: int
     epg_channel_id: str | None
     epg_source_id: int | None = None    # the channel's guide today, for the page to show
+    # The row's provider channel: a key answer is its, whichever account's row it was given
+    # from (dev/changelog/2039). `id` stays the channel ROW, which is what a name belongs to.
+    provider_channel_id: int | None = None
 
 
 class NameProposal(NamedTuple):
@@ -3398,13 +3856,14 @@ def _reader_channels(source_id: int) -> list[ChannelForMatch]:
         return []
     return [ChannelForMatch(*r) for r in db.session.query(
         Channel.id, Channel.name, Channel.account_id, Channel.epg_channel_id,
-        Channel.epg_source_id)
+        row_first_source(), Channel.provider_channel_id)
         .filter(Channel.account_id.in_(accounts), Channel.hidden.is_(False))
         .order_by(Channel.account_id, func.lower(Channel.name), Channel.id)]
 
 
 def _key_rows(source_id: int) -> dict[int, EpgChannelKey]:
-    return {k.channel_id: k for k in EpgChannelKey.query.filter_by(source_id=source_id)}
+    """{pc_id: the key row a person left for it in this source}."""
+    return {k.provider_channel_id: k for k in EpgChannelKey.query.filter_by(source_id=source_id)}
 
 
 def _refused(row: EpgChannelKey) -> bool:
@@ -3420,21 +3879,26 @@ def name_match_review(source: EpgSource, case_sensitive: bool,
     whatever the channel count. A channel whose provider id is ignored here is matched as
     one with no id, so its proposals are new matches, not disagreements."""
     rows = _key_rows(source.id)
+    readers = _reader_channels(source.id)
     channels = [ch._replace(epg_channel_id=None)
-                if ch.id in rows and rows[ch.id].status == EPG_KEY_IGNORED
-                and ignores(ch.epg_channel_id, IgnoredId(rows[ch.id].key or '')) else ch
-                for ch in _reader_channels(source.id)]
-    decided = {cid for cid, row in rows.items() if _refused(row)}
+                if ch.provider_channel_id in rows
+                and rows[ch.provider_channel_id].status == EPG_KEY_IGNORED
+                and ignores(ch.epg_channel_id,
+                            IgnoredId(rows[ch.provider_channel_id].key or '')) else ch
+                for ch in readers]
+    refused = {pid for pid, row in rows.items() if _refused(row)}
+    decided = {ch.id for ch in readers if ch.provider_channel_id in refused}
     return name_match_proposals(_load_directory(source.id), channels, decided,
                                 case_sensitive, include_single)
 
 
 def rejected_name_matches(source_id: int) -> list[dict]:
     """The channels whose proposal for this source a person rejected, for the review page's
-    Rejected view. One query."""
-    rows = (db.session.query(EpgChannelKey.channel_id, EpgChannelKey.matched_on,
+    Rejected view, each as the row its provider channel shows as. One query."""
+    rows = (db.session.query(Channel.id, EpgChannelKey.matched_on,
                              EpgChannelKey.updated_at, Channel.name, Channel.account_id)
-            .join(Channel, Channel.id == EpgChannelKey.channel_id)
+            .join(ProviderChannel, ProviderChannel.id == EpgChannelKey.provider_channel_id)
+            .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
             .filter(EpgChannelKey.source_id == source_id,
                     db.or_(EpgChannelKey.status == EPG_KEY_REJECTED,
                            and_(EpgChannelKey.status == EPG_KEY_IGNORED,
@@ -3469,6 +3933,7 @@ def accept_name_matches(source: EpgSource, picks, case_sensitive: bool) -> NameM
     valid = [(cid, xml) for cid, xml in picks
              if cid in proposals and proposals[cid].entry.xml_id == xml]
     applied = waiting = 0
+    batch = KeyBatch(case_sensitive)
     for chunk in chunked(valid, 100):
 
         @retry_on_locked()
@@ -3481,7 +3946,8 @@ def accept_name_matches(source: EpgSource, picks, case_sensitive: bool) -> NameM
                     continue
                 change = set_channel_key(channel, src, xml, case_sensitive=case_sensitive,
                                          origin=EPG_KEY_ORIGIN_NAME_MATCH,
-                                         matched_on=proposals[cid].matched_on[:512])
+                                         matched_on=proposals[cid].matched_on[:512],
+                                         batch=batch)
                 if change is not None:
                     done += 1
                     pending += change.outcome in KEY_PENDING_OUTCOMES
@@ -3503,10 +3969,13 @@ def reject_name_matches(source: EpgSource, picks, case_sensitive: bool) -> NameM
     valid = [(cid, xml) for cid, xml in picks
              if cid in proposals and proposals[cid].entry.xml_id == xml]
 
+    from .provider_channels import of_rows
+
     @retry_on_locked()
     def _reject_and_commit():
+        pcs = of_rows([cid for cid, _xml in valid])
         for cid, _xml in valid:
-            reject_name_match(cid, source.id, proposals[cid].matched_on)
+            reject_name_match(cid, source.id, proposals[cid].matched_on, pcs=pcs)
         db.session.commit()
 
     if valid:
@@ -3514,17 +3983,25 @@ def reject_name_matches(source: EpgSource, picks, case_sensitive: bool) -> NameM
     return NameMatchDecision(len(valid), len(picks) - len(valid), 0)
 
 
-def reject_name_match(channel_id: int, source_id: int, matched_on: str) -> None:
+def reject_name_match(channel_id: int, source_id: int, matched_on: str,
+                      pcs: dict | None = None) -> None:
     """The one writer of a `rejected` key row. Never touches an accepted key, and never
     sets `key`: a refusal is not an answer to "which id is this channel". On a channel
     whose provider id is ignored here the refusal is kept on that row's matched_on, since
-    one row holds both answers (dev/changelog/1716). Does not commit."""
-    row = EpgChannelKey.query.filter_by(channel_id=channel_id, source_id=source_id).first()
+    one row holds both answers (dev/changelog/1716). `pcs` is a bulk caller's
+    {channel row id: provider channel id}, read once for all of them. Does not commit."""
+    if pcs is None:
+        from .provider_channels import of_rows
+        pcs = of_rows([channel_id])
+    pc_id = pcs.get(channel_id)
+    if pc_id is None:
+        return
+    row = EpgChannelKey.query.filter_by(provider_channel_id=pc_id, source_id=source_id).first()
     if row is not None:
         if row.status == EPG_KEY_IGNORED:
             row.matched_on = (matched_on or '')[:512] or None
         return
-    db.session.add(EpgChannelKey(channel_id=channel_id, source_id=source_id, key=None,
+    db.session.add(EpgChannelKey(provider_channel_id=pc_id, source_id=source_id, key=None,
                                  origin=EPG_KEY_ORIGIN_NAME_MATCH, status=EPG_KEY_REJECTED,
                                  matched_on=(matched_on or '')[:512] or None))
 
@@ -3532,8 +4009,10 @@ def reject_name_match(channel_id: int, source_id: int, matched_on: str) -> None:
 def propose_again(source_id: int, channel_ids) -> int:
     """Undo rejections: delete the rejected rows, and forget the refusal an ignored row
     carries, so the channels are proposed again if their names still match. Returns how
-    many were undone."""
-    ids = [int(c) for c in channel_ids]
+    many were undone. `channel_ids` are channel rows; the answer undone is their provider
+    channel's."""
+    from .provider_channels import of_rows
+    ids = sorted(set(of_rows(int(c) for c in channel_ids).values()))
     if not ids:
         return 0
 
@@ -3544,11 +4023,11 @@ def propose_again(source_id: int, channel_ids) -> int:
             n += EpgChannelKey.query.filter(
                 EpgChannelKey.source_id == source_id,
                 EpgChannelKey.status == EPG_KEY_REJECTED,
-                EpgChannelKey.channel_id.in_(chunk)).delete(synchronize_session=False)
+                EpgChannelKey.provider_channel_id.in_(chunk)).delete(synchronize_session=False)
             n += EpgChannelKey.query.filter(
                 EpgChannelKey.source_id == source_id,
                 EpgChannelKey.status == EPG_KEY_IGNORED, EpgChannelKey.matched_on.isnot(None),
-                EpgChannelKey.channel_id.in_(chunk)).update(
+                EpgChannelKey.provider_channel_id.in_(chunk)).update(
                 {EpgChannelKey.matched_on: None}, synchronize_session=False)
         db.session.commit()
         return n
@@ -3721,7 +4200,7 @@ def shared_ids(source_ids, account_ids, case_sensitive: bool) -> list[SharedId]:
         return []
     channels = [ChannelForMatch(*r) for r in db.session.query(
         Channel.id, Channel.name, Channel.account_id, Channel.epg_channel_id,
-        Channel.epg_source_id)
+        row_first_source(), Channel.provider_channel_id)
         .filter(Channel.account_id.in_({a for aids in readers.values() for a in aids}),
                 Channel.hidden.is_(False))
         .order_by(Channel.account_id, func.lower(Channel.name), Channel.id)]
@@ -3733,7 +4212,7 @@ def shared_ids(source_ids, account_ids, case_sensitive: bool) -> list[SharedId]:
         keys = {}
         counts: dict[tuple[int, str], int] = {}
         for ch in mine:
-            k = channel_key(ch.epg_channel_id, answers.get((ch.id, sid)))
+            k = channel_key(ch.epg_channel_id, answers.get((ch.provider_channel_id, sid)))
             if k:
                 keys[ch.id] = k
                 unit = (ch.account_id, k.lower())
@@ -3773,12 +4252,13 @@ def ignore_shared_id(source_id: int, account_id: int, xml_id: str, channel_ids,
               if ch.epg_channel_id
               and norm_key(ch.epg_channel_id, case_sensitive) == norm_key(xml_id,
                                                                           case_sensitive)
-              and not isinstance(own_keys.get((ch.id, source_id)), str)}
+              and not isinstance(own_keys.get((ch.provider_channel_id, source_id)), str)}
              if finding else set())
     shown = list(dict.fromkeys(int(c) for c in channel_ids))
     valid = [cid for cid in shown if cid in wrong]
     order = subscriptions_for([account_id]).get(account_id, [])
     applied = 0
+    batch = KeyBatch(case_sensitive)
     for chunk in chunked(valid, 100):
 
         @retry_on_locked()
@@ -3793,12 +4273,14 @@ def ignore_shared_id(source_id: int, account_id: int, xml_id: str, channel_ids,
                 # The source the guide comes from goes last: ignored first, it would hand
                 # the guide to a source the next step then takes away, and the channel's
                 # timeline would name a move that never stood.
-                last = channel.epg_source_id
+                unit = unit_of(channel)
+                last = unit.epg_source_id if unit is not None else None
                 ordered = ([sid for sid in order if sid != last]
                            + ([last] if last in sources else []))
                 for sid in ordered:
                     set_channel_key(channel, sources[sid], None,
-                                    case_sensitive=case_sensitive, ignore_provider_id=True)
+                                    case_sensitive=case_sensitive, ignore_provider_id=True,
+                                    batch=batch)
                 done += 1
             db.session.commit()
             return done
@@ -4236,34 +4718,36 @@ _LISTING_COLUMNS = ('title', 'sub_title', 'description', 'start_time', 'stop_tim
 
 def channel_source_comparisons(channel: Channel, now: datetime | None = None):
     """(the first source's listings, [SourceComparison]) for one channel, from now on: the
-    source its guide starts with against every other source its account reads that holds
-    listings for it, in priority order. Four queries whatever the listing or source count,
+    source its guide starts with against every other source its carriers' accounts read
+    that holds listings for it, in the channel's order. Four queries whatever the listing or source count,
     and nothing written.
 
     The alternates are kept only for a channel with an active source (§4), so a channel
     with none has nothing to compare."""
     now = now or datetime.utcnow()
-    if channel.epg_source_id is None:
+    unit = unit_of(channel)
+    if unit is None or unit.epg_source_id is None:
         return [], []
+    first = unit.epg_source_id
 
     def listing(r):
         return Listing(r.title, r.sub_title, r.description, r.start_time, r.stop_time)
 
-    order = [sid for sid in subscriptions_for([channel.account_id]).get(channel.account_id, [])
-             if sid != channel.epg_source_id]
+    order = [sid for sid in unit_order(unit, subscriptions_for(unit.account_ids))
+             if sid != first]
     # By source over both tables: a source that continues the guide (§14) holds its later
     # listings in epg_entries and its earlier ones in the alternates.
     held: dict[int, list[Listing]] = {}
     for model in (EPGEntry, EpgAlternateEntry):
         for r in db.session.query(model.source_id,
                                   *(getattr(model, c) for c in _LISTING_COLUMNS)
-                                  ).filter(model.channel_id == channel.id,
-                                           of_sources(model, order + [channel.epg_source_id]),
+                                  ).filter(model.provider_channel_id == unit.id,
+                                           of_sources(model, order + [first]),
                                            model.stop_time > now):
             held.setdefault(r.source_id, []).append(listing(r))
     for rows in held.values():
         rows.sort(key=lambda x: x.start)
-    active = held.pop(channel.epg_source_id, [])
+    active = held.pop(first, [])
     if not held:
         return active, []
     sources = {s.id: s for s in EpgSource.query.filter(EpgSource.id.in_(list(held)))}
@@ -4277,8 +4761,8 @@ def channel_source_comparisons(channel: Channel, now: datetime | None = None):
 # ── Filling a guide past the end of its first source (DESIGN-epg-sources.md §14,
 #    dev/changelog/1722) ─────────────────────────────────────────────────────
 #
-# Channel.epg_source_id is the source a channel's guide STARTS with. Each later source in
-# the account's order may continue it: its listings starting at or after the last stop of
+# ProviderChannel.epg_source_id is the source a channel's guide STARTS with. Each later
+# source in the channel's order (unit_order()) may continue it: its listings starting at or after the last stop of
 # the stretch before go to epg_entries, the rest stay in the alternates. place_stretches()
 # is the one function that decides this and puts every row where it says, and every path
 # that moves or copies listings ends in it (tests/test_epg_fill.py holds the list).
@@ -4311,7 +4795,7 @@ class Stretch(NamedTuple):
 
 def decide_stretches(first: int, later, covers: dict, spans: dict, flagged, stored: dict,
                      listings: dict, placeholders) -> list[Stretch]:
-    """Which of `later` (the account's other sources, in its order) continue a channel's
+    """Which of `later` (the channel's other sources, in its order) continue a channel's
     guide past `first`, and why not for the rest (§14.3, §14.4). Pure.
 
     `covers` {source_id: Coverage} for the sources that cover the channel; `spans`
@@ -4385,12 +4869,12 @@ def _held_by_table(channel_ids) -> tuple[dict, dict]:
     for chunk in _chunks(channel_ids):
         for held, model in zip(out, (EPGEntry, EpgAlternateEntry)):
             for cid, sid, lo, hi, stop, n, titles in (
-                    db.session.query(model.channel_id, model.source_id,
+                    db.session.query(model.provider_channel_id, model.source_id,
                                      func.min(model.start_time), func.max(model.start_time),
                                      func.max(model.stop_time), func.count(model.id),
                                      func.count(func.distinct(model.title)))
-                    .filter(model.channel_id.in_(chunk))
-                    .group_by(model.channel_id, model.source_id)):
+                    .filter(model.provider_channel_id.in_(chunk))
+                    .group_by(model.provider_channel_id, model.source_id)):
                 held.setdefault(cid, {})[sid] = _Held(lo, hi, stop, n, titles)
     return out
 
@@ -4403,8 +4887,8 @@ def _future_listings(channel_ids, now: datetime) -> dict[int, dict[int, list]]:
     for chunk in _chunks(channel_ids):
         for model in (EPGEntry, EpgAlternateEntry):
             for cid, sid, title, sub_title, start, stop in db.session.query(
-                    model.channel_id, model.source_id, model.title, model.sub_title,
-                    model.start_time, model.stop_time).filter(model.channel_id.in_(chunk),
+                    model.provider_channel_id, model.source_id, model.title, model.sub_title,
+                    model.start_time, model.stop_time).filter(model.provider_channel_id.in_(chunk),
                                                               model.stop_time > now):
                 out.setdefault(cid, {}).setdefault(sid, []).append(
                     Listing(title, sub_title, None, start, stop))
@@ -4432,8 +4916,8 @@ def _shared_id_flags(account_ids, case_sensitive: bool) -> dict[tuple[int, int],
 
 
 class _Placement(NamedTuple):
-    """Where one channel's listings belong, and what has to change to get there."""
-    channel_id: int
+    """Where one provider channel's listings belong, and what has to change to get there."""
+    channel_id: int             # the provider channel's id
     first: int | None
     stretches: list             # [Stretch], as decided
     stored: dict                # {source_id: (position, outcome, after, updated_at)}
@@ -4462,7 +4946,7 @@ def _plan_moves(first: int, stretches, in_guide: dict, kept: dict) -> list:
     return moves
 
 
-def provider_ids_not_identity(channels, case_sensitive: bool) -> set[int]:
+def provider_ids_not_identity(channels, case_sensitive: bool) -> set[int]:  # row ids in, row ids out
     """The ids of `channels` whose provider guide id says nothing about WHICH channel it is,
     so two channels carrying it are not thereby the same channel: the EPG check found
     unrelated channels of the account sharing the id (the stored finding, read through
@@ -4477,15 +4961,17 @@ def provider_ids_not_identity(channels, case_sensitive: bool) -> set[int]:
                                              case_sensitive).items():
         shared.setdefault(aid, set()).update(ids)
     ignored: dict[int, list[str]] = {}
-    for cid, key in db.session.query(EpgChannelKey.channel_id, EpgChannelKey.key).filter(
+    for pid, key in db.session.query(EpgChannelKey.provider_channel_id, EpgChannelKey.key).filter(
             EpgChannelKey.status == EPG_KEY_IGNORED, EpgChannelKey.key.isnot(None)):
-        ignored.setdefault(cid, []).append(key)
+        ignored.setdefault(pid, []).append(key)
+    from .provider_channels import of_rows
+    pcs = of_rows([ch.id for ch in carrying]) if ignored else {}
     out = set()
     for ch in carrying:
         pid = ch.epg_channel_id.strip()
         if norm_key(pid, case_sensitive) in shared.get(ch.account_id, ()):
             out.add(ch.id)
-        elif any(ignores(pid, IgnoredId(key)) for key in ignored.get(ch.id, ())):
+        elif any(ignores(pid, IgnoredId(key)) for key in ignored.get(pcs.get(ch.id), ())):
             out.add(ch.id)
     return out
 
@@ -4500,15 +4986,17 @@ class _PlanContext(NamedTuple):
 
 
 def _plan_context(guided, case_sensitive: bool, with_directory: bool) -> _PlanContext:
-    order = subscriptions_for({r.account_id for r in guided})
+    order = subscriptions_for({aid for r in guided for aid in r.account_ids})
     candidates = {sid for sids in order.values() for sid in sids}
     candidates |= {r.epg_source_id for r in guided}
     keys = key_answers(candidates, [r.id for r in guided] if len(guided) <= _CHUNK else None)
     flags = _shared_id_flags(order, case_sensitive)
-    if not with_directory or not guided:
+    if not guided:
         return _PlanContext(order, keys, flags, None, set())
+    # Read even when the caller has the coverage: which of a channel's carrier ids is its
+    # key in a source is asked of the directory (unit_key()).
     return _PlanContext(order, keys, flags, directory_coverage(candidates, case_sensitive),
-                        sources_without_directory(candidates))
+                        sources_without_directory(candidates) if with_directory else set())
 
 
 def _is_guided(r) -> bool:
@@ -4518,10 +5006,10 @@ def _is_guided(r) -> bool:
 def _plan_stretches(rows, case_sensitive: bool, now: datetime, coverage_of=None,
                     ctx: _PlanContext | None = None, held_by_table=None,
                     future_listings=None) -> list[_Placement]:
-    """Decide every channel in `rows` (id, account_id, epg_channel_id, hidden,
-    epg_source_id, name) from what the database holds. Reads only.
+    """Decide every provider channel in `rows` (Units) from what the database holds. Reads
+    only.
 
-    `coverage_of` {channel_id: {source_id: Coverage}} is passed by a caller that already
+    `coverage_of` {pc_id: {source_id: Coverage}} is passed by a caller that already
     has one channel's coverage (a key write); otherwise it is read from the directory, with
     held rows standing in for a source that has none yet (held_coverage()'s rule). `ctx` is
     the caller's _plan_context() when it plans in chunks, so the directory is read once.
@@ -4538,10 +5026,10 @@ def _plan_stretches(rows, case_sensitive: bool, now: datetime, coverage_of=None,
     stored: dict[int, dict] = {}
     for chunk in _chunks([r.id for r in rows]):
         for cid, sid, pos, outcome, after, at in db.session.query(
-                EpgChannelStretch.channel_id, EpgChannelStretch.source_id,
+                EpgChannelStretch.provider_channel_id, EpgChannelStretch.source_id,
                 EpgChannelStretch.position, EpgChannelStretch.outcome,
                 EpgChannelStretch.after_source_id, EpgChannelStretch.updated_at).filter(
-                EpgChannelStretch.channel_id.in_(chunk)):
+                EpgChannelStretch.provider_channel_id.in_(chunk)):
             stored.setdefault(cid, {})[sid] = (pos, outcome, after, at)
 
     def held_span(cid, sid):
@@ -4552,18 +5040,18 @@ def _plan_stretches(rows, case_sensitive: bool, now: datetime, coverage_of=None,
 
     facts = {}
     for r in guided:
-        mine = [r.epg_source_id] + [s for s in order.get(r.account_id, [])
-                                    if s != r.epg_source_id]
+        mine = [r.epg_source_id] + [s for s in unit_order(r, order) if s != r.epg_source_id]
         covers: dict[int, Coverage] = {}
         flagged = set()
         for sid in mine:
-            k = channel_key(r.epg_channel_id, keys.get((r.id, sid)))
+            listed = (directory or {}).get(sid, {})
+            k = unit_key(r, sid, order, keys, listed, case_sensitive)
             nk = norm_key(k, case_sensitive) if k else None
-            if nk and nk in flags.get((r.account_id, sid), ()):
+            if unit_flagged(r, sid, nk, flags):
                 flagged.add(sid)
             if coverage_of is not None:
                 continue
-            hit = directory.get(sid, {}).get(nk) if nk else None
+            hit = listed.get(nk) if nk else None
             if hit is None and (sid in unrefreshed or sid == r.epg_source_id):
                 # No directory yet, or the stored first source's row has been retired: what
                 # is held is the evidence there is (held_coverage()).
@@ -4627,7 +5115,7 @@ def _fill_event(p: _Placement, names: dict) -> dict | None:
     else:
         detail = (f'Guide no longer continues from {join_labels([name(s) for s in old])} '
                   f'past the end of {name(p.first)}')
-    return {'channel_id': p.channel_id, 'event_type': CHANNEL_EPG_FILL_CHANGED,
+    return {'pc_id': p.channel_id, 'event_type': CHANNEL_EPG_FILL_CHANGED,
             'detail': detail,
             'extra_data': json.dumps({'first': p.first, 'fills': new, 'previous': old})}
 
@@ -4660,10 +5148,10 @@ def _apply_placements(placements, names: dict, now: datetime) -> tuple[int, int]
         if want == _stored(p):
             continue
         db.session.execute(delete(EpgChannelStretch).where(
-            EpgChannelStretch.channel_id == p.channel_id))
+            EpgChannelStretch.provider_channel_id == p.channel_id))
         if want:
             db.session.bulk_insert_mappings(EpgChannelStretch, [
-                {'channel_id': p.channel_id, 'source_id': sid, 'position': pos,
+                {'provider_channel_id': p.channel_id, 'source_id': sid, 'position': pos,
                  'outcome': outcome, 'after_source_id': after,
                  # When the outcome last changed: a row that only changed place keeps its time.
                  'updated_at': (p.stored[sid][3] if sid in p.stored
@@ -4673,7 +5161,13 @@ def _apply_placements(placements, names: dict, now: datetime) -> tuple[int, int]
         if event:
             events.append(event)
     if events:
-        db.session.bulk_insert_mappings(ChannelEvent, events)
+        # Written on the row each provider channel shows as; one with no row has no
+        # timeline to write on.
+        leads = lead_row_ids([e['pc_id'] for e in events])
+        rows = [dict({k: v for k, v in e.items() if k != 'pc_id'}, channel_id=leads[e['pc_id']])
+                for e in events if e['pc_id'] in leads]
+        if rows:
+            db.session.bulk_insert_mappings(ChannelEvent, rows)
     return moved_in, moved_out
 
 
@@ -4714,18 +5208,14 @@ class Placed(NamedTuple):
     moved_out: int      # ... and out of it
 
 
-def _channel_rows(channel_ids):
-    rows = []
-    for chunk in _chunks(channel_ids):
-        rows += db.session.query(Channel.id, Channel.account_id, Channel.epg_channel_id,
-                                 Channel.hidden, Channel.epg_source_id, Channel.name).filter(
-            Channel.id.in_(chunk)).all()
-    return rows
+def _channel_rows(pc_ids):
+    return load_units(pc_ids)
 
 
-def place_stretches(channel_ids, case_sensitive: bool,
-                    now: datetime | None = None) -> Placed:
-    """Put every listing these channels hold where §14 says it belongs, and record what was
+def place_stretches(pc_ids, case_sensitive: bool,
+                    now: datetime | None = None,
+                    judge_from: datetime | None = None) -> Placed:
+    """Put every listing these provider channels hold where §14 says it belongs, and record what was
     decided for each source after the first. The first source's rows all go to epg_entries;
     a later source that agrees with the stretch before it (decide_stretches()) contributes
     the programs starting at or after that stretch's last stop; every other row stays in
@@ -4737,14 +5227,18 @@ def place_stretches(channel_ids, case_sensitive: bool,
     batch of channels is read, decided and moved in one write transaction. Every
     path that moves or copies listings ends here for the channels it touched; one that did
     not would leave a filling source's whole listing beside the first source's, every
-    program doubled. Nothing is fetched. Commits, a chunk of channels at a time."""
+    program doubled. Nothing is fetched. Commits, a chunk of channels at a time.
+
+    `judge_from` moves the start of the listings two sources are compared over (from now
+    on, by default) back to that moment; the upgrade that folds copies of one stream's
+    guide passes the beginning of time, since those sources were never compared before."""
     now = now or datetime.utcnow()
-    rows = _channel_rows(list(dict.fromkeys(channel_ids)))
+    rows = _channel_rows(list(dict.fromkeys(pc_ids)))
     # Only a channel with a guide, or with stretch rows to take away, has anything to place:
     # an import hands over every channel of its accounts, most of which have no guide.
     stale = {cid for chunk in _chunks([r.id for r in rows if not _is_guided(r)])
-             for (cid,) in db.session.query(EpgChannelStretch.channel_id).filter(
-                 EpgChannelStretch.channel_id.in_(chunk)).distinct()}
+             for (cid,) in db.session.query(EpgChannelStretch.provider_channel_id).filter(
+                 EpgChannelStretch.provider_channel_id.in_(chunk)).distinct()}
     rows = [r for r in rows if _is_guided(r) or r.id in stale]
     ctx = _plan_context([r for r in rows if _is_guided(r)], case_sensitive, True)
     changed = moved_in = moved_out = 0
@@ -4758,7 +5252,8 @@ def place_stretches(channel_ids, case_sensitive: bool,
             # put a filling source's listings beside the ones that import just wrote.
             _take_write_lock()
             fresh = _channel_rows([r.id for r in batch])
-            placements = [p for p in _plan_stretches(fresh, case_sensitive, now, ctx=ctx)
+            placements = [p for p in _plan_stretches(fresh, case_sensitive, judge_from or now,
+                                                     ctx=ctx)
                           if p.moves or _wanted(p) != _stored(p)]
             done = _apply_placements(placements, names, now)
             db.session.commit()
@@ -4771,20 +5266,29 @@ def place_stretches(channel_ids, case_sensitive: bool,
 
 def place_channel_now(channel: Channel, case_sensitive: bool, coverage: dict | None = None,
                       now: datetime | None = None) -> None:
-    """place_stretches() for one channel inside the caller's own unit: the writers that do
-    not commit (set_channel_key(), set_source_override()) call it after their own moves, so
-    the key or override and the placement land in one commit. `coverage` is the channel's
-    {source_id: Coverage} when the caller has it. Does not commit."""
+    """place_unit_now() for the provider channel of one channel row."""
+    unit = unit_of(channel)
+    if unit is not None:
+        place_unit_now(unit, case_sensitive, coverage, now)
+
+
+def place_unit_now(unit: Unit, case_sensitive: bool, coverage: dict | None = None,
+                   now: datetime | None = None) -> None:
+    """place_stretches() for one provider channel inside the caller's own unit: the writers
+    that do not commit (set_channel_key(), set_source_override()) call it after their own
+    moves, so the key or override and the placement land in one commit. `coverage` is the
+    channel's {source_id: Coverage} when the caller has it. The channel is read again here,
+    since the caller may just have moved its first source. Does not commit."""
     now = now or datetime.utcnow()
     db.session.flush()
-    row = db.session.query(Channel.id, Channel.account_id, Channel.epg_channel_id,
-                           Channel.hidden, Channel.epg_source_id, Channel.name).filter(
-        Channel.id == channel.id).one()
+    row = load_unit(unit.id)
+    if row is None:
+        return
     if coverage is None and row.epg_source_id is not None and not row.hidden:
-        order = subscriptions_for([row.account_id]).get(row.account_id, [])
-        sources = list(dict.fromkeys([row.epg_source_id] + order))
-        _keys, _wanted, directory = _channel_directory(channel, sources, case_sensitive)
-        coverage = _channel_coverage(channel, sources, directory)
+        subs = subscriptions_for(row.account_ids)
+        sources = list(dict.fromkeys([row.epg_source_id] + unit_order(row, subs)))
+        _keys, _wanted, directory = _channel_directory(row, sources, case_sensitive, subs)
+        coverage = _channel_coverage(row, sources, directory)
         if row.epg_source_id not in coverage:
             held = held_coverage([row.epg_source_id], [row.id])[row.epg_source_id]
             if row.id in held:
@@ -4795,35 +5299,35 @@ def place_channel_now(channel: Channel, case_sensitive: bool, coverage: dict | N
 
 
 def stretch_channel_ids(source_id: int, account_id: int | None = None) -> list[int]:
-    """The channels (of one account, when given) with a stretch row on this source: the
+    """The provider channels (carried by one account, when given) with a stretch row on this source: the
     ones whose guide it continues, or was judged for. What a path that takes the source
     away, or changes what it covers, owes a placement beyond the channels it starts."""
-    q = db.session.query(EpgChannelStretch.channel_id).filter(
+    q = db.session.query(EpgChannelStretch.provider_channel_id).filter(
         EpgChannelStretch.source_id == source_id)
     if account_id is not None:
-        q = q.filter(EpgChannelStretch.channel_id.in_(
-            select(Channel.id).where(Channel.account_id == account_id)))
-    return [cid for (cid,) in q]
+        q = q.filter(EpgChannelStretch.provider_channel_id.in_(account_pcs_q(account_id)))
+    return [pid for (pid,) in q]
 
 
 def make_room_for_first(source_id: int, new_ends: dict[int, datetime]) -> int:
     """Before an import writes a first source's new listings: move out of epg_entries the
     later sources' listings that start before where the new file ends for each channel
-    (`new_ends` {channel_id: the file's last stop for it}), so the hours the file grew by
+    (`new_ends` {pc_id: the file's last stop for it}), so the hours the file grew by
     never hold two sources' programs while the import runs. place_stretches() at the end of
     the import puts back whatever still belongs. Returns the listings moved. Commits, a
     chunk of channels at a time."""
     moved = 0
-    firsts = [cid for chunk in _chunks(new_ends) for (cid,) in db.session.query(
-        Channel.id).filter(Channel.id.in_(chunk), Channel.epg_source_id == source_id)]
+    firsts = [pid for chunk in _chunks(new_ends) for (pid,) in db.session.query(
+        ProviderChannel.id).filter(ProviderChannel.id.in_(chunk),
+                                   ProviderChannel.epg_source_id == source_id)]
     for chunk in chunked(firsts, _PLACE_CHUNK):
         @retry_on_locked()
         def _move_and_commit(chunk=chunk):
             _take_write_lock()
             early = [(cid, sid) for cid, sid, lo in db.session.query(
-                EPGEntry.channel_id, EPGEntry.source_id, func.min(EPGEntry.start_time)).filter(
-                EPGEntry.channel_id.in_(chunk), (EPGEntry.source_id + 0) != source_id)
-                .group_by(EPGEntry.channel_id, EPGEntry.source_id) if lo < new_ends[cid]]
+                EPGEntry.provider_channel_id, EPGEntry.source_id, func.min(EPGEntry.start_time)).filter(
+                EPGEntry.provider_channel_id.in_(chunk), (EPGEntry.source_id + 0) != source_id)
+                .group_by(EPGEntry.provider_channel_id, EPGEntry.source_id) if lo < new_ends[cid]]
             n = sum(_move_rows([cid], sid, EPGEntry, EpgAlternateEntry,
                                starting_before=new_ends[cid]) for cid, sid in early)
             db.session.commit()
@@ -4832,52 +5336,53 @@ def make_room_for_first(source_id: int, new_ends: dict[int, datetime]) -> int:
     return moved
 
 
-def filling_sources(channel_ids) -> dict[int, list[int]]:
-    """{channel_id: [the sources continuing its guide, in order]} for the channels that
-    have any."""
+def filling_sources(pc_ids) -> dict[int, list[int]]:
+    """{pc_id: [the sources continuing its guide, in order]} for the provider channels
+    that have any."""
     out: dict[int, list[int]] = {}
-    for chunk in _chunks(channel_ids):
+    for chunk in _chunks(pc_ids):
         for cid, sid in db.session.query(
-                EpgChannelStretch.channel_id, EpgChannelStretch.source_id).filter(
-                EpgChannelStretch.channel_id.in_(chunk),
+                EpgChannelStretch.provider_channel_id, EpgChannelStretch.source_id).filter(
+                EpgChannelStretch.provider_channel_id.in_(chunk),
                 EpgChannelStretch.outcome == EPG_STRETCH_FILLS).order_by(
-                EpgChannelStretch.channel_id, EpgChannelStretch.position):
+                EpgChannelStretch.provider_channel_id, EpgChannelStretch.position):
             out.setdefault(cid, []).append(sid)
     return out
 
 
 def account_filling_sources(account_id: int) -> dict[int, list[int]]:
-    """filling_sources() for every channel of one account. One query."""
+    """filling_sources() for every provider channel one account carries. One query."""
     out: dict[int, list[int]] = {}
-    for cid, sid in db.session.query(
-            EpgChannelStretch.channel_id, EpgChannelStretch.source_id).join(
-            Channel, Channel.id == EpgChannelStretch.channel_id).filter(
-            Channel.account_id == account_id,
+    for pid, sid in db.session.query(
+            EpgChannelStretch.provider_channel_id, EpgChannelStretch.source_id).filter(
+            EpgChannelStretch.provider_channel_id.in_(account_pcs_q(account_id)),
             EpgChannelStretch.outcome == EPG_STRETCH_FILLS).order_by(
-            EpgChannelStretch.channel_id, EpgChannelStretch.position):
-        out.setdefault(cid, []).append(sid)
+            EpgChannelStretch.provider_channel_id, EpgChannelStretch.position):
+        out.setdefault(pid, []).append(sid)
     return out
 
 
 def filled_counts_by_accounts(account_ids) -> dict[int, dict[tuple[int, int], int]]:
-    """{account_id: {(first source, last filling source): channels}} over the channels
-    whose guide a later source continues. One grouped query."""
+    """{account_id: {(first source, last filling source): channels}} over the provider
+    channels each account carries whose guide a later source continues. One grouped
+    query."""
     account_ids = list(account_ids)
     out: dict[int, dict] = {}
     if not account_ids:
         return out
     later = EpgChannelStretch.__table__.alias('later')
     last = ~select(later.c.id).where(
-        later.c.channel_id == EpgChannelStretch.channel_id,
+        later.c.provider_channel_id == EpgChannelStretch.provider_channel_id,
         later.c.outcome == EPG_STRETCH_FILLS,
         later.c.position > EpgChannelStretch.position).exists()
     for aid, first, sid, n in db.session.query(
-            Channel.account_id, Channel.epg_source_id, EpgChannelStretch.source_id,
-            func.count(EpgChannelStretch.id)).join(
-            Channel, Channel.id == EpgChannelStretch.channel_id).filter(
-            Channel.account_id.in_(account_ids), Channel.epg_source_id.isnot(None),
+            Channel.account_id, ProviderChannel.epg_source_id, EpgChannelStretch.source_id,
+            func.count(func.distinct(EpgChannelStretch.id))).join(
+            Channel, Channel.provider_channel_id == EpgChannelStretch.provider_channel_id).join(
+            ProviderChannel, ProviderChannel.id == EpgChannelStretch.provider_channel_id).filter(
+            Channel.account_id.in_(account_ids), ProviderChannel.epg_source_id.isnot(None),
             EpgChannelStretch.outcome == EPG_STRETCH_FILLS, last).group_by(
-            Channel.account_id, Channel.epg_source_id, EpgChannelStretch.source_id):
+            Channel.account_id, ProviderChannel.epg_source_id, EpgChannelStretch.source_id):
         out.setdefault(aid, {})[(first, sid)] = n
     return out
 
@@ -4901,10 +5406,10 @@ def extended_counts(source_ids) -> dict[int, int]:
 
 
 def extends_counts(account_id: int) -> dict[int, int]:
-    """{source_id: channels of this account whose guide it continues}. One grouped query."""
+    """{source_id: provider channels this account carries whose guide it continues}. One
+    grouped query."""
     return dict(db.session.query(EpgChannelStretch.source_id, func.count(EpgChannelStretch.id))
-                .join(Channel, Channel.id == EpgChannelStretch.channel_id)
-                .filter(Channel.account_id == account_id,
+                .filter(EpgChannelStretch.provider_channel_id.in_(account_pcs_q(account_id)),
                         EpgChannelStretch.outcome == EPG_STRETCH_FILLS)
                 .group_by(EpgChannelStretch.source_id))
 
@@ -4928,7 +5433,7 @@ class Trial(NamedTuple):
     """One account's side of an order change."""
     account_id: int
     order: list                     # the subscriptions the change leaves, in priority order
-    channels: list | None = None    # the channels the change re-decides; None = every visible one
+    channels: list | None = None    # the provider channels the change re-decides; None = every one it carries visibly
     refirst: set | None = None      # of those, the ones whose first source may change; None = all
 
 
@@ -4984,15 +5489,6 @@ _PREVIEW_COUNTS = ('same', 'moved', 'different', 'only_before', 'only_after',
                    'renamed', 'placeholder_before', 'placeholder_after')
 
 
-class _TrialRow(NamedTuple):
-    id: int
-    account_id: int
-    epg_channel_id: str | None
-    hidden: bool
-    epg_source_id: int | None
-    name: str | None
-
-
 class _ListEntry(NamedTuple):
     """A provider list entry as placed_by_provider() reads it."""
     id: int | None
@@ -5016,12 +5512,14 @@ def _merge_held(a, b):
 
 
 def _trial_held(raw, channel_ids, dropped, borrowed) -> tuple[dict, dict]:
-    """_held_by_table() as it would read after the change: the stopped sources' rows gone,
-    and each copied source's rows replaced by its donor's, in the alternates."""
+    """_held_by_table() as it would read after the change: the stopped sources' rows gone
+    (`dropped` {pc_id: the sources nothing would read for it any more}), and each copied
+    source's rows replaced by its donor's, in the alternates."""
     in_guide, kept = {}, {}
     for cid in channel_ids:
-        g = {s: h for s, h in raw[0].get(cid, {}).items() if s not in dropped}
-        k = {s: h for s, h in raw[1].get(cid, {}).items() if s not in dropped}
+        gone = dropped.get(cid, ())
+        g = {s: h for s, h in raw[0].get(cid, {}).items() if s not in gone}
+        k = {s: h for s, h in raw[1].get(cid, {}).items() if s not in gone}
         for sid, donor in borrowed.get(cid, {}).items():
             g.pop(sid, None)
             k.pop(sid, None)
@@ -5062,9 +5560,9 @@ def _detailed_listings(pairs, now: datetime) -> dict[tuple[int, int], list]:
             for model in (EPGEntry, EpgAlternateEntry):
                 described = func.length(func.trim(func.coalesce(model.description, ''))) > 0
                 for cid, title, sub, has, start, stop in db.session.query(
-                        model.channel_id, model.title, model.sub_title, described,
+                        model.provider_channel_id, model.title, model.sub_title, described,
                         model.start_time, model.stop_time).filter(
-                        _of_source(model, sid), model.channel_id.in_(chunk),
+                        _of_source(model, sid), model.provider_channel_id.in_(chunk),
                         model.stop_time > now):
                     out.setdefault((cid, sid), []).append(
                         Listing(title, sub, 'y' if has else None, start, stop))
@@ -5074,34 +5572,42 @@ def _detailed_listings(pairs, now: datetime) -> dict[tuple[int, int], list]:
 
 
 def _preview_account(t: Trial, case_sensitive: bool, now: datetime,
-                     acc: Counter, changes: Counter) -> None:
+                     acc: Counter, changes: Counter, trial_orders: dict, seen: set) -> None:
+    """One trial's provider channels, decided as the change would decide them.
+    `trial_orders` is every trial's {account_id: order} of the preview, so a channel two
+    changed accounts carry is decided from both new orders; `seen` keeps it counted once."""
     aid = t.account_id
-    present = subscriptions_for([aid])[aid]
-    order = list(dict.fromkeys(t.order))
-    dropped = set(present) - set(order)
+    pc_ids = (account_pc_ids([aid], visible_only=True) if t.channels is None
+              else sorted(set(t.channels)))
+    rows = [u for u in load_units(pc_ids)
+            if not u.hidden and u.id not in seen and aid in u.account_ids]
+    if not rows:
+        return
+    seen.update(u.id for u in rows)
+    present = subscriptions_for({a for u in rows for a in u.account_ids} | {aid})
+    after = dict(present)
+    after.update({a: list(dict.fromkeys(o)) for a, o in trial_orders.items()})
+    order = after[aid]
+    stopped = set(present.get(aid, ())) - set(order)
+    # A source this account stops reading goes for a channel only when no other account
+    # that carries the channel would still read it (stop_using_source()).
+    dropped = {u.id: {s for s in stopped
+                      if not any(s in after.get(a, ()) for a in u.account_ids if a != aid)}
+               for u in rows}
     borrowed: dict[int, dict[int, int]] = {}
     for sid in order:
-        if sid not in present:
+        if sid not in present.get(aid, ()):
             _covered, pairs = copy_pairs(aid, sid, case_sensitive)
             for target, donor in pairs:
                 borrowed.setdefault(target, {})[sid] = donor
 
-    q = db.session.query(Channel.id, Channel.account_id, Channel.epg_channel_id, Channel.hidden,
-                         Channel.epg_source_id, Channel.epg_source_override_id,
-                         Channel.name).filter(
-        Channel.account_id == aid, Channel.hidden.is_(False))
-    rows = (q.all() if t.channels is None
-            else [r for chunk in _chunks(sorted(set(t.channels))) for r in q.filter(
-                Channel.id.in_(chunk))])
-    if not rows:
-        return
     ids = [r.id for r in rows]
     donors = {d for per in borrowed.values() for d in per.values()}
     raw = _held_by_table(sorted(set(ids) | donors))
     held = _trial_held(raw, ids, dropped, borrowed)
 
-    candidates = set(order) | set(present) | {r.epg_source_override_id for r in rows
-                                              if r.epg_source_override_id}
+    candidates = ({s for o in after.values() for s in o} | {s for o in present.values() for s in o}
+                  | {r.epg_source_override_id for r in rows if r.epg_source_override_id})
     keys = key_answers(candidates)
     coverage = directory_coverage(candidates, case_sensitive)
     unrefreshed = sources_without_directory(candidates)
@@ -5109,11 +5615,11 @@ def _preview_account(t: Trial, case_sensitive: bool, now: datetime,
 
     first: dict[int, int | None] = {}
     for r in rows:
-        now_first = None if r.epg_source_id in dropped else r.epg_source_id
+        now_first = None if r.epg_source_id in dropped[r.id] else r.epg_source_id
         if t.refirst is not None and r.id not in t.refirst:
             first[r.id] = now_first
             continue
-        new, _why = resolve_row(r, order, keys, coverage, case_sensitive, held_cov)
+        new, _why = resolve_row(r, after, keys, coverage, case_sensitive, held_cov)
         if new is not None and not (new in held[0].get(r.id, {}) or new in held[1].get(r.id, {})):
             new = now_first     # reresolve_channels(): never onto a source holding nothing here
         first[r.id] = new
@@ -5127,7 +5633,7 @@ def _preview_account(t: Trial, case_sensitive: bool, now: datetime,
                                                        for d in borrowed.get(c, {}).values()}),
                                    when)
             for c in want:
-                mine = {s: v for s, v in got.get(c, {}).items() if s not in dropped}
+                mine = {s: v for s, v in got.get(c, {}).items() if s not in dropped.get(c, ())}
                 for sid, donor in borrowed.get(c, {}).items():
                     mine.pop(sid, None)
                     if sid in got.get(donor, {}):
@@ -5135,10 +5641,9 @@ def _preview_account(t: Trial, case_sensitive: bool, now: datetime,
                 cache[c] = mine
         return {c: cache[c] for c in cids}
 
-    ctx = _PlanContext({aid: order}, keys, _shared_id_flags([aid], case_sensitive), coverage,
+    ctx = _PlanContext(after, keys, _shared_id_flags(list(after), case_sensitive), coverage,
                        unrefreshed)
-    trial_rows = [_TrialRow(r.id, aid, r.epg_channel_id, False, first[r.id], r.name)
-                  for r in rows]
+    trial_rows = [r._replace(epg_source_id=first[r.id]) for r in rows]
     planned = {p.channel_id: p for p in _plan_stretches(
         trial_rows, case_sensitive, now, ctx=ctx, held_by_table=lambda _ids: held,
         future_listings=future)}
@@ -5156,11 +5661,12 @@ def _preview_account(t: Trial, case_sensitive: bool, now: datetime,
                 s.source_id for s in p.stretches if s.outcome == EPG_STRETCH_FILLS]:
             acc['refilled'] += 1
         before = max((h.last_stop for h in raw[0].get(r.id, {}).values()), default=None)
-        after = p.end if p is not None else None
-        if new is not None and before is not None and after is not None and after < before:
+        after_end = p.end if p is not None else None
+        if (new is not None and before is not None and after_end is not None
+                and after_end < before):
             acc['shorter'] += 1
             acc['most_hours_shorter'] = max(acc['most_hours_shorter'],
-                                            math.ceil((before - after).total_seconds() / 3600))
+                                            math.ceil((before - after_end).total_seconds() / 3600))
 
     reads = {(cid, old) for cid, old, _new in switched}
     reads |= {(borrowed.get(cid, {}).get(new, cid), new) for cid, _old, new in switched}
@@ -5198,8 +5704,10 @@ def preview_orders(trials, case_sensitive: bool,
     now = now or datetime.utcnow()
     acc: Counter = Counter()
     changes: Counter = Counter()
+    trial_orders = {t.account_id: t.order for t in trials}
+    seen: set = set()
     for t in trials:
-        _preview_account(t, case_sensitive, now, acc, changes)
+        _preview_account(t, case_sensitive, now, acc, changes, trial_orders, seen)
     return OrderPreview(len(trials), dict(changes), *(acc[f] for f in _PREVIEW_COUNTS))
 
 
@@ -5211,9 +5719,9 @@ def _holders(account_id: int, source_ids) -> list[int]:
     for sid in source_ids:
         out.update(_holding_channels(account_id, sid))
     if source_ids:
-        out.update(cid for (cid,) in db.session.query(Channel.id).filter(
-            Channel.account_id == account_id, Channel.hidden.is_(False),
-            Channel.epg_source_id.in_(list(source_ids))))
+        out.update(pid for (pid,) in db.session.query(ProviderChannel.id).filter(
+            ProviderChannel.id.in_(account_pcs_q(account_id, visible_only=True)),
+            ProviderChannel.epg_source_id.in_(list(source_ids))))
     return sorted(out)
 
 
@@ -5238,8 +5746,9 @@ def stop_trial(account_id: int, source_id: int) -> OrderTrial | None:
     present = subscriptions_for([account_id])[account_id]
     if source_id not in present:
         return None
-    affected = {cid for (cid,) in db.session.query(Channel.id).filter(
-        Channel.account_id == account_id, Channel.epg_source_id == source_id)}
+    affected = {pid for (pid,) in db.session.query(ProviderChannel.id).filter(
+        ProviderChannel.id.in_(account_pcs_q(account_id)),
+        ProviderChannel.epg_source_id == source_id)}
     filled = stretch_channel_ids(source_id, account_id)
     own = (own_order_sentence(account_id) if source_id in placed_for_account(account_id)
            else None)
@@ -5460,3 +5969,577 @@ def preview_json(t: OrderTrial, case_sensitive: bool) -> dict:
             'own_order': t.own_order, 'accounts': p.accounts, 'switched': p.switched,
             'gained': p.gained, 'lost': p.lost, 'refilled': p.refilled, 'shorter': p.shorter,
             'counts': {f: getattr(p, f) for f in _PREVIEW_COUNTS}}
+
+
+# ── A provider channel's guide over its life (dev/changelog/2039) ──────────────
+#
+# The guide is the provider channel's, so it goes when the channel does and follows it into
+# a merge. Deleting or hiding one account's row deletes none of it: a row that goes only
+# changes which carriers a channel's sources and ids come from, which the next import of
+# any of its sources settles.
+
+_GUIDE_MODELS = (EPGEntry, EpgAlternateEntry, EpgChannelStretch, EpgSourceAgreement)
+
+
+def forget_provider_channels(pc_ids, keep_answers: bool = False) -> int:
+    """Take down everything the guide holds for these provider channels: listings in both
+    tables, stretch rows, agreements, the first source, and (unless `keep_answers`) a
+    person's keys and override. What a channel that is going owes (teardown releases
+    everything the create path acquired); with `keep_answers`, what one with no visible row
+    left owes, since the answers are the person's and the channel may be seen again.
+    Returns the listings deleted from the guide. Does not commit."""
+    gone = 0
+    for chunk in _chunks(sorted({int(p) for p in pc_ids if p is not None})):
+        for model in _GUIDE_MODELS:
+            n = db.session.execute(delete(model).where(
+                model.provider_channel_id.in_(chunk))).rowcount
+            gone += n if model is EPGEntry else 0
+        if keep_answers:
+            db.session.execute(update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
+                               .values(epg_source_id=None)
+                               .execution_options(synchronize_session=False))
+            continue
+        db.session.execute(delete(EpgChannelKey).where(
+            EpgChannelKey.provider_channel_id.in_(chunk)))
+        db.session.execute(update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
+                           # epg-override-write-ok: the channel is gone; the answer names nothing
+                           .values(epg_source_id=None, epg_source_override_id=None)
+                           .execution_options(synchronize_session=False))
+    return gone
+
+
+def _with_guide_state(pc_ids) -> set[int]:
+    """The provider channels among these the guide holds anything for: a first source, an
+    override, a key, a stretch row, an agreement or a listing. A fixed handful of queries a chunk."""
+    out: set[int] = set()
+    for chunk in _chunks(sorted({int(p) for p in pc_ids if p is not None})):
+        out.update(pid for (pid,) in db.session.query(ProviderChannel.id).filter(
+            ProviderChannel.id.in_(chunk),
+            db.or_(ProviderChannel.epg_source_id.isnot(None),
+                   ProviderChannel.epg_source_override_id.isnot(None))))
+        for model in (EpgChannelKey, EpgChannelStretch, EpgSourceAgreement, EpgAlternateEntry,
+                      EPGEntry):
+            out.update(pid for (pid,) in db.session.query(model.provider_channel_id).filter(
+                model.provider_channel_id.in_(chunk)).distinct())
+    return out
+
+
+def _fold_merged(old: int, new: int) -> None:
+    """One provider channel became part of another: what the guide held for `old` folds
+    into `new`. A person's key or override that only `old` had is kept; where both have
+    one, `new`'s stands and the log names the other. `old`'s listings go to `new`: into its
+    guide, with the first source and the stretch rows, when `new` has no guide of its own;
+    otherwise into its kept listings for each source `new` holds nothing of, where the next
+    resolve can use them. Nothing of `new`'s guide is moved here, so it never shows two
+    sources' programs. Does not commit."""
+    stored = dict(db.session.query(ProviderChannel.id, ProviderChannel.epg_source_id).filter(
+        ProviderChannel.id.in_([old, new])))
+    overrides = dict(db.session.query(
+        ProviderChannel.id, ProviderChannel.epg_source_override_id).filter(
+        ProviderChannel.id.in_([old, new])))
+    theirs = {k.source_id: k for k in EpgChannelKey.query.filter_by(provider_channel_id=old)}
+    mine = {k.source_id for k in EpgChannelKey.query.filter_by(provider_channel_id=new)}
+    for sid, row in theirs.items():
+        if sid in mine:
+            log.info('EPG: provider channel #%d was merged into #%d; both had a key answer '
+                     'for source %d and #%d\'s stands (the other was %r, %s)', old, new, sid,
+                     new, row.key, row.status)
+            db.session.delete(row)
+        else:
+            row.provider_channel_id = new
+    if overrides.get(old) is not None:
+        if overrides.get(new) is None:
+            db.session.execute(update(ProviderChannel).where(ProviderChannel.id == new)
+                               # epg-override-write-ok: the answer follows its channel
+                               .values(epg_source_override_id=overrides[old])
+                               .execution_options(synchronize_session=False))
+        elif overrides[new] != overrides[old]:
+            log.info('EPG: provider channel #%d was merged into #%d; both had a source '
+                     'override and #%d\'s stands (the other was source %d)', old, new, new,
+                     overrides[old])
+    db.session.flush()
+    held_new = {sid for model in (EPGEntry, EpgAlternateEntry) for (sid,) in db.session.query(
+        model.source_id).filter(model.provider_channel_id == new).distinct()}
+    adopt = stored.get(new) is None and stored.get(old) is not None and not held_new
+    for model in (EPGEntry, EpgAlternateEntry):
+        dst = model if adopt else EpgAlternateEntry
+        keep = [model.provider_channel_id == old]
+        if dst is EpgAlternateEntry:
+            # A kept listing always names its source; one from before sources existed has
+            # none and can only be part of a guide, so it goes with the merged channel.
+            keep.append(model.source_id.isnot(None))
+        if held_new:
+            keep.append(db.or_(model.source_id.is_(None),
+                               model.source_id.notin_(sorted(s for s in held_new if s))))
+        src_cols = [literal(new) if c == 'provider_channel_id' else getattr(model, c)
+                    for c in _ENTRY_COLUMNS]
+        db.session.execute(insert(dst).from_select(
+            [getattr(dst, c) for c in _ENTRY_COLUMNS], select(*src_cols).where(*keep)))
+        db.session.execute(delete(model).where(model.provider_channel_id == old))
+    if adopt:
+        db.session.execute(update(EpgChannelStretch)
+                           .where(EpgChannelStretch.provider_channel_id == old)
+                           .values(provider_channel_id=new)
+                           .execution_options(synchronize_session=False))
+        db.session.execute(update(ProviderChannel).where(ProviderChannel.id == new)
+                           .values(epg_source_id=stored[old])
+                           .execution_options(synchronize_session=False))
+    else:
+        db.session.execute(delete(EpgChannelStretch).where(
+            EpgChannelStretch.provider_channel_id == old))
+    db.session.execute(delete(EpgSourceAgreement).where(
+        EpgSourceAgreement.provider_channel_id == old))
+    db.session.execute(update(ProviderChannel).where(ProviderChannel.id == old)
+                       # epg-override-write-ok: the merged channel holds nothing any more
+                       .values(epg_source_id=None, epg_source_override_id=None)
+                       .execution_options(synchronize_session=False))
+
+
+def provider_channels_changed(merges: dict, removed) -> None:
+    """The fold's recompute merged provider channels (`merges`, {merged id: the id it
+    became}) or removed some (`removed`): the guide follows. A removed channel's guide is
+    taken down with its answers (forget_provider_channels()); a merged one's folds into the
+    channel it became (_fold_merged()); a channel left with no row at all keeps a person's
+    answers and nothing else. A channel a merge folded into owes a re-resolve from rows
+    held, which commits in chunks and so cannot run inside the recompute's transaction: it
+    is recorded on the row here (ProviderChannel.guide_resolve_owed), in that transaction,
+    and settle_owed_guides() does it once the recompute has committed. Called by
+    duplicate_streams.recompute(); no commit.
+
+    A provider join can merge thousands of channels, so only a merged or removed channel
+    the guide holds something for costs anything."""
+    from .migrations import _BF_PROVIDER_GUIDES, obligation_pending
+    if obligation_pending(_BF_PROVIDER_GUIDES):
+        # Until backfill_provider_guides() has run the new tables are empty and the kept
+        # ones still name channel rows; the backfill folds from the rows as they then are.
+        return
+    merges = dict(merges or {})
+    removed = {int(p) for p in (removed or ())}
+    touched = _with_guide_state(set(merges) | removed) if (merges or removed) else set()
+    folded = 0
+    owing = set()
+    for old, new in sorted(merges.items()):
+        if old in touched and new is not None and old != new:
+            _fold_merged(old, new)
+            owing.add(new)
+            folded += 1
+    for chunk in chunked(sorted(owing), _CHUNK):
+        db.session.execute(
+            update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
+            .values(guide_resolve_owed=True).execution_options(synchronize_session=False))
+    if owing:
+        from flask import g, has_request_context
+        if has_request_context():
+            g.guide_resolve_queued = True
+    forget_provider_channels((removed - set(merges)) & touched)
+    # A channel nobody carries any more but something still points at: no account reads a
+    # source for it, so its listings would only go stale.
+    carried = select(Channel.id).where(
+        Channel.provider_channel_id == ProviderChannel.id).correlate(ProviderChannel).exists()
+    orphaned = [pid for (pid,) in db.session.query(ProviderChannel.id).filter(
+        ProviderChannel.epg_source_id.isnot(None), ~carried)]
+    if orphaned:
+        forget_provider_channels(orphaned, keep_answers=True)
+    if folded or orphaned:
+        log.info('EPG: %d provider channel(s) were merged into another and their guide went '
+                 'with them; %d left with no account carrying them gave up their listings',
+                 folded, len(orphaned))
+
+
+def settle_owed_guides(case_sensitive: bool | None = None, resumed: bool = False) -> int:
+    """Re-resolve, from rows held, the provider channels a merge left owing it
+    (provider_channels_changed() set ProviderChannel.guide_resolve_owed). Called once the
+    recompute that merged them has committed (duplicate_streams.recompute_and_commit(), the
+    end of a request or a long job), at the start of every import and at start-up; nothing
+    owed is one scan of provider_channels (6 ms over 182,812 rows, measured; no index, since
+    one led by a yes/no column is not worth keeping). The mark is cleared in its own unit
+    only after reresolve_channels() has committed, so a failure or a stop in between leaves
+    the channel owing and the next call does it again: a re-resolve is a function of the
+    rows held.
+
+    `resumed` is the start-up call, which says what it found. Returns how many channels
+    were owed."""
+    ids = [pid for (pid,) in db.session.query(ProviderChannel.id).filter(
+        ProviderChannel.guide_resolve_owed.is_(True)).order_by(ProviderChannel.id)]
+    if not ids:
+        return 0
+    if resumed:
+        log.warning('EPG: %d provider channel(s) were still owed a fresh choice of guide '
+                    'source after another channel was merged into them - the run that '
+                    'merged them stopped, or was not one that could do it, before it was '
+                    'made. Choosing now.', len(ids))
+    if case_sensitive is None:
+        from .config import load_config
+        case_sensitive = case_sensitive_matching(load_config())
+    reresolve_channels(ids, case_sensitive)
+
+    for chunk in chunked(ids, _CHUNK):
+        @retry_on_locked()
+        def _clear(chunk=chunk):
+            db.session.execute(
+                update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
+                .values(guide_resolve_owed=False)
+                .execution_options(synchronize_session=False))
+            db.session.commit()
+        _clear()
+    return len(ids)
+
+
+# ── The upgrade: one guide per provider channel (migration 180) ────────────────
+
+_M180_TAKE = 'm180_take'
+
+
+def _table_exists(name: str) -> bool:
+    from sqlalchemy import text
+    return db.session.execute(text(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :n"), {'n': name}
+    ).first() is not None
+
+
+def backfill_provider_guides(cfg) -> dict | None:
+    """Discharge migration 180's obligation: fold each stream's copies of the guide into
+    the one its provider channel keeps (DESIGN-provider-lineups.md 8, dev/changelog/2039).
+    Run from create_app() after the provider channels exist, before anything is served.
+
+    The tables as they were are kept under migrations.GUIDE_TABLES_BEFORE_180 and are the
+    only input, so this is re-runnable from the top: it empties what it writes first, and
+    the kept tables are dropped in the same unit that finishes the ledger row. A resumed
+    attempt says so.
+
+    * Keys, overrides and each group's listings pin move from a channel row to its provider
+      channel. Where two rows of one stream answered differently the lead row's stands and
+      the stream is named in the log.
+    * Listings: for each provider channel and source, ONE row's listings are taken - the
+      carrier the key rule picks (unit_key()) when it holds any, else the row holding the
+      most - and written straight into the table the channel's first source says, a span of
+      the kept table per commit. The first source is resolved by the resolver every import
+      uses, among the sources the channel holds listings of.
+    * Stretch outcomes come from the row whose first source the channel keeps, then
+      place_stretches() puts every continuing source's listings where they belong.
+
+    The kept tables have no index, so they are read by full scan joined to an indexed map,
+    never by a lookup per channel.
+
+    Every listing is accounted for: the count before equals the count carried plus the
+    count dropped, each drop for a reason the log names, and a difference is a WARNING.
+    Returns those counts ({'before', 'carried', 'dropped', 'pins_gone'}), or None when
+    there was nothing owed."""
+    from sqlalchemy import text
+    from .database import ChannelGroup
+    from .migrations import (GUIDE_TABLES_BEFORE_180, _BF_PROVIDER_GUIDES, finish_obligation,
+                             obligation_pending)
+    if not obligation_pending(_BF_PROVIDER_GUIDES):
+        return None
+    case_sensitive = case_sensitive_matching(cfg)
+    kept = {new: old for new, old in GUIDE_TABLES_BEFORE_180.items() if _table_exists(old)}
+    old_entries = kept.get('epg_entries')
+    old_alternates = kept.get('epg_alternate_entries')
+    started = time_mod.monotonic()
+
+    # Empty what this writes, so a second run starts where the first did.
+    @retry_on_locked()
+    def _clear_and_commit():
+        resumed = any(db.session.query(m.id).first() is not None
+                      for m in (EPGEntry, EpgAlternateEntry, EpgChannelKey, EpgChannelStretch))
+        if resumed:
+            log.warning('Migration 180: an earlier attempt to fold the guide onto provider '
+                        'channels did not finish - starting it again from the kept tables.')
+        for m in (EPGEntry, EpgAlternateEntry, EpgChannelKey, EpgChannelStretch):
+            db.session.execute(delete(m))
+        db.session.execute(update(ProviderChannel).values(
+            # epg-override-write-ok: cleared to be filled again from the rows' answers
+            epg_source_id=None, epg_source_override_id=None)
+            .execution_options(synchronize_session=False))
+        # guide-listings-write-ok: cleared to be filled again from the kept pin below
+        db.session.execute(update(ChannelGroup).values(guide_listings_provider_channel_id=None)
+                           .execution_options(synchronize_session=False))
+        db.session.execute(text(f'DROP TABLE IF EXISTS {_M180_TAKE}'))
+        db.session.commit()
+
+    _clear_and_commit()
+
+    rows = {cid: (pid, aid, lead) for cid, pid, aid, lead in db.session.query(
+        Channel.id, Channel.provider_channel_id, Channel.account_id,
+        ProviderChannel.lead_channel_id)
+        .join(ProviderChannel, ProviderChannel.id == Channel.provider_channel_id)}
+
+    def chosen(answers: dict) -> tuple[dict, int, dict]:
+        """{pc_id: answer} from {channel row id: answer}: the lead row's where the rows of
+        one stream disagree, counted; and {pc_id: the row whose answer stands}."""
+        per: dict[int, dict] = {}
+        for cid, value in answers.items():
+            if cid in rows:
+                per.setdefault(rows[cid][0], {})[cid] = value
+        out, met, stood = {}, 0, {}
+        for pid, by_row in per.items():
+            lead = next((c for c in by_row if rows[c][2] == c), min(by_row))
+            out[pid] = by_row[lead]
+            stood[pid] = lead
+            if len(set(by_row.values())) > 1:
+                met += 1
+                log.info('Migration 180: the rows of provider channel #%d answered differently '
+                         '(%s); the row it shows as, #%d, stands', pid,
+                         ', '.join(f'#{c}: {v!r}' for c, v in sorted(by_row.items())), lead)
+        return out, met, stood
+
+    # Keys, overrides, pins.
+    keys_met = overrides_met = 0
+    key_rows: dict[int, dict] = {}
+    key_times: dict[tuple, tuple] = {}
+    if 'epg_channel_keys' in kept:
+        for r in db.session.execute(text(
+                f'SELECT channel_id, source_id, "key", origin, status, matched_on, created_at, '
+                f'updated_at FROM {kept["epg_channel_keys"]}')).mappings():
+            key_rows.setdefault(r['source_id'], {})[r['channel_id']] = (
+                r['key'], r['origin'], r['status'], r['matched_on'])
+            key_times[(r['source_id'], r['channel_id'])] = (r['created_at'], r['updated_at'])
+    new_keys = []
+    for sid, by_row in key_rows.items():
+        picked, met, stood = chosen(by_row)
+        keys_met += met
+        # A key keeps when it was given: the times of the row whose answer stands.
+        new_keys += [{'provider_channel_id': pid, 'source_id': sid, 'key': key,
+                      'origin': origin, 'status': status, 'matched_on': matched_on,
+                      'created_at': _as_datetime(key_times[(sid, stood[pid])][0]),
+                      'updated_at': _as_datetime(key_times[(sid, stood[pid])][1])}
+                     for pid, (key, origin, status, matched_on) in picked.items()]
+    overrides, overrides_met, _stood = chosen(dict(db.session.query(
+        Channel.id, Channel.legacy_epg_source_override_id).filter(
+        Channel.legacy_epg_source_override_id.isnot(None))))
+    pins = dict(db.session.query(ChannelGroup.id, ChannelGroup.legacy_guide_listings_channel_id)
+                .filter(ChannelGroup.legacy_guide_listings_channel_id.isnot(None)))
+    pins_gone = sorted(gid for gid, cid in pins.items() if cid not in rows)
+    if pins_gone:
+        log.warning('Migration 180: %d channel group(s) had their TV Guide listings pinned to '
+                    'a channel that no longer exists (group %s). Each is back on automatic.',
+                    len(pins_gone), ', '.join(f'#{g}' for g in pins_gone))
+
+    @retry_on_locked()
+    def _answers_and_commit():
+        db.session.execute(delete(EpgChannelKey))
+        if new_keys:
+            db.session.bulk_insert_mappings(EpgChannelKey, new_keys)
+        for pid, sid in overrides.items():
+            db.session.execute(update(ProviderChannel).where(ProviderChannel.id == pid)
+                               # epg-override-write-ok: carried from the row it was given on
+                               .values(epg_source_override_id=sid)
+                               .execution_options(synchronize_session=False))
+        for gid, cid in pins.items():
+            if cid in rows:
+                db.session.execute(update(ChannelGroup).where(ChannelGroup.id == gid)
+                                   # guide-listings-write-ok: carried from the row it named
+                                   .values(guide_listings_provider_channel_id=rows[cid][0])
+                                   .execution_options(synchronize_session=False))
+        db.session.commit()
+
+    _answers_and_commit()
+
+    # What each row holds of each source, in one scan of each kept table.
+    held: dict[int, dict[int | None, dict[int, list]]] = {}   # pc -> source -> row -> [n, titles, in guide]
+    before = dropped = 0
+    for table, in_guide in ((old_entries, True), (old_alternates, False)):
+        if table is None:
+            continue
+        for cid, sid, n, titles in db.session.execute(text(
+                f'SELECT channel_id, source_id, COUNT(*), COUNT(DISTINCT title) FROM {table} '
+                'GROUP BY channel_id, source_id')):
+            before += n
+            if cid not in rows:
+                dropped += n
+                continue
+            cell = held.setdefault(rows[cid][0], {}).setdefault(sid, {}).setdefault(
+                cid, [0, 0, False])
+            cell[0] += n
+            cell[1] = max(cell[1], titles)
+            cell[2] = cell[2] or in_guide
+
+    units = {u.id: u for u in load_units(held)}
+    subs = subscriptions_for({aid for u in units.values() for aid in u.account_ids})
+    sources = ({sid for sids in subs.values() for sid in sids}
+               | {sid for per in held.values() for sid in per if sid is not None})
+    answers = key_answers(sources)
+    coverage = directory_coverage(sources, case_sensitive)
+    legacy_first = dict(db.session.query(Channel.id, Channel.legacy_epg_source_id).filter(
+        Channel.legacy_epg_source_id.isnot(None)))
+
+    take = []           # (channel row, source or 0, pc, into the guide)
+    firsts: dict[int, int] = {}
+    stretch_from: dict[int, int] = {}
+    differed = 0
+    for pid, per in held.items():
+        u = units.get(pid)
+        if u is None or u.hidden:
+            dropped += sum(c[0] for by_row in per.values() for c in by_row.values())
+            continue
+        donors = {}
+        for sid, by_row in per.items():
+            key = (unit_key(u, sid, subs, answers, coverage.get(sid), case_sensitive)
+                   if sid is not None else None)
+            nk = norm_key(key, case_sensitive) if key else None
+            keyed = [c.channel_id for c in u.carriers if c.channel_id in by_row
+                     and c.epg_channel_id and norm_key(c.epg_channel_id, case_sensitive) == nk]
+            donors[sid] = keyed[0] if keyed else max(
+                sorted(by_row), key=lambda c: (by_row[c][2], by_row[c][0]))
+            dropped += sum(c[0] for row, c in by_row.items() if row != donors[sid])
+        if len({legacy_first.get(c) for by_row in per.values() for c in by_row
+                if legacy_first.get(c) is not None}) > 1:
+            differed += 1
+        # The first source, by the resolver, among the sources the channel holds rows of.
+        order = unit_order(u, subs)
+        mine = {}
+        for sid in set(order) | ({u.epg_source_override_id} if u.epg_source_override_id else set()):
+            if sid not in per:
+                continue
+            listed = coverage.get(sid, {})
+            key = unit_key(u, sid, subs, answers, listed, case_sensitive)
+            hit = listed.get(norm_key(key, case_sensitive)) if key else None
+            if hit is None:
+                cell = per[sid][donors[sid]]
+                hit = Coverage(cell[0], cell[1])
+            mine[sid] = hit
+        first, _why = resolve_active_source(u.epg_source_override_id, order, mine)
+        if first is None:
+            # Nothing its carriers read covers it now: the source it started with, when the
+            # listings of it are here, so a guide that showed keeps showing.
+            lead_first = legacy_first.get(u.lead_channel_id)
+            first = lead_first if lead_first in per else next(
+                (legacy_first[c] for by_row in per.values() for c in by_row
+                 if legacy_first.get(c) in per), None)
+        if first is None and None not in per:
+            dropped += sum(per[sid][donors[sid]][0] for sid in per)
+            continue
+        if first is not None:
+            firsts[pid] = first
+            stretch_from[pid] = next(
+                (c for c in sorted(per[first]) if legacy_first.get(c) == first), donors[first])
+        for sid, donor in donors.items():
+            into = (sid == first) if first is not None else (sid is None)
+            # A listing with no source is a guide of its own and never a kept alternate,
+            # and a source's listings are kept only beside a first source.
+            if (first is None) != (sid is None):
+                dropped += per[sid][donor][0]
+                continue
+            take.append({'c': donor, 's': sid or 0, 'p': pid, 'g': 1 if into else 0})
+
+    @retry_on_locked()
+    def _map_and_commit():
+        db.session.execute(text(f'DROP TABLE IF EXISTS {_M180_TAKE}'))
+        db.session.execute(text(
+            f'CREATE TABLE {_M180_TAKE} (channel_id INTEGER NOT NULL, source_id INTEGER NOT NULL, '
+            'pc_id INTEGER NOT NULL, into_guide INTEGER NOT NULL, '
+            'PRIMARY KEY (channel_id, source_id)) WITHOUT ROWID'))
+        for piece in chunked(take, 5000):
+            db.session.execute(text(
+                f'INSERT INTO {_M180_TAKE} (channel_id, source_id, pc_id, into_guide) '
+                'VALUES (:c, :s, :p, :g)'), piece)
+        for first, ids in _grouped(firsts).items():
+            for chunk in _chunks(ids):
+                db.session.execute(update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
+                                   .values(epg_source_id=first)
+                                   .execution_options(synchronize_session=False))
+        db.session.commit()
+
+    _map_and_commit()
+
+    columns = ('title, sub_title, description, start_time, stop_time, category, rating, '
+               'is_live, is_new, source_id')
+    span = 200_000
+    for table in (old_entries, old_alternates):
+        if table is None:
+            continue
+        top = db.session.execute(text(f'SELECT MAX(id) FROM {table}')).scalar() or 0
+        for lo in range(0, top + 1, span):
+            @retry_on_locked()
+            def _copy_and_commit(table=table, lo=lo):
+                for into, dst in ((1, 'epg_entries'), (0, 'epg_alternate_entries')):
+                    db.session.execute(text(
+                        f'INSERT INTO {dst} (provider_channel_id, {columns}) '
+                        f'SELECT t.pc_id, {", ".join("o." + c.strip() for c in columns.split(","))} '
+                        f'FROM {table} o JOIN {_M180_TAKE} t '
+                        'ON t.channel_id = o.channel_id AND t.source_id = COALESCE(o.source_id, 0) '
+                        'WHERE o.id >= :lo AND o.id < :hi AND t.into_guide = :g'),
+                        {'lo': lo, 'hi': lo + span, 'g': into})
+                db.session.commit()
+            _copy_and_commit()
+
+    # Counted before the first placement, which only moves rows between the two tables.
+    carried_n = sum(db.session.query(func.count(m.id)).scalar() or 0
+                    for m in (EPGEntry, EpgAlternateEntry))
+    if before != carried_n + dropped:
+        log.warning('Migration 180: the listings do not add up - %d before, %d carried and %d '
+                    'dropped for a reason on record, so %d are unaccounted for. The guide '
+                    'refills at the next EPG refresh; please report this line.',
+                    before, carried_n, dropped, before - carried_n - dropped)
+
+    # The stretch rows of the row whose first source each channel keeps, so a judgment
+    # that could not be made again today is not lost.
+    if 'epg_channel_stretches' in kept and stretch_from:
+        old_stretch = kept['epg_channel_stretches']
+        wanted = {cid: pid for pid, cid in stretch_from.items()}
+        carried = [{'provider_channel_id': wanted[r['channel_id']], 'source_id': r['source_id'],
+                    'position': r['position'], 'after_source_id': r['after_source_id'],
+                    'outcome': r['outcome'],
+                    'updated_at': _as_datetime(r['updated_at'])}
+                   for r in db.session.execute(text(
+                       f'SELECT channel_id, source_id, position, after_source_id, outcome, '
+                       f'updated_at FROM {old_stretch}')).mappings()
+                   if r['channel_id'] in wanted]
+
+        @retry_on_locked()
+        def _stretches_and_commit():
+            db.session.execute(delete(EpgChannelStretch))
+            for piece in chunked(carried, 2000):
+                db.session.bulk_insert_mappings(EpgChannelStretch, piece)
+            db.session.commit()
+        _stretches_and_commit()
+
+    # Judged over every listing held, aired or not: two copies of a stream were never
+    # compared with each other before, so no outcome is stored for the pair, and a source
+    # whose listings for a channel have all ended has no upcoming overlap to be judged on.
+    # Without this the channel would show an ended guide until the next import of either,
+    # while the source that continues it sat in the kept listings (146 channels on a copy
+    # of prod).
+    placed = place_stretches(sorted(firsts), case_sensitive, judge_from=datetime(1970, 1, 1))
+
+    @retry_on_locked()
+    def _finish_and_commit():
+        for (sid,) in db.session.query(EpgSource.id).all():
+            refresh_source_counts(sid)
+        db.session.execute(text(f'DROP TABLE IF EXISTS {_M180_TAKE}'))
+        for old in kept.values():
+            db.session.execute(text(f'DROP TABLE IF EXISTS {old}'))
+        finish_obligation(_BF_PROVIDER_GUIDES)
+        db.session.commit()
+
+    _finish_and_commit()
+    log.info('Migration 180: the guide is one per provider channel now. %d listing(s) before, '
+             '%d carried over (%d were another copy of a stream\'s guide, on a channel that is '
+             'gone or hidden, or of a source the channel no longer starts from or '
+             'continues with); %d provider channel(s) have a guide; on %d stream(s) the copies '
+             'started from different sources; %d stream(s) had rows with different guide keys '
+             'and %d with different source overrides, where the row the channel shows as '
+             'stands; %d listing(s) moved by the first placement. Took %.1f s.',
+             before, carried_n, dropped, len(firsts), differed, keys_met, overrides_met,
+             placed.moved_in + placed.moved_out, time_mod.monotonic() - started)
+    # The program search index names a provider channel now and is empty until rebuilt.
+    from .search_index import SEARCH_INDEX_PROGRAMS, rebuild_search_indexes
+    rebuild_search_indexes('the guide moved to provider channels (migration 180)',
+                           names=(SEARCH_INDEX_PROGRAMS,))
+    return {'before': before, 'carried': carried_n, 'dropped': dropped,
+            'pins_gone': len(pins_gone)}
+
+
+def _grouped(mapping: dict) -> dict:
+    """{value: [keys]} of a {key: value} dict."""
+    out: dict = {}
+    for k, v in mapping.items():
+        out.setdefault(v, []).append(k)
+    return out
+
+
+def _as_datetime(value):
+    """A DATETIME read through raw SQL: SQLite hands back the text it stored."""
+    if isinstance(value, datetime) or value is None:
+        return value or datetime.utcnow()
+    return datetime.fromisoformat(str(value))

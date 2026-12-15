@@ -48,7 +48,7 @@ class GuideEpgApiTests(unittest.TestCase):
 
     def _epg(self, offset_h, dur_h=1, title='Prog'):
         start = self.anchor + timedelta(hours=offset_h)
-        e = EPGEntry(channel_id=self.ch.id, title=title,
+        e = EPGEntry(provider_channel_id=seed.stream_of(self.ch), title=title,
                      start_time=start, stop_time=start + timedelta(hours=dur_h))
         db.session.add(e)
         db.session.flush()
@@ -217,10 +217,10 @@ class GuideEpgApiTests(unittest.TestCase):
         group = seed.make_group(name='Grp', members=[m1, m2])
         self._epg(0, title='GroupProg')  # EPG lives on self.ch, not the group; group
         # members have their own - add one to the member the group renders from.
-        db.session.add(EPGEntry(channel_id=m1.id, title='GroupProg',
+        db.session.add(EPGEntry(provider_channel_id=seed.stream_of(m1), title='GroupProg',
                                 start_time=self.anchor,
                                 stop_time=self.anchor + timedelta(hours=1)))
-        db.session.add(EPGEntry(channel_id=m2.id, title='GroupProg',
+        db.session.add(EPGEntry(provider_channel_id=seed.stream_of(m2), title='GroupProg',
                                 start_time=self.anchor,
                                 stop_time=self.anchor + timedelta(hours=1)))
         db.session.commit()

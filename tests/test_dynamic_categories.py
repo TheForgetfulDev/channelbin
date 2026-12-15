@@ -317,7 +317,7 @@ class ServedTests(_Case):
     def test_the_playlist_and_the_guide_carry_the_members_under_their_feed_ids(self):
         cat_id = self.make()
         now = datetime.utcnow()
-        db.session.add(EPGEntry(channel_id=self.ids['Cinema'], title='The Late Film',
+        db.session.add(EPGEntry(provider_channel_id=db.session.get(Channel, self.ids['Cinema']).provider_channel_id, title='The Late Film',
                                 start_time=now - timedelta(minutes=5), stop_time=now + timedelta(hours=2)))
         db.session.commit()
         fid = self.feed_id(cat_id, 'Cinema')

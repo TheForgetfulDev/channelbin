@@ -26,6 +26,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import db  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
+from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 from app.accounts import import_source  # noqa: E402
 from app.database import (Channel, ChannelEvent, EpgChannelKey, EpgSourceChannel,  # noqa: E402
                           CHANNEL_EPG_KEY_CHANGED, EPG_KEY_ACCEPTED, EPG_KEY_ORIGIN_NAME_MATCH,
@@ -146,7 +148,7 @@ class DecisionTests(_Fixture):
     def test_accept_writes_the_key_and_the_listings_follow_at_the_next_refresh(self):
         done = accept_name_matches(self.src, [(self.ch.id, 'b2.test')], False)
         self.assertEqual((done.applied, done.stale, done.waiting), (1, 0, 1))
-        key = EpgChannelKey.query.filter_by(channel_id=self.ch.id).one()
+        key = EpgChannelKey.query.filter_by(provider_channel_id=pc(self.ch)).one()
         self.assertEqual((key.key, key.origin, key.status, key.matched_on),
                          ('b2.test', EPG_KEY_ORIGIN_NAME_MATCH, EPG_KEY_ACCEPTED, 'Beta Two'))
         self.assertEqual(ChannelEvent.query.filter_by(
@@ -164,7 +166,7 @@ class DecisionTests(_Fixture):
     def test_a_rejection_is_remembered_changes_nothing_and_can_be_undone(self):
         done = reject_name_matches(self.src, [(self.ch.id, 'b2.test')], False)
         self.assertEqual(done.applied, 1)
-        row = EpgChannelKey.query.filter_by(channel_id=self.ch.id).one()
+        row = EpgChannelKey.query.filter_by(provider_channel_id=pc(self.ch)).one()
         self.assertEqual((row.status, row.key, row.matched_on),
                          (EPG_KEY_REJECTED, None, 'Beta Two'))
         self.assertEqual(name_match_review(self.src, False).proposals, [])
@@ -179,6 +181,68 @@ class DecisionTests(_Fixture):
         db.session.get(Channel, self.ch.id).hidden = True
         db.session.commit()
         self.assertEqual(name_match_review(self.src, False).proposals, [])
+
+
+class BulkAcceptReadsTests(_Fixture):
+    """Accepting many matches reads the source's directory and the accounts' subscription
+    orders once for the batch, never once per channel: a directory is tens of thousands of
+    rows, so a read per channel made Accept all quadratic (dev/changelog/2039, the per-row
+    I/O rule; the earlier case of the same shape is dev/changelog/1718)."""
+
+    N = 12
+
+    def setUp(self):
+        super().setUp()
+        self._channel('Alpha One', 'a1.test')   # keeps the import armed
+        self.chans = [self._channel(f'Station {n:02d}', None) for n in range(self.N)]
+        listings, names = _schedule('a1.test', OTHER), [('a1.test', ['Alpha One'])]
+        for n in range(self.N):
+            listings += _schedule(f's{n}.test', REAL)
+            names.append((f's{n}.test', [f'Station {n:02d}']))
+        import_source(self.src, _xmltv(listings, names), epg_days=3, cfg=CFG)
+
+    @staticmethod
+    def _whole_reads(statements):
+        """(reads of a source's whole directory, reads of accounts' subscription orders)
+        among `statements`. A probe that asks whether a source has a directory at all, or
+        who reads it, is an index seek and is not counted."""
+        directory = subs = 0
+        for sql in statements:
+            low = ' '.join(sql.lower().split())
+            if not low.startswith('select'):
+                continue
+            head, _, rest = low.partition(' from ')
+            where = rest.split(' where ', 1)[1] if ' where ' in rest else ''
+            if (rest.startswith('epg_source_channels') and 'entry_count' in head
+                    and 'xml_id' not in where):
+                directory += 1
+            if rest.startswith('epg_source_subscriptions') and 'order by' in rest:
+                subs += 1
+        return directory, subs
+
+    def _accept(self, chans):
+        picks = [(c.id, f's{self.chans.index(c)}.test') for c in chans]
+        with IOCounter(all_engines()) as c:
+            done = accept_name_matches(self.src, picks, False)
+        self.assertEqual(done.applied, len(picks))
+        return self._whole_reads(c.statements)
+
+    def test_accepting_more_matches_reads_the_directory_no_more_often(self):
+        few = self._accept(self.chans[:2])
+        many = self._accept(self.chans[2:])
+        self.assertEqual(many, few, 'a read per channel: (whole-directory reads, '
+                                    'subscription reads) for 2 matches and for 10')
+
+    def test_rejecting_many_asks_which_provider_channels_once(self):
+        def rejects(chans):
+            picks = [(c.id, f's{self.chans.index(c)}.test') for c in chans]
+            with IOCounter(all_engines()) as c:
+                self.assertEqual(reject_name_matches(self.src, picks, False).applied,
+                                 len(picks))
+            return sum(1 for sql in c.statements
+                       if 'provider_channel_id' in sql.lower().split(' from ')[0]
+                       and ' from channels' in ' '.join(sql.lower().split()))
+        self.assertEqual(rejects(self.chans[2:]), rejects(self.chans[:2]))
 
 
 class PageTests(_Fixture):

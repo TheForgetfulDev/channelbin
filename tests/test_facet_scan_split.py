@@ -102,7 +102,7 @@ class SplitEquivalenceTests(_SplitTestCase):
             'firstonly on': self.rail_state(
                 standing=only_hiding('showpast', 'firstonly')),
             'grpdedup off': self.rail_state(
-                standing=only_hiding('showpast', 'showdup')),
+                standing=only_hiding('showpast')),
         }
         for label, state in cases.items():
             with self.subTest(label):

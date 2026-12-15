@@ -55,7 +55,7 @@ class _Base(unittest.TestCase):
         db.session.commit()
 
     def _ignore(self, channel):
-        db.session.add(EpgChannelKey(channel_id=channel.id, source_id=self.src.id,
+        db.session.add(EpgChannelKey(provider_channel_id=seed.stream_of(channel), source_id=self.src.id,
                                      key=channel.epg_channel_id, origin=EPG_KEY_ORIGIN_MANUAL,
                                      status=EPG_KEY_IGNORED))
         db.session.commit()

@@ -37,6 +37,7 @@ from app.epg_sources import (ChannelForMatch, DirectoryEntry, KEY_DROPPED,  # no
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
+from tests.support.guide import first_source, pc  # noqa: E402
 
 CFG = {'sync': {'epg_collapse_threshold_percent': 20}}
 RADIO = ['Morning Sport', 'Talk at Noon', 'Evening Results']
@@ -175,7 +176,7 @@ class _Fixture(unittest.TestCase):
         db.session.expire_all()
 
     def _titles(self, ch, model=EPGEntry):
-        return {e.title for e in model.query.filter_by(channel_id=ch.id)}
+        return {e.title for e in model.query.filter_by(provider_channel_id=pc(ch))}
 
     def _ids(self, chans):
         return [c.id for c in chans]
@@ -205,8 +206,8 @@ class IgnoreTests(_Fixture):
         for ch in self.wrong:
             self.assertEqual(self._titles(ch), set(), ch.name)
             self.assertEqual(self._titles(ch, EpgAlternateEntry), set(), ch.name)
-            self.assertIsNone(db.session.get(Channel, ch.id).epg_source_id)
-            rows = EpgChannelKey.query.filter_by(channel_id=ch.id).all()
+            self.assertIsNone(first_source(db.session.get(Channel, ch.id)))
+            rows = EpgChannelKey.query.filter_by(provider_channel_id=pc(ch)).all()
             self.assertEqual({(r.source_id, r.status, r.key) for r in rows},
                              {(self.src.id, EPG_KEY_IGNORED, 'ts.test'),
                               (self.ext.id, EPG_KEY_IGNORED, 'ts.test')})
@@ -232,7 +233,7 @@ class IgnoreTests(_Fixture):
         db.session.commit()
         done = self._ignore()
         self.assertEqual((done.applied, done.skipped), (3, 1))
-        self.assertEqual(EpgChannelKey.query.filter_by(channel_id=ch.id,
+        self.assertEqual(EpgChannelKey.query.filter_by(provider_channel_id=pc(ch),
                                                        status=EPG_KEY_IGNORED).count(), 0)
 
     def test_the_next_import_does_not_bring_it_back(self):
@@ -248,7 +249,7 @@ class IgnoreTests(_Fixture):
         done = self._ignore([self.wrong[0].id, self.wrong[1].id, self.owner.id])
         self.assertEqual((done.applied, done.skipped), (1, 2))
         self.assertEqual(EpgChannelKey.query.filter(
-            EpgChannelKey.channel_id.in_([self.wrong[1].id, self.owner.id,
+            EpgChannelKey.provider_channel_id.in_([self.wrong[1].id, self.owner.id,
                                           self.wrong[2].id])).count(), 0)
 
     def test_a_key_the_user_set_is_kept_and_takes_the_guide(self):
@@ -262,10 +263,10 @@ class IgnoreTests(_Fixture):
 
         self._ignore()
 
-        row = EpgChannelKey.query.filter_by(channel_id=bbc3.id, source_id=self.ext.id).one()
+        row = EpgChannelKey.query.filter_by(provider_channel_id=pc(bbc3), source_id=self.ext.id).one()
         self.assertEqual(row.key, 'bbc3.test')
         self.assertEqual(self._titles(bbc3), set(BBC3), 'the keyed source takes the guide now')
-        self.assertEqual(db.session.get(Channel, bbc3.id).epg_source_id, self.ext.id)
+        self.assertEqual(first_source(db.session.get(Channel, bbc3.id)), self.ext.id)
 
     def test_it_ends_when_the_provider_changes_the_id(self):
         self._ignore()
@@ -279,7 +280,7 @@ class IgnoreTests(_Fixture):
         ch = db.session.get(Channel, self.wrong[0].id)
         set_channel_key(ch, db.session.get(EpgSource, self.src.id), '', case_sensitive=False)
         db.session.commit()
-        self.assertIsNone(EpgChannelKey.query.filter_by(channel_id=ch.id,
+        self.assertIsNone(EpgChannelKey.query.filter_by(provider_channel_id=pc(ch),
                                                         source_id=self.src.id).first())
         self._import_both()
         self.assertEqual(self._titles(self.wrong[0]), set(RADIO))
@@ -305,7 +306,7 @@ class NameMatchTests(_Fixture):
 
         accept_name_matches(self._ext(), [(self.wrong[0].id, 'bbc3.test')], False)
         db.session.expire_all()
-        row = EpgChannelKey.query.filter_by(channel_id=self.wrong[0].id,
+        row = EpgChannelKey.query.filter_by(provider_channel_id=pc(self.wrong[0]),
                                             source_id=self.ext.id).one()
         self.assertEqual(row.key, 'bbc3.test')
 
@@ -313,7 +314,7 @@ class NameMatchTests(_Fixture):
         self._ignore()
         reject_name_matches(self._ext(), [(self.wrong[0].id, 'bbc3.test')], False)
         db.session.expire_all()
-        row = EpgChannelKey.query.filter_by(channel_id=self.wrong[0].id,
+        row = EpgChannelKey.query.filter_by(provider_channel_id=pc(self.wrong[0]),
                                             source_id=self.ext.id).one()
         self.assertEqual((row.status, row.key), (EPG_KEY_IGNORED, 'ts.test'))
         self.assertEqual([r['channel_id'] for r in rejected_name_matches(self.ext.id)],
@@ -323,7 +324,7 @@ class NameMatchTests(_Fixture):
 
         self.assertEqual(propose_again(self.ext.id, [self.wrong[0].id]), 1)
         db.session.expire_all()
-        row = EpgChannelKey.query.filter_by(channel_id=self.wrong[0].id,
+        row = EpgChannelKey.query.filter_by(provider_channel_id=pc(self.wrong[0]),
                                             source_id=self.ext.id).one()
         self.assertEqual((row.status, row.matched_on), (EPG_KEY_IGNORED, None))
 
@@ -333,7 +334,7 @@ class NameMatchTests(_Fixture):
         set_channel_key(db.session.get(Channel, self.wrong[0].id), self._ext(), '',
                         case_sensitive=False)
         db.session.commit()
-        row = EpgChannelKey.query.filter_by(channel_id=self.wrong[0].id,
+        row = EpgChannelKey.query.filter_by(provider_channel_id=pc(self.wrong[0]),
                                             source_id=self.ext.id).one()
         self.assertEqual((row.status, row.key), (EPG_KEY_REJECTED, None))
 
@@ -398,7 +399,7 @@ class RouteTests(_Fixture):
         html = self.client.get(f'/channels/{self.wrong[0].id}').get_data(as_text=True)
         self.assertIn('you stopped using the provider id <code>ts.test</code>', html)
         self.assertIn('data-ignored-id="ts.test"', html)
-        self.assertNotIn('hidden channels do not have EPG imported', html,
+        self.assertNotIn('Its listings went while every account', html,
                          'no sync fills in a guide whose id the user stopped using')
 
 

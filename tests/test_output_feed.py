@@ -456,7 +456,7 @@ class CatalogTests(_FeedCase):
         make_epg_entry(self.guide_a, title='Too far out',
                        start_time=now + timedelta(days=10), duration_minutes=60)
         make_epg_entry(self.hidden, title='Unlisted', start_time=now, duration_minutes=60)
-        self.group.guide_listings_channel_id = self.m2.id
+        self.group.guide_listings_provider_channel_id = self.m2.provider_channel_id
         db.session.commit()
         resp = self.get('/xmltv.php')
         self.assertEqual(resp.mimetype, 'application/xml')
@@ -625,7 +625,7 @@ class SelfSyncTests(_FeedCase):
         self.assertTrue(by_name['Alpha'].stream_url.startswith(self.base))
         self.assertEqual(by_name['Alpha'].category_name, 'News')
         titles = {e.title for e in EPGEntry.query.filter(
-            EPGEntry.channel_id.in_([c.id for c in synced])).all()}
+            EPGEntry.provider_channel_id.in_([c.provider_channel_id for c in synced])).all()}
         self.assertEqual(titles, {'A show', 'The game'})
         self.assertEqual(connlim._holders.get(self.account.id, []), [],
                          'a sync opens no stream and holds no seat')

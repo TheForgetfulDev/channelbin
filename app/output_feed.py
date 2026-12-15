@@ -1542,8 +1542,9 @@ def successor_feed_id(feed_id: int) -> int:
 @dataclass
 class FeedRow:
     """One channel as the IPTV player sees it. `row` is the Channel, ChannelGroup or
-    sports_feed.Served behind it, `listings_channel_id` the channel whose EPG rows fill it
-    (None for a sports channel, whose guide is its schedule), `logo_channel_id` the channel
+    sports_feed.Served behind it, `listings_provider_channel_id` the provider channel whose
+    guide fills it (None for a sports channel, whose guide is its schedule; a guide is the
+    provider channel's, dev/changelog/2039), `logo_channel_id` the channel
     whose logo it shows (None when it has none, and for ChannelBin's own channels, which
     show ChannelBin's) - see logo_url()."""
     feed_id: int
@@ -1553,7 +1554,7 @@ class FeedRow:
     category: str
     logo_channel_id: Optional[int]
     row: object = field(repr=False)
-    listings_channel_id: Optional[int]
+    listings_provider_channel_id: Optional[int]
     members: list = field(default_factory=list, repr=False)
     # False when a person took the row off the output (set_on_output).
     on_output: bool = True
@@ -1927,14 +1928,14 @@ def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None, plays: bool 
                 out.append(FeedRow(
                     feed_id=feed_id_for_dynamic(member.id, group=True), kind=KIND_DYNAMIC_GROUP, num=0,
                     name=group.name, category=name, logo_channel_id=_logo_channel_id(lead), row=group,
-                    listings_channel_id=listings.id if listings else None, members=members,
+                    listings_provider_channel_id=listings.provider_channel_id if listings else None, members=members,
                     why_none=_GROUP_WHY[why] if why else '', plays=playing, dynamic_category=cat.id))
                 continue
             carriers = carried_by.get(member.provider_channel_id, frozenset()) | {ch.account_id}
             left_out = _left_out_by_accounts(carriers, allowed)
             out.append(FeedRow(
                 feed_id=feed_id_for_dynamic(member.id), kind=KIND_DYNAMIC, num=0, name=ch.name,
-                category=name, logo_channel_id=_logo_channel_id(ch), row=ch, listings_channel_id=ch.id,
+                category=name, logo_channel_id=_logo_channel_id(ch), row=ch, listings_provider_channel_id=ch.provider_channel_id,
                 left_out=left_out, plays=None if left_out else ch, dynamic_category=cat.id,
                 accounts=carriers))
     return out
@@ -1995,7 +1996,7 @@ def guide_rows(fcfg: dict, plays: bool = False, accounts: Optional[frozenset] = 
         entries.append((guide_row_sort_key(ch), FeedRow(
             feed_id=feed_id_for_channel(pc), kind=KIND_CHANNEL, num=0, name=ch.name,
             category=(ch.category_name or '').strip() or UNCATEGORIZED,
-            logo_channel_id=_logo_channel_id(ch), row=ch, listings_channel_id=ch.id,
+            logo_channel_id=_logo_channel_id(ch), row=ch, listings_provider_channel_id=ch.provider_channel_id,
             on_output=pc not in switched_off, left_out=left_out,
             plays=None if left_out else ch, accounts=carriers)))
     for g in groups:
@@ -2009,7 +2010,7 @@ def guide_rows(fcfg: dict, plays: bool = False, accounts: Optional[frozenset] = 
             feed_id=feed_id_for_group(g.id), kind=KIND_GROUP, num=0, name=g.name,
             category=((lead.category_name or '').strip() if lead else '') or UNCATEGORIZED,
             logo_channel_id=_logo_channel_id(lead), row=g,
-            listings_channel_id=listings.id if listings else None, members=members,
+            listings_provider_channel_id=listings.provider_channel_id if listings else None, members=members,
             on_output=bool(g.on_output), why_none=_GROUP_WHY[why] if why else '', plays=plays)))
     entries.sort(key=lambda e: e[0])
     return [e[1] for e in entries]
@@ -2041,21 +2042,21 @@ def _own_rows(everything: bool, fcfg: dict) -> list:
         if ch.everything:
             out.append(FeedRow(
                 feed_id=feed_id_for_up_next(ch.number), kind=KIND_UP_NEXT, num=0, name=ch.name,
-                category=UP_NEXT_CATEGORY, logo_channel_id=None, row=ch, listings_channel_id=None,
+                category=UP_NEXT_CATEGORY, logo_channel_id=None, row=ch, listings_provider_channel_id=None,
                 on_output=ch.enabled))
     by_league = {}
     for ch in up_next:
         if not ch.everything:
             by_league.setdefault(ch.league.id, (ch.league, []))[1].append(FeedRow(
                 feed_id=feed_id_for_up_next(ch.number), kind=KIND_UP_NEXT, num=0, name=ch.name,
-                category=ch.league.name, logo_channel_id=None, row=ch, listings_channel_id=None,
+                category=ch.league.name, logo_channel_id=None, row=ch, listings_provider_channel_id=None,
                 on_output=ch.enabled, left_out=ch.left_out))
     for one in served:
         left_out = ('' if one.is_team or one.row.id in with_games
                     else LEFT_OUT_NO_GAME.format(one=sports_feed.event_word(one.league), days=counted(days, 'day')))
         by_league.setdefault(one.league.id, (one.league, []))[1].append(FeedRow(
             feed_id=feed_id_for_sports(one.row.id), kind=KIND_SPORTS, num=0, name=one.name,
-            category=one.league.name, logo_channel_id=None, row=one, listings_channel_id=None,
+            category=one.league.name, logo_channel_id=None, row=one, listings_provider_channel_id=None,
             left_out=left_out))
     for _key, (_league, league_rows) in sorted(by_league.items(),
                                                key=lambda kv: (kv[1][0].name.lower(), kv[0])):
@@ -2067,7 +2068,7 @@ def _own_rows(everything: bool, fcfg: dict) -> list:
     for one in pip_channels.served():
         out.append(FeedRow(
             feed_id=feed_id_for_pip(one.row.id, one.swapped), kind=KIND_PIP, num=0, name=one.name,
-            category=UP_NEXT_CATEGORY, logo_channel_id=None, row=one, listings_channel_id=None,
+            category=UP_NEXT_CATEGORY, logo_channel_id=None, row=one, listings_provider_channel_id=None,
             on_output=bool(one.row.on_output)))
     return out
 
@@ -2197,16 +2198,16 @@ def xmltv_lines(rows, cfg=None, now: Optional[datetime] = None, accounts: Option
     for row in rows:
         yield (f'  <channel id="{row.feed_id}"><display-name>{xml_escape(row.sent_name)}'
                f'</display-name></channel>\n')
-        if row.listings_channel_id is not None:
-            feed_ids_by_channel.setdefault(row.listings_channel_id, []).append(row.feed_id)
+        if row.listings_provider_channel_id is not None:
+            feed_ids_by_channel.setdefault(row.listings_provider_channel_id, []).append(row.feed_id)
     if feed_ids_by_channel:
-        q = (db.session.query(EPGEntry.channel_id, EPGEntry.title, EPGEntry.sub_title,
+        q = (db.session.query(EPGEntry.provider_channel_id, EPGEntry.title, EPGEntry.sub_title,
                               EPGEntry.description, EPGEntry.category, EPGEntry.rating,
                               EPGEntry.start_time, EPGEntry.stop_time)
-             .filter(EPGEntry.channel_id.in_(list(feed_ids_by_channel)),
+             .filter(EPGEntry.provider_channel_id.in_(list(feed_ids_by_channel)),
                      EPGEntry.stop_time > now,
                      EPGEntry.start_time < now + timedelta(days=days))
-             .order_by(EPGEntry.channel_id, EPGEntry.start_time))
+             .order_by(EPGEntry.provider_channel_id, EPGEntry.start_time))
         for (channel_id, title, sub_title, description, category, rating,
              start, stop) in q.yield_per(500):
             body = f'<title>{xml_escape(title or "")}</title>'
@@ -4478,12 +4479,15 @@ def _describe_leg(leg: PlayStretch) -> None:
     neither read delays the picture; a read that fails leaves the stretch without them."""
     from sqlalchemy.exc import SQLAlchemyError
     from . import db
-    from .database import EPGEntry, Login
+    from .database import Channel, EPGEntry, Login
     try:
         login = db.session.get(Login, leg.login_id) if leg.login_id is not None else None
         now = datetime.utcnow()
+        # The guide of the stream the stretch plays, whichever account's row carries it.
+        stream = (db.session.query(Channel.provider_channel_id)
+                  .filter(Channel.id == leg.channel_id).scalar_subquery())
         hit = (db.session.query(EPGEntry.title, EPGEntry.start_time, EPGEntry.stop_time)
-               .filter(EPGEntry.channel_id == leg.channel_id, EPGEntry.start_time <= now,
+               .filter(EPGEntry.provider_channel_id == stream, EPGEntry.start_time <= now,
                        EPGEntry.stop_time > now)
                .order_by(EPGEntry.start_time.desc()).first())
         game = ''

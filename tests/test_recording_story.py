@@ -196,7 +196,7 @@ class GuidePartialPayloadTests(_Base):
 
     def _guide(self, rec):
         self.ch.in_guide = True
-        db.session.add(EPGEntry(channel_id=self.ch.id, title='The Match',
+        db.session.add(EPGEntry(provider_channel_id=seed.stream_of(self.ch), title='The Match',
                                 start_time=rec.start_time, stop_time=rec.stop_time))
         db.session.commit()
         fmt = '%Y-%m-%dT%H:%M:%S'

@@ -80,7 +80,7 @@ class _DayTimeCase(unittest.TestCase):
         self.channel = seed.make_channel(acct, name='Clock Channel', category_name='Sports',
                                          last_seen_at=datetime.utcnow())
         for title, start in SHOWINGS.items():
-            db.session.add(EPGEntry(channel_id=self.channel.id, title=title, start_time=start,
+            db.session.add(EPGEntry(provider_channel_id=self.channel.provider_channel_id, title=title, start_time=start,
                                     stop_time=start + timedelta(hours=1)))
         db.session.commit()
 

@@ -54,6 +54,7 @@ from app.database import Account, Alert, AccountSyncLog, Channel, EPGEntry, M3uA
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 
 M3U_URL = 'http://provider.test/playlist.m3u8?user=realuser&pass=realpass'
 EPG_URL = 'http://provider.test/xmltv.php?username=realuser&password=realpass'
@@ -139,7 +140,7 @@ class _GuardFixture(unittest.TestCase):
         now = datetime.utcnow()
         for i in range(count):
             db.session.add(EPGEntry(
-                channel_id=self.channel.id, title=f'Old {i}',
+                provider_channel_id=pc(self.channel), title=f'Old {i}',
                 source_id=make_epg_source(self.account).id,
                 start_time=now + timedelta(hours=i), stop_time=now + timedelta(hours=i, minutes=30),
             ))
@@ -169,7 +170,7 @@ class ImportGuardTests(_GuardFixture):
         self.assertEqual(synced, 0)
         self.assertIsNotNone(reason)
         self.assertTrue(reason.startswith('import refused:'))
-        self.assertEqual(EPGEntry.query.filter_by(channel_id=self.channel.id).count(), 100,
+        self.assertEqual(EPGEntry.query.filter_by(provider_channel_id=pc(self.channel)).count(), 100,
                          'old EPG must survive a refused import completely untouched')
 
     def test_projected_at_or_above_threshold_proceeds_normally(self):
@@ -181,7 +182,7 @@ class ImportGuardTests(_GuardFixture):
 
         self.assertIsNone(reason)
         self.assertEqual(synced, 2)
-        titles = {e.title for e in EPGEntry.query.filter_by(channel_id=self.channel.id).all()}
+        titles = {e.title for e in EPGEntry.query.filter_by(provider_channel_id=pc(self.channel)).all()}
         self.assertNotIn('Old 0', titles, 'a passed guard must still delete-then-replace as before')
 
     def test_threshold_zero_disables_the_guard(self):
@@ -234,7 +235,7 @@ class RefusalCauseTests(_GuardFixture):
         self.assertIn('no program listings', reason)
         self.assertIn('2 channel entries', reason)
         self.assertNotIn('matching EPG entries', reason)
-        self.assertEqual(EPGEntry.query.filter_by(channel_id=self.channel.id).count(), 100)
+        self.assertEqual(EPGEntry.query.filter_by(provider_channel_id=pc(self.channel)).count(), 100)
 
     def test_listings_for_other_channels_only_is_named_as_no_match(self):
         self._seed_old_epg(100)
@@ -367,8 +368,8 @@ class ChannelMapFanoutTests(unittest.TestCase):
 
         self.assertIsNone(reason)
         self.assertEqual(synced, 2, 'one programme mapped to two channels must import two rows')
-        self.assertEqual(EPGEntry.query.filter_by(channel_id=self.ch1.id).count(), 1)
-        self.assertEqual(EPGEntry.query.filter_by(channel_id=self.ch2.id).count(), 1)
+        self.assertEqual(EPGEntry.query.filter_by(provider_channel_id=pc(self.ch1)).count(), 1)
+        self.assertEqual(EPGEntry.query.filter_by(provider_channel_id=pc(self.ch2)).count(), 1)
 
 
 class DeleteScopeSubqueryTests(unittest.TestCase):
@@ -407,10 +408,10 @@ class DeleteScopeSubqueryTests(unittest.TestCase):
     def test_delete_scoped_to_this_accounts_epg_mapped_channels_only(self):
         now = datetime.utcnow()
         db.session.add(EPGEntry(
-            channel_id=self.channel.id, title='Old', start_time=now, stop_time=now + timedelta(minutes=30),
+            provider_channel_id=pc(self.channel), title='Old', start_time=now, stop_time=now + timedelta(minutes=30),
             source_id=make_epg_source(self.account).id))
         db.session.add(EPGEntry(
-            channel_id=self.other_channel.id, title='Other Old',
+            provider_channel_id=pc(self.other_channel), title='Other Old',
             source_id=make_epg_source(self.other_account).id,
             start_time=now, stop_time=now + timedelta(minutes=30)))
         db.session.commit()
@@ -422,9 +423,9 @@ class DeleteScopeSubqueryTests(unittest.TestCase):
 
         self.assertIsNone(reason)
         self.assertEqual(synced, 1)
-        titles = {e.title for e in EPGEntry.query.filter_by(channel_id=self.channel.id).all()}
+        titles = {e.title for e in EPGEntry.query.filter_by(provider_channel_id=pc(self.channel)).all()}
         self.assertNotIn('Old', titles, 'this account\'s stale EPG must be deleted')
-        other_titles = {e.title for e in EPGEntry.query.filter_by(channel_id=self.other_channel.id).all()}
+        other_titles = {e.title for e in EPGEntry.query.filter_by(provider_channel_id=pc(self.other_channel)).all()}
         self.assertIn('Other Old', other_titles,
                        'another account sharing the same epg_channel_id must be untouched')
 
@@ -445,7 +446,7 @@ class DeleteScopeSubqueryTests(unittest.TestCase):
         # issues no statement for a source holding nothing in the window.
         now = datetime.utcnow()
         db.session.add(EPGEntry(
-            channel_id=self.channel.id, title='Old', start_time=now,
+            provider_channel_id=pc(self.channel), title='Old', start_time=now,
             stop_time=now + timedelta(minutes=30), source_id=make_epg_source(self.account).id))
         db.session.commit()
 
@@ -547,7 +548,9 @@ class DoSyncAlertRoutingTests(unittest.TestCase):
 
         # Old EPG (from the healthy sync) survived the refusal.
         self.assertGreater(
-            EPGEntry.query.join(Channel).filter(Channel.account_id == self.account.id).count(), 0)
+            EPGEntry.query.join(
+                Channel, Channel.provider_channel_id == EPGEntry.provider_channel_id).filter(
+                Channel.account_id == self.account.id).count(), 0)
 
     def test_recovery_dismisses_the_collapse_alert(self):
         self._sync(self._healthy_xml())

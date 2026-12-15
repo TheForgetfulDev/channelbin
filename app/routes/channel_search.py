@@ -61,6 +61,7 @@ from ..channel_search import (DEFAULT_FIELDS, DEFAULT_PAGE_SIZE, DEFAULT_SORT,
 from ..channel_search_rows import build_rows
 from ..config import load_config
 from ..database import Account, Channel, ChannelGroup, ChannelGroupMember, Tag
+from ..provider_channels import lead_rows
 from ..db_utils import (ConcurrencyGate, ConcurrencyGateTimeout, QueryAbandoned,
                         QueryDeadlineExceeded, query_deadline)
 
@@ -717,7 +718,9 @@ def airing_record_context_api(epg_id):
     entry = db.session.get(EPGEntry, epg_id)
     if entry is None:
         return jsonify({'error': 'That showing is no longer in the guide data.'}), 404
-    ch = db.session.get(Channel, entry.channel_id)
+    # The row a showing is shown on and recorded from: its provider channel's lead carrier
+    # (dev/changelog/2039).
+    ch = lead_rows([entry.provider_channel_id]).get(entry.provider_channel_id)
     if ch is None:
         return jsonify({'error': 'The channel this showing was on no longer exists.'}), 404
 

@@ -210,7 +210,7 @@ class StoppedEarlyByYouTests(_Base):
     def test_the_guide_payload_carries_it_apart_from_partial(self):
         rec = self._stopped_early()
         self.ch.in_guide = True
-        db.session.add(EPGEntry(channel_id=self.ch.id, title='The Match',
+        db.session.add(EPGEntry(provider_channel_id=seed.stream_of(self.ch), title='The Match',
                                 start_time=rec.start_time, stop_time=rec.scheduled_stop_time))
         db.session.commit()
         fmt = '%Y-%m-%dT%H:%M:%S'

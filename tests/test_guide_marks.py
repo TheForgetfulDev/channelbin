@@ -64,7 +64,7 @@ class ImportTests(_Fixture):
 
     def _marks(self, model, ch):
         return {e.title: (e.is_live, e.is_new)
-                for e in model.query.filter_by(channel_id=ch.id)}
+                for e in model.query.filter_by(provider_channel_id=ch.provider_channel_id)}
 
     def test_the_import_reads_both_elements(self):
         ch = self._channel('Alpha One', 'a.test')

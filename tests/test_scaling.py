@@ -67,7 +67,7 @@ def _seed_guide_channel_with_programs(n_programs):
     for i in range(n_programs):
         start = base + timedelta(minutes=30 * i)
         db.session.add(seed.EPGEntry(
-            channel_id=ch.id, title='News',
+            provider_channel_id=seed.stream_of(ch), title='News',
             start_time=start, stop_time=start + timedelta(minutes=30)))
     db.session.commit()
     return ch

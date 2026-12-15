@@ -14,8 +14,8 @@ Everything here is a derived cache with one writer, this module, the same kind o
   channel's key, NULL when it shares its key with nobody. `Channel.is_duplicate_stream` is
   that column read as a yes/no, not a second stored fact.
 * `Channel.is_duplicate_loser` - True on every member of a cluster except the one kept.
-  "Show duplicates" off hides these while the copy kept is in the results; whether it is
-  there is the search's question (channel_search._fold_reject, dev/changelog/1435).
+  No search hides a copy on it: a search row is a provider channel, shown as the copy kept
+  (channel_search._is_lead(), dev/changelog/2030, dev/changelog/2039).
 
 **The keep rule is a CASCADE** - each rung only gets a say when the one above it ties: not
 hidden, then still in the provider's feed (listed by the account's last sync, then not gone
@@ -237,6 +237,11 @@ def recompute(cfg=None) -> int:
         # And the IPTV output's own pointers follow a merge, or go with a channel that went.
         from . import output_feed
         output_feed.provider_channels_changed(stats.get('merges') or {}, stats.get('removed_ids') or ())
+    # And the guide, which is the provider channel's (dev/changelog/2039). Every recompute:
+    # a channel whose last row went but that something still points at is found here too.
+    from . import epg_sources
+    epg_sources.provider_channels_changed(stats.get('merges') or {},
+                                          stats.get('removed_ids') or ())
     return len(changed)
 
 
@@ -291,6 +296,10 @@ def recompute_and_commit() -> None:
     _recompute_and_commit()
     from .health_recompute import settle_stream_changes
     settle_stream_changes()
+    # A merge leaves the channel it folded into owing a re-resolve of its guide, which
+    # commits in chunks and so cannot run inside the recompute (dev/changelog/2039).
+    from . import epg_sources
+    epg_sources.settle_owed_guides()
 
 
 def rerank(channel_ids, cfg=None) -> int:

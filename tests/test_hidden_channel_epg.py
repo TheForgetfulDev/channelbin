@@ -79,7 +79,7 @@ class _EpgHidingTestCase(unittest.TestCase):
         db.session.commit()
 
     def _entries(self, channel):
-        return EPGEntry.query.filter_by(channel_id=channel.id).count()
+        return EPGEntry.query.filter_by(provider_channel_id=seed.stream_of(channel)).count()
 
     def _cfg(self, threshold_pct=20):
         return {'sync': {'epg_collapse_threshold_percent': threshold_pct}}

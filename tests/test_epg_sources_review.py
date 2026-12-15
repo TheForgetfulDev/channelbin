@@ -38,6 +38,7 @@ from app.epg_sources import (KEY_NO_KEY, KEY_WAITS, demote, move_source, promote
                              reresolve_channels, set_channel_key, set_source_override)
 from tests.support import make_test_app, seed  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
+from tests.support.guide import pc, set_override  # noqa: E402
 from tests.test_epg_sources import CFG, REAL, _Fixture, _schedule, _xmltv  # noqa: E402
 
 OTHER = ['Other News', 'Other Film', 'Other Sport']
@@ -160,23 +161,22 @@ class CrashGapTests(_Fixture):
                             case_sensitive=False)
         db.session.commit()
         self.assertEqual(self._winner(self.ch), self.ext.id)
-        db.session.get(Channel, self.ch.id).epg_source_override_id = None
+        set_override(self.ch, None)
         db.session.commit()
-        demote([self.ch.id], self.ext.id)
-        promote([self.ch.id], self.src.id)
+        demote([pc(self.ch)], self.ext.id)
+        promote([pc(self.ch)], self.src.id)
         self.assertEqual({s for s, _t in self._active(self.ch)}, {self.src.id})
         self.assertEqual(self._winner(self.ch), self.ext.id, 'the crash state: pointer stale')
 
     def test_a_re_resolve_repairs_the_pointer(self):
-        outcome = reresolve_channels([self.ch.id], False)
-        self.assertEqual(outcome, {self.ch.id: self.src.id})
+        outcome = reresolve_channels([pc(self.ch)], False)
+        self.assertEqual(outcome, {pc(self.ch): self.src.id})
         self.assertEqual(self._winner(self.ch), self.src.id)
         self.assertEqual({s for s, _t in self._active(self.ch)}, {self.src.id})
         self.assertEqual({s for s, _t in self._alternates(self.ch)}, {self.ext.id})
 
     def test_clearing_an_override_repairs_it_too(self):
-        ch = db.session.get(Channel, self.ch.id)
-        ch.epg_source_override_id = self.ext.id
+        set_override(self.ch, self.ext.id)
         db.session.commit()
         change = set_source_override(db.session.get(Channel, self.ch.id), None, case_sensitive=False)
         db.session.commit()
@@ -237,18 +237,18 @@ class IndexTests(unittest.TestCase):
             raw.close()
 
     def test_alternates_are_reached_by_channel_alone(self):
-        plan = self._plan('SELECT id FROM epg_alternate_entries WHERE channel_id = 5')
-        self.assertIn('ix_epg_alt_channel', plan)
+        plan = self._plan('SELECT id FROM epg_alternate_entries WHERE provider_channel_id = 5')
+        self.assertIn('ix_epg_alt_provider_channel', plan)
         self.assertNotIn('SCAN', plan)
 
     def test_a_source_and_channel_statement_still_takes_the_composite_index(self):
         plan = self._plan('DELETE FROM epg_alternate_entries WHERE source_id = 2 '
-                          'AND channel_id IN (1, 2, 3)')
-        self.assertIn('ix_epg_alt_source_channel', plan)
+                          'AND provider_channel_id IN (1, 2, 3)')
+        self.assertIn('ix_epg_alt_source_provider_channel', plan)
 
     def test_channels_are_counted_per_source_through_an_index(self):
-        plan = self._plan('SELECT count(*) FROM channels WHERE epg_source_id = 3')
-        self.assertIn('ix_channels_epg_source_id', plan)
+        plan = self._plan('SELECT count(*) FROM provider_channels WHERE epg_source_id = 3')
+        self.assertIn('ix_provider_channels_epg_source', plan)
         self.assertNotIn('SCAN', plan)
 
     def test_the_migration_adds_both_and_is_re_runnable(self):

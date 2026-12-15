@@ -1236,8 +1236,9 @@ def repoint_merged_members() -> int:
     """Move every member whose provider channel was merged into another onto the channel
     it became, folding it into the member its group already holds for that channel
     (merge_members()). Called by the fold's recompute when it merged channels, in the same
-    transaction, so no reader meets a member naming a merged channel. No commit; returns
-    how many members moved."""
+    transaction, so no reader meets a member naming a merged channel. A group's TV Guide
+    listings pin on a merged channel moves with it. No commit; returns how many members
+    moved."""
     from . import db, provider_channels
     from .database import ChannelGroupMember, ProviderChannel
     stale = (ChannelGroupMember.query
@@ -1267,6 +1268,26 @@ def repoint_merged_members() -> int:
                 extra={'reason': 'provider_merge', 'provider_channel_id': target,
                        'merged_provider_channel_id': member.provider_channel_id})
         moved += 1
+        db.session.flush()
+    # A group's listings pin names a provider channel too, and follows it the same way:
+    # left behind it would name a channel that is no member and read as a stale pin, and
+    # the person's choice would be lost to a merge they never saw.
+    from .database import ChannelGroup
+    pinned = (ChannelGroup.query
+              .join(ProviderChannel,
+                    ProviderChannel.id == ChannelGroup.guide_listings_provider_channel_id)
+              .filter(ProviderChannel.merged_into_id.isnot(None))
+              .order_by(ChannelGroup.id).all())
+    for group in pinned:
+        was = group.guide_listings_provider_channel_id
+        target = provider_channels.resolve(was)
+        if target is None or target == was:
+            continue
+        # guide-listings-write-ok: the pinned channel under the id a merge gave it; the person's choice is unchanged
+        group.guide_listings_provider_channel_id = target
+        log.info('Channel group #%d: its TV Guide listings pin followed provider channel '
+                 '#%d into #%d, the channel it was merged into', group.id, was, target)
+    if pinned:
         db.session.flush()
     if moved:
         log.info('Channel groups: %d member(s) followed a provider channel that was merged '
@@ -2183,38 +2204,42 @@ def set_guide_listings_member(group, channel, reason='user'):
     """Pin the member whose listings fill `group`'s guide row, or set it back to
     automatic with `channel=None`.
 
-    THE only writer of ChannelGroup.guide_listings_channel_id. Which feed's guide data a
-    person trusts is their judgment call, so nothing derives or moves it on their behalf
-    (the participation-switch rule, CLAUDE.md); the non-user reasons are the pinned channel
-    being removed from the group or deleted outright, each a person's action too, and each
-    says so in the event. Enforced by
+    THE only writer of ChannelGroup.guide_listings_provider_channel_id. Which feed's guide
+    data a person trusts is their judgment call, so nothing derives or moves it on their
+    behalf (the participation-switch rule, CLAUDE.md); the non-user reasons are the pinned
+    channel being removed from the group or deleted outright, each a person's action too,
+    and each says so in the event. Enforced by
     tests/test_static_invariants.py::GuideListingsWriteBypassTests.
 
-    `channel` must be a current member - the caller validates, and a non-member is a
-    ValueError rather than a stored pin that would silently do nothing. Same convention as
-    set_participation(): mutates and adds the ChannelGroupEvent without committing, and
-    returns True only when the pin actually moved."""
+    A member is a provider channel and so is its guide (dev/changelog/2039), so the pin
+    names the provider channel: `channel` is any account's row of the member, and the pin
+    is the same whichever row it was given through. It must be a current member - the
+    caller validates, and a non-member is a ValueError rather than a stored pin that would
+    silently do nothing. Same convention as set_participation(): mutates and adds the
+    ChannelGroupEvent without committing, and returns True only when the pin actually
+    moved."""
     from . import db
-    from .database import Channel, ChannelGroupEvent, GROUP_GUIDE_LISTINGS_SET
+    from .database import ChannelGroupEvent, GROUP_GUIDE_LISTINGS_SET
+    from .provider_channels import lead_rows
     if reason not in GUIDE_LISTINGS_REASONS:
         raise ValueError(f'Unknown reason "{reason}"')
-    new_id = channel.id if channel is not None else None
     if channel is not None and not is_member(group, channel):
         raise ValueError('That channel is not a member of this group')
-    previous_id = group.guide_listings_channel_id
+    new_id = channel.provider_channel_id if channel is not None else None
+    previous_id = group.guide_listings_provider_channel_id
     if previous_id == new_id:
         return False
-    group.guide_listings_channel_id = new_id
+    group.guide_listings_provider_channel_id = new_id
     touch_group(group)
-    previous = db.session.get(Channel, previous_id) if previous_id is not None else None
+    previous = lead_rows([previous_id]).get(previous_id) if previous_id is not None else None
     why = GUIDE_LISTINGS_REASONS[reason].format(
         previous=f'"{previous.name}"' if previous is not None else 'the pinned channel')
     detail = (f'TV Guide listings pinned to "{channel.name}" {why}' if channel is not None
               else f'TV Guide listings set back to automatic {why}')
     db.session.add(ChannelGroupEvent(
-        group_id=group.id, channel_id=new_id, event_type=GROUP_GUIDE_LISTINGS_SET,
-        detail=detail,
-        extra_data=json.dumps({'channel_id': new_id, 'previous': previous_id,
+        group_id=group.id, channel_id=channel.id if channel is not None else None,
+        event_type=GROUP_GUIDE_LISTINGS_SET, detail=detail,
+        extra_data=json.dumps({'provider_channel_id': new_id, 'previous': previous_id,
                                'reason': reason})))
     return True
 
@@ -2261,44 +2286,41 @@ def set_default_profile(group, profile, reason='user'):
     return True
 
 
-def clear_guide_listings_pins_on(channel_ids):
-    """Set every group pinned to one of `channel_ids` back to automatic, ahead of those
-    channels being deleted. Channel ids are re-issued, so a pin left naming a deleted
-    channel could re-attach to an unrelated feed that later joins the group, with no event
-    for it (dev/changelog/1375). Called before the delete, while the channel's name can
-    still be read into the event. Returns how many pins it cleared; no commit."""
+def clear_guide_listings_pins_on(channel_ids, going=None):
+    """Set every group pinned to a channel these rows are the last of back to automatic,
+    ahead of the rows being deleted. The pin names a provider channel, so deleting one
+    account's row of a channel another account still carries moves nothing; only a channel
+    losing its last row (provider_channels.losing_last_carrier(), `going` being every id
+    the delete takes when it works in pieces) stops being a member, and its pin goes with
+    it, with an event, while its name can still be read (dev/changelog/1375, 2039). Returns
+    how many pins it cleared; no commit."""
     from .database import ChannelGroup
     from .db_utils import chunked
+    from .provider_channels import losing_last_carrier
     groups = []
-    for chunk in chunked(list(channel_ids), 500):
+    for chunk in chunked(sorted(losing_last_carrier(channel_ids, going)), 500):
         groups.extend(ChannelGroup.query.filter(
-            ChannelGroup.guide_listings_channel_id.in_(chunk)).all())
+            ChannelGroup.guide_listings_provider_channel_id.in_(chunk)).all())
     return sum(1 for g in groups if set_guide_listings_member(g, None, reason='channel_deleted'))
 
 
 def guide_listings_member(group):
-    """The member `group`'s guide row takes its listings from first, or None for
-    automatic. A pin whose channel is no longer a member reads as None: a bulk delete or a
-    dedup transfer can take the membership away without passing through
-    set_guide_listings_member(), and a pin on a feed outside the group is not something the
-    row may act on. `guide_listings_pin_is_stale()` is what lets a page say so."""
-    pinned = group.guide_listings_channel_id
+    """The member `group`'s guide row takes its listings from first, as the channel row it
+    shows as (its lead carrier), or None for automatic. A pin whose provider channel is no
+    longer a member reads as None: a bulk delete or a merge can take the membership away
+    without passing through set_guide_listings_member(), and a pin on a feed outside the
+    group is not something the row may act on. So does a pinned member no account carries:
+    there is no row to show it as. `guide_listings_pin_is_stale()` is what lets a page say
+    so."""
+    pinned = group.guide_listings_provider_channel_id
     if pinned is None:
         return None
-    shown = next((m.channel for m in group.memberships if m.channel_id == pinned), None)
-    if shown is not None:
-        return shown
-    # The pin names another account's row of a member: the member's listings are its lead
-    # carrier's until the guide belongs to the provider channel.
-    from . import db
-    from .database import Channel
-    member = member_of(group, db.session.get(Channel, pinned))
-    return member.channel if member is not None else None
+    return next((m.channel for m in group.memberships if m.provider_channel_id == pinned), None)
 
 
 def guide_listings_pin_is_stale(group):
     """True when a pin is stored but its channel has left the group, so it is ignored."""
-    return (group.guide_listings_channel_id is not None
+    return (group.guide_listings_provider_channel_id is not None
             and guide_listings_member(group) is None)
 
 
@@ -2314,8 +2336,9 @@ def fill_listings(chain, entries_by_channel):
     A later channel's program is taken only when it overlaps nothing already placed.
     Trimming one to fit would invent a start or stop time that no guide ever listed, and a
     recording scheduled from the cell would capture those invented times; a short blank
-    beside a boundary is the honest cost. `entries_by_channel` maps channel id to entries
-    sorted by start_time; `chain` should not repeat a channel. Returns entries sorted by
+    beside a boundary is the honest cost. `entries_by_channel` maps a provider channel id
+    (a guide is the provider channel's, dev/changelog/2039) to entries sorted by start_time;
+    `chain` is provider channel ids and should not repeat one. Returns entries sorted by
     start_time."""
     import bisect
     if not chain:
@@ -2412,13 +2435,13 @@ def guide_scope_channel_ids():
     wrong in both directions at once: measured on the live database, the flag was true on 6
     channels while 19 actually fed the guide's 8 rows.
 
-    Spelled as a set of channel ids rather than a predicate over joined `Channel` columns, so
-    a caller can narrow `EPGEntry.channel_id.in_(...)` directly. An id set is what lets SQLite
-    drive an EPG query off ix_epg_entries_channel_stop instead of joining every row to its
-    channel and discarding it - measured at 2048ms versus 26ms when the retired guide search
-    hit it (dev/changelog/366). Both sides of that join plan identically today, because SQLite
-    propagates the join equality either way, but the id-set shape is the half that was load
-    bearing and it costs nothing to keep.
+    Spelled as a set of channel ROW ids rather than a predicate over joined `Channel`
+    columns: an id set is what let SQLite drive an EPG query off the listings' channel index
+    instead of joining every row to its channel and discarding it - measured at 2048ms versus
+    26ms when the retired guide search hit it (dev/changelog/366). A listing is its provider
+    channel's since dev/changelog/2039, so a reader narrows the Channel side with this and
+    reaches the listings through `Channel.provider_channel_id`; every account's row of a
+    stream in scope is in the set.
 
     Two things this deliberately does NOT do, both because they need per-member health state
     that is not a SQL predicate: it does not narrow a group to the single member whose
@@ -2611,6 +2634,12 @@ def guide_row_targets(streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD,
     says so, alongside its group's row if the group has one - being in a group stopped
     suppressing anything (dev/changelog/751).
 
+    One row per provider channel: a guide is the provider channel's (dev/changelog/2039),
+    so two accounts' rows of one stream that both carry the flag are one row with one set
+    of listings, shown as output_feed.shown_guide_rows() picks (the copy the fold keeps
+    when it is one of them), which is also the one channel the IPTV output lists for them.
+    The flag itself is still each row's own.
+
     The ONE definition of "what the guide paints, and which member serves each row". The
     guide renders from it and the automatic health check probes it (dev/changelog/752), so
     the two cannot disagree about which feed a row is actually showing - the same reason
@@ -2622,8 +2651,12 @@ def guide_row_targets(streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD,
     Both callers batch it; a new one that does not would paint a row naming a member the
     recorder would not have picked. Must be called inside an app context."""
     from .database import Channel, ChannelGroup
-    entries = [(guide_row_sort_key(ch), ('channel', ch, None))
-               for ch in Channel.query.filter(Channel.in_guide.is_(True)).all()]
+    from .output_feed import shown_guide_rows
+    flagged = Channel.query.filter(Channel.in_guide.is_(True)).all()
+    shown = {ch.id for ch in shown_guide_rows(flagged).values()}
+    entries = [(guide_row_sort_key(ch), ('channel', ch, None)) for ch in flagged
+               # A row the fold has not reached yet names no provider channel and stands alone.
+               if ch.id in shown or ch.provider_channel_id is None]
     blocked = blocked_account_ids_now()
     for g in ChannelGroup.query.filter_by(in_guide=True).options(*member_eager_options()).all():
         # The row must name the member a recording would actually start from, or clicking

@@ -28,9 +28,10 @@ from sqlalchemy import event  # noqa: E402
 
 from app import accounts, db  # noqa: E402
 from app.accounts import import_source  # noqa: E402
-from app.database import Channel, EPGEntry, EpgAlternateEntry  # noqa: E402
+from app.database import EPGEntry, EpgAlternateEntry  # noqa: E402
 from tests.support import make_test_app, seed  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
+from tests.support.guide import pc, set_first_source  # noqa: E402
 
 _CFG = {'sync': {'epg_collapse_threshold_percent': 0}}
 
@@ -62,8 +63,8 @@ class _Case(unittest.TestCase):
         db.session.flush()
         # Each channel already reads its own source, so the import moves no rows between
         # tables and every DELETE it runs is the window delete.
-        db.session.get(Channel, self.ch.id).epg_source_id = self.src.id
-        db.session.get(Channel, self.other_ch.id).epg_source_id = self.other_src.id
+        set_first_source(self.ch, self.src.id)
+        set_first_source(self.other_ch, self.other_src.id)
         # Ids interleaved: an id range this source walks also holds the other source's rows.
         for i in range(7):
             self._listing(self.ch, self.src, f'Old {i}', hours=2 + i)
@@ -79,7 +80,7 @@ class _Case(unittest.TestCase):
 
     def _listing(self, ch, src, title, hours, model=EPGEntry):
         start = datetime.utcnow() + timedelta(hours=hours)
-        db.session.add(model(channel_id=ch.id, source_id=src.id, title=title,
+        db.session.add(model(provider_channel_id=pc(ch), source_id=src.id, title=title,
                              start_time=start, stop_time=start + timedelta(minutes=30)))
         db.session.flush()
 

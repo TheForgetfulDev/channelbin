@@ -62,7 +62,7 @@ from .database import (EPGEntry, EpgAlternateEntry, EpgScan, EpgScanLink, EpgSca
 from .db_utils import chunked, retry_on_locked
 from .epg_sources import (CMP_NO_OVERLAP, CMP_UNRELATED, Listing, case_sensitive_matching,
                           compare_listings, comparison_title, keys_read_into,
-                          placeholder_names)
+                          placeholder_names, row_first_source)
 from .program_titles import strip_marks
 
 log = logging.getLogger(__name__)
@@ -233,7 +233,7 @@ class ScanResult(NamedTuple):
 # ── The pure part: from listings to schedules, clusters and links ─────────────────
 
 def _read_units(now, titles):
-    """{(channel id, source id): (Facets, Stats, [Listing])} over both tables, listings
+    """{(channel row id, source id): (Facets, Stats, [Listing])} over both tables, listings
     not yet over at `now`, streamed in (channel, source, time) order so each unit is
     hashed as its rows pass and closed when the next unit starts. Also the row count."""
     finished: dict = {}
@@ -241,13 +241,13 @@ def _read_units(now, titles):
     # One stream over both tables: a source that continues a channel's guide past its first
     # source's end holds its later listings in epg_entries and its earlier ones in the
     # alternates (epg_sources.place_stretches()), and the two halves are one schedule.
-    halves = [select(model.channel_id, model.source_id, model.title, model.sub_title,
+    halves = [select(model.provider_channel_id, model.source_id, model.title, model.sub_title,
                      model.description, model.category, model.rating, model.start_time,
                      model.stop_time).where(model.stop_time > now)
               for model in (EPGEntry, EpgAlternateEntry)]
     both = union_all(*halves).subquery('listings')
     rows = db.session.execute(
-        select(both).order_by(both.c.channel_id, both.c.source_id, both.c.start_time,
+        select(both).order_by(both.c.provider_channel_id, both.c.source_id, both.c.start_time,
                               both.c.stop_time, both.c.title)
         .execution_options(yield_per=_BATCH))
     key = None
@@ -262,7 +262,12 @@ def _read_units(now, titles):
         n += 1
     if unit is not None:
         finished[key] = unit.finish()
-    return finished, n
+    # Listings are a provider channel's (dev/changelog/2039); a scan's unit stays a channel
+    # row, the one each provider channel shows as, so its names, ids and links read as
+    # before. A provider channel with no row has nothing to show a schedule on.
+    from .epg_sources import lead_row_ids
+    leads = lead_row_ids({pid for pid, _sid in finished})
+    return {(leads[pid], sid): v for (pid, sid), v in finished.items() if pid in leads}, n
 
 
 def _find_links(schedules, listings_of, ctitle, placeholders_of):
@@ -330,7 +335,7 @@ def scan_listings(now=None, cfg=None) -> ScanResult:
     active_of = {}
     name_of = {}
     for piece in chunked(cids, 500):
-        for cid, sid, name in db.session.query(Channel.id, Channel.epg_source_id,
+        for cid, sid, name in db.session.query(Channel.id, row_first_source(),
                                                Channel.name).filter(Channel.id.in_(piece)):
             active_of[cid] = sid
             name_of[cid] = name

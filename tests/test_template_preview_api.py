@@ -33,6 +33,7 @@ from app import config as app_config  # noqa: E402
 from app.database import db, Account, Channel, EPGEntry, Tag, TagPattern  # noqa: E402
 from app.recorder import _safe_name  # noqa: E402
 from tests.support import make_test_app  # noqa: E402
+from tests.support import seed  # noqa: E402
 
 
 class TemplatePreviewApiTests(unittest.TestCase):
@@ -67,7 +68,7 @@ class TemplatePreviewApiTests(unittest.TestCase):
                      stream_url='http://x.test/1')
         db.session.add(ch)
         db.session.flush()
-        entry = EPGEntry(channel_id=ch.id, title=title, start_time=start,
+        entry = EPGEntry(provider_channel_id=seed.stream_of(ch), title=title, start_time=start,
                          stop_time=start + timedelta(hours=1))
         db.session.add(entry)
         db.session.commit()

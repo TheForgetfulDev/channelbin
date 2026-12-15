@@ -183,6 +183,20 @@ _BF_OUTPUT_PROVIDER_CHANNELS = 'm179.output_provider_channels'
 #: The dynamic categories' members as migration 179 found them, kept until that backfill
 #: has read them.
 OUTPUT_DYNAMIC_MEMBERS_BEFORE_179 = 'output_dynamic_members_m179'
+#: Discharged by epg_sources.backfill_provider_guides() from create_app(), after
+#: _BF_PROVIDER_CHANNELS: a listing, a guide key, a first source and a group's listings pin
+#: are re-keyed from an account's row to its provider channel, which exists only once the
+#: fold's recompute has written it, and the copies of one stream's guide are folded by the
+#: resolver, which is ORM code (dev/changelog/2039).
+_BF_PROVIDER_GUIDES = 'm180.provider_guides'
+#: The guide tables as migration 180 found them, keyed on a channel row, kept until that
+#: backfill has read them. {current table name: kept name}.
+GUIDE_TABLES_BEFORE_180 = {
+    'epg_entries': 'epg_entries_m180',
+    'epg_alternate_entries': 'epg_alternate_entries_m180',
+    'epg_channel_keys': 'epg_channel_keys_m180',
+    'epg_channel_stretches': 'epg_channel_stretches_m180',
+}
 
 
 def _register_backfill(conn, cur, name: str):
@@ -221,6 +235,10 @@ def _finish_backfill(conn, cur, name: str):
     cur.execute('UPDATE migration_backfills SET completed_at = ? WHERE name = ?',
                 (_utc_stamp(), name))
     conn.commit()
+
+
+def _has_column(cur, table: str, column: str) -> bool:
+    return any(r[1] == column for r in cur.execute(f'PRAGMA table_info({table})').fetchall())
 
 
 def _step_ledger_name(version: int) -> str:
@@ -2621,7 +2639,7 @@ def _m072_epg_sources(conn, cur):
         CREATE TABLE IF NOT EXISTS epg_alternate_entries (
             id          INTEGER PRIMARY KEY,
             source_id   INTEGER NOT NULL REFERENCES epg_sources(id),
-            channel_id  INTEGER NOT NULL REFERENCES channels(id),
+            provider_channel_id INTEGER NOT NULL,
             title       VARCHAR(512) NOT NULL,
             sub_title   VARCHAR(512),
             description TEXT,
@@ -2633,12 +2651,15 @@ def _m072_epg_sources(conn, cur):
             is_new      BOOLEAN
         )
     ''')
-    cur.execute('CREATE INDEX IF NOT EXISTS ix_epg_alt_source_channel '
-                'ON epg_alternate_entries (source_id, channel_id)')
+    # The table names a provider channel since migration 180, which builds its indexes; this
+    # one exists only on a database still in the older shape.
+    if _has_column(cur, 'epg_alternate_entries', 'channel_id'):
+        cur.execute('CREATE INDEX IF NOT EXISTS ix_epg_alt_source_channel '
+                    'ON epg_alternate_entries (source_id, channel_id)')
     cur.execute('''
         CREATE TABLE IF NOT EXISTS epg_channel_keys (
             id         INTEGER PRIMARY KEY,
-            channel_id INTEGER NOT NULL REFERENCES channels(id),
+            provider_channel_id INTEGER NOT NULL,
             source_id  INTEGER NOT NULL REFERENCES epg_sources(id),
             key        VARCHAR(255),
             origin     VARCHAR(16) NOT NULL,
@@ -2646,7 +2667,7 @@ def _m072_epg_sources(conn, cur):
             matched_on VARCHAR(512),
             created_at DATETIME,
             updated_at DATETIME,
-            CONSTRAINT uq_epg_channel_key UNIQUE (channel_id, source_id)
+            CONSTRAINT uq_epg_channel_key UNIQUE (provider_channel_id, source_id)
         )
     ''')
     conn.commit()
@@ -3210,8 +3231,9 @@ def _m102_epg_source_indexes(conn, cur):
     is re-runnable from the top."""
     cur.execute('CREATE INDEX IF NOT EXISTS ix_channels_epg_source_id '
                 'ON channels (epg_source_id)')
-    cur.execute('CREATE INDEX IF NOT EXISTS ix_epg_alt_channel '
-                'ON epg_alternate_entries (channel_id)')
+    if _has_column(cur, 'epg_alternate_entries', 'channel_id'):
+        cur.execute('CREATE INDEX IF NOT EXISTS ix_epg_alt_channel '
+                    'ON epg_alternate_entries (channel_id)')
     conn.commit()
 
 
@@ -4057,14 +4079,14 @@ def _m146_epg_scorecard(conn, cur):
             ON epg_source_refreshes (source_id, finished_at);
         CREATE TABLE IF NOT EXISTS epg_source_agreements (
             id INTEGER NOT NULL PRIMARY KEY,
-            channel_id INTEGER NOT NULL REFERENCES channels (id),
+            provider_channel_id INTEGER NOT NULL,
             source_id INTEGER NOT NULL REFERENCES epg_sources (id),
             other_source_id INTEGER NOT NULL REFERENCES epg_sources (id),
             verdict VARCHAR(16) NOT NULL,
             compared INTEGER NOT NULL,
             paired INTEGER NOT NULL,
             checked_at DATETIME NOT NULL,
-            CONSTRAINT uq_epg_source_agreement UNIQUE (channel_id, source_id, other_source_id)
+            CONSTRAINT uq_epg_source_agreement UNIQUE (provider_channel_id, source_id, other_source_id)
         );
     """)
     conn.commit()
@@ -4104,13 +4126,13 @@ def _m149_epg_channel_stretches(conn, cur):
     cur.executescript("""
         CREATE TABLE IF NOT EXISTS epg_channel_stretches (
             id INTEGER NOT NULL PRIMARY KEY,
-            channel_id INTEGER NOT NULL REFERENCES channels (id),
+            provider_channel_id INTEGER NOT NULL,
             source_id INTEGER NOT NULL REFERENCES epg_sources (id),
             position INTEGER NOT NULL,
             after_source_id INTEGER REFERENCES epg_sources (id),
             outcome VARCHAR(20) NOT NULL,
             updated_at DATETIME NOT NULL,
-            CONSTRAINT uq_epg_channel_stretch UNIQUE (channel_id, source_id)
+            CONSTRAINT uq_epg_channel_stretch UNIQUE (provider_channel_id, source_id)
         );
         CREATE INDEX IF NOT EXISTS ix_epg_channel_stretches_source
             ON epg_channel_stretches (source_id, outcome);
@@ -4753,8 +4775,12 @@ def _m176_provider_channels(conn, cur):
     if 'provider_channel_id' not in cols:
         _register_backfill(conn, cur, _BF_PROVIDER_CHANNELS)
         cur.execute('ALTER TABLE channels ADD COLUMN provider_channel_id INTEGER')
-    cur.execute('CREATE INDEX IF NOT EXISTS ix_channels_provider_channel_id '
-                'ON channels (provider_channel_id)')
+    # Migration 180 replaces this index with a wider one; a database that already has that
+    # one (a fresh build) must not gain the narrow one back here.
+    if not cur.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' "
+                       "AND name = 'ix_channels_provider_channel_lead'").fetchone():
+        cur.execute('CREATE INDEX IF NOT EXISTS ix_channels_provider_channel_id '
+                    'ON channels (provider_channel_id)')
     conn.commit()
 
 
@@ -4902,6 +4928,262 @@ def _m179_output_provider_channels(conn, cur):
     log.info('Migration 179: %d dynamic category member(s) copied into the new table; each '
              'channel among them is given its provider channel once the provider channels exist',
              copied)
+
+
+#: The guide tables keyed on a provider channel. Each body is the model's, so a migrated
+#: database and a fresh one agree (tests/test_migration_parity.py).
+_GUIDE_TABLES_180_DDL = {
+    'epg_entries': """
+        CREATE TABLE epg_entries (
+            id INTEGER NOT NULL,
+            provider_channel_id INTEGER NOT NULL,
+            title VARCHAR(512) NOT NULL,
+            sub_title VARCHAR(512),
+            description TEXT,
+            start_time DATETIME NOT NULL,
+            stop_time DATETIME NOT NULL,
+            category VARCHAR(255),
+            rating VARCHAR(64),
+            is_live BOOLEAN,
+            is_new BOOLEAN,
+            duration_minutes INTEGER GENERATED ALWAYS AS (CAST((julianday(stop_time) - julianday(start_time)) * 1440 AS INTEGER)) VIRTUAL,
+            source_id INTEGER,
+            PRIMARY KEY (id),
+            FOREIGN KEY(source_id) REFERENCES epg_sources (id)
+        )""",
+    'epg_alternate_entries': """
+        CREATE TABLE epg_alternate_entries (
+            id INTEGER NOT NULL,
+            source_id INTEGER NOT NULL,
+            provider_channel_id INTEGER NOT NULL,
+            title VARCHAR(512) NOT NULL,
+            sub_title VARCHAR(512),
+            description TEXT,
+            start_time DATETIME NOT NULL,
+            stop_time DATETIME NOT NULL,
+            category VARCHAR(255),
+            rating VARCHAR(64),
+            is_live BOOLEAN,
+            is_new BOOLEAN,
+            PRIMARY KEY (id),
+            FOREIGN KEY(source_id) REFERENCES epg_sources (id)
+        )""",
+    'epg_channel_keys': """
+        CREATE TABLE epg_channel_keys (
+            id INTEGER NOT NULL,
+            provider_channel_id INTEGER NOT NULL,
+            source_id INTEGER NOT NULL,
+            "key" VARCHAR(255),
+            origin VARCHAR(16) NOT NULL,
+            status VARCHAR(16) NOT NULL,
+            matched_on VARCHAR(512),
+            created_at DATETIME,
+            updated_at DATETIME,
+            PRIMARY KEY (id),
+            CONSTRAINT uq_epg_channel_key UNIQUE (provider_channel_id, source_id),
+            FOREIGN KEY(source_id) REFERENCES epg_sources (id)
+        )""",
+    'epg_channel_stretches': """
+        CREATE TABLE epg_channel_stretches (
+            id INTEGER NOT NULL,
+            provider_channel_id INTEGER NOT NULL,
+            source_id INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            after_source_id INTEGER,
+            outcome VARCHAR(20) NOT NULL,
+            updated_at DATETIME NOT NULL,
+            PRIMARY KEY (id),
+            CONSTRAINT uq_epg_channel_stretch UNIQUE (provider_channel_id, source_id),
+            FOREIGN KEY(source_id) REFERENCES epg_sources (id),
+            FOREIGN KEY(after_source_id) REFERENCES epg_sources (id)
+        )""",
+    'epg_source_agreements': """
+        CREATE TABLE epg_source_agreements (
+            id INTEGER NOT NULL,
+            provider_channel_id INTEGER NOT NULL,
+            source_id INTEGER NOT NULL,
+            other_source_id INTEGER NOT NULL,
+            verdict VARCHAR(16) NOT NULL,
+            compared INTEGER NOT NULL,
+            paired INTEGER NOT NULL,
+            checked_at DATETIME NOT NULL,
+            PRIMARY KEY (id),
+            CONSTRAINT uq_epg_source_agreement UNIQUE (provider_channel_id, source_id, other_source_id),
+            FOREIGN KEY(source_id) REFERENCES epg_sources (id),
+            FOREIGN KEY(other_source_id) REFERENCES epg_sources (id)
+        )""",
+}
+_GUIDE_INDEXES_180_DDL = (
+    'CREATE INDEX IF NOT EXISTS ix_epg_entries_provider_channel_id ON epg_entries (provider_channel_id)',
+    'CREATE INDEX IF NOT EXISTS ix_epg_entries_provider_channel_stop ON epg_entries (provider_channel_id, stop_time)',
+    'CREATE INDEX IF NOT EXISTS ix_epg_entries_start_stop ON epg_entries (start_time, stop_time)',
+    'CREATE INDEX IF NOT EXISTS ix_epg_entries_duration ON epg_entries (duration_minutes)',
+    'CREATE INDEX IF NOT EXISTS ix_epg_entries_stop_time ON epg_entries (stop_time)',
+    'CREATE INDEX IF NOT EXISTS ix_epg_entries_source ON epg_entries (source_id, stop_time)',
+    'CREATE INDEX IF NOT EXISTS ix_epg_alt_source_provider_channel ON epg_alternate_entries (source_id, provider_channel_id)',
+    'CREATE INDEX IF NOT EXISTS ix_epg_alt_provider_channel ON epg_alternate_entries (provider_channel_id)',
+    'CREATE INDEX IF NOT EXISTS ix_epg_channel_keys_lower_key ON epg_channel_keys (source_id, lower("key"))',
+    'CREATE INDEX IF NOT EXISTS ix_epg_channel_stretches_source ON epg_channel_stretches (source_id, outcome)',
+)
+
+
+def _m180_program_index(conn, cur):
+    """The program search index names a provider channel (chan_prog.provider_channel_id,
+    dev/changelog/2039). chan_prog is a derived cache with no source of truth in it, so the
+    old shape is dropped with its FTS table and both are made again empty; nothing can fill
+    them here, since epg_entries is empty until epg_sources.backfill_provider_guides() has
+    run. The index's stored watermark is cleared so search_index_readiness() reads it as
+    stale: searches take the unindexed path, and the backfill (or failing that the index
+    janitor) rebuilds it through search_index.rebuild_search_indexes().
+
+    Guarded on the old column, so it is a no-op on a fresh database and re-runnable."""
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(chan_prog)').fetchall()}
+    if 'channel_id' not in cols:
+        return
+    from .search_index import SEARCH_INDEX_DDL, SEARCH_INDEX_PROGRAMS
+    cur.execute('DROP TABLE IF EXISTS chan_prog_fts')
+    cur.execute('DROP TABLE IF EXISTS chan_prog')
+    for stmt in SEARCH_INDEX_DDL:
+        cur.execute(stmt)
+    if cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                   "AND name='search_index_state'").fetchone():
+        cur.execute("UPDATE search_index_state SET source_watermark = ?, row_count = 0 "
+                    "WHERE name = ?", ('rebuilt by migration 180', SEARCH_INDEX_PROGRAMS))
+    conn.commit()
+    log.info('Migration 180: the program search index is keyed on a provider channel and '
+             'is rebuilt once the guide has been folded')
+
+
+def _m180_rule_spellings(conn, cur):
+    """A stored search no longer names `showdup` (dev/changelog/2039): "Show duplicates" is
+    not a standing option now that a showing is its provider channel's, and a stored
+    spelling is what SearchState.to_params(explicit=True) writes. The parser drops the key
+    anyway (channel_search.RETIRED_STANDING), so this changes no search's answer; it keeps
+    the stored text equal to what a save writes today.
+
+    A spelling whose only standing key it was is left with `standing=`: absent means "the
+    defaults", which is a different search. Rewrites only rows that carry the key, so it is
+    re-runnable, and a rule's revision is not moved, since nothing about the rule changed."""
+    changed = 0
+    for table in ('auto_rules', 'output_dynamic_categories'):
+        cols = {r[1] for r in cur.execute(f'PRAGMA table_info({table})').fetchall()}
+        if 'search_params' not in cols:
+            continue
+        rows = cur.execute(f"SELECT id, search_params FROM {table} "
+                           "WHERE search_params LIKE '%standing=showdup%'").fetchall()
+        for row_id, params in rows:
+            parts = [p for p in (params or '').split('&') if p and p != 'standing=showdup']
+            if not any(p.startswith('standing=') for p in parts):
+                parts.append('standing=')
+            cur.execute(f'UPDATE {table} SET search_params = ? WHERE id = ?',
+                        ('&'.join(parts), row_id))
+            changed += 1
+    conn.commit()
+    if changed:
+        log.info('Migration 180: %d stored search(es) no longer name the Show duplicates '
+                 'option', changed)
+
+
+def _m180_provider_guides(conn, cur):
+    """The guide belongs to the provider channel (DESIGN-provider-lineups.md 8,
+    dev/changelog/2039): epg_entries, epg_alternate_entries, epg_channel_keys,
+    epg_channel_stretches and epg_source_agreements name a provider channel in place of a
+    channel row; provider_channels gains epg_source_id (the source a guide starts with) and
+    epg_source_override_id (a person's choice) and guide_resolve_owed (a merge's re-resolve
+    not yet done); channel_groups gains
+    guide_listings_provider_channel_id. The program search index is keyed the same way
+    (_m180_program_index) and a stored rule's search loses the option that showed each
+    account's copy of a showing (_m180_rule_spellings).
+
+    Nothing can be re-keyed here: on a database crossing 176 and 180 in one upgrade no
+    provider channel exists until the fold's recompute runs from create_app(), and which of
+    a stream's copies' listings become its one guide is the resolver's answer, which is ORM
+    code. So the obligation is registered first and epg_sources.backfill_provider_guides()
+    discharges it. Each table that holds something to carry over is kept whole under its
+    GUIDE_TABLES_BEFORE_180 name and a new, empty one takes its place; the backfill fills
+    the new ones and drops the kept ones. Agreements are derived by the EPG check and are
+    rebuilt empty. Until the backfill has run the guide reads as empty; create_app() runs it
+    before anything is served.
+
+    Guarded on the old column of each table, so the step is re-runnable from the top: the
+    renames and the new tables commit together, so a run that stopped left every table
+    either as it was or already renamed, and a table already renamed is not renamed again.
+    A kept table is never dropped here. A table still in its old shape beside its kept name
+    is something no run of this step leaves (a database restored over a newer one, or
+    edited by hand), and which of the two holds the guide to carry over is not this step's
+    to guess: it stops before changing anything and names both."""
+    def cols(table):
+        return {r[1] for r in cur.execute(f'PRAGMA table_info({table})').fetchall()}
+
+    both = [(t, GUIDE_TABLES_BEFORE_180[t]) for t in _GUIDE_TABLES_180_DDL
+            if t in GUIDE_TABLES_BEFORE_180 and 'channel_id' in cols(t)
+            and cols(GUIDE_TABLES_BEFORE_180[t])]
+    if both:
+        pairs = ', '.join(f'{table} and {kept}' for table, kept in both)
+        raise RuntimeError(
+            'Migration 180 cannot move the guide to provider channels: the database holds '
+            f'both the guide table as it was and a kept copy of it ({pairs}). No run of this '
+            'upgrade leaves both, so one of them is from another database or was made by '
+            'hand, and dropping either could lose the guide and the EPG keys with it. '
+            'Nothing was changed. Restore the backup taken before the upgrade and start '
+            'again; or, if the guide in the tables named first is the one to keep, drop the '
+            f'kept ones ({", ".join(kept for _t, kept in both)}) and start again.')
+    _register_backfill(conn, cur, _BF_PROVIDER_GUIDES)
+
+    pc_cols = cols('provider_channels')
+    if pc_cols and 'epg_source_id' not in pc_cols:
+        cur.execute('ALTER TABLE provider_channels ADD COLUMN epg_source_id INTEGER')
+    if pc_cols and 'epg_source_override_id' not in pc_cols:
+        cur.execute('ALTER TABLE provider_channels ADD COLUMN epg_source_override_id INTEGER')
+    if pc_cols and 'guide_resolve_owed' not in pc_cols:
+        cur.execute('ALTER TABLE provider_channels '
+                    'ADD COLUMN guide_resolve_owed BOOLEAN NOT NULL DEFAULT 0')
+    if pc_cols:
+        cur.execute('CREATE INDEX IF NOT EXISTS ix_provider_channels_epg_source '
+                    'ON provider_channels (epg_source_id)')
+    if 'provider_channel_id' in cols('channels'):
+        # The wider index answers everything the one-column index did.
+        cur.execute('CREATE INDEX IF NOT EXISTS ix_channels_provider_channel_lead '
+                    'ON channels (provider_channel_id, is_duplicate_loser, hidden)')
+        cur.execute('DROP INDEX IF EXISTS ix_channels_provider_channel_id')
+    group_cols = cols('channel_groups')
+    if group_cols and 'guide_listings_provider_channel_id' not in group_cols:
+        cur.execute('ALTER TABLE channel_groups '
+                    'ADD COLUMN guide_listings_provider_channel_id INTEGER')
+    conn.commit()
+
+    old = [t for t in _GUIDE_TABLES_180_DDL if 'channel_id' in cols(t)]
+    if old:
+        if not conn.in_transaction:
+            cur.execute('BEGIN')
+        # An index's name is the database's, not its table's: each of the kept tables' has
+        # to go before the new table's can take the name. Spelled out one statement each,
+        # so the index parity scan reads them.
+        cur.execute('DROP INDEX IF EXISTS ix_epg_entries_channel_id')
+        cur.execute('DROP INDEX IF EXISTS ix_epg_entries_channel_stop')
+        cur.execute('DROP INDEX IF EXISTS ix_epg_entries_start_stop')
+        cur.execute('DROP INDEX IF EXISTS ix_epg_entries_duration')
+        cur.execute('DROP INDEX IF EXISTS ix_epg_entries_stop_time')
+        cur.execute('DROP INDEX IF EXISTS ix_epg_entries_source')
+        cur.execute('DROP INDEX IF EXISTS ix_epg_alt_source_channel')
+        cur.execute('DROP INDEX IF EXISTS ix_epg_alt_channel')
+        cur.execute('DROP INDEX IF EXISTS ix_epg_channel_keys_lower_key')
+        cur.execute('DROP INDEX IF EXISTS ix_epg_channel_stretches_source')
+        for table in old:
+            kept = GUIDE_TABLES_BEFORE_180.get(table)
+            if kept is None:
+                cur.execute(f'DROP TABLE {table}')
+            else:
+                cur.execute(f'ALTER TABLE {table} RENAME TO {kept}')
+            cur.execute(_GUIDE_TABLES_180_DDL[table])
+        for ddl in _GUIDE_INDEXES_180_DDL:
+            cur.execute(ddl)
+        conn.commit()
+        log.info('Migration 180: the guide tables are keyed on a provider channel now; the '
+                 'listings as they were are kept aside until the provider channels exist and '
+                 'each stream\'s copies have been folded into one guide')
+    _m180_program_index(conn, cur)
+    _m180_rule_spellings(conn, cur)
 
 
 def _m163_channel_group_delete_at(conn, cur):
@@ -6002,6 +6284,8 @@ SCHEMA_MIGRATIONS = [
           'and a rule pick are of a provider channel', _m178_recording_targets),
     (179, 'provider_channels.on_output + output_dynamic_members.provider_channel_id: the IPTV '
           'output lists and plays provider channels', _m179_output_provider_channels),
+    (180, 'the guide tables, the first source and a group\'s listings pin name a provider '
+          'channel: one guide per stream', _m180_provider_guides),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

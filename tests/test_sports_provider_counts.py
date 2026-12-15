@@ -159,7 +159,7 @@ class SourcePlanTests(_Case):
             plan = ' | '.join(str(r[-1]) for r in raw.cursor().execute('EXPLAIN QUERY PLAN ' + seen[0][0], seen[0][1]))
         finally:
             raw.close()
-        self.assertIn('ix_epg_entries_channel_stop (channel_id=? AND stop_time=?)', plan)
+        self.assertIn('ix_epg_entries_provider_channel_stop (provider_channel_id=? AND stop_time=?)', plan)
         self.assertNotIn('start_stop', plan)
 
 

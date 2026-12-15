@@ -181,7 +181,7 @@ class HitMissTests(_CacheTestCase):
         serve the answer for a different set of toggles."""
         ctx = self.ctx()
         full = SearchState(grain=GRAIN_AIRINGS)
-        narrowed = SearchState(grain=GRAIN_AIRINGS, standing=only_hiding('showdup'))
+        narrowed = SearchState(grain=GRAIN_AIRINGS, standing=only_hiding('showuntested'))
         full_answer = _standing_breakdown(full, ctx, self.narrowing_for(full, ctx))
         narrowed_answer = _standing_breakdown(narrowed, ctx, self.narrowing_for(narrowed, ctx))
         self.assertNotEqual(full_answer, narrowed_answer)
@@ -332,7 +332,7 @@ class SettingsIntegrationTests(ConfigSandbox):
         return csrf_token(self.client)
 
     def test_saving_the_ttl_field_clears_whatever_was_cached(self):
-        _standing_breakdown_cache[(('showdup',), ())] = (('x', 'y'), 0.0, ({}, 0))
+        _standing_breakdown_cache[(('showuntested',), ())] = (('x', 'y'), 0.0, ({}, 0))
         self.assertNotEqual(_standing_breakdown_cache, {})
 
         tok = self._csrf()

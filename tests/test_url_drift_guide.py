@@ -44,7 +44,7 @@ class GuideUrlDriftTests(unittest.TestCase):
             minute=0, second=0, microsecond=0)
         self.acc = seed.make_account()
         self.ch = seed.make_channel(self.acc, stream_id=1, name='Drift Ch', in_guide=True)
-        self.entry = EPGEntry(channel_id=self.ch.id, title='DriftProg',
+        self.entry = EPGEntry(provider_channel_id=seed.stream_of(self.ch), title='DriftProg',
                               start_time=self.anchor,
                               stop_time=self.anchor + timedelta(hours=1))
         db.session.add(self.entry)
@@ -169,7 +169,7 @@ class GuideUrlDriftTests(unittest.TestCase):
         m2 = seed.make_channel(self.acc, stream_id=11, name='Member B')
         group = seed.make_group(name='Drift Grp', members=[m1, m2])
         for m in (m1, m2):
-            db.session.add(EPGEntry(channel_id=m.id, title='GrpProg',
+            db.session.add(EPGEntry(provider_channel_id=seed.stream_of(m), title='GrpProg',
                                     start_time=self.anchor,
                                     stop_time=self.anchor + timedelta(hours=1)))
         rec = seed.make_recording(status='SCHEDULED', name='grouprec', group_id=group.id,

@@ -45,8 +45,7 @@
      THE CAVEAT A FUTURE EDITOR GETS WRONG, and it is the reason that section
      exists at all: the standing options and the health / duplicate / in-guide
      facets are CHANNEL-GRAIN CONCEPTS. Under the airing grain they describe the
-     channel a showing is ON, never the showing. "Show duplicates" is about two
-     channels carrying the same stream URL; it says nothing about two airings.
+     channel a showing is ON, never the showing.
      The engine honours that structurally by joining Channel into every airing
      query, so nothing here has to remember it - but nothing here may undo it
      either, e.g. by relabelling one of those controls in airing words. */
@@ -1446,7 +1445,7 @@
        tip    what it means, plain text
        tone   the mark's .b-* fill; '' is the quiet grey one
        ic     the mark's icon (app/icons.py)
-       href   a link (a group the badge names), attrs an action (the DUP drill-in) */
+       href   a link (a group the badge names), attrs an action */
   const badgeAttrs = (d) => `${d.href ? ` href="${d.href}"` : ''}${d.attrs ? ` ${d.attrs}` : ''}`;
   /* Marks drawn after a name before the rest fold into one "+N" whose tooltip lists them. A
      phone card gives its marks a line of their own, so it draws every one. */
@@ -1458,7 +1457,7 @@
   }
   function badgeMarks(all, shown = MARKS_SHOWN) {
     if (!all.length) return '';
-    // A mark that acts (opens a group, drills into duplicates) is never folded into "+N",
+    // A mark that acts (opens a group, drills into a stream's accounts) is never folded into "+N",
     // whose tooltip can only say what it was. Nothing moves when nothing folds.
     const acts = (d) => !!(d.href || d.attrs);
     const list = all.length > shown ? all.filter(acts).concat(all.filter((d) => !acts(d))) : all;
@@ -1471,25 +1470,6 @@
   }
   const cardMarks = (list) => badgeMarks(list.filter(Boolean), Infinity);
 
-  /* What made a cluster one stream, in words. The server sends the key
-     (`dup.key`): the provider's stream id for accounts on a provider, the exact
-     URL otherwise - so every sentence about a cluster names the same reason. */
-  const dupOnProvider = (d) => !!(d.key && d.key.kind === 'provider');
-  const dupKeyClause = (d) => (dupOnProvider(d)
-    ? `are the same stream (id ${d.key.stream_id} on ${d.key.provider})`
-    : 'share this stream URL');
-  const KEEP_RULE = 'The rule is: still in the provider\'s feed first, then in your guide, '
-    + 'then best health, then lowest channel id.';
-
-  // The badge always carries the cluster size: that is what tells a stray pair
-  // apart from the six-copy cluster, which is what the user is looking for.
-  /* Why a copy "Show duplicates" would hide is on the page anyway, naming the copy that was kept.
-     A KEPT copy leads `others`, so it is always among the names the row carries. */
-  const keptAbsentNote = (d) => {
-    if (!d.kept_absent) return '';
-    const kept = (d.others || []).find((o) => o.id === d.kept_id);
-    return `Shown because the copy kept${kept ? `, ${kept.name},` : ''} is not in these results.`;
-  };
   /* The accounts of a provider channel's carriers that pass `test`, by name, each once. */
   function carrierAccounts(row, test) {
     const names = ((row.stream || {}).carriers || []).filter(test)
@@ -1512,21 +1492,6 @@
     return { words: `Also listed under ${names.length === 1 ? 'another name' : `${names.length} other names`}`,
              tone: 'cs-mark-quiet', ic: 'also-listed',
              tip: `${all}\n\nOne stream your accounts name differently. Searching any of these names finds this channel.` };
-  }
-
-  function dupBadge(row) {
-    if (!row.dup) return null;
-    const d = row.dup;
-    const shown = d.others || [];
-    // `others_hidden` counts the copies the server's short list left out, nothing else.
-    const more = d.others_hidden ? `\n  + ${nf(d.others_hidden)} more` : '';
-    const tip = `Duplicate stream.\n${d.count} channels ${dupKeyClause(d)}. The other` +
-      `${d.count === 2 ? '' : 's'}:\n` +
-      shown.map((c) => `  ${c.name}   (${c.category || 'no category'})`).join('\n') + more +
-      (d.kept_absent ? `\n\n${keptAbsentNote(d)}` : '') +
-      '\n\nClick to see just that cluster. A "Your search" button appears so you can return.';
-    return { words: `DUP: ${d.count} channels`, tip, tone: 'b-warn', ic: 'duplicate',
-             attrs: `data-act="dup-badge" data-id="${row.id}"` };
   }
 
   /* ONE renderer per field, for BOTH surfaces: a table cell wraps it in .acell and
@@ -2132,7 +2097,7 @@
         return { html: `<a href="${CFG.channelUrlBase}${ch.id}" class="a-name"
             data-tip="${tipAttr(`${ch.name}\n${ch.category || 'no category'}\n\nOpens this channel.`)}"
             >${highlight(ch.name)}</a> ${marks(
-              [inGuideBadge(ch), guideViaBadge(ch), dupBadge(ch), ...statusBadges(ch)])}`,
+              [alsoBadge(ch), inGuideBadge(ch), guideViaBadge(ch), ...statusBadges(ch)])}`,
                  chcell: true };
       }
       case 'desc':
@@ -2215,7 +2180,7 @@
     // rest of the badges describe the member underneath it.
     // The recording state stays a word: it is about the showing, not a fact of the channel's.
     const lead = row.group ? [groupPill(row.group), groupFormatBadge(row.group)] : [];
-    const bits = [recBadge(row), cardMarks([...lead, dupBadge(ch), inGuideBadge(ch), guideViaBadge(ch),
+    const bits = [recBadge(row), cardMarks([...lead, alsoBadge(ch), inGuideBadge(ch), guideViaBadge(ch),
       ...statusBadges(ch), airingWhy(row), noteBadge(ch)])].filter(Boolean);
     return bits.length ? `<div class="cc-badges">${bits.join('')}</div>` : '';
   }
@@ -2975,8 +2940,8 @@
       + `${nf(library)}</span> channel${library === 1 ? '' : 's'}`;
     /* "No matches" is a claim about data nobody has yet, and the previous range is
        about a question no longer on screen. Only the three response-derived parts are
-       gated here - the sort note, the scope line and the DUP back button below are
-       derived from state and stay true throughout.
+       gated here - the sort note and the scope line below are derived from state
+       and stay true throughout.
 
        COUNTSPENDING is its own branch, not folded into the `!total` "no matches" case:
        total is null while fetchCounts() is still out (dev/changelog/598), and the rows
@@ -3109,12 +3074,6 @@
       parts.push(`<span class="sep">&middot;</span> <span class="stale-fail" data-tip="${tipAttr(
         `These are the results from before your last change - the search could not be `
         + `refreshed.\nReason: ${loadFailed}`)}">${icon('warning')} not refreshed</span>`);
-    }
-    // The way back out of a DUP drill-in. It is only ever here because something
-    // replaced the user's search for them, so it stays until it is used.
-    if (searchSnapshot) {
-      parts.push('<button class="cs-back" id="cs-back" data-tip="Put back the search and filters '
-                 + `you had before you clicked that DUP badge.">${icon('back')} Your search</button>`);
     }
     $('#cs-count').innerHTML = parts.join(' ');
 
@@ -3289,29 +3248,16 @@
       .catch((e) => showToast(e.message || 'Could not remove that channel.', { type: 'error' }));
   }
 
-  /* ── The DUP drill-in, and the way back ──────────────────────────────
-     THE DRILL-IN IS BY CHANNEL ID, not by searching the stream URL the way the
-     mockup did: the row payload masks the URL (it routinely carries account
-     credentials), so the text on screen is not the text in the database and
-     searching it would match nothing. `dup.ids` carries the whole cluster and
-     the engine already has the hidden `chan` dimension.
-
-     Show duplicates has to come ON for the drill-in, or the losers it is about
-     to show would be the very rows that are hidden without it. Getting back out of
-     a drill-in is critical, so the way in records the way back before it changes
-     anything. */
-  /* A SEARCH IS ITS URL, and that string is the only representation of one this
-     page keeps. "Put that exact search back" is asked twice - by this drill-in's
-     way back, and by a saved search - so both spell it the same way rather than
-     carrying a second object shape that could disagree about, say, whether the
+  /* ── Putting a search back ───────────────────────────────────────────
+     A SEARCH IS ITS URL, and that string is the only representation of one this
+     page keeps. A saved search puts one back the same way it was written, rather
+     than carrying a second object shape that could disagree about, say, whether the
      standing options travel with it. toParams() writes it and parseState() reads
      it, and those two ARE the URL contract (DESIGN-channel-search.md §2), so
      there is no third parser to keep in step.
 
      `facets` is deliberately not in it: that parameter says which counts one
      REQUEST asked for, not what the search is. */
-  let searchSnapshot = null;                 // a query string, or null
-
   const snapshot = () => toParams().toString();
 
   function restore(params) {
@@ -3342,23 +3288,6 @@
     renderColsPop();
     applyColumns();
     applyNow();
-  }
-
-  function dupDrillIn(id) {
-    const row = channelOnPage(id);
-    if (!row || !row.dup) return;
-    if (!searchSnapshot) searchSnapshot = snapshot();
-    state.q = '';
-    qbox.value = '';
-    $('#sb-clr').style.display = 'none';
-    state.filters = [{ key: 'chan', values: row.dup.ids.map(String), ex: [] }];
-    // ADD, not delete: `showdup` present is what shows every copy. Drilling into a cluster
-    // and then hiding all but one of its members would show a single row and call it the
-    // cluster (dev/changelog/778).
-    state.standing.add('showdup');
-    applyNow();
-    showToast(`Showing the ${row.dup.count} channels that ${dupKeyClause(row.dup)}. `
-              + 'Use "Your search" to return.');
   }
 
   /* ── The row kebab sheet ─────────────────────────────────────────────
@@ -3433,9 +3362,6 @@
       <div class="prow drill" data-rowsel="${row.id}"${air ? ` data-rowair="${air.id}"` : ''}>
         <span class="pico">${icon(sel ? 'close' : 'ok')}</span>
         <span class="pv">${sel ? `Deselect this ${thing}` : `Select this ${thing}`}</span></div>
-      ${row.dup ? `<div class="prow drill" data-act="dup-badge" data-id="${row.id}">
-        <span class="pico">${icon('duplicate')}</span>
-        <span class="pv">${nf(row.dup.count)} channels ${esc(dupKeyClause(row.dup))}</span></div>` : ''}
       <div class="sh-note">Select adds this ${thing} to the ones you have ticked, and the bar at
         the bottom acts on all of them at once.${isAirings() ? ' <b>Selecting a showing also '
         + 'selects its channel</b>, for the actions that work on channels.' : ''}</div>`;
@@ -3481,7 +3407,6 @@
       const rid = Number(act.dataset.id);
       // Everything else here finishes the sheet's job, so the sheet goes with it -
       // otherwise the toast, or the sheet that replaces it, lands behind this one.
-      if (act.dataset.act === 'dup-badge') { openDupSheet(rid); return; }
       closeSheet();
       if (act.dataset.act === 'add-guide') addRowToGuide(rid);
       else if (act.dataset.act === 'in-guide') removeRowFromGuide(rid);
@@ -3600,41 +3525,6 @@
     }
     applyNow(false);
   };
-
-  /* ── The duplicate-cluster sheet ─────────────────────────────────────
-     On a wide window the DUP badge does two things: hover states what it
-     duplicates, click drills into the cluster. Touch has no hover and DESIGN.md
-     13.1 forbids information reachable only that way, so at this width the two
-     collapse into one sheet - it names the cluster, lists the other copies, says
-     which one is KEPT and why, and carries the drill-in as a button. */
-  function openDupSheet(id) {
-    const row = channelOnPage(id);
-    if (!row || !row.dup) return;
-    const d = row.dup;
-    const others = d.others || [];
-    const more = d.others_hidden
-      ? `<div class="prow"><span class="pv text-faint">+ ${nf(d.others_hidden)} more</span></div>` : '';
-    const sheet = openSheet({
-      kind: 'dup',
-      title: 'Duplicated stream',
-      body: `<div class="sh-note" style="padding-top:2px">${dupOnProvider(d)
-          ? `${nf(d.count)} channels ${esc(dupKeyClause(d))}.`
-          : `${nf(d.count - 1)} other channel${d.count === 2 ? '' : 's'} share this stream URL.`}</div>
-        ${others.map((o) => `<div class="prow"><span class="pv">${esc(o.name)}</span>
-          <span class="hint">${esc(o.category || 'no category')}</span></div>`).join('')}${more}
-        <div class="psep"></div>
-        <div class="sh-note" style="padding-top:0">The one kept is ${esc(d.kept_reason)}.
-          ${esc(KEEP_RULE)} ${esc(keptAbsentNote(d))}</div>
-        <div style="padding:4px 0 6px"><button class="btn btn-primary" data-dupdrill="${row.id}"
-          style="width:100%;justify-content:center">Show just these ${nf(d.count)} channels</button></div>`,
-    });
-    sheet.addEventListener('click', (e) => {
-      const drill = e.target.closest('[data-dupdrill]');
-      if (!drill) return;
-      closeSheet();
-      dupDrillIn(Number(drill.dataset.dupdrill));
-    });
-  }
 
   /* ── Saved searches ──────────────────────────────────────────────────
      Server-side through the generic /api/user-prefs row (DESIGN.md 3.11), the
@@ -5757,10 +5647,6 @@
       if (!s) return;
       loadedSaved = s.name;
       sfName = s.name;
-      // The way back out of a duplicate drill-in is about a search the user has
-      // now deliberately left, so it goes with it rather than sitting there
-      // offering to undo something else.
-      searchSnapshot = null;
       closeMenus();
       closeSheet();
       restore(s.params);
@@ -5878,11 +5764,8 @@
     state.sortNote = null;
     qbox.value = '';
     $('#sb-clr').style.display = 'none';
-    // Both of these offer to put back a search that has just been cleared on
-    // purpose: the drill-in's way back, and the name of the saved search this no
-    // longer is. (The saved search itself is untouched - only the claim that you
-    // are looking at it.)
-    searchSnapshot = null;
+    // The name of the saved search this no longer is. (The saved search itself is
+    // untouched - only the claim that you are looking at it.)
     loadedSaved = null;
     closeMenus();
     closeSugg();
@@ -5919,15 +5802,9 @@
     if (gkebab) { openGroupSheet(Number(gkebab.dataset.groupkebab)); return; }
     const act = e.target.closest('[data-act]');
     if (act) {
-      const id = Number(act.dataset.id);
-      /* The DUP badge drills straight in on a wide window, where its tooltip has
-         already said what the cluster is. Touch has no tooltip, so down here the
-         same badge opens the sheet that says it and offers the drill-in as a
-         button (DESIGN.md 13.1). */
       /* No guide branch here any more: no ROW carries a guide control at this width
          (dev/changelog/860). The phone's kebab sheet still does, and it has its own
          handler - a branch kept here "in case" would be a second, unreachable copy of it. */
-      if (act.dataset.act === 'dup-badge') { if (isMobile()) openDupSheet(id); else dupDrillIn(id); }
       /* A group row's only action is opening the group. Its guide toggle used to be here
          too, spelled two ways, and both did nothing but navigate: adding a group to the
          guide has an invariant behind it (a guide group must keep a recording-enabled
@@ -5935,7 +5812,7 @@
          neither was ever done from a search result. The whole affordance went with the
          channel row's "+ Add to Guide" (dev/changelog/860) - the group's page is where a
          guide row is decided, and this is what opens it - bindNavClicks below. */
-      else if (REC_ACT_KEYS.has(act.dataset.act)) openRecordModal(Number(act.dataset.air), act);
+      if (REC_ACT_KEYS.has(act.dataset.act)) openRecordModal(Number(act.dataset.air), act);
     }
   });
 
@@ -6615,19 +6492,12 @@
       if (isMobile()) openScopeSheet(); else $('#cs-q').focus();
       return;
     }
-    if (e.target.closest('#cs-back')) {
-      const snap = searchSnapshot;
-      searchSnapshot = null;
-      restore(snap);
-      showToast('Restored your search from before the duplicate drill-in.');
-    }
   });
 
   /* ── The two whole-database cleanups above the list ──────────────────
      Both are ported unchanged from today's Browse tab, including the scope
      distinction that catches people out: Review Duplicates is GUIDE-scoped
-     (it resolves channels already in your guide that are one stream), while the
-     DUP badge on a row is account-global. */
+     (it resolves channels already in your guide that are one stream). */
   function openReviewDupsModal() {
     openDupModal({
       groups: CFG.dupGroups,

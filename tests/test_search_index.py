@@ -10,7 +10,7 @@ revamp is built on assumes it:
   * A trigram MATCH returns exactly what `LIKE '%q%'` returns, including on case,
     punctuation, ampersands and embedded spaces. This is the whole justification for the
     swap: if it is an approximation rather than a drop-in, the swap is a wrong-data bug.
-  * chan_prog holds deduped (channel_id, title, sub_title, description) over FUTURE airings
+  * chan_prog holds deduped (provider_channel_id, title, sub_title, description) over FUTURE airings
     only, and a rebuild reflects whatever the EPG table says at that moment.
   * The programs rebuild is chunked, every chunk is bounded, and the index declares itself
     unusable for the duration - one write lock, 10s busy_timeout, recordings in flight.
@@ -204,14 +204,14 @@ class ProgramIndexTests(unittest.TestCase):
         self.other = make_channel(self.acc, name='Sports Two')
         now = datetime.utcnow()
         # Two airings of the same program on the same channel: chan_prog must carry one row.
-        db.session.add(EPGEntry(channel_id=self.ch.id, title='Monday Night Football',
+        db.session.add(EPGEntry(provider_channel_id=self.ch.provider_channel_id, title='Monday Night Football',
                                 sub_title='Week 3', start_time=now + timedelta(hours=1),
                                 stop_time=now + timedelta(hours=3)))
-        db.session.add(EPGEntry(channel_id=self.ch.id, title='Monday Night Football',
+        db.session.add(EPGEntry(provider_channel_id=self.ch.provider_channel_id, title='Monday Night Football',
                                 sub_title='Week 3', start_time=now + timedelta(hours=25),
                                 stop_time=now + timedelta(hours=27)))
         # Already over: must NOT be indexed.
-        db.session.add(EPGEntry(channel_id=self.other.id, title='Yesterday Curling',
+        db.session.add(EPGEntry(provider_channel_id=self.other.provider_channel_id, title='Yesterday Curling',
                                 sub_title=None, start_time=now - timedelta(hours=5),
                                 stop_time=now - timedelta(hours=4)))
         db.session.commit()
@@ -222,30 +222,30 @@ class ProgramIndexTests(unittest.TestCase):
 
     def _chan_prog(self):
         return sorted(db.session.execute(text(
-            'SELECT channel_id, title, sub_title FROM chan_prog')).fetchall())
+            'SELECT provider_channel_id, title, sub_title FROM chan_prog')).fetchall())
 
     def test_future_airings_only_and_deduped(self):
         self.assertEqual(self._chan_prog(),
-                         [(self.ch.id, 'Monday Night Football', 'Week 3')])
+                         [(self.ch.provider_channel_id, 'Monday Night Football', 'Week 3')])
 
     def test_fts_finds_the_channel_by_what_it_airs(self):
         hits = db.session.execute(text(
-            'SELECT cp.channel_id FROM chan_prog_fts JOIN chan_prog cp '
+            'SELECT cp.provider_channel_id FROM chan_prog_fts JOIN chan_prog cp '
             'ON cp.id = chan_prog_fts.rowid WHERE chan_prog_fts MATCH :m'),
             {'m': SI.fts_match_term('night foot')}).fetchall()
-        self.assertEqual([r[0] for r in hits], [self.ch.id])
+        self.assertEqual([r[0] for r in hits], [self.ch.provider_channel_id])
 
     def test_rebuild_reflects_epg_changes(self):
-        EPGEntry.query.filter_by(channel_id=self.ch.id).delete(synchronize_session=False)
+        EPGEntry.query.filter_by(provider_channel_id=self.ch.provider_channel_id).delete(synchronize_session=False)
         now = datetime.utcnow()
-        db.session.add(EPGEntry(channel_id=self.other.id, title='Tomorrow Curling',
+        db.session.add(EPGEntry(provider_channel_id=self.other.provider_channel_id, title='Tomorrow Curling',
                                 sub_title='Final', start_time=now + timedelta(hours=20),
                                 stop_time=now + timedelta(hours=22)))
         db.session.commit()
         SI.rebuild_search_indexes('test')
-        self.assertEqual(self._chan_prog(), [(self.other.id, 'Tomorrow Curling', 'Final')])
+        self.assertEqual(self._chan_prog(), [(self.other.provider_channel_id, 'Tomorrow Curling', 'Final')])
         stale = db.session.execute(text(
-            'SELECT cp.channel_id FROM chan_prog_fts JOIN chan_prog cp '
+            'SELECT cp.provider_channel_id FROM chan_prog_fts JOIN chan_prog cp '
             'ON cp.id = chan_prog_fts.rowid WHERE chan_prog_fts MATCH :m'),
             {'m': SI.fts_match_term('Monday Night Football')}).fetchall()
         self.assertEqual(stale, [], 'a rebuilt index must not still match deleted programs')
@@ -288,11 +288,11 @@ class DescriptionIndexTests(unittest.TestCase):
         self.other = make_channel(self.acc, name='Sports Two')
         now = datetime.utcnow()
         db.session.add(EPGEntry(
-            channel_id=self.ch.id, title='Live Sport', sub_title=None,
+            provider_channel_id=self.ch.provider_channel_id, title='Live Sport', sub_title=None,
             description='Wembley hosts Liverpool in the cup final.',
             start_time=now + timedelta(hours=1), stop_time=now + timedelta(hours=3)))
         db.session.add(EPGEntry(
-            channel_id=self.other.id, title='Live Sport', sub_title=None,
+            provider_channel_id=self.other.provider_channel_id, title='Live Sport', sub_title=None,
             description='Coverage of the county cricket.',
             start_time=now + timedelta(hours=1), stop_time=now + timedelta(hours=3)))
         db.session.commit()
@@ -310,7 +310,7 @@ class DescriptionIndexTests(unittest.TestCase):
         """Two airings identical but for their description must stay two rows: description is
         part of the DISTINCT, so collapsing them would lose one channel's only match."""
         rows = db.session.execute(text(
-            'SELECT channel_id, title, description FROM chan_prog ORDER BY channel_id')
+            'SELECT provider_channel_id, title, description FROM chan_prog ORDER BY provider_channel_id')
         ).fetchall()
         self.assertEqual([r[2] for r in rows],
                          ['Wembley hosts Liverpool in the cup final.',
@@ -365,7 +365,7 @@ class ChunkedRebuildTests(unittest.TestCase):
         now = datetime.utcnow()
         for i in range(7):
             db.session.add(EPGEntry(
-                channel_id=self.ch.id, title=f'Program {i}', sub_title=None,
+                provider_channel_id=self.ch.provider_channel_id, title=f'Program {i}', sub_title=None,
                 description=f'Description of program {i}',
                 start_time=now + timedelta(hours=i + 1),
                 stop_time=now + timedelta(hours=i + 2)))
@@ -539,7 +539,7 @@ class MigrationTests(unittest.TestCase):
         acc = make_account()
         self.ch = make_channel(acc, name='Migrated Channel')
         now = datetime.utcnow()
-        db.session.add(EPGEntry(channel_id=self.ch.id, title='Future Program',
+        db.session.add(EPGEntry(provider_channel_id=self.ch.provider_channel_id, title='Future Program',
                                 sub_title=None, start_time=now + timedelta(hours=1),
                                 stop_time=now + timedelta(hours=2)))
         db.session.commit()
@@ -600,11 +600,13 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(M.CURRENT_SCHEMA_VERSION, max(versions))
 
     def _revert_to_the_pre_description_shape(self, conn, cur):
-        """Exactly the tables migrations 21 and 22 used to leave behind."""
+        """The tables migrations 21 and 22 used to leave behind, before the description
+        column. Keyed as the index is now: migration 180 makes the index again whatever it
+        held, and the rebuild these steps share reads today's key (dev/changelog/2039)."""
         cur.execute('DROP TABLE IF EXISTS chan_prog_fts')
         cur.execute('DROP TABLE IF EXISTS chan_prog')
         cur.execute('CREATE TABLE chan_prog (id INTEGER PRIMARY KEY, '
-                    'channel_id INTEGER NOT NULL, title TEXT, sub_title TEXT)')
+                    'provider_channel_id INTEGER NOT NULL, title TEXT, sub_title TEXT)')
         cur.execute("CREATE VIRTUAL TABLE chan_prog_fts USING fts5(title, sub_title, "
                     "content='chan_prog', content_rowid='id', tokenize='trigram')")
         conn.commit()
@@ -612,7 +614,7 @@ class MigrationTests(unittest.TestCase):
     def test_m023_widens_an_existing_index_to_carry_descriptions(self):
         """The upgrade path that matters: a database already at 22 has a two-column chan_prog
         and a two-column virtual table, and an FTS5 column set cannot be ALTERed."""
-        db.session.add(EPGEntry(channel_id=self.ch.id, title='Live Sport', sub_title=None,
+        db.session.add(EPGEntry(provider_channel_id=self.ch.provider_channel_id, title='Live Sport', sub_title=None,
                                 description='Wembley hosts the final.',
                                 start_time=datetime.utcnow() + timedelta(hours=1),
                                 stop_time=datetime.utcnow() + timedelta(hours=2)))
@@ -630,10 +632,10 @@ class MigrationTests(unittest.TestCase):
             'PRAGMA table_info(chan_prog_fts)')).fetchall()]
         self.assertIn('description', cols)
         hits = db.session.execute(text(
-            'SELECT cp.channel_id FROM chan_prog_fts JOIN chan_prog cp '
+            'SELECT cp.provider_channel_id FROM chan_prog_fts JOIN chan_prog cp '
             'ON cp.id = chan_prog_fts.rowid WHERE chan_prog_fts MATCH :m'),
             {'m': SI.fts_match_term('wembley')}).fetchall()
-        self.assertEqual([r[0] for r in hits], [self.ch.id],
+        self.assertEqual([r[0] for r in hits], [self.ch.provider_channel_id],
                          'm023 must leave the index actually answering description searches')
         state = SearchIndexState.query.filter_by(name=SI.SEARCH_INDEX_PROGRAMS).one()
         self.assertEqual(state.status, SI.STATUS_OK)

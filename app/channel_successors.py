@@ -306,6 +306,7 @@ def _move_memberships(old, new, result):
     # The fold writes a row's provider channel in SQL: read both rows' again.
     db.session.expire(new, ['provider_channel_id', 'group_memberships'])
     db.session.expire(old, ['provider_channel_id', 'group_memberships'])
+    old_pc = old.provider_channel_id
     if new_stream is not None and new_stream == old.provider_channel_id:
         # The same channel under a new row (a provider that renumbered its playlist): the
         # groups already hold it and nothing moves. Each is named, so its timeline says the
@@ -367,7 +368,9 @@ def _move_memberships(old, new, result):
     for gid in group_ids:
         group = db.session.get(ChannelGroup, gid)
         db.session.expire(group, ['memberships'])
-        if group.guide_listings_channel_id == old.id:
+        # The pin names a provider channel: the old row's, while the membership was its.
+        if (group.guide_listings_provider_channel_id is not None
+                and group.guide_listings_provider_channel_id == old_pc):
             set_guide_listings_member(group, new, reason='replaced')
     after = _recording_enabled_counts(group_ids)
     emptied = [gid for gid in group_ids if before.get(gid, 0) and not after.get(gid, 0)]
@@ -442,20 +445,31 @@ def _carry_guide(old, new, result):
 def _carry_epg(old, new, cfg, result):
     """EPG keys and the source override (section 8.2), each only into a source the new
     channel's account reads and where the new channel has no answer of its own. An ignored key
-    names the old row's own provider id and means nothing on another row, so it stays."""
-    from .database import EpgChannelKey, EpgSource
+    names the old row's own provider id and means nothing on another row, so it stays.
+
+    The answers are the provider channel's (dev/changelog/2039), so they move only when the
+    replaced row was its stream's one row: while another account carries the stream, what a
+    person said about its guide stays with the stream."""
+    from .database import EpgChannelKey, EpgSource, ProviderChannel
     from .epg_sources import (case_sensitive_matching, refreshing_source_names,
                               reject_name_match, set_channel_key, set_source_override,
                               subscriptions_for)
+    old_pc, new_pc = _guide_channel(old), _guide_channel(new)
+    if old_pc is None or new_pc is None or old_pc == new_pc or _other_rows(old):
+        return None
     keys = EpgChannelKey.query.filter(
-        EpgChannelKey.channel_id == old.id,
+        EpgChannelKey.provider_channel_id == old_pc,
         EpgChannelKey.status.in_([EPG_KEY_ACCEPTED, EPG_KEY_REJECTED])).all()
-    override_id = old.epg_source_override_id
+    overrides = dict(db.session.query(
+        ProviderChannel.id, ProviderChannel.epg_source_override_id).filter(
+        ProviderChannel.id.in_([old_pc, new_pc])))
+    override_id = overrides.get(old_pc)
     if not keys and override_id is None:
         return None
     reads = set(subscriptions_for([new.account_id]).get(new.account_id, []))
     case_sensitive = case_sensitive_matching(cfg)
-    have = {k.source_id for k in EpgChannelKey.query.filter_by(channel_id=new.id).all()}
+    have = {k.source_id for k in EpgChannelKey.query.filter(
+        EpgChannelKey.provider_channel_id == new_pc).all()}
     states = []
     for key in keys:
         source = db.session.get(EpgSource, key.source_id)
@@ -476,7 +490,7 @@ def _carry_epg(old, new, cfg, result):
         result['epg_touched'] = True
         states.append(CARRIED)
     if override_id is not None and override_id in reads:
-        if new.epg_source_override_id is not None:
+        if overrides.get(new_pc) is not None:
             states.append(KEPT_OWN)
         elif refreshing_source_names([new.account_id], [override_id]):
             states.append(WAITING)
@@ -492,6 +506,20 @@ def _carry_epg(old, new, cfg, result):
         if state in states:
             return state
     return None
+
+
+def _guide_channel(channel):
+    """The provider channel a row's guide answers belong to, asked of the table: the fold's
+    recompute writes the column in SQL."""
+    return db.session.query(Channel.provider_channel_id).filter(
+        Channel.id == channel.id).scalar()
+
+
+def _other_rows(channel) -> bool:
+    """Whether another row carries this row's stream."""
+    pc = _guide_channel(channel)
+    return pc is not None and db.session.query(Channel.id).filter(
+        Channel.provider_channel_id == pc, Channel.id != channel.id).first() is not None
 
 
 def _move_scheduled(old, new, cfg, *, plain, moved_groups, result):
@@ -626,7 +654,7 @@ def replace(old, new, options, surface, *, cfg, link=None, health=None):
 
     if CARRY_EPG in options:
         record(CARRY_EPG, _carry_epg(old, new, cfg, result))
-    elif old.epg_source_override_id is not None:
+    elif carry_facts([old.id])[old.id]['epg']:
         record(CARRY_EPG, NOT_ASKED)
 
     if CARRY_PIP in options:
@@ -1098,15 +1126,28 @@ def carry_facts(channel_ids) -> dict:
     channels at once: {channel id: {'epg': bool, 'scheduled': int, 'pip': bool}}. A fixed
     number of queries per 400 channels, never one per row (CLAUDE.md, no hidden I/O in
     per-row loops)."""
-    from .database import EpgChannelKey, PipChannel
+    from .database import EpgChannelKey, PipChannel, ProviderChannel
     from .pip_channels import PIP_SOURCE_CHANNEL, ROLES
+    from .provider_channels import of_rows
     ids = sorted(set(channel_ids))
     facts = {cid: {'epg': False, 'scheduled': 0, 'pip': False} for cid in ids}
     for chunk in chunked(ids, 400):
-        for (cid,) in (db.session.query(EpgChannelKey.channel_id).distinct()
-                       .filter(EpgChannelKey.channel_id.in_(chunk),
-                               EpgChannelKey.status.in_([EPG_KEY_ACCEPTED, EPG_KEY_REJECTED]))):
-            facts[cid]['epg'] = True
+        # A guide answer is the provider channel's and is carried only from a stream's one
+        # row (_carry_epg()), so that is what the preview offers.
+        pcs = of_rows(chunk)
+        streams = sorted(set(pcs.values()))
+        rows_of = dict(db.session.query(Channel.provider_channel_id, db.func.count(Channel.id))
+                       .filter(Channel.provider_channel_id.in_(streams))
+                       .group_by(Channel.provider_channel_id)) if streams else {}
+        answered = {pc for (pc,) in db.session.query(EpgChannelKey.provider_channel_id).distinct()
+                    .filter(EpgChannelKey.provider_channel_id.in_(streams),
+                            EpgChannelKey.status.in_([EPG_KEY_ACCEPTED, EPG_KEY_REJECTED]))}
+        answered |= {pc for (pc,) in db.session.query(ProviderChannel.id).filter(
+            ProviderChannel.id.in_(streams),
+            ProviderChannel.epg_source_override_id.isnot(None))}
+        for cid, pc in pcs.items():
+            if pc in answered and rows_of.get(pc, 0) == 1:
+                facts[cid]['epg'] = True
         for cid, n in (db.session.query(Recording.channel_id, db.func.count(Recording.id))
                        .filter(Recording.channel_id.in_(chunk),
                                Recording.status == REC_STATUS_SCHEDULED,
@@ -1149,8 +1190,7 @@ def carry_preview(old, new, facts) -> list:
     piece(CARRY_PACE, old.pace_realtime is not None, new.pace_realtime is not None)
     piece(CARRY_TEST_SWITCH, bool(old.test_enabled) and not new.test_enabled, False)
     piece(CARRY_HIDE, old.hidden_override is not None, new.hidden_override is not None)
-    piece(CARRY_EPG, of.get('epg') or old.epg_source_override_id is not None,
-          nf.get('epg') or new.epg_source_override_id is not None)
+    piece(CARRY_EPG, of.get('epg'), nf.get('epg'))
     piece(CARRY_PIP, of.get('pip'), False)
     n = of.get('scheduled', 0)
     piece(CARRY_SCHEDULED, n > 0, False, counted(n, 'scheduled recording'))

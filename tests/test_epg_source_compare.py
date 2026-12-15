@@ -29,6 +29,7 @@ from datetime import datetime, timedelta
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import db  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 from app.accounts import import_source  # noqa: E402
 from app.database import EPGEntry, EpgAlternateEntry, EpgSource  # noqa: E402
 from app.epg_sources import (CMP_DESCRIPTIONS, CMP_IDENTICAL, CMP_MOSTLY,  # noqa: E402
@@ -405,9 +406,9 @@ class ComparePageTests(_Fixture):
 
     def test_differences_only_leaves_out_a_channel_listed_twice(self):
         now = datetime.utcnow().replace(second=0, microsecond=0)
-        first = EPGEntry.query.filter_by(channel_id=self.both.id).order_by(
+        first = EPGEntry.query.filter_by(provider_channel_id=pc(self.both)).order_by(
             EPGEntry.start_time).first()
-        db.session.add(EPGEntry(channel_id=self.both.id, source_id=self.src.id,
+        db.session.add(EPGEntry(provider_channel_id=pc(self.both), source_id=self.src.id,
                                 title='Doubled Copy', start_time=first.start_time,
                                 stop_time=first.stop_time))
         db.session.commit()
@@ -458,7 +459,7 @@ class ComparePageTests(_Fixture):
         db.session.add(stranger)
         db.session.flush()
         now = datetime.utcnow()
-        db.session.add(EpgAlternateEntry(source_id=stranger.id, channel_id=self.both.id,
+        db.session.add(EpgAlternateEntry(source_id=stranger.id, provider_channel_id=pc(self.both),
                                          title='Stray', start_time=now,
                                          stop_time=now + timedelta(hours=1)))
         db.session.commit()

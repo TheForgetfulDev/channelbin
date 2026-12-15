@@ -738,12 +738,29 @@ def _members_committed_in_window(members, start_utc, stop_utc, exclude_recording
             if ch.account_id in seats.accounts and not seats.free_for(ch.account_id, ch.id)}
 
 
-def _listing_of(source):
+def _listing_channel_id(entry, prefer_id=None):
+    """The channel row a guide listing stands on. A listing is its provider channel's
+    (dev/changelog/2039), so that is `prefer_id` when that row carries the stream (the row
+    the person recorded from), else the channel's lead carrier; None when no account
+    carries it. At most two queries."""
+    from ..provider_channels import lead_rows, of_rows
+    if not isinstance(entry, EPGEntry):
+        # An event channel's stand-in listing names the row it was read from.
+        return entry.channel_id
+    if prefer_id is not None and of_rows([prefer_id]).get(prefer_id) == entry.provider_channel_id:
+        return prefer_id
+    shown = lead_rows([entry.provider_channel_id]).get(entry.provider_channel_id)
+    return shown.id if shown is not None else None
+
+
+def _listing_of(source, channel_id=None):
     """The listing a recording is (or will be) made from, in the shape recorder.game_members()
-    reads: `source` is the guide entry at schedule time, or the recording itself at an edit."""
+    reads: `source` is the guide entry at schedule time, or the recording itself at an edit.
+    `channel_id` is the row the entry stands on when the caller already has it (a plan over
+    many showings loads them in one batch)."""
     if isinstance(source, Recording):
         return source
-    return SimpleNamespace(source_channel_id=source.channel_id,
+    return SimpleNamespace(source_channel_id=channel_id or _listing_channel_id(source),
                            program_start_time=source.start_time, program_title=source.title)
 
 
@@ -1988,9 +2005,9 @@ def recording_detail(recording_id):
     # still exists, else the recording name (template-rendered, so may carry
     # date/channel noise - the search box on the other end is editable).
     airing_query = rec.program_title
-    if not airing_query and rec.channel_id and rec.program_start_time:
-        entry = EPGEntry.query.filter_by(
-            channel_id=rec.channel_id, start_time=rec.program_start_time).first()
+    if not airing_query and rec.program_start_time:
+        from ..recording_metadata import find_program_entry
+        entry = find_program_entry(rec)
         if entry:
             airing_query = entry.title
     airing_query = airing_query or rec.name
@@ -3147,7 +3164,7 @@ def _create_scheduled_recording(cfg, *, name, url, start_utc, stop_utc, channel_
     metadata_description = metadata_category = metadata_rating = None
     source_channel_id = None
     if entry is not None:
-        source_channel_id = entry.channel_id
+        source_channel_id = _listing_channel_id(entry, channel_id)
         program_start_time = entry.start_time
         program_stop_time = entry.stop_time
         program_title = entry.title
@@ -3494,8 +3511,11 @@ def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True):
     now = datetime.utcnow()
     epg_ids = [epg_id for epg_id, _ in items]
     entries = {e.id: e for e in EPGEntry.query.filter(EPGEntry.id.in_(epg_ids)).all()}
-    channels = {c.id: c for c in Channel.query.filter(
-        Channel.id.in_({e.channel_id for e in entries.values()})).all()}
+    # {provider channel id: the row its listings stand on}: a showing is its provider
+    # channel's, scheduled on the lead carrier, and the carrier is chosen again at the start
+    # (dev/changelog/2039, 2033).
+    from ..provider_channels import lead_rows
+    channels = lead_rows({e.provider_channel_id for e in entries.values()})
     recordings = _recordings_for(list(entries.values()), channels) if skip_overlapped else {}
     group_ids = {g for _, g in items if g is not None}
     groups = ({g.id: g for g in ChannelGroup.query.filter(ChannelGroup.id.in_(group_ids)).all()}
@@ -3516,7 +3536,7 @@ def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True):
             continue
         seen.add(epg_id)
         entry = entries.get(epg_id)
-        ch = channels.get(entry.channel_id) if entry is not None else None
+        ch = channels.get(entry.provider_channel_id) if entry is not None else None
         if entry is None or ch is None:
             plan['reason'] = 'This showing is no longer in the guide data.'
             continue
@@ -3554,7 +3574,7 @@ def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True):
             # earlier picks, so a multi-account group rolls onto an account with room.
             resolved, _reason = _resolve_group_member(
                 group, ch.id, start, stop, streak_threshold, pending=pending,
-                listing=_listing_of(entry))
+                listing=_listing_of(entry, ch.id))
             if resolved is None:
                 group = None
                 plan['group_id'] = None
@@ -3625,7 +3645,7 @@ def _plan_event_schedule(channel_id, title, start, stop, profile_choice, cfg):
     if ch is None:
         plan['reason'] = 'The event channel is no longer in your channels.'
         return plan
-    entry = SimpleNamespace(channel_id=ch.id, start_time=start, stop_time=stop, title=title,
+    entry = SimpleNamespace(channel_id=ch.id, provider_channel_id=ch.provider_channel_id, start_time=start, stop_time=stop, title=title,  # provider-channel-write-ok: a stand-in listing in memory, never a row
                             sub_title=None, description=None, category=None, rating=None)
     plan.update(title=title, sub_title='', channel_name=ch.name, program_start=_iso_utc(start),
                 program_stop=_iso_utc(stop))

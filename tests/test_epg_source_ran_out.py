@@ -21,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import db  # noqa: E402
+from tests.support.guide import first_source, override, pc  # noqa: E402
 from app.accounts import import_source, refresh_source  # noqa: E402
 from app.database import (Alert, Channel, ChannelEvent, EPGEntry, EpgAlternateEntry,  # noqa: E402
                           EpgSource, EpgSourceChannel, CHANNEL_EPG_SOURCE_CHANGED,
@@ -169,8 +170,8 @@ class RanOutTests(_RanOut):
         self._days_pass(self.src)
         self._failed_refresh(self.src)
         ch = db.session.get(Channel, self.banner.id)
-        self.assertEqual(ch.epg_source_id, self.ext.id)
-        self.assertEqual(ch.epg_source_override_id, self.src.id, 'the override is the user\'s')
+        self.assertEqual(first_source(ch), self.ext.id)
+        self.assertEqual(override(ch), self.src.id, 'the override is the user\'s')
         import_source(db.session.get(EpgSource, self.src.id),
                       _xmltv(_schedule('both.test', REAL) + _schedule('banner.test', REAL)
                              + _schedule('src.test', REAL)), epg_days=3, cfg=CFG)
@@ -195,7 +196,7 @@ class RanOutTests(_RanOut):
         self.assertEqual(self._winner(self.both), self.src.id, 'the first run moved nothing')
         ran_out = retire_expired_listings(self.src.id, False)
         self.assertEqual(self._winner(self.both), self.ext.id)
-        self.assertIn(self.both.id, ran_out.channel_ids)
+        self.assertIn(pc(self.both), ran_out.channel_ids)
 
     def test_a_healthy_source_whose_file_ends_early_is_left_alone(self):
         """Retiring runs only where a refresh kept the previous listings: a good import

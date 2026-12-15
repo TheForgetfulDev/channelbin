@@ -60,10 +60,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy import and_, case, delete, func, null, or_, not_, select, update
+from sqlalchemy.orm import aliased
 
 from . import admission, db, duplicate_streams
 from .database import (Account, Channel, ChannelEvent, ChannelGroupMember, ChannelHideRule,
                        EPGEntry, EpgAlternateEntry, EpgChannelStretch, CHANNEL_HIDE_OVERRIDE_CHANGED, HIDE_TARGETS,
+                       ProviderChannel,
                        HIDE_TARGET_CATEGORY_EXACT, HIDE_TARGET_CATEGORY_GLOB,
                        HIDE_TARGET_NAME_GLOB)
 from .db_utils import retry_on_locked
@@ -407,7 +409,8 @@ def refresh_hidden_channel_counts(account_ids=None) -> None:
 
 
 def purge_hidden_epg(scope_terms=()) -> int:
-    """Delete the EPG entries of channels that are hidden right now. Returns the row count.
+    """Delete the EPG entries of the provider channels that have no visible row right now.
+    Returns the row count.
 
     Runs inside `recompute()`'s own statement pair rather than as a hook of its own, and that
     placement is the point: a channel can transition to hidden through four different doors
@@ -429,22 +432,34 @@ def purge_hidden_epg(scope_terms=()) -> int:
     for that account is what refills the guide. That gap is disclosed rather than papered
     over: `hide_state()` carries the sentence and the channel page renders it.
     """
-    hidden_ids = select(Channel.id).where(Channel.hidden.is_(True))
+    # A guide is its provider channel's (dev/changelog/2039), so it goes only when no row
+    # of the stream is visible any more: hiding one account's copy of a channel another
+    # account still shows deletes nothing. A channel that keeps a visible row keeps its
+    # guide as it is; the hidden row stops bringing its sources and its id at the next
+    # import of any source the channel reads.
+    shown = aliased(Channel)
+    dark = select(Channel.provider_channel_id).where(
+        Channel.hidden.is_(True), Channel.provider_channel_id.isnot(None),
+        ~select(shown.id).where(shown.provider_channel_id == Channel.provider_channel_id,
+                                shown.hidden.is_(False)).exists())
     if scope_terms:
-        hidden_ids = hidden_ids.where(*scope_terms)
+        dark = dark.where(*scope_terms)
     result = db.session.execute(
-        delete(EPGEntry).where(EPGEntry.channel_id.in_(hidden_ids))
+        delete(EPGEntry).where(EPGEntry.provider_channel_id.in_(dark))
         .execution_options(synchronize_session=False))
-    # Both tables, and the derived pointer with them: a hidden channel has no guide from any
-    # source (DESIGN-epg-sources.md §11). The next import re-resolves it once un-hidden.
+    # Both tables, and the derived pointer with them: a channel with no visible row has no
+    # guide from any source (DESIGN-epg-sources.md §11). The next import re-resolves it once
+    # a row is shown again. A person's keys and override are theirs and stay.
     db.session.execute(
-        delete(EpgAlternateEntry).where(EpgAlternateEntry.channel_id.in_(hidden_ids))
-        .execution_options(synchronize_session=False))
-    db.session.execute(
-        delete(EpgChannelStretch).where(EpgChannelStretch.channel_id.in_(hidden_ids))
+        delete(EpgAlternateEntry).where(EpgAlternateEntry.provider_channel_id.in_(dark))
         .execution_options(synchronize_session=False))
     db.session.execute(
-        update(Channel).where(Channel.id.in_(hidden_ids), Channel.epg_source_id.isnot(None))
+        delete(EpgChannelStretch).where(EpgChannelStretch.provider_channel_id.in_(dark))
+        .execution_options(synchronize_session=False))
+    db.session.execute(
+        # provider-channel-write-ok: the guide's derived first source, cleared with its listings
+        update(ProviderChannel).where(ProviderChannel.id.in_(dark),
+                                      ProviderChannel.epg_source_id.isnot(None))
         .values(epg_source_id=None).execution_options(synchronize_session=False))
     return result.rowcount or 0
 

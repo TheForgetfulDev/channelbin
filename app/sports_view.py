@@ -2486,7 +2486,7 @@ def event_record_check(event_id, channel_id):
     if ep.named.channel_id != channel_id:
         return None, (f'The event channel naming this {one} changed since the dialog opened. Close it and press '
                       'Record again.')
-    return SimpleNamespace(channel_id=channel_id, start_time=ep.start, stop_time=ep.stop, title=pick.game.title,
+    return SimpleNamespace(channel_id=channel_id, provider_channel_id=None, start_time=ep.start, stop_time=ep.stop, title=pick.game.title,  # provider-channel-write-ok: a stand-in listing in memory, never a row
                            sub_title=None, description=None, category=None, rating=None,
                            sports_event_tsdb_id=event.tsdb_id, start_from=ep.source), None
 
@@ -2502,7 +2502,7 @@ def record_reason(event_id, entry, group_id):
         return None
     pick = found.pick
     if pick.kind == ar.PICK_EVENT:
-        return found.why if pick.event.named.channel_id == entry.channel_id else None
+        return found.why if pick.event.named.channel_id == getattr(entry, 'channel_id', None) else None
     if pick.kind not in (ar.PICK_LIVE, ar.PICK_REPLAY):
         return None
     used = next((s for s in pick.program.showings
@@ -2518,11 +2518,16 @@ def record_mark(event_id, entry):
     """TheSportsDB's id for the game when `entry` is a listing the matcher found for it and nobody
     marked wrong, else None: what Recording.sports_record_tsdb_id holds for a league page's Record
     on a listing (dev/changelog/1630). One query. The page's event id is never taken on trust."""
-    from .database import SPORTS_MATCH_KIND_GUIDE, SportsMatch
+    from .database import SPORTS_MATCH_KIND_GUIDE, Channel, SportsMatch
+    if entry.provider_channel_id is None:
+        return None
+    # A listing is its provider channel's and its match sits on one row of that stream
+    # (dev/changelog/2039).
     row = (db.session.query(SportsEvent.tsdb_id)
            .join(SportsMatch, SportsMatch.event_id == SportsEvent.id)
+           .join(Channel, Channel.id == SportsMatch.channel_id)
            .filter(SportsEvent.id == event_id, SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
-                   SportsMatch.channel_id == entry.channel_id, SportsMatch.program_start_time == entry.start_time,
+                   Channel.provider_channel_id == entry.provider_channel_id, SportsMatch.program_start_time == entry.start_time,
                    SportsMatch.rejected_at.is_(None)).first())
     return row[0] if row is not None else None
 

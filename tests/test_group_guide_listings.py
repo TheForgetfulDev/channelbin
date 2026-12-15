@@ -170,8 +170,8 @@ class GuideListingsRouteTests(_GroupFixture):
         self.assertTrue(body['moved'])
         self.assertEqual(body['channel_id'], self.long.id)
         db.session.expire_all()
-        self.assertEqual(db.session.get(ChannelGroup, self.gid).guide_listings_channel_id,
-                         self.long.id)
+        self.assertEqual(db.session.get(ChannelGroup, self.gid).guide_listings_provider_channel_id,
+                         _stream_of(self.long))
         events = self._events()
         self.assertEqual(len(events), 1)
         self.assertIn('Long Feed', events[0].detail)
@@ -188,7 +188,7 @@ class GuideListingsRouteTests(_GroupFixture):
         r = self._pin(None)
         self.assertTrue(r.get_json()['moved'])
         db.session.expire_all()
-        self.assertIsNone(db.session.get(ChannelGroup, self.gid).guide_listings_channel_id)
+        self.assertIsNone(db.session.get(ChannelGroup, self.gid).guide_listings_provider_channel_id)
         self.assertEqual(len(self._events()), 2)
 
     def test_bad_input_is_refused(self):
@@ -209,7 +209,7 @@ class GuideListingsRouteTests(_GroupFixture):
                              content_type='application/json')
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         db.session.expire_all()
-        self.assertIsNone(db.session.get(ChannelGroup, self.gid).guide_listings_channel_id)
+        self.assertIsNone(db.session.get(ChannelGroup, self.gid).guide_listings_provider_channel_id)
         last = self._events()[-1]
         self.assertEqual(json.loads(last.extra_data)['reason'], 'removed')
         self.assertIn('Long Feed', last.detail)
@@ -224,8 +224,8 @@ class GuideListingsRouteTests(_GroupFixture):
                          data=json.dumps({'channel_ids': [third.id]}),
                          content_type='application/json')
         db.session.expire_all()
-        self.assertEqual(db.session.get(ChannelGroup, self.gid).guide_listings_channel_id,
-                         self.long.id)
+        self.assertEqual(db.session.get(ChannelGroup, self.gid).guide_listings_provider_channel_id,
+                         _stream_of(self.long))
 
 
 class GuideListingsPinOnChannelDeleteTests(_GroupFixture):
@@ -235,7 +235,7 @@ class GuideListingsPinOnChannelDeleteTests(_GroupFixture):
 
     def _assert_cleared_with_reason(self):
         db.session.expire_all()
-        self.assertIsNone(db.session.get(ChannelGroup, self.gid).guide_listings_channel_id)
+        self.assertIsNone(db.session.get(ChannelGroup, self.gid).guide_listings_provider_channel_id)
         last = self._events()[-1]
         self.assertEqual(json.loads(last.extra_data)['reason'], 'channel_deleted')
         self.assertIn('"Long Feed" was deleted', last.detail)

@@ -287,10 +287,13 @@ class AcceptMovesMembershipsTests(_Base):
         old = self.old_channel()
         new = self.new_channel()
         group = seed.make_group(name='Sports', members=[old])
-        group.guide_listings_channel_id = old.id
+        # The pin names a provider channel (dev/changelog/2039).
+        group.guide_listings_provider_channel_id = seed.stream_of(old)
         db.session.commit()
         self.accept(old, new)
-        self.assertEqual(db.session.get(ChannelGroup, group.id).guide_listings_channel_id, new.id)
+        self.assertEqual(
+            db.session.get(ChannelGroup, group.id).guide_listings_provider_channel_id,
+            seed.stream_of(new))
 
     def test_a_running_recording_is_never_touched_and_a_plain_scheduled_one_moves(self):
         old = self.old_channel()

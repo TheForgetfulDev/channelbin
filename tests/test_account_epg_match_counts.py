@@ -31,6 +31,7 @@ from sqlalchemy import event  # noqa: E402
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 from app import db  # noqa: E402
 from app.database import Channel  # noqa: E402
 
@@ -62,7 +63,7 @@ def _seed_account_with_channels(n_channels):
     for _ in range(n_channels):
         ch = seed.make_channel(acc)
         db.session.add(seed.EPGEntry(
-            channel_id=ch.id, title='Show',
+            provider_channel_id=pc(ch), title='Show',
             start_time=base, stop_time=base + timedelta(hours=1)))
     db.session.commit()
     return acc
@@ -110,7 +111,7 @@ class AccountEpgMatchCountsTests(unittest.TestCase):
             for _ in range(2):
                 ch = seed.make_channel(acc)
                 db.session.add(seed.EPGEntry(
-                    channel_id=ch.id, title='Show',
+                    provider_channel_id=pc(ch), title='Show',
                     start_time=base, stop_time=base + timedelta(hours=1)))
             # 1 id set, no programs -> "Listings not found"
             seed.make_channel(acc)

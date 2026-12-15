@@ -257,7 +257,7 @@ class GroupRecordingTests(_Regional):
         elsewhere, here = self.channel(100), self.channel(50)
         group = make_group('CBS Stations', members=[elsewhere, here])
         self.shows(self.event, here)
-        entry = EPGEntry.query.filter_by(channel_id=here.id).one()
+        entry = EPGEntry.query.filter_by(provider_channel_id=here.provider_channel_id).one()
         with mock.patch('app.routes.recordings.schedule_recording'):
             rec = rec_routes._create_scheduled_recording(
                 load_config(), name='game', url='http://example.test/live/1', start_utc=self.now + timedelta(hours=1),
@@ -274,7 +274,7 @@ class ScheduledStampTests(_Regional):
     def stamp(self, group, supplied, listing):
         from app.database import EPGEntry
         from app.routes import recordings as rec_routes
-        entry = EPGEntry.query.filter_by(channel_id=listing.id).one() if listing is not None else None
+        entry = EPGEntry.query.filter_by(provider_channel_id=listing.provider_channel_id).one() if listing is not None else None
         return rec_routes._resolve_group_member(
             group, supplied.id, self.now + timedelta(hours=1), self.now + timedelta(hours=4), 3,
             listing=rec_routes._listing_of(entry) if entry is not None else None)
@@ -358,7 +358,7 @@ class ScheduledStampTests(_Regional):
         group = make_group('CBS Stations', members=[elsewhere, here])
         self.shows(self.other, elsewhere)
         self.shows(self.event, here)
-        entry = EPGEntry.query.filter_by(channel_id=here.id).one()
+        entry = EPGEntry.query.filter_by(provider_channel_id=here.provider_channel_id).one()
         start, stop = self.now + timedelta(hours=1), self.now + timedelta(hours=4)
         with mock.patch('app.routes.recordings.schedule_recording'):
             resp = self.t.client.post('/recordings/new-json', data={

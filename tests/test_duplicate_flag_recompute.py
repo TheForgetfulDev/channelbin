@@ -211,11 +211,15 @@ class RecomputeStatementShapeTests(_Base):
         # Everything after the fold's own write is the provider channels being settled
         # against it (app/provider_channels.py), whose own statement count is pinned in
         # tests/test_provider_channels.py.
-        self.assertTrue(all('provider_channel' in s for s in c.statements[3:]), c.statements)
+        # ... and the guide's hook asking the backfill ledger whether it may run, then for
+        # a guided provider channel nobody carries (epg_sources.provider_channels_changed()).
+        self.assertTrue(all('provider_channel' in s or 'migration_backfills' in s
+                            or 'sqlite_master' in s for s in c.statements[3:]), c.statements)
         first = len(c.statements)
         with IOCounter(all_engines()) as again:
             _recompute_duplicate_stream_urls()
-        self.assertLessEqual(again.queries, 10, again.statements)
+        # Ten of the fold and the provider channels, two of the guide's hook.
+        self.assertLessEqual(again.queries, 12, again.statements)
         self.assertLess(again.queries, first)
 
     def test_recompute_leaves_nothing_dirty_in_the_session(self):

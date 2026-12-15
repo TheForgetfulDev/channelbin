@@ -5,7 +5,7 @@
 
 {#  Guide source comparison (DESIGN-epg-sources.md §4, §12; dev/changelog/1108).
 
-    One channel's guide beside what each other source its account reads says about it,
+    One channel's guide beside what each other source read by an account that carries it says,
     from now on. Read-only: which source wins is decided on the channel page (Use this
     source) and the account page (the priority order), never here. Every verdict carries the
     counts it was judged on, and the rows below it are the evidence. #}
@@ -48,8 +48,8 @@
 {% set head_extra %}<span class="sub">{{ channel.name }}</span>{% endset %}
 {% call m.page_head('Compare guide sources', extra=head_extra, back=(url_for('channels.channel_detail', channel_id=channel.id), channel.name)) %}
   {% call page_about('Compare guide sources') %}
-    What each guide this channel's account reads lists for it, from now on, lined up by start
-    time. Two listings are the same program when they start within five minutes of each other
+    What each guide read by an account that carries this channel lists for it, from now on,
+    lined up by start time. Two listings are the same program when they start within five minutes of each other
     and their titles match, or name one program two ways: one guide's episode title is the
     other's title, one title holds every word of the other, or the same title is spelled
     differently. A listing that is only the channel's own name is not counted as a program.
@@ -65,7 +65,7 @@
 {% elif not sources %}
 <div class="empty-state">
   <p>Only {{ active_source.name }} has listings for this channel.</p>
-  <p class="text-muted">A comparison needs a second guide the account reads that lists it too. Guides are added on the account page.</p>
+  <p class="text-muted">A comparison needs a second guide that lists it too, read by an account that carries this channel. Guides are added on the account page.</p>
 </div>
 {% else %}
 <div class="card">

@@ -42,6 +42,7 @@ from app.epg_sources import delete_sources_for_account, delete_url_source, stop_
 from app.sports_match import Listed, SourceGames, name_games, source_games  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry, make_epg_source  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 
 NOW = datetime(2099, 11, 8, 12, 0)
 KICKOFF = datetime(2099, 11, 8, 18, 0)
@@ -101,7 +102,7 @@ class GamesCase(unittest.TestCase):
         title, sub = 'PFL Football', f'{self.teams[event.away_team_id]} at {self.teams[event.home_team_id]}'
         start = start or event.start_at
         if alternate:
-            db.session.add(EpgAlternateEntry(source_id=source.id, channel_id=channel.id, title=title,
+            db.session.add(EpgAlternateEntry(source_id=source.id, provider_channel_id=pc(channel), title=title,
                                              sub_title=sub, start_time=start,
                                              stop_time=start + timedelta(hours=3)))
             db.session.flush()

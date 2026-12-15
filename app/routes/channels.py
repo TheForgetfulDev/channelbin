@@ -11,15 +11,14 @@ from werkzeug.datastructures import MultiDict
 
 from .. import db
 from ..database import (
-    Account, Channel, ChannelGroup, ChannelGroupMember, EPGEntry, EpgAlternateEntry,
-    EpgChannelKey, EpgChannelStretch, EpgSourceAgreement, Recording,
+    Account, Channel, ChannelGroup, ChannelGroupMember, EPGEntry, Recording,
     ChannelTest, ChannelEvent, ChannelHealthExclusion, OnDemandTestJob, Tag,
     RecordingProfile, HealthCheckProfile, SportsMatch, detach_channel_references,
     CHANNEL_REMOVED_FROM_GUIDE,
     CHANNEL_NEEDING_STATUSES, REC_STATUS_SCHEDULED,
 )
 from ..accounts import (
-    duplicate_groups_within, lifecycle_states_for_channels,
+    account_listing_count, duplicate_groups_within, lifecycle_states_for_channels,
     NORM_DISABLED, resolve_normalization_mode, url_is_normalizable,
     missing_channels_query, next_sync_map,
 )
@@ -1027,7 +1026,10 @@ def channel_detail(channel_id):
     guide_conflicts = [] if channel.in_guide else [
         {'name': c.name, 'account': c.account.name} for c in _guide_conflicts(channel)]
 
-    total_epg_count = EPGEntry.query.filter_by(channel_id=channel_id).count()
+    # The guide is the provider channel's: every account's row of a stream counts the same.
+    total_epg_count = (EPGEntry.query.filter(
+        EPGEntry.provider_channel_id == channel.provider_channel_id).count()
+        if channel.provider_channel_id is not None else 0)
 
     per_page = request.args.get('per_page', '10')
     if per_page not in CHANNEL_HEALTH_PAGE_SIZES:
@@ -1826,11 +1828,14 @@ def _delete_channel_rows(ids, pip_rows) -> int:
         Channel.id.in_(ids), Channel.duplicate_cluster_id.isnot(None))
     siblings = [cid for (cid,) in db.session.query(Channel.id).filter(
         Channel.duplicate_cluster_id.in_(clusters), Channel.id.notin_(ids))]
+    # The guide is the provider channel's (dev/changelog/2039): it goes with the last row
+    # of a stream, asked before the rows go, and a stream another account still carries
+    # keeps its listings, keys and override.
+    from ..epg_sources import forget_provider_channels
+    forget_provider_channels(provider_channels.losing_last_carrier(ids))
     for model in (ChannelTest, ChannelEvent,
                   # A query-level delete skips Channel.health_exclusions' ORM cascade.
                   ChannelHealthExclusion,
-                  EPGEntry, EpgAlternateEntry, EpgChannelKey, EpgSourceAgreement,
-                  EpgChannelStretch,
                   # Channel ids are re-issued, so a match left behind would be inherited by the
                   # next channel to get this id (DESIGN-sports-data.md 9, dev/changelog/1889).
                   SportsMatch):
@@ -1899,8 +1904,7 @@ def _after_channels_deleted(account_ids) -> None:
             if acct is None:
                 continue
             acct.channel_count = Channel.query.filter_by(account_id=acct_id).count()
-            acct.epg_entry_count = EPGEntry.query.join(Channel).filter(
-                Channel.account_id == acct_id).count()
+            acct.epg_entry_count = account_listing_count(acct_id)
         # This delete removes rows outright rather than going through channel_hiding's one
         # recompute, so it is the one other caller of the counter that recompute() would
         # otherwise keep in sync on its own - a deleted hidden channel must leave the count.
@@ -2319,7 +2323,8 @@ def hide_channel(channel_id):
     # Read after the commit, so it sees the purge the recompute just ran rather than the
     # entries that existed a moment ago.
     epg_gap = (not fresh.hidden and bool(keyed_channel_ids([fresh]))
-               and EPGEntry.query.filter_by(channel_id=channel_id).count() == 0)
+               and EPGEntry.query.filter(
+                   EPGEntry.provider_channel_id == fresh.provider_channel_id).count() == 0)
     return jsonify({'success': True, 'moved': moved,
                     'hide': channel_hiding.hide_state(fresh, in_group=in_group,
                                                       epg_gap=epg_gap)})
@@ -2375,13 +2380,15 @@ def hide_channels_bulk():
     # How many of the now-visible ones have no guide data left - hiding deleted it and
     # un-hiding does not fetch it back. One grouped query for the whole batch rather than a
     # count per row, since a selection here is routinely thousands of channels.
-    visible_keyed = sorted(keyed_channel_ids([ch for ch in fresh if not ch.hidden]))
+    visible_keyed = keyed_channel_ids([ch for ch in fresh if not ch.hidden])
     epg_gap = 0
     if visible_keyed:
-        with_entries = {row[0] for piece in chunked(visible_keyed, 500)
-                        for row in db.session.query(EPGEntry.channel_id).filter(
-                            EPGEntry.channel_id.in_(piece)).distinct()}
-        epg_gap = len(visible_keyed) - len(with_entries)
+        # Asked of each row's provider channel, which is what holds the listings.
+        streams = {ch.id: ch.provider_channel_id for ch in fresh if ch.id in visible_keyed}
+        with_entries = {row[0] for piece in chunked(sorted(set(streams.values())), 500)
+                        for row in db.session.query(EPGEntry.provider_channel_id).filter(
+                            EPGEntry.provider_channel_id.in_(piece)).distinct()}
+        epg_gap = sum(1 for pc in streams.values() if pc not in with_entries)
     return jsonify({'success': True, 'requested': len(ids), 'matched': len(found),
                     'hidden': hidden, 'deferred': deferred, 'epg_gap': epg_gap,
                     'missing': len(ids) - len(found)})
@@ -2475,6 +2482,7 @@ def channel_guide_compare(channel_id):
     (DESIGN-epg-sources.md §4, §12; dev/changelog/1108). Read-only. A fixed number of
     queries whatever the listing count: the rows are compared in Python."""
     from ..database import EpgSource
+    from ..epg_sources import first_sources_of
     from ..epg_sources import (ROW_DOUBLED_ACTIVE, ROW_DOUBLED_OTHER, ROW_PLACEHOLDER_ACTIVE,
                                ROW_PLACEHOLDER_OTHER, ROW_SAME, channel_source_comparisons)
     not_judged = (ROW_DOUBLED_ACTIVE, ROW_DOUBLED_OTHER, ROW_PLACEHOLDER_ACTIVE,
@@ -2484,8 +2492,8 @@ def channel_guide_compare(channel_id):
     if channel is None:
         abort(404)
     active, comps = channel_source_comparisons(channel)
-    active_source = (db.session.get(EpgSource, channel.epg_source_id)
-                     if channel.epg_source_id else None)
+    first_source = first_sources_of([channel]).get(channel.id)
+    active_source = db.session.get(EpgSource, first_source) if first_source else None
     pick = request.args.get('source', type=int)
     chosen = next((c for c in comps if c.source.id == pick), comps[0] if comps else None)
     diff_only = request.args.get('diff') == '1'

@@ -114,13 +114,17 @@ class SimSyncCase(unittest.TestCase):
         return Channel.query.filter_by(account_id=account_id).order_by(Channel.id).all()
 
     def entry_count(self, account_id) -> int:
-        return (EPGEntry.query.join(Channel, Channel.id == EPGEntry.channel_id)
-                .filter(Channel.account_id == account_id).count())
+        # A listing is its provider channel's (dev/changelog/2039): counted once, however
+        # many of the account's rows carry the channel.
+        carried = db.session.query(Channel.provider_channel_id).filter(
+            Channel.account_id == account_id, Channel.provider_channel_id.isnot(None))
+        return EPGEntry.query.filter(EPGEntry.provider_channel_id.in_(carried)).count()
 
     def guide_keys(self, account_id) -> set:
-        """{(channel id, start, stop, title)} for every listing the account's channels hold."""
-        return set(db.session.query(EPGEntry.channel_id, EPGEntry.start_time, EPGEntry.stop_time, EPGEntry.title)
-                   .join(Channel, Channel.id == EPGEntry.channel_id)
+        """{(channel id, start, stop, title)} for every listing the account's channels read,
+        each through its provider channel."""
+        return set(db.session.query(Channel.id, EPGEntry.start_time, EPGEntry.stop_time, EPGEntry.title)
+                   .join(EPGEntry, EPGEntry.provider_channel_id == Channel.provider_channel_id)
                    .filter(Channel.account_id == account_id).all())
 
     def assertSameGuide(self, first: tuple, second: tuple):

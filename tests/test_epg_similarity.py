@@ -23,6 +23,7 @@ from app.database import (EPGEntry, EpgAlternateEntry, EpgScan, EpgScanLink,  # 
 from app.epg_sources import CMP_IDENTICAL, CMP_MOSTLY, CMP_SHIFTED  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 
 
 def _hour(n):
@@ -72,7 +73,7 @@ class _Case(unittest.TestCase):
             else:
                 start = _hour(h)
                 db.session.add(EpgAlternateEntry(
-                    channel_id=ch.id, source_id=alt_src.id, title=title, description=desc,
+                    provider_channel_id=pc(ch), source_id=alt_src.id, title=title, description=desc,
                     sub_title=sub, start_time=start, stop_time=start + timedelta(minutes=mins)))
         db.session.commit()
         return ch
@@ -220,7 +221,7 @@ class ClusterTests(_Case):
         for h, title, desc, sub, mins in _rows(DAY, desc=False):
             start = _hour(h)
             db.session.add(EpgAlternateEntry(
-                channel_id=holder.id, source_id=self.src2.id, title=title, description=desc,
+                provider_channel_id=pc(holder), source_id=self.src2.id, title=title, description=desc,
                 sub_title=sub, start_time=start, stop_time=start + timedelta(minutes=mins)))
         db.session.commit()
         r = self.scan()
@@ -235,7 +236,7 @@ class ClusterTests(_Case):
         for h, title, desc, sub, mins in _rows(DAY):
             start = _hour(h)
             db.session.add(EpgAlternateEntry(
-                channel_id=holder.id, source_id=self.src2.id, title=title, description=desc,
+                provider_channel_id=pc(holder), source_id=self.src2.id, title=title, description=desc,
                 sub_title=sub, start_time=start, stop_time=start + timedelta(minutes=mins)))
         db.session.commit()
         r = self.scan()
@@ -256,7 +257,7 @@ class ClusterTests(_Case):
     def test_listings_already_over_are_not_read(self):
         ch = self.station('Old', self.src, 'old.us', _rows(DAY))
         past = _hour(0) - timedelta(hours=30)
-        db.session.add(EPGEntry(channel_id=ch.id, source_id=self.src.id, title='Yesterday',
+        db.session.add(EPGEntry(provider_channel_id=pc(ch), source_id=self.src.id, title='Yesterday',
                                 start_time=past, stop_time=past + timedelta(hours=1)))
         db.session.commit()
         r = self.scan()

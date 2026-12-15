@@ -1261,13 +1261,14 @@ def _arrivals(known) -> list:
         guide.append((guide_row_sort_key(ch), (OUTPUT_ITEM_FEED, of.feed_id_for_channel(pc)),
                       _arrived_as(ch.category_name), SENDER_PROVIDER))
     groups = (db.session.query(ChannelGroup.id, ChannelGroup.name, ChannelGroup.guide_sort_order,
-                               ChannelGroup.guide_listings_channel_id)
+                               ChannelGroup.guide_listings_provider_channel_id)
               .filter(ChannelGroup.in_guide.is_(True)).all())
     new = {g.id for g in groups if (OUTPUT_ITEM_FEED, of.feed_id_for_group(g.id)) not in known}
     members = {}
     if new:
         for group_id, channel_id, category in (
-                db.session.query(ChannelGroupMember.group_id, ChannelGroupMember.channel_id, Channel.category_name)
+                db.session.query(ChannelGroupMember.group_id, ChannelGroupMember.provider_channel_id,
+                                 Channel.category_name)
                 .join(Channel, Channel.id == ChannelGroupMember.channel_id)
                 .filter(ChannelGroupMember.group_id.in_(new))
                 .order_by(ChannelGroupMember.group_id, ChannelGroupMember.position)):
@@ -1277,7 +1278,7 @@ def _arrivals(known) -> list:
         if g.id in new:
             # channel_groups.guide_listings_member(): a pin on a channel that left is ignored.
             listed = members.get(g.id, [])
-            lead = next((c for i, c in listed if i == g.guide_listings_channel_id),
+            lead = next((c for i, c in listed if i == g.guide_listings_provider_channel_id),
                         listed[0][1] if listed else '')
             name = _arrived_as(lead)
         guide.append((guide_row_sort_key(g), (OUTPUT_ITEM_FEED, of.feed_id_for_group(g.id)), name,

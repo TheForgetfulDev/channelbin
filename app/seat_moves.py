@@ -132,24 +132,29 @@ _WORD = re.compile(r'\w+', re.UNICODE)
 def same_program_channel_ids(rec) -> set:
     """The channels, other than its own, whose guide lists this recording's program: the same
     title and episode (program_titles.title_key) starting at the same moment. Empty for a
-    recording with no program snapshot. One query, narrowed in SQL by the title's longest
-    word (start_time alone matches ~18,500 rows at 8 pm on a prod-sized guide)."""
+    recording with no program snapshot. A guide is a provider channel's (dev/changelog/2039),
+    so each answer is the row such a channel shows as, its lead carrier, and never another
+    row of the recording's own stream. Two queries, the first narrowed in SQL by the title's
+    longest word (start_time alone matches ~18,500 rows at 8 pm on a prod-sized guide)."""
     from .database import EPGEntry
+    from .provider_channels import lead_rows, of_rows
     from .program_titles import strip_marks, title_key
     if not has_program(rec):
         return set()
     tkey = title_key(rec.program_title)
     episode = title_key(rec.program_sub_title)
-    q = db.session.query(EPGEntry.channel_id, EPGEntry.title, EPGEntry.sub_title).filter(
+    q = db.session.query(EPGEntry.provider_channel_id, EPGEntry.title, EPGEntry.sub_title).filter(
         EPGEntry.start_time == rec.program_start_time)
     words = _WORD.findall(strip_marks(rec.program_title))
     if words:
         longest = max(words, key=len)
         escaped = longest.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
         q = q.filter(EPGEntry.title.ilike(f'%{escaped}%', escape='\\'))
-    return {cid for cid, title, sub_title in q.all()
-            if cid != rec.channel_id and title_key(title) == tkey
-            and _same_episode(episode, title_key(sub_title))}
+    own = {rec.provider_channel_id, of_rows([rec.channel_id]).get(rec.channel_id)}
+    streams = {pc_id for pc_id, title, sub_title in q.all()
+               if pc_id not in own and title_key(title) == tkey
+               and _same_episode(episode, title_key(sub_title))}
+    return {ch.id for ch in lead_rows(streams).values()} - {rec.channel_id}
 
 
 def start_candidates(rec, full_account_id: int, cfg: dict) -> list:

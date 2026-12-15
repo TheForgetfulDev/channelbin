@@ -151,8 +151,15 @@ class _EngineCase(unittest.TestCase):
     def channel(self, name, account=None, **kw):
         # Stream ids unique across accounts, so no two seeded channels share a stream URL.
         self._next_stream += 1
-        return seed.make_channel(account or self.acc, stream_id=self._next_stream, name=name,
-                                 **kw)
+        # A guide's first source is its provider channel's (dev/changelog/2039).
+        first_source = kw.pop('epg_source_id', None)
+        ch = seed.make_channel(account or self.acc, stream_id=self._next_stream, name=name,
+                               **kw)
+        if first_source is not None:
+            from app.database import ProviderChannel
+            db.session.get(ProviderChannel, ch.provider_channel_id).epg_source_id = first_source
+            db.session.flush()
+        return ch
 
     def showing(self, channel, title, start, minutes=60, sub_title=None):
         return seed.make_epg_entry(channel, title=title, sub_title=sub_title,
@@ -1030,7 +1037,7 @@ class TooBroadTests(_EngineCase):
         ch = self.channel('Marathon')
         base = _future(hours=1)
         db.session.execute(EPGEntry.__table__.insert(), [
-            {'channel_id': ch.id, 'title': 'Broadcast Marathon',
+            {'provider_channel_id': ch.provider_channel_id, 'title': 'Broadcast Marathon',
              'start_time': base + timedelta(minutes=15 * i),
              'stop_time': base + timedelta(minutes=15 * i + 15)} for i in range(n)])
         db.session.commit()

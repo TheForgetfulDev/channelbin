@@ -171,7 +171,7 @@ class KeysReadTests(_AppCase):
     def test_an_accepted_user_key_wins_over_the_provider_id(self):
         ch = self._ch('Wrong.us')
         db.session.flush()
-        db.session.add(EpgChannelKey(channel_id=ch.id, source_id=self.src.id, key='ESPN.us',
+        db.session.add(EpgChannelKey(provider_channel_id=seed.stream_of(ch), source_id=self.src.id, key='ESPN.us',
                                      origin=EPG_KEY_ORIGIN_MANUAL, status=EPG_KEY_ACCEPTED))
         db.session.commit()
         r = keys_read([ch], case_sensitive=False)[ch.id]
@@ -189,15 +189,22 @@ class KeysReadTests(_AppCase):
         r = keys_read([ch], case_sensitive=False)[ch.id]
         self.assertEqual((r.source_id, r.key, r.file_id), (None, 'X.us', None))
 
-    def test_two_queries_whatever_the_channel_count(self):
-        for i in range(30):
-            self._ch(f'id{i}.us')
-        db.session.commit()
+    def test_the_query_count_does_not_grow_with_the_channel_count(self):
+        """The key is the provider channel's (dev/changelog/2039), so the read loads the
+        channels' streams, their carriers and the carriers' subscriptions as well as the
+        answers and the directory: a fixed handful of queries, never one per channel."""
         from app.database import Channel
-        chans = Channel.query.all()       # loaded before the count, as the route's members are
-        with IOCounter(all_engines()) as counter:
-            keys_read(chans, case_sensitive=False)
-        self.assertEqual(counter.queries, 2)
+        counts = []
+        for total in (3, 30):
+            for i in range(len(Channel.query.all()), total):
+                self._ch(f'id{i}.us')
+            db.session.commit()
+            chans = Channel.query.all()   # loaded before the count, as the route's members are
+            with IOCounter(all_engines()) as counter:
+                keys_read(chans, case_sensitive=False)
+            counts.append(counter.queries)
+        self.assertEqual(counts[0], counts[1])
+        self.assertLessEqual(counts[1], 8)
 
 
 # ── member_schedules: the collapse ─────────────────────────────────────────────
@@ -212,8 +219,12 @@ class MemberSchedulesTests(_AppCase):
         db.session.commit()
         from app.database import EPGEntry
         by = {}
+        # A listing is its provider channel's (dev/changelog/2039); the card reads it per row.
+        listed = {}
         for e in EPGEntry.query.order_by(EPGEntry.start_time).all():
-            by.setdefault(e.channel_id, []).append(e)
+            listed.setdefault(e.provider_channel_id, []).append(e)
+        for ch in chans:
+            by[ch.id] = listed.get(seed.stream_of(ch), [])
         return member_schedules(chans, keys_read(chans, cs), by, cs)
 
     def _ch(self, eid, rows=BASE):
