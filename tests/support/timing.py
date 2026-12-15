@@ -142,9 +142,14 @@ BASELINE_WINDOW = 10
 #     the waste found in the biggest movers came out first; the tests added since 2026-11-16
 #     are heavier than the average (real-ffmpeg relay and picture-in-picture plays, the MCP
 #     server) and make_test_app() is back to 52ms with 424 routes.
+#   ('0-2', 16), 2026-12-15 (dev/changelog/2038): a second, faster dev box (12 cores, 16 GB)
+#     runs 16 shards, which no other box does: 13.1 and 13.2ms/test over two green runs there,
+#     x 1.30 = 17. The keys are shard counts, not boxes, so ('0-2', 4) - set on the first box -
+#     is loose on the second (45ms/test there).
 # Full reasoning, the replay table, and the history of the wall-clock era:
 # `dev/docs/PERF-test-suite.md` §6 - that file is the record, not this comment.
-CEILINGS_MS_PER_TEST = {('0-2', 1): 210.0, ('0-2', 3): 110.0, ('0-2', 4): 115.0}
+CEILINGS_MS_PER_TEST = {('0-2', 1): 210.0, ('0-2', 3): 110.0, ('0-2', 4): 115.0,
+                        ('0-2', 16): 17.0}
 
 # ── Per-test drift (added 2026-08-21, dev/changelog/777) ─────────────────────
 # Neither check above can see a permanent step that lands under TOL: the slower run joins the
@@ -522,12 +527,18 @@ def _passing_same_tier(records, tier, jobs, shard_order='forward', mapped=False)
     `mapped` segments a run that built the test map (`--map`): its recorder costs about 6% of
     a whole run (dev/changelog/1780), so a mapped run against a plain baseline
     would read as a slowdown, and a plain one against mapped runs would hide one.
+
+    And the box: the history is committed and every dev box appends to it, and one box ran
+    the suite in 785 s where another took 1570 s at the same shard count (dev/changelog/2037).
+    A record with no `host` is taken to be this box's; every real one has it.
     """
+    here = platform.node()
     return [
         r for r in records
         if r.get('tier') == tier and _jobs_of(r) == jobs
         and r.get('shard_order', 'forward') == shard_order
         and bool(r.get('mapped')) == bool(mapped)
+        and r.get('host', here) == here
         and r.get('failures', 0) == 0 and r.get('errors', 0) == 0
     ]
 
@@ -1344,11 +1355,20 @@ def _read_select(path):
 
 
 def _newest_green_full(history):
+    """The newest green whole-suite record, this box's when it has one.
+
+    Its module times are seconds a selected run's budget is measured in, and a faster box
+    spends fewer of them on each module: another box's record would cut a run here to a
+    fraction of its budget. Another box's is still better than none."""
+    here = platform.node()
+    found = None
     for record in reversed(history):
         if (record.get('failures', 0) == 0 and record.get('errors', 0) == 0
                 and record.get('tier', FULL_TIER) == FULL_TIER):
-            return record
-    return None
+            if record.get('host', here) == here:
+                return record
+            found = found or record
+    return found
 
 
 def _selection_history(args, spec):
@@ -1362,6 +1382,12 @@ def _selection_history(args, spec):
     except OSError:
         other = []
     a, b = _newest_green_full(own), _newest_green_full(other)
+    here = platform.node()
+    a_here = bool(a) and a.get('host', here) == here
+    b_here = bool(b) and b.get('host', here) == here
+    if a_here != b_here:
+        # The nightly runs on one box only; a second box's own record wins even when older.
+        return own if a_here else other
     if b and (not a or b.get('ts_utc', '') > a.get('ts_utc', '')):
         return other
     return own
