@@ -17,6 +17,7 @@ _TimingResult over a synthetic suite whose fixtures sleep known amounts.
 import io
 import json
 import os
+import platform
 import shutil
 import sys
 import tempfile
@@ -293,7 +294,7 @@ class PerTestCeilingTests(unittest.TestCase):
         """The unit is the whole change, so it gets an assertion rather than a comment. The
         wall-clock ceilings this replaced were 450 and 400; the serial suite's own measured
         per-test cost is ~155ms, so anything in the hundreds is still a wall clock."""
-        self.assertEqual(set(CEILINGS_MS_PER_TEST), {('0-2', 1), ('0-2', 3), ('0-2', 4)})
+        self.assertEqual(set(CEILINGS_MS_PER_TEST), {('0-2', 1), ('0-2', 3), ('0-2', 4), ('0-2', 16)})
         for value in CEILINGS_MS_PER_TEST.values():
             self.assertLess(value, 300.0, 'a ceiling this large is still a wall clock')
 
@@ -647,6 +648,15 @@ class BaselineSegmentationTests(unittest.TestCase):
         history = [self._rec(jobs=3, shard_order='reverse') for _ in range(5)]
 
         self.assertEqual(len(_passing_same_tier(history, '0-2', 3, 'reverse')), 5)
+
+    def test_another_boxs_runs_are_not_this_boxs_baseline(self):
+        """The history is committed and every dev box appends to it; one box ran the suite in
+        785 s where another took 1570 s at 4 shards (dev/changelog/2037)."""
+        here = platform.node()
+        history = ([self._rec(jobs=4, host=here + '-other') for _ in range(5)]
+                   + [self._rec(jobs=4, host=here) for _ in range(2)])
+
+        self.assertEqual(len(_passing_same_tier(history, '0-2', 4)), 2)
 
     def test_a_record_written_before_sharding_existed_reads_as_serial(self):
         """The 300 committed records carry no `jobs` key and were all single-process, so
@@ -1312,6 +1322,28 @@ class SelectedRunTests(unittest.TestCase):
         self.assertEqual(len(timing._selection_history(args, gone)), 2)
         self.assertEqual(len(timing._selection_history(args, {'weights_from': self.tmp})), 2,
                          'a history that cannot be read is as good as none')
+
+    def test_this_boxs_whole_suite_history_beats_a_newer_one_from_another_box(self):
+        """The nightly runs on one box. Its module times are seconds on that box, and a
+        selection's budget read from them on a box twice as fast leaves out half of what fits
+        (dev/changelog/2037)."""
+        here = platform.node()
+        nightly = os.path.join(self.tmp, 'nightly.jsonl')
+        green = {'failures': 0, 'errors': 0, 'per_module': {}}
+        timing._append_history(dict(green, ts_utc='2026-12-01T00:00:00+00:00', host=here),
+                               self.full)
+        timing._append_history(dict(green, ts_utc='2026-12-02T00:00:00+00:00',
+                                    host=here + '-other'), self.full)
+        timing._append_history(dict(green, ts_utc='2026-12-05T00:00:00+00:00',
+                                    host=here + '-other'), nightly)
+        args = timing._parse_args(['--select', 'x'])
+        chosen = timing._selection_history(args, {'weights_from': nightly})
+        self.assertEqual(timing._newest_green_full(chosen)['ts_utc'],
+                         '2026-12-01T00:00:00+00:00')
+        # With no record of this box's anywhere, another box's is still better than none.
+        others = [dict(green, ts_utc='2026-12-03T00:00:00+00:00', host=here + '-other')]
+        self.assertEqual(timing._newest_green_full(others)['ts_utc'],
+                         '2026-12-03T00:00:00+00:00')
 
     def test_all_runs_the_first_part_then_the_whole_suite(self):
         self.run_select({'all': True, 'first': ['tests.test_e']})
