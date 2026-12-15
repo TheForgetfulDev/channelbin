@@ -815,7 +815,9 @@ def provider_channels_changed(merges: dict, removed) -> None:
 def backfill_provider_channels() -> None:
     """Discharge migration 179's obligation: everything the IPTV output stores about a plain
     channel moves from one account's row to its provider channel (dev/changelog/2036). Run
-    from create_app() after provider_channels.backfill(), before anything is served.
+    from create_app() after provider_channels.backfill() and before
+    channel_answers.backfill(), which copies a guide row onto every row of its stream: this
+    reads which row was a guide row, and that row's own switch.
 
     * The On the output switch: a provider channel is off when every one of its rows in the
       TV Guide was off, so a switch that was on for any copy stays on. Each stream whose rows
@@ -1378,38 +1380,26 @@ def feed_id_of(channel) -> Optional[int]:
     return feed_id_for_channel(pc) if pc is not None else None
 
 
-def shown_guide_rows(rows) -> dict:
-    """{provider channel id: the row its place in the TV Guide shows as} for in-guide channel
-    `rows` (anything with `id`, `provider_channel_id`, `is_duplicate_loser` and the columns
-    channel_groups.guide_row_sort_key() reads): the copy the fold keeps when it is one of them,
-    else the first in the guide's order. Two rows of one stream that are both guide rows are
-    one channel on the output. A row that names no provider channel yet is left out."""
-    from .channel_groups import guide_row_sort_key
-    out = {}
-    for row in sorted(rows, key=lambda r: (bool(r.is_duplicate_loser), guide_row_sort_key(r), r.id)):
-        if row.provider_channel_id is not None:
-            out.setdefault(row.provider_channel_id, row)
-    return out
-
-
 def guide_row_of(provider_channel_id):
-    """The Channel a provider channel's own guide row shows as (shown_guide_rows()), None when
-    no row of it is in the TV Guide or the id names nothing. An id that was merged into
-    another channel is answered as that channel (provider_channels.resolve()). One query for a
-    channel that was never merged and has a guide row."""
+    """The Channel a provider channel's own guide row shows as, its lead carrier
+    (channel_groups.own_guide_row_expr()), None when the channel is not its own guide row or
+    the id names nothing. An id that was merged into another channel is answered as that
+    channel (provider_channels.resolve()). One query for a channel that was never merged and
+    has a guide row."""
+    from .channel_groups import own_guide_row_expr
     from .database import Channel
     if provider_channel_id is None:
         return None
-    rows = Channel.query.filter(Channel.provider_channel_id == provider_channel_id,
-                                Channel.in_guide.is_(True)).all()  # guide-flag-read-ok: a channel's feed id is its own guide row and nothing else
-    if not rows:
+    row = Channel.query.filter(Channel.provider_channel_id == provider_channel_id,
+                               own_guide_row_expr()).first()
+    if row is None:
         from .provider_channels import resolve
         now = resolve(provider_channel_id)
         if now is None or now == provider_channel_id:
             return None
-        rows = Channel.query.filter(Channel.provider_channel_id == now,
-                                    Channel.in_guide.is_(True)).all()  # guide-flag-read-ok: as above, for the channel it was merged into
-    return next(iter(shown_guide_rows(rows).values()), None)
+        row = Channel.query.filter(Channel.provider_channel_id == now,
+                                   own_guide_row_expr()).first()
+    return row
 
 
 def carrier_accounts(provider_channel_ids, cfg=None) -> dict:
@@ -1966,7 +1956,7 @@ def guide_rows(fcfg: dict, plays: bool = False, accounts: Optional[frozenset] = 
     account list, in place of the output's (play_accounts).
 
     A plain channel is a provider channel: one row per stream that has a row in the TV Guide,
-    shown as that row (shown_guide_rows()), under its provider channel's feed id and switch,
+    shown as its lead carrier (channel_groups.own_guide_row_expr()), under its provider channel's feed id and switch,
     and offered while any account that carries it is on the list (dev/changelog/2036). Six
     queries."""
     from .channel_groups import (blocked_account_ids_now, guide_listings_member,
@@ -1978,8 +1968,11 @@ def guide_rows(fcfg: dict, plays: bool = False, accounts: Optional[frozenset] = 
     allowed = play_accounts(fcfg, accounts)
     blocked = blocked_account_ids_now()
     everything = plays
-    in_guide = Channel.in_guide.is_(True)  # guide-flag-read-ok: the feed's own-row half; the grouped half is the groups below
-    channels = shown_guide_rows(Channel.query.filter(in_guide).all())
+    # The feed's own-row half, one row per provider channel; the grouped half is the groups
+    # below. A row that names no provider channel yet has no feed id and is left out.
+    from .channel_groups import own_guide_row_expr
+    in_guide = db.and_(own_guide_row_expr(), Channel.provider_channel_id.isnot(None))
+    channels = {ch.provider_channel_id: ch for ch in Channel.query.filter(in_guide).all()}
     own_pcs = db.session.query(Channel.provider_channel_id).filter(in_guide)
     carried_by = carrier_accounts(own_pcs) if channels else {}
     switched_off = ({pc for (pc,) in db.session.query(ProviderChannel.id).filter(

@@ -536,7 +536,8 @@ def summary() -> dict | None:
     if not accounts and not groups and load is None:
         return None
     ids = [a.id for a in accounts]
-    guide = (db.session.query(func.count(Channel.id))
+    # Counted per provider channel: a guide row is the stream's, on every account's row of it.
+    guide = (db.session.query(func.count(func.distinct(func.coalesce(Channel.provider_channel_id, -Channel.id))))
              .filter(Channel.account_id.in_(ids), Channel.in_guide.is_(True))  # guide-flag-read-ok: the example channels holding their own row, which the load gave them
              .scalar() or 0) if ids else 0
     return {
@@ -626,9 +627,12 @@ def plan() -> dict:
         # Counted rather than listed by kind: nothing records whether the load or the user put
         # a channel in the guide or ran a check, and both go (dev/changelog/1288).
         example_channels = db.session.query(Channel.id).filter(Channel.account_id.in_(account_ids))
-        guide = (Channel.query.filter(Channel.account_id.in_(account_ids),
-                                      Channel.in_guide.is_(True))  # guide-flag-read-ok: the example channels' own guide rows, which the delete takes
-                 .count())
+        from sqlalchemy import func
+        guide = (db.session.query(func.count(func.distinct(
+                     func.coalesce(Channel.provider_channel_id, -Channel.id))))
+                 .filter(Channel.account_id.in_(account_ids),
+                         Channel.in_guide.is_(True))  # guide-flag-read-ok: the example channels' own guide rows, which the delete takes
+                 .scalar() or 0)
         tests = ChannelTest.query.filter(ChannelTest.channel_id.in_(example_channels)).count()
         if guide:
             lines.append(f'{counted(guide, "example channel")} in your TV Guide, including any '

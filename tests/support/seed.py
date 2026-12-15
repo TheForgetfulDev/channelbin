@@ -97,6 +97,9 @@ def make_channel(account, stream_id=None, name='Test Channel', in_guide=False,
         from app.database import CHANNEL_ANSWERS, ProviderChannel
         values = dict(guide, **{name: getattr(ch, name) for name in CHANNEL_ANSWERS
                                 if name in kw})
+        if in_guide:
+            # Its own guide row is one of those answers (dev/changelog/2043).
+            values.update(in_guide=True, guide_sort_order=ch.guide_sort_order)
         if values:
             db.session.query(ProviderChannel).filter(ProviderChannel.id == pc_id).update(
                 values, synchronize_session=False)  # epg-override-write-ok: fixture
@@ -163,7 +166,8 @@ def one_stream(*channels, cluster=None):
     one provider channel (app/provider_channels.py). For a fixture that wants two rows to be
     copies of one stream without giving them a shared key and running the recompute. A row
     already in a stream, or the row `cluster` names, brings its provider channel with it.
-    Sets no `is_duplicate_loser`: every row stays a kept copy unless the test says otherwise.
+    Sets no `is_duplicate_loser`: every row stays a kept copy unless the test says otherwise,
+    except where one of the rows is a guide row (below).
     Flushes; returns the provider channel's id."""
     from app.database import ProviderChannel
     cluster = channels[0].id if cluster is None else cluster
@@ -178,6 +182,19 @@ def one_stream(*channels, cluster=None):
     for ch in channels:
         ch.duplicate_cluster_id = cluster
         ch.provider_channel_id = pc_id
+    # "Its own guide row" is the provider channel's and every row of it holds a copy
+    # (dev/changelog/2043): rows made one stream share it, as the recompute leaves them.
+    # The row is drawn as the stream's lead carrier, and a fixture that put one row in the
+    # guide means that row: it leads, and the others are the copies the fold does not keep.
+    in_guide = [ch for ch in channels if ch.in_guide]
+    if in_guide:
+        lead, place = in_guide[0], in_guide[0].guide_sort_order
+        for ch in channels:
+            ch.in_guide, ch.guide_sort_order = True, place
+            ch.is_duplicate_loser = ch is not lead
+        db.session.query(ProviderChannel).filter(ProviderChannel.id == pc_id).update(
+            {'in_guide': True, 'guide_sort_order': place, 'lead_channel_id': lead.id},
+            synchronize_session=False)
     db.session.flush()
     if absorbed:
         # Rows that already stood for a stream of their own (stream_of(), a group built

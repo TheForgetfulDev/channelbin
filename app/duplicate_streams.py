@@ -19,11 +19,11 @@ Everything here is a derived cache with one writer, this module, the same kind o
 
 **The keep rule is a CASCADE** - each rung only gets a say when the one above it ties: not
 hidden, then still in the provider's feed (listed by the account's last sync, then not gone
-for `sync.channel_missing_after_days`), then already in the guide, then the best health
-score, then the lowest channel id. (Group membership was a rung until a member became the
-stream itself, which every copy of it shares: dev/changelog/2032.) `keep_order()` is its one
-spelling, ranked over `_ranking_inputs()`. `channel_search_rows._keep_reason()` names the rung that decided a cluster and
-must move with it.
+for `sync.channel_missing_after_days`), then the best health score, then the lowest
+channel id. (Group membership was a rung until a member became the stream itself, which
+every copy of it shares: dev/changelog/2032. "Already in the guide" was one until a guide
+row became the stream's too: dev/changelog/2043.) `keep_order()` is its one
+spelling, ranked over `_ranking_inputs()`.
 
 **Stored, not ranked per search, and that is measured** (dev/changelog/1172). Ranking in the
 search query was fine while a URL match flagged ~1,600 rows; with accounts on a provider
@@ -35,12 +35,15 @@ a sync, a provider change, a re-normalization or a channel delete, and each of t
 `recompute()` over the whole table. The other rungs move one channel at a time, and
 those re-rank only the clusters involved through `rerank()`:
 
-* hidden and guide changes, from `channel_hiding.recompute()`, which every one of them
-  already passes through;
-* health score, manual adjustment and guide flag written through the ORM, from the
-  session's after-flush listener below.
+* hidden changes, from `channel_hiding.recompute()`, which every one of them already
+  passes through;
+* health score and manual adjustment written through the ORM, from the session's
+  after-flush listener below.
 
-A bulk `UPDATE channels SET health_score/in_guide ...` reaches neither and must call
+The cascade has no guide rung: "its own guide row" is the provider channel's answer and
+every row of a stream holds the same copy of it (dev/changelog/2043), so it ranks nothing.
+
+A bulk `UPDATE channels SET health_score ...` reaches neither and must call
 `rerank()` itself; `tests/test_static_invariants.py::DuplicateFoldWriteTests` fails on
 one that does not say so.
 
@@ -63,7 +66,7 @@ from .db_utils import chunked, retry_on_locked
 log = logging.getLogger(__name__)
 
 #: The Channel attributes whose ORM change re-ranks that channel's cluster.
-_RANK_INPUTS = ('health_score', 'manual_health_adjustment', 'in_guide')
+_RANK_INPUTS = ('health_score', 'manual_health_adjustment')
 
 _suspended = contextvars.ContextVar('duplicate_fold_suspended', default=False)
 
@@ -164,7 +167,6 @@ def _ranking_inputs(cfg, *where):
         Channel.hidden.label('hidden'),
         unlisted_expr().label('unlisted'),
         missing_expr(cfg, joined=True).label('missing'),
-        Channel.in_guide.label('in_guide'),
         effective_health().label('health'),
     ).join(Account, Account.id == Channel.account_id)
     if where:
@@ -182,8 +184,8 @@ def keep_order(inputs) -> list:
     provider stopped listing must not hold a live copy folded behind it. SQLite sorts NULL
     lowest, so DESC puts a never-scored channel behind a scored one."""
     c = inputs.c
-    return [c.hidden.asc(), c.unlisted.asc(), c.missing.asc(), c.in_guide.desc(),
-            c.health.desc(), c.id.asc()]
+    return [c.hidden.asc(), c.unlisted.asc(), c.missing.asc(), c.health.desc(),
+            c.id.asc()]
 
 
 # ---------------------------------------------------------------------------

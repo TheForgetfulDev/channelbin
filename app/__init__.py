@@ -280,9 +280,16 @@ def create_app(config_overrides=None, start_scheduler=True):
         # reads the same cfg (dev/changelog/2029).
         from . import provider_channels
         provider_channels.backfill(cfg)
-        # Migration 181's, directly after: a provider channel takes the answers its rows
-        # hold and its stream's score, before anything else reads or moves them
-        # (dev/changelog/2042).
+        # Migration 179's: the IPTV output's switch, items, login lists, dynamic members and
+        # picture sources move from an account's row to its provider channel
+        # (dev/changelog/2036). BEFORE the answers' backfill below: it reads which row was a
+        # guide row and that row's own switch, and migration 182's half of that backfill
+        # gives every row of a guide stream the flag (dev/changelog/2043).
+        from . import output_feed
+        output_feed.backfill_provider_channels()
+        # Migration 181's and 182's: a provider channel takes the answers its rows hold
+        # (its own guide row among them) and its stream's score, before anything else
+        # reads or moves them (dev/changelog/2042, dev/changelog/2043).
         from . import channel_answers
         channel_answers.backfill(cfg)
         # Migration 177's: a member's provider channel exists only after the backfill above,
@@ -294,11 +301,6 @@ def create_app(config_overrides=None, start_scheduler=True):
         # row each names (dev/changelog/2033).
         from . import recording_copies
         recording_copies.backfill_targets(cfg)
-        # Migration 179's: the IPTV output's switch, items, login lists, dynamic members and
-        # picture sources move from an account's row to its provider channel
-        # (dev/changelog/2036).
-        from . import output_feed
-        output_feed.backfill_provider_channels()
         # Migration 180's: each stream's copies of the guide fold into the one its provider
         # channel keeps, by the resolver an import uses (dev/changelog/2039).
         from . import epg_sources

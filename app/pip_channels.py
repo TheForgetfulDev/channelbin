@@ -878,9 +878,9 @@ def describe(rows, now: Optional[datetime] = None, guide=None, after: Optional[t
     channel_ids = sorted(set(listed_on.values()))
     channels = ({c.id: c for c in Channel.query.filter(Channel.id.in_(channel_ids))} if channel_ids else {})
     # A channel picture names a provider channel: the row its guide row shows as, by that id.
-    pictured = (output_feed.shown_guide_rows(Channel.query.filter(
-        Channel.provider_channel_id.in_(refs(PIP_SOURCE_CHANNEL)),
-        Channel.in_guide.is_(True)))  # guide-flag-read-ok: a picture is a channel that is its own guide row
+    from .channel_groups import own_guide_row_expr
+    pictured = ({ch.provider_channel_id: ch for ch in Channel.query.filter(
+        Channel.provider_channel_id.in_(refs(PIP_SOURCE_CHANNEL)), own_guide_row_expr())}
         if refs(PIP_SOURCE_CHANNEL) else {})
     groups = ({g.id: g for g in ChannelGroup.query.filter(ChannelGroup.id.in_(refs(PIP_SOURCE_GROUP)))}
               if refs(PIP_SOURCE_GROUP) else {})

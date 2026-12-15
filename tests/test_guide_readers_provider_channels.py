@@ -79,11 +79,14 @@ class GridTests(_TwoCarriers):
                          'one row per provider channel, shown as the copy the fold keeps')
         self.assertIn('Evening News', [p['title'] for p in rows[0]['programs']])
 
-    def test_a_flag_on_the_other_account_alone_still_gives_the_row(self):
-        self.copy.in_guide = True
+    def test_a_row_given_on_the_other_accounts_row_is_the_streams(self):
+        """A guide row is its provider channel's (dev/changelog/2043): asked for on the
+        other account's row, it is the one row of the stream, drawn as its lead carrier."""
+        from app import channel_answers
+        channel_answers.give_guide_row(self.copy, 1)
         db.session.commit()
         rows = self.window()
-        self.assertEqual([r['id'] for r in rows], [self.copy.id])
+        self.assertEqual([r['id'] for r in rows], [self.lead.id])
         self.assertIn('Evening News', [p['title'] for p in rows[0]['programs']])
 
     def test_a_group_row_fills_from_its_members_streams(self):
@@ -216,7 +219,8 @@ class XmltvTests(_TwoCarriers):
         self.assertIn(f'channel="{output_feed.feed_id_for_channel(self.pc)}"', body)
 
     def test_the_catalog_rows_name_the_provider_channel(self):
-        self.copy.in_guide = True
+        from app import channel_answers
+        channel_answers.give_guide_row(self.copy, 1)
         db.session.commit()
         rows = [r for r in output_feed.guide_rows(output_feed.feed_config()) if r.kind == output_feed.KIND_CHANNEL]
         self.assertEqual([r.listings_provider_channel_id for r in rows], [self.pc])

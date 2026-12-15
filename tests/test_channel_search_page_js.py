@@ -105,7 +105,7 @@ def _seed_corpus():
         kw.setdefault('last_seen_at', now)
         return seed.make_channel(acct, name=name, **kw)
 
-    espn2 = channel('US| ESPN2 HD', category_name='Sports', health_score=90.0, in_guide=True)
+    espn2 = channel('US| ESPN2 HD', category_name='Sports', health_score=99.5, in_guide=True)
     discovery = channel('Discovery Channel', category_name='Docs', health_score=40.0)
     channel('Test Card', category_name='Docs')
     channel('Radio Mount', category_name='Radio', health_score=70.0, url_normalizable=False)

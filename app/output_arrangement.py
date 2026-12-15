@@ -1251,13 +1251,13 @@ def _arrivals(known) -> list:
     # without the health and game reads those need for a play
     from . import output_feed as of
     from . import sports_feed, sports_up_next
-    from .channel_groups import guide_row_sort_key
+    from .channel_groups import guide_row_sort_key, own_guide_row_expr
     from .database import Channel, ChannelGroup, ChannelGroupMember, PipChannel
     guide = []
     own = (db.session.query(Channel.id, Channel.name, Channel.category_name, Channel.guide_sort_order,
-                            Channel.provider_channel_id, Channel.is_duplicate_loser)
-           .filter(Channel.in_guide.is_(True)).all())  # guide-flag-read-ok: the feed's own-row half, as guide_rows()
-    for pc, ch in of.shown_guide_rows(own).items():
+                            Channel.provider_channel_id)
+           .filter(own_guide_row_expr(), Channel.provider_channel_id.isnot(None)).all())
+    for pc, ch in ((r.provider_channel_id, r) for r in own):
         guide.append((guide_row_sort_key(ch), (OUTPUT_ITEM_FEED, of.feed_id_for_channel(pc)),
                       _arrived_as(ch.category_name), SENDER_PROVIDER))
     groups = (db.session.query(ChannelGroup.id, ChannelGroup.name, ChannelGroup.guide_sort_order,

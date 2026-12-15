@@ -1020,9 +1020,13 @@ def current_stats(account_ids, cfg):
     guide_groups = db.session.query(func.count(ChannelGroup.id)).filter(
         ChannelGroup.in_guide.is_(True)).scalar() or 0
     own_rows = dict(db.session.query(Channel.account_id, func.count(Channel.id))
-                    .filter(Channel.in_guide.is_(True))  # guide-flag-read-ok: counts own rows, not scope
+                    .filter(Channel.in_guide.is_(True))  # guide-flag-read-ok: per account, the guide channels it has a row of
                     .group_by(Channel.account_id).all())
-    rows_total = guide_groups + sum(own_rows.values())
+    # The total counts a provider channel once; an account feeds an own row through any row
+    # of its own that carries the stream, the way it feeds a group's.
+    from .channel_groups import own_guide_row_expr
+    rows_total = guide_groups + (db.session.query(func.count(Channel.id))
+                                 .filter(own_guide_row_expr()).scalar() or 0)
     fed_groups = dict(
         db.session.query(Channel.account_id, func.count(func.distinct(ChannelGroupMember.group_id)))
         .select_from(ChannelGroupMember)

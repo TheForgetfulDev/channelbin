@@ -1686,9 +1686,10 @@ function runCheckNowPrompt({ name, nextRun, onRun }) {
 }
 
 /* The one "this stream is already a guide row" question, asked before Add to Guide gives a
-   channel its own row when another row of its stream - the same URL, or the same provider
-   stream on another account - is already in the guide. Two rows of one stream stay allowed:
-   the answer is the person's (dev/docs/DESIGN-provider-streams.md section 10). `names` are
+   channel its own row when a different channel playing the same address is already in the
+   guide. The same channel on another account is not a clash: a guide row is the channel's
+   on every account that carries it. Two rows of one address stay allowed: the answer is
+   the person's (dev/docs/DESIGN-provider-streams.md section 10). `names` are
    the guide rows it clashes with (guideRowNames()); resolves true on Add anyway. */
 function confirmDuplicateStream(channelName, names) {
   return confirmModal({

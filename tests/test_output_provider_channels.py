@@ -52,7 +52,8 @@ from sqlalchemy import text  # noqa: E402
 
 class _Case(FeedCase):
     """The feed rig (Alpha and Beta in the guide on `account`, a group on `other`) plus Twin:
-    `other`'s row of Alpha's stream, not a guide row."""
+    `other`'s row of Alpha's stream, the copy the fold does not keep. Alpha's guide row is the
+    stream's, so Twin holds a copy of it."""
 
     def setUp(self):
         super().setUp()
@@ -119,6 +120,7 @@ class FeedIdTests(_Case):
         item_id = OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_FEED, item_id=self.fid).one().id
         detach_channel_references([self.alpha.id])
         db.session.delete(self.alpha)
+        self.twin.is_duplicate_loser = False        # as the delete's recompute leaves it
         db.session.commit()
         self.assertEqual(db.session.get(OutputItem, item_id).item_id, self.fid)
         self.assertEqual(feed.resolve_play(self.fid).member.id, self.twin.id)
@@ -185,6 +187,7 @@ class SwitchTests(_Case):
         self.twin.in_guide = True
         detach_channel_references([self.alpha.id])
         db.session.delete(self.alpha)
+        self.twin.is_duplicate_loser = False        # as the delete's recompute leaves it
         db.session.commit()
         row = {r.name: r for r in feed.guide_rows(feed.feed_config(feed_cfg()))}['Alpha (other)']
         self.assertFalse(row.on_output)
@@ -212,6 +215,7 @@ class DynamicTests(_Case):
         db.session.commit()
         detach_channel_references([self.alpha.id])
         db.session.delete(self.alpha)
+        self.twin.is_duplicate_loser = False        # as the delete's recompute leaves it
         db.session.commit()
         self.assertIsNotNone(db.session.get(OutputDynamicMember, m.id))
         self.assertIsNone(OutputCategoryChangeRow.query.one().channel_id,

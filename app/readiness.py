@@ -281,8 +281,10 @@ class Context:
         self.epg_total = epg_total or 0
         self.epg_horizon = epg_horizon
 
+        # One per provider channel that is its own guide row; group rows are counted beside it.
+        from .channel_groups import own_guide_row_expr
         self.guide_channels = (db.session.query(func.count(Channel.id))
-                               .filter(Channel.in_guide.is_(True)).scalar() or 0)  # guide-flag-read-ok: counts own rows; group rows are counted beside it
+                               .filter(own_guide_row_expr()).scalar() or 0)
         self.broken_guide_groups, self.guide_groups = guide_groups_missing_recording_member()
 
         member_ids = [row[0] for row in

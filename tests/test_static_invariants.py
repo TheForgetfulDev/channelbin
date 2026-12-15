@@ -2261,9 +2261,10 @@ class DuplicateFoldWriteTests(unittest.TestCase):
     an index, so a second writer is a second definition of the fold.
 
     The other half is what keeps the cache current. The keep rule reads a channel's hidden
-    flag, guide flag, group membership and health score. Hidden, guide and group changes all
+    flag and health score (a guide row and a group membership are the stream's and rank
+    nothing: dev/changelog/2032, dev/changelog/2043). Hidden, guide and group changes all
     pass through `channel_hiding.recompute()` (HiddenRecomputeHookTests holds them to it),
-    and that re-ranks. A health score or guide flag written through the ORM re-ranks from
+    and that re-ranks. A health score written through the ORM re-ranks from
     the session's after-flush listener. **A bulk UPDATE reaches neither** - the listener
     only sees objects - so one that sets a rank input must call `duplicate_streams.rerank()`
     or `recompute()` in its own function, or the wrong copy stays kept until the next sync
@@ -2282,7 +2283,7 @@ class DuplicateFoldWriteTests(unittest.TestCase):
     # whether it is spelled .values(health_score=...) or .update({Channel.health_score: ...}).
     _RANK_BULK = re.compile(
         r'(?<![\w.])(?:health_score|manual_health_adjustment)\s*=(?!=)'
-        r'|\bChannel\.(?:health_score|manual_health_adjustment|in_guide)\s*:')
+        r'|\bChannel\.(?:health_score|manual_health_adjustment)\s*:')
     # The model's own column declarations, and the migration runner, which works on a
     # table of another vintage and is followed by migration 88's full recompute.
     _RANK_EXEMPT_FILES = ('app/database.py', 'app/migrations.py')
@@ -2342,7 +2343,6 @@ class DuplicateFoldWriteTests(unittest.TestCase):
             self.assertIsNone(self._COLUMN_WRITE.search(line), line)
         for line in ('update(Channel).values(health_score=None)',
                      '.update({Channel.health_score: 0})',
-                     '.update({Channel.in_guide: False})',
                      'values(manual_health_adjustment=0)'):
             self.assertIsNotNone(self._RANK_BULK.search(line), line)
         for line in ('channel.health_score = new_score',

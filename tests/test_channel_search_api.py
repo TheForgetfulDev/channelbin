@@ -89,7 +89,7 @@ class _ApiTestCase(unittest.TestCase):
         self.acct_b = seed.make_account(name='Beta', url_normalization=NORM_DISABLED,
                                         last_sync_at=now)
 
-        self.espn2 = self._channel('US| ESPN2 HD', category_name='Sports', health_score=90.0,
+        self.espn2 = self._channel('US| ESPN2 HD', category_name='Sports', health_score=99.5,
                                    in_guide=True)
         self.discovery = self._channel('Discovery Channel', category_name='Docs',
                                        health_score=40.0)
@@ -99,9 +99,8 @@ class _ApiTestCase(unittest.TestCase):
         # default, which is why the badge assertion turns that option off.
         self.raw = self._channel('Radio Mount', category_name='Radio', health_score=70.0,
                                  url_normalizable=False)
-        # The duplicate cluster: espn2 is in_guide, so it wins the FIRST rung even though
-        # dup_high has the better score - which is what makes the cascade visible rather
-        # than looking like a plain max(health).
+        # The duplicate cluster: espn2 has the best score, so it is the copy kept. A guide
+        # row decides nothing here: it is the stream's, on every copy (dev/changelog/2043).
         self.dup_high = self._channel('Sky Sports Action', category_name='Sports',
                                       health_score=99.0)
         self.dup_low = self._channel('Sky Sports Action HD', category_name='Sports',
@@ -489,10 +488,10 @@ class StreamPayloadTests(_ApiTestCase):
         self.assertIsNone(self.row_named('US| ESPN2 HD')['stream']['matched_as'])
 
     def test_the_row_is_the_copy_the_fold_keeps(self):
-        """In your guide, then best health, then lowest id
-        (duplicate_streams.keep_order()). The row follows the stored answer. A channel
-        group is no rung: its member is the channel, on every copy (dev/changelog/2032)."""
-        self.espn2.in_guide = False
+        """Best health, then lowest id (duplicate_streams.keep_order()). The row follows
+        the stored answer. A channel group and a guide row are no rung: each is the
+        channel's, on every copy (dev/changelog/2032, dev/changelog/2043)."""
+        self.espn2.health_score = 5.0
         db.session.commit()
         row = self.row_named('Sky Sports Action', SHOW_ALL)       # the health rung
         self.assertEqual(row['stream']['carriers'][0]['id'], self.dup_high.id)
@@ -539,7 +538,8 @@ class HideReachesEveryCarrierTests(_ApiTestCase):
     def _unprotect(self):
         """espn2 out of the guide and out of its groups: a guide row or a membership keeps a
         hidden channel visible (channel_hiding), which is not what these are about."""
-        self.espn2.in_guide = False
+        from app import channel_answers
+        channel_answers.take_guide_row(self.espn2)
         # Its groups hold the channel, whichever account's copy it shows as.
         for member in ChannelGroupMember.query.filter_by(
                 provider_channel_id=self.espn2.provider_channel_id).all():
@@ -548,7 +548,7 @@ class HideReachesEveryCarrierTests(_ApiTestCase):
 
     def test_hiding_the_row_hides_the_channel(self):
         self._unprotect()
-        lead = self.row_named('Sky Sports Action')              # best health leads now
+        lead = self.row_named('US| ESPN2 HD')
         body = self.hide([lead['id']])
         self.assertEqual(body['matched'], 1)
         self.assertEqual({bool(c.hidden_override) for c in (self.espn2, self.dup_high, self.dup_low)},
@@ -560,12 +560,12 @@ class HideReachesEveryCarrierTests(_ApiTestCase):
 
     def test_clearing_the_answer_reaches_every_carrier_too(self):
         self._unprotect()
-        self.hide([self.espn2.id])
-        self.assertNotIn('Sky Sports Action', [r['name'] for r in self.channel_rows()])
-        self.hide([self.espn2.id], override=None)
+        self.hide([self.dup_low.id])
+        self.assertNotIn('US| ESPN2 HD', [r['name'] for r in self.channel_rows()])
+        self.hide([self.dup_low.id], override=None)
         self.assertEqual({c.hidden_override for c in (self.espn2, self.dup_high, self.dup_low)},
                          {None})
-        self.assertIn('Sky Sports Action', [r['name'] for r in self.channel_rows()])
+        self.assertIn('US| ESPN2 HD', [r['name'] for r in self.channel_rows()])
 
     def test_the_channel_pages_hide_reaches_every_carrier(self):
         resp = self.t.client.post(f'/channels/{self.dup_low.id}/hide', json={'override': True},

@@ -194,6 +194,11 @@ _BF_PROVIDER_GUIDES = 'm180.provider_guides'
 #: need the provider channels the fold's recompute writes and the score replay, both ORM
 #: code (dev/changelog/2042).
 _BF_CHANNEL_ANSWERS = 'm181.channel_answers'
+#: Discharged by channel_answers.backfill() from create_app(), with the obligation above: a
+#: provider channel takes "its own guide row" and its place in the guide from its carrier
+#: rows, every row of it then holds a copy, and the hide pass and the fold's ranking are
+#: re-run for those rows, all ORM code (dev/changelog/2043).
+_BF_GUIDE_ROWS = 'm182.guide_rows'
 #: The guide tables as migration 180 found them, keyed on a channel row, kept until that
 #: backfill has read them. {current table name: kept name}.
 GUIDE_TABLES_BEFORE_180 = {
@@ -5960,6 +5965,28 @@ def _m181_channel_answers(conn, cur):
     conn.commit()
 
 
+def _m182_guide_rows(conn, cur):
+    """A channel's own guide row is the provider channel's (DESIGN-provider-lineups.md 3.2,
+    dev/changelog/2043): provider_channels gains in_guide and guide_sort_order.
+
+    Filled by channel_answers.backfill(), for the reasons migration 181's answers are: no
+    provider channel exists inside an upgrade that crosses 176 too, and rows of one stream
+    that disagree are reported on the channel's timeline, which is ORM code. So the
+    obligation is registered first. The channels columns stay: each carrier row keeps a copy.
+
+    Guarded per column, so the step is re-runnable from the top."""
+    _register_backfill(conn, cur, _BF_GUIDE_ROWS)
+    have = {r[1] for r in cur.execute('PRAGMA table_info(provider_channels)').fetchall()}
+    if not have:
+        return
+    for name, ddl in (
+            ('in_guide', 'BOOLEAN NOT NULL DEFAULT 0'),
+            ('guide_sort_order', 'INTEGER NOT NULL DEFAULT 0')):
+        if name not in have:
+            cur.execute(f'ALTER TABLE provider_channels ADD COLUMN {name} {ddl}')
+    conn.commit()
+
+
 SCHEMA_MIGRATIONS = [
     (1,'baseline: pre-versioning additive migrations + backfills', _m001_baseline),
     (2, 'recordings: program_title/program_sub_title snapshot columns + backfill', _m002_program_title),
@@ -6323,6 +6350,8 @@ SCHEMA_MIGRATIONS = [
           'channel: one guide per stream', _m180_provider_guides),
     (181, 'provider_channels holds a person\'s answers about a channel and the stream\'s '
           'health score', _m181_channel_answers),
+    (182, 'provider_channels holds a channel\'s own guide row and its place in the guide',
+     _m182_guide_rows),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

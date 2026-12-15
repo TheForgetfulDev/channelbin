@@ -34,8 +34,8 @@ from .database import (
     Account, Channel, ChannelEvent, ChannelGroup, ChannelGroupEvent, ChannelGroupMember,
     ChannelHealthExclusion, ChannelReplacement, ChannelTest, Recording, RuleMatch,
     add_recording_event,
-    CHANNEL_ADDED_TO_GUIDE, CHANNEL_GROUPED, CHANNEL_HEALTH_HISTORY_CARRIED,
-    CHANNEL_NEEDING_STATUSES, CHANNEL_REMOVED_FROM_GUIDE, CHANNEL_REPLACED, CHANNEL_UNGROUPED,
+    CHANNEL_GROUPED, CHANNEL_HEALTH_HISTORY_CARRIED,
+    CHANNEL_NEEDING_STATUSES, CHANNEL_REPLACED, CHANNEL_UNGROUPED,
     EPG_KEY_ACCEPTED, EPG_KEY_REJECTED, GROUP_MEMBER_REPLACED, RECORDING_REPOINTED,
     REC_STATUS_SCHEDULED, REPLACE_MATCH_PICKED, REPLACE_MATCH_STREAM_ID, REPLACE_MATCH_URL,
 )
@@ -167,8 +167,10 @@ def stranded_ids(bounds=None, group_id=None) -> set:
     if group_id is not None:
         held = held.filter(ChannelGroupMember.group_id == group_id)
     else:
-        held = held.union(db.session.query(*cols).filter(
-            Channel.in_guide.is_(True)))  # guide-flag-read-ok: a guide row of its own is one of the two things a replacement moves
+        # The row a guide row shows as, like a member's: another account's row of the
+        # stream going unlisted takes nothing away from the guide.
+        from .channel_groups import own_guide_row_expr
+        held = held.union(db.session.query(*cols).filter(own_guide_row_expr()))
     # duplicated from accounts.channel_unlisted() - the same rule over (id, account, seen)
     # tuples rather than Channel rows; keep the three spellings in step.
     ids = {cid for cid, aid, seen in held.all()
@@ -389,25 +391,31 @@ def _sole_carrier(old) -> bool:
         Channel.provider_channel_id == old.provider_channel_id, Channel.id != old.id).first() is None
 
 
-def _carry_guide(old, new, result):
+def _carry_guide(old, new, result, surface=None):
     """The old channel's own guide row (section 8.2): the new one takes it, in the same sort
     slot, and the old one gives it up either way, since a row on a channel the playlist no
     longer lists records nothing. The IPTV output switch goes with the row (section 8.3).
 
     A place on the IPTV output is a provider channel's (dev/changelog/2036), so it is carried
-    from the old row's provider channel to the new row's. Nothing moves when the two rows
-    are one stream, nor when another account's row of the old stream is a guide row too:
-    the old channel is then still on the output through that row and keeps its place."""
+    from the old row's provider channel to the new row's. The guide row is the provider
+    channel's too (dev/changelog/2043). Nothing moves when the two rows are one stream,
+    which holds the row already. While another account still carries the old stream, the old
+    channel keeps its guide row and its place on the output through that account, and the
+    new channel is given a row of its own in the same slot. Otherwise the row leaves the
+    old stream for the new one.
+
+    Remove Duplicate Channels (SURFACE_DEDUP) is the exception to "keeps": the person asked
+    for the old channel's guide row to go, so it leaves the old stream whoever carries it."""
     if not old.in_guide:
         return None
     from .output_arrangement import carry_item
     from .output_feed import (KIND_CHANNEL, channel_on_output, feed_id_for_channel, set_on_output,
                               swap_lineup_id)
     old_pc, new_pc = old.provider_channel_id, new.provider_channel_id
-    still_shown = old_pc is not None and db.session.query(Channel.id).filter(
-        Channel.provider_channel_id == old_pc, Channel.id != old.id,
-        Channel.in_guide.is_(True)).first() is not None  # guide-flag-read-ok: whether the old stream keeps a guide row of its own
-    moves = old_pc is not None and new_pc is not None and old_pc != new_pc and not still_shown
+    if old_pc is not None and old_pc == new_pc:
+        return KEPT_OWN
+    shared = surface != SURFACE_DEDUP and old_pc is not None and not _sole_carrier(old)
+    moves = old_pc is not None and new_pc is not None and not shared
     was_on = channel_on_output(old_pc)
     # Its place on the IPTV output too, so the player's number and folder hold; a new channel
     # that already had a place keeps its own (DESIGN-output-feed.md 16.1, dev/changelog/1797).
@@ -421,21 +429,18 @@ def _carry_guide(old, new, result):
         if moves:
             result['lineup_logins'] = swap_lineup_id(feed_id_for_channel(old_pc),
                                                      feed_id_for_channel(new_pc))
-        new.in_guide = True  # hidden-recompute-ok: replace() recomputes both channels after every move
-        new.guide_sort_order = old.guide_sort_order
-        db.session.add(ChannelEvent(
-            channel_id=new.id, event_type=CHANNEL_ADDED_TO_GUIDE,
-            detail=f'Added to guide at position {new.guide_sort_order}, in place of {_who(old)}'))
+        channel_answers.give_guide_row(
+            new, old.guide_sort_order,
+            detail=f'Added to guide at position {old.guide_sort_order}, in place of {_who(old)}')
         if moves and was_on != channel_on_output(new_pc):
             db.session.flush()
             set_on_output(KIND_CHANNEL, new_pc, was_on,
                           why=f'carried over from {_who(old)}, which it replaced')
         result['on_output'] = was_on
         state = CARRIED
-    old.in_guide = False  # hidden-recompute-ok: replace() recomputes both channels after every move
-    db.session.add(ChannelEvent(
-        channel_id=old.id, event_type=CHANNEL_REMOVED_FROM_GUIDE,
-        detail=f'Removed from guide - {_who(new)} took its place'))
+    if not shared:
+        channel_answers.take_guide_row(
+            old, detail=f'Removed from guide - {_who(new)} took its place')
     if moves:
         # The old provider channel's id, which is what its feed id carries.
         result['old_feed_ids'].append(old_pc)
@@ -608,7 +613,7 @@ def replace(old, new, options, surface, *, cfg, link=None, health=None):
     result['answers_moved'] = repoint(old.id, new.id)
 
     if CARRY_GUIDE in options:
-        record(CARRY_GUIDE, _carry_guide(old, new, result))
+        record(CARRY_GUIDE, _carry_guide(old, new, result, surface))
     elif old.in_guide:
         record(CARRY_GUIDE, NOT_ASKED)
 
@@ -680,7 +685,8 @@ def replace(old, new, options, surface, *, cfg, link=None, health=None):
     # channel, and gaining one protects the new; the recompute also re-ranks both duplicate
     # clusters, which the after-flush listener does not see for a reassigned membership.
     from . import channel_hiding
-    channel_hiding.recompute([old.id, new.id])
+    from .provider_channels import with_other_carriers
+    channel_hiding.recompute(with_other_carriers([old.id, new.id]))
 
     if link is not None:
         result['link_id'] = link.id

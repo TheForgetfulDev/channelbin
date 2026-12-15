@@ -438,7 +438,11 @@ def _write_facts(cfg, now, row_ids) -> int:
     wrote += db.session.execute(
         update(pc)
         .where(or_(pc.lead_channel_id.isnot(None), pc.carried), ~has_row)
-        .values(lead_channel_id=None, carried=False,
+        # Its own guide row goes with its last row (dev/changelog/2043): a channel kept only
+        # because something points at it must not come back into the guide by itself the
+        # day a sync lists the stream again. The one answer this module writes, and only to
+        # clear it; app/channel_answers.py owns it otherwise.
+        .values(lead_channel_id=None, carried=False, in_guide=False, guide_sort_order=0,
                 last_carried_at=case((pc.carried, now), else_=pc.last_carried_at)),
         execution_options=options).rowcount
 

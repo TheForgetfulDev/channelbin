@@ -94,7 +94,7 @@ class _EngineTestCase(unittest.TestCase):
         self.acct_b = seed.make_account(name='Beta', url_normalization=NORM_DISABLED,
                                         last_sync_at=now)
 
-        self.espn2 = self._channel('US| ESPN2 HD', category_name='Sports', health_score=90.0,
+        self.espn2 = self._channel('US| ESPN2 HD', category_name='Sports', health_score=99.5,
                                    in_guide=True)
         self.deportes = self._channel('ESPN Deportes', category_name='Sports',
                                       health_score=60.0)
@@ -109,9 +109,9 @@ class _EngineTestCase(unittest.TestCase):
         # Its own address: the seed numbers streams per account, and one URL is one stream.
         self.futbol.stream_url = 'http://beta.example.test/live/futbol'
 
-        # Under ONE_STREAM, three rows on one stream URL. espn2 is in_guide, so it wins the
-        # first rung of the keep-rule cascade; dup_high would win on health alone, which is
-        # what makes the cascade visible.
+        # Under ONE_STREAM, three rows on one stream URL. espn2 has the best score, so it
+        # is the copy kept; its guide row is the stream's and decides nothing
+        # (dev/changelog/2043).
         self.dup_high = self._channel('Sky Sports Action', category_name='Sports',
                                       health_score=99.0)
         self.dup_low = self._channel('Sky Sports Action HD', category_name='Sports',
@@ -1220,12 +1220,11 @@ class ProviderChannelRowTests(_EngineTestCase):
         self.assertEqual(self.names(self.no_standing(q='Sk')), ['US| ESPN2 HD'])
 
     def test_a_filter_only_another_carrier_passes_still_lists_the_channel(self):
-        """One carrier has to pass the WHOLE search. dup_high is the only carrier in the
-        `great` band (99), so the band finds the channel through it."""
-        self.espn2.health_score = 60.0
-        db.session.commit()
-        great = self.names(self.no_standing(filters=(DimensionFilter('health', ('great',)),)))
-        self.assertIn('US| ESPN2 HD', great)
+        """One carrier has to pass the WHOLE search. dup_low is the only carrier in the
+        `poor` band (10), so the band finds the channel through it, listed as its lead. (The
+        lead is the healthiest copy, so only a lower band can be another carrier's alone.)"""
+        poor = self.names(self.no_standing(filters=(DimensionFilter('health', ('poor',)),)))
+        self.assertIn('US| ESPN2 HD', poor)
 
     def test_text_and_filter_have_to_be_passed_by_the_same_carrier(self):
         """dup_low matches the text and is not in the band; dup_high is in the band and does
@@ -1328,11 +1327,11 @@ class ProviderChannelRowTests(_EngineTestCase):
         self.assertEqual(self.run_search(named).standing_hidden, {})
 
     def test_which_copy_leads_follows_the_keep_rule(self):
-        """In guide, then health, then lowest id. Group membership is no rung: the channel
-        is the group's member, so every copy shares it (dev/changelog/2032)."""
+        """Health, then lowest id. Group membership and a guide row are no rung: each is
+        the channel's, so every copy shares it (dev/changelog/2032, dev/changelog/2043)."""
         state = self.no_standing()
         self.assertIn('US| ESPN2 HD', self.names(state))
-        self.espn2.in_guide = False
+        self.espn2.health_score = 5.0
         db.session.commit()
         names = self.names(state)
         self.assertIn('Sky Sports Action', names)                 # health rung decides

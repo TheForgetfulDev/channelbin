@@ -3203,10 +3203,8 @@
      POST /api/guide/channels/<id>/add for the guide, the /channels/<id>/toggle
      form for the removal, and the three shared modals. */
 
-  /* Adding a channel to the guide can change which row of its stream leads (in-guide is
-     the first rung of the fold's keep rule), so the page re-runs the search rather than
-     flipping the row in place - the row would show another account's name for the channel.
-     Same page, no scroll. */
+  /* A guide row is the channel's on every account that carries it, so the page re-runs the
+     search rather than flipping one row in place. Same page, no scroll. */
   /* Its ONE caller is the phone row sheet, which closes before this runs, so there is no
      button left to put into a pending state - the toast is the whole feedback. The
      desktop's per-row guide button, which is what the in-place pending state was for, is
@@ -3238,8 +3236,7 @@
      synthesize a form POST to /channels/<id>/toggle and let the redirect reload the whole
      page, because no JSON endpoint for removal existed - which cost the selection and a
      scroll position on every single-row remove (dev/changelog/792). Re-runs the search
-     for the same reason adding does: in-guide is the first rung of the fold's keep rule,
-     so a row flipped in place could be under the wrong account's name. */
+     for the same reason adding does: the guide row is the channel's on every account. */
   function removeRowFromGuide(id) {
     jsonFetch(CFG.removeGuideUrl, {
       method: 'POST', body: JSON.stringify({ channel_ids: [id] }),

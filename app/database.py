@@ -2482,6 +2482,13 @@ class ProviderChannel(db.Model):
     pace_realtime    = db.Column(db.Boolean)
     test_enabled     = db.Column(db.Boolean, nullable=False, default=True,
                                  server_default=db.text('1'))
+    # "This channel is its own guide row", and where the row sits in the ordering space
+    # channels and groups share (dev/changelog/2043). The row is drawn as the lead carrier;
+    # guide_sort_order means something only while in_guide is set.
+    in_guide         = db.Column(db.Boolean, nullable=False, default=False,
+                                 server_default=db.text('0'))
+    guide_sort_order = db.Column(db.Integer, nullable=False, default=0,
+                                 server_default=db.text('0'))
     # ── The stream's score (app/health_score.py, dev/changelog/2042) ───────────────
     #
     # Blended from the SCOPE_STREAM observations made on any carrier and from nothing else:
@@ -2497,7 +2504,8 @@ class ProviderChannel(db.Model):
 
 #: The answers a person gives about a channel that are stored on its provider channel and
 #: copied onto every carrier row, under one column name on both (app/channel_answers.py).
-CHANNEL_ANSWERS = ('notes', 'default_profile_id', 'pace_realtime', 'test_enabled')
+CHANNEL_ANSWERS = ('notes', 'default_profile_id', 'pace_realtime', 'test_enabled',
+                   'in_guide', 'guide_sort_order')
 
 
 class AccountHost(db.Model):

@@ -2457,6 +2457,21 @@ def guide_scope_channel_ids():
     return individual.union(_guide_scope_group_members_q()).scalar_subquery()
 
 
+def own_guide_row_expr():
+    """A channel row that a guide row of its own is DRAWN as, as a WHERE over `Channel`:
+    the lead carrier of a provider channel that is its own guide row, one row per channel.
+
+    "Its own guide row" is the provider channel's answer and every account's row of the
+    stream holds a copy of it (app/channel_answers.py, dev/changelog/2043), so a bare
+    `Channel.in_guide` is true of every one of them. That is the right read for "is this
+    row's channel a guide row" (the hide pass, a badge, a count per account) and the wrong
+    one for anything that lists or counts guide rows, which reads this. The lead is the copy
+    the fold keeps; a row the fold has not reached yet is its own lead."""
+    from sqlalchemy import and_
+    from .database import Channel
+    return and_(Channel.in_guide.is_(True), Channel.is_duplicate_loser.is_(False))
+
+
 def _guide_scope_group_members_q():
     """The grouped half of guide scope, as a query rather than a subquery.
 
@@ -2634,11 +2649,9 @@ def guide_row_targets(streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD,
     says so, alongside its group's row if the group has one - being in a group stopped
     suppressing anything (dev/changelog/751).
 
-    One row per provider channel: a guide is the provider channel's (dev/changelog/2039),
-    so two accounts' rows of one stream that both carry the flag are one row with one set
-    of listings, shown as output_feed.shown_guide_rows() picks (the copy the fold keeps
-    when it is one of them), which is also the one channel the IPTV output lists for them.
-    The flag itself is still each row's own.
+    One row per provider channel: the guide row is the provider channel's, like its
+    listings (dev/changelog/2039, dev/changelog/2043), drawn as its lead carrier
+    (own_guide_row_expr()), which is also the row the IPTV output lists it as.
 
     The ONE definition of "what the guide paints, and which member serves each row". The
     guide renders from it and the automatic health check probes it (dev/changelog/752), so
@@ -2651,12 +2664,8 @@ def guide_row_targets(streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD,
     Both callers batch it; a new one that does not would paint a row naming a member the
     recorder would not have picked. Must be called inside an app context."""
     from .database import Channel, ChannelGroup
-    from .output_feed import shown_guide_rows
-    flagged = Channel.query.filter(Channel.in_guide.is_(True)).all()
-    shown = {ch.id for ch in shown_guide_rows(flagged).values()}
-    entries = [(guide_row_sort_key(ch), ('channel', ch, None)) for ch in flagged
-               # A row the fold has not reached yet names no provider channel and stands alone.
-               if ch.id in shown or ch.provider_channel_id is None]
+    entries = [(guide_row_sort_key(ch), ('channel', ch, None))
+               for ch in Channel.query.filter(own_guide_row_expr()).all()]
     blocked = blocked_account_ids_now()
     for g in ChannelGroup.query.filter_by(in_guide=True).options(*member_eager_options()).all():
         # The row must name the member a recording would actually start from, or clicking

@@ -391,8 +391,10 @@ def state_key(sync_sig=None, recordings=None):
     # Keeping the examples moves the account step without changing how many accounts exist.
     accounts = tuple(db.session.query(func.count(Account.id),
                                       func.coalesce(func.sum(Account.is_example), 0)).one())
+    from .channel_groups import own_guide_row_expr
+    # The same own-row count Readiness's guide_content reads.
     guide = ((db.session.query(func.count(Channel.id))
-              .filter(Channel.in_guide.is_(True)).scalar() or 0)  # guide-flag-read-ok: the same own-row count Readiness's guide_content reads
+              .filter(own_guide_row_expr()).scalar() or 0)
              + (db.session.query(func.count(ChannelGroup.id))
                 .filter(ChannelGroup.in_guide.is_(True), ChannelGroup.is_system.is_(False))
                 .scalar() or 0))
