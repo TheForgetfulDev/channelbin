@@ -148,7 +148,8 @@ class CarriersCardTests(_Case):
         self.assertIn('b-fail', self.card(self.lead))       # and Failed once nothing is running
 
     def test_a_row_the_fold_has_not_reached_is_shown_as_its_own_stream(self):
-        fresh = self.channel(self.alpha, 'Just Synced', 'http://cdn.example.test/live/777')
+        fresh = self.channel(self.alpha, 'Just Synced', 'http://cdn.example.test/live/777',
+                             provider_channel=False)
         db.session.commit()
         self.assertIsNone(fresh.provider_channel_id)
         card = self.card(fresh)

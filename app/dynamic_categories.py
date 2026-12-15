@@ -6,6 +6,11 @@ beside it (`output_dynamic_categories`) and one row per channel its search has e
 (`output_dynamic_members`). The member's id is the channel's feed id in that category, so a row
 is kept when its channel stops matching and deleted only with its channel or its category.
 
+A channel member is a provider channel, never one account's row of it
+(`OutputDynamicMember.provider_channel_id`, dev/changelog/2036): the row it shows as, is
+judged by and is checked through is that channel's lead carrier (`member.channel_id`,
+read-only), and it goes when the last row of its stream does.
+
 These functions, and nothing else, write the four tables:
 
 - `make()`, `set_search()` and `set_sort()` are the owner's settings, each its own commit.
@@ -18,7 +23,8 @@ These functions, and nothing else, write the four tables:
   KIND_OUTPUT_CATEGORIES admission ticket; a refusal is recorded on the category and queued.
   It ends no play: what it changes is what the next channel list says (17.6).
 - `forget_channels()`, `forget_groups()`, `forget_category()` and `carry_member()` run inside
-  the unit that deletes or replaces the row a member names; `sweep_gone()` is reconcile()'s
+  the unit that deletes or replaces the row a member names, `repoint_merged()` inside the
+  fold's recompute when two provider channels became one; `sweep_gone()` is reconcile()'s
   second net.
 
 A member row names a channel or a channel group, never both. A group is served as one channel
@@ -39,7 +45,7 @@ from urllib.parse import urlencode
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import admission, db
-from .database import (ChannelGroup, ChannelGroupMember, DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_NO_MATCH,
+from .database import (ChannelGroup, ChannelGroupMember, ProviderChannel, DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_NO_MATCH,
                        DYNAMIC_CHANGE_UNDER, DYNAMIC_CHANGE_WAITING, DYNAMIC_IN, DYNAMIC_NO_MATCH,
                        DYNAMIC_SORTS, DYNAMIC_TRIGGER_CHECK, DYNAMIC_TRIGGER_DELETED, DYNAMIC_TRIGGER_EDIT,
                        DYNAMIC_TRIGGER_HOURLY, DYNAMIC_TRIGGERS, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING,
@@ -70,6 +76,7 @@ REASON_NO_MATCH = 'The search no longer finds it'
 REASON_LEFT_OUT = 'Left out by you'
 REASON_DELETED = 'Deleted from ChannelBin'
 REASON_REPLACED = 'Replaced by a channel that is already in the category'
+REASON_MERGED = 'It is the same stream as a channel that is already in the category'
 REASON_NEVER_CHECKED = 'Never checked'
 REASON_FAILED_CHECK = 'Failed its last check'
 REASON_CHECKS_OFF = 'Its health checks are switched off'
@@ -525,7 +532,7 @@ def _check_members(category_id: int):
     """The channel members a category's check is for."""
     return OutputDynamicMember.query.filter(
         OutputDynamicMember.category_id == category_id,
-        OutputDynamicMember.channel_id.isnot(None), _checked_filter())
+        OutputDynamicMember.provider_channel_id.isnot(None), _checked_filter())
 
 
 def _check_group_channels(category_id: int) -> list:
@@ -550,7 +557,9 @@ def check_targets(category_id: int) -> tuple:
     night with the channels it did not reach. A channel whose health checks are switched off
     is listed and skipped. Three queries per 900 channels."""
     from .test_lookup import latest_finished_tests_by_channel
-    ids = [cid for (cid,) in _check_members(category_id).with_entities(OutputDynamicMember.channel_id)]
+    # A member no account carries right now has no row to test.
+    ids = [cid for (cid,) in _check_members(category_id).with_entities(OutputDynamicMember.channel_id)
+           if cid is not None]
     channels = []
     for chunk in _chunks(ids):
         channels += Channel.query.filter(Channel.id.in_(chunk)).all()
@@ -577,7 +586,8 @@ def check_targets(category_id: int) -> tuple:
 
 def _run_members(category_id: int):
     return (_check_members(category_id)
-            .join(Channel, Channel.id == OutputDynamicMember.channel_id)
+            .join(ProviderChannel, ProviderChannel.id == OutputDynamicMember.provider_channel_id)
+            .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
             .filter(Channel.test_enabled.is_(True)))
 
 
@@ -607,12 +617,14 @@ def check_target_ids(category_id: int) -> list:
 
 
 def check_jobs_for_channel(channel) -> list:
-    """The category checks whose run would test `channel`. One query."""
+    """The category checks whose run would test `channel`: the ones that hold its provider
+    channel, whichever account's row `channel` is. One query."""
     if not channel.test_enabled:
         return []
     jobs = (OnDemandTestJob.query
             .join(OutputDynamicMember, OutputDynamicMember.category_id == OnDemandTestJob.output_category_id)
-            .filter(OutputDynamicMember.channel_id == channel.id, _checked_filter()).all())
+            .filter(OutputDynamicMember.provider_channel_id == channel.provider_channel_id,
+                    OutputDynamicMember.provider_channel_id.isnot(None), _checked_filter()).all())
     # A category that holds a group this channel is in tests the channel while it is the one
     # the group would play from.
     via_group = (db.session.query(OutputDynamicMember.category_id, OutputDynamicMember.group_id)
@@ -819,7 +831,8 @@ def _sent(member) -> bool:
 def _write_change(category_id: int, now: datetime, trigger: str, label: str, changes: list):
     """One history line and its rows, for `changes` [(kind, channel_id, name, reason,
     group_id)]: exactly one of the two ids is set for a row that still exists, and neither for
-    one being deleted. Mutates without committing."""
+    one being deleted. `channel_id` is a channels row, the one the member showed as then, kept
+    only as the line's link. Mutates without committing."""
     counts = {kind: sum(1 for c in changes if c[0] == kind) for kind in
               (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_WAITING, DYNAMIC_CHANGE_NO_MATCH)}
     line = OutputCategoryChange(category_id=category_id, at=now, trigger=trigger,
@@ -888,11 +901,13 @@ _CHANNEL, _GROUP = 'channel', 'group'
 
 
 def _member_key(member) -> tuple:
-    return (_GROUP, member.group_id) if member.group_id is not None else (_CHANNEL, member.channel_id)
+    """A member's refresh key: its group, or its provider channel."""
+    return ((_GROUP, member.group_id) if member.group_id is not None
+            else (_CHANNEL, member.provider_channel_id))
 
 
 def _ids_of(key: tuple) -> tuple:
-    """(channel_id, group_id) of a refresh key, for a member row or a history row."""
+    """(provider_channel_id, group_id) of a refresh key, for a member row."""
     return (key[1], None) if key[0] == _CHANNEL else (None, key[1])
 
 
@@ -931,18 +946,25 @@ def _refresh_one(category_id: int, trigger: str, label: str, ctx, bounds: dict):
             dyn.refreshed_at, dyn.refresh_trigger, dyn.refresh_waiting = now, trigger, None
             db.session.commit()
             return out
-        # (category_id, channel_id) and (category_id, group_id) are each UNIQUE.
+        # (category_id, provider_channel_id) and (category_id, group_id) are each UNIQUE.
         members = {_member_key(m): m for m in OutputDynamicMember.query.filter(
             OutputDynamicMember.category_id == category_id)}
         before = dyn.refreshed_at or now
         listed = {}
+        # {channel key: the row the search answered with}: the provider channel's lead carrier,
+        # which the bar judges it by and a history row links to.
+        shown = {}
         gone_from_provider = set()
         bar = bar_of(dyn)
         for row in found:
+            if row.provider_channel_id is None:
+                continue    # a row the fold has not stamped yet: the next refresh has it
+            key = (_CHANNEL, row.provider_channel_id)
+            shown[key] = row.id
             if channel_unlisted(row, bounds):
-                gone_from_provider.add(row.id)
+                gone_from_provider.add(key)
             else:
-                listed[(_CHANNEL, row.id)] = row.name
+                listed[key] = row.name
         # The channel groups (17.13): the ones the search returns as rows, and the ones the
         # owner added by hand, which match whatever the search says while they exist.
         for gid, name in found_groups:
@@ -958,16 +980,20 @@ def _refresh_one(category_id: int, trigger: str, label: str, ctx, bounds: dict):
                       if key not in listed and (m.state != DYNAMIC_NO_MATCH or m.sent)]
         names = {key: name for key, name in listed.items() if key in members}
         for chunk in _chunks(i for kind, i in moving_out if kind == _CHANNEL):
-            for row in db.session.query(Channel.id, Channel.name, Channel.account_id, Channel.last_seen_at).filter(
-                    Channel.id.in_(chunk)):
-                names[(_CHANNEL, row.id)] = row.name
+            for row in (db.session.query(Channel.id, Channel.name, Channel.account_id, Channel.last_seen_at,
+                                         ProviderChannel.id.label('pc'))
+                        .join(ProviderChannel, ProviderChannel.lead_channel_id == Channel.id)
+                        .filter(ProviderChannel.id.in_(chunk))):
+                key = (_CHANNEL, row.pc)
+                names[key] = row.name
+                shown.setdefault(key, row.id)
                 if channel_unlisted(row, bounds):
-                    gone_from_provider.add(row.id)
+                    gone_from_provider.add(key)
         for chunk in _chunks(i for kind, i in moving_out if kind == _GROUP):
             for gid, name in db.session.query(ChannelGroup.id, ChannelGroup.name).filter(ChannelGroup.id.in_(chunk)):
                 names[(_GROUP, gid)] = name
-        verdicts = {(_CHANNEL, cid): v for cid, v in
-                    _verdicts(bar, {i: None for kind, i in listed if kind == _CHANNEL}).items()}
+        by_row = {shown[key]: key for key in listed if key[0] == _CHANNEL}
+        verdicts = {by_row[cid]: v for cid, v in _verdicts(bar, {cid: None for cid in by_row}).items()}
         verdicts.update(((_GROUP, gid), v) for gid, v in
                         _group_verdicts(bar, [i for kind, i in listed if kind == _GROUP]).items())
 
@@ -977,14 +1003,19 @@ def _refresh_one(category_id: int, trigger: str, label: str, ctx, bounds: dict):
                 continue
             verdict = verdicts[key]
             is_in = verdict.state == DYNAMIC_IN
-            channel_id, group_id = _ids_of(key)
-            db.session.add(OutputDynamicMember(category_id=category_id, channel_id=channel_id, group_id=group_id,
+            provider_channel_id, group_id = _ids_of(key)
+            channel_id = shown.get(key)
+            # provider-channel-write-ok: a dynamic member's pointer, not a channel row's
+            db.session.add(OutputDynamicMember(category_id=category_id, provider_channel_id=provider_channel_id,
+                                               group_id=group_id,
                                                state=verdict.state, reason=verdict.reason, state_since=now,
                                                first_matched_at=now, last_matched_at=now, sent=is_in))
             changes.append((DYNAMIC_CHANGE_JOINED if is_in else _HELD_KIND[verdict.state], channel_id, name,
                             verdict.reason, group_id))
         for key, member in members.items():
-            channel_id, group_id = _ids_of(key)
+            _pc, group_id = _ids_of(key)
+            # The row a history line links to: the channel's lead carrier, None with none.
+            channel_id = shown.get(key)
             if key in listed:
                 target, reason = verdicts[key].state, verdicts[key].reason
             else:
@@ -996,7 +1027,7 @@ def _refresh_one(category_id: int, trigger: str, label: str, ctx, bounds: dict):
                 elif group_id is not None:
                     reason = REASON_GROUP_NO_MATCH
                 else:
-                    reason = REASON_UNLISTED if channel_id in gone_from_provider else REASON_NO_MATCH
+                    reason = REASON_UNLISTED if key in gone_from_provider else REASON_NO_MATCH
             moved = member.state != target
             if moved:
                 if target == DYNAMIC_NO_MATCH:
@@ -1140,33 +1171,52 @@ def _member_feed_ids(members) -> list:
     return [feed_id_for_dynamic(i, group=group_id is not None) for i, group_id in members]
 
 
-def forget_channels(channel_ids, reason: str = REASON_DELETED) -> int:
-    """Channels are being deleted: write a `deleted` history line in each category where one
-    was sent, then delete their member rows and take the members' feed ids out of every login's
-    channel list (17.12). Channel ids are reused, so a row left behind would hand the next
-    channel with that id this one's feed id, and a history row that kept the id would name that
-    next channel: every history row of these channels keeps its name and loses its id. Called
-    inside the unit that deletes the channels, while their rows still exist; mutates without
-    committing. How many member rows went."""
-    from .output_feed import forget_lineup_ids
-    gone = []
-    for chunk in _chunks(channel_ids):
-        gone += OutputDynamicMember.query.filter(OutputDynamicMember.channel_id.in_(chunk)).all()
+def forget_channels(channel_ids, reason: str = REASON_DELETED, last_rows_of=None) -> int:
+    """Channel rows are being deleted. A member is a provider channel, so it goes only when
+    these are the last rows of its stream (provider_channels.losing_last_carrier()): then a
+    `deleted` history line is written in each category where one was sent, its member rows are
+    deleted and the members' feed ids are taken out of every login's channel list (17.12). A
+    member another account still carries stays, and shows as that account's row from the
+    fold's next recompute. channels.id is reused, so every history row of these rows keeps its
+    name and loses its id, whether or not a member went. Called inside the unit that deletes
+    the channels, while their rows still exist; mutates without committing. `last_rows_of` is
+    the caller's own answer to which provider channels lose their last row, when it has
+    asked already. How many member rows went."""
+    from .provider_channels import losing_last_carrier
+    ids = sorted(set(channel_ids))
+    for chunk in _chunks(ids):
         OutputCategoryChangeRow.query.filter(OutputCategoryChangeRow.channel_id.in_(chunk)).update(
             {OutputCategoryChangeRow.channel_id: None}, synchronize_session=False)
+    if last_rows_of is None:
+        last_rows_of = losing_last_carrier(ids)
+    return forget_provider_channels(last_rows_of, reason)
+
+
+def forget_provider_channels(provider_channel_ids, reason: str = REASON_DELETED) -> int:
+    """The members of provider channels that no account carries any more, or that no longer
+    exist: forget_channels()'s second half, and what the fold's recompute calls for a
+    provider channel it removed (output_feed.provider_channels_changed()). The history line
+    names each by its lead carrier while that row still exists. Mutates without committing.
+    How many member rows went."""
+    from .output_feed import forget_lineup_ids
+    gone = []
+    for chunk in _chunks(provider_channel_ids):
+        gone += OutputDynamicMember.query.filter(OutputDynamicMember.provider_channel_id.in_(chunk)).all()
     if not gone:
         return 0
     names = {}
-    for chunk in _chunks(m.channel_id for m in gone if m.sent):
-        names.update(db.session.query(Channel.id, Channel.name).filter(Channel.id.in_(chunk)).all())
+    for chunk in _chunks(m.provider_channel_id for m in gone if m.sent):
+        names.update(db.session.query(ProviderChannel.id, Channel.name)
+                     .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
+                     .filter(ProviderChannel.id.in_(chunk)).all())
     now = datetime.utcnow()
     by_cat = {}
     for member in gone:
         if member.sent:
             # With no id: the channel is gone when this commits.
             by_cat.setdefault(member.category_id, []).append(
-                (DYNAMIC_CHANGE_LEFT, None, names.get(member.channel_id) or f'channel #{member.channel_id}', reason,
-                 None))
+                (DYNAMIC_CHANGE_LEFT, None, names.get(member.provider_channel_id) or 'A channel that was deleted',
+                 reason, None))
     for category_id, changes in sorted(by_cat.items()):
         _write_change(category_id, now, DYNAMIC_TRIGGER_DELETED, '', changes)
     if by_cat:
@@ -1211,31 +1261,118 @@ def forget_groups(group_ids, reason: str = REASON_DELETED) -> int:
     return len(gone)
 
 
-def carry_member(old_channel_id: int, new_channel_id: int) -> None:
-    """A channel was replaced by its successor: each of its member rows moves to the new
-    channel, so the feed id a player has keeps playing (17.4), unless the new channel already
-    has a row in that category, which is then the one kept: the old row goes, and when a player
-    was sent it the category's history says it left and why. Mutates without committing: called
-    inside the replacement's own unit."""
+def carry_member(old_provider_channel_id: int, new_provider_channel_id: int, why: str = REASON_REPLACED,
+                 label: str = 'a channel was replaced') -> int:
+    """A provider channel's place went to another: a channel replaced by its successor, or one
+    merged into another by the fold (repoint_merged()). Each of its member rows moves to the
+    new channel, so the feed id a player has keeps playing (17.4), unless the new channel
+    already has a row in that category, which is then the one kept: the old row goes, and when
+    a player was sent it the category's history says it left and why. Mutates without
+    committing: called inside the replacement's own unit. How many rows moved or went."""
     from .output_feed import forget_lineup_ids
-    old = OutputDynamicMember.query.filter_by(channel_id=old_channel_id).all()
+    if old_provider_channel_id is None or new_provider_channel_id is None \
+            or old_provider_channel_id == new_provider_channel_id:
+        return 0
+    old = OutputDynamicMember.query.filter(
+        OutputDynamicMember.provider_channel_id == old_provider_channel_id).all()
     if not old:
-        return
-    have = {m.category_id for m in OutputDynamicMember.query.filter_by(channel_id=new_channel_id)}
-    name = db.session.query(Channel.name).filter(Channel.id == old_channel_id).scalar()
+        return 0
+    have = {m.category_id for m in OutputDynamicMember.query.filter(
+        OutputDynamicMember.provider_channel_id == new_provider_channel_id)}
+    # The row the old channel showed as. A channel the fold merged has given its rows to the
+    # new one by now, so the line then names the channel it became, which is the same stream.
+    lead = (db.session.query(Channel.id, Channel.name)
+            .join(ProviderChannel, ProviderChannel.lead_channel_id == Channel.id)
+            .filter(ProviderChannel.id.in_([old_provider_channel_id, new_provider_channel_id]))
+            .order_by(ProviderChannel.id != old_provider_channel_id).first())
     now = datetime.utcnow()
     dropped = []
     for member in old:
         if member.category_id in have:
             if member.sent:
-                _write_change(member.category_id, now, DYNAMIC_TRIGGER_EDIT, 'a channel was replaced',
-                              [(DYNAMIC_CHANGE_LEFT, old_channel_id, name, REASON_REPLACED, None)])
+                _write_change(member.category_id, now, DYNAMIC_TRIGGER_EDIT, label,
+                              [(DYNAMIC_CHANGE_LEFT, lead.id if lead else None,
+                                lead.name if lead else 'A channel that was merged into another', why, None)])
             dropped.append((member.id, None))
             db.session.delete(member)
         else:
-            member.channel_id = new_channel_id
+            member.provider_channel_id = new_provider_channel_id  # provider-channel-write-ok: a dynamic member's pointer, not a channel row's
     if dropped:
         forget_lineup_ids(_member_feed_ids(dropped))
+    return len(old)
+
+
+def repoint_merged(merges: dict) -> int:
+    """Two provider channels became one (`merges` is {merged id: the id it became}): every
+    member of a merged one follows it, by carry_member()'s rule. Called by the fold's
+    recompute in its own transaction; no commit. How many member rows moved or went."""
+    return sum(carry_member(old, new, why=REASON_MERGED, label='two channels turned out to be one stream')
+               for old, new in sorted(merges.items()))
+
+
+def backfill_member_channels() -> dict:
+    """Migration 179's obligation for this module's table, inside
+    output_feed.backfill_provider_channels()'s unit: give every channel member its provider
+    channel from the row it named before, and fold the members of one category that turn out
+    to be one stream. The kept row is the one a player is being sent, else the earliest
+    matched, else the lowest id; it takes the earliest first match, and stays left out by hand
+    only when every copy was. A login whose list named a folded row is given the kept one. A
+    member whose row is gone names nothing and is removed. Reads the table migration 179 kept
+    aside and drops it. Mutates without committing. Returns {'named', 'folded', 'gone'}."""
+    from sqlalchemy import text
+    from .migrations import OUTPUT_DYNAMIC_MEMBERS_BEFORE_179 as kept_table
+    from .output_feed import feed_id_for_dynamic, forget_lineup_ids, swap_lineup_id
+    counts = {'named': 0, 'folded': 0, 'gone': 0}
+    kept = db.session.execute(text(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=:n"), {'n': kept_table}).fetchone()
+    if not kept:
+        return counts
+    before = db.session.execute(text(
+        'SELECT o.id, o.category_id, o.channel_id, c.provider_channel_id, c.name '
+        f'FROM {kept_table} o LEFT JOIN channels c ON c.id = o.channel_id '
+        'WHERE o.channel_id IS NOT NULL ORDER BY o.id')).all()
+    members = {m.id: m for m in OutputDynamicMember.query.filter(OutputDynamicMember.group_id.is_(None))}
+    streams, lost = {}, []
+    for row in before:
+        member = members.get(row[0])
+        if member is None:
+            continue
+        if row[3] is None:
+            lost.append(member)
+            continue
+        streams.setdefault((row[1], row[3]), []).append((member, row))
+    if lost:
+        forget_lineup_ids(feed_id_for_dynamic(m.id) for m in lost)
+        for member in lost:
+            db.session.delete(member)
+        counts['gone'] = len(lost)
+    now = datetime.utcnow()
+    folds = []
+    for (category_id, stream), parts in streams.items():
+        parts.sort(key=lambda p: (not _sent(p[0]), p[0].first_matched_at, p[0].id))
+        keep = parts[0][0]
+        counts['named'] += 1
+        if len(parts) > 1:
+            keep.first_matched_at = min(m.first_matched_at for m, _r in parts)
+            if keep.left_out_at is not None and any(m.left_out_at is None for m, _r in parts):
+                keep.left_out_at = None
+            for member, row in parts[1:]:
+                swap_lineup_id(feed_id_for_dynamic(member.id), feed_id_for_dynamic(keep.id))
+                if member.sent:
+                    _write_change(category_id, now, DYNAMIC_TRIGGER_EDIT, 'copies of one stream are one channel',
+                                  [(DYNAMIC_CHANGE_LEFT, None, row[4], REASON_MERGED, None)])
+                folds.append((category_id, row[4], parts[0][1][4]))
+                db.session.delete(member)
+            counts['folded'] += len(parts) - 1
+        # The folded rows go before the kept one takes the channel they shared.
+        db.session.flush()
+        keep.provider_channel_id = stream  # provider-channel-write-ok: a dynamic member's pointer, not a channel row's
+    db.session.flush()
+    db.session.execute(text(f'DROP TABLE {kept_table}'))
+    for category_id, name, kept_name in folds[:50]:
+        log.info('Backfill: in dynamic category %d, "%s" and "%s" are one stream and are one '
+                 'channel now', category_id, name, kept_name)
+    return counts
 
 
 def forget_category(category_id: int) -> tuple:
@@ -1274,13 +1411,17 @@ def forget_category(category_id: int) -> tuple:
 def sweep_gone() -> int:
     """Delete every member row whose channel or channel group no longer exists: reconcile()'s
     second net behind forget_channels() and forget_groups(), for a delete path that missed
-    them. Mutates without committing. How many it deleted, each one named in a WARNING since
+    them. A channel member is gone when its provider channel is, or when no channel row names
+    it. Mutates without committing. How many it deleted, each one named in a WARNING since
     it is a missed teardown."""
     from .output_feed import forget_lineup_ids
-    gone = (db.session.query(OutputDynamicMember.id, OutputDynamicMember.channel_id, OutputDynamicMember.group_id)
-            .outerjoin(Channel, Channel.id == OutputDynamicMember.channel_id)
-            .filter(OutputDynamicMember.channel_id.isnot(None), Channel.id.is_(None)).all())
-    gone += (db.session.query(OutputDynamicMember.id, OutputDynamicMember.channel_id, OutputDynamicMember.group_id)
+    carried = (db.session.query(Channel.id)
+               .filter(Channel.provider_channel_id == OutputDynamicMember.provider_channel_id).exists())
+    gone = (db.session.query(OutputDynamicMember.id, OutputDynamicMember.provider_channel_id,
+                             OutputDynamicMember.group_id)
+            .filter(OutputDynamicMember.provider_channel_id.isnot(None), ~carried).all())
+    gone += (db.session.query(OutputDynamicMember.id, OutputDynamicMember.provider_channel_id,
+                              OutputDynamicMember.group_id)
              .outerjoin(ChannelGroup, ChannelGroup.id == OutputDynamicMember.group_id)
              .filter(OutputDynamicMember.group_id.isnot(None), ChannelGroup.id.is_(None)).all())
     if not gone:
@@ -1290,5 +1431,5 @@ def sweep_gone() -> int:
         OutputDynamicMember.query.filter(OutputDynamicMember.id.in_(chunk)).delete(synchronize_session=False)
     log.warning('IPTV output: %d channels and channel groups in dynamic categories no longer exist and '
                 'were not taken out when they were deleted; taken out now: %s', len(gone),
-                ', '.join(f'group {g}' if g is not None else f'channel {c}' for _i, c, g in gone[:20]))
+                ', '.join(f'group {g}' if g is not None else f'provider channel {c}' for _i, c, g in gone[:20]))
     return len(gone)

@@ -26,7 +26,7 @@ from .database import (DYNAMIC_IN, DYNAMIC_NO_MATCH, DYNAMIC_SORTS, DYNAMIC_TRIG
                        OUTPUT_CATEGORY_DYNAMIC, OUTPUT_CATEGORY_MADE, OUTPUT_SORT_ADDED,
                        OUTPUT_SORT_CHANGED, OUTPUT_SORT_MANUAL, OUTPUT_SORT_NAME, OUTPUT_SORT_PROVIDER,
                        OUTPUT_SORT_SCORE, Channel, OutputDynamicCategory, OutputDynamicMember,
-                       OutputFeedLogin, OutputLoginItem)
+                       OutputFeedLogin, OutputLoginItem, ProviderChannel)
 from .fmt_utils import counted, join_labels
 from .health_bands import failing_threshold
 from .output_arrangement import (NAME_MAX, Arrangement, category_name, item_sorts_of, logins_with_own,
@@ -571,8 +571,10 @@ def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
     from .dynamic_categories import bar_of, check_time_words, serving_channels, unchecked_in_groups
     from .test_lookup import latest_finished_tests_by_channel
     by_feed = {r.feed_id: r for r in rows}
+    # A channel member is a provider channel, shown as its lead carrier.
     found = (db.session.query(OutputDynamicMember, Channel)
-             .join(Channel, Channel.id == OutputDynamicMember.channel_id)
+             .join(ProviderChannel, ProviderChannel.id == OutputDynamicMember.provider_channel_id)
+             .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
              .filter(OutputDynamicMember.category_id == cat.id).all())
     group_members = OutputDynamicMember.query.filter(OutputDynamicMember.category_id == cat.id,
                                                      OutputDynamicMember.group_id.isnot(None)).all()

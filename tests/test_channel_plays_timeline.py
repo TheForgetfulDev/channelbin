@@ -110,7 +110,7 @@ class ChannelTimelineTests(_Case):
 
     def test_a_running_play_is_on_the_timeline_from_memory(self):
         s = feed.RelaySession(
-            id='live-1', feed_id=feed.feed_id_for_channel(self.a.id), label=f'channel {self.a.id} (x)',
+            id='live-1', feed_id=feed.feed_id_of(self.a), label=f'channel {self.a.id} (x)',
             client='10.0.0.9', group_id=None, channel_id=self.a.id, channel_name=self.a.name,
             account_id=self.acct.id, ring=feed.Ring(feed.READ_CHUNK * 2, 0),
             started_mono=time.monotonic(), app=self.t.app)
@@ -130,7 +130,7 @@ class ChannelTimelineTests(_Case):
 
     def test_a_running_play_that_moved_on_links_watching_now_from_the_channel_it_left(self):
         s = feed.RelaySession(
-            id='live-2', feed_id=feed.feed_id_for_channel(self.a.id), label='x', client='10.0.0.10',
+            id='live-2', feed_id=feed.feed_id_of(self.a), label='x', client='10.0.0.10',
             group_id=None, channel_id=self.b.id, channel_name=self.b.name, account_id=self.other.id,
             ring=feed.Ring(feed.READ_CHUNK * 2, 0), started_mono=time.monotonic(), app=self.t.app)
         left = feed.PlayStretch(self.a.id, self.a.name, self.acct.id, host='cdn.left.test',
@@ -207,7 +207,7 @@ class LoginsCardTests(_Case):
         db.session.commit()
         self.assertTrue(connlim.try_acquire(self.acct.id, 'recording', rec.id))
         s = feed.RelaySession(
-            id='seat-1', feed_id=feed.feed_id_for_channel(self.a.id), label='x', client='10.0.0.5',
+            id='seat-1', feed_id=feed.feed_id_of(self.a), label='x', client='10.0.0.5',
             group_id=None, channel_id=self.a.id, channel_name=self.a.name, account_id=self.acct.id,
             ring=feed.Ring(feed.READ_CHUNK * 2, 0), started_mono=time.monotonic(), app=self.t.app)
         with feed._lock:

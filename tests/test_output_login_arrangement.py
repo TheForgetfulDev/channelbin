@@ -48,7 +48,7 @@ class _LoginCase(unittest.TestCase):
             ch.guide_sort_order = n
             made.append(ch)
         db.session.commit()
-        self.fid = {c.name: feed.feed_id_for_channel(c.id) for c in made}
+        self.fid = {c.name: feed.feed_id_of(c) for c in made}
         self.channel_id = {c.name: c.id for c in made}
         output_arrangement.reconcile()
         feed.forget_answers()

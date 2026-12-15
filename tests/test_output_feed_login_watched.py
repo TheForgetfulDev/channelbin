@@ -38,7 +38,7 @@ class _WatchedCase(FeedCase):
         """A live relay session on Kim's login that started `seconds_ago`."""
         login = self.friend()
         s = feed.RelaySession(
-            id=f'w-{time.monotonic_ns()}', feed_id=feed.feed_id_for_channel(self.alpha.id),
+            id=f'w-{time.monotonic_ns()}', feed_id=feed.feed_id_of(self.alpha),
             label='channel (Alpha)', client='192.168.1.50', group_id=None,
             channel_id=self.alpha.id, channel_name='Alpha', account_id=self.account.id,
             ring=feed.Ring(1024, 0), started_mono=time.monotonic() - seconds_ago,
@@ -137,7 +137,7 @@ class RedirectTests(_WatchedCase):
 
     def test_a_redirected_tune_in_moves_the_last_time_and_adds_nothing(self):
         # The rig's own login plays straight from the provider (add_login()'s provider_direct).
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         resp = self.client.get(f'/live/{self.login.username}/{self.PASSWORD}/{fid}.ts')
         self.assertEqual(resp.status_code, 302)
         feed.flush_play_log()

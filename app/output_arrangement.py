@@ -493,7 +493,7 @@ def _real_name(item) -> str:
     """The name ChannelBin itself uses for a channel's or group's item. Raises Refused for an
     item that cannot be renamed, or whose row is gone."""
     from . import output_feed as of
-    from .database import Channel, ChannelGroup
+    from .database import ChannelGroup
     if item.item_kind == OUTPUT_ITEM_LEAGUE:
         raise Refused('A league\'s numbered sports channels keep the names ChannelBin gives them.')
     if item.item_kind == OUTPUT_ITEM_DYNAMIC:
@@ -503,7 +503,8 @@ def _real_name(item) -> str:
     kind, row_id = of.decode_feed_id(item.item_id)
     if not renamable(kind):
         raise Refused('ChannelBin names its own channels, so this one keeps its name.')
-    row = db.session.get(Channel if kind == of.KIND_CHANNEL else ChannelGroup, row_id)
+    # A plain channel's item names its provider channel, shown as its guide row.
+    row = of.guide_row_of(row_id) if kind == of.KIND_CHANNEL else db.session.get(ChannelGroup, row_id)
     if row is None:
         raise Refused('That channel is not in the TV Guide any more.', 404)
     return row.name
@@ -1253,9 +1254,11 @@ def _arrivals(known) -> list:
     from .channel_groups import guide_row_sort_key
     from .database import Channel, ChannelGroup, ChannelGroupMember, PipChannel
     guide = []
-    for ch in (db.session.query(Channel.id, Channel.name, Channel.category_name, Channel.guide_sort_order)
-               .filter(Channel.in_guide.is_(True))):  # guide-flag-read-ok: the feed's own-row half, as guide_rows()
-        guide.append((guide_row_sort_key(ch), (OUTPUT_ITEM_FEED, of.feed_id_for_channel(ch.id)),
+    own = (db.session.query(Channel.id, Channel.name, Channel.category_name, Channel.guide_sort_order,
+                            Channel.provider_channel_id, Channel.is_duplicate_loser)
+           .filter(Channel.in_guide.is_(True)).all())  # guide-flag-read-ok: the feed's own-row half, as guide_rows()
+    for pc, ch in of.shown_guide_rows(own).items():
+        guide.append((guide_row_sort_key(ch), (OUTPUT_ITEM_FEED, of.feed_id_for_channel(pc)),
                       _arrived_as(ch.category_name), SENDER_PROVIDER))
     groups = (db.session.query(ChannelGroup.id, ChannelGroup.name, ChannelGroup.guide_sort_order,
                                ChannelGroup.guide_listings_channel_id)
@@ -1380,16 +1383,17 @@ class _Placer:
 
 def _gone_items(items: dict) -> list:
     """The stored items whose channel, group, league or ChannelBin channel no longer exists. One
-    query over every kind that has items. The Up next channel for everything has no row of its
+    query over every kind that has items. A plain channel's item names its provider channel
+    and is gone when that is, or when no account's row carries it any more. The Up next channel for everything has no row of its
     own and is never gone. A dynamic category's item is gone only with its category: its key is
     the category's id, never a feed id to decode."""
     from sqlalchemy import literal, select, union_all
     from . import output_feed as of
-    from .database import (Channel, ChannelGroup, PipChannel, SportsFeedChannel, SportsLeague,
-                           SportsUpNextChannel)
-    by_table = {Channel: {}, ChannelGroup: {}, SportsFeedChannel: {}, SportsUpNextChannel: {},
+    from .database import (Channel, ChannelGroup, PipChannel, ProviderChannel, SportsFeedChannel,
+                           SportsLeague, SportsUpNextChannel)
+    by_table = {ProviderChannel: {}, ChannelGroup: {}, SportsFeedChannel: {}, SportsUpNextChannel: {},
                 PipChannel: {}, SportsLeague: {}, OutputCategory: {}}
-    table_of = {of.KIND_CHANNEL: Channel, of.KIND_GROUP: ChannelGroup, of.KIND_SPORTS: SportsFeedChannel,
+    table_of = {of.KIND_CHANNEL: ProviderChannel, of.KIND_GROUP: ChannelGroup, of.KIND_SPORTS: SportsFeedChannel,
                 of.KIND_UP_NEXT: SportsUpNextChannel, of.KIND_PIP: PipChannel}
     for key, item in items.items():
         if key[0] == OUTPUT_ITEM_LEAGUE:
@@ -1407,9 +1411,15 @@ def _gone_items(items: dict) -> list:
     asked = [(table.__tablename__, table, wanted) for table, wanted in by_table.items() if wanted]
     if not asked:
         return []
-    have = set(db.session.execute(union_all(*[
-        select(literal(name).label('t'), table.id).where(table.id.in_(list(wanted)))
-        for name, table, wanted in asked])).all())
+    def _present(name, table, wanted):
+        found = select(literal(name).label('t'), table.id).where(table.id.in_(list(wanted)))
+        if table is ProviderChannel:
+            # One no channel row names has no place on the output, whatever else keeps it.
+            found = found.where(select(Channel.id).where(
+                Channel.provider_channel_id == ProviderChannel.id).exists())
+        return found
+
+    have = set(db.session.execute(union_all(*[_present(*one) for one in asked])).all())
     return [item for name, _table, wanted in asked for row_id, found in wanted.items()
             if (name, row_id) not in have for item in found]
 
@@ -1525,6 +1535,55 @@ def forget_items(feed_ids=(), league_ids=()) -> None:
         forget_lineup_ids(picks)
 
 
+def stored_channel_keys() -> set:
+    """The feed id of every arranged item that is a plain channel's. One query."""
+    from . import output_feed as of
+    return {key for (key,) in db.session.query(OutputItem.item_id).filter(OutputItem.item_kind == OUTPUT_ITEM_FEED)
+            if key >= 0 and of.decode_feed_id(key)[0] == of.KIND_CHANNEL}
+
+
+def rekey_channel_items(new_key: dict, rank: dict) -> dict:
+    """Give every plain channel's item its new feed id (`new_key`, {old: new}), for the one
+    time those ids changed (output_feed.backfill_provider_channels()). Where several items
+    come to one id, they were copies of one stream: the one with the lowest `rank[old]`, then
+    the lowest id, is kept, and the others go with their logins' own rows. An item with no
+    entry named a row that is gone and goes too. Mutates without committing. Returns
+    {'moved', 'folded', 'gone'} as counts."""
+    from . import output_feed as of
+    items = [i for i in OutputItem.query.filter(OutputItem.item_kind == OUTPUT_ITEM_FEED)
+             if i.item_id >= 0 and of.decode_feed_id(i.item_id)[0] == of.KIND_CHANNEL]
+    by_new, going = {}, []
+    for item in items:
+        if item.item_id in new_key:
+            by_new.setdefault(new_key[item.item_id], []).append(item)
+        else:
+            going.append(item)
+    gone = len(going)
+    keep = {}
+    for new, found in by_new.items():
+        found.sort(key=lambda i: (rank.get(i.item_id, ()), i.id))
+        keep[new] = found[0]
+        going += found[1:]
+    if going:
+        _forget_items_for_logins(i.id for i in going)
+        now = datetime.utcnow()
+        for cat in OutputCategory.query.filter(OutputCategory.id.in_(sorted({i.category_id for i in going}))):
+            cat.changed_at = now
+        for item in going:
+            db.session.delete(item)
+        db.session.flush()
+    # Old and new ids share one number space under a unique constraint, so every item first
+    # steps aside to a number no feed row has.
+    moving = [(item, new) for new, item in keep.items() if item.item_id != new]
+    for item, _new in moving:
+        item.item_id = -item.id
+    db.session.flush()
+    for item, new in moving:
+        item.item_id = new
+    db.session.flush()
+    return {'moved': len(moving), 'folded': len(going) - gone, 'gone': gone}
+
+
 def carry_item(old_feed_id: int, new_feed_id: int) -> None:
     """A channel's guide row moved to another channel (a Re-point, a duplicate removed with
     transfer): the new one takes the old one's place on the output, so its number and folder
@@ -1534,6 +1593,8 @@ def carry_item(old_feed_id: int, new_feed_id: int) -> None:
     committing: called inside the move's own unit."""
     from .output_feed import lineup_key
     old_key, new_key = lineup_key(old_feed_id), lineup_key(new_feed_id)
+    if old_key == new_key:
+        return
     old = OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_FEED, item_id=old_key).first()
     if old is None:
         return

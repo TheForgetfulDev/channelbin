@@ -122,8 +122,8 @@ class PipPlayCase(PipEngineCase):
         self.feed_id = feed_id_for_pip(self.row.id)
 
     def make(self, **over):
-        data = {'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.big.id),
-                'inset': src(PIP_SOURCE_CHANNEL, self.small.id), 'layout': 'corner', 'corner': 'br',
+        data = {'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id),
+                'inset': src(PIP_SOURCE_CHANNEL, self.small.provider_channel_id), 'layout': 'corner', 'corner': 'br',
                 'size': 's', 'swapped_copy': True}
         data.update(over)
         spec = pip.clean(data)

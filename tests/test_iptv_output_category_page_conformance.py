@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import add_login  # noqa: E402
 from tests.support.seed import make_account, make_channel  # noqa: E402
+from tests.support.seed import set_on_output as seed_set_on_output  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
 from app import db, dynamic_categories, output_arrangement  # noqa: E402
@@ -53,7 +54,7 @@ class _Case(unittest.TestCase):
         account = make_account('Acct')
         make_channel(account, name='Alpha', in_guide=True, category_name='News')
         make_channel(account, name='Bravo', in_guide=True, category_name='Sports')
-        make_channel(account, name='Charlie', in_guide=True, category_name='Sports').on_output = False
+        seed_set_on_output(make_channel(account, name='Charlie', in_guide=True, category_name='Sports'), False)
         make_channel(account, name='Drama', category_name='Movies', health_score=70)
         db.session.commit()
         output_arrangement.reconcile()

@@ -56,6 +56,8 @@ class _Base(unittest.TestCase):
         provider_channels.register_pointer(self._pointer)
 
     def channel(self, account, stream_id, provider_stream_id=None, url=None, **kw):
+        # As a sync inserts it: the writer under test is what gives a row its provider channel.
+        kw.setdefault('provider_channel', False)
         ch = seed.make_channel(account, stream_id=stream_id, name=f'Ch {stream_id}', **kw)
         ch.provider_stream_id = provider_stream_id
         if url is not None:

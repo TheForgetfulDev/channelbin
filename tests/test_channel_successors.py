@@ -408,13 +408,13 @@ class CarryTests(_Base):
 
     def test_picture_in_picture_pictures_follow(self):
         old, new = self._pair()
-        row = PipChannel(name='Two games', main_kind=PIP_SOURCE_CHANNEL, main_ref=old.id,
+        row = PipChannel(name='Two games', main_kind=PIP_SOURCE_CHANNEL, main_ref=old.provider_channel_id,
                          inset_kind=PIP_SOURCE_CHANNEL, inset_ref=999)
         db.session.add(row)
         db.session.commit()
         self.accept(old, new)
         row = db.session.get(PipChannel, row.id)
-        self.assertEqual((row.main_ref, row.inset_ref), (new.id, 999))
+        self.assertEqual((row.main_ref, row.inset_ref), (new.provider_channel_id, 999))
 
 
 class HealthCarryTests(_Base):
@@ -746,8 +746,8 @@ class OutputFeedIdTests(_Base):
         self.old = self.old_channel(in_guide=True)
         self.new = self.new_channel()
         db.session.commit()
-        self.old_fid = output_feed.feed_id_for_channel(self.old.id)
-        self.new_fid = output_feed.feed_id_for_channel(self.new.id)
+        self.old_fid = output_feed.feed_id_of(self.old)
+        self.new_fid = output_feed.feed_id_of(self.new)
 
     def head(self, feed_id):
         return self.t.client.head(f'/live/{output_rig.USER}/{output_rig.PASS}/{feed_id}')
@@ -794,7 +794,7 @@ class OutputFeedIdTests(_Base):
         c = self.new_channel(name='ESPN 4K')
         db.session.commit()
         self.accept(b, c)
-        c_fid = output_feed.feed_id_for_channel(c.id)
+        c_fid = output_feed.feed_id_of(c)
         self.assertEqual(output_feed.successor_feed_id(self.old_fid), c_fid)
         self.assertEqual(output_feed.successor_feed_id(self.new_fid), c_fid)
 

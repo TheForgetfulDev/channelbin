@@ -18,7 +18,7 @@ from tests.support.output_feed import FeedCase
 
 class _Case(FeedCase):
     def waiting(self, **fields):
-        s = self.session(feed.feed_id_for_channel(self.alpha.id))
+        s = self.session(feed.feed_id_of(self.alpha))
         s.state = feed.STATE_WAITING
         s.account_id = s.channel_id = None
         for k, v in fields.items():

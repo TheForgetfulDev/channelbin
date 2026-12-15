@@ -128,7 +128,7 @@ class WaitingScreenTests(_Waiting):
         self.play()
         plain = self.plain_channel()
         with mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.2):
-            self.play(feed.feed_id_for_channel(plain.id))
+            self.play(feed.feed_id_of(plain))
         states = sorted(s.state for s in feed.live_sessions())
         self.assertEqual(states.count(feed.STATE_WAITING), 2)
         self.assertEqual(len(states), 3)
@@ -245,7 +245,7 @@ class WaitingScreenToGameTests(_Waiting):
         self.play()
         s = self.only_session()
         plain = self.plain_channel()
-        other = self.play(feed.feed_id_for_channel(plain.id))
+        other = self.play(feed.feed_id_of(plain))
         self.read(other)
         self.game_comes_on()
         feed.recheck_waiting()
@@ -400,7 +400,7 @@ class WaitingScreenToGameTests(_Waiting):
         self.t.sandbox_config(_cfg(max_viewers=1))
         self.game_comes_on()
         plain = self.plain_channel()
-        self.read(self.play(feed.feed_id_for_channel(plain.id)))
+        self.read(self.play(feed.feed_id_of(plain)))
         with mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.2):
             self.play()
         s = [x for x in feed.live_sessions() if x.waiting][0]
@@ -529,7 +529,7 @@ class MixedModeWaitingTests(_Waiting):
 
     def test_a_plain_channel_beside_it_is_redirected(self):
         plain = self.plain_channel()
-        resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_for_channel(plain.id)}.ts')
+        resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(plain)}.ts')
         self.assertEqual(resp.status_code, 302)
         self.assertEqual(resp.headers['Location'], plain.stream_url)
 

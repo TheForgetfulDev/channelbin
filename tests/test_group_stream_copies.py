@@ -194,7 +194,7 @@ class CandidateTests(_Case):
 
     def test_a_stream_found_dead_and_a_row_already_tried_bring_nothing(self):
         grp = self.group(self.a1)
-        dead = self.candidates(grp, [self.a1], dead_keys={self.a1.duplicate_cluster_id})
+        dead = self.candidates(grp, [self.a1], dead_keys={duplicate_streams.row_key(self.a1)})
         self.assertEqual(dead.brought, {})
         tried = self.candidates(grp, [self.a1], exclude_ids={self.a2.id},
                                 skip_accounts={self.three.id})

@@ -124,7 +124,7 @@ class OneViewerAtATimeTests(_Connections):
     def test_two_plain_plays_lose_one_of_them_not_both(self):
         other = self.plain_channel('Other one', self.account)
         for ch in (self.big, other):
-            self.read(self.play(feed.feed_id_for_channel(ch.id)))
+            self.read(self.play(feed.feed_id_of(ch)))
         self.assertEqual(len(feed.live_sessions()), 2)
         self.assertTrue(self.record(self.account))
         self.assertTrue(wait_for(lambda: len(feed.live_sessions()) == 1, 10), feed.live_sessions())
@@ -313,8 +313,8 @@ class SwapKeepsConnectionsTests(_Connections):
 
     def test_a_save_that_only_exchanges_them_is_the_same_swap(self):
         self.swapped(lambda: pip.change(self.row.id, pip.clean({
-            'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.small.id),
-            'inset': src(PIP_SOURCE_CHANNEL, self.big.id), 'layout': 'corner', 'corner': 'br',
+            'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.small.provider_channel_id),
+            'inset': src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id), 'layout': 'corner', 'corner': 'br',
             'size': 's', 'swapped_copy': True})))
 
     def test_swapping_back_is_a_swap_too(self):
@@ -369,7 +369,7 @@ class SwappedCopySameChannelTests(_Connections):
     FEED = TWO_TVS
 
     def test_a_swapped_copy_whose_big_picture_is_the_same_channel_shows_a_card_saying_so(self):
-        row = self.make(name='Same', main=src(PIP_SOURCE_CHANNEL, self.big.id),
+        row = self.make(name='Same', main=src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id),
                         inset=src(PIP_SOURCE_SEARCH, query='Big'))
         self.combined(feed_id_for_pip(row.id))
         _big, small = self.pictures(row)
@@ -423,7 +423,7 @@ class WouldPlayTests(_Connections):
         return got.get_json()
 
     def test_each_picture_names_its_channel_and_account_and_two_connections_are_counted(self):
-        got = self.ask(src(PIP_SOURCE_CHANNEL, self.big.id), src(PIP_SOURCE_CHANNEL, self.small.id))
+        got = self.ask(src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id), src(PIP_SOURCE_CHANNEL, self.small.provider_channel_id))
         self.assertEqual(got['main'], {'channel': 'Big one', 'account': self.account.name})
         self.assertEqual(got['inset'], {'channel': 'Small one', 'account': self.small.account.name})
         self.assertEqual(got['seats'], f'While a TV watches it, it uses two connections: Big one on '
@@ -433,29 +433,29 @@ class WouldPlayTests(_Connections):
 
     def test_a_small_picture_that_would_share_the_big_ones_only_connection_is_not_promised(self):
         twin = self.plain_channel('Big two', self.account)
-        got = self.ask(src(PIP_SOURCE_CHANNEL, self.big.id), src(PIP_SOURCE_CHANNEL, twin.id))
+        got = self.ask(src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id), src(PIP_SOURCE_CHANNEL, twin.provider_channel_id))
         self.assertEqual(got['main']['channel'], 'Big one')
         self.assertIsNone(got['inset'])
         self.assertIn('it uses one connection now (Big one on', got['seats'])
         self.account.max_connections = 2
         db.session.commit()
-        self.assertEqual(self.ask(src(PIP_SOURCE_CHANNEL, self.big.id),
-                                  src(PIP_SOURCE_CHANNEL, twin.id))['inset']['channel'], 'Big two')
+        self.assertEqual(self.ask(src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id),
+                                  src(PIP_SOURCE_CHANNEL, twin.provider_channel_id))['inset']['channel'], 'Big two')
 
     def test_a_search_for_the_small_picture_goes_to_its_next_channel_down(self):
         self.plain_channel('Big two', self.account)
         elsewhere = self.plain_channel('Big three')
-        got = self.ask(src(PIP_SOURCE_CHANNEL, self.big.id), src(PIP_SOURCE_SEARCH, query='Big t'))
+        got = self.ask(src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id), src(PIP_SOURCE_SEARCH, query='Big t'))
         self.assertEqual(got['inset'], {'channel': 'Big three', 'account': elsewhere.account.name})
 
     def test_busy_accounts_and_half_a_draft(self):
         self.record_on(self.account)
         self.record_on(self.small.account, 78)
-        got = self.ask(src(PIP_SOURCE_CHANNEL, self.big.id), src(PIP_SOURCE_CHANNEL, self.small.id))
+        got = self.ask(src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id), src(PIP_SOURCE_CHANNEL, self.small.provider_channel_id))
         self.assertEqual(got['seats'], 'Neither picture is on yet, so it uses no connection until one comes on. '
                                        'Right now 0 of your 2 connections are free.')
         self.assertEqual((got['main'], got['inset']), (None, None))
-        half = self.ask(src(PIP_SOURCE_CHANNEL, self.big.id), None)
+        half = self.ask(src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id), None)
         self.assertEqual((half['inset'], half['seats']), (None, ''))
         self.assertEqual(self.ask({'kind': 'nonsense'}, None)['main'], None)
 

@@ -34,27 +34,27 @@ class HeadStartsNoPlayTests(FeedCase):
         return resp
 
     def test_a_head_on_a_channel_answers_without_starting_a_play(self):
-        resp = self.head(feed.feed_id_for_channel(self.alpha.id))
+        resp = self.head(feed.feed_id_of(self.alpha))
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.mimetype, 'video/mp2t')
         self.assertEqual(resp.get_data(), b'')
 
     def test_a_head_on_an_id_the_output_does_not_serve_is_a_404(self):
-        resp = self.head(feed.feed_id_for_channel(self.loose.id))
+        resp = self.head(feed.feed_id_of(self.loose))
         self.assertEqual(resp.status_code, 404)
 
     def test_a_head_on_a_row_taken_off_is_the_409_its_get_answers(self):
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
-        self.assertEqual(self.head(feed.feed_id_for_channel(self.alpha.id)).status_code, 409)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
+        self.assertEqual(self.head(feed.feed_id_of(self.alpha)).status_code, 409)
 
     def test_a_head_outside_a_logins_channels_is_a_404(self):
         db.session.add(OutputFeedLogin(name='Kim', username=FRIEND, password=FRIEND_PASS,
                                        max_streams=1,
-                                       lineup=json.dumps([feed.feed_id_for_channel(self.beta.id)])))
+                                       lineup=json.dumps([feed.feed_id_of(self.beta)])))
         db.session.commit()
-        self.assertEqual(self.head(feed.feed_id_for_channel(self.alpha.id), FRIEND, FRIEND_PASS)
+        self.assertEqual(self.head(feed.feed_id_of(self.alpha), FRIEND, FRIEND_PASS)
                          .status_code, 404)
-        self.assertEqual(self.head(feed.feed_id_for_channel(self.beta.id), FRIEND, FRIEND_PASS)
+        self.assertEqual(self.head(feed.feed_id_of(self.beta), FRIEND, FRIEND_PASS)
                          .status_code, 200)
 
 
@@ -93,15 +93,15 @@ class KeptAnswerRouteTests(FeedCase):
         self.assertEqual(catalog.call_count, 2)
 
     def test_a_switch_turned_reaches_the_next_ask_at_once(self):
-        alpha = feed.feed_id_for_channel(self.alpha.id)
+        alpha = feed.feed_id_of(self.alpha)
         self.assertIn(alpha, [s['stream_id'] for s in self.streams()])
         self.assertIn(f'<channel id="{alpha}">', self.get('/xmltv.php').get_data(as_text=True))
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
         self.assertNotIn(alpha, [s['stream_id'] for s in self.streams()])
         self.assertNotIn(f'<channel id="{alpha}">', self.get('/xmltv.php').get_data(as_text=True))
 
     def test_any_change_the_owner_makes_in_the_web_ui_drops_the_kept_answers(self):
-        alpha = feed.feed_id_for_channel(self.alpha.id)
+        alpha = feed.feed_id_of(self.alpha)
         with self.builds() as catalog:
             self.get('/xmltv.php')
             refused = self.client.post(f'/api/iptv-output/rows/{alpha}', json={'on': 'maybe'})
@@ -117,10 +117,10 @@ class KeptAnswerRouteTests(FeedCase):
     def test_a_login_with_its_own_channels_never_gets_another_logins_answer(self):
         db.session.add(OutputFeedLogin(name='Kim', username=FRIEND, password=FRIEND_PASS,
                                        max_streams=1,
-                                       lineup=json.dumps([feed.feed_id_for_channel(self.beta.id)])))
+                                       lineup=json.dumps([feed.feed_id_of(self.beta)])))
         db.session.commit()
-        alpha = f'channel="{feed.feed_id_for_channel(self.alpha.id)}"'
-        alpha_row = f'<channel id="{feed.feed_id_for_channel(self.alpha.id)}">'
+        alpha = f'channel="{feed.feed_id_of(self.alpha)}"'
+        alpha_row = f'<channel id="{feed.feed_id_of(self.alpha)}">'
         self.assertIn(alpha_row, self.get('/xmltv.php').get_data(as_text=True))
         theirs = self.get('/xmltv.php', username=FRIEND, password=FRIEND_PASS).get_data(as_text=True)
         self.assertNotIn(alpha_row, theirs)
@@ -128,7 +128,7 @@ class KeptAnswerRouteTests(FeedCase):
         # Their channels chosen again: the next ask is built for the new list at once, not a
         # minute later.
         row = OutputFeedLogin.query.filter_by(username=FRIEND).one()
-        row.lineup = json.dumps([feed.feed_id_for_channel(self.alpha.id)])
+        row.lineup = json.dumps([feed.feed_id_of(self.alpha)])
         db.session.commit()
         theirs = self.get('/xmltv.php', username=FRIEND, password=FRIEND_PASS).get_data(as_text=True)
         self.assertIn(alpha_row, theirs)

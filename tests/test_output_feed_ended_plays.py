@@ -49,7 +49,7 @@ class _Case(unittest.TestCase):
     def session(self, sid='s1', channel=None, **kw):
         channel = channel or self.a
         session = feed.RelaySession(
-            id=sid, feed_id=feed.feed_id_for_channel(channel.id), label=f'channel {channel.id} ({channel.name})',
+            id=sid, feed_id=feed.feed_id_of(channel), label=f'channel {channel.id} ({channel.name})',
             client='10.0.0.2', group_id=None, channel_id=channel.id, channel_name=channel.name,
             account_id=channel.account_id, ring=feed.Ring(feed.READ_CHUNK * 2, 0),
             started_mono=time.monotonic(), app=self.t.app, **kw)
@@ -173,7 +173,7 @@ class PlaysLiveAtShutdownTests(_Case):
 class DeletedLoginTests(_Case):
     def test_a_deleted_logins_lists_are_dropped_and_its_stop_count_is_kept(self):
         login_id = self.login.id
-        feed.set_login_lineup(login_id, frozenset({feed.feed_id_for_channel(self.a.id)}), frozenset())
+        feed.set_login_lineup(login_id, frozenset({feed.feed_id_of(self.a)}), frozenset())
         feed.set_login_accounts(login_id, None)
         with feed._lock:
             feed._list_fetched[login_id] = datetime.utcnow()

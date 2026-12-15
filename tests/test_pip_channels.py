@@ -34,7 +34,7 @@ def src(kind, ref=None, query=''):
 
 class _Pip(FeedCase):
     def spec(self, **over):
-        data = {'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.alpha.id),
+        data = {'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.alpha.provider_channel_id),
                 'inset': src(PIP_SOURCE_GROUP, self.group.id), 'layout': 'corner', 'corner': 'br',
                 'size': 'm', 'swapped_copy': False}
         data.update(over)
@@ -87,7 +87,7 @@ class FeedIdTests(unittest.TestCase):
 class WriteTests(_Pip):
     def test_create_stores_both_pictures_and_is_on_the_output(self):
         row = self.make(inset=src(PIP_SOURCE_SEARCH, query='  in   car '), swapped_copy=True)
-        self.assertEqual((row.main_kind, row.main_ref), (PIP_SOURCE_CHANNEL, self.alpha.id))
+        self.assertEqual((row.main_kind, row.main_ref), (PIP_SOURCE_CHANNEL, self.alpha.provider_channel_id))
         self.assertEqual((row.inset_kind, row.inset_ref, row.inset_query), (PIP_SOURCE_SEARCH, None, 'in car'))
         self.assertTrue(row.on_output)
         self.assertTrue(row.swapped_copy)
@@ -121,14 +121,14 @@ class WriteTests(_Pip):
                 pip.clean(self.spec(**over))
 
     def test_a_picture_that_is_not_in_the_guide_is_refused(self):
-        for over in ({'main': src(PIP_SOURCE_CHANNEL, self.loose.id)}, {'main': src(PIP_SOURCE_CHANNEL, 99999)},
+        for over in ({'main': src(PIP_SOURCE_CHANNEL, self.loose.provider_channel_id)}, {'main': src(PIP_SOURCE_CHANNEL, 99999)},
                      {'inset': src(PIP_SOURCE_GROUP, 99999)}, {'main': src(PIP_SOURCE_GAME, 424242)}):
             with self.assertRaises(pip.PipRefused, msg=over) as ctx:
                 pip.check_sources(pip.clean(self.spec(**over)), load_config())
             self.assertEqual(ctx.exception.status, 409)
 
     def test_two_pictures_that_are_the_same_are_refused(self):
-        same = ({'inset': src(PIP_SOURCE_CHANNEL, self.alpha.id)},
+        same = ({'inset': src(PIP_SOURCE_CHANNEL, self.alpha.provider_channel_id)},
                 {'main': src(PIP_SOURCE_SEARCH, query='Alp'), 'inset': src(PIP_SOURCE_SEARCH, query='aLP')})
         for over in same:
             with self.assertRaises(pip.PipRefused, msg=over) as ctx:
@@ -142,8 +142,8 @@ class WriteTests(_Pip):
         db.session.commit()
         cfg = load_config()
         game = pip.Source(PIP_SOURCE_GAME, event.tsdb_id)
-        self.assertTrue(pip.same_now(game, pip.Source(PIP_SOURCE_CHANNEL, self.alpha.id), cfg))
-        self.assertFalse(pip.same_now(game, pip.Source(PIP_SOURCE_CHANNEL, self.beta.id), cfg))
+        self.assertTrue(pip.same_now(game, pip.Source(PIP_SOURCE_CHANNEL, self.alpha.provider_channel_id), cfg))
+        self.assertFalse(pip.same_now(game, pip.Source(PIP_SOURCE_CHANNEL, self.beta.provider_channel_id), cfg))
         self.assertFalse(pip.same_now(game, pip.Source(PIP_SOURCE_GROUP, self.group.id), cfg))
 
     def test_two_games_the_same_channel_lists_at_different_times_are_two_pictures(self):
@@ -160,7 +160,7 @@ class WriteTests(_Pip):
         pip.swap(row.id)
         db.session.expire_all()
         self.assertEqual((row.main_kind, row.main_ref), (PIP_SOURCE_GROUP, self.group.id))
-        self.assertEqual((row.inset_kind, row.inset_ref), (PIP_SOURCE_CHANNEL, self.alpha.id))
+        self.assertEqual((row.inset_kind, row.inset_ref), (PIP_SOURCE_CHANNEL, self.alpha.provider_channel_id))
 
     def test_clear_keeps_the_row_and_drops_the_swapped_copy(self):
         row = self.make(swapped_copy=True)
@@ -301,12 +301,12 @@ class ResolveTests(_Pip):
 
     def test_a_picture_may_be_a_guide_row_kept_off_the_players_list(self):
         row = self.make()
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
         self.switch(feed.KIND_GROUP, self.group.id, False)
         self.assertEqual(self.resolve(row).member.id, self.alpha.id)
         pip.set_swapped_copy(row.id, True)
         self.assertEqual(self.resolve(row, swapped=True).member.id, self.member.id)
-        self.assertIsNone(feed.resolve_play(feed.feed_id_for_channel(self.alpha.id), load_config()).member,
+        self.assertIsNone(feed.resolve_play(feed.feed_id_of(self.alpha), load_config()).member,
                           'the row itself is still refused to a player')
 
     def test_a_channel_that_left_the_guide_is_gone_not_a_fault(self):
@@ -331,7 +331,7 @@ class ResolveTests(_Pip):
 
     def test_a_search_plays_the_first_guide_row_named_so_in_guide_order(self):
         # Guide order is Alpha (1), Game feeds (2), Beta (3): "a" is in all three.
-        row = self.make(main=src(PIP_SOURCE_SEARCH, query='A'), inset=src(PIP_SOURCE_CHANNEL, self.beta.id))
+        row = self.make(main=src(PIP_SOURCE_SEARCH, query='A'), inset=src(PIP_SOURCE_CHANNEL, self.beta.provider_channel_id))
         self.assertEqual(self.resolve(row).member.id, self.alpha.id)
         play = self.resolve(row, exclude_ids=frozenset({self.alpha.id}))
         self.assertEqual(play.member.id, self.member.id, 'it walks on down the matches on a failover')
@@ -505,7 +505,7 @@ class RouteTests(_Pip):
         self.assertEqual(resp.get_json()['seats'], '')
 
     def test_a_refused_create_names_why_and_makes_nothing(self):
-        resp = self.post('/api/iptv-output/pip', self.spec(inset=src(PIP_SOURCE_CHANNEL, self.alpha.id)))
+        resp = self.post('/api/iptv-output/pip', self.spec(inset=src(PIP_SOURCE_CHANNEL, self.alpha.provider_channel_id)))
         self.assertEqual(resp.status_code, 400)
         self.assertIn('same channel', resp.get_json()['error'])
         self.assertEqual(PipChannel.query.count(), 0)

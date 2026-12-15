@@ -131,7 +131,7 @@ class _TwoLogins(FeedCase):
 
 class SendStraightToTheProviderTests(_TwoLogins):
     def test_only_a_login_with_the_switch_is_sent_to_the_provider_and_never_on_the_public_port(self):
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         main, kim = self.as_login(USER, PASS), self.as_login(KIM, KIM_PASS)
         for mode in (feed.MODE_REDIRECT, feed.MODE_MIXED):
             fcfg = {'mode': mode}
@@ -142,7 +142,7 @@ class SendStraightToTheProviderTests(_TwoLogins):
 
     def test_the_play_route_redirects_only_a_login_with_the_switch(self):
         self.t.sandbox_config(feed_cfg(mode=feed.MODE_REDIRECT))
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         resp = self.client.get(f'/live/{USER}/{PASS}/{fid}.ts')
         self.assertEqual(resp.status_code, 302)
         with mock.patch.object(feed, 'start_session', side_effect=feed.FeedRefused('stub', 409)) as start:
@@ -167,7 +167,7 @@ class SendStraightToTheProviderTests(_TwoLogins):
 class WholeReasonTests(_TwoLogins):
     def setUp(self):
         super().setUp()
-        self.fid = feed.feed_id_for_channel(self.alpha.id)
+        self.fid = feed.feed_id_of(self.alpha)
         patcher = mock.patch.object(feed, 'start_session',
                                     side_effect=feed.FeedRefused('The whole sentence for the owner.', 409))
         patcher.start()
@@ -203,7 +203,7 @@ class EveryLoginIsHeldTheSameTests(_TwoLogins):
         self.assertIsNotNone(start.call_args.args[6])
 
     def fid_alpha(self):
-        return feed.feed_id_for_channel(self.alpha.id)
+        return feed.feed_id_of(self.alpha)
 
     def test_every_play_carries_its_logins_provider_switch(self):
         """A play _start_session already put a login on still takes the switch, so in redirect

@@ -356,9 +356,9 @@ def _seed_guide_with_plays(n):
     member = grp.memberships[0].channel
     now = datetime.utcnow()
     for i, (feed_id, label, group_id, on, live) in enumerate((
-            (feed.feed_id_for_channel(ch.id), f'channel {ch.id} ({ch.name})', None, ch, True),
+            (feed.feed_id_of(ch), f'channel {ch.id} ({ch.name})', None, ch, True),
             (feed.feed_id_for_group(grp.id), f'group {grp.id} ({grp.name})', grp.id, member, True),
-            (feed.feed_id_for_channel(ch.id), f'channel {ch.id} ({ch.name})', None, ch, False),
+            (feed.feed_id_of(ch), f'channel {ch.id} ({ch.name})', None, ch, False),
             (feed.feed_id_for_group(grp.id), f'group {grp.id} ({grp.name})', grp.id, member, False))):
         session = feed.RelaySession(
             id=f'scaling-{i}', feed_id=feed_id, label=label, client=f'10.0.0.{i + 2}', group_id=group_id,
@@ -494,7 +494,7 @@ def _seed_iptv_output(n):
     from app.database import OutputFeedPlayStretch
     _seed_pip_feed(n)
     now = datetime.utcnow()
-    guide_ids = [feed.feed_id_for_channel(c.id) for c in Channel.query.filter(Channel.in_guide.is_(True)).all()]  # guide-flag-read-ok: seeding the feed's own rows
+    guide_ids = [feed.feed_id_of(c) for c in Channel.query.filter(Channel.in_guide.is_(True)).all()]  # guide-flag-read-ok: seeding the feed's own rows
     account_ids = sorted({c.account_id for c in Channel.query.all()})
     # Every third login plays from accounts of its own, each a different set, so a page that
     # asked for each login's catalog again would grow with them (dev/changelog/1765).
@@ -509,7 +509,7 @@ def _seed_iptv_output(n):
         login = logins[i % len(logins)]
         play = OutputFeedPlay(feed_login=login.username,
             kind=FEED_PLAY_REFUSED if i % 2 else FEED_PLAY_ENDED, at=now - timedelta(minutes=i),
-            first_at=now - timedelta(minutes=i + 5), feed_id=feed.feed_id_for_channel(ch.id),
+            first_at=now - timedelta(minutes=i + 5), feed_id=feed.feed_id_of(ch),
             label=f'channel {ch.id} ({ch.name})', client='192.168.1.23', channel_id=ch.id,
             channel_name=ch.name, account_id=ch.account_id, message='The IPTV player stopped watching.',
             moves=0 if i % 2 else 1)
@@ -524,7 +524,7 @@ def _seed_iptv_output(n):
                     started_at=now, ended_at=now, seconds=60, left_reason=feed.REASON_NO_DATA,
                     program='Show', skipped='[{"name": "x", "why": "busy"}]'))
         s = feed.RelaySession(
-            id=f'scale-{i}', feed_id=feed.feed_id_for_channel(ch.id), label=f'channel {ch.id} ({ch.name})',
+            id=f'scale-{i}', feed_id=feed.feed_id_of(ch), label=f'channel {ch.id} ({ch.name})',
             client=f'192.168.1.{i}', group_id=None, channel_id=ch.id, channel_name=ch.name,
             account_id=ch.account_id, ring=feed.Ring(1024, 0), started_mono=time.monotonic(),
             feed_login_id=login.id, feed_login=login.username)

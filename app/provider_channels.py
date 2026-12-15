@@ -109,6 +109,30 @@ def with_other_carriers(channel_ids) -> list:
     return sorted(out)
 
 
+def losing_last_carrier(channel_ids, going=None) -> set:
+    """The provider channels these channel rows name that would have no row left once the
+    delete they are part of is done: the ones no row outside `going` names (`going` is every
+    id that delete takes; None means `channel_ids` is all of it). What a delete asks before
+    the rows go, so whatever points at such a channel is taken down with it and whatever
+    points at one another account still carries is left alone. Two queries per 900 ids."""
+    ids = sorted({int(c) for c in channel_ids if c is not None})
+    named = set()
+    for chunk in chunked(ids, 900):
+        named.update(db.session.execute(
+            select(Channel.provider_channel_id)
+            .where(Channel.id.in_(chunk), Channel.provider_channel_id.isnot(None))
+            .distinct()).scalars())
+    going = set(ids) if going is None else {int(c) for c in going if c is not None} | set(ids)
+    kept = set()
+    for chunk in chunked(sorted(named), 900):
+        for pc_id, cid in db.session.execute(
+                select(Channel.provider_channel_id, Channel.id)
+                .where(Channel.provider_channel_id.in_(chunk))):
+            if cid not in going:
+                kept.add(pc_id)
+    return named - kept
+
+
 # ---------------------------------------------------------------------------
 # Reading the fold's groups
 # ---------------------------------------------------------------------------
@@ -212,14 +236,18 @@ def assign(cfg=None, changed=None) -> dict:
     a row cannot enter or leave a group of two or more without some row's cluster moving.
     None settles every row from scratch, the slow form that assumes nothing.
 
-    Does NOT commit. Returns what it did, as counts."""
+    Does NOT commit. Returns what it did, as counts, with `merges` ({merged id: the id it
+    became}) and `removed_ids` for the caller that has pointers of its own to move or drop
+    (output_feed.provider_channels_changed())."""
     now = datetime.utcnow()
     seed = None if changed is None else _mismatched() | {int(c) for c in changed}
     work = _work_set(seed)
-    stats = _settle(work, now) if work else {'created': 0, 'rekeyed': 0, 'merged': 0, 'rows': 0}
+    stats = (_settle(work, now) if work
+             else {'created': 0, 'rekeyed': 0, 'merged': 0, 'rows': 0, 'merges': {}})
     whole = seed is None or len(seed) > _FULL_READ_AT
     stats['facts'] = _write_facts(cfg, now, None if whole else set(work) | seed)
-    stats['removed'] = _remove_unused()
+    stats['removed_ids'] = _remove_unused()
+    stats['removed'] = len(stats['removed_ids'])
     if stats['created'] or stats['rekeyed'] or stats['merged'] or stats['removed']:
         log.info('Provider channels: %d new, %d took a new key, %d merged into another, '
                  '%d removed; %d channel row(s) changed which one they carry',
@@ -338,7 +366,7 @@ def _settle(known: dict, now) -> dict:
             .values(provider_channel_id=bindparam('b_pc'),
                     updated_at=channels.c.updated_at), chunk)
     return {'created': len(fresh), 'rekeyed': len(rekeyed), 'merged': len(merged),
-            'rows': len(moved)}
+            'rows': len(moved), 'merges': dict(merged)}
 
 
 def _write_facts(cfg, now, row_ids) -> int:
@@ -432,10 +460,10 @@ def _pointed_at():
     return select(column).where(column.isnot(None))
 
 
-def _remove_unused() -> int:
+def _remove_unused() -> list:
     """Delete the provider channels nothing needs: a merged one nothing points at, then one
     with no carrier that nothing points at and nothing was merged into. One with a carrier is
-    never removed."""
+    never removed. Returns the ids that went."""
     pc = ProviderChannel
     pointed = _pointed_at()
     options = {'synchronize_session': False}
@@ -447,20 +475,24 @@ def _remove_unused() -> int:
                          pc.provider_id.notin_(select(Provider.id)))
         .values(key_kind=KIND_URL, provider_id=None, stream_key=None),
         execution_options=options)
-    gone_merged = delete(pc).where(pc.merged_into_id.isnot(None))
+    merged_gone = [pc.merged_into_id.isnot(None)]
     if pointed is not None:
-        gone_merged = gone_merged.where(pc.id.notin_(pointed))
-    removed = db.session.execute(gone_merged, execution_options=options).rowcount
+        merged_gone.append(pc.id.notin_(pointed))
+    removed = list(db.session.execute(select(pc.id).where(*merged_gone)).scalars())
+    for chunk in chunked(removed, 900):
+        db.session.execute(delete(pc).where(pc.id.in_(chunk)), execution_options=options)
     absorbed = aliased(ProviderChannel)
     has_row = (select(Channel.id).where(Channel.provider_channel_id == pc.id)
                .correlate(pc).exists())
     has_merged = (select(absorbed.id).where(absorbed.merged_into_id == pc.id)
                   .correlate(pc).exists())
-    gone = delete(pc).where(pc.lead_channel_id.is_(None), pc.merged_into_id.is_(None),
-                            ~has_row, ~has_merged)
+    unused = [pc.lead_channel_id.is_(None), pc.merged_into_id.is_(None), ~has_row, ~has_merged]
     if pointed is not None:
-        gone = gone.where(pc.id.notin_(pointed))
-    return removed + db.session.execute(gone, execution_options=options).rowcount
+        unused.append(pc.id.notin_(pointed))
+    gone = list(db.session.execute(select(pc.id).where(*unused)).scalars())
+    for chunk in chunked(gone, 900):
+        db.session.execute(delete(pc).where(pc.id.in_(chunk)), execution_options=options)
+    return removed + gone
 
 
 def backfill(cfg) -> None:

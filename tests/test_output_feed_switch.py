@@ -25,9 +25,9 @@ from app.database import (Alert, ChannelEvent, ChannelGroupEvent, FEED_PLAY_ENDE
 
 class SwitchTests(_Case):
     def test_the_one_writer_moves_the_column_and_logs_the_move(self):
-        row, moved = self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
+        row, moved = self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
         self.assertTrue(moved)
-        self.assertFalse(row.on_output)
+        self.assertFalse(feed.channel_on_output(row.provider_channel_id))
         event = ChannelEvent.query.filter_by(channel_id=self.alpha.id,
                                              event_type=OUTPUT_FEED_SWITCHED).one()
         self.assertIn('Taken off the IPTV output', event.detail)
@@ -38,18 +38,18 @@ class SwitchTests(_Case):
         self.assertIsNone(event.channel_id)
 
     def test_a_switch_that_did_not_move_logs_nothing(self):
-        _row, moved = self.switch(feed.KIND_CHANNEL, self.alpha.id, True)
+        _row, moved = self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, True)
         self.assertFalse(moved)
         self.assertEqual(ChannelEvent.query.filter_by(event_type=OUTPUT_FEED_SWITCHED).count(), 0)
 
     def test_only_a_guide_row_has_the_switch(self):
-        self.assertEqual(feed.set_on_output(feed.KIND_CHANNEL, self.loose.id, False), (None, False))
+        self.assertEqual(feed.set_on_output(feed.KIND_CHANNEL, self.loose.provider_channel_id, False), (None, False))
         self.assertEqual(feed.set_on_output(feed.KIND_CHANNEL, 99999, False), (None, False))
         with self.assertRaises(ValueError):
             feed.set_on_output(feed.KIND_SPORTS, 1, False)
 
     def test_the_switch_never_touches_the_guide_flag(self):
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
         self.switch(feed.KIND_GROUP, self.group.id, False)
         db.session.expire_all()
         self.assertTrue(self.alpha.in_guide)
@@ -69,12 +69,12 @@ class ServedSetTests(_Case):
 
     def test_a_row_put_back_is_the_same_channel_it_was(self):
         before = {r['name']: r['stream_id'] for r in self.streams()}
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, True)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, True)
         self.assertEqual({r['name']: r['stream_id'] for r in self.streams()}, before)
 
     def test_the_pages_view_keeps_what_is_not_offered_and_says_why(self):
-        self.switch(feed.KIND_CHANNEL, self.beta.id, False)
+        self.switch(feed.KIND_CHANNEL, self.beta.provider_channel_id, False)
         self.t.sandbox_config(_cfg(accounts=[self.other.id]))
         rows = {r.name: r for r in feed.catalog(everything=True)}
         self.assertEqual(set(rows), {'Alpha', 'Game feeds', 'Beta'})
@@ -97,15 +97,15 @@ class RefusedPlayTests(_Case):
         queue at once, so a caller's flush_play_log() found nothing to write."""
         feed._log_kick.set()
         self.addCleanup(feed._log_kick.clear)
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
+        fid = feed.feed_id_of(self.alpha)
         self.client.get(f'/live/{USER}/{PASS}/{fid}.ts')
         time.sleep(0.2)   # long enough for a writer that did not wait to have drained it
         self.assertEqual(feed.flush_play_log(), 1)
 
     def test_a_play_of_a_row_taken_off_is_refused_by_name_with_no_alert(self):
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
+        fid = feed.feed_id_of(self.alpha)
         resp = self.client.get(f'/live/{USER}/{PASS}/{fid}.ts')
         self.assertEqual(resp.status_code, 409)
         self.assertIn(feed.WHY_TAKEN_OFF, resp.get_json()['error'])
@@ -126,8 +126,8 @@ class RefusedPlayTests(_Case):
 
 class PlayLogTests(_Case):
     def test_a_refusal_asked_again_is_one_line_that_counts(self):
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
+        fid = feed.feed_id_of(self.alpha)
         for _ in range(3):
             self.client.get(f'/live/{USER}/{PASS}/{fid}.ts')
         feed.flush_play_log()
@@ -148,7 +148,7 @@ class PlayLogTests(_Case):
 
     def test_a_redirect_is_a_line(self):
         self.t.sandbox_config(_cfg(mode='redirect'))
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         self.assertEqual(self.client.get(f'/live/{USER}/{PASS}/{fid}.ts').status_code, 302)
         feed.flush_play_log()
         line = OutputFeedPlay.query.one()
@@ -156,7 +156,7 @@ class PlayLogTests(_Case):
                          (FEED_PLAY_REDIRECTED, self.alpha.id, 'Alpha'))
 
     def test_a_play_that_ended_is_a_line_with_its_reason_and_numbers(self):
-        s = self.session(feed.feed_id_for_channel(self.alpha.id), app=False)
+        s = self.session(feed.feed_id_of(self.alpha), app=False)
         self.assertTrue(feed.stop_session(s.id))
         feed.flush_play_log()
         line = OutputFeedPlay.query.one()
@@ -167,7 +167,7 @@ class PlayLogTests(_Case):
         self.assertFalse(feed.stop_session(s.id))
 
     def test_the_writer_thread_writes_without_being_asked(self):
-        s = self.session(feed.feed_id_for_channel(self.alpha.id))
+        s = self.session(feed.feed_id_of(self.alpha))
         feed.stop_session(s.id)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -178,14 +178,14 @@ class PlayLogTests(_Case):
         self.assertEqual(OutputFeedPlay.query.count(), 1)
 
     def test_a_play_cut_by_shutdown_starts_no_writer(self):
-        self.session(feed.feed_id_for_channel(self.alpha.id))
+        self.session(feed.feed_id_of(self.alpha))
         feed.stop_all(feed.REASON_SHUTDOWN)
         self.assertEqual(feed._play_queue, [])
         self.assertIsNone(feed._log_writer)
 
     def test_taking_a_row_off_ends_only_its_own_plays(self):
-        a = self.session(feed.feed_id_for_channel(self.alpha.id), app=False)
-        b = self.session(feed.feed_id_for_channel(self.beta.id), app=False)
+        a = self.session(feed.feed_id_of(self.alpha), app=False)
+        b = self.session(feed.feed_id_of(self.beta), app=False)
         self.assertEqual(feed.live_count_for(a.feed_id), 1)
         self.assertEqual(feed.stop_feed_id(a.feed_id, feed.REASON_TAKEN_OFF), 1)
         self.assertEqual((a.reason, b.live), (feed.REASON_TAKEN_OFF, True))

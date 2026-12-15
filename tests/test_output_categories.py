@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import add_login  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_group  # noqa: E402
+from tests.support.seed import set_on_output as seed_set_on_output  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
 from app import db, output_arrangement  # noqa: E402
@@ -53,7 +54,7 @@ class _CategoriesCase(unittest.TestCase):
             row.guide_sort_order = n
         db.session.commit()
         # Feed ids from here on: the tests drop the session, which detaches the rows.
-        self.alpha, self.bravo, self.charlie = (feed.feed_id_for_channel(c.id)
+        self.alpha, self.bravo, self.charlie = (feed.feed_id_of(c)
                                                 for c in (self.alpha, self.bravo, self.charlie))
         self.group = feed.feed_id_for_group(self.group.id)
         output_arrangement.reconcile()
@@ -290,7 +291,7 @@ class AProviderDropsACategoryTests(_CategoriesCase):
         self.assertIn('<span>Kept from before</span>', page, 'the row line does not repeat its badge')
 
     def test_the_notice_never_says_players_see_one_they_are_not_sent(self):
-        Channel.query.filter(Channel.name == 'Charlie').update({'on_output': False})
+        seed_set_on_output(Channel.query.filter(Channel.name == 'Charlie').one(), False)
         db.session.commit()
         page = self.page()
         self.assertNotIn('players still see it', page)
@@ -380,7 +381,8 @@ class OrderInsideACategoryTests(_CategoriesCase):
         """A stored item the page does not list (out of the guide) keeps its place among the
         others, so turning it back on puts it where it was."""
         news = self.cat('News').id
-        _kind, alpha_id = feed.decode_feed_id(self.alpha)
+        _kind, alpha_pc = feed.decode_feed_id(self.alpha)
+        alpha_id = feed.guide_row_of(alpha_pc).id
         db.session.get(Channel, alpha_id).in_guide = False
         db.session.commit()
         self.move_item(self.item(self.bravo).id, news, place='top')

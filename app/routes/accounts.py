@@ -1186,7 +1186,9 @@ def _delete_account_and_jobs(account_id):
         channel_avoids.forget_channels(channel_ids)
         for chunk in chunked(channel_ids, _DELETE_CHUNK_SIZE):
             SportsMatch.query.filter(SportsMatch.channel_id.in_(chunk)).delete(synchronize_session=False)
-            detach_channel_references(chunk, pip_rows=pip_rows)
+            # Every id at once as `going`: the rows stay until the cascade below, so a chunk
+            # alone cannot tell that a stream's rows in another chunk go too.
+            detach_channel_references(chunk, pip_rows=pip_rows, going=channel_ids)
         # Before the cascade takes the channels and their observations: the copies on other
         # accounts that read their facts about the stream are owed a replay without them.
         duplicate_streams.queue_rescores_for_deleted(account_id=account.id)

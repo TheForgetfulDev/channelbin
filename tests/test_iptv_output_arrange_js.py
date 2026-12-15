@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import add_login  # noqa: E402
 from tests.support.seed import make_account, make_channel  # noqa: E402
+from tests.support.seed import set_on_output as seed_set_on_output  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
 from app import db, output_arrangement  # noqa: E402
@@ -51,7 +52,7 @@ class ArrangeScriptTests(unittest.TestCase):
             for n, name in enumerate(('Bravo', 'Charlie', 'Echo'), start=2):
                 ch = make_channel(account, name=name, in_guide=True, category_name='Sports')
                 ch.guide_sort_order = n
-                ch.on_output = name != 'Charlie'
+                seed_set_on_output(ch, name != 'Charlie')
                 ch.health_score = None if name == 'Charlie' else 20
             db.session.add(PipChannel(name='Two games', on_output=False))
             db.session.commit()
@@ -59,7 +60,7 @@ class ArrangeScriptTests(unittest.TestCase):
             locals_id = output_arrangement.make_category('Locals')['id']
             make_channel(account, name='Delta', in_guide=True, category_name='Movies').guide_sort_order = 5
             OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_FEED,
-                                       item_id=feed.feed_id_for_channel(alpha.id)).one().name = 'Alpha'
+                                       item_id=feed.feed_id_of(alpha)).one().name = 'Alpha'
             OutputCategory.query.filter_by(source_name='US| NEWS').one().name = 'News'
             db.session.commit()
             ids = {'news': OutputCategory.query.filter_by(source_name='US| NEWS').one().id,

@@ -123,7 +123,7 @@ class OneNameTests(_FeedCase):
         self.addCleanup(connlim.release, self.account.id, 'recording', 4242)
         with self.t.app.test_request_context():
             with self.assertRaises(feed.FeedRefused):
-                feed.start_session(feed.feed_id_for_channel(ch.id), 'tv')
+                feed.start_session(feed.feed_id_of(ch), 'tv')
         self.assertTrue(Alert.query.filter_by(alert_type='VIEWER_REFUSED').one().title.startswith('IPTV output: '))
         self.assertEqual(self.get('/player_api.php').get_json()['user_info']['message'], 'ChannelBin IPTV output')
 
@@ -368,7 +368,7 @@ class CatalogTests(_FeedCase):
         self.assertEqual([r['name'] for r in rows], ['Beta', 'Game feeds', 'Alpha', 'Gamma'])
         self.assertEqual([r['num'] for r in rows], [1, 2, 3, 4])
         ids = {r['name']: r['stream_id'] for r in rows}
-        self.assertEqual(ids['Beta'], feed.feed_id_for_channel(self.guide_b.id))
+        self.assertEqual(ids['Beta'], feed.feed_id_of(self.guide_b))
         self.assertEqual(ids['Game feeds'], feed.feed_id_for_group(self.group.id))
         # The members are the group's failover set, never channels of their own.
         self.assertNotIn('Member one', ids)
@@ -461,7 +461,7 @@ class CatalogTests(_FeedCase):
         resp = self.get('/xmltv.php')
         self.assertEqual(resp.mimetype, 'application/xml')
         body = resp.get_data(as_text=True)
-        a_id, g_id = feed.feed_id_for_channel(self.guide_a.id), feed.feed_id_for_group(self.group.id)
+        a_id, g_id = feed.feed_id_of(self.guide_a), feed.feed_id_for_group(self.group.id)
         self.assertIn(f'<channel id="{a_id}"><display-name>Alpha</display-name>', body)
         self.assertIn(f'<channel id="{g_id}"><display-name>Game feeds</display-name>', body)
         self.assertIn(f'channel="{a_id}"><title>A show</title><sub-title>Ep 1</sub-title>'
@@ -620,7 +620,7 @@ class SelfSyncTests(_FeedCase):
         synced = Channel.query.filter_by(account_id=mirror.id).order_by(Channel.name).all()
         self.assertEqual([c.name for c in synced], ['Alpha', 'Game feeds'])
         by_name = {c.name: c for c in synced}
-        self.assertEqual(by_name['Alpha'].stream_id, feed.feed_id_for_channel(self.guide.id))
+        self.assertEqual(by_name['Alpha'].stream_id, feed.feed_id_of(self.guide))
         self.assertEqual(by_name['Game feeds'].stream_id, feed.feed_id_for_group(self.group.id))
         self.assertTrue(by_name['Alpha'].stream_url.startswith(self.base))
         self.assertEqual(by_name['Alpha'].category_name, 'News')
@@ -1226,7 +1226,7 @@ class PlainChannelCopyPickTests(_FeedCase):
         self.copy.health_score, self.copy3.health_score = 80.0, 60.0
         one_stream(self.ch, self.copy, self.copy3)
         db.session.commit()
-        self.feed_id = feed.feed_id_for_channel(self.ch.id)
+        self.feed_id = feed.feed_id_of(self.ch)
 
     def _fill(self, account, holder=4242):
         self.assertTrue(connlim.try_acquire(account.id, 'recording', holder))
@@ -1280,9 +1280,18 @@ class PlainChannelCopyPickTests(_FeedCase):
         own = feed.LoginAccounts({self.account.id, self.third.id})
         self.assertEqual(feed.resolve_play(self.feed_id, accounts=own).member.id, self.copy3.id)
 
-    def test_a_channel_whose_own_account_is_left_out_is_still_refused(self):
+    def test_a_channel_whose_own_account_is_left_out_plays_from_an_account_that_is_not(self):
+        """A plain channel is its provider channel, so a login that has another account
+        carrying it gets it from there, and the play says why (dev/changelog/2036)."""
         own = feed.LoginAccounts({self.second.id})
         play = feed.resolve_play(self.feed_id, accounts=own)
+        self.assertEqual(play.member.id, self.copy.id)
+        self.assertEqual(play.copy_why, 'Started on the copy of "HBO" on Second: Acct is not one of '
+                                        "this IPTV output login's own accounts.")
+
+    def test_a_channel_no_allowed_account_carries_is_refused(self):
+        outside = make_account('Outside')
+        play = feed.resolve_play(self.feed_id, accounts=feed.LoginAccounts({outside.id}))
         self.assertIsNone(play.member)
         self.assertTrue(play.own_accounts)
 
@@ -1312,27 +1321,33 @@ class PlainChannelCopyPickTests(_FeedCase):
         alone = make_channel(self.account, name='Alone', in_guide=True)
         db.session.commit()
         self._fill(self.account)
-        play = feed.resolve_play(feed.feed_id_for_channel(alone.id))
+        play = feed.resolve_play(feed.feed_id_of(alone))
         self.assertEqual(play.member.id, alone.id)
         self.assertFalse(play.copies)
-        play = feed.resolve_play(feed.feed_id_for_channel(alone.id), exclude_ids=frozenset({alone.id}))
+        play = feed.resolve_play(feed.feed_id_of(alone), exclude_ids=frozenset({alone.id}))
         self.assertEqual(play.why_none, 'it already failed this play')
 
     def test_a_dynamic_categorys_channel_takes_a_copy_the_same_way(self):
-        from app.database import DYNAMIC_IN, OUTPUT_CATEGORY_MADE, OutputCategory, OutputDynamicMember
+        """A dynamic member is a provider channel shown as its lead carrier, the copy the fold
+        keeps: the better-scored row on Second here (dev/changelog/2036)."""
+        from app.database import (DYNAMIC_IN, OUTPUT_CATEGORY_MADE, OutputCategory, OutputDynamicMember,
+                                  ProviderChannel)
         self.ch.in_guide = False
         cat = OutputCategory(origin=OUTPUT_CATEGORY_MADE, name='Movies')
         db.session.add(cat)
         db.session.flush()
-        member = OutputDynamicMember(category_id=cat.id, channel_id=self.ch.id, state=DYNAMIC_IN)
+        member = OutputDynamicMember(category_id=cat.id, provider_channel_id=self.ch.provider_channel_id,
+                                     state=DYNAMIC_IN)
         db.session.add(member)
         db.session.commit()
+        lead = db.session.get(ProviderChannel, self.ch.provider_channel_id).lead_channel_id
+        self.assertEqual(lead, self.copy.id, 'the premise: the fold keeps the better-scored copy')
         feed_id = feed.feed_id_for_dynamic(member.id)
-        self.assertEqual(feed.resolve_play(feed_id).member.id, self.ch.id)
-        self._fill(self.account)
+        self.assertEqual(feed.resolve_play(feed_id).member.id, self.copy.id)
+        self._fill(self.second)
         play = feed.resolve_play(feed_id)
-        self.assertEqual(play.member.id, self.copy.id)
-        self.assertIn('on Second', play.copy_why)
+        self.assertEqual(play.member.id, self.copy3.id, 'the next best copy with a seat free')
+        self.assertIn('on Third: Second had no connection free', play.copy_why)
 
 
 class PlainChannelCopyRedirectTests(_FeedCase):
@@ -1345,7 +1360,7 @@ class PlainChannelCopyRedirectTests(_FeedCase):
         copy = make_channel(second, name='HBO')
         one_stream(ch, copy)
         db.session.commit()
-        url = f'/live/{USER}/{PASS}/{feed.feed_id_for_channel(ch.id)}.ts'
+        url = f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts'
         self.assertEqual(self.client.get(url).headers['Location'], ch.stream_url)
         self.assertTrue(connlim.try_acquire(self.account.id, 'recording', 4242))
         self.addCleanup(connlim.release, self.account.id, 'recording', 4242)
@@ -1445,7 +1460,7 @@ class RelayLifecycleTests(_Relay):
         ch = self._clip_channel('Paced')
         ch.in_guide = True
         db.session.commit()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self.assertEqual(resp.mimetype, 'video/mp2t')
         session = self._session()
         self.assertEqual(connlim._holders.get(self.account.id), [('viewer', session.id)])
@@ -1467,7 +1482,7 @@ class RelayLifecycleTests(_Relay):
     def test_the_stream_route_answers_404_for_an_id_the_feed_does_not_serve(self):
         ch = self._clip_channel('Off guide')
         db.session.commit()
-        resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_for_channel(ch.id)}.ts')
+        resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts')
         self.assertEqual(resp.status_code, 404)
         self.assertEqual(feed.live_sessions(), [])
 
@@ -1477,7 +1492,7 @@ class RelayLifecycleTests(_Relay):
         db.session.commit()
         self.assertTrue(connlim.try_acquire(self.account.id, 'recording', 4242))
         self.addCleanup(connlim.release, self.account.id, 'recording', 4242)
-        resp = self._play(feed.feed_id_for_channel(ch.id), expect=409)
+        resp = self._play(feed.feed_id_of(ch), expect=409)
         self.assertIn('a recording', resp.get_json()['error'])
         self.assertEqual(feed.live_sessions(), [])
         alert = Alert.query.filter_by(alert_type='VIEWER_REFUSED').one()
@@ -1491,12 +1506,12 @@ class RelayLifecycleTests(_Relay):
         ch2 = self._clip_channel('Second', account=other)
         ch2.in_guide = True
         db.session.commit()
-        self._play(feed.feed_id_for_channel(ch.id))
+        self._play(feed.feed_id_of(ch))
         from unittest import mock
         with mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.3):
             for _ in range(2):
                 asked = time.monotonic()
-                resp = self._play(feed.feed_id_for_channel(ch2.id), expect=503)
+                resp = self._play(feed.feed_id_of(ch2), expect=503)
                 self.assertIn('as many IPTV players as it allows at once (1)',
                               resp.get_json()['error'])
                 self.assertIn('"IPTV players at once"', resp.get_json()['error'])
@@ -1508,14 +1523,14 @@ class RelayLifecycleTests(_Relay):
     def _change_channel(self, first, second):
         """Play `first`, ask for `second` while it is still live, and close `first` half a
         second later: the order an IPTV player changes channel in. Returns the old session."""
-        old_resp = self._play(feed.feed_id_for_channel(first.id))
+        old_resp = self._play(feed.feed_id_of(first))
         old = self._session()
         self._read(old_resp)
         closer = threading.Timer(0.5, old_resp.close)
         closer.start()
         self.addCleanup(closer.cancel)
         asked = time.monotonic()
-        self._play(feed.feed_id_for_channel(second.id))
+        self._play(feed.feed_id_of(second))
         waited = time.monotonic() - asked
         self.assertGreaterEqual(waited, 0.4, 'the new play can only have started after the old one ended')
         self.assertLess(waited, feed.SWITCH_GRACE_SECONDS)
@@ -1566,7 +1581,7 @@ class RelayLifecycleTests(_Relay):
         ch.in_guide = True
         rec = make_recording(status='SCHEDULED', name='The big game', channel_id=ch.id)
         db.session.commit()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         proc = session.proc
@@ -1606,7 +1621,7 @@ class RelayLifecycleTests(_Relay):
             return proc
 
         with mock.patch('app.output_feed.subprocess.Popen', side_effect=popen_then_preempt):
-            resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_for_channel(ch.id)}.ts')
+            resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts')
         self.assertEqual(resp.status_code, 409)
         self.assertEqual(feed.live_sessions(), [])
         ended = feed.recent_ended()
@@ -1622,7 +1637,7 @@ class RelayLifecycleTests(_Relay):
         ch = self._clip_channel('Paced')
         ch.in_guide = True
         db.session.commit()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self.assertTrue(_wait(lambda: not session.live, 10))
@@ -1633,7 +1648,7 @@ class RelayLifecycleTests(_Relay):
         ch = self._clip_channel('Paced')
         ch.in_guide = True
         db.session.commit()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         session.proc.kill()
@@ -1646,7 +1661,7 @@ class RelayLifecycleTests(_Relay):
         ch.in_guide = True
         ch.stream_url = os.path.join(self.clips, 'missing.ts')
         db.session.commit()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         # ffmpeg dies at open, so the reaper may have ended the session before this reads it.
         self.assertTrue(_wait(lambda: feed.recent_ended(), 10))
         session = feed.recent_ended()[0]
@@ -1658,7 +1673,7 @@ class RelayLifecycleTests(_Relay):
         ch = self._clip_channel('Paced')
         ch.in_guide = True
         db.session.commit()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self.client.post('/api/settings/field',
@@ -1666,7 +1681,7 @@ class RelayLifecycleTests(_Relay):
         self.assertFalse(session.live)
         self.assertEqual(session.reason, feed.REASON_DISABLED)
         self.t.sandbox_config(FEED_ON)
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         feed.kill_all_viewers()
@@ -1693,18 +1708,18 @@ class PlainChannelCopyRelayTests(_Relay):
         second, ch, copy = self._pair()
         self.assertTrue(connlim.try_acquire(self.account.id, 'recording', 4242))
         self.addCleanup(connlim.release, self.account.id, 'recording', 4242)
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self.assertEqual((session.channel_id, session.account_id), (copy.id, second.id))
-        self.assertEqual(session.feed_id, feed.feed_id_for_channel(ch.id))
+        self.assertEqual(session.feed_id, feed.feed_id_of(ch))
         self.assertEqual(connlim._holders.get(second.id), [('viewer', session.id)])
         self.assertEqual(feed.play_notes(session),
                          'Started on the copy of "HBO" on Second: Acct had no connection free.')
 
     def test_a_dead_channel_moves_to_its_copy_in_the_same_response(self):
         second, ch, copy = self._pair()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self.assertEqual(session.channel_id, ch.id)
@@ -1727,7 +1742,7 @@ class PlainChannelCopyRelayTests(_Relay):
         copy3 = self._clip_channel('HBO', clip='b.ts', account=third)
         one_stream(ch, copy3)
         db.session.commit()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         session.proc.kill()
@@ -1746,7 +1761,7 @@ class PlainChannelCopyRelayTests(_Relay):
 
     def test_a_death_with_the_copy_out_of_seats_ends_as_the_channel_alone_would(self):
         second, ch, copy = self._pair()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self.assertTrue(connlim.try_acquire(second.id, 'recording', 4242))
@@ -1763,7 +1778,7 @@ class PlainChannelCopyRelayTests(_Relay):
 
     def test_a_copy_plays_words_its_moves_for_copies_never_for_a_group(self):
         second, ch, copy = self._pair()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self.assertTrue(session.copies)
@@ -1776,7 +1791,7 @@ class PlainChannelCopyRelayTests(_Relay):
         ch = self._clip_channel('Alone')
         ch.in_guide = True
         db.session.commit()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self.assertFalse(session.fails_over)
@@ -1786,7 +1801,7 @@ class PlainChannelCopyRelayTests(_Relay):
 
     def test_a_recording_taking_the_connection_moves_the_play_to_the_copy(self):
         second, ch, copy = self._pair()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         rec = make_recording(status='SCHEDULED', name='Taker', channel_id=ch.id)
@@ -2232,7 +2247,7 @@ class FailoverChoiceTests(_Relay):
         a = self._clip_channel('Feed a', clip='a.ts')
         a.in_guide = True
         db.session.commit()
-        resp = self._play(feed.feed_id_for_channel(a.id))
+        resp = self._play(feed.feed_id_of(a))
         self._read(resp, 1)
         resp.close()
         self.assertTrue(_wait(lambda: not feed.live_sessions(), 10))
@@ -2249,9 +2264,9 @@ class FailoverChoiceTests(_Relay):
         a = self._clip_channel('Feed a', clip='a.ts')
         a.in_guide, a.health_score, a.health_score_sample_count = True, 40.0, 3
         db.session.commit()
-        a_id = a.id
+        a_id, a_feed = a.id, feed.feed_id_of(a)
         with mock.patch.object(feed, 'PLAY_CREDIT_MIN_SECONDS', 0):
-            resp = self._play(feed.feed_id_for_channel(a_id))
+            resp = self._play(a_feed)
             self._read(resp, 1)
             resp.close()
             self.assertTrue(_wait(lambda: not feed.live_sessions(), 10))
@@ -2268,7 +2283,7 @@ class FailoverChoiceTests(_Relay):
         a = self._clip_channel('Feed a', clip='a.ts')
         a.in_guide = True
         db.session.commit()
-        resp = self._play(feed.feed_id_for_channel(a.id))
+        resp = self._play(feed.feed_id_of(a))
         self._read(resp, 1)
         resp.close()
         self.assertTrue(_wait(lambda: not feed.live_sessions(), 10))
@@ -2368,7 +2383,7 @@ class RelayCopyCapTests(_Relay):
         copy.health_score, copy3.health_score = 80.0, 60.0
         db.session.commit()
         self._dupes(ch, copy, copy3)
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self._refused_tail()
@@ -2418,7 +2433,7 @@ class RelayCopyCapTests(_Relay):
         ch.in_guide = True
         db.session.commit()
         self._dupes(ch, copy)
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         with mock.patch('app.output_feed._placeholder_verdict', return_value='the offline clip'):
@@ -2437,7 +2452,7 @@ class RelayCopyCapTests(_Relay):
         db.session.commit()
         self._dupes(ch, copy)
         ch_id = ch.id
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         session.early_fail_window = 0.5
@@ -2459,7 +2474,7 @@ class RelayCopyCapTests(_Relay):
         ch.in_guide = True
         db.session.commit()
         self._dupes(ch, copy)
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self.assertTrue(_wait(lambda: session.state == feed.STATE_STREAMING, 15))
@@ -2504,7 +2519,7 @@ class RelayCopyCapTests(_Relay):
         ch.in_guide = True
         db.session.commit()
         self._dupes(ch, copy)
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self.assertTrue(_wait(lambda: session.state == feed.STATE_STREAMING, 15))
@@ -3146,7 +3161,7 @@ class HandMoveTests(_Relay):
     def test_a_plain_channels_move_for_one_row_goes_to_a_copy_and_marks_only_the_row_left(self):
         from app.database import Channel
         ch, copy, copy3, second = self._plain_with_copies()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self.assertEqual(feed.move_offer(session), feed.MOVE_OFFERED)
@@ -3160,7 +3175,7 @@ class HandMoveTests(_Relay):
                          'nobody has said the copy now playing is bad')
         resp.close()
         self.assertTrue(_wait(lambda: not feed.live_sessions(), 5))
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         self.assertEqual(self._session().channel_id, ch.id,
                          'the channel itself still starts its own play while its account is free')
@@ -3172,7 +3187,7 @@ class HandMoveTests(_Relay):
         has it (dev/changelog/2018)."""
         from app.database import Channel
         ch, copy, copy3, _second = self._plain_with_copies()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         proc = session.proc
@@ -3306,7 +3321,7 @@ class HandMoveTests(_Relay):
         ch = self._clip_channel('Paced')
         ch.in_guide = True
         db.session.commit()
-        resp = self._play(feed.feed_id_for_channel(ch.id))
+        resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
         self.assertEqual(feed.move_offer(session), feed.MOVE_NOWHERE)
@@ -3690,7 +3705,7 @@ class MixedModeRouteTests(_Relay):
         member = self._clip_channel('Member', clip='b.ts')
         group = make_group('G', members=[member])
         db.session.commit()
-        resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_for_channel(plain.id)}.ts')
+        resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(plain)}.ts')
         self.assertEqual(resp.status_code, 302)
         self.assertEqual(resp.headers['Location'], plain.stream_url)
         self.assertEqual([r['channel_id'] for r in feed.recent_redirects()], [plain.id])
@@ -3736,7 +3751,7 @@ class MixedModeRouteTests(_Relay):
         member = self._clip_channel('Member', clip='b.ts')
         make_group('G', members=[member])
         db.session.commit()
-        self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_for_channel(plain.id)}.ts')
+        self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(plain)}.ts')
         items = output_items(self.client)
         self.assertEqual(items['Plain']['plays']['how'], 'Straight from your IPTV provider')
         self.assertEqual(items['G']['plays']['how'], 'Through ChannelBin')
@@ -3802,7 +3817,7 @@ class DashboardAndBundleTests(_FeedCase):
         ch = make_channel(self.account, name='Alpha', in_guide=True)
         db.session.commit()
         session = feed.RelaySession(
-            id='s1', feed_id=feed.feed_id_for_channel(ch.id), label=f'channel {ch.id} (Alpha)',
+            id='s1', feed_id=feed.feed_id_of(ch), label=f'channel {ch.id} (Alpha)',
             client='10.0.0.9', group_id=None, channel_id=ch.id, channel_name='Alpha',
             account_id=self.account.id, ring=feed.Ring(1024, 0), started_mono=time.monotonic())
         ended = feed.RelaySession(
@@ -3826,7 +3841,7 @@ class DashboardAndBundleTests(_FeedCase):
         ch = make_channel(self.account, name='Alpha', in_guide=True)
         db.session.commit()
         session = feed.RelaySession(
-            id='s1', feed_id=feed.feed_id_for_channel(ch.id), label='channel (Alpha)',
+            id='s1', feed_id=feed.feed_id_of(ch), label='channel (Alpha)',
             client='10.0.0.9', group_id=None, channel_id=ch.id, channel_name='Alpha',
             account_id=self.account.id, ring=feed.Ring(1024, 0),
             started_mono=time.monotonic() - 120)
@@ -3865,7 +3880,7 @@ class DashboardRightNowTests(_FeedCase):
 
     def _session(self, sid, **kw):
         s = feed.RelaySession(
-            id=sid, feed_id=feed.feed_id_for_channel(self.ch.id), label=f'channel {sid}',
+            id=sid, feed_id=feed.feed_id_of(self.ch), label=f'channel {sid}',
             client='10.0.0.9', group_id=None, channel_id=self.ch.id, channel_name='Alpha',
             account_id=self.account.id, ring=feed.Ring(1024, 0),
             started_mono=time.monotonic(), **kw)
@@ -3894,7 +3909,7 @@ class DashboardRightNowTests(_FeedCase):
         self.assertNotIn('ended a moment ago', viewers)
 
     def test_a_refused_play_is_not_listed(self):
-        fid = feed.feed_id_for_channel(self.ch.id)
+        fid = feed.feed_id_of(self.ch)
         feed._note_refused(fid, 'channel 1 (Alpha)', '10.0.0.9', 'Refused still trying.')
         viewers = self._viewers()
         self.assertNotIn('Refused still trying.', viewers)
@@ -3915,7 +3930,7 @@ class DashboardRightNowTests(_FeedCase):
     def test_a_player_retrying_a_refused_play_does_not_move_it(self):
         """A player retries about every half minute; a signature that moved with each try
         would redraw the card on every poll."""
-        fid = feed.feed_id_for_channel(self.ch.id)
+        fid = feed.feed_id_of(self.ch)
         feed._note_refused(fid, 'channel 1 (Alpha)', '10.0.0.9', 'Refused.')
         first = self._sig()
         feed._note_refused(fid, 'channel 1 (Alpha)', '10.0.0.9', 'Refused.')
@@ -4021,9 +4036,9 @@ class ChannelChangeTakeOverTests(_Relay):
         copy = self._clip_channel('Second', account=other)
         one_stream(ch2, copy)
         db.session.commit()
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch)))
         old = self._session()
-        self._play_from('10.0.0.5', feed.feed_id_for_channel(ch2.id))
+        self._play_from('10.0.0.5', feed.feed_id_of(ch2))
         self.assertEqual(self._ended(old), (False, feed.REASON_REPLACED))
         new = self._session()
         self.assertEqual((new.channel_id, new.account_id), (ch2.id, self.account.id))
@@ -4036,18 +4051,18 @@ class ChannelChangeTakeOverTests(_Relay):
         copy = self._clip_channel('Second', account=other)
         one_stream(ch2, copy)
         db.session.commit()
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
-        self._play_from('10.0.0.6', feed.feed_id_for_channel(ch2.id))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch)))
+        self._play_from('10.0.0.6', feed.feed_id_of(ch2))
         live = {s.channel_id: s.account_id for s in feed.live_sessions()}
         self.assertEqual(live, {ch.id: self.account.id, copy.id: other.id})
 
     def test_at_the_viewer_cap_the_same_player_changing_channel_ends_its_old_play_at_once(self):
         self.t.sandbox_config(_feed_cfg(max_viewers=1))
         ch, ch2 = self._two_channels()
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch)))
         old = self._session()
         asked = time.monotonic()
-        self._play_from('10.0.0.5', feed.feed_id_for_channel(ch2.id))
+        self._play_from('10.0.0.5', feed.feed_id_of(ch2))
         self.assertLess(time.monotonic() - asked, feed.SWITCH_GRACE_SECONDS / 2,
                         'the change must not wait out the grace for a play its own player is leaving')
         self.assertEqual(self._ended(old), (False, feed.REASON_REPLACED))
@@ -4058,10 +4073,10 @@ class ChannelChangeTakeOverTests(_Relay):
     def test_on_a_one_connection_account_the_same_player_takes_its_old_plays_seat(self):
         self.t.sandbox_config(_feed_cfg(max_viewers=3))
         ch, ch2 = self._two_channels(same_account=True)
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch)))
         old = self._session()
         asked = time.monotonic()
-        self._play_from('10.0.0.5', feed.feed_id_for_channel(ch2.id))
+        self._play_from('10.0.0.5', feed.feed_id_of(ch2))
         self.assertLess(time.monotonic() - asked, feed.SWITCH_GRACE_SECONDS / 2)
         self.assertEqual(self._ended(old), (False, feed.REASON_REPLACED))
         new = self._session()
@@ -4072,20 +4087,20 @@ class ChannelChangeTakeOverTests(_Relay):
         a multi-view TV adding a second channel keeps the first."""
         self.t.sandbox_config(_feed_cfg(max_viewers=3))
         ch, ch2 = self._two_channels()
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch)))
         old = self._session()
-        self._play_from('10.0.0.5', feed.feed_id_for_channel(ch2.id))
+        self._play_from('10.0.0.5', feed.feed_id_of(ch2))
         self.assertTrue(old.live)
         self.assertEqual(len(feed.live_sessions()), 2)
 
     def test_another_players_play_is_waited_for_and_never_ended(self):
         self.t.sandbox_config(_feed_cfg(max_viewers=1))
         ch, ch2 = self._two_channels()
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch)))
         old = self._session()
         from unittest import mock
         with mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.3):
-            self._play_from('10.0.0.6', feed.feed_id_for_channel(ch2.id), expect=503)
+            self._play_from('10.0.0.6', feed.feed_id_of(ch2), expect=503)
         self.assertTrue(old.live)
 
     def test_without_behind_proxy_the_address_names_no_player_and_the_old_play_is_waited_for(self):
@@ -4093,11 +4108,11 @@ class ChannelChangeTakeOverTests(_Relay):
         self.t.app.config[proxy_trust.CONFIG_KEY] = proxy_trust.Policy()
         self.t.sandbox_config(_feed_cfg(max_viewers=1))
         ch, ch2 = self._two_channels()
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch)))
         old = self._session()
         from unittest import mock
         with mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.3):
-            self._play_from('10.0.0.5', feed.feed_id_for_channel(ch2.id), expect=503)
+            self._play_from('10.0.0.5', feed.feed_id_of(ch2), expect=503)
         self.assertTrue(old.live)
         self.assertEqual(old.player, '')
 
@@ -4111,16 +4126,16 @@ class ChannelChangeTakeOverTests(_Relay):
         ch3 = self._clip_channel('Third', account=third)
         ch3.in_guide = True
         db.session.commit()
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch)))
         first = self._session()
-        self._play_from('10.0.0.5', feed.feed_id_for_channel(ch2.id))
+        self._play_from('10.0.0.5', feed.feed_id_of(ch2))
         self.assertEqual(self._ended(first), (False, feed.REASON_REPLACED))
         second = self._session()
         from unittest import mock
         with mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.3):
-            self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id), expect=503)
+            self._play_from('10.0.0.5', feed.feed_id_of(ch), expect=503)
         self.assertTrue(second.live)
-        self._play_from('10.0.0.5', feed.feed_id_for_channel(ch3.id))
+        self._play_from('10.0.0.5', feed.feed_id_of(ch3))
         self.assertEqual(self._ended(second), (False, feed.REASON_REPLACED))
         self.assertEqual(self._session().channel_id, ch3.id)
 
@@ -4131,19 +4146,19 @@ class ChannelChangeTakeOverTests(_Relay):
         ch, ch2 = self._two_channels()
         self.assertTrue(connlim.try_acquire(self.account.id, 'recording', 4242))
         self.addCleanup(connlim.release, self.account.id, 'recording', 4242)
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch2.id)))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch2)))
         old = self._session()
         from unittest import mock
         with mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.3):
-            self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id), expect=409)
+            self._play_from('10.0.0.5', feed.feed_id_of(ch), expect=409)
         self.assertTrue(old.live)
 
     def test_a_reconnect_to_the_same_channel_is_not_called_a_channel_change(self):
         self.t.sandbox_config(_feed_cfg(max_viewers=1))
         ch, _ch2 = self._two_channels()
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch)))
         old = self._session()
-        self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id))
+        self._play_from('10.0.0.5', feed.feed_id_of(ch))
         self.assertEqual(self._ended(old), (False, feed.REASON_REPLACED))
         self.assertNotIn('changed channel', old.reason_text())
         self.assertIn('tuned in again', old.reason_text())
@@ -4156,11 +4171,11 @@ class ChannelChangeTakeOverTests(_Relay):
         ch3 = self._clip_channel('Third', account=third)
         ch3.in_guide = True
         db.session.commit()
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch.id)))
-        self._read(self._play_from('10.0.0.5', feed.feed_id_for_channel(ch2.id)))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch)))
+        self._read(self._play_from('10.0.0.5', feed.feed_id_of(ch2)))
         from unittest import mock
         with mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.3):
-            self._play_from('10.0.0.5', feed.feed_id_for_channel(ch3.id), expect=503)
+            self._play_from('10.0.0.5', feed.feed_id_of(ch3), expect=503)
         self.assertEqual(len(feed.live_sessions()), 2)
 
 

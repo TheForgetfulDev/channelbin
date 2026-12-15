@@ -163,7 +163,7 @@ class ServedTests(_Case):
         cats = {c['category_id']: c['category_name']
                 for c in self.get('/player_api.php', action='get_live_categories').get_json()}
         self.assertEqual(cats[bears['category_id']], 'Pretend League')
-        self.assertEqual(streams[0]['stream_id'], feed.feed_id_for_channel(own.id))
+        self.assertEqual(streams[0]['stream_id'], feed.feed_id_of(own))
         self.assertIn(f'tvg-id="{bears["stream_id"]}"', self.get('/get.php').get_data(as_text=True))
 
     def test_off_and_on_again_is_the_same_feed_id(self):

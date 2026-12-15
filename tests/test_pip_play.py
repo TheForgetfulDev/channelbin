@@ -41,8 +41,8 @@ class _PipPlay(ClipPlayCase):
         self.feed_id = feed.feed_id_for_pip(self.row.id)
 
     def make(self, **over):
-        data = {'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.big.id),
-                'inset': src(PIP_SOURCE_CHANNEL, self.small.id), 'layout': 'corner', 'corner': 'br',
+        data = {'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id),
+                'inset': src(PIP_SOURCE_CHANNEL, self.small.provider_channel_id), 'layout': 'corner', 'corner': 'br',
                 'size': 'm', 'swapped_copy': True}
         data.update(over)
         spec = pip.clean(data)
@@ -150,7 +150,7 @@ class CardTests(_PipPlay):
         first = s.screen_key
         pip.change(self.row.id, pip.clean({
             'name': 'PiP 1', 'main': src(PIP_SOURCE_SEARCH, query='zebra'),
-            'inset': src(PIP_SOURCE_CHANNEL, self.small.id)}))
+            'inset': src(PIP_SOURCE_CHANNEL, self.small.provider_channel_id)}))
         self.assertEqual(feed.refresh_pip(self.row.id), (1, 0, 0))
         self.assertTrue(wait_for(lambda: s.card_state == pip.PANE_NO_MATCH and s.screen_key != first, 10), s)
         self.assertTrue(s.live)
@@ -335,7 +335,7 @@ class CfgTests(_PipPlay):
     FEED = feed_cfg(max_viewers=1)
 
     def test_a_tune_in_at_the_cap_waits_on_its_card_and_comes_on_when_a_slot_frees(self):
-        first = self.play(feed.feed_id_for_channel(self.small.id))
+        first = self.play(feed.feed_id_of(self.small))
         self.read(first)
         _resp, s, _clip = self.on_card()
         self.assertEqual((s.card_state, s.screen_held), (pip.PANE_BUSY, ss.HELD_NO_SLOT))
@@ -346,7 +346,7 @@ class CfgTests(_PipPlay):
     def test_a_card_is_not_counted_so_a_plain_channel_still_plays_at_the_cap(self):
         pip.clear(self.row.id)
         self.on_card()
-        self.read(self.play(feed.feed_id_for_channel(self.small.id)))
+        self.read(self.play(feed.feed_id_of(self.small)))
         self.assertEqual(len(feed.live_sessions()), 2)
 
 

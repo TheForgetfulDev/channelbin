@@ -391,20 +391,27 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
             view['switchable'] = False
             view['switch_tip'] = ("A search fills this category. Leave the channel out on the category's "
                                   'page to keep it from IPTV players.')
+        # A plain channel is a provider channel: any account that carries it can play it.
+        usable = sorted(a for a in row.accounts
+                        if a not in blocked and (allowed is None or a in allowed))
         if row.left_out:
-            view['problem'] = ('Not on the output: its account is switched off under Accounts it '
-                               'plays from, on the IPTV Output page\'s Overview.')
+            view['problem'] = ('Not on the output: every account that carries it is switched off '
+                               'under Accounts it plays from, on the IPTV Output page\'s Overview.')
             view['switchable'] = False
-            view['switch_tip'] = ('Its account is switched off under Accounts it plays from, on the '
-                                  'IPTV Output page\'s Overview. Switch the account on to put this '
-                                  'channel back.')
-        elif row.row.account_id in blocked:
+            view['switch_tip'] = ('Every account that carries it is switched off under Accounts it '
+                                  'plays from, on the IPTV Output page\'s Overview. Switch one of '
+                                  'them on to put this channel back.')
+        elif not usable:
             # The play itself is what refuses this (the seat is never given), so the row
             # says it before a player finds out.
-            view['problem'] = 'Nothing to play: its account is blocked right now.'
-        else:
+            view['problem'] = ('Nothing to play: its account is blocked right now.' if len(row.accounts) < 2
+                               else 'Nothing to play: every account that carries it is blocked right now.')
+        elif row.row.account_id in usable:
             # A channel plays from itself, so only its account is worth saying.
             view['plays'] = dict(plays_from(row.row), name='')
+        else:
+            # Its own account cannot play it, so another account that carries it would.
+            view['plays'] = {'name': '', 'url': channel_url(row.row.id), 'account': accounts.get(usable[0])}
     elif row.kind in (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP):
         view['url'] = url_for('channel_groups.group_detail', group_id=row.row.id)
         if row.kind == output_feed.KIND_DYNAMIC_GROUP:
@@ -1055,7 +1062,7 @@ def _accounts(rows, sessions, accounts: dict, cfg: dict, fcfg: dict) -> list:
         if not row.on_output:
             continue
         if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
-            on = {row.row.account_id}
+            on = set(row.accounts)      # every account that carries the channel can play it
         elif row.kind in (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP):
             on = {m.channel.account_id for m in row.row.memberships if m.recording_enabled}
         elif row.kind == output_feed.KIND_SPORTS:

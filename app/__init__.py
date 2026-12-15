@@ -289,6 +289,11 @@ def create_app(config_overrides=None, start_scheduler=True):
         # row each names (dev/changelog/2033).
         from . import recording_copies
         recording_copies.backfill_targets(cfg)
+        # Migration 179's: the IPTV output's switch, items, login lists, dynamic members and
+        # picture sources move from an account's row to its provider channel
+        # (dev/changelog/2036).
+        from . import output_feed
+        output_feed.backfill_provider_channels()
         # Migration 98's: a default hide rule hides nothing until the one writer of
         # Channel.hidden runs, which is ORM code (dev/changelog/1276).
         from . import channel_hiding

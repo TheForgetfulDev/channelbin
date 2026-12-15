@@ -678,6 +678,229 @@ def swap_lineup_id(old_feed_id: int, new_feed_id: int) -> list:
     return changed
 
 
+def rekey_lineups(new_key: dict) -> tuple:
+    """Rewrite every login's `lineup` and `lineup_except` for plain channels whose feed id
+    changed: each stored key that is a plain channel's becomes `new_key[key]`, and one with no
+    entry is dropped, since the row it named is gone and the number would come to name another
+    channel. Every other key (a group, a league or category picked whole, ChannelBin's own
+    channels) is kept. A list that cannot be read is left as it is. Mutates without
+    committing. Returns (login ids whose lists changed, how many keys were dropped)."""
+    from .database import OutputFeedLogin
+    changed, dropped = [], 0
+    for row in OutputFeedLogin.query.filter((OutputFeedLogin.lineup.isnot(None))
+                                            | (OutputFeedLogin.lineup_except.isnot(None))).all():
+        moved = False
+        for column in ('lineup', 'lineup_except'):
+            raw = getattr(row, column)
+            if raw is None:
+                continue
+            try:
+                ids = _stored_ids(raw)
+            except (TypeError, ValueError):
+                continue
+            kept = set()
+            for key in ids:
+                if key < 0 or decode_feed_id(key)[0] != KIND_CHANNEL:
+                    kept.add(key)
+                elif key in new_key:
+                    kept.add(new_key[key])
+                else:
+                    dropped += 1
+            if kept != set(ids):
+                setattr(row, column, None if column == 'lineup_except' and not kept
+                        else json.dumps(sorted(kept)))
+                moved = True
+        if moved:
+            changed.append(row.id)
+    return changed, dropped
+
+
+def stored_channel_keys() -> set:
+    """Every plain channel's feed id some login's `lineup` or `lineup_except` stores. A list
+    that cannot be read names none."""
+    from .database import OutputFeedLogin
+    out = set()
+    for row in OutputFeedLogin.query.filter((OutputFeedLogin.lineup.isnot(None))
+                                            | (OutputFeedLogin.lineup_except.isnot(None))).all():
+        for raw in (row.lineup, row.lineup_except):
+            if raw is None:
+                continue
+            try:
+                out.update(k for k in _stored_ids(raw) if k >= 0 and decode_feed_id(k)[0] == KIND_CHANNEL)
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def forget_provider_channels(provider_channel_ids) -> set:
+    """Provider channels have no row left, or are gone: take down what the output holds for
+    each. Its arranged item and its id in every login's channel list
+    (output_arrangement.forget_items()), its row in every dynamic category
+    (dynamic_categories.forget_provider_channels()) and every picture-in-picture picture of it
+    (pip_channels.detach_refs()). Mutates without committing, inside the caller's unit.
+    Returns the picture-in-picture rows it unlinked, for pip_channels.refresh_detached() after
+    the caller's commit."""
+    ids = sorted({int(p) for p in provider_channel_ids if p is not None})
+    if not ids:
+        return set()
+    from .database import PIP_SOURCE_CHANNEL
+    from .dynamic_categories import forget_provider_channels as forget_members
+    from .output_arrangement import forget_items
+    from .pip_channels import detach_refs
+    forget_items(feed_ids=[feed_id_for_channel(i) for i in ids])
+    forget_members(ids)
+    touched = detach_refs(PIP_SOURCE_CHANNEL, ids)
+    forget_answers()
+    return touched
+
+
+def pointed_provider_channels() -> set:
+    """Every provider channel id the output stores something for: an arranged item, an entry
+    of a login's channel list, a dynamic category's member or a picture-in-picture picture.
+    Four queries, whatever the size of the tables behind them."""
+    from . import db
+    from .database import OutputDynamicMember
+    from .output_arrangement import stored_channel_keys as item_keys
+    from .pip_channels import channel_refs
+    out = {key // 2 for key in item_keys() | stored_channel_keys()}
+    out.update(pc for (pc,) in db.session.query(OutputDynamicMember.provider_channel_id).filter(
+        OutputDynamicMember.provider_channel_id.isnot(None)).distinct())
+    out.update(channel_refs())
+    return out
+
+
+def provider_channels_changed(merges: dict, removed) -> None:
+    """The fold's recompute merged provider channels (`merges`, {merged id: the id it became})
+    or removed some (`removed`): the output's pointers follow. A merged channel's arranged
+    item, its place in every login's list, its dynamic members and its pictures move to the
+    channel it became, by the rules a replaced channel's do (carry_item(), swap_lineup_id(),
+    dynamic_categories.carry_member(), pip_channels.repoint_refs()); the switch of the channel
+    that absorbed it stands. A removed channel's are taken down
+    (forget_provider_channels()), the net behind the delete paths' own call. Called by
+    duplicate_streams.recompute() in its transaction; no commit. A play that is running is
+    not touched: it holds its own row.
+
+    A provider join can merge thousands of channels at once, so what the output points at is
+    read first, in a fixed handful of queries (pointed_provider_channels()), and only a merged
+    or removed channel among those costs anything."""
+    from .dynamic_categories import repoint_merged
+    from .output_arrangement import carry_item
+    from .pip_channels import repoint_refs
+    if not merges and not removed:
+        return
+    from .migrations import _BF_OUTPUT_PROVIDER_CHANNELS, obligation_pending
+    if obligation_pending(_BF_OUTPUT_PROVIDER_CHANNELS):
+        # Until backfill_provider_channels() has run, what the output stores still names
+        # channel rows, and reading those numbers as provider channel ids would move or drop
+        # the wrong ones. The backfill re-keys from the rows as they then are.
+        return
+    pointed = pointed_provider_channels()
+    merges = {old: new for old, new in merges.items() if old in pointed}
+    removed = set(removed) & pointed
+    if not merges and not removed:
+        return
+    for old, new in sorted(merges.items()):
+        carry_item(feed_id_for_channel(old), feed_id_for_channel(new))
+        swap_lineup_id(feed_id_for_channel(old), feed_id_for_channel(new))
+        repoint_refs(old, new)
+    if merges:
+        repoint_merged(merges)
+        log.info('IPTV output: %d provider channel(s) were merged into another; their places on '
+                 'the output moved with them', len(merges))
+    forget_provider_channels(set(removed) - set(merges))
+    if merges:
+        forget_answers()
+
+
+def backfill_provider_channels() -> None:
+    """Discharge migration 179's obligation: everything the IPTV output stores about a plain
+    channel moves from one account's row to its provider channel (dev/changelog/2036). Run
+    from create_app() after provider_channels.backfill(), before anything is served.
+
+    * The On the output switch: a provider channel is off when every one of its rows in the
+      TV Guide was off, so a switch that was on for any copy stays on. Each stream whose rows
+      disagreed is named in the log.
+    * Arranged items, every login's channel list and the lines of Recent plays are re-keyed
+      to the new feed ids (output_arrangement.rekey_channel_items(), rekey_lineups()).
+    * Dynamic category members and picture-in-picture sources name the provider channel
+      (dynamic_categories.backfill_member_channels(), pip_channels.backfill_refs()).
+
+    One unit with the ledger's stamp, since a re-key run twice would map ids that are already
+    new; a retry after a crash starts from the rows as they were."""
+    from . import db
+    from .database import Channel, ProviderChannel
+    from .db_utils import chunked, retry_on_locked
+    from .migrations import _BF_OUTPUT_PROVIDER_CHANNELS, finish_obligation, obligation_pending
+    if not obligation_pending(_BF_OUTPUT_PROVIDER_CHANNELS):
+        return
+
+    @retry_on_locked()
+    def _move_and_commit():
+        from . import dynamic_categories, output_arrangement, pip_channels
+        report = {'off': 0, 'disagreed': []}
+        by_pc = {}
+        for pc, on, name in db.session.query(Channel.provider_channel_id, Channel.on_output, Channel.name).filter(
+                Channel.in_guide.is_(True),  # guide-flag-read-ok: the switch belonged to a channel's own guide row
+                Channel.provider_channel_id.isnot(None)):
+            by_pc.setdefault(pc, []).append((bool(on), name))
+        off = sorted(pc for pc, rows in by_pc.items() if not any(on for on, _n in rows))
+        for chunk in chunked(off, 900):
+            for row in ProviderChannel.query.filter(ProviderChannel.id.in_(chunk)):
+                row.on_output = False
+        report['off'] = len(off)
+        report['disagreed'] = sorted(rows[0][1] or f'provider channel {pc}' for pc, rows in by_pc.items()
+                                     if len({on for on, _n in rows}) > 1)
+        # The old feed ids the output stores, and the provider channel each one's row names.
+        from .database import OutputFeedPlay
+        played = [p for p in OutputFeedPlay.query.filter(
+            OutputFeedPlay.feed_id >= 0, OutputFeedPlay.feed_id < SPORTS_FEED_BASE,
+            OutputFeedPlay.feed_id % 2 == 0)]
+        old_keys = (output_arrangement.stored_channel_keys() | stored_channel_keys()
+                    | {p.feed_id for p in played})
+        rows = {}
+        for chunk in chunked(sorted(k // 2 for k in old_keys), 900):
+            for cid, pc, in_guide, loser in db.session.query(
+                    Channel.id, Channel.provider_channel_id, Channel.in_guide,  # guide-flag-read-ok: which copy's place is kept
+                    Channel.is_duplicate_loser).filter(Channel.id.in_(chunk)):
+                if pc is not None:
+                    rows[2 * cid] = (feed_id_for_channel(pc), (not in_guide, bool(loser)))
+        new_key = {old: new for old, (new, _rank) in rows.items()}
+        report['items'] = output_arrangement.rekey_channel_items(
+            new_key, {old: rank for old, (_new, rank) in rows.items()})
+        report['logins'], report['list_keys_dropped'] = rekey_lineups(new_key)
+        # A past play keeps its own label and channel name; its feed id is only what the page
+        # looks the row up by, so one whose row is gone is given 0, which names nothing, in
+        # place of a number another channel now has.
+        for play in played:
+            play.feed_id = new_key.get(play.feed_id, 0)
+        report['members'] = dynamic_categories.backfill_member_channels()
+        report['pictures'] = pip_channels.backfill_refs()
+        finish_obligation(_BF_OUTPUT_PROVIDER_CHANNELS)
+        db.session.commit()
+        return report
+
+    report = _move_and_commit()
+    forget_answers()
+    items, members, pictures = report['items'], report['members'], report['pictures']
+    log.info('Backfill: the IPTV output points at provider channels. %d plain channel(s) kept '
+             'off the output; %d arranged item(s) re-keyed, %d folded into another copy\'s and '
+             '%d removed with a row that is gone; %d login list(s) rewritten, %d entry(ies) '
+             'dropped with a row that is gone; %d dynamic member(s) named, %d folded, %d removed '
+             'with a row that is gone; %d picture(s) named, %d unlinked from a row that is gone',
+             report['off'], items['moved'], items['folded'], items['gone'], len(report['logins']),
+             report['list_keys_dropped'], members['named'], members['folded'], members['gone'],
+             pictures['named'], pictures['gone'])
+    if report['disagreed']:
+        log.warning('Backfill: %d channel(s) had the On the output switch on for one account\'s '
+                    'copy and off for another\'s. Each is ON now, since a switch that was on for '
+                    'any copy stays on: %s', len(report['disagreed']),
+                    ', '.join(f'"{n}"' for n in report['disagreed'][:50]))
+    if items['folded'] or members['folded']:
+        log.warning('Backfill: a plain channel\'s feed id changed once with this upgrade, and '
+                    'copies of one stream are one channel on the IPTV output now. Reload the '
+                    'channel list in each IPTV player.')
+
+
 def relineup_logins(login_ids) -> int:
     """set_login_lineup() for each of `login_ids`, with the lists as now committed: after a
     write that changed them without the Logins dialog (swap_lineup_id()). How many plays it
@@ -1141,8 +1364,76 @@ DYNAMIC_GROUP_FEED_BASE = 1_875_000_000
 PIP_FEED_BASE = 2_000_000_000
 
 
-def feed_id_for_channel(channel_id: int) -> int:
-    return 2 * channel_id
+def feed_id_for_channel(provider_channel_id: int) -> int:
+    """A plain channel's feed id: twice its PROVIDER channel's id, never an account's row's
+    (DESIGN-provider-lineups.md 9.4, dev/changelog/2036). A provider channel's id is never
+    issued again, so the id a player caches survives any one account's row being deleted."""
+    return 2 * provider_channel_id
+
+
+def feed_id_of(channel) -> Optional[int]:
+    """feed_id_for_channel() for a loaded channel row, None for one that names no provider
+    channel yet (a row a sync inserted a moment before the fold stamps it)."""
+    pc = getattr(channel, 'provider_channel_id', None)
+    return feed_id_for_channel(pc) if pc is not None else None
+
+
+def shown_guide_rows(rows) -> dict:
+    """{provider channel id: the row its place in the TV Guide shows as} for in-guide channel
+    `rows` (anything with `id`, `provider_channel_id`, `is_duplicate_loser` and the columns
+    channel_groups.guide_row_sort_key() reads): the copy the fold keeps when it is one of them,
+    else the first in the guide's order. Two rows of one stream that are both guide rows are
+    one channel on the output. A row that names no provider channel yet is left out."""
+    from .channel_groups import guide_row_sort_key
+    out = {}
+    for row in sorted(rows, key=lambda r: (bool(r.is_duplicate_loser), guide_row_sort_key(r), r.id)):
+        if row.provider_channel_id is not None:
+            out.setdefault(row.provider_channel_id, row)
+    return out
+
+
+def guide_row_of(provider_channel_id):
+    """The Channel a provider channel's own guide row shows as (shown_guide_rows()), None when
+    no row of it is in the TV Guide or the id names nothing. An id that was merged into
+    another channel is answered as that channel (provider_channels.resolve()). One query for a
+    channel that was never merged and has a guide row."""
+    from .database import Channel
+    if provider_channel_id is None:
+        return None
+    rows = Channel.query.filter(Channel.provider_channel_id == provider_channel_id,
+                                Channel.in_guide.is_(True)).all()  # guide-flag-read-ok: a channel's feed id is its own guide row and nothing else
+    if not rows:
+        from .provider_channels import resolve
+        now = resolve(provider_channel_id)
+        if now is None or now == provider_channel_id:
+            return None
+        rows = Channel.query.filter(Channel.provider_channel_id == now,
+                                    Channel.in_guide.is_(True)).all()  # guide-flag-read-ok: as above, for the channel it was merged into
+    return next(iter(shown_guide_rows(rows).values()), None)
+
+
+def carrier_accounts(provider_channel_ids, cfg=None) -> dict:
+    """{provider channel id: frozenset of the accounts that carry it}, counting only rows the
+    provider still lists (duplicate_streams.missing_expr()): the accounts a play of it could
+    come from, which is what an account list is asked about. `provider_channel_ids` is a
+    SELECT of ids, so this is one query however many channels it names."""
+    from . import db
+    from .database import Channel
+    from .duplicate_streams import missing_expr
+    out = {}
+    for pc, account_id in (db.session.query(Channel.provider_channel_id, Channel.account_id)
+                           .filter(Channel.provider_channel_id.in_(provider_channel_ids),
+                                   ~missing_expr(cfg)).distinct()):
+        out.setdefault(pc, set()).add(account_id)
+    return {pc: frozenset(ids) for pc, ids in out.items()}
+
+
+def _left_out_by_accounts(accounts: frozenset, allowed) -> str:
+    """Why a plain channel carried by `accounts` is not offered under `allowed` (None for no
+    list), '' when it is: no account that carries it is one the list has."""
+    if allowed is None or accounts & allowed:
+        return ''
+    return LEFT_OUT_LOGIN_ACCOUNT if isinstance(allowed, LoginAccounts) else LEFT_OUT_ACCOUNT
 
 
 def feed_id_for_group(group_id: int) -> int:
@@ -1179,7 +1470,8 @@ def pip_swapped(feed_id: int) -> bool:
 
 
 def decode_feed_id(feed_id: int):
-    """(kind, row id) for a feed id - no table needed, which is the point (section 3.3). An Up
+    """(kind, row id) for a feed id - no table needed, which is the point (section 3.3). A
+    plain channel's row id is its provider channel's (feed_id_for_channel()). An Up
     next channel's "row id" is its number: 0 for everything followed. A picture-in-picture
     channel and its swapped copy decode to the same row; pip_swapped() says which it is. A
     dynamic category's channel decodes to its output_dynamic_members row, which names the
@@ -1216,15 +1508,22 @@ def successor_feed_id(feed_id: int) -> int:
     kind, row_id = decode_feed_id(feed_id)
     if kind != KIND_CHANNEL:
         return feed_id
-    from . import db
     from .channel_successors import guide_successor_id
     from .database import Channel
+    from . import db
     seen, current = {row_id}, row_id
     for _ in range(SUCCESSOR_HOPS):
-        ch = db.session.get(Channel, current)
-        if ch is None or ch.in_guide:  # guide-flag-read-ok: a channel's feed id is its own guide row and nothing else
+        if guide_row_of(current) is not None:
             break
-        nxt = guide_successor_id(current)
+        # No row of it is a guide row: the first of its rows that gave its guide row to a
+        # replacement says where it went.
+        nxt = None
+        for (cid,) in db.session.query(Channel.id).filter(Channel.provider_channel_id == current).order_by(Channel.id):
+            new_row = guide_successor_id(cid)
+            new = db.session.get(Channel, new_row) if new_row is not None else None
+            if new is not None and new.provider_channel_id is not None:
+                nxt = new.provider_channel_id
+                break
         if nxt is None or nxt in seen:
             break
         seen.add(nxt)
@@ -1232,8 +1531,9 @@ def successor_feed_id(feed_id: int) -> int:
     if current == row_id:
         return feed_id
     new_id = feed_id_for_channel(current)
-    log.info('IPTV output: feed id %d is channel %d, which was replaced - answered with channel '
-             '%d (feed id %d)', feed_id, row_id, current, new_id)
+    log.info('IPTV output: feed id %d is provider channel %d, whose guide row was given to the '
+             'channel that replaced it - answered with provider channel %d (feed id %d)',
+             feed_id, row_id, current, new_id)
     return new_id
 
 
@@ -1289,6 +1589,10 @@ class FeedRow:
     # For a dynamic category's channel (KIND_DYNAMIC), the output category it is a member of:
     # the id its one item is keyed on (output_arrangement.item_key()). 0 for every other row.
     dynamic_category: int = 0
+    # For a plain channel (KIND_CHANNEL, KIND_DYNAMIC): the accounts that carry its stream
+    # (carrier_accounts()), which is what an account list is asked about. Empty for every
+    # other kind.
+    accounts: frozenset = frozenset()
 
     def __post_init__(self):
         if not self.sent_name:
@@ -1300,12 +1604,12 @@ class FeedRow:
 
 
 #: Why a channel whose switch is on is still not offered (FeedRow.left_out).
-LEFT_OUT_ACCOUNT = 'its account is one the IPTV output is not allowed to play from'
+LEFT_OUT_ACCOUNT = 'no account that carries it is one the IPTV output is allowed to play from'
 #: Why a play of a row a person took off the output is refused (Play.why_none).
 WHY_TAKEN_OFF = 'it was taken off the IPTV output'
 #: Why a channel is not on the list of a login with its own accounts (FeedRow.left_out), and why
 #: its play is refused (Play.why_none) (dev/changelog/1765).
-LEFT_OUT_LOGIN_ACCOUNT = "its account is not one of this IPTV output login's own accounts"
+LEFT_OUT_LOGIN_ACCOUNT = "no account that carries it is one of this IPTV output login's own accounts"
 WHY_LOGIN_ACCOUNT = LEFT_OUT_LOGIN_ACCOUNT
 #: Why a picture-in-picture channel is not on the list of a login with its own accounts, and why
 #: its play is refused: its pictures are shared by everyone watching it, from the output's list.
@@ -1410,7 +1714,8 @@ def logo_channel(channel_id: int):
         return None
     if channel.in_guide:  # guide-flag-read-ok: the same own-row test catalog() makes
         return channel
-    if db.session.query(OutputDynamicMember.id).filter_by(channel_id=channel_id).first() is not None:
+    if channel.provider_channel_id is not None and db.session.query(OutputDynamicMember.id).filter(
+            OutputDynamicMember.provider_channel_id == channel.provider_channel_id).first() is not None:
         return channel
     # A member of a group that is in the guide, or that a dynamic category holds (17.13).
     in_category = (db.session.query(OutputDynamicMember.id)
@@ -1427,17 +1732,23 @@ def logo_channel(channel_id: int):
 def logo_in_lineup(login: FeedLogin, channel_id: int) -> bool:
     """Whether the feed's logo route may serve channel `channel_id`'s logo to `login`: always
     for a login with every channel, else when the channel's own row or a group it is in is one
-    of its channels - the only rows whose logo is that channel's (catalog()). One query."""
-    if not login.narrowed or login.offers(feed_id_for_channel(channel_id)):
+    of its channels - the only rows whose logo is that channel's (catalog()). All three are
+    asked of the channel's provider channel. Three queries at most."""
+    if not login.narrowed:
         return True
     from . import db
     from .database import Channel, ChannelGroupMember, OutputDynamicMember
+    pc = db.session.query(Channel.provider_channel_id).filter(Channel.id == channel_id).scalar()
+    if pc is None:
+        return False
+    if login.offers(feed_id_for_channel(pc)):
+        return True
     if any(login.offers(feed_id_for_dynamic(mid)) for (mid,) in
-           OutputDynamicMember.query.with_entities(OutputDynamicMember.id).filter_by(channel_id=channel_id)):
+           OutputDynamicMember.query.with_entities(OutputDynamicMember.id).filter(
+               OutputDynamicMember.provider_channel_id == pc)):
         return True
     group_ids = [gid for (gid,) in ChannelGroupMember.query.with_entities(ChannelGroupMember.group_id)
-                 .filter(ChannelGroupMember.provider_channel_id.in_(
-                     db.session.query(Channel.provider_channel_id).filter(Channel.id == channel_id)))]
+                 .filter(ChannelGroupMember.provider_channel_id == pc)]
     if any(login.offers(feed_id_for_group(gid)) for gid in group_ids):
         return True
     if not group_ids:
@@ -1529,14 +1840,17 @@ def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None, plays: bool 
     is in and not left out, each category's in its own sort, as KIND_DYNAMIC rows under the
     member's feed id, and a channel group among them as one KIND_DYNAMIC_GROUP row (17.13).
     arrange() groups them by their category's one item and keeps this order inside it. A
-    channel member is a plain channel, so the accounts allowlist and a login's own accounts
-    leave it out as they would its guide row (17.10); a group is narrowed to its members on
-    those accounts, as its guide row is. Its listings are the channel's own, a group's those of
-    the member its guide row would show. `plays` fills each group's `plays`. Two queries with
-    no group among the members and five with one, none with no dynamic category."""
+    channel member is a plain channel, shown as its provider channel's lead carrier, so the
+    accounts allowlist and a login's own accounts leave it out as they would its guide row
+    (17.10): when no account that carries it is on the list. A group is narrowed to its
+    members on those accounts, as its guide row is. Its listings are the lead carrier's, a
+    group's those of the member its guide row would show. `plays` fills each group's `plays`.
+    Three queries with no group among the members and six with one, one with no dynamic
+    category."""
     from . import db
     from .database import (OUTPUT_SORT_ADDED, OUTPUT_SORT_NAME, OUTPUT_SORT_SCORE, Channel, ChannelGroup,
-                           OutputCategory, OutputDynamicCategory, OutputDynamicMember)
+                           OutputCategory, OutputDynamicCategory, OutputDynamicMember,
+                           ProviderChannel)
     from .dynamic_categories import sent_filter
     from .output_arrangement import category_name, name_key
     settings = (db.session.query(OutputDynamicCategory, OutputCategory)
@@ -1544,13 +1858,16 @@ def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None, plays: bool 
     if not settings:
         return []
     found = (db.session.query(OutputDynamicMember, Channel)
-             .join(Channel, Channel.id == OutputDynamicMember.channel_id)
+             .join(ProviderChannel, ProviderChannel.id == OutputDynamicMember.provider_channel_id)
+             .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
              .filter(sent_filter()).all())
     group_members = OutputDynamicMember.query.filter(OutputDynamicMember.group_id.isnot(None), sent_filter()).all()
     by_cat = {}
     for member, ch in found:
         by_cat.setdefault(member.category_id, []).append((member, ch))
     allowed = play_accounts(fcfg, accounts)
+    carried_by = carrier_accounts(
+        db.session.query(OutputDynamicMember.provider_channel_id).filter(sent_filter())) if found else {}
     groups, latest, blocked = {}, {}, frozenset()
     if group_members:
         from .channel_groups import (blocked_account_ids_now, guide_listings_member, member_eager_options,
@@ -1613,25 +1930,26 @@ def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None, plays: bool 
                     listings_channel_id=listings.id if listings else None, members=members,
                     why_none=_GROUP_WHY[why] if why else '', plays=playing, dynamic_category=cat.id))
                 continue
-            left_out = ('' if allowed is None or ch.account_id in allowed
-                        else LEFT_OUT_LOGIN_ACCOUNT if isinstance(allowed, LoginAccounts) else LEFT_OUT_ACCOUNT)
+            carriers = carried_by.get(member.provider_channel_id, frozenset()) | {ch.account_id}
+            left_out = _left_out_by_accounts(carriers, allowed)
             out.append(FeedRow(
                 feed_id=feed_id_for_dynamic(member.id), kind=KIND_DYNAMIC, num=0, name=ch.name,
                 category=name, logo_channel_id=_logo_channel_id(ch), row=ch, listings_channel_id=ch.id,
-                left_out=left_out, plays=None if left_out else ch, dynamic_category=cat.id))
+                left_out=left_out, plays=None if left_out else ch, dynamic_category=cat.id,
+                accounts=carriers))
     return out
 
 
 def left_out_for_login(row: 'FeedRow', accounts: Optional[frozenset]) -> str:
     """Why `row` is not on the channel list of a login whose own accounts are `accounts` (None
-    for the output's list, which leaves the row's own `left_out`): a channel on an account
-    outside them, and every picture-in-picture channel, whose pictures come from the output's
+    for the output's list, which leaves the row's own `left_out`): a channel none of them
+    carries, and every picture-in-picture channel, whose pictures come from the output's
     list (WHY_PIP_OWN_ACCOUNTS). Reads only the row, so the IPTV Output page asks it per login
     over the one catalog it loads (dev/changelog/1765)."""
     if accounts is None:
         return row.left_out
     if row.kind in (KIND_CHANNEL, KIND_DYNAMIC):
-        return LEFT_OUT_LOGIN_ACCOUNT if row.row.account_id not in accounts else ''
+        return '' if row.accounts & accounts else LEFT_OUT_LOGIN_ACCOUNT
     if row.kind == KIND_PIP:
         return LEFT_OUT_PIP_OWN_ACCOUNTS
     if row.kind in (KIND_GROUP, KIND_DYNAMIC_GROUP, KIND_SPORTS, KIND_UP_NEXT):
@@ -1644,31 +1962,42 @@ def guide_rows(fcfg: dict, plays: bool = False, accounts: Optional[frozenset] = 
     output: catalog()'s first half, and what a picture-in-picture channel's search is matched
     against (app/pip_channels.py), so the page and a tune-in cannot disagree about which
     channel a search names. `plays` fills each group's `plays`. `accounts` is a login's own
-    account list, in place of the output's (play_accounts). Four queries."""
+    account list, in place of the output's (play_accounts).
+
+    A plain channel is a provider channel: one row per stream that has a row in the TV Guide,
+    shown as that row (shown_guide_rows()), under its provider channel's feed id and switch,
+    and offered while any account that carries it is on the list (dev/changelog/2036). Six
+    queries."""
     from .channel_groups import (blocked_account_ids_now, guide_listings_member,
                                  guide_row_sort_key, member_eager_options, serving_member)
-    from .database import Channel, ChannelGroup
+    from . import db
+    from .database import Channel, ChannelGroup, ProviderChannel
     from .test_lookup import latest_tests_by_channel
 
     allowed = play_accounts(fcfg, accounts)
     blocked = blocked_account_ids_now()
     everything = plays
-    channels = Channel.query.filter(Channel.in_guide.is_(True)).all()  # guide-flag-read-ok: the feed's own-row half; the grouped half is the groups below
+    in_guide = Channel.in_guide.is_(True)  # guide-flag-read-ok: the feed's own-row half; the grouped half is the groups below
+    channels = shown_guide_rows(Channel.query.filter(in_guide).all())
+    own_pcs = db.session.query(Channel.provider_channel_id).filter(in_guide)
+    carried_by = carrier_accounts(own_pcs) if channels else {}
+    switched_off = ({pc for (pc,) in db.session.query(ProviderChannel.id).filter(
+        ProviderChannel.id.in_(own_pcs), ProviderChannel.on_output.is_(False))} if channels else set())
     groups = (ChannelGroup.query.filter(ChannelGroup.in_guide.is_(True))
               .options(*member_eager_options(with_accounts=True)).all())
     member_ids = {m.channel_id for g in groups for m in g.memberships}
     latest = latest_tests_by_channel(list(member_ids)) if member_ids else {}
 
     entries = []
-    for ch in channels:
-        left_out = ('' if allowed is None or ch.account_id in allowed
-                    else LEFT_OUT_LOGIN_ACCOUNT if isinstance(allowed, LoginAccounts) else LEFT_OUT_ACCOUNT)
+    for pc, ch in channels.items():
+        carriers = carried_by.get(pc, frozenset()) | {ch.account_id}
+        left_out = _left_out_by_accounts(carriers, allowed)
         entries.append((guide_row_sort_key(ch), FeedRow(
-            feed_id=feed_id_for_channel(ch.id), kind=KIND_CHANNEL, num=0, name=ch.name,
+            feed_id=feed_id_for_channel(pc), kind=KIND_CHANNEL, num=0, name=ch.name,
             category=(ch.category_name or '').strip() or UNCATEGORIZED,
             logo_channel_id=_logo_channel_id(ch), row=ch, listings_channel_id=ch.id,
-            on_output=bool(ch.on_output), left_out=left_out,
-            plays=None if left_out else ch)))
+            on_output=pc not in switched_off, left_out=left_out,
+            plays=None if left_out else ch, accounts=carriers)))
     for g in groups:
         members, why = _members_for_feed(g, blocked, allowed)
         lead = _group_lead(g, members, latest, blocked)
@@ -2575,6 +2904,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
         # (_left_dynamic), never here, so a play that is running or failing over is not cut by
         # a leave (17.6).
         member = db.session.get(OutputDynamicMember, row_id)
+        # Its provider channel's lead carrier; None while no account carries the stream.
         ch = db.session.get(Channel, member.channel_id) if member is not None and member.channel_id else None
         if ch is None:
             return None
@@ -2610,11 +2940,13 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
             play.preview = preview
         return play
     if kind == KIND_CHANNEL:
-        ch = db.session.get(Channel, row_id)
-        if ch is None or not ch.in_guide:  # guide-flag-read-ok: a feed id for a channel is its own guide row and nothing else
+        # A plain channel's feed id names its provider channel, played as the row its place
+        # in the TV Guide shows as; which account carries the play is _channel_play()'s.
+        ch = guide_row_of(row_id)
+        if ch is None:
             return None
         play = Play(feed_id, f'channel {ch.id} ({ch.name})', preview=preview)
-        if not ch.on_output and not any_switch:
+        if not channel_on_output(ch.provider_channel_id) and not any_switch:
             play.why_none, play.fault = WHY_TAKEN_OFF, False
             return play
         return _channel_play(play, ch, allowed, exclude_ids, viewer_id or leaving_id, cfg)
@@ -2632,23 +2964,26 @@ def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Pl
     """`play` given what plain channel `ch` plays now, or why it has nothing: the one pick a
     channel's guide row and a channel in a dynamic category both make (resolve_play()).
 
-    The channel itself while its account can take the play. Otherwise the best other row of the
-    same provider stream (duplicate_streams.playable_copies) on an account with a connection
-    free; with none free, the channel itself again, so the refusal names its own account. The
-    copies are narrowed before a seat is asked about (duplicate_streams.narrow_copies): a
-    blocked account, one outside `allowed`, one whose logins or hosts are all switched off
-    and one in `exclude_ids` are never chosen. A channel whose own account `allowed` leaves out
-    is refused as it is left off the list, whatever copies it has. A channel in no cluster costs
-    no query here (dev/changelog/1876)."""
+    `ch` is the row the channel shows as, and the channel is its provider channel: every
+    account that carries the stream is a way to play it (dev/changelog/2036). `ch` itself
+    while its account is one `allowed` has and can take the play. Otherwise the best other
+    row of the same provider stream (duplicate_streams.playable_copies) on an account with a
+    connection free; with none free, `ch` again when its account is allowed, so the refusal
+    names its own account. The copies are narrowed before a seat is asked about
+    (duplicate_streams.narrow_copies): a blocked account, one outside `allowed`, one whose
+    logins or hosts are all switched off and one in `exclude_ids` are never chosen. A channel
+    no account in `allowed` carries is refused as it is left off the list. A channel in no
+    cluster costs no query here (dev/changelog/1876)."""
     from .channel_groups import blocked_account_ids_now
     from .duplicate_streams import narrow_copies, playable_copies
-    if allowed is not None and ch.account_id not in allowed:
+    own_allowed = allowed is None or ch.account_id in allowed
+    copies = playable_copies(ch, cfg)
+    if not own_allowed and not any(c.account_id in allowed for c in copies):
         if isinstance(allowed, LoginAccounts):
             play.why_none, play.own_accounts = WHY_LOGIN_ACCOUNT, True
         else:
-            play.why_none = 'its account is one the IPTV output is not allowed to serve from'
+            play.why_none = 'no account that carries it is one the IPTV output is allowed to serve from'
         return play
-    copies = playable_copies(ch, cfg)
     if not copies:
         if ch.id in exclude_ids:
             play.why_none = 'it already failed this play'
@@ -2658,21 +2993,29 @@ def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Pl
     blocked = blocked_account_ids_now()
     copies = narrow_copies(copies, blocked, allowed)
     play.copies = bool(copies)
-    left = [c for c in [ch] + copies if c.id not in exclude_ids]
+    left = [c for c in ([ch] if own_allowed else []) + copies if c.id not in exclude_ids]
     if not left:
-        play.why_none = ('it and every other copy of its stream already failed this play'
-                         if copies else 'it already failed this play')
+        if not own_allowed and not copies:
+            play.why_none = ('the accounts that carry it and that this play may come from are '
+                             'blocked or switched off right now')
+        else:
+            play.why_none = ('it and every other copy of its stream already failed this play'
+                             if copies else 'it already failed this play')
         return play
     standing = _viewer_standing({c.account_id for c in left}, viewer_id, allowed)
     free = [c for c in left
             if c.account_id not in blocked and standing.get(c.account_id) == connlim.SEAT_FREE]
     play.member = free[0] if free else left[0]
-    if play.member is not ch and left[0] is ch:
+    if play.member is not ch and (left[0] is ch or not own_allowed):
         own = ch.account.name if ch.account else f'account {ch.account_id}'
         other = play.member.account.name if play.member.account else f'account {play.member.account_id}'
-        play.copy_why = (f'Started on the copy of "{ch.name}" on {other}: {own} '
-                         + ('is blocked right now.' if ch.account_id in blocked
-                            else 'had no connection free.'))
+        why = ((f'{own} is not one of this IPTV output login\'s own accounts.'
+                if isinstance(allowed, LoginAccounts)
+                else f'{own} is not one the IPTV output is allowed to play from.')
+               if not own_allowed
+               else f'{own} is blocked right now.' if ch.account_id in blocked
+               else f'{own} had no connection free.')
+        play.copy_why = f'Started on the copy of "{ch.name}" on {other}: {why}'
     return play
 
 
@@ -4706,6 +5049,18 @@ def live_count_for(feed_id: int) -> int:
 
 # ── The switch ─────────────────────────────────────────────────────────────────────────────
 
+def channel_on_output(provider_channel_id) -> bool:
+    """Whether a plain channel's On the output switch is on: its provider channel's
+    (ProviderChannel.on_output). True for an id that names nothing, as the column's default
+    is. One primary-key read."""
+    from . import db
+    from .database import ProviderChannel
+    if provider_channel_id is None:
+        return True
+    row = db.session.get(ProviderChannel, provider_channel_id)
+    return True if row is None else bool(row.on_output)
+
+
 def set_on_output(kind: str, row_id: int, on: bool, why: str = None):
     """Take a channel, a group or a picture-in-picture channel off the IPTV output, or put it back: THE only writer of
     `on_output`, column and event together (the shape of channel_groups.set_participation).
@@ -4714,15 +5069,18 @@ def set_on_output(kind: str, row_id: int, on: bool, why: str = None):
     off is the caller's too, after the commit (stop_feed_id), never inside it.
 
     Returns (row, moved), or (None, False) for an id that is not a guide row of that kind. A
-    switch that did not move logs nothing. The feed id is the row's own and does not move,
+    plain channel's `row_id` is its provider channel's id (the one its feed id carries), the
+    switch is that provider channel's (ProviderChannel.on_output, dev/changelog/2036) and
+    the row returned is the channel its guide row shows as, whose timeline takes the event.
+    A switch that did not move logs nothing. The feed id is the row's own and does not move,
     so an IPTV player that cached it finds the same channel when it comes back. A sports
     channel has its own switch (app/sports_feed.py) and is not handled here; a
     picture-in-picture channel's is its row's, with no event (it has no timeline). `why` replaces
     "by hand" in the event when the switch moved as part of another act, such as a replacement
     carrying it from the channel it replaced (app/channel_successors.py)."""
     from . import db
-    from .database import (Channel, ChannelEvent, ChannelGroup, ChannelGroupEvent,
-                           OUTPUT_FEED_SWITCHED, PipChannel)
+    from .database import (ChannelEvent, ChannelGroup, ChannelGroupEvent,
+                           OUTPUT_FEED_SWITCHED, PipChannel, ProviderChannel)
     if kind == KIND_PIP:
         # ChannelBin's own channel, in no TV Guide and with no timeline to carry an event: the
         # route that asked logs the move. Its swapped copy follows it and has no switch.
@@ -4736,17 +5094,20 @@ def set_on_output(kind: str, row_id: int, on: bool, why: str = None):
         forget_answers()
         return row, True
     if kind == KIND_CHANNEL:
-        row = db.session.get(Channel, row_id)
+        row = guide_row_of(row_id)
+        switch = db.session.get(ProviderChannel, row.provider_channel_id) if row is not None else None
+        if switch is None:
+            return None, False
     elif kind == KIND_GROUP:
-        row = db.session.get(ChannelGroup, row_id)
+        row = switch = db.session.get(ChannelGroup, row_id)
+        if row is None or not row.in_guide:  # guide-flag-read-ok: only a guide row is on the feed, so only one has the switch
+            return None, False
     else:
         raise ValueError(f'No output switch for a row of kind "{kind}"')
-    if row is None or not row.in_guide:  # guide-flag-read-ok: only a guide row is on the feed, so only one has the switch
-        return None, False
     on = bool(on)
-    if bool(row.on_output) == on:
+    if bool(switch.on_output) == on:
         return row, False
-    row.on_output = on
+    switch.on_output = on
     # A player that refreshes to check the switch sees it at once. The route's commit is
     # followed by a second forget (routes/output_feed.py::_forget_kept_answers), so an ask
     # built between here and the commit is not kept either.
