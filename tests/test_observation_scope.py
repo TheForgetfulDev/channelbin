@@ -194,8 +194,9 @@ class OneClassifierTests(unittest.TestCase):
         stream), a replay, and the one-time backfill of scores that predate scopes."""
         import re
         root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'app')
-        # health_score.py: the definition, the shared blend's two calls, the group's score.
-        allowed = {'health_score.py': 4, 'health_recompute.py': 1, 'migrations.py': 1}
+        # health_score.py: the definition, the shared blend's three calls (the row, the
+        # stream's own score, each copy), the group's score.
+        allowed = {'health_score.py': 5, 'health_recompute.py': 1, 'migrations.py': 1}
         found = {}
         for dirpath, _dirs, files in os.walk(root):
             for name in files:
@@ -531,13 +532,14 @@ class ClusterChangeTests(_Case):
 
 
 class DeleteReachesCopiesTests(_Case):
-    """A deleted channel takes its observations with it, so the copies that read its facts
-    about the stream are replayed without them, in the request that deleted it."""
+    """A deleted channel's facts about its stream stay with the stream while another account
+    carries it (dev/changelog/2042): they move to a row that stays, in the request that
+    deleted it, and that row's score still counts them."""
 
-    def test_deleting_an_account_replays_the_copies_on_the_others(self):
-        self.observe(self.a)
+    def test_deleting_an_account_keeps_what_it_saw_of_the_stream(self):
+        passed = self.observe(self.a)
         self.observe(self.b, TEST_STATUS_FAILED, stderr=REFUSED)
-        a_id, b_id, acct_id = self.a.id, self.b.id, self.acct_a.id
+        a_id, b_id, acct_id, passed_id = self.a.id, self.b.id, self.acct_a.id, passed.id
         with_pass = self.score(self.b)
         db.session.remove()
         resp = self.t.client.delete(f'/api/accounts/{acct_id}')
@@ -545,9 +547,11 @@ class DeleteReachesCopiesTests(_Case):
         db.session.remove()
         self.assertIsNone(db.session.get(Channel, a_id))
         b = db.session.get(Channel, b_id)
-        self.assertLess(b.health_score, with_pass)
-        self.assertEqual([o.scope for o in observation_ledger(b_id, self.cfg)], [SCOPE_ACCOUNT])
-        self.assertFalse(b.stream_observed)
+        self.assertAlmostEqual(b.health_score, with_pass, places=6)
+        self.assertEqual(db.session.get(ChannelTest, passed_id).channel_id, b_id)
+        self.assertEqual([o.scope for o in observation_ledger(b_id, self.cfg)],
+                         [SCOPE_STREAM, SCOPE_ACCOUNT])
+        self.assertTrue(b.stream_observed)
         self.assertEqual(HealthRescorePending.query.count(), 0,
                          'the request queued the replay and never ran it')
 

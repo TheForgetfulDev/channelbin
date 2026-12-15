@@ -313,6 +313,10 @@ def blend_observation(channel, quality: int, observed_at, source_weight: float, 
     because a replay reads the one stored observation for each of them
     (health_recompute.observation_ledger).
 
+    A fact about the stream is also blended into the stream's own score, on its provider
+    channel (ProviderChannel.health_score, dev/changelog/2042): the number that counts what
+    is known about the stream and nothing about any one account. One primary-key read.
+
     Mutates and does NOT commit. The copies are ORM rows, so the session's after-flush
     listener re-ranks the cluster once for all of them (app/duplicate_streams.py)."""
     from .stream_outcome import reaches_copies
@@ -320,6 +324,14 @@ def blend_observation(channel, quality: int, observed_at, source_weight: float, 
     if copies is None:
         copies = stream_copies(channel, scope)
     result = blend_health_score(channel, quality, observed_at, source_weight, cfg)
+    if shared and getattr(channel, 'provider_channel_id', None) is not None:
+        from . import db
+        from .database import ProviderChannel
+        stream = db.session.get(ProviderChannel, channel.provider_channel_id)
+        if stream is not None:
+            (stream.health_score, stream.health_score_sample_count,
+             stream.health_score_updated_at) = blend_health_score(
+                stream, quality, observed_at, source_weight, cfg)[:3]
     for row, blended in [(channel, result)] + [
             (c, blend_health_score(c, quality, observed_at, source_weight, cfg)) for c in copies]:
         row.health_score, row.health_score_sample_count, row.health_score_updated_at = blended[:3]

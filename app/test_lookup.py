@@ -42,13 +42,13 @@ def stream_rows(channel_ids) -> dict:
     ids = sorted({c for c in channel_ids if c is not None})
     cluster_of = {}
     for chunk in _chunks(ids):
-        cluster_of.update(db.session.query(Channel.id, Channel.duplicate_cluster_id)
-                          .filter(Channel.id.in_(chunk),
-                                  Channel.duplicate_cluster_id.isnot(None)).all())
+        cluster_of.update(db.session.query(Channel.id, Channel.provider_channel_id)
+                          .filter(Channel.id.in_(chunk), Channel.is_duplicate_stream,
+                                  Channel.provider_channel_id.isnot(None)).all())
     members = {}
     for chunk in _chunks(sorted(set(cluster_of.values()))):
-        for cid, cluster in (db.session.query(Channel.id, Channel.duplicate_cluster_id)
-                             .filter(Channel.duplicate_cluster_id.in_(chunk)).all()):
+        for cid, cluster in (db.session.query(Channel.id, Channel.provider_channel_id)
+                             .filter(Channel.provider_channel_id.in_(chunk)).all()):
             members.setdefault(cluster, []).append(cid)
     return {cid: sorted(members[cluster]) for cid, cluster in cluster_of.items()
             if len(members.get(cluster, ())) > 1}

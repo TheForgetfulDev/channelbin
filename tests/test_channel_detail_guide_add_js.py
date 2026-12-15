@@ -48,7 +48,7 @@ def _observe():
         a.stream_url = 'http://a.example.test/live/u/p/101'
         b.stream_url = 'http://b.example.test/live/v/q/202'
         other.stream_url = 'http://a.example.test/live/u/p/303'
-        a.duplicate_cluster_id = b.duplicate_cluster_id = a.id
+        seed.one_stream(a, b)
         db.session.commit()
         client = t.app.test_client()
         for name, ch in (('conflict', b), ('clean', other)):

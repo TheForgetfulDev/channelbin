@@ -417,6 +417,11 @@ CHANNEL_HEALTH_RECOMPUTED = 'CHANNEL_HEALTH_RECOMPUTED'
 # the history is itself worth accounting for; extra_data['counted'] says whether the score
 # moved, with the before/after value.
 CHANNEL_TEST_DELETED = 'CHANNEL_TEST_DELETED'
+# Rows of one stream on different accounts held different answers from a person (notes, the
+# default profile, pacing, the health check switch) when they became one channel, at the upgrade or when two provider channels
+# merged. Written only by app/channel_answers.py, on the channel's lead row, naming each
+# row's value and the one kept, so nothing is overwritten in silence (dev/changelog/2042).
+CHANNEL_ANSWERS_MERGED = 'CHANNEL_ANSWERS_MERGED'
 # The EPG source a channel's guide comes from moved from one source to another
 # (app/epg_sources.py, DESIGN-epg-sources.md §5.4). Written only for a move between two
 # sources: a channel gaining its first guide or losing its last is counted on the source
@@ -690,6 +695,7 @@ EVENT_LABELS = {
     CHANNEL_HEALTH_ROLLBACK: 'Health score rolled back',
     CHANNEL_HEALTH_RECOMPUTED: 'Health score recalculated',
     CHANNEL_TEST_DELETED: 'Health test deleted',
+    CHANNEL_ANSWERS_MERGED: 'Settings from two accounts\' rows became one',
     CHANNEL_EPG_SOURCE_CHANGED: 'Guide source changed',
     CHANNEL_EPG_KEY_CHANGED: 'Guide id changed',
     CHANNEL_EPG_SOURCE_OVERRIDE_CHANGED: 'Guide source chosen by hand',
@@ -2462,6 +2468,36 @@ class ProviderChannel(db.Model):
     epg_source_override_id = db.Column(db.Integer)
     guide_resolve_owed = db.Column(db.Boolean, nullable=False, default=False,
                                    server_default=db.text('0'))
+    # ── A person's answers about the channel (app/channel_answers.py, dev/changelog/2042) ──
+    #
+    # The authority for each: one answer per stream, whichever account's row it was given
+    # on. Written only by channel_answers.store() and the fold's hook beside it, which also
+    # keep the copy every carrier row holds in the column of the same name (CHANNEL_ANSWERS).
+    #
+    # The manual health adjustment and the hide override are NOT here: both can be given for
+    # one account's copy alone (the stop-using dialog's "Only on <account>"), so they are
+    # answers about a carrier row and stay on it.
+    notes            = db.Column(db.Text)
+    default_profile_id = db.Column(db.Integer)
+    pace_realtime    = db.Column(db.Boolean)
+    test_enabled     = db.Column(db.Boolean, nullable=False, default=True,
+                                 server_default=db.text('1'))
+    # ── The stream's score (app/health_score.py, dev/changelog/2042) ───────────────
+    #
+    # Blended from the SCOPE_STREAM observations made on any carrier and from nothing else:
+    # what is known about the stream whichever account reads it. A carrier row's own
+    # Channel.health_score counts these and that account's own observations, and is what
+    # ranks one account's row against another's. Written only by
+    # health_score.blend_observation() and health_recompute's replay.
+    health_score               = db.Column(db.Float)
+    health_score_sample_count  = db.Column(db.Integer, nullable=False, default=0,
+                                           server_default=db.text('0'))
+    health_score_updated_at    = db.Column(db.DateTime)
+
+
+#: The answers a person gives about a channel that are stored on its provider channel and
+#: copied onto every carrier row, under one column name on both (app/channel_answers.py).
+CHANNEL_ANSWERS = ('notes', 'default_profile_id', 'pace_realtime', 'test_enabled')
 
 
 class AccountHost(db.Model):

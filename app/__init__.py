@@ -280,6 +280,11 @@ def create_app(config_overrides=None, start_scheduler=True):
         # reads the same cfg (dev/changelog/2029).
         from . import provider_channels
         provider_channels.backfill(cfg)
+        # Migration 181's, directly after: a provider channel takes the answers its rows
+        # hold and its stream's score, before anything else reads or moves them
+        # (dev/changelog/2042).
+        from . import channel_answers
+        channel_answers.backfill(cfg)
         # Migration 177's: a member's provider channel exists only after the backfill above,
         # and members that are one stream are folded with a group event each
         # (dev/changelog/2032).

@@ -1823,7 +1823,7 @@ def _do_sync(account_id: int, stop_event: threading.Event, use_dump: bool = Fals
             if bound is None:
                 return 0
             ids = [cid for (cid,) in db.session.query(Channel.id).filter(
-                Channel.account_id == account_id, Channel.duplicate_cluster_id.isnot(None),
+                Channel.account_id == account_id, Channel.is_duplicate_stream,
                 Channel.last_seen_at < bound)]
             moved = sum(duplicate_streams.rerank(chunk) for chunk in chunked(ids, 900))
             db.session.commit()

@@ -264,12 +264,15 @@ def assign(cfg=None, changed=None) -> dict:
 
     Does NOT commit. Returns what it did, as counts, with `merges` ({merged id: the id it
     became}) and `removed_ids` for the caller that has pointers of its own to move or drop
-    (output_feed.provider_channels_changed())."""
+    (output_feed.provider_channels_changed()), and `moved_rows` ({channel row id: (the
+    provider channel it named before or None, the one it names now)}) with `created_ids`
+    for the answers each row copies from its channel (channel_answers.fold_changed())."""
     now = datetime.utcnow()
     seed = None if changed is None else _mismatched() | {int(c) for c in changed}
     work = _work_set(seed)
     stats = (_settle(work, now) if work
-             else {'created': 0, 'rekeyed': 0, 'merged': 0, 'rows': 0, 'merges': {}})
+             else {'created': 0, 'rekeyed': 0, 'merged': 0, 'rows': 0, 'merges': {},
+                   'moved_rows': {}, 'created_ids': set()})
     whole = seed is None or len(seed) > _FULL_READ_AT
     stats['facts'] = _write_facts(cfg, now, None if whole else set(work) | seed)
     stats['removed_ids'] = _remove_unused()
@@ -392,7 +395,11 @@ def _settle(known: dict, now) -> dict:
             .values(provider_channel_id=bindparam('b_pc'),
                     updated_at=channels.c.updated_at), chunk)
     return {'created': len(fresh), 'rekeyed': len(rekeyed), 'merged': len(merged),
-            'rows': len(moved), 'merges': dict(merged)}
+            'rows': len(moved), 'merges': dict(merged),
+            'moved_rows': {cid: (pcid, winner[group])
+                           for cid, (group, pcid, _kept) in known.items()
+                           if winner[group] != pcid},
+            'created_ids': {winner[group] for group, _values in fresh}}
 
 
 def _write_facts(cfg, now, row_ids) -> int:

@@ -25,7 +25,7 @@
 
   const SEC_NAMES = {
     health: 'Channel Health', settings: 'Settings', games: 'Kept off games', whatson: "What's On", guide: 'Guide source',
-    timeline: 'Activity Timeline', carriers: 'Subscriptions that carry it', url: 'Stream URL',
+    timeline: 'Activity Timeline', carriers: 'IPTV subscriptions that carry it', url: 'Stream URL',
     recordings: 'Recording Observations', tests: 'Test History',
   };
   const sectionLayout = initSectionLayout({
@@ -132,7 +132,8 @@
     h += fieldRow({
       label: 'Manual score adjustment',
       meta: 'Nudges the computed score up or down (-100 to +100). The adjusted score is what ranks this ' +
-        'channel against the other channels in its group.',
+        'channel against the other channels in its group. It applies to this account\'s copy only; ' +
+        'the other settings here are the channel\'s on every account.',
       control: `<input type="number" id="cd-adjust" min="-100" max="100" step="1" name="adjustment" value="${state.adjustment}">`,
     });
     h += fieldRow({

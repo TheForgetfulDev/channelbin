@@ -2731,7 +2731,7 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
         list({r.id: r for rows in by_stream.values() for r in rows if r.id not in singles}.values()),
         blocked, allowed)}
     copies_of = {ch.id: [r for r in by_stream.get(row_key(ch), ()) if r.id in usable]
-                 for ch in singles.values() if ch.duplicate_cluster_id is not None}
+                 for ch in singles.values() if ch.is_duplicate_stream}
     single_standing = (_viewer_standing({c.account_id for c in singles.values()}
                                         | {c.account_id for rows in copies_of.values() for c in rows},
                                         viewer_id, allowed)

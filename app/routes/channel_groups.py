@@ -2418,8 +2418,8 @@ def remove_members(group_id):
                     ch, keeper, member_ids=shown_ids, where=' in this group',
                     same_stream=lambda src, kp: (
                         kp.stream_url == src.stream_url
-                        or (kp.duplicate_cluster_id is not None
-                            and kp.duplicate_cluster_id == src.duplicate_cluster_id)))
+                        or (kp.provider_channel_id is not None
+                            and kp.provider_channel_id == src.provider_channel_id)))
                 if problem:
                     transfer_skipped.append({'channel_id': ch.id, 'reason': problem})
                 else:
