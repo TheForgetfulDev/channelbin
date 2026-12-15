@@ -47,7 +47,7 @@ class _TwoAccountsOneStream(unittest.TestCase):
         self.a.stream_url = 'http://a.example.test/live/u/p/101'
         self.b.stream_url = 'http://b.example.test/live/v/q/202'
         self.other.stream_url = 'http://a.example.test/live/u/p/303'
-        self.a.duplicate_cluster_id = self.b.duplicate_cluster_id = self.a.id
+        seed.one_stream(self.a, self.b)
         db.session.commit()
 
     def tearDown(self):
@@ -135,7 +135,11 @@ class DuplicateGroupsTests(_TwoAccountsOneStream):
         html = self.t.client.get('/channels').get_data(as_text=True)
         self.assertIn('id="review-dup-btn"', html)
 
-    def test_the_guide_rows_tooltip_names_the_copy(self):
+    def test_one_stream_in_the_guide_through_two_accounts_is_one_row(self):
+        """Both accounts' rows of one stream switched into the guide are one provider channel
+        and so one row of the grid (dev/changelog/2039), with no other row to be a duplicate
+        of. Until dev/changelog/2042 this fixture gave the two rows a cluster id and a
+        provider channel each, a state the fold never stores, and the grid drew both."""
         self.b.in_guide = True
         db.session.commit()
         start = datetime.utcnow().replace(microsecond=0)
@@ -143,8 +147,9 @@ class DuplicateGroupsTests(_TwoAccountsOneStream):
                               f'&end={_iso(start + timedelta(hours=3))}')
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         rows = {row['id']: row for row in r.get_json()['channels']}
-        self.assertEqual(rows[self.b.id]['duplicate_title'], 'Duplicate of: TSN 2 (Strong A)')
-        self.assertEqual(rows[self.a.id]['duplicate_title'], 'Duplicate of: TSN 2 (Strong B)')
+        shown = [cid for cid in rows if cid in (self.a.id, self.b.id)]
+        self.assertEqual(len(shown), 1, rows)
+        self.assertIsNone(rows[shown[0]]['duplicate_title'])
 
 
 if __name__ == '__main__':

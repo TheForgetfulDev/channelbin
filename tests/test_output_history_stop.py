@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.output_feed import FeedCase  # noqa: E402
+from tests.support import seed  # noqa: E402
 from tests.support.seed import make_account, make_channel  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
@@ -70,7 +71,7 @@ class PastPlayOptionsTests(_Base):
     def test_options_name_the_channel_its_copies_and_its_account(self):
         third = make_account('Third', max_connections=1)
         copy = make_channel(third, name='Alpha')
-        self.alpha.duplicate_cluster_id = copy.duplicate_cluster_id = self.alpha.id
+        seed.one_stream(self.alpha, copy)
         db.session.commit()
         play = self.add_play([self.leg(self.alpha), self.leg(self.member)])
         body = self.options(play, self.alpha.id)
@@ -133,7 +134,7 @@ class PastPlayStopTests(_Base):
     def test_try_it_last_gives_every_copy_the_adjustment(self):
         third = make_account('Third', max_connections=1)
         copy = make_channel(third, name='Alpha')
-        self.alpha.duplicate_cluster_id = copy.duplicate_cluster_id = self.alpha.id
+        seed.one_stream(self.alpha, copy)
         db.session.commit()
         play = self.add_play([self.leg(self.alpha)])
         body = self.stop(play, channel_id=self.alpha.id, keep='last', reach='stream', reason='broadcast')

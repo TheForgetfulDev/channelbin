@@ -1188,8 +1188,12 @@ def _delete_account_and_jobs(account_id):
             # Every id at once as `going`: the rows stay until the cascade below, so a chunk
             # alone cannot tell that a stream's rows in another chunk go too.
             detach_channel_references(chunk, pip_rows=pip_rows, going=channel_ids)
-        # Before the cascade takes the channels and their observations: the copies on other
-        # accounts that read their facts about the stream are owed a replay without them.
+        # Before the cascade takes the channels and their observations: what they observed
+        # about a stream another account still carries stays with that stream
+        # (dev/changelog/2042), and the copies on other accounts are owed a replay without
+        # whatever does go.
+        from ..health_recompute import keep_stream_history
+        keep_stream_history(account_id=account.id)
         duplicate_streams.queue_rescores_for_deleted(account_id=account.id)
         db.session.delete(account)
         # A deleted channel may have been the copy its cluster kept; without this the

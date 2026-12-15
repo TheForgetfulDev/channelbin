@@ -8,7 +8,8 @@ from ..accounts import profile_tag_cleanup
 from ..config import load_config
 from ..channel_groups import set_default_profile
 from ..auto_rules import unlink_profile
-from ..database import AutoRule, RecordingProfile, Recording, Channel, ChannelGroup
+from ..database import (AutoRule, RecordingProfile, Recording, Channel, ChannelGroup,
+                        ProviderChannel)
 from ..db_utils import retry_on_locked
 from ..profile_forms import (BOOL, INT, TEXT, Override, ProfileField, default_summary,
                              nullable_overrides, parse_profile_body, profile_payload)
@@ -322,6 +323,10 @@ def delete_profile(profile_id):
     def _unlink_references():
         Recording.query.filter_by(profile_id=profile_id).update({'profile_id': None})
         Channel.query.filter_by(default_profile_id=profile_id).update({'default_profile_id': None})
+        # The answer is the provider channel's, and each row's column is a copy of it
+        # (app/channel_answers.py): both lose the profile in this one unit.
+        ProviderChannel.query.filter_by(default_profile_id=profile_id).update(
+            {'default_profile_id': None})
         # A rule on this profile falls back to each showing's own default (§8 of
         # DESIGN-autoschedule.md); the delete confirm says how many there are.
         unlink_profile(profile_id)

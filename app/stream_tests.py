@@ -133,7 +133,7 @@ def pick(target_ids, cfg=None, never=frozenset()) -> Optional[Pick]:
     if not targets:
         return None
     first = targets[0]
-    if len(targets) == 1 and first.duplicate_cluster_id is None:
+    if len(targets) == 1 and not first.is_duplicate_stream:
         return Pick(first.id, first.name, first.stream_url, _account_name(first), PICK_TARGET, '')
     listed = {t.id for t in targets}
     copies = [c for c in usable_copies(first, cfg)

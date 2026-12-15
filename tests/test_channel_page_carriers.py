@@ -1,4 +1,4 @@
-"""The channel page's "Subscriptions that carry it" card (dev/changelog/2030,
+"""The channel page's "IPTV subscriptions that carry it" card (dev/changelog/2030,
 DESIGN-provider-lineups.md 7.1).
 
 A channel page is opened by one account's row, and says which provider channel that row is:
@@ -80,7 +80,7 @@ class CarriersCardTests(_Case):
 
     def test_the_card_is_a_section_of_the_page(self):
         self.assertIn('carriers', CHANNEL_DETAIL_SECTIONS)
-        self.assertIn('Subscriptions that carry it', self.card(self.lead))
+        self.assertIn('IPTV subscriptions that carry it', self.card(self.lead))
 
     def test_it_lists_every_accounts_row_with_that_accounts_name_and_category(self):
         card = self.card(self.lead)

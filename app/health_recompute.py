@@ -171,6 +171,12 @@ def _stored_instant(breakdown, fallback):
 _KIND_RANK = {SOURCE_CAPTURE_CORRECTION: 1}
 
 
+def _ledger_order(o):
+    """The order observations are replayed in: by instant, a recording's correction after
+    its own primary observation, then a stable tie-break."""
+    return (o.observed_at, _KIND_RANK.get(o.kind, 0), o.kind, o.source_id)
+
+
 def _stored_weight(breakdown, fallback):
     """The source_weight a blend actually ran with, or `fallback` for a row that stored none."""
     weight = breakdown.get('source_weight')
@@ -241,6 +247,30 @@ def excluded_keys(channel_id, chain=None, copies=None):
     return {(r.source_kind, r.source_id) for r in rows}
 
 
+def _event_kinds() -> dict:
+    """{ChannelEvent type: (its source kind, how a person reads it)} for every event that is
+    a health observation. The one list of them."""
+    from .database import (CHANNEL_FAILOVER_HEALTH_OBSERVATION,
+                           CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION,
+                           CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION,
+                           CHANNEL_PLAY_HEALTH_OBSERVATION,
+                           CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
+                           CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION)
+    return {
+        CHANNEL_FAILOVER_HEALTH_OBSERVATION: (SOURCE_FAILOVER, 'Failed over away from this channel'),
+        CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION: (SOURCE_STALL_DEMOTION,
+                                                    'Moved off this channel for stalling'),
+        CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION: (SOURCE_PLACEHOLDER,
+                                                 'Served a provider placeholder clip'),
+        CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION: (SOURCE_FAST_DELIVERY,
+                                                   'Delivered faster than real time'),
+        CHANNEL_PLAY_HEALTH_OBSERVATION: (SOURCE_PLAY,
+                                          'An IPTV player left this channel after its stream went bad'),
+        CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION: (SOURCE_PLAY_CLEAN,
+                                                'An IPTV player watched this channel'),
+    }
+
+
 def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observation]:
     """Every observation that has ever been blended into this channel's score, oldest first.
 
@@ -258,13 +288,7 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
     the chain's and the copies' ids, plus one per hop to find the chain and two to find the
     copies, none of them per row (CLAUDE.md, no hidden I/O in per-row loops).
     """
-    from .database import (ChannelEvent, ChannelTest, Recording,
-                           CHANNEL_FAILOVER_HEALTH_OBSERVATION,
-                           CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION,
-                           CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION,
-                           CHANNEL_PLAY_HEALTH_OBSERVATION,
-                           CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
-                           CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION)
+    from .database import ChannelEvent, ChannelTest, Recording
     from .stream_outcome import reaches_copies
     format_local = _clock()
 
@@ -338,19 +362,7 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
                 (SOURCE_CAPTURE_CORRECTION, r.id) in excluded, r.channel_id,
                 correction.get('scope')))
 
-    event_kinds = {
-        CHANNEL_FAILOVER_HEALTH_OBSERVATION: (SOURCE_FAILOVER, 'Failed over away from this channel'),
-        CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION: (SOURCE_STALL_DEMOTION,
-                                                    'Moved off this channel for stalling'),
-        CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION: (SOURCE_PLACEHOLDER,
-                                                 'Served a provider placeholder clip'),
-        CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION: (SOURCE_FAST_DELIVERY,
-                                                   'Delivered faster than real time'),
-        CHANNEL_PLAY_HEALTH_OBSERVATION: (SOURCE_PLAY,
-                                          'An IPTV player left this channel after its stream went bad'),
-        CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION: (SOURCE_PLAY_CLEAN,
-                                                'An IPTV player watched this channel'),
-    }
+    event_kinds = _event_kinds()
     events = (ChannelEvent.query
               .filter(ChannelEvent.channel_id.in_(ids),
                       ChannelEvent.event_type.in_(list(event_kinds)))
@@ -383,7 +395,7 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
         elif o.channel_id in copies:
             o.label = f'{o.label} - on {copies[o.channel_id]}, a copy of the same stream'
             o.from_copy = True
-    obs.sort(key=lambda o: (o.observed_at, _KIND_RANK.get(o.kind, 0), o.kind, o.source_id))
+    obs.sort(key=_ledger_order)
     return obs
 
 
@@ -467,7 +479,167 @@ def _rewrite_from_ledger(channel, ledger, cfg):
     channel.stream_observed = any(reaches_copies(o.scope) and not o.excluded for o in ledger)
     channel.consecutive_test_failures = recompute_failure_streak(
         channel.id, excluded={o.key for o in ledger if o.excluded})
+    _rewrite_stream_score(channel, cfg)
     return before, score, count
+
+
+def stream_ledger(provider_channel_id, cfg) -> List[Observation]:
+    """Every observation that is a fact about this provider channel's stream, oldest first:
+    the SCOPE_STREAM ones made on each row that carries it, with a person's exclusions from
+    any of those rows applied. What the stream's own score counts.
+
+    Built from the carriers' own rows and never from one carrier's score ledger, which also
+    reads its replacement chain: a row that replaced another row of the same stream would
+    otherwise give a different list than the stream's other rows do. A handful of queries
+    per carrier."""
+    from . import db
+    from .database import Channel, ChannelHealthExclusion
+    from .stream_outcome import reaches_copies
+    carriers = [cid for (cid,) in db.session.query(Channel.id).filter(
+        Channel.provider_channel_id == provider_channel_id).order_by(Channel.id)]
+    if not carriers:
+        return []
+    excluded = {(r.source_kind, r.source_id) for r in ChannelHealthExclusion.query.filter(
+        ChannelHealthExclusion.channel_id.in_(carriers))}
+    obs = []
+    for cid in carriers:
+        for o in observation_ledger(cid, cfg, through_links=False):
+            if reaches_copies(o.scope):
+                o.excluded = o.key in excluded
+                obs.append(o)
+    obs.sort(key=_ledger_order)
+    return obs
+
+
+def _rewrite_stream_score(channel, cfg) -> None:
+    """Replay the stream's score onto `channel`'s provider channel. Beside every rewrite of
+    a row's score, so a change that moves one is never left out of the other; rewriting it
+    once per carrier of one stream writes the same number each time."""
+    from . import db
+    from .database import ProviderChannel
+    if channel.provider_channel_id is None:
+        return
+    stream = db.session.get(ProviderChannel, channel.provider_channel_id)
+    if stream is None:
+        return
+    db.session.flush()
+    score, count, updated_at = replay(stream_ledger(stream.id, cfg), cfg)
+    stream.health_score = score
+    stream.health_score_sample_count = count
+    stream.health_score_updated_at = updated_at
+
+
+def keep_stream_history(channel_ids=None, account_id=None, going=None) -> int:
+    """Before channel rows are deleted, move what they observed about their STREAM onto a
+    row of the same provider channel that is staying: the SCOPE_STREAM health checks, the
+    stream-scoped observation events, and a person's exclusions of either. A fact about the
+    stream is the channel's, and it used to go with whichever account's row it happened to
+    be made on (dev/changelog/2042). Each keeps its carrier stamp, so it still says which
+    account read the stream.
+
+    `channel_ids` names the rows going, or `account_id` every row of an account that is;
+    `going` is every id the whole delete takes when `channel_ids` is one chunk of it. A row
+    whose stream no other account carries keeps nothing, and neither does an observation
+    that is its account's own or unconfirmed. A recording's observation stays with the
+    recording. Call it in the delete's unit, before the rows go and before
+    duplicate_streams.queue_rescores_for_deleted(), whose replay of the rows that stay then
+    reads what moved. Does not commit. Returns how many observations moved."""
+    from . import db
+    from .database import (Channel, ChannelEvent, ChannelHealthExclusion, ChannelTest,
+                           SCOPE_STREAM)
+    from .db_utils import chunked
+    from .stream_outcome import reaches_copies
+    observed = db.session.query(Channel.id, Channel.provider_channel_id).filter(
+        Channel.stream_observed, Channel.provider_channel_id.isnot(None))
+    if account_id is not None:
+        leaving = dict(observed.filter(Channel.account_id == account_id).all())
+        gone = None
+    else:
+        ids = {int(c) for c in channel_ids or () if c is not None}
+        leaving = {cid: pc for cid, pc in observed.all() if cid in ids}
+        gone = ids | {int(c) for c in going or () if c is not None}
+    if not leaving:
+        return 0
+    # The row each stream's history goes to: the copy the fold keeps among those staying,
+    # else the lowest id.
+    target = {}
+    for chunk in chunked(sorted(set(leaving.values())), 900):
+        staying = db.session.query(Channel.provider_channel_id, Channel.id,
+                                   Channel.is_duplicate_loser).filter(
+            Channel.provider_channel_id.in_(chunk))
+        if account_id is not None:
+            staying = staying.filter(Channel.account_id != account_id)
+        for pc_id, cid, loser in staying.order_by(Channel.is_duplicate_loser.desc(),
+                                                  Channel.id.desc()):
+            if gone is None or cid not in gone:
+                target[pc_id] = cid         # the last one wins: kept copy, lowest id
+    moves = {cid: target[pc] for cid, pc in leaving.items() if pc in target}
+    if not moves:
+        return 0
+
+    def _move(model, rows):
+        by_target = {}
+        for row_id, channel_id in rows:
+            by_target.setdefault(moves[channel_id], []).append(row_id)
+        for to, row_ids in by_target.items():
+            for piece in chunked(sorted(row_ids), 900):
+                db.session.query(model).filter(model.id.in_(piece)).update(
+                    {model.channel_id: to}, synchronize_session=False)
+        return sum(len(v) for v in by_target.values())
+
+    event_kinds = _event_kinds()
+    moved_keys, tests, events = set(), [], []
+    for chunk in chunked(sorted(moves), 900):
+        for test_id, channel_id in db.session.query(ChannelTest.id, ChannelTest.channel_id).filter(
+                ChannelTest.channel_id.in_(chunk), ChannelTest.scope == SCOPE_STREAM):
+            tests.append((test_id, channel_id))
+            moved_keys.add((SOURCE_TEST, test_id))
+        for event_id, channel_id, event_type, extra in db.session.query(
+                ChannelEvent.id, ChannelEvent.channel_id, ChannelEvent.event_type,
+                ChannelEvent.extra_data).filter(
+                ChannelEvent.channel_id.in_(chunk),
+                ChannelEvent.event_type.in_(list(event_kinds))):
+            if reaches_copies(_loads(extra).get('scope')):
+                events.append((event_id, channel_id))
+                moved_keys.add((event_kinds[event_type][0], event_id))
+    exclusions = []
+    for chunk in chunked(sorted(moves), 900):
+        for row_id, channel_id, kind, source_id in db.session.query(
+                ChannelHealthExclusion.id, ChannelHealthExclusion.channel_id,
+                ChannelHealthExclusion.source_kind, ChannelHealthExclusion.source_id).filter(
+                ChannelHealthExclusion.channel_id.in_(chunk)):
+            if (kind, source_id) in moved_keys:
+                exclusions.append((row_id, channel_id))
+    count = _move(ChannelTest, tests) + _move(ChannelEvent, events)
+    _move(ChannelHealthExclusion, exclusions)
+    if count:
+        log.info('Health history: %d observation(s) about a stream were kept on another '
+                 'account\'s row of it as %d row(s) were deleted', count, len(moves))
+    return count
+
+
+def backfill_stream_scores(cfg) -> int:
+    """Give every provider channel somebody has observed its stream's score, for a database
+    that just gained the column (channel_answers.backfill(), migration 181). A replay from
+    the stored observations, so running it again writes the same numbers. Commits in its own
+    retried units of 200 channels. Returns how many channels were replayed."""
+    from . import db
+    from .database import Channel
+    from .db_utils import retry_on_locked
+    from sqlalchemy import func
+    firsts = [cid for (cid,) in db.session.query(func.min(Channel.id))
+              .filter(Channel.stream_observed, Channel.provider_channel_id.isnot(None))
+              .group_by(Channel.provider_channel_id)]
+
+    @retry_on_locked()
+    def _replay_and_commit(batch):
+        for channel in Channel.query.filter(Channel.id.in_(batch)).order_by(Channel.id):
+            _rewrite_stream_score(channel, cfg)
+        db.session.commit()
+
+    for i in range(0, len(firsts), 200):
+        _replay_and_commit(firsts[i:i + 200])
+    return len(firsts)
 
 
 def rollback_preview(channel, cfg):
@@ -651,6 +823,8 @@ def raise_scope(kind, source_id, scope, cfg):
     if scope == SCOPE_STREAM:
         channel.stream_observed = True
         db.session.flush()
+        # The row it happened on already counted it; the stream's own score had not.
+        _rewrite_stream_score(channel, cfg)
         recompute_copies(channel, cfg, 'a failure on another copy of this stream was confirmed '
                                        'as the stream\'s on a second account')
     return channel

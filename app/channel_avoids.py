@@ -172,13 +172,13 @@ def _reach_ids(answers) -> dict:
     cluster_of = {}
     for chunk in chunked(sorted({a.channel_id for a in stream}), 900):
         cluster_of.update(db.session.execute(
-            select(Channel.id, Channel.duplicate_cluster_id)
-            .where(Channel.id.in_(chunk), Channel.duplicate_cluster_id.isnot(None))).all())
+            select(Channel.id, Channel.provider_channel_id)
+            .where(Channel.id.in_(chunk), Channel.provider_channel_id.isnot(None))).all())
     members = {}
     for chunk in chunked(sorted(set(cluster_of.values())), 900):
         for cid, cluster in db.session.execute(
-                select(Channel.id, Channel.duplicate_cluster_id)
-                .where(Channel.duplicate_cluster_id.in_(chunk))).all():
+                select(Channel.id, Channel.provider_channel_id)
+                .where(Channel.provider_channel_id.in_(chunk))).all():
             members.setdefault(cluster, set()).add(cid)
     for a in stream:
         cluster = cluster_of.get(a.channel_id)
@@ -395,10 +395,10 @@ def forget_channels(channel_ids, now: datetime = None, going=None) -> int:
     stream = [a for a in found if a.reach == REACH_STREAM]
     survivor = {}
     if stream:
-        cluster_of = dict(db.session.query(Channel.id, Channel.duplicate_cluster_id).filter(
-            Channel.id.in_(sorted({a.channel_id for a in stream})), Channel.duplicate_cluster_id.isnot(None)))
+        cluster_of = dict(db.session.query(Channel.id, Channel.provider_channel_id).filter(
+            Channel.id.in_(sorted({a.channel_id for a in stream})), Channel.provider_channel_id.isnot(None)))
         for cluster in sorted(set(cluster_of.values())):
-            left = [i for (i,) in db.session.query(Channel.id).filter(Channel.duplicate_cluster_id == cluster)
+            left = [i for (i,) in db.session.query(Channel.id).filter(Channel.provider_channel_id == cluster)
                     .order_by(Channel.id) if i not in gone]
             if left:
                 survivor[cluster] = left[0]
@@ -482,10 +482,10 @@ def _rows_for(channel_ids, reach: str, skip=()) -> list:
     REACH_STREAM, the named rows alone for REACH_ONE, less `skip` (the row a play moved to)."""
     ids = {int(i) for i in channel_ids}
     if reach == REACH_STREAM:
-        clusters = {c for (c,) in db.session.query(Channel.duplicate_cluster_id)
-                    .filter(Channel.id.in_(sorted(ids)), Channel.duplicate_cluster_id.isnot(None))}
+        clusters = {c for (c,) in db.session.query(Channel.provider_channel_id)
+                    .filter(Channel.id.in_(sorted(ids)), Channel.provider_channel_id.isnot(None))}
         if clusters:
-            ids |= {i for (i,) in db.session.query(Channel.id).filter(Channel.duplicate_cluster_id.in_(sorted(clusters)))}
+            ids |= {i for (i,) in db.session.query(Channel.id).filter(Channel.provider_channel_id.in_(sorted(clusters)))}
     elif reach != REACH_ONE:
         raise AvoidRefused('Say which copies of the stream.')
     ids -= set(skip)
@@ -755,10 +755,10 @@ def streams_of(channel_ids, only_rows: bool = False) -> list:
     if not ids:
         return []
     named = {c.id: c for c in Channel.query.filter(Channel.id.in_(ids)).all()}
-    clusters = {c.duplicate_cluster_id for c in named.values() if c.duplicate_cluster_id is not None}
+    clusters = {c.provider_channel_id for c in named.values() if c.provider_channel_id is not None}
     rows = dict(named)
     if clusters and not only_rows:
-        for c in Channel.query.filter(Channel.duplicate_cluster_id.in_(sorted(clusters))).all():
+        for c in Channel.query.filter(Channel.provider_channel_id.in_(sorted(clusters))).all():
             rows[c.id] = c
     accounts = {a.id: a for a in Account.query.filter(Account.id.in_({c.account_id for c in rows.values()})).all()}
     grouped = channels_in_any_group(sorted(rows))
@@ -767,12 +767,12 @@ def streams_of(channel_ids, only_rows: bool = False) -> list:
         c = named.get(cid)
         if c is None:
             continue
-        key = c.duplicate_cluster_id if c.duplicate_cluster_id is not None else -c.id
+        key = c.provider_channel_id if c.provider_channel_id is not None else -c.id
         if key not in streams:
             streams[key] = {'channel_id': c.id, 'name': c.name, 'copies': {}}
             order.append(key)
     for c in sorted(rows.values(), key=lambda r: r.id):
-        key = c.duplicate_cluster_id if c.duplicate_cluster_id is not None else -c.id
+        key = c.provider_channel_id if c.provider_channel_id is not None else -c.id
         s = streams.get(key)
         if s is None or (only_rows and c.id not in named):
             continue
@@ -845,9 +845,9 @@ def channel_card(channel, tz, h24: bool) -> dict | None:
     fixed number of queries."""
     from .tz_utils import format_local
     copies = {channel.id: channel.account_id}
-    if channel.duplicate_cluster_id is not None:
+    if channel.provider_channel_id is not None:
         copies.update(db.session.execute(
-            select(Channel.id, Channel.account_id).where(Channel.duplicate_cluster_id == channel.duplicate_cluster_id)).all())
+            select(Channel.id, Channel.account_id).where(Channel.provider_channel_id == channel.provider_channel_id)).all())
     answers = (ChannelAvoid.query.filter(ChannelAvoid.channel_id.in_(sorted(copies)))
                .order_by(ChannelAvoid.created_at.desc(), ChannelAvoid.id.desc()).all())
     last = _copy_note(channel.id, KEEP_LAST) if (channel.manual_health_adjustment or 0) == LAST_ADJUSTMENT else None
@@ -922,16 +922,16 @@ def standing_list(tz, h24: bool) -> list:
         return []
     chans = {}
     for chunk in chunked(sorted(wanted), 900):
-        for row in db.session.execute(select(Channel.id, Channel.name, Channel.account_id, Channel.duplicate_cluster_id,
+        for row in db.session.execute(select(Channel.id, Channel.name, Channel.account_id, Channel.provider_channel_id,
                                              Channel.hidden_deferred).where(Channel.id.in_(chunk))).all():
             chans[row.id] = row
-    clusters = sorted({chans[a.channel_id].duplicate_cluster_id for a in answers
+    clusters = sorted({chans[a.channel_id].provider_channel_id for a in answers
                        if a.reach == REACH_STREAM and a.channel_id in chans
-                       and chans[a.channel_id].duplicate_cluster_id is not None})
+                       and chans[a.channel_id].provider_channel_id is not None})
     cluster_accounts = {}
     for chunk in chunked(clusters, 900):
-        for cluster, acct in db.session.execute(select(Channel.duplicate_cluster_id, Channel.account_id)
-                                                .where(Channel.duplicate_cluster_id.in_(chunk))).all():
+        for cluster, acct in db.session.execute(select(Channel.provider_channel_id, Channel.account_id)
+                                                .where(Channel.provider_channel_id.in_(chunk))).all():
             cluster_accounts.setdefault(cluster, set()).add(acct)
     # Every account the Copies cell names too, not only the listed rows' own.
     account_ids = {c.account_id for c in chans.values()}.union(*cluster_accounts.values())
@@ -956,7 +956,7 @@ def standing_list(tz, h24: bool) -> list:
             continue
         c = chans[a.channel_id]
         channel, account = head(a.channel_id)
-        copies = cluster_accounts.get(c.duplicate_cluster_id, ()) if c.duplicate_cluster_id is not None else ()
+        copies = cluster_accounts.get(c.provider_channel_id, ()) if c.provider_channel_id is not None else ()
         rows.append({'key': f'avoid-{a.id}', 'kind': ROW_AVOID, 'avoid_id': a.id, 'channel_ids': [a.channel_id],
                      'channel': channel, 'account': account, 'reason': a.reason,
                      'reason_label': REASON_LABELS[a.reason], 'note': a.note or '', 'kept': a.scope,
@@ -972,7 +972,7 @@ def standing_list(tz, h24: bool) -> list:
             if cid not in chans:
                 continue
             n = notes[kind][cid]
-            cluster = chans[cid].duplicate_cluster_id
+            cluster = chans[cid].provider_channel_id
             key = (-cid if cluster is None else cluster, n['reason'], n['note'], n['source'])
             folds.setdefault(key, []).append(cid)
         for ids in folds.values():

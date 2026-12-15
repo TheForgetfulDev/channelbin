@@ -25,7 +25,7 @@ import json
 import logging
 from datetime import datetime
 
-from . import db
+from . import channel_answers, db
 from .accounts import (channel_unlisted, last_sync_bounds, missing_channels_query,
                        normalize_url, unlisted_channel_expr)
 from .channel_groups import (PARTICIPATION_FIELDS, carry_account_offs,
@@ -614,7 +614,7 @@ def replace(old, new, options, surface, *, cfg, link=None, health=None):
 
     if old.notes:
         if CARRY_NOTES in options and not new.notes:
-            new.notes = old.notes
+            channel_answers.store(new, notes=old.notes)
         record(CARRY_NOTES, KEPT_OWN if new.notes and new.notes != old.notes else CARRIED)
 
     if old.manual_health_adjustment or old.manual_health_note:
@@ -629,20 +629,20 @@ def replace(old, new, options, surface, *, cfg, link=None, health=None):
     if old.default_profile_id is not None:
         state = KEPT_OWN if new.default_profile_id is not None else CARRIED
         if CARRY_PROFILE in options and state == CARRIED:
-            new.default_profile_id = old.default_profile_id
+            channel_answers.store(new, default_profile_id=old.default_profile_id)
         record(CARRY_PROFILE, state)
 
     if old.pace_realtime is not None:
         state = KEPT_OWN if new.pace_realtime is not None else CARRIED
         if CARRY_PACE in options and state == CARRIED:
-            new.pace_realtime = old.pace_realtime
+            channel_answers.store(new, pace_realtime=old.pace_realtime)
         record(CARRY_PACE, state)
 
     if old.test_enabled and not new.test_enabled:
         if CARRY_TEST_SWITCH in options:
-            # participation-write-ok: Channel.test_enabled, the channel-wide switch, not the
-            # group-scoped ChannelGroupMember column; only ever turned on.
-            new.test_enabled = True
+            # The channel-wide switch, not the group-scoped ChannelGroupMember column; only
+            # ever turned on.
+            channel_answers.store(new, test_enabled=True)
         record(CARRY_TEST_SWITCH, CARRIED)
 
     if old.hidden_override is not None:

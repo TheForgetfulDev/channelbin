@@ -242,6 +242,10 @@ def recompute(cfg=None) -> int:
     from . import epg_sources
     epg_sources.provider_channels_changed(stats.get('merges') or {},
                                           stats.get('removed_ids') or ())
+    # And a person's answers about a channel, which every row of it holds a copy of
+    # (dev/changelog/2042).
+    from . import channel_answers
+    channel_answers.fold_changed(stats)
     return len(changed)
 
 

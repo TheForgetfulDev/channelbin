@@ -1170,9 +1170,11 @@ tr.cd-inherited td { background: var(--bg2); }
   </div>
 
   {# The provider channel: one stream, and each account's row of it as a way to reach it
-     (DESIGN-provider-lineups.md 7.1). The cards around it are this account's copy. #}
+     (DESIGN-provider-lineups.md 7.1). Notes, the default profile, pacing and the health
+     check switch are the channel's (app/channel_answers.py); the rest of the page is this
+     account's row. #}
   <div class="card" data-section="carriers" id="cd-carriers">
-    <div class="card-head"><h2>Subscriptions that carry it</h2></div>
+    <div class="card-head"><h2>IPTV subscriptions that carry it</h2></div>
     <div class="card-body">
       <p class="card-note">
         {% if not carriers.carried %}
@@ -1184,7 +1186,14 @@ tr.cd-inherited td { background: var(--bg2); }
         {% else %}
         One stream URL listed {{ carriers.total }} times. Channel search shows it once.
         {% endif %}
-        The other cards on this page are {{ channel.account.name }}'s copy.
+        Notes, the default profile, pacing and the health check switch belong to the channel, whichever account's page you set them on. The stream address, hiding, the score adjustment and the timeline on this page are {{ channel.account.name }}'s copy.
+      </p>
+      <p class="card-note">
+        {% if carriers.stream_score is not none %}
+        The stream itself scores <strong>{{ carriers.stream_score }}</strong>, from {{ carriers.stream_observations }} observation{{ '' if carriers.stream_observations == 1 else 's' }} of the stream on any account. Each account's score below adds what happened on that account alone, like a refused login, and is what decides which account is tried first.
+        {% else %}
+        Nothing has been observed about the stream itself yet. Each account's score below counts what happened on that account, and decides which account is tried first.
+        {% endif %}
       </p>
       {% if carriers.also %}
       <p class="card-note">Also listed as: {% for name in carriers.also[:12] %}<strong>{{ name }}</strong>{{ ', ' if not loop.last else '' }}{% endfor %}{% if carriers.also | length > 12 %} and {{ carriers.also | length - 12 }} more{% endif %}. Searching any of these names finds this channel.</p>
@@ -1201,7 +1210,8 @@ tr.cd-inherited td { background: var(--bg2); }
               <th>Category</th>
               <th class="tip-plain" data-tip="In its feed.&#10;Whether the account's last sync still listed this stream.">In its feed</th>
               <th class="tip-plain" data-tip="Next stream.&#10;The login and host a stream opened on this account would use right now.">Next stream</th>
-              <th class="tip-plain" data-tip="Latest test.&#10;The latest health check that ran on this account's copy. A check tests a stream once, on one account.">Latest test</th>
+              <th class="tip-plain" data-tip="Health score.&#10;This account's score for the stream: what is known about the stream itself, plus what happened on this account alone, plus this copy's adjustment.">Health score</th>
+              <th class="tip-plain" data-tip="Latest test.&#10;The latest health check kept on this account's copy. A check tests a stream once, on one account, and what a deleted account's check found out about the stream is kept on a copy that stayed. Test History names the account each one ran through.">Latest test</th>
             </tr>
           </thead>
           <tbody>
@@ -1227,6 +1237,7 @@ tr.cd-inherited td { background: var(--bg2); }
                 {% elif nxt.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}<span class="text-warning tip-plain" data-tip="Can't stream right now.&#10;{{ nxt.reason }}.">Can't stream right now</span>
                 {% else %}{{ nxt.state }}{% endif %}
               </td>
+              <td data-label="Health score">{% if c.score is not none %}{{ c.score }}{% else %}<span class="text-muted">Not scored</span>{% endif %}</td>
               <td data-label="Latest test">
                 {# A test row is stored as FAILED until it finishes; the tester says which is running. #}
                 {% if c.test and c.test.id == in_progress_test_id %}<span class="badge b-running">Testing now</span> <span class="text-muted small">started {{ c.test.test_started_at | local_time }}</span>

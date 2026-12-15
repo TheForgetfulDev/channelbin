@@ -25,7 +25,7 @@ from ..accounts import (
 from ..channel_groups import (clear_guide_listings_pins_on, drop_members_without_carrier,
                               group_channel_ids,
                               report_orphaned_guide_groups)
-from .. import (admission, channel_avoids, channel_hiding, duplicate_streams, history_filter,
+from .. import (admission, channel_answers, channel_avoids, channel_hiding, duplicate_streams, history_filter,
                long_jobs, pip_channels, provider_channels)
 from ..config import load_config
 from ..db_utils import chunked, retry_on_locked
@@ -101,8 +101,8 @@ def _guide_conflicts(channel):
     same = []
     if duplicate_streams.url_key(channel.stream_url) is not None:
         same.append(Channel.stream_url == channel.stream_url)
-    if channel.duplicate_cluster_id is not None:
-        same.append(Channel.duplicate_cluster_id == channel.duplicate_cluster_id)
+    if channel.provider_channel_id is not None:
+        same.append(Channel.provider_channel_id == channel.provider_channel_id)
     if not same:
         return []
     return (
@@ -827,7 +827,7 @@ CARRIERS_SHOWN = 50
 
 
 def _carriers_view(channel, cfg) -> dict:
-    """The channel page's "Subscriptions that carry it" card: the provider channel this row
+    """The channel page's "IPTV subscriptions that carry it" card: the provider channel this row
     is, and every account's row of it (DESIGN-provider-lineups.md 7.1, dev/changelog/2030).
 
     * `carried`: the stored answer to "does any subscription list this stream now"
@@ -836,7 +836,11 @@ def _carriers_view(channel, cfg) -> dict:
     * `rows`: this row first, then the others by account and name, at most `CARRIERS_SHOWN`
       (`more` counts the rest). Each says its account, that account's name and category
       for the stream, whether its feed still lists it, whether it is hidden, the login and
-      host its account's next stream would use, and its own latest test.
+      host its account's next stream would use, its own latest test, and `score`, the
+      score that account's row has (the stream's facts and that account's own, with its
+      adjustment).
+    * `stream_score`: the stream's own score, from what any account has seen of the stream
+      itself (ProviderChannel.health_score, dev/changelog/2042); None when nobody has.
     * `also`, `categories`: the other names and every category the carriers give it.
 
     A fixed number of queries plus one next-stream read per account, never one per row.
@@ -871,6 +875,8 @@ def _carriers_view(channel, cfg) -> dict:
             'account': account, 'hidden': bool(c.hidden),
             'missing': state == 'missing', 'since': since,
             'next': nexts.get(c.account_id), 'test': tests.get(c.id),
+            'score': (None if c.health_score is None else int(round(
+                max(0, min(100, c.health_score + (c.manual_health_adjustment or 0)))))),
         })
     own_name = (channel.name or '').casefold()
     also = list(dict.fromkeys(c.name for c in every
@@ -879,6 +885,9 @@ def _carriers_view(channel, cfg) -> dict:
         'carried': bool(stream.carried) if stream is not None else True,
         'key': duplicate_streams.describe_key(channel) if len(every) > 1 else None,
         'rows': rows,
+        'stream_score': (None if stream is None or stream.health_score is None
+                         else int(round(stream.health_score))),
+        'stream_observations': stream.health_score_sample_count if stream is not None else 0,
         'more': len(every) - len(shown),
         'total': len(every),
         'accounts': len(accounts),
@@ -1744,8 +1753,12 @@ def _missing_delete(account_id, group_id, requested_ids, explicit, cfg):
             before_channel_delete(now_ids, cfg)
             channel_avoids.forget_channels(now_ids, going=still_going)
             clear_guide_listings_pins_on(now_ids)
-            # The copies on other accounts that read these channels' facts about the stream
-            # are owed a replay without them, queued while the rows and observations exist.
+            # What these rows observed about their stream stays with the stream, on a row
+            # another account still has (dev/changelog/2042). Then the copies on other
+            # accounts are owed a replay, queued while the rows and observations exist:
+            # they stop reading whatever did go with these rows.
+            from ..health_recompute import keep_stream_history
+            keep_stream_history(now_ids, going=still_going)
             duplicate_streams.queue_rescores_for_deleted(now_ids)
             # Screenshot files are not rows and do not go with them (CLAUDE.md "teardown
             # releases everything the create path acquired"): their paths are read while the
@@ -1824,10 +1837,8 @@ def _delete_channel_rows(ids, pip_rows) -> int:
     # The other rows of the streams these are copies of: one of them is the row its
     # provider channel shows as once the kept copy is gone, and a group member reads that
     # row, so it is chosen here and not at the recompute that ends the job.
-    clusters = db.session.query(Channel.duplicate_cluster_id).filter(
-        Channel.id.in_(ids), Channel.duplicate_cluster_id.isnot(None))
     siblings = [cid for (cid,) in db.session.query(Channel.id).filter(
-        Channel.duplicate_cluster_id.in_(clusters), Channel.id.notin_(ids))]
+        Channel.provider_channel_id.in_(sorted(streams)), Channel.id.notin_(ids))] if streams else []
     # The guide is the provider channel's (dev/changelog/2039): it goes with the last row
     # of a stream, asked before the rows go, and a stream another account still carries
     # keeps its listings, keys and override.
@@ -1960,7 +1971,8 @@ def update_channel_notes(channel_id):
     channel = db.session.get(Channel, channel_id)
     if channel is None:
         return jsonify({'error': 'Channel not found'}), 404
-    channel.notes = (request.get_json(silent=True) or {}).get('notes', '').strip() or None
+    channel_answers.store(
+        channel, notes=(request.get_json(silent=True) or {}).get('notes', '').strip() or None)
     db.session.commit()
     return jsonify({'success': True, 'notes': channel.notes or ''})
 
@@ -2090,7 +2102,7 @@ def update_channel_default_profile(channel_id):
         return jsonify({'error': 'Channel not found'}), 404
     raw = (request.get_json(silent=True) or {}).get('profile_id')
     profile_id = int(raw) if raw not in (None, '') else None
-    channel.default_profile_id = profile_id
+    channel_answers.store(channel, default_profile_id=profile_id)
     db.session.commit()
     return jsonify({'success': True, 'default_profile_id': channel.default_profile_id})
 
@@ -2100,7 +2112,7 @@ def update_channel_default_profile(channel_id):
 def update_channel_pace_realtime(channel_id):
     """Body {pace_realtime: true | false | null}; null follows ffmpeg.pace_realtime.
 
-    The one writer of Channel.pace_realtime - a user's answer, which the watchdog's
+    The one route that writes a channel's pacing - a user's answer, which the watchdog's
     automatic pacing never writes (dev/changelog/997)."""
     channel = db.session.get(Channel, channel_id)
     if channel is None:
@@ -2109,7 +2121,7 @@ def update_channel_pace_realtime(channel_id):
     value = data.get('pace_realtime', 'missing')
     if not (value is None or isinstance(value, bool)):
         return jsonify({'error': 'pace_realtime must be true, false or null'}), 400
-    channel.pace_realtime = value
+    channel_answers.store(channel, pace_realtime=value)
     db.session.commit()
     return jsonify({'success': True, 'pace_realtime': channel.pace_realtime})
 

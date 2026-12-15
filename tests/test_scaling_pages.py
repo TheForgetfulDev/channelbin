@@ -1629,7 +1629,7 @@ def _seed_search_streams(n):
 
 
 def _seed_channel_carriers(n):
-    """One provider channel with n + 1 rows: the channel page's "Subscriptions that carry it"
+    """One provider channel with n + 1 rows: the channel page's "IPTV subscriptions that carry it"
     card lists them, and must read their tests, feed state and accounts in a fixed number of
     queries (dev/changelog/2030)."""
     from app import duplicate_streams

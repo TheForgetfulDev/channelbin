@@ -189,6 +189,11 @@ OUTPUT_DYNAMIC_MEMBERS_BEFORE_179 = 'output_dynamic_members_m179'
 #: fold's recompute has written it, and the copies of one stream's guide are folded by the
 #: resolver, which is ORM code (dev/changelog/2039).
 _BF_PROVIDER_GUIDES = 'm180.provider_guides'
+#: Discharged by channel_answers.backfill() from create_app(), after _BF_PROVIDER_CHANNELS:
+#: a provider channel takes the answers its carrier rows hold and its stream's score, which
+#: need the provider channels the fold's recompute writes and the score replay, both ORM
+#: code (dev/changelog/2042).
+_BF_CHANNEL_ANSWERS = 'm181.channel_answers'
 #: The guide tables as migration 180 found them, keyed on a channel row, kept until that
 #: backfill has read them. {current table name: kept name}.
 GUIDE_TABLES_BEFORE_180 = {
@@ -5925,6 +5930,36 @@ def _m162_mcp_events(conn, cur):
     conn.commit()
 
 
+def _m181_channel_answers(conn, cur):
+    """A person's answers about a channel and the stream's score are the provider channel's
+    (DESIGN-provider-lineups.md 3.2, dev/changelog/2042): provider_channels gains notes,
+    default_profile_id, pace_realtime and test_enabled, and health_score with its sample
+    count and instant.
+
+    The values cannot be filled here: on a database crossing 176 and 181 in one upgrade no
+    provider channel exists until the fold's recompute runs from create_app(), and the score
+    is a replay of stored observations. So the obligation is registered first and
+    channel_answers.backfill() discharges it. The channels columns of the same names stay:
+    each carrier row keeps a copy of its channel's answers.
+
+    Guarded per column, so the step is re-runnable from the top."""
+    _register_backfill(conn, cur, _BF_CHANNEL_ANSWERS)
+    have = {r[1] for r in cur.execute('PRAGMA table_info(provider_channels)').fetchall()}
+    if not have:
+        return
+    for name, ddl in (
+            ('notes', 'TEXT'),
+            ('default_profile_id', 'INTEGER'),
+            ('pace_realtime', 'BOOLEAN'),
+            ('test_enabled', 'BOOLEAN NOT NULL DEFAULT 1'),
+            ('health_score', 'FLOAT'),
+            ('health_score_sample_count', 'INTEGER NOT NULL DEFAULT 0'),
+            ('health_score_updated_at', 'DATETIME')):
+        if name not in have:
+            cur.execute(f'ALTER TABLE provider_channels ADD COLUMN {name} {ddl}')
+    conn.commit()
+
+
 SCHEMA_MIGRATIONS = [
     (1,'baseline: pre-versioning additive migrations + backfills', _m001_baseline),
     (2, 'recordings: program_title/program_sub_title snapshot columns + backfill', _m002_program_title),
@@ -6286,6 +6321,8 @@ SCHEMA_MIGRATIONS = [
           'output lists and plays provider channels', _m179_output_provider_channels),
     (180, 'the guide tables, the first source and a group\'s listings pin name a provider '
           'channel: one guide per stream', _m180_provider_guides),
+    (181, 'provider_channels holds a person\'s answers about a channel and the stream\'s '
+          'health score', _m181_channel_answers),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

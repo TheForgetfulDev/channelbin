@@ -1482,9 +1482,10 @@ def toggle_job_channel_enabled(job_id, channel_id):
         ch = db.session.get(Channel, channel_id)
         if ch is None or not ch.in_guide:
             return jsonify({'error': 'Channel is not part of this job'}), 404
-        # participation-write-ok: Channel.test_enabled, the channel-wide off switch - a
-        # different column from the group-scoped membership one below.
-        ch.test_enabled = not ch.test_enabled
+        # The channel-wide off switch, a different column from the group-scoped membership
+        # one below, and the channel's on whichever account's row it was flipped.
+        from .. import channel_answers
+        channel_answers.store(ch, test_enabled=not ch.test_enabled)
         db.session.commit()
         return jsonify({'success': True, 'job_id': job_id, 'channel_id': channel_id,
                         'disabled': not ch.test_enabled})

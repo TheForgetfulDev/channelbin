@@ -91,10 +91,15 @@ def make_channel(account, stream_id=None, name='Test Channel', in_guide=False,
     # it, a moment before the fold stamps it.
     if provider_channel or guide:
         pc_id = stream_of(ch)
-        if guide:
-            from app.database import ProviderChannel
+        # A person's answers about the channel are the provider channel's, and the row holds
+        # a copy (app/channel_answers.py, dev/changelog/2042): a fixture that names one on
+        # the row it is building gets both, as the app's one writer would leave them.
+        from app.database import CHANNEL_ANSWERS, ProviderChannel
+        values = dict(guide, **{name: getattr(ch, name) for name in CHANNEL_ANSWERS
+                                if name in kw})
+        if values:
             db.session.query(ProviderChannel).filter(ProviderChannel.id == pc_id).update(
-                guide, synchronize_session=False)  # epg-override-write-ok: fixture
+                values, synchronize_session=False)  # epg-override-write-ok: fixture
             db.session.flush()
     return ch
 
