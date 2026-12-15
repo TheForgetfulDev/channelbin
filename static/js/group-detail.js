@@ -45,8 +45,8 @@
   // One row of the list is a provider stream, not a member row (dev/changelog/1893): the
   // copies of one stream that are members sit behind one row. `OTHERS` is, per stream key,
   // its copies on the accounts that hold no row of it here, which the group falls back to
-  // while it records the stream; `BRINGS` is whether it does that at all
-  // (recording.use_stream_copies). A game's page lists every copy on purpose.
+  // while it records the stream; `BRINGS` is whether this page folds them that way
+  // (a stored group does). A game's page lists every copy on purpose.
   const FOLD = !isGame;
   let OTHERS = G.others || {};
   let BRINGS = !!G.bringsCopies;

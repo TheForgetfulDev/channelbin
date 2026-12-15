@@ -504,7 +504,9 @@ def _move_scheduled(old, new, cfg, *, plain, moved_groups, result):
     if moved:
         RuleMatch.query.filter(RuleMatch.channel_id == old.id,
                                RuleMatch.recording_id.in_(moved)).update(
-            {'channel_id': new.id}, synchronize_session=False)
+            {'channel_id': new.id,
+             # provider-channel-write-ok: the rule pick's pointer follows its row
+             'provider_channel_id': new.provider_channel_id}, synchronize_session=False)
     result['moved_recordings'] = moved
     return plain_moved
 
@@ -938,7 +940,10 @@ def _move_history(old_id, new_id, cutoff, cfg):
     for chunk in chunked(sorted(recordings), 500):
         Recording.query.filter(Recording.id.in_(chunk), Recording.channel_id == old_id,
                                Recording.status.notin_(CHANNEL_NEEDING_STATUSES)).update(
-            {'channel_id': new_id}, synchronize_session=False)
+            {'channel_id': new_id,
+             # provider-channel-write-ok: the recording's pointer follows its row
+             'provider_channel_id': db.select(Channel.provider_channel_id)
+             .where(Channel.id == new_id).scalar_subquery()}, synchronize_session=False)
     held = {(e.source_kind, e.source_id) for e in
             ChannelHealthExclusion.query.filter_by(channel_id=new_id).all()}
     for e in ChannelHealthExclusion.query.filter_by(channel_id=old_id).all():

@@ -2709,22 +2709,11 @@ def _folds_url_duplicates_only(state, ctx: 'SearchContext') -> bool:
 
 def lists_provider_channels(state, ctx: 'SearchContext') -> bool:
     """Is a row of this search a provider channel: one row per stream, however many accounts
-    carry it (DESIGN-provider-lineups.md 7.1, dev/changelog/2030). Every channel-grain search
-    but one.
-
-    The one: a group's `+ Add channels` while `recording.use_stream_copies` is off. A group
-    member is still one account's row, and with that setting off a member does not bring its
-    copies on other accounts (DESIGN-provider-streams.md 8.3), so the row of another account
-    is the only way to add the backup. That search lists every row, a same-URL copy
-    included: leaving one out whatever was typed is the search answering "no such channel"
-    for a row that exists (dev/changelog/1435).
+    carry it (DESIGN-provider-lineups.md 7.1, dev/changelog/2030). Every channel-grain
+    search, a group's `+ Add channels` included since a group reaches a member through every
+    account that carries it (dev/changelog/2033).
     """
-    if state is None or state.grain != GRAIN_CHANNELS:
-        return False
-    if state.add_to_group is None:
-        return True
-    from .recording_copies import enabled
-    return enabled(ctx.cfg)
+    return state is not None and state.grain == GRAIN_CHANNELS
 
 
 def folds_duplicates(state) -> bool:

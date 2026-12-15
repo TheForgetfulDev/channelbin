@@ -1315,6 +1315,11 @@ class Recording(db.Model):
 
     # ── Channel link & health ─────────────────────────────────────────────────
     channel_id               = db.Column(db.Integer, db.ForeignKey('channels.id'), nullable=True)
+    # What the recording is of: the provider channel of the row above, which is only the
+    # account's row it is on or will start on. Stamped whenever channel_id is written
+    # (recording_copies.stamp_targets()) and kept when that row is deleted, so the recording
+    # can be put on another account's row of the same stream (dev/changelog/2033).
+    provider_channel_id      = db.Column(db.Integer, index=True)
     # Set when the recording was created from a channel-group guide row: channel_id/url
     # are re-resolved to the group's best member at record start and may be rewritten
     # mid-recording by group failover (app/watchdog.py).
@@ -1968,6 +1973,10 @@ def detach_channel_references(channel_ids, pip_rows: set = None) -> int:
     touched = detach_refs(PIP_SOURCE_CHANNEL, ids)
     if pip_rows is not None:
         pip_rows.update(touched)
+    # A recording still to capture is of a provider channel, so it goes to another account's
+    # row of the same stream when one is left (recording_copies.repoint_from_deleted()).
+    from .recording_copies import repoint_from_deleted
+    repoint_from_deleted(ids)
     live = db.session.query(Recording.id).filter(
         Recording.status.in_(CHANNEL_NEEDING_STATUSES))
     unlinked = Recording.query.filter(
@@ -5181,6 +5190,9 @@ class RuleMatch(db.Model):
     rule_id               = db.Column(db.Integer, db.ForeignKey('auto_rules.id'),
                                       nullable=False)
     channel_id            = db.Column(db.Integer)
+    # The provider channel of channel_id, stamped with it (recording_copies.stamp_targets())
+    # and kept when the row is deleted (dev/changelog/2033).
+    provider_channel_id   = db.Column(db.Integer, index=True)
     group_id              = db.Column(db.Integer)
     title_key             = db.Column(db.String(512), nullable=False)
     # '' when the listing has none, or when the slot's episode could not be told (§3.3).

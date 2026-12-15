@@ -218,11 +218,8 @@ def pick_best_member(members, latest_by_channel=None, exclude_ids=frozenset(),
 # A group's candidates with the copies its members bring in (stream_candidates()).
 # `channels` is the members handed in followed by the copies; `brought` maps each copy's id
 # to (its order among the copies, the member row it stands in for); `lead_keys` is the
-# place of each stream by its best-placed row, rows that only lend their place included;
-# `turned_off` says another account carries a member's stream but
-# `recording.use_stream_copies` is off, so none was brought.
-StreamCandidates = collections.namedtuple('StreamCandidates',
-                                          'channels brought lead_keys turned_off')
+# place of each stream by its best-placed row, rows that only lend their place included.
+StreamCandidates = collections.namedtuple('StreamCandidates', 'channels brought lead_keys')
 
 
 def stream_candidates(group, members, latest_by_channel, cfg,
@@ -250,13 +247,11 @@ def stream_candidates(group, members, latest_by_channel, cfg,
 
     `lend` are member rows that are not candidates now but whose trouble is their
     account's (a block): they still bring their copies, and their stream keeps the place
-    they earned it. With `recording.use_stream_copies` off nothing is brought and
-    `turned_off` says whether something would have been.
+    they earned it.
 
     One query for the streams' rows and narrow_copies()' fixed handful; none for members
     in no cluster."""
     from .duplicate_streams import narrow_copies, playable_rows_by_stream
-    from .recording_copies import enabled
     members = list(members)
     holders = members + [ch for ch in lend if ch is not None]
     lead_keys, lead_row = {}, {}
@@ -289,16 +284,13 @@ def stream_candidates(group, members, latest_by_channel, cfg,
         if blocked is None:
             blocked = blocked_account_ids_now()
         copies = narrow_copies(copies, blocked, allowed)
-    turned_off = bool(copies) and not enabled(cfg)
-    if turned_off:
-        copies = []
     brought = {}
     for order, row in enumerate(copies):
         member = lead_row[member_stream_key(row)]
         brought[row.id] = (order, member)
         if latest_by_channel.get(member.id) is not None:
             latest_by_channel.setdefault(row.id, latest_by_channel[member.id])
-    return StreamCandidates(members + copies, brought, lead_keys, turned_off)
+    return StreamCandidates(members + copies, brought, lead_keys)
 
 
 def stands_in_for(streams, channel):

@@ -1032,10 +1032,9 @@ class GroupStartPick:
 
     def copy_note(self) -> str:
         """The clause a member-selection event adds when the row picked is another
-        account's copy of a member, with what kept the member itself from being used, or
-        when a copy would have been used but the setting is off; '' otherwise."""
+        account's copy of a member, with what kept the member itself from being used; ''
+        otherwise."""
         from .channel_groups import stands_in_for
-        from . import recording_copies
         best = self.best
         own = stands_in_for(self.streams, best)
         if own is not None:
@@ -1054,9 +1053,6 @@ class GroupStartPick:
             return (f' - "{best.name}" is not a member: it is the same provider stream as '
                     f'the member "{own.name}" through account "{best.account.name}", used '
                     f'because {why}')
-        if (best is not None and self.streams is not None and self.streams.turned_off
-                and (best.id in self.busy_account or best.account_id in self.blocked_ids)):
-            return ' - ' + recording_copies.NOTE_TURNED_OFF
         return ''
 
 
@@ -1407,9 +1403,23 @@ def start_recording(app, recording_id: int):
             end_capture_wait(recording_id)
             return
 
+        if rec.group_id is None and rec.channel is None:
+            # Its row was deleted: another account's row of the same provider channel, when
+            # one exists now (dev/changelog/2033).
+            _recover_carrier(recording_id)
+            db.session.refresh(rec)
         account_id = rec.channel.account_id if (rec.channel_id and rec.channel) else None
+        seated = False
+        if account_id is not None and rec.group_id is None:
+            # The carrier is chosen when the stream is opened: another account's row that
+            # is strictly better takes the place of the one the recording was scheduled on.
+            move = _start_on_better_carrier(app, recording_id, account_id)
+            if move.lost:
+                return
+            if move.account_id is not None:
+                account_id, seated = move.account_id, True
         if account_id is not None:
-            if not _try_acquire_slot_with_preemption(app, recording_id, account_id):
+            if not seated and not _try_acquire_slot_with_preemption(app, recording_id, account_id):
                 # Another account's copy of the same stream first, then another channel
                 # showing the same program (DESIGN-provider-streams.md 7.1).
                 move = _move_to_stream_copy(app, recording_id, account_id)
@@ -4083,8 +4093,7 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     For a group recording the copy is another row of the same stream the group may record
     from (recording_copies.group_allows): a member with Recording on, or a row that is not
     a member at all, never a member whose Recording switch is off
-    (DESIGN-provider-streams.md 8.1, 8.2). With `recording.use_stream_copies` off a group
-    still moves between its own member rows of the stream, which a person put there.
+    (DESIGN-provider-streams.md 8.1, 8.2).
 
     `scope` is whose fact the failure was, SCOPE_ACCOUNT or SCOPE_UNCONFIRMED; `block_move`
     is the watchdog moving it off an account the user just blocked, where nothing failed and
@@ -4095,7 +4104,7 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     from . import recording_copies
     from .accounts import normalize_url
     from .database import SCOPE_ACCOUNT, SCOPE_UNCONFIRMED
-    from .duplicate_streams import row_key, usable_copies
+    from .duplicate_streams import row_key
     from .stream_outcome import OUTCOME_WORDS, failure_outcome
     recording_id = rec.id
     if old_channel is None:
@@ -4105,22 +4114,7 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     old_account = (old_channel.account.name if old_channel.account
                    else f'account {old_account_id}')
     group = rec.group if rec.group_id is not None else None
-    allows = recording_copies.group_allows(group, cfg)
-    if not recording_copies.enabled(cfg):
-        # Said once per recording, and asked of its events: the state that would remember
-        # is replaced at every retry.
-        # With a group, said only for a row the setting itself keeps out: one the group's
-        # own switches would have let it use.
-        group_would = recording_copies.group_allows(group, {})
-        if (any(c.account_id != old_account_id and group_would(c)
-                for c in usable_copies(old_channel, cfg))
-                and not RecordingEvent.query.filter_by(
-                    recording_id=recording_id, event_type=DIAGNOSTICS,
-                    detail=recording_copies.NOTE_TURNED_OFF).first()):
-            _note_stream_copy(recording_id, recording_copies.NOTE_TURNED_OFF,
-                              {'channel_id': old_channel.id, 'answer': None})
-        if group is None:
-            return False
+    allows = recording_copies.group_allows(group)
     left = set(state.copy_left_accounts) | {old_account_id}
     streak = cfg.get('channel_testing', {}).get('failing_streak_threshold',
                                                 DEFAULT_FAILING_STREAK_THRESHOLD)
@@ -4814,7 +4808,9 @@ def _write_start_move(recording_id: int, old_id: int, ch, new_url: str, event_ty
             Recording.id == recording_id,
             Recording.status.in_(statuses),
             Recording.channel_id == old_id,
-        ).update({Recording.channel_id: new_id, Recording.url: new_url},
+        ).update({Recording.channel_id: new_id, Recording.url: new_url,
+                  # provider-channel-write-ok: the recording's pointer follows its row
+                  Recording.provider_channel_id: ch.provider_channel_id},
                  synchronize_session='fetch')
         if not moved_rows:
             db.session.rollback()
@@ -4845,6 +4841,103 @@ def _write_start_move(recording_id: int, old_id: int, ch, new_url: str, event_ty
         return StartMove(lost=True)
     log.info('Recording %d: %s', recording_id, detail, extra={'recording_id': recording_id})
     return StartMove(account_id=new_account_id)
+
+
+def _recover_carrier(recording_id: int) -> None:
+    """Give a scheduled single-channel recording whose channel row is gone a row again: the
+    best-scored row of its provider channel that a provider still lists
+    (recording_copies.target_of()). With none, the recording is left as it is and starts
+    from the address it holds, as a recording naming a deleted channel always has, and its
+    timeline says no account lists the channel, once. Takes no seat and asks about none: the
+    start's own acquire follows, and an account that cannot carry the row is the copy
+    move's to answer, as for any recording."""
+    from . import recording_copies
+    from .accounts import normalize_url
+    from sqlalchemy import select
+    from .duplicate_streams import effective_health, missing_expr
+    rec = db.session.get(Recording, recording_id)
+    if rec is None:
+        return
+    stream = recording_copies.target_of(rec)
+    if stream is None:
+        return
+    cfg = load_config()
+    row = db.session.execute(
+        select(Channel).where(Channel.provider_channel_id == stream, ~missing_expr(cfg))
+        .order_by(effective_health().desc(), Channel.id.asc()).limit(1)).scalar()
+    new_id = row.id if row is not None else None
+    new_url = normalize_url(row.stream_url, row.account, cfg) if row is not None else None
+    if row is not None:
+        account = row.account.name if row.account else f'account {row.account_id}'
+        detail = (f'The channel row this recording was scheduled on was deleted. It is '
+                  f'recording the same stream through account "{account}" ("{row.name}").')
+        extra = {'to_channel_id': row.id, 'to_account_id': row.account_id,
+                 'reason': 'row_deleted'}
+    else:
+        detail = ('No subscription lists this channel right now, so no account\'s row of it '
+                  'is left. Trying the stream address the recording already holds.')
+        extra = {'kind': 'no_carrier', 'provider_channel_id': stream}
+
+    @retry_on_locked()
+    def _write_and_commit():
+        if new_id is not None:
+            moved = Recording.query.filter(
+                Recording.id == recording_id, Recording.status == REC_STATUS_SCHEDULED,
+            ).update({Recording.channel_id: new_id, Recording.url: new_url,
+                      # provider-channel-write-ok: the recording's pointer follows its row
+                      Recording.provider_channel_id: stream},
+                     synchronize_session='fetch')
+            if not moved:
+                db.session.rollback()
+                return
+        elif RecordingEvent.query.filter_by(recording_id=recording_id, event_type=DIAGNOSTICS,
+                                            detail=detail).first():
+            # Said once: a start that waits for a seat comes back here every time.
+            db.session.rollback()
+            return
+        add_recording_event(recording_id,
+                            RECORDING_MOVED_TO_COPY if new_id is not None else DIAGNOSTICS,
+                            detail=detail, extra=extra)
+        db.session.commit()
+
+    _write_and_commit()
+    log.info('Recording %d: %s', recording_id, detail, extra={'recording_id': recording_id})
+
+
+def _start_on_better_carrier(app, recording_id: int, account_id: int) -> StartMove:
+    """Start a single-channel recording on another account's row of its stream when that row
+    is strictly better than the one it is on and has a seat nobody gives up, asked only
+    while its own account could carry it (recording_copies.start_target(), the answer the
+    pre-record check reads; an account that cannot is the copy move's, which says why). Returns the account whose seat it now holds, or an empty StartMove:
+    the start then goes on with its own row, and every fallback it has stays as it was. The
+    seat is taken before the row is rewritten and settled if the write loses
+    (_write_start_move)."""
+    from . import recording_copies
+    from .accounts import normalize_url
+    rec = db.session.get(Recording, recording_id)
+    if rec is None or rec.channel is None:
+        return StartMove()
+    cfg = load_config()
+    old = rec.channel
+    from . import connection_limits as connlim
+    target = recording_copies.start_target(old, recording_id, cfg)
+    better = target.channel
+    # A plain acquire: a better score is never worth a seat somebody else holds, so a seat
+    # taken since start_target() read it leaves the recording on its own row.
+    if not target.better or not connlim.try_acquire(better.account_id, 'recording',
+                                                    recording_id):
+        return StartMove()
+    old_account = old.account.name if old.account else f'account {account_id}'
+    new_account = better.account.name if better.account else f'account {better.account_id}'
+    detail = (f'Recording through account "{new_account}" ("{better.name}") instead of '
+              f'"{old.name}" on "{old_account}": its health score there is higher. Both are '
+              f'the same provider stream, so what is recorded does not change.')
+    return _write_start_move(
+        recording_id, old.id, better, normalize_url(better.stream_url, better.account, cfg),
+        RECORDING_MOVED_TO_COPY, detail,
+        {'from_channel_id': old.id, 'from_account_id': account_id,
+         'to_channel_id': better.id, 'to_account_id': better.account_id,
+         'reason': 'better_carrier'})
 
 
 def _cannot_carry_reason(account_id: int) -> str:
@@ -4895,18 +4988,13 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
     elsewhere = any(c.account_id != old.account_id for c in playable_copies(old, cfg))
     if not elsewhere:
         return StartMove()
-    if not recording_copies.enabled(cfg) and group is None:
-        return StartMove(note=recording_copies.NOTE_TURNED_OFF)
-    allows = recording_copies.group_allows(group, cfg)
+    allows = recording_copies.group_allows(group)
     seated = recording_copies.for_start(old, recording_id, cfg)
     copies = [c for c in seated if allows(c)]
     if seated and not copies:
-        # Rows exist and none is this group's to use: the setting when it alone keeps one
-        # out, else the person's own switches, which need no saying.
-        group_would = recording_copies.group_allows(group, {})
-        turned_off = (not recording_copies.enabled(cfg)
-                      and any(group_would(c) for c in seated))
-        return StartMove(note=recording_copies.NOTE_TURNED_OFF if turned_off else None)
+        # Rows exist and none is this group's to use: the person's own switches, which
+        # need no saying.
+        return StartMove()
     old_id, old_name = old.id, old.name
     old_account = old.account.name if old.account else f'account {account_id}'
     why = _cannot_carry_reason(account_id)

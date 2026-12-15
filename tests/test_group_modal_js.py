@@ -219,14 +219,13 @@ class DuplicateSetsWarningTests(_Base, unittest.TestCase):
 
     def test_a_copy_on_another_account_is_said_to_be_no_backup_the_group_lacks(self):
         """A group records a member through its other accounts by itself
-        (dev/changelog/1891), so the note says the extra rows are not needed as backups -
-        only when the server says copies are brought, and only for a set across accounts."""
+        (dev/changelog/1891), so the note says the extra rows are not needed as backups,
+        for a set across accounts only."""
         said = 'not needed as backups'
         self.assertIn(said, self.obs['duplicate_sets_warning']['brought']['text'])
         self.assertNotIn(said, self.obs['duplicate_sets_warning']['brought_url']['text'],
                          'two rows with one URL were never a backup for each other')
-        self.assertNotIn(said, self.obs['duplicate_sets_warning']['provider']['text'],
-                         'said with the fallback turned off')
+        self.assertIn(said, self.obs['duplicate_sets_warning']['provider']['text'])
 
     def test_it_offers_the_keep_choice_and_proceed(self):
         w = self.obs['duplicate_sets_warning']['provider']

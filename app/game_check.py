@@ -1041,7 +1041,9 @@ def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict, p: P
             Recording.status == REC_STATUS_SCHEDULED,
             Recording.channel_id == own_id,
             Recording.group_id.is_(None),
-        ).update({Recording.channel_id: ch.id, Recording.url: new_url},
+        ).update({Recording.channel_id: ch.id, Recording.url: new_url,
+                  # provider-channel-write-ok: the recording's pointer follows its row
+                  Recording.provider_channel_id: ch.provider_channel_id},
                  synchronize_session='fetch')
         if not moved:
             db.session.rollback()

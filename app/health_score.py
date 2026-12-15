@@ -1209,13 +1209,10 @@ def stream_failing_reason(test, channel, cfg) -> Optional[str]:
     None too while another account's usable copy of the same stream is - the recording would
     start there. When it does give a reason it says whose trouble it is, from the test's own
     scope when there is one: the stream's on every account, this account's alone, or not yet
-    known. With `recording.use_stream_copies` off the channel is judged alone, as before."""
+    known."""
     reason = channel_failing_reason(test, channel, cfg)
     if reason is None:
         return None
-    from . import recording_copies
-    if not recording_copies.enabled(cfg):
-        return reason
     from .database import (SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED,
                            TEST_STATUS_FAILED)
     from .duplicate_streams import usable_copies

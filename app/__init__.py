@@ -285,6 +285,10 @@ def create_app(config_overrides=None, start_scheduler=True):
         # (dev/changelog/2032).
         from . import channel_groups
         channel_groups.backfill_member_channels()
+        # Migration 178's: a recording's and a rule pick's provider channel, read from the
+        # row each names (dev/changelog/2033).
+        from . import recording_copies
+        recording_copies.backfill_targets(cfg)
         # Migration 98's: a default hide rule hides nothing until the one writer of
         # Channel.hidden runs, which is ORM code (dev/changelog/1276).
         from . import channel_hiding
@@ -298,6 +302,7 @@ def create_app(config_overrides=None, start_scheduler=True):
         output_arrangement.backfill(cfg)
         output_arrangement.reconcile_guarded('startup')
         duplicate_streams.install_listener()
+        recording_copies.install_listener()
         # Score replays the fold queued and a run that stopped never did
         # (HealthRescorePending, dev/changelog/1883). After the fold's own backfill above.
         from .health_recompute import settle_stream_changes

@@ -2529,18 +2529,6 @@ class RelayCopyCapTests(_Relay):
         self.assertEqual((session.same_stream_ids, session.dead_stream_keys, session.copy_left_accounts),
                          (set(), set(), set()))
 
-    def test_a_sports_walk_brings_no_copy_while_recordings_may_not_use_them(self):
-        from types import SimpleNamespace
-        second, = self._accounts('Second')
-        ch = self._clip_channel('HBO', clip='a.ts')
-        copy = self._clip_channel('HBO', clip='b.ts', account=second)
-        self._dupes(ch, copy)
-        cfg = dict(load_config())
-        cfg['recording'] = dict(cfg.get('recording') or {}, use_stream_copies=False)
-        source = SimpleNamespace(channel_id=ch.id, group_id=None)
-        self.assertEqual(feed._sports_member([source], {self.account.id}, None, frozenset(), cfg=cfg),
-                         (None, feed._DROP_BLOCKED, None))
-
     def test_a_sports_walk_brings_a_blocked_channels_copy(self):
         from types import SimpleNamespace
         second, = self._accounts('Second')

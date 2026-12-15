@@ -20,43 +20,216 @@ from __future__ import annotations
 from typing import NamedTuple, Optional
 
 
-def enabled(cfg: dict) -> bool:
-    """Whether recordings may use another account's copy of their stream at all:
-    `recording.use_stream_copies`, on unless turned off."""
-    return bool((cfg.get('recording') or {}).get('use_stream_copies', True))
-
-
-#: Said on a recording that would have used a copy while the setting is off.
-NOTE_TURNED_OFF = ('Another account carries the same stream, but using another account\'s copy '
-                   'is turned off (Settings, Recording).')
-
-
-def group_allows(group, cfg: dict):
+def group_allows(group):
     """Which rows a recording of `group` may be made from, as a predicate over a channel
     (DESIGN-provider-streams.md 8.1, 8.2; a member is a provider channel since
     dev/changelog/2032). A row of a member with Recording off never: that switch is the
     person's answer that this group does not record that channel. A row of a member with
     Recording on, unless its account is one the person turned off for that channel
-    (channel_groups.set_account_off()); while recordings may not use another account's
-    copy (`recording.use_stream_copies` off), only the one row the member starts from
-    (channel_groups.recording_rows()). A row of no member (a game's channel) while
-    recordings may use another account's copy. Every row for no group."""
+    (channel_groups.set_account_off()). A row of no member (a game's channel) always. Every
+    row for no group."""
     if group is None:
         return lambda ch: True
-    from .channel_groups import recording_rows
     members = {m.provider_channel_id: m for m in group.memberships}
-    starts = {row.id for row in recording_rows(group.memberships).values()}
-    bring = enabled(cfg)
 
     def _allows(ch):
         member = members.get(getattr(ch, 'provider_channel_id', None))
         if member is None or ch.provider_channel_id is None:
-            return bring
-        if not member.recording_enabled or ch.account_id in member.off_account_ids:
-            return False
-        return bring or ch.id in starts
+            return True
+        return member.recording_enabled and ch.account_id not in member.off_account_ids
 
     return _allows
+
+
+def target_of(rec):
+    """The provider channel a recording (or a rule's ledger row) is of: the one stamped on
+    it, followed through any merge, else its row's. None for a typed address."""
+    from .provider_channels import resolve
+    if rec.provider_channel_id is not None:
+        return resolve(rec.provider_channel_id)
+    row = getattr(rec, 'channel', None)
+    return row.provider_channel_id if row is not None else None
+
+
+def stamp_targets(session, _flush_context=None, _instances=None):
+    """Before a flush: every recording and rule ledger row whose `channel_id` was just
+    written is given that row's provider channel. The one writer of both
+    `provider_channel_id` columns outside a bulk UPDATE, so every maker (Record, a rule,
+    a game, Go live now) and every move stamps without a call of its own. A row with no
+    channel keeps what it had: that is how a recording outlives its row. One query a
+    flush, none when no such row changed (dev/changelog/2033)."""
+    from sqlalchemy import inspect, select
+    from .database import Channel, Recording, RuleMatch
+    owed = []
+    for obj in list(session.new) + list(session.dirty):
+        if not isinstance(obj, (Recording, RuleMatch)):
+            continue
+        cid = obj.channel_id
+        if cid is None and isinstance(obj, Recording) and obj.__dict__.get('channel') is not None:
+            cid = obj.__dict__['channel'].id
+        if cid is None:
+            continue
+        if obj in session.new or inspect(obj).attrs.channel_id.history.has_changes():
+            owed.append((obj, cid))
+    if not owed:
+        return
+    known = dict(session.execute(
+        select(Channel.id, Channel.provider_channel_id)
+        .where(Channel.id.in_({cid for _obj, cid in owed}))).all())
+    for obj, cid in owed:
+        # A row the fold has not stamped yet names nothing; target_of() reads the row then.
+        obj.provider_channel_id = known.get(cid)  # provider-channel-write-ok: a recording's or a rule pick's pointer, not a channel row's
+
+
+def install_listener() -> None:
+    """Attach stamp_targets() to the app's session. Idempotent - create_app() runs once
+    per test app in one process."""
+    from sqlalchemy import event
+    from . import db
+    if not event.contains(db.session, 'before_flush', stamp_targets):
+        event.listen(db.session, 'before_flush', stamp_targets)
+
+
+def _pointed_provider_channels():
+    from sqlalchemy import select
+    from .database import CHANNEL_NEEDING_STATUSES, Recording
+    return select(Recording.provider_channel_id).where(
+        Recording.provider_channel_id.isnot(None),
+        Recording.status.in_(CHANNEL_NEEDING_STATUSES))
+
+
+def _register_pointer():
+    """A provider channel a recording that has yet to finish is of is kept while no account
+    carries it (provider_channels.register_pointer()). A finished recording holds none."""
+    from . import provider_channels
+    provider_channels.register_pointer(_pointed_provider_channels)
+
+
+def backfill_targets(cfg: dict) -> None:
+    """Discharge migration 178's obligation: every recording and rule ledger row that names
+    a channel row is given that row's provider channel. Run from create_app() after
+    provider_channels.backfill(). A recompute over the rows still unstamped, so a retry is
+    harmless; a row whose channel is gone names nothing and is counted in the log line.
+
+    Also where an install that had turned `recording.use_stream_copies` off learns the
+    setting is gone, once, in the log: every account that carries a channel is a way to
+    record it now."""
+    from sqlalchemy import text
+    from . import db
+    from .db_utils import retry_on_locked
+    from .migrations import _BF_RECORDING_TARGETS, finish_obligation, obligation_pending
+    if not obligation_pending(_BF_RECORDING_TARGETS):
+        return
+
+    @retry_on_locked()
+    def _stamp_and_commit():
+        counts = {}
+        for table in ('recordings', 'rule_matches'):
+            moved = db.session.execute(text(
+                f'UPDATE {table} SET provider_channel_id = '  # provider-channel-write-ok: a recording's or a rule pick's pointer
+                f'(SELECT c.provider_channel_id FROM channels c WHERE c.id = {table}.channel_id) '
+                'WHERE provider_channel_id IS NULL AND channel_id IS NOT NULL')).rowcount
+            left = db.session.execute(text(
+                f'SELECT COUNT(*) FROM {table} WHERE provider_channel_id IS NULL '
+                'AND channel_id IS NOT NULL')).scalar() or 0
+            none = db.session.execute(text(
+                f'SELECT COUNT(*) FROM {table} WHERE channel_id IS NULL')).scalar() or 0
+            counts[table] = (moved - left, left, none)
+        finish_obligation(_BF_RECORDING_TARGETS)
+        db.session.commit()
+        return counts
+
+    counts = _stamp_and_commit()
+    import logging
+    if (cfg.get('recording') or {}).get('use_stream_copies') is False:
+        logging.getLogger(__name__).warning(
+            'The setting "Use another account\'s copy of the same stream" '
+            '(recording.use_stream_copies) was off and no longer exists: a recording is of '
+            'a channel, and every account that carries it is a way to record it. To keep '
+            'recordings off an account, block the account, or in a channel group turn the '
+            'account off for the channel on the group\'s page. The key can be removed '
+            'from config.yaml.')
+    for table, what in (('recordings', 'recording(s)'), ('rule_matches', 'rule pick(s)')):
+        stamped, gone, none = counts[table]
+        logging.getLogger(__name__).info(
+            'Backfill: %d %s now name their provider channel; %d name a channel row that no '
+            'longer exists and %d name no channel at all, and those are left as they were',
+            stamped, what, gone, none)
+
+
+def repoint_from_deleted(channel_ids) -> int:
+    """Put every scheduled recording on one of the rows being deleted onto another account's
+    row of the same provider channel, when one is left: the best-scored row the provider
+    still lists. Mutates without committing, inside the delete's own unit, before the rows
+    go. One with no other row is left naming the gone row, as before; so is a recording that
+    is capturing, whose seat and capture belong to the row it is on. A moved recording's
+    rule ledger row moves with it. Returns how many moved."""
+    from sqlalchemy import select
+    from . import db
+    from .accounts import normalize_url
+    from .config import load_config
+    from .database import (RECORDING_MOVED_TO_COPY, REC_STATUS_SCHEDULED, Channel, Recording,
+                           RuleMatch, add_recording_event)
+    from .duplicate_streams import effective_health, missing_expr
+    ids = set(channel_ids)
+    recs = Recording.query.filter(Recording.channel_id.in_(ids),
+                                  Recording.status == REC_STATUS_SCHEDULED).all()
+    if not recs:
+        return 0
+    cfg = load_config()
+    gone = {c.id: c for c in Channel.query.filter(Channel.id.in_({r.channel_id for r in recs}))}
+    streams = {c.provider_channel_id for c in gone.values() if c.provider_channel_id is not None}
+    left = {}
+    for row in db.session.execute(
+            select(Channel).where(Channel.provider_channel_id.in_(streams),
+                                  Channel.id.notin_(ids), ~missing_expr(cfg))
+            .order_by(effective_health().desc(), Channel.id.asc())).scalars():
+        left.setdefault(row.provider_channel_id, row)
+    moved = 0
+    for rec in recs:
+        old = gone.get(rec.channel_id)
+        new = left.get(old.provider_channel_id) if old is not None else None
+        if new is None:
+            continue
+        account = new.account.name if new.account else f'account {new.account_id}'
+        rec.channel_id = new.id
+        rec.url = normalize_url(new.stream_url, new.account, cfg)
+        # Its rule's ledger row names the same row and is left alone by the delete while the
+        # recording is live, so it moves with it and never names a gone channel's id.
+        RuleMatch.query.filter(RuleMatch.recording_id == rec.id,
+                               RuleMatch.channel_id == old.id).update(
+            {'channel_id': new.id,
+             # provider-channel-write-ok: the rule pick's pointer follows its row
+             'provider_channel_id': new.provider_channel_id}, synchronize_session=False)
+        add_recording_event(
+            rec.id, RECORDING_MOVED_TO_COPY,
+            detail=(f'"{old.name}" was deleted, so this recording will use the same stream '
+                    f'through account "{account}" ("{new.name}"). Both are the same provider '
+                    f'stream, so what is recorded does not change.'),
+            extra={'from_channel_id': old.id, 'from_account_id': old.account_id,
+                   'to_channel_id': new.id, 'to_account_id': new.account_id,
+                   'reason': 'row_deleted'})
+        moved += 1
+    return moved
+
+
+def better_carrier(channel, recording_id: int, cfg: dict, blocked=None):
+    """Another account's row of `channel`'s stream a recording should start on in its place,
+    or None: one whose score is higher (the score the badges show), on an account that
+    could be used now and has a seat nobody has to give up. The carrier is chosen when the
+    stream is opened, and the row a recording was scheduled on is only where the choice
+    starts from: it stays unless another is strictly better, so equal rows never trade
+    places (DESIGN-provider-lineups.md 12, stage 3 (c)). usable_copies()' order, no
+    ranking of its own."""
+    from .channel_groups import effective_score
+    from .duplicate_streams import usable_copies
+    own = effective_score(channel)
+    copies = [c for c in usable_copies(channel, cfg, blocked=blocked)
+              if c.account_id != channel.account_id and effective_score(c) > own]
+    for cost, copy in _seat_order(copies, recording_id):
+        if cost == 0:
+            return copy
+    return None
 
 
 def _seat_order(copies, recording_id) -> list:
@@ -121,16 +294,19 @@ def copies_after_failure(channel, cfg: dict, left_accounts=frozenset(), tried_id
 
 class StartTarget(NamedTuple):
     """The row a recording would start on right now. `own` says it is the row the recording
-    names; when it is not, `why` says what keeps the recording off its own account."""
+    names; when it is not, `why` says why not: what keeps the recording off its own
+    account, or, with `better`, that its account could carry it and this row is the better
+    carrier (better_carrier())."""
     channel: object
     own: bool
     why: Optional[str] = None
+    better: bool = False
 
 
 def start_target(channel, recording_id: int, cfg: dict, at=None) -> StartTarget:
     """Where a recording of `channel` would start: on `channel` while its account can carry
-    it, else on the first of for_start(), else on `channel` after all (the start waits
-    there). `at` is when the start happens, for a block that begins or ends before then; the
+    it and no other row is better (better_carrier()), else on the first of for_start(), else
+    on `channel` after all (the start waits there). `at` is when the start happens, for a block that begins or ends before then; the
     seat is read as it stands now. What the pre-record check tests, so it never passes on one
     account for a recording about to start on another. Advisory, as every seat read is: the
     start's own acquire decides."""
@@ -149,10 +325,15 @@ def start_target(channel, recording_id: int, cfg: dict, at=None) -> StartTarget:
                                ).get(channel.account_id) == connlim.SEAT_NONE:
         why = f'account "{name}" has no connection free'
     else:
-        return StartTarget(channel, True)
-    if not enabled(cfg):
-        return StartTarget(channel, True)
+        better = better_carrier(channel, recording_id, cfg, blocked=blocked)
+        if better is None:
+            return StartTarget(channel, True)
+        return StartTarget(better, False, f'its health score is higher than on "{name}"',
+                           better=True)
     copies = for_start(channel, recording_id, cfg, blocked=blocked)
     if not copies:
         return StartTarget(channel, True)
     return StartTarget(copies[0], False, why)
+
+
+_register_pointer()

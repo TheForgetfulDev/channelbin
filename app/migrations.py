@@ -169,6 +169,10 @@ _BF_PROVIDER_CHANNELS = 'm176.provider_channels'
 #: has written it, and members that turn out to be one stream are folded with a group event
 #: each, which is ORM code (dev/changelog/2032).
 _BF_GROUP_MEMBER_CHANNELS = 'm177.group_member_channels'
+#: Discharged by recording_copies.backfill_targets() from create_app(), after
+#: _BF_PROVIDER_CHANNELS: a row's provider channel exists only once the fold's recompute has
+#: written it (dev/changelog/2033).
+_BF_RECORDING_TARGETS = 'm178.recording_targets'
 #: The members as migration 177 found them, kept until that backfill has read them.
 GROUP_MEMBERS_BEFORE_177 = 'channel_group_members_m177'
 
@@ -4797,6 +4801,27 @@ def _m177_group_member_channels(conn, cur):
              'given its provider channel once the provider channels exist', copied)
 
 
+def _m178_recording_targets(conn, cur):
+    """recordings.provider_channel_id and rule_matches.provider_channel_id: a recording and a
+    rule's pick are of a provider channel, and channel_id is the account's row it is on
+    (DESIGN-provider-lineups.md 3.2, dev/changelog/2033).
+
+    The columns are filled by recording_copies.backfill_targets() from create_app(): on a
+    database crossing 176 and 178 in one upgrade no provider channel exists until the fold's
+    recompute has run. The obligation is registered before each column is added, and each
+    ALTER is guarded on its column, so the step is re-runnable from the top; a fresh build
+    has both columns and owes nothing."""
+    for table in ('recordings', 'rule_matches'):
+        cols = {r[1] for r in cur.execute(f'PRAGMA table_info({table})').fetchall()}
+        if cols and 'provider_channel_id' not in cols:
+            _register_backfill(conn, cur, _BF_RECORDING_TARGETS)
+            cur.execute(f'ALTER TABLE {table} ADD COLUMN provider_channel_id INTEGER')
+        if cols:
+            cur.execute(f'CREATE INDEX IF NOT EXISTS ix_{table}_provider_channel_id '
+                        f'ON {table} (provider_channel_id)')
+    conn.commit()
+
+
 def _m163_channel_group_delete_at(conn, cur):
     """channel_groups.delete_at: when a person wants the group and its health check deleted
     (app/channel_groups.py::set_delete_at, dev/changelog/1839). No backfill and no obligation to
@@ -5891,6 +5916,8 @@ SCHEMA_MIGRATIONS = [
      _m176_provider_channels),
     (177, 'channel_group_members.provider_channel_id: a group member is a provider channel',
      _m177_group_member_channels),
+    (178, 'recordings.provider_channel_id + rule_matches.provider_channel_id: a recording '
+          'and a rule pick are of a provider channel', _m178_recording_targets),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
