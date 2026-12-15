@@ -189,26 +189,31 @@ class RecomputeStatementShapeTests(_Base):
 
     def test_recompute_is_one_statement_regardless_of_how_many_rows_flip(self):
         """Both directions of the flip in one pass - not one UPDATE per changed row, and
-        not a count that grows with the table. The one statement beside it reads which
-        streams somebody has observed, off a partial index that holds none of these rows
-        (duplicate_streams._observed_streams, dev/changelog/1883)."""
+        not a count that grows with the table. Two reads stand beside it, each one
+        statement whatever the table holds: which streams somebody has observed, off a
+        partial index that holds none of these rows (duplicate_streams._observed_streams,
+        dev/changelog/1883), and when each account's last sync started, one grouped row per
+        account, which the keep rule's feed rung reads to tell a copy that sync listed from
+        one it did not (duplicate_streams.unlisted_expr, dev/changelog/2032)."""
         self._seed(n_dup_pairs=6, n_unique=8, n_stale_flags=4)
         with IOCounter(all_engines()) as c:
             _recompute_duplicate_stream_urls()
-        fold = c.statements[:2]
+        fold = c.statements[:3]
         self.assertIn('stream_observed', fold[0])
-        self.assertTrue(fold[1].strip().upper().startswith('UPDATE CHANNELS'), fold[1])
+        self.assertIn('account_sync_logs', fold[1])
+        self.assertIn('GROUP BY accounts.id', ' '.join(fold[1].split()))
+        self.assertTrue(fold[2].strip().upper().startswith('UPDATE CHANNELS'), fold[2])
         updates = [s for s in c.statements
                    if s.strip().upper().startswith('UPDATE CHANNELS SET DUPLICATE_CLUSTER_ID')]
         self.assertEqual(len(updates), 1, c.statements)
         # Everything after the fold's own write is the provider channels being settled
         # against it (app/provider_channels.py), whose own statement count is pinned in
         # tests/test_provider_channels.py.
-        self.assertTrue(all('provider_channel' in s for s in c.statements[2:]), c.statements)
+        self.assertTrue(all('provider_channel' in s for s in c.statements[3:]), c.statements)
         first = len(c.statements)
         with IOCounter(all_engines()) as again:
             _recompute_duplicate_stream_urls()
-        self.assertLessEqual(again.queries, 9, again.statements)
+        self.assertLessEqual(again.queries, 10, again.statements)
         self.assertLess(again.queries, first)
 
     def test_recompute_leaves_nothing_dirty_in_the_session(self):

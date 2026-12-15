@@ -2264,7 +2264,8 @@ def _record_quality_note(event, member, sources, cfg) -> str:
     from .database import ChannelGroupMember
     group_ids = {s.group_id for s in sources if s.group_id is not None}
     in_groups = {cid for (cid,) in db.session.query(ChannelGroupMember.channel_id).filter(
-        ChannelGroupMember.group_id.in_(group_ids), ChannelGroupMember.recording_enabled.is_(True))} if group_ids else set()
+        ChannelGroupMember.group_id.in_(group_ids), ChannelGroupMember.recording_enabled.is_(True),
+        ChannelGroupMember.channel_id.isnot(None))} if group_ids else set()
     ids = sorted({s.channel_id for s in sources if s.group_id is None} | {member.id} | in_groups)
     channels = Channel.query.filter(Channel.id.in_(ids)).all()
     verdict = judge_channels(choice, channels, frozenset(), cfg)

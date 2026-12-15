@@ -19,7 +19,8 @@ import os
 import re
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -45,9 +46,14 @@ class _Case(unittest.TestCase):
         db.session.add(self.league)
         db.session.flush()
         db.session.add(SportsFollow(league_id=self.league.id, team_tsdb_id=0, rule_id=0))
-        now = datetime.utcnow()
+        # Noon tomorrow in the display timezone: three games an hour apart from "now plus
+        # a day" fell on two local days whenever the suite ran after 10 PM there.
+        zone = ZoneInfo('America/New_York')
+        noon = (datetime.now(zone) + timedelta(days=1)).replace(
+            hour=12, minute=0, second=0, microsecond=0)
+        first = noon.astimezone(timezone.utc).replace(tzinfo=None)
         for i in range(3):
-            start = now + timedelta(days=1, hours=i)
+            start = first + timedelta(hours=i)
             db.session.add(SportsEvent(tsdb_id=7000 + i, league_id=self.league.id, name=f'Gulls vs Bears {i}',
                                        home_team_id=101, away_team_id=102, home_name='Bears', away_name='Gulls',
                                        start_at=start, local_date=start.date(), venue='Pretend Field'))

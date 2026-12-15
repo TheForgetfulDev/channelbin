@@ -188,11 +188,24 @@ function confirmDeleteAccount(opts = {}) {
   // Other accounts reading this one's EPG lose it too (DESIGN-epg-sources.md §9.5). The
   // confirm still opens if that lookup fails - it only drops the sentence.
   jsonFetch(`/api/accounts/${opts.id}/epg-readers`)
-    .then((res) => buildDeleteAccountModal(opts, res.readers || []))
-    .catch(() => buildDeleteAccountModal(opts, []));
+    .then((res) => buildDeleteAccountModal(opts, res.readers || [], res))
+    .catch(() => buildDeleteAccountModal(opts, [], {}));
 }
 
-function buildDeleteAccountModal(opts, readers) {
+/* What the delete does to channel groups: a group's channel is the stream, so it goes only
+   when this is the last account carrying it (dev/changelog/2032). */
+function groupsSaid(facts) {
+  const n = (v) => Number(v || 0).toLocaleString('en-US');
+  const gone = facts.group_channels_removed || 0;
+  const kept = facts.group_channels_kept || 0;
+  if (!gone && !kept) return '';
+  const said = [];
+  if (gone) said.push(`${n(gone)} channel group ${gone === 1 ? 'entry goes' : 'entries go'} with it, because no other account carries ${gone === 1 ? 'that channel' : 'those channels'}`);
+  if (kept) said.push(`${n(kept)} ${kept === 1 ? 'stays' : 'stay'} in ${kept === 1 ? 'its group' : 'their groups'} on another account`);
+  return `<p class="text-muted small" style="margin-top:8px">${escHtml(said.join('; '))}.</p>`;
+}
+
+function buildDeleteAccountModal(opts, readers, facts = {}) {
   const n = (v) => Number(v || 0).toLocaleString('en-US');
   const parts = [`${n(opts.channels)} channels`, `${n(opts.epg)} program entries`];
   if (opts.syncs !== undefined && opts.syncs !== null) parts.push(`${n(opts.syncs)} sync records`);
@@ -207,7 +220,7 @@ function buildDeleteAccountModal(opts, readers) {
     body: `<p>Delete <strong>${escHtml(opts.name || '')}</strong>?</p>` +
       '<p class="text-muted small" style="margin-top:8px">This removes its ' +
       `${parts.join(', ')}. Recordings already on disk are not deleted, but they lose the ` +
-      `channel they came from.</p>${epg}`,
+      `channel they came from.</p>${groupsSaid(facts)}${epg}`,
     footer: [
       { label: 'Cancel', class: 'btn', onClick: (c) => c() },
       {

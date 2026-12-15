@@ -32,23 +32,31 @@ NOTE_TURNED_OFF = ('Another account carries the same stream, but using another a
 
 
 def group_allows(group, cfg: dict):
-    """Which rows of a stream a recording of `group` may be made from, as a predicate over
-    a channel (DESIGN-provider-streams.md 8.1, 8.2): a member with Recording on always; a
-    row that is not a member while recordings may use another account's copy, unless its
-    account holds a member row of the same stream with Recording off; a member with
-    Recording off never. That switch is the person's answer that this group does not record
-    from that row, as a fallback included, and another row of the same stream on the same
-    account is the same connection by another name. Every row for no group."""
+    """Which rows a recording of `group` may be made from, as a predicate over a channel
+    (DESIGN-provider-streams.md 8.1, 8.2; a member is a provider channel since
+    dev/changelog/2032). A row of a member with Recording off never: that switch is the
+    person's answer that this group does not record that channel. A row of a member with
+    Recording on, unless its account is one the person turned off for that channel
+    (channel_groups.set_account_off()); while recordings may not use another account's
+    copy (`recording.use_stream_copies` off), only the one row the member starts from
+    (channel_groups.recording_rows()). A row of no member (a game's channel) while
+    recordings may use another account's copy. Every row for no group."""
     if group is None:
         return lambda ch: True
-    from .duplicate_streams import row_key
-    on = {m.channel_id for m in group.memberships if m.recording_enabled}
-    off = {m.channel_id for m in group.memberships if not m.recording_enabled}
-    off_accounts = {(row_key(m.channel), m.channel.account_id) for m in group.memberships
-                    if not m.recording_enabled and m.channel is not None}
+    from .channel_groups import recording_rows
+    members = {m.provider_channel_id: m for m in group.memberships}
+    starts = {row.id for row in recording_rows(group.memberships).values()}
     bring = enabled(cfg)
-    return lambda ch: ch.id in on or (
-        bring and ch.id not in off and (row_key(ch), ch.account_id) not in off_accounts)
+
+    def _allows(ch):
+        member = members.get(getattr(ch, 'provider_channel_id', None))
+        if member is None or ch.provider_channel_id is None:
+            return bring
+        if not member.recording_enabled or ch.account_id in member.off_account_ids:
+            return False
+        return bring or ch.id in starts
+
+    return _allows
 
 
 def _seat_order(copies, recording_id) -> list:

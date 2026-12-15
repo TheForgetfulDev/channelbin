@@ -20,7 +20,7 @@ from app import channel_successors as successors  # noqa: E402
 from app import db  # noqa: E402
 from app.config import load_config  # noqa: E402
 from app.database import (ChannelGroup, ChannelGroupEvent, ChannelGroupMember,  # noqa: E402
-                          ChannelReplacement, GROUP_MEMBER_REPLACED, REPLACE_MATCH_STREAM_ID)
+                          ChannelReplacement, GROUP_MEMBER_REPLACED)
 from tests.support import seed  # noqa: E402
 from tests.support.sim_sync import SimSyncCase  # noqa: E402
 
@@ -39,45 +39,48 @@ class RenumberTests(SimSyncCase):
         return {m.channel_id: (m.position, m.recording_enabled, m.test_enabled)
                 for m in ChannelGroupMember.query.filter_by(group_id=gid).all()}
 
-    def test_a_renumbered_playlist_strands_members_and_each_is_proposed_and_moved(self):
-        """Section 12, first bullet: a sync through the fault strands the group's members, the
-        review proposes each one on the same account, and accepting puts each new channel at
-        the old one's position with the old one's switches, the recording-enabled count
-        unchanged, with an event for each."""
+    def test_a_renumbered_playlist_leaves_a_groups_channels_in_place(self):
+        """A group's member is the stream, not one row of it (dev/changelog/2032): a sync
+        through the fault lists every stream under a new row, and each of the group's
+        channels shows as that row at once, at its old position with its switches. Nothing is
+        stranded and nothing has to be accepted. (It used to strand every member until each
+        proposal was accepted, DESIGN-channel-successors.md section 12.)"""
         aid = self.add_xtream()
         gid, old_ids = self._grouped(aid)
         before = self._members(gid)
-        count_before = sum(1 for p in before.values() if p[1])
 
         self.sim.inject('renumber', 'north-tv')
         self.assertEqual(self.sync(aid).status, 'SUCCESS')
+        db.session.expire_all()
 
-        stranded = successors.stranded_channels()
-        self.assertEqual(sorted(c.id for c in stranded), sorted(old_ids))
-        props = successors.proposals(stranded)
-        for old in stranded:
-            rows = successors.for_target(props[old.id], old, 'own')
-            self.assertEqual(len(rows), 1, old.name)
-            new, kind = rows[0]
-            self.assertEqual(kind, REPLACE_MATCH_STREAM_ID)
-            self.assertNotEqual(new.id, old.id)
-            self.assertEqual((new.name, new.provider_stream_id),
-                             (old.name, old.provider_stream_id))
+        after = self._members(gid)
+        self.assertFalse(set(after) & set(old_ids),
+                         'a channel still shows as a row the sync did not list')
+        self.assertEqual(sorted(after.values()), sorted(before.values()))
+        self.assertEqual(successors.stranded_channels(group_id=gid), [])
+        self.assertEqual(ChannelGroupMember.query.filter_by(group_id=gid).count(), len(old_ids))
+        self.assertIsNotNone(db.session.get(ChannelGroup, gid))
 
-        pairs = successors.single_match_pairs(props, stranded, 'own')
+    def test_accepting_a_renumbered_rows_replacement_names_the_group_and_moves_nothing(self):
+        """The old rows are still proposed (their history and guide rows are theirs to carry).
+        Accepting one changes no membership: the group's timeline says the row changed."""
+        aid = self.add_xtream()
+        gid, old_ids = self._grouped(aid)
+        before = sorted(self._members(gid).values())
+        self.sim.inject('renumber', 'north-tv')
+        self.assertEqual(self.sync(aid).status, 'SUCCESS')
+        from app.database import Channel
+        olds = [db.session.get(Channel, cid) for cid in old_ids]
+        props = successors.proposals(olds)
+        pairs = successors.single_match_pairs(props, olds, 'own')
         done, skipped = successors.accept_many(pairs, successors.CARRY_PIECES, cfg=load_config())
         db.session.expire_all()
         self.assertEqual((len(done), skipped), (len(old_ids), []))
-
-        after = self._members(gid)
-        new_of = {r['old_id']: r['new_id'] for r in done}
-        self.assertEqual(after, {new_of[old]: place for old, place in before.items()})
-        self.assertEqual(sum(1 for p in after.values() if p[1]), count_before)
-        self.assertEqual(ChannelGroupEvent.query.filter_by(
-            group_id=gid, event_type=GROUP_MEMBER_REPLACED).count(), len(old_ids))
+        self.assertEqual(sorted(self._members(gid).values()), before)
+        events = ChannelGroupEvent.query.filter_by(group_id=gid, event_type=GROUP_MEMBER_REPLACED).all()
+        self.assertEqual(len(events), len(old_ids))
+        self.assertIn('the same channel', events[0].detail)
         self.assertEqual(ChannelReplacement.query.count(), len(old_ids))
-        self.assertEqual(successors.stranded_channels(), [])
-        self.assertIsNotNone(db.session.get(ChannelGroup, gid))
 
     def test_a_renumber_that_moves_the_url_id_too_proposes_nothing(self):
         """The fault's `url_id: new` variant: nothing on the account still names the stream,
@@ -93,16 +96,16 @@ class RenumberTests(SimSyncCase):
         self.assertEqual(successors.single_match_pairs(props, stranded, 'own'), [])
 
     def test_an_m3u_panel_renumbered_through_its_cuid(self):
-        """On an M3U panel the playlist's id is its CUID; a renumber there strands members
-        the same way and proposes the same rows by provider stream id."""
+        """On an M3U panel the playlist's id is its CUID; a renumber there leaves a group's
+        channels in place the same way: each shows as its stream's new row, none stranded."""
         aid = self.add_m3u()
-        _gid, old_ids = self._grouped(aid, n=3)
+        gid, old_ids = self._grouped(aid, n=3)
         self.sim.inject('renumber', 'vale-m3u')
         self.assertEqual(self.sync(aid).status, 'SUCCESS')
-        stranded = successors.stranded_channels()
-        self.assertEqual(sorted(c.id for c in stranded), sorted(old_ids))
-        props = successors.proposals(stranded)
-        self.assertEqual(len(successors.single_match_pairs(props, stranded, 'own')), 3)
+        db.session.expire_all()
+        self.assertFalse(set(self._members(gid)) & set(old_ids))
+        self.assertEqual(len(self._members(gid)), 3)
+        self.assertEqual(successors.stranded_channels(), [])
 
 
 if __name__ == '__main__':

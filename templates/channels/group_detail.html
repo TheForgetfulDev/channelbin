@@ -178,6 +178,7 @@
 {#- Channels their account's last sync did not list (DESIGN-channel-successors.md section 9). #}
 <div id="gd-stranded-banner" class="notice-banner" style="display:none;"></div>
 <div id="gd-missing-banner" class="notice-banner" style="display:none;"></div>
+<div id="gd-uncarried-banner" class="notice-banner" style="display:none;"></div>
 {{ m.check_waiting(check_waiting) }}
 <div id="gd-action-error" class="gd-action-error" style="display:none;"></div>
 </div>
@@ -370,6 +371,7 @@ window.GROUP_DETAIL = {
   total: {{ payload.total }},
   dupGroups: {{ payload.dup_groups | tojson }},
   missingChannels: {{ payload.missing_channels | tojson }},
+  uncarriedCount: {{ payload.uncarried_count | tojson }},
   stranded: {{ payload.stranded | tojson }},
   others: {{ payload.others | tojson }},
   bringsCopies: {{ 'true' if payload.brings_copies else 'false' }},

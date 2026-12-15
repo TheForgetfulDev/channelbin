@@ -18,8 +18,10 @@ Everything here is a derived cache with one writer, this module, the same kind o
   there is the search's question (channel_search._fold_reject, dev/changelog/1435).
 
 **The keep rule is a CASCADE** - each rung only gets a say when the one above it ties: not
-hidden, then still in the provider's feed, then already in the guide, then in a channel
-group, then the best health score, then the lowest channel id. `keep_order()` is its one
+hidden, then still in the provider's feed (listed by the account's last sync, then not gone
+for `sync.channel_missing_after_days`), then already in the guide, then the best health
+score, then the lowest channel id. (Group membership was a rung until a member became the
+stream itself, which every copy of it shares: dev/changelog/2032.) `keep_order()` is its one
 spelling, ranked over `_ranking_inputs()`. `channel_search_rows._keep_reason()` names the rung that decided a cluster and
 must move with it.
 
@@ -30,13 +32,13 @@ the flagged set was 154,733 of 201,057 channels and one channel search went from
 
 **What keeps the stored answer current.** Cluster membership and the feed rung move only at
 a sync, a provider change, a re-normalization or a channel delete, and each of those runs
-`recompute()` over the whole table. The other four rungs move one channel at a time, and
+`recompute()` over the whole table. The other rungs move one channel at a time, and
 those re-rank only the clusters involved through `rerank()`:
 
-* hidden, guide and group changes, from `channel_hiding.recompute()`, which every one of
-  them already passes through;
-* health score and manual adjustment, guide flag and group membership written through the
-  ORM, from the session's after-flush listener below.
+* hidden and guide changes, from `channel_hiding.recompute()`, which every one of them
+  already passes through;
+* health score, manual adjustment and guide flag written through the ORM, from the
+  session's after-flush listener below.
 
 A bulk `UPDATE channels SET health_score/in_guide ...` reaches neither and must call
 `rerank()` itself; `tests/test_static_invariants.py::DuplicateFoldWriteTests` fails on
@@ -88,9 +90,12 @@ def suspended():
 def in_any_group_expr():
     """"Is this channel in any channel group at all", as a correlated EXISTS. ANY group,
     deliberately - a channel in a group nobody records from is still one the user curated
-    (dev/changelog/759)."""
+    (dev/changelog/759). A member is a provider channel, so this is true of every account's
+    row of a member's stream (dev/changelog/2032), which is also why the keep rule below
+    has no group rung: the rows it ranks against each other are one stream."""
     return select(ChannelGroupMember.id).where(
-        ChannelGroupMember.channel_id == Channel.id).correlate(Channel).exists()
+        ChannelGroupMember.provider_channel_id == Channel.provider_channel_id
+    ).correlate(Channel).exists()
 
 
 def effective_health():
@@ -108,6 +113,17 @@ def _missing_days_cfg(cfg):
         from .config import load_config
         cfg = load_config()
     return cfg
+
+
+def unlisted_expr():
+    """1 for a row its account's last sync did not list, else 0, as SQL over `Channel`
+    (accounts.unlisted_channel_expr() over accounts.last_sync_bounds(), read here once per
+    statement). The feed rung's first half: a copy the last sync listed is kept over one it
+    did not, at once and not only after `sync.channel_missing_after_days`. A provider that
+    re-lists a stream under a new row keeps the stream's place everywhere that points at
+    it, a channel group's member first (dev/changelog/2032)."""
+    from .accounts import last_sync_bounds, unlisted_channel_expr
+    return case((unlisted_channel_expr(last_sync_bounds()), 1), else_=0)
 
 
 def missing_expr(cfg=None, joined: bool = False):
@@ -146,9 +162,9 @@ def _ranking_inputs(cfg, *where):
         key_own.label('key_own'),
         Channel.duplicate_cluster_id.label('cluster'),
         Channel.hidden.label('hidden'),
+        unlisted_expr().label('unlisted'),
         missing_expr(cfg, joined=True).label('missing'),
         Channel.in_guide.label('in_guide'),
-        in_any_group_expr().label('in_group'),
         effective_health().label('health'),
     ).join(Account, Account.id == Channel.account_id)
     if where:
@@ -166,7 +182,7 @@ def keep_order(inputs) -> list:
     provider stopped listing must not hold a live copy folded behind it. SQLite sorts NULL
     lowest, so DESC puts a never-scored channel behind a scored one."""
     c = inputs.c
-    return [c.hidden.asc(), c.missing.asc(), c.in_guide.desc(), c.in_group.desc(),
+    return [c.hidden.asc(), c.unlisted.asc(), c.missing.asc(), c.in_guide.desc(),
             c.health.desc(), c.id.asc()]
 
 
@@ -212,7 +228,11 @@ def recompute(cfg=None) -> int:
     # Every recompute, whether or not a cluster moved: a new row that shares its key with
     # nobody changes no fold column and still needs its provider channel.
     from . import provider_channels
-    provider_channels.assign(cfg, changed)
+    stats = provider_channels.assign(cfg, changed)
+    if stats.get('merged'):
+        # Two channels became one: a group that held both now holds it once.
+        from . import channel_groups
+        channel_groups.repoint_merged_members()
     return len(changed)
 
 
@@ -510,9 +530,6 @@ def _rerank_after_flush(session, flush_context):
             attrs = inspect(obj).attrs
             if any(attrs[name].history.has_changes() for name in _RANK_INPUTS):
                 ids.add(obj.id)
-    for obj in list(session.new) + list(session.deleted):
-        if isinstance(obj, ChannelGroupMember) and obj.channel_id is not None:
-            ids.add(obj.channel_id)
     if ids:
         _rerank_ids(session, ids)
 

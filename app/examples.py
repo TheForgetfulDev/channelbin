@@ -592,7 +592,7 @@ def plan() -> dict:
     if account_ids:
         touched = (ChannelGroup.query
                    .join(ChannelGroupMember, ChannelGroupMember.group_id == ChannelGroup.id)
-                   .join(Channel, Channel.id == ChannelGroupMember.channel_id)
+                   .join(Channel, Channel.provider_channel_id == ChannelGroupMember.provider_channel_id)
                    .filter(Channel.account_id.in_(account_ids),
                            ChannelGroup.is_example.is_(False))
                    .distinct().order_by(ChannelGroup.name).all())

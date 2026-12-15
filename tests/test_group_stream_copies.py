@@ -38,7 +38,7 @@ from app import channel_tester, db, duplicate_streams, output_feed, recorder  # 
 from app import connection_limits as connlim  # noqa: E402
 from app.config import load_config  # noqa: E402
 from app.database import (  # noqa: E402
-    AccountBlock, ChannelEvent, ChannelGroupEvent, ChannelGroupMember, Recording, RecordingEvent,
+    AccountBlock, ChannelEvent, ChannelGroupEvent, Recording, RecordingEvent,
     GROUP_MEMBER_PARTICIPATION,
     CHANNEL_FAILOVER_HEALTH_OBSERVATION, DIAGNOSTICS, GROUP_FAILOVER,
     GROUP_MEMBER_SELECTED, RECORDING_FORMAT_OVERRIDE, RECORDING_MOVED_TO_COPY,
@@ -272,7 +272,8 @@ class StartTests(_StartCase):
         rec, _ = self.start(rid)
         self.assertEqual(rec.channel_id, self.a2.id)
         _event, extra = self.selected(rid)
-        self.assertIsNone(extra['stream_copy_of_channel_id'], 'a2 is a member itself')
+        # One member since dev/changelog/2032: a2 is the channel on another account.
+        self.assertEqual(extra['stream_copy_of_channel_id'], self.a1.id)
 
     def test_a_member_with_recording_off_is_not_used_as_the_fallback(self):
         rid = self.scheduled(self.group(self.a1, self.a2, self.c, off=[self.a2]))
@@ -290,12 +291,14 @@ class StartTests(_StartCase):
         event, _extra = self.selected(rid)
         self.assertIn('blocked', event.detail)
 
-    def test_turned_off_the_group_uses_only_its_member_rows(self):
+    def test_turned_off_the_group_uses_only_the_row_each_channel_shows_as(self):
+        """dev/changelog/2032: with copies off a channel is reached through its lead
+        carrier alone, so a full account one is passed over for the next channel."""
         self.configure(use_stream_copies=False)
-        rid = self.scheduled(self.group(self.a1, self.b2))
+        rid = self.scheduled(self.group(self.a1, self.c))
         self.fill(self.one)
         rec, _ = self.start(rid)
-        self.assertEqual(rec.channel_id, self.b2.id)
+        self.assertEqual(rec.channel_id, self.c.id)
 
     def test_turned_off_a_start_that_waits_says_a_copy_exists(self):
         self.configure(use_stream_copies=False)
@@ -361,11 +364,12 @@ class FailoverTests(_LiveCase):
         self.assertEqual(rec.channel_id, self.a2.id)
         self.assertEqual(self.seated_on(rid), {self.two.id}, 'the seat went with it')
         [move] = self.moves(rid)
+        # The channel is the member, on whichever account (dev/changelog/2032).
         self.assertEqual((move['group_id'], move['stream_copy'], move['to_member'],
-                          move['scope']), (grp.id, True, False, SCOPE_ACCOUNT))
+                          move['scope']), (grp.id, True, True, SCOPE_ACCOUNT))
         detail = self.events(rid, GROUP_FAILOVER)[0].detail
         self.assertIn('Group "Harbor"', detail)
-        self.assertIn('not a member of the group but is the same provider stream', detail)
+        self.assertNotIn('not a channel of the group', detail)
         [obs] = self.scored(self.a1)
         self.assertEqual(obs['scope'], SCOPE_ACCOUNT)
 
@@ -399,7 +403,7 @@ class FailoverTests(_LiveCase):
         self.assertEqual(rec.channel_id, self.c.id,
                          'a third account was asked about a stream two accounts found dead')
         self.assertIn(duplicate_streams.row_key(self.a1), self.state.dead_stream_keys)
-        self.assertLessEqual({self.a1.id, self.a3.id}, self.state.failed_member_ids,
+        self.assertLessEqual({self.a1.id, first}, self.state.failed_member_ids,
                              'the rows of a dead stream were not skipped together')
         [obs] = self.scored(self.a1)
         self.assertEqual(obs['scope'], SCOPE_STREAM,
@@ -439,14 +443,15 @@ class FailoverTests(_LiveCase):
         self.assertEqual([a for a, _e in self.state.unconfirmed_left[
             duplicate_streams.row_key(self.b1)]], [self.one.id])
 
-    def test_turned_off_a_group_still_moves_between_its_own_rows_of_the_stream(self):
+    def test_turned_off_a_group_moves_to_its_next_channel_not_another_account(self):
+        """dev/changelog/2032: a channel's rows on other accounts are all copies now, so
+        with copies off the group goes on to a different channel."""
         self.configure(use_stream_copies=False)
         grp = self.group(self.a1, self.a3, self.c)
         rid = self.recording(grp, self.a1)
         moved, rec = self.feed_dies(rid, REFUSED)
         self.assertTrue(moved)
-        self.assertEqual(rec.channel_id, self.a3.id,
-                         'a row the person added was treated as a copy the setting forbids')
+        self.assertEqual(rec.channel_id, self.c.id)
 
     def test_turned_off_a_group_never_takes_a_row_that_is_not_a_member(self):
         self.configure(use_stream_copies=False)
@@ -499,6 +504,7 @@ class FailoverTests(_LiveCase):
         self.feed_dies(rid, TIMED_OUT)
         why = {choice.channel.id: choice.why for choice in recorder.switch_choices(rid)}
         self.assertIn('same stream failed on another account', why[self.a2.id])
+        self.assertIn(self.a3.id, why, 'every account the group may use is offered')
 
 
 class ResumeTests(_StartCase):
@@ -763,14 +769,15 @@ class ResumeNoteTests(_StartCase):
         db.session.expire_all()
         return db.session.get(Recording, rid), rearm
 
-    def test_a_resume_onto_a_row_that_is_not_a_member_says_so(self):
+    def test_a_resume_onto_another_accounts_row_is_still_the_groups_channel(self):
         grp = self.group(self.a1, self.c)
         self.fill(self.one)
         rid = self.scheduled(grp, status=REC_STATUS_RETRYING, channel=self.a1)
         self.resume(rid)
         [event] = self.events(rid, RECORDING_MOVED_TO_COPY)
-        self.assertIs(json.loads(event.extra_data)['to_member'], False)
-        self.assertIn('is not a member of the group "Harbor"', event.detail)
+        # The channel is the member, on whichever account (dev/changelog/2032).
+        self.assertIs(json.loads(event.extra_data)['to_member'], True)
+        self.assertNotIn('is not a channel of the group', event.detail)
 
     def test_turned_off_a_resume_that_waits_says_the_setting_and_not_that_copies_were_full(self):
         self.configure(use_stream_copies=False)
@@ -824,10 +831,11 @@ class GroupPageRowsTests(_Case):
     def test_every_row_names_its_stream_and_when_it_joined(self):
         data = self.payload(self.group(self.a2, self.a1, self.c))
         rows = {r['channel_id']: r for r in data['rows']}
-        self.assertEqual(rows[self.a1.id]['stream'], rows[self.a2.id]['stream'])
+        # One row per channel, shown as its lead carrier (dev/changelog/2032).
+        self.assertEqual(sorted(rows), sorted([self.a1.id, self.c.id]))
         self.assertNotEqual(rows[self.a1.id]['stream'], rows[self.c.id]['stream'])
-        self.assertEqual([rows[ch.id]['position'] for ch in (self.a2, self.a1, self.c)], [0, 1, 2])
-        self.assertEqual((data['total'], data['channel_total']), (3, 2))
+        self.assertEqual([rows[ch.id]['position'] for ch in (self.a1, self.c)], [0, 2])
+        self.assertEqual((data['total'], data['channel_total']), (2, 2))
         self.assertIs(data['brings_copies'], True)
 
     def test_an_account_with_no_row_of_the_stream_is_an_auto_backup(self):
@@ -844,9 +852,11 @@ class GroupPageRowsTests(_Case):
         grp = self.group(self.a1, off=[self.a1])
         self.assertEqual(sorted(self.backups(grp, self.a1)), sorted([self.a2.id, self.a3.id]))
 
-    def test_an_account_holding_any_row_of_the_stream_is_never_an_auto_backup(self):
+    def test_an_account_turned_off_for_the_channel_is_listed_as_off(self):
         grp = self.group(self.a1, self.a2, off=[self.a2])
-        self.assertEqual(self.backups(grp, self.a1), [self.a3.id])
+        lines = {c['channel_id']: c['off']
+                 for c in self.payload(grp)['others'][str(duplicate_streams.row_key(self.a1))]}
+        self.assertEqual(lines, {self.a3.id: False, self.a2.id: True})
 
     def test_a_blocked_accounts_copy_is_not_listed(self):
         grp = self.group(self.a1)
@@ -874,19 +884,21 @@ class GroupPageRowsTests(_Case):
         self.assertEqual(self.payload(grp)['repeat_rows'], 0)
         page = self.t.client.get(f'/channel-groups/{grp.id}').get_data(as_text=True)
         self.assertRegex(page, r'id="gd-kebab-dedup"\s+disabled')
+        # A second row on one account cannot be a second member any more: the channel is
+        # the member, so there is nothing to call a repeat (dev/changelog/2032).
         twin = self._row(self.one, 'Harbor News again', 'one.example', '501', 10)
         db.session.commit()
         duplicate_streams.recompute_and_commit()
-        self.t.client.post(f'/api/channel-groups/{grp.id}/members',
-                           json={'channel_ids': [twin.id], 'force': True})
-        self.assertEqual(self.payload(grp)['repeat_rows'], 1)
-        page = self.t.client.get(f'/channel-groups/{grp.id}').get_data(as_text=True)
-        self.assertNotRegex(page, r'id="gd-kebab-dedup"\s+disabled')
+        resp = self.t.client.post(f'/api/channel-groups/{grp.id}/members',
+                                  json={'channel_ids': [twin.id], 'force': True})
+        self.assertEqual((resp.get_json()['added'], resp.get_json()['already']), ([], [twin.id]))
+        self.assertEqual(self.payload(grp)['repeat_rows'], 0)
 
 
 class AddWithSwitchesTests(_Case):
-    """dev/changelog/1893: the add route takes the two switch values for the rows it adds,
-    which is how an auto backup turned off is stored: its copy joins with both off."""
+    """dev/changelog/1893: the add route takes the two switch values for the channels it
+    adds. (An account turned off for a channel is stored on the member since
+    dev/changelog/2032: tests/test_group_provider_members.py.)"""
 
     def add(self, grp, *channels, **body):
         return self.t.client.post(f'/api/channel-groups/{grp.id}/members',
@@ -894,47 +906,43 @@ class AddWithSwitchesTests(_Case):
 
     def member(self, grp, ch):
         db.session.expire_all()
-        return ChannelGroupMember.query.filter_by(group_id=grp.id, channel_id=ch.id).first()
+        return cg.member_of(db.session.get(type(grp), grp.id), ch)
 
     def moves(self, grp, ch):
         return [json.loads(e.extra_data) for e in ChannelGroupEvent.query.filter_by(
             group_id=grp.id, channel_id=ch.id, event_type=GROUP_MEMBER_PARTICIPATION)]
 
-    def test_a_row_can_join_with_both_switches_off_and_stops_being_an_auto_backup(self):
+    def test_a_channel_can_join_with_both_switches_off(self):
         grp = self.group(self.a1)
-        resp = self.add(grp, self.a2, recording_enabled=False, test_enabled=False)
-        self.assertEqual(resp.get_json()['added'], [self.a2.id])
-        m = self.member(grp, self.a2)
+        resp = self.add(grp, self.b1, recording_enabled=False, test_enabled=False)
+        self.assertEqual(resp.get_json()['added'], [self.b1.id])
+        m = self.member(grp, self.b1)
         self.assertEqual((m.recording_enabled, m.test_enabled), (False, False))
         # Recording was already off for a new row, so only the Health check move is logged.
-        self.assertEqual([(e['field'], e['enabled']) for e in self.moves(grp, self.a2)],
+        self.assertEqual([(e['field'], e['enabled']) for e in self.moves(grp, self.b1)],
                          [('test_enabled', False)])
-        data = self.t.client.get(f'/api/channel-groups/{grp.id}/detail-rows').get_json()
-        left = [c['channel_id'] for c in data['others'][str(duplicate_streams.row_key(self.a1))]]
-        self.assertEqual(left, [self.a3.id])
-        self.assertIn(self.a2.id, [r['channel_id'] for r in data['rows']])
 
     def test_without_them_a_new_row_starts_as_it_always_has(self):
         grp = self.group(self.a1)
-        self.add(grp, self.a2)
-        m = self.member(grp, self.a2)
+        self.add(grp, self.b1)
+        m = self.member(grp, self.b1)
         self.assertEqual((m.recording_enabled, m.test_enabled), (False, True))
-        self.assertEqual(self.moves(grp, self.a2), [])
+        self.assertEqual(self.moves(grp, self.b1), [])
 
     def test_recording_on_is_written_through_the_one_writer(self):
         grp = self.group(self.a1)
-        self.add(grp, self.a2, recording_enabled=True)
-        m = self.member(grp, self.a2)
+        self.add(grp, self.b1, recording_enabled=True)
+        m = self.member(grp, self.b1)
         self.assertEqual((m.recording_enabled, m.test_enabled), (True, True))
-        self.assertEqual([(e['field'], e['enabled'], e['source']) for e in self.moves(grp, self.a2)],
+        self.assertEqual([(e['field'], e['enabled'], e['source']) for e in self.moves(grp, self.b1)],
                          [('recording_enabled', True, 'user')])
 
     def test_a_value_that_is_not_true_or_false_is_refused(self):
         grp = self.group(self.a1)
-        resp = self.add(grp, self.a2, recording_enabled='no')
+        resp = self.add(grp, self.b1, recording_enabled='no')
         self.assertEqual(resp.status_code, 400)
         self.assertIn('recording_enabled must be true or false', resp.get_json()['error'])
-        self.assertIsNone(self.member(grp, self.a2))
+        self.assertIsNone(self.member(grp, self.b1))
 
 
 class ChannelCountTests(_Case):
@@ -963,7 +971,7 @@ class ChannelCountTests(_Case):
         guide = [ch for ch in get(f'/api/guide/epg?{window}').get_json()['channels']
                  if ch.get('group_id') == grp.id]
         self.assertEqual([ch['member_count'] for ch in guide], [2])
-        self.assertEqual(len(guide[0]['members']), 4, 'the tooltip still lists every account\'s copy')
+        self.assertEqual(len(guide[0]['members']), 2, 'the tooltip lists each channel once')
 
 
 class GroupsListRowTests(_Case):

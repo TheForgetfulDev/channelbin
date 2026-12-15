@@ -29,7 +29,8 @@ from ..account_links import (add_host, add_login, add_login_host, configured_sea
                              set_login_enabled, set_login_host_active, set_login_host_enabled,
                              unusable_reasons, update_login)
 from ..account_stats import WINDOWS, today_local, windowed_stats
-from ..channel_groups import clear_guide_listings_pins_on, report_orphaned_guide_groups
+from ..channel_groups import (clear_guide_listings_pins_on, drop_members_without_carrier,
+                              forget_account, report_orphaned_guide_groups)
 from ..channel_search import GROUP_ANY, OTHER_NEW, OTHER_REMOVED
 from ..config import load_config, config_default
 from ..alerts import mark_cleared
@@ -1121,17 +1122,22 @@ def _delete_account_and_jobs(account_id):
             .filter(ChannelTest.screenshot_path.isnot(None)).all())
         screenshot_paths.extend(manual_screenshot_paths(cfg, chunk))
 
-    # Which groups are about to lose a member, read while the membership rows still
-    # exist - the account's cascade takes its channels, and Channel.group_memberships'
-    # delete-orphan cascade takes their memberships with them, so this query finds
-    # nothing once the commit below has landed. A group left in the TV Guide with
+    # Which groups hold a channel this account carries, read before the delete: a member
+    # whose stream no other account carries goes with the account's rows
+    # (channel_groups.drop_members_without_carrier() below). A group left in the TV Guide with
     # nothing switched on for recording is DESIGN-channel-groups-model.md 15's breach
     # path 3 with nobody present to confirm it: it gets an alert afterward and keeps its
     # row, exactly as the missing-channel bulk delete handles it (dev/changelog/763).
     touched_group_ids = {
         gid for (gid,) in
         db.session.query(ChannelGroupMember.group_id).join(
-            Channel, Channel.id == ChannelGroupMember.channel_id).filter(
+            Channel, Channel.provider_channel_id == ChannelGroupMember.provider_channel_id).filter(
+            Channel.account_id == account_id).distinct().all()
+    }
+    member_streams = {
+        pc for (pc,) in
+        db.session.query(ChannelGroupMember.provider_channel_id).join(
+            Channel, Channel.provider_channel_id == ChannelGroupMember.provider_channel_id).filter(
             Channel.account_id == account_id).distinct().all()
     }
 
@@ -1181,8 +1187,6 @@ def _delete_account_and_jobs(account_id):
         for chunk in chunked(channel_ids, _DELETE_CHUNK_SIZE):
             SportsMatch.query.filter(SportsMatch.channel_id.in_(chunk)).delete(synchronize_session=False)
             detach_channel_references(chunk, pip_rows=pip_rows)
-        # hidden-recompute-ok: the cascade takes memberships only of channels it deletes
-        # too, so no surviving channel loses a protection.
         # Before the cascade takes the channels and their observations: the copies on other
         # accounts that read their facts about the stream are owed a replay without them.
         duplicate_streams.queue_rescores_for_deleted(account_id=account.id)
@@ -1190,6 +1194,11 @@ def _delete_account_and_jobs(account_id):
         # A deleted channel may have been the copy its cluster kept; without this the
         # copies on other accounts stay folded behind a row that no longer exists.
         db.session.flush()
+        # A member whose channel no account carries any more goes with the rows; one another
+        # account still carries stays. Its "not through this account" answers go too.
+        drop_members_without_carrier(
+            member_streams, f'its last account, "{account.name}", was deleted')
+        forget_account(account_id)
         duplicate_streams.recompute(cfg)
         db.session.commit()
         return name
@@ -2664,17 +2673,29 @@ def subscribe_epg_source_api(account_id):
 @accounts_bp.route('/api/accounts/<int:account_id>/epg-readers', methods=['GET'])
 def epg_readers_api(account_id):
     """Other accounts reading this account's EPG sources, for the delete confirm's second
-    sentence (DESIGN-epg-sources.md §9.5)."""
+    sentence (DESIGN-epg-sources.md §9.5), and what the delete does to channel groups: how
+    many group channels go because this is the last account carrying them, and how many
+    stay on another account (channel_groups.member_fate())."""
     _account, err = _json_account(account_id)
     if err:
         return err
+    from ..channel_groups import member_fate
+    going = db.session.query(Channel.provider_channel_id).join(
+        ChannelGroupMember,
+        ChannelGroupMember.provider_channel_id == Channel.provider_channel_id).filter(
+        Channel.account_id == account_id).distinct()
+    gone, kept = member_fate(
+        [pc for (pc,) in going],
+        lambda chunk: [pc for (pc,) in db.session.query(Channel.provider_channel_id).filter(
+            Channel.provider_channel_id.in_(chunk), Channel.account_id != account_id).distinct()])
     owned = [sid for (sid,) in db.session.query(EpgSource.id)
              .filter(EpgSource.owner_account_id == account_id)]
     totals: dict[tuple[str, int], int] = {}
     for fr in foreign_readers(owned, account_id):
         key = (fr.account_name, fr.account_id)
         totals[key] = totals.get(key, 0) + fr.guided
-    return jsonify({'success': True, 'readers': [
+    return jsonify({'success': True, 'group_channels_removed': gone,
+                    'group_channels_kept': kept, 'readers': [
         {'id': aid, 'name': n, 'guided': g} for (n, aid), g in sorted(totals.items())]})
 
 

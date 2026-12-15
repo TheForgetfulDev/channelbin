@@ -68,7 +68,7 @@ from . import db, duplicate_streams, health_bands
 from .channel_search import (FIELDS, GRAIN_AIRINGS, GRAIN_CHANNELS,
                              cluster_is_folded,
                              HEALTH_UNTESTED, SearchStateError, effective_health,
-                             field_hit_predicate, in_any_group_expr, include_terms,
+                             field_hit_predicate, include_terms,
                              lists_provider_channels, mark_labels, matching_programs,
                              tag_hit_predicate)
 from .logo_cache import resolve_logo_url
@@ -102,7 +102,6 @@ GROUP_ROW = 'group'
 KEEP_REASON_NOT_HIDDEN = 'the others are hidden'
 KEEP_REASON_IN_FEED = 'still in the provider\'s feed'
 KEEP_REASON_IN_GUIDE = 'already in your TV Guide'
-KEEP_REASON_IN_GROUP = 'in a channel group'
 KEEP_REASON_HEALTH = 'the best health score'
 KEEP_REASON_ID = 'the lowest channel id'
 
@@ -675,9 +674,10 @@ def _recordings_for(entries, channels_by_id) -> dict:
     # setdefault(...).append(...), not {channel: group}: a channel may belong to several
     # groups, and a dict would silently keep one of them.
     groups_by_channel = {}
-    rows = (db.session.query(ChannelGroupMember.channel_id, ChannelGroup)
+    from .channel_groups import memberships_of_channels_q
+    rows = (memberships_of_channels_q(ChannelGroup)
             .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-            .filter(ChannelGroupMember.channel_id.in_(list(channels_by_id))).all())
+            .filter(Channel.id.in_(list(channels_by_id))).all())
     for channel_id, group in rows:
         groups_by_channel.setdefault(channel_id, []).append(group)
 
@@ -852,10 +852,10 @@ def _groups_by_channel(ids) -> tuple:
     listings on screen through that group's row even with its own flag off. Reading only
     `Channel.in_guide` is what made the filter and the badges disagree (dev/changelog/759).
     """
-    rows = (db.session.query(ChannelGroupMember.channel_id, ChannelGroup.id,
-                             ChannelGroup.name, ChannelGroup.in_guide)
+    from .channel_groups import memberships_of_channels_q
+    rows = (memberships_of_channels_q(ChannelGroup.id, ChannelGroup.name, ChannelGroup.in_guide)
             .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-            .filter(ChannelGroupMember.channel_id.in_(ids))
+            .filter(Channel.id.in_(ids))
             .order_by(db.func.lower(ChannelGroup.name)).all())
     out, via = {}, {}
     for channel_id, group_id, name, group_in_guide in rows:
@@ -922,8 +922,8 @@ def _duplicate_clusters(rows, ctx, state) -> dict:
                                 Channel.duplicate_cluster_id, Channel.account_id,
                                 Channel.provider_stream_id, Channel.is_duplicate_loser,
                                 Channel.in_guide, Channel.hidden,
+                                duplicate_streams.unlisted_expr().label('unlisted'),
                                 duplicate_streams.missing_expr(ctx.cfg).label('missing'),
-                                in_any_group_expr().label('in_group'),
                                 effective_health().label('health'))
                .filter(Channel.duplicate_cluster_id.in_(cluster_ids)).all())
     by_cluster = {}
@@ -983,12 +983,11 @@ def _keep_reason(keep, cluster) -> str:
     same edit, or the badge describes a rule the list did not follow."""
     if any(m.id != keep.id and bool(m.hidden) != bool(keep.hidden) for m in cluster):
         return KEEP_REASON_NOT_HIDDEN
-    if any(m.id != keep.id and bool(m.missing) != bool(keep.missing) for m in cluster):
+    if any(m.id != keep.id and (bool(m.unlisted) != bool(keep.unlisted)
+                                or bool(m.missing) != bool(keep.missing)) for m in cluster):
         return KEEP_REASON_IN_FEED
     if any(m.id != keep.id and bool(m.in_guide) != bool(keep.in_guide) for m in cluster):
         return KEEP_REASON_IN_GUIDE
-    if any(m.id != keep.id and bool(m.in_group) != bool(keep.in_group) for m in cluster):
-        return KEEP_REASON_IN_GROUP
     if any(m.id != keep.id and m.health != keep.health for m in cluster):
         return KEEP_REASON_HEALTH
     return KEEP_REASON_ID

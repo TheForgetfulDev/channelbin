@@ -2568,8 +2568,11 @@ def _value_predicate(dim_key: str, value: str, ctx: 'SearchContext', grain: str 
         # removing it leaves the subquery with none; SQLAlchemy raises rather than counting.
         # A NAMED group survived by luck - its extra join to channel_groups left one FROM
         # standing - which is why this was a 500 on one facet value only.
-        members = select(ChannelGroupMember.channel_id).where(
-            ChannelGroupMember.channel_id == Channel.id).correlate(Channel)
+        # A member is a provider channel, so every account's row of its stream is in the
+        # group (dev/changelog/2032).
+        members = select(ChannelGroupMember.id).where(
+            ChannelGroupMember.provider_channel_id == Channel.provider_channel_id
+        ).correlate(Channel)
         if value != GROUP_ANY:
             members = members.join(
                 ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id
@@ -2899,10 +2902,11 @@ def _standing_reject(key: str, ctx: 'SearchContext', row_preds=(), state=None):
             folded = and_(Channel.in_guide.is_(False),  # guide-flag-read-ok: the via-group facet is "no own row AND a member"
                           Channel.id.in_(ctx.group_member_channel_ids))
         else:
-            member_of = (select(ChannelGroupMember.channel_id)
+            member_of = (select(ChannelGroupMember.id)
                          .select_from(ChannelGroupMember)
                          .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-                         .where(ChannelGroupMember.channel_id == Channel.id, *gates)
+                         .where(ChannelGroupMember.provider_channel_id
+                                == Channel.provider_channel_id, *gates)
                          .correlate(Channel))
             folded = and_(Channel.in_guide.is_(False),  # guide-flag-read-ok: the via-group facet, gated per group
                           Channel.id.in_(ctx.group_member_channel_ids), member_of.exists())
@@ -3010,7 +3014,8 @@ def _group_ranked_entries(row_preds=(), extra=()):
                    ]).label('rn'))
         .select_from(EPGEntry)
         .join(Channel, Channel.id == EPGEntry.channel_id)
-        .join(ChannelGroupMember, ChannelGroupMember.channel_id == Channel.id)
+        .join(ChannelGroupMember,
+              ChannelGroupMember.provider_channel_id == Channel.provider_channel_id)
         .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
         .where(*row_preds)
         .subquery()
@@ -3211,7 +3216,8 @@ def _group_other_predicate(value: str, ctx: 'SearchContext'):
             return db.false()
         return ChannelGroup.id.in_(
             select(ChannelGroupMember.group_id)
-            .where(ChannelGroupMember.channel_id.in_(monitored)))
+            .where(ChannelGroupMember.provider_channel_id.in_(
+                select(Channel.provider_channel_id).where(Channel.id.in_(monitored)))))
     raise SearchStateError(f'unknown Other value {value!r}')
 
 
@@ -3275,7 +3281,8 @@ def matching_groups(state: SearchState, ctx: 'SearchContext', member_preds) -> l
         member_side = ChannelGroup.id.in_(
             select(ChannelGroupMember.group_id)
             .select_from(ChannelGroupMember)
-            .join(Channel, Channel.id == ChannelGroupMember.channel_id)
+            .join(Channel,
+                  Channel.provider_channel_id == ChannelGroupMember.provider_channel_id)
             .where(Channel.id.in_(list(member_ids)), *member_preds))
     name_side = _group_name_predicate(state)
     reach = member_side if name_side is None else or_(member_side, name_side)
@@ -3642,7 +3649,8 @@ class SearchContext:
 
         member_ids = tuple(
             row[0] for row in
-            db.session.execute(select(ChannelGroupMember.channel_id).distinct()))
+            db.session.execute(select(Channel.id).where(Channel.provider_channel_id.in_(
+                select(ChannelGroupMember.provider_channel_id)))))
 
         return cls(cfg=cfg, tags=tags, normalizing_account_ids=normalizing,
                    group_member_channel_ids=member_ids,
@@ -4995,7 +5003,8 @@ def _group_facet_query(airings: bool, counted, by_stream: bool = False):
                               func.count(counted if airings or by_stream
                                          else func.distinct(Channel.id)))
              .select_from(ChannelGroupMember)
-             .join(Channel, Channel.id == ChannelGroupMember.channel_id))
+             .join(Channel,
+                   Channel.provider_channel_id == ChannelGroupMember.provider_channel_id))
     if airings:
         query = query.join(EPGEntry, EPGEntry.channel_id == Channel.id)
     return query.join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
@@ -5115,8 +5124,8 @@ def _facet_counts(dim: Dimension, state: SearchState, ctx: SearchContext,
         # same counts (dev/changelog/1418). Within one group name the (group_id, channel_id)
         # uniqueness constraint already guarantees one membership row.
         counts[GROUP_ANY] = (over(func.count(counted))
-                             .filter(*preds,
-                                     Channel.id.in_(select(ChannelGroupMember.channel_id)))
+                             .filter(*preds, Channel.provider_channel_id.in_(
+                                 select(ChannelGroupMember.provider_channel_id)))
                              .scalar() or 0)
         return counts
 
@@ -5276,7 +5285,7 @@ def _unfolded_counts(dim: Dimension, state: SearchState, ctx: SearchContext,
         member = aliased(ChannelGroupMember)
         copy = aliased(Channel)
         shares_group = (select(member.id)
-                        .join(copy, copy.id == member.channel_id)
+                        .join(copy, copy.provider_channel_id == member.provider_channel_id)
                         .where(member.group_id == ChannelGroupMember.group_id,
                                copy.duplicate_cluster_id == Channel.duplicate_cluster_id,
                                copy.is_duplicate_loser.is_(False))
@@ -5285,8 +5294,8 @@ def _unfolded_counts(dim: Dimension, state: SearchState, ctx: SearchContext,
                 .filter(*base, not_(and_(kept, shares_group)))
                 .group_by(ChannelGroup.name).all())
         counts = {name: n for name, n in rows}
-        counts[GROUP_ANY] = count_stays_for(
-            Channel.id.in_(select(ChannelGroupMember.channel_id)))
+        counts[GROUP_ANY] = count_stays_for(Channel.provider_channel_id.in_(
+            select(ChannelGroupMember.provider_channel_id)))
         return counts
 
     raise SearchStateError(f'no facet count defined for dimension {dim.key!r}')
@@ -5459,9 +5468,10 @@ def _collapsed_scan(dim_keys: tuple, state: SearchState, ctx: SearchContext, tex
                 elif value is not None and answer:
                     values.add((key, value))
     if 'group' in dim_keys:
-        for cid, name in (db.session.query(ChannelGroupMember.channel_id, ChannelGroup.name)
+        from .channel_groups import memberships_of_channels_q
+        for cid, name in (memberships_of_channels_q(ChannelGroup.name)
                           .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-                          .filter(ChannelGroupMember.channel_id.in_(cids))):
+                          .filter(Channel.id.in_(cids))):
             by_channel.setdefault(cid, set()).add(('group', name))
 
     if not hidden:

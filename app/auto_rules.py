@@ -661,7 +661,8 @@ def _reach_inputs(rule_ids):
         from .database import ChannelGroupMember
         for gid, cid in db.session.query(ChannelGroupMember.group_id,
                                          ChannelGroupMember.channel_id).filter(
-                ChannelGroupMember.group_id.in_(sorted(group_ids))):
+                ChannelGroupMember.group_id.in_(sorted(group_ids)),
+                ChannelGroupMember.channel_id.isnot(None)):
             member_channels.setdefault(gid, []).append(cid)
     channel_ids = {r.channel_id for r in rows if r.channel_id is not None}
     for cids in member_channels.values():
@@ -2011,7 +2012,8 @@ def _group_member_ids(showings) -> dict:
     members = {}
     if group_ids:
         for gid, cid in db.session.query(ChannelGroupMember.group_id, ChannelGroupMember.channel_id).filter(
-                ChannelGroupMember.group_id.in_(group_ids)):
+                ChannelGroupMember.group_id.in_(group_ids),
+                ChannelGroupMember.channel_id.isnot(None)):
             members.setdefault(gid, set()).add(cid)
     return members
 
@@ -2567,7 +2569,8 @@ def _group_members(group_ids) -> dict:
     out = {}
     for gid, cid in db.session.query(ChannelGroupMember.group_id,
                                      ChannelGroupMember.channel_id).filter(
-            ChannelGroupMember.group_id.in_(sorted(group_ids))):
+            ChannelGroupMember.group_id.in_(sorted(group_ids)),
+            ChannelGroupMember.channel_id.isnot(None)):
         out.setdefault(gid, set()).add(cid)
     return out
 

@@ -36,6 +36,7 @@ from app.database import (  # noqa: E402
 )
 from app.tz_utils import local_input_value  # noqa: E402
 from tests.support.clock import tomorrow_local_noon  # noqa: E402
+from tests.support.seed import stream_of as _stream_of  # noqa: E402
 
 
 def _selection_event(recording_id):
@@ -309,7 +310,7 @@ class FailoverPrefersAFreeAccountTests(_GroupCase):
         seed.make_channel_test(self.ch_third, all_null=False, status='COMPLETED',
                                bitrate_kbps=1000)
         db.session.add(ChannelGroupMember(
-            group_id=self.group_id, channel_id=self.ch_third.id, position=2,
+            group_id=self.group_id, provider_channel_id=_stream_of(self.ch_third), position=2,
             recording_enabled=True, test_enabled=True))
         db.session.commit()
         self.third_id, self.third_acct_id = self.ch_third.id, self.acct_third.id

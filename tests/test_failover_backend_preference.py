@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.seed import stream_of as _stream_of  # noqa: E402
 from app import db, recorder  # noqa: E402
 from app import connection_limits as connlim  # noqa: E402
 from app.database import (  # noqa: E402
@@ -63,7 +64,7 @@ class _Case(unittest.TestCase):
                                         provider_id=self.backend.id if provider else None)
         ch = seed.make_channel(account, name=name, health_score=score, **kw)
         db.session.add(ChannelGroupMember(
-            group_id=self.group.id, channel_id=ch.id, position=ch.id,
+            group_id=self.group.id, provider_channel_id=_stream_of(ch), position=ch.id,
             recording_enabled=True, test_enabled=True))
         db.session.flush()
         return ch

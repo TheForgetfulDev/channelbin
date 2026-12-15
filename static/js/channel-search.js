@@ -1479,7 +1479,7 @@
     ? `are the same stream (id ${d.key.stream_id} on ${d.key.provider})`
     : 'share this stream URL');
   const KEEP_RULE = 'The rule is: still in the provider\'s feed first, then in your guide, '
-    + 'then in a channel group, then best health, then lowest channel id.';
+    + 'then best health, then lowest channel id.';
 
   // The badge always carries the cluster size: that is what tells a stray pair
   // apart from the six-copy cluster, which is what the user is looking for.

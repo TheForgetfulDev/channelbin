@@ -489,13 +489,10 @@ class StreamPayloadTests(_ApiTestCase):
         self.assertIsNone(self.row_named('US| ESPN2 HD')['stream']['matched_as'])
 
     def test_the_row_is_the_copy_the_fold_keeps(self):
-        """In your guide, then in a channel group, then best health, then lowest id
-        (duplicate_streams.keep_order()). The row follows the stored answer."""
+        """In your guide, then best health, then lowest id
+        (duplicate_streams.keep_order()). The row follows the stored answer. A channel
+        group is no rung: its member is the channel, on every copy (dev/changelog/2032)."""
         self.espn2.in_guide = False
-        db.session.commit()
-        self.row_named('US| ESPN2 HD', SHOW_ALL)                  # the group rung
-        for member in ChannelGroupMember.query.filter_by(channel_id=self.espn2.id).all():
-            db.session.delete(member)
         db.session.commit()
         row = self.row_named('Sky Sports Action', SHOW_ALL)       # the health rung
         self.assertEqual(row['stream']['carriers'][0]['id'], self.dup_high.id)
@@ -543,7 +540,9 @@ class HideReachesEveryCarrierTests(_ApiTestCase):
         """espn2 out of the guide and out of its groups: a guide row or a membership keeps a
         hidden channel visible (channel_hiding), which is not what these are about."""
         self.espn2.in_guide = False
-        for member in ChannelGroupMember.query.filter_by(channel_id=self.espn2.id).all():
+        # Its groups hold the channel, whichever account's copy it shows as.
+        for member in ChannelGroupMember.query.filter_by(
+                provider_channel_id=self.espn2.provider_channel_id).all():
             db.session.delete(member)
         db.session.commit()
 

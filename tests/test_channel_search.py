@@ -44,7 +44,7 @@ from app.accounts import NORM_DISABLED, NORM_MPEGTS  # noqa: E402
 from app.channel_groups import set_participation  # noqa: E402
 from app import channel_tester  # noqa: E402
 from app.database import (AccountSyncLog, Channel, ChannelGroup,  # noqa: E402
-                          ChannelGroupMember, EPGEntry, OnDemandTestJob, Tag, TagPattern)
+                          EPGEntry, OnDemandTestJob, Tag, TagPattern)
 from app.channel_search import (  # noqa: E402
     DEFAULT_FIELDS, DEFAULT_SORT, DEFAULT_STANDING, GRAIN_AIRINGS, GRAIN_CHANNELS, GROUP_ANY,
     HEALTH_VALUES, MAX_PAGE_SIZE, OTHER_DUP_URL, OTHER_GUIDE_OWN_ROW, OTHER_GUIDE_VIA_GROUP,
@@ -1211,8 +1211,10 @@ class ProviderChannelRowTests(_EngineTestCase):
         self.build_indexes()
         for q in ('Sky Sports Action HD', 'Sky'):
             result = self.run_search(self.no_standing(q=q))
-            self.assertEqual([r.name for r in result.rows], ['US| ESPN2 HD'], q)
-            self.assertEqual(result.total, 1, q)
+            # And its group: the channel is the group's member, whichever account's name
+            # for it matched (dev/changelog/2032).
+            self.assertEqual(sorted(r.name for r in result.rows), ['Fox', 'US| ESPN2 HD'], q)
+            self.assertEqual(result.total, 2, q)
 
     def test_the_like_path_finds_it_under_another_name_too(self):
         self.assertEqual(self.names(self.no_standing(q='Sk')), ['US| ESPN2 HD'])
@@ -1325,14 +1327,11 @@ class ProviderChannelRowTests(_EngineTestCase):
         self.assertEqual(self.run_search(named).standing_hidden, {})
 
     def test_which_copy_leads_follows_the_keep_rule(self):
-        """In guide, then in a channel group, then health, then lowest id."""
+        """In guide, then health, then lowest id. Group membership is no rung: the channel
+        is the group's member, so every copy shares it (dev/changelog/2032)."""
         state = self.no_standing()
         self.assertIn('US| ESPN2 HD', self.names(state))
         self.espn2.in_guide = False
-        db.session.commit()
-        self.assertIn('US| ESPN2 HD', self.names(state))          # group rung decides
-        for member in ChannelGroupMember.query.filter_by(channel_id=self.espn2.id).all():
-            db.session.delete(member)
         db.session.commit()
         names = self.names(state)
         self.assertIn('Sky Sports Action', names)                 # health rung decides

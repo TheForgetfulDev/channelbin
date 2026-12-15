@@ -14,7 +14,7 @@ import re
 import statistics
 from datetime import datetime, timezone
 
-from .fmt_utils import counted, iso_or_none, plural
+from .fmt_utils import counted, iso_or_none, join_labels, plural
 
 log = logging.getLogger(__name__)
 
@@ -126,33 +126,31 @@ def stream_count(channels) -> int:
     return len({member_stream_key(ch) for ch in channels if ch is not None})
 
 
-# How many channels a group holds, and how many of them it records from: a provider
-# stream counted once in each, and recorded from when any row of it has Recording on.
+# How many channels a group holds, and how many of them it records from.
 ChannelCount = collections.namedtuple('ChannelCount', 'channels recording')
 
 
 def channel_counts(group_ids) -> dict:
     """{group id: ChannelCount} for stored groups, every id asked about answered: the one
     count of a group's channels every page prints (the groups list, the guide's badge, a
-    search's group row, the pickers), so none of them counts member rows where the group
-    page counts channels (dev/changelog/1893). One query per 500 groups, read from the
-    membership rows and each row's stored cluster, never a relationship load per group."""
+    search's group row, the pickers). A member is a provider channel, so this counts member
+    rows (dev/changelog/2032). One query per 500 groups, never a relationship load per
+    group."""
     from . import db
-    from .database import Channel, ChannelGroupMember
+    from .database import ChannelGroupMember
     from .db_utils import chunked
-    from .duplicate_streams import stream_key
     ids = sorted({g for g in group_ids if g is not None})
-    streams = {gid: (set(), set()) for gid in ids}
+    counts = {gid: [0, 0] for gid in ids}
     for chunk in chunked(ids, 500):
         rows = db.session.query(
-            ChannelGroupMember.group_id, stream_key(), ChannelGroupMember.recording_enabled,
-        ).join(Channel, Channel.id == ChannelGroupMember.channel_id).filter(
-            ChannelGroupMember.group_id.in_(chunk))
-        for gid, stream, recording in rows:
-            streams[gid][0].add(stream)
+            ChannelGroupMember.group_id, ChannelGroupMember.recording_enabled,
+        ).filter(ChannelGroupMember.group_id.in_(chunk),
+                 ChannelGroupMember.provider_channel_id.isnot(None))
+        for gid, recording in rows:
+            counts[gid][0] += 1
             if recording:
-                streams[gid][1].add(stream)
-    return {gid: ChannelCount(len(held), len(recorded)) for gid, (held, recorded) in streams.items()}
+                counts[gid][1] += 1
+    return {gid: ChannelCount(held, recorded) for gid, (held, recorded) in counts.items()}
 
 
 def rank_members(members, latest_by_channel=None, exclude_ids=frozenset(),
@@ -242,16 +240,13 @@ def stream_candidates(group, members, latest_by_channel, cfg,
     measured format (`latest_by_channel` gains each copy's entry, its member's), and a copy
     that matches the lock is a real survivor where its blocked member is not.
 
-    A copy is never brought when it is itself a member of `group`, whatever its switches:
-    one with Recording on is already in `members` or was left out of them for a reason, and
-    one with Recording off is the person's answer that this group does not record from
-    that row, as a fallback included (8.2). Nor from an account that holds ANY member row
-    of the stream, Recording on or off: another row of that account is the same request
-    twice, or the account the person switched off. Nor from one in `skip_accounts`, nor a
-    row in `exclude_ids` (one that already failed this run), nor for a stream in
-    `dead_keys`. The rest are narrowed as every use of a copy is
-    (duplicate_streams.narrow_copies: blocked, outside `allowed`, switched off), one copy
-    an account.
+    A copy is never brought from an account the person turned off for that channel in
+    `group` (ChannelGroupMember.account_offs, set_account_off()), nor from the account of
+    a row already in `members` or `lend` for the stream: another row of that account is
+    the same request twice. Nor from one in `skip_accounts`, nor a row in `exclude_ids`
+    (one that already failed this run), nor for a stream in `dead_keys`. The rest are
+    narrowed as every use of a copy is (duplicate_streams.narrow_copies: blocked, outside
+    `allowed`, switched off), one copy an account.
 
     `lend` are member rows that are not candidates now but whose trouble is their
     account's (a block): they still bring their copies, and their stream keeps the place
@@ -271,12 +266,15 @@ def stream_candidates(group, members, latest_by_channel, cfg,
         if stream not in lead_keys or key < lead_keys[stream]:
             lead_keys[stream], lead_row[stream] = key, ch
     member_ids = {ch.id for ch in holders}
-    # Every account that holds a member row of each stream, whatever its switches.
+    # The accounts no copy of each stream is brought from: the ones its rows here are
+    # already on, and the ones the person turned off for it in this group.
     held = {}
-    for ch in holders + ([m.channel for m in group.memberships if m.channel is not None]
-                         if group is not None else []):
-        member_ids.add(ch.id)
+    for ch in holders:
         held.setdefault(member_stream_key(ch), set()).add(ch.account_id)
+    if group is not None:
+        for m in group.memberships:
+            if m.account_offs:
+                held.setdefault(m.provider_channel_id, set()).update(m.off_account_ids)
     copies = []
     for stream, rows in playable_rows_by_stream(holders, cfg).items():
         if stream in dead_keys:
@@ -874,16 +872,16 @@ def build_group_with_members(name, channel_ids, strategy=None, profile_id=None, 
     name-conflict check ask group_name_conflict() first; this does not, because it has no
     way to return an error the user can act on.
 
-    `channel_ids` order becomes membership position order. The two participation columns
+    `channel_ids` order becomes membership position order; two rows of one stream are one
+    member (new_members()). The two participation columns
     take their model defaults - Recording off, Health check on - which is the whole of
     DESIGN-channel-groups-model.md 14's "created as a health check"; the group is never
     put in the guide, however many of its members already are (dev/changelog/751).
     `group_kw` is any other ChannelGroup column the caller sets at birth (a clone's
     provenance note, a pinned format)."""
     from . import channel_hiding, db
-    from .database import (Channel, ChannelEvent, ChannelGroup, ChannelGroupMember,
-                           CHANNEL_GROUPED, GROUP_FORMAT_HIGHEST_SCORE, OnDemandTestJob,
-                           OD_JOB_STATUS_QUEUED)
+    from .database import (ChannelEvent, ChannelGroup, CHANNEL_GROUPED,
+                           GROUP_FORMAT_HIGHEST_SCORE, OnDemandTestJob, OD_JOB_STATUS_QUEUED)
     group = ChannelGroup(name=name,
                          format_strategy=strategy or GROUP_FORMAT_HIGHEST_SCORE,
                          **group_kw)
@@ -892,16 +890,13 @@ def build_group_with_members(name, channel_ids, strategy=None, profile_id=None, 
     db.session.add(OnDemandTestJob(name=f'{group.name} - health check',
                                    status=OD_JOB_STATUS_QUEUED,
                                    group_id=group.id, profile_id=profile_id))
-    ids = list(channel_ids)
-    for idx, cid in enumerate(ids):
-        db.session.add(ChannelGroupMember(group_id=group.id, channel_id=cid, position=idx))
+    added, _already = new_members(group, channel_ids)
+    ids = [cid for cid, _member in added]
     if ids:
-        by_id = {ch.id: ch for ch in Channel.query.filter(Channel.id.in_(ids)).all()}
         for cid in ids:
-            if cid in by_id:
-                db.session.add(ChannelEvent(
-                    channel_id=cid, event_type=CHANNEL_GROUPED,
-                    detail=f'Added to channel group "{group.name}"'))
+            db.session.add(ChannelEvent(
+                channel_id=cid, event_type=CHANNEL_GROUPED,
+                detail=f'Added to channel group "{group.name}"'))
         # A group membership keeps a channel visible even when a source says hide it, so
         # every membership gained rewrites the answer for the channels involved. After the
         # membership rows are in the session, never before: the recompute reads protection
@@ -911,18 +906,136 @@ def build_group_with_members(name, channel_ids, strategy=None, profile_id=None, 
 
 
 def member_channels(memberships):
-    """The group's member Channels, in membership position order."""
-    return [m.channel for m in memberships]
+    """The rows the group's members show as, in membership position order: each member's
+    lead carrier. A member no account carries has no row and is left out
+    (uncarried_members() names those)."""
+    return [m.channel for m in memberships if m.channel is not None]
+
+
+def uncarried_members(memberships) -> list:
+    """The members no account carries right now: their provider channel has no row left.
+    Kept, since the stream can come back; nothing opens one (DESIGN-provider-lineups.md
+    4.2).
+
+    A member showing no row is asked about again (select_carried()): the row it showed as
+    may have been deleted a moment ago with another account's row still there, before the
+    provider channel was given its next lead. No query while every member shows a row."""
+    bare = [m for m in memberships if m.channel is None]
+    if not bare:
+        return []
+    carried = select_carried({m.provider_channel_id for m in bare
+                              if m.provider_channel_id is not None})
+    return [m for m in bare if m.provider_channel_id not in carried]
+
+
+def recording_rows(memberships) -> dict:
+    """{membership: the row a recording of it starts from}, for the recording-enabled
+    members, in membership order: the member's lead carrier, or, when the person turned
+    that carrier's account off for this channel (set_account_off()), its best other
+    carrier. A member with no usable carrier is left out. The other accounts' rows of each
+    are brought where a member is CHOSEN (stream_candidates()).
+
+    No query unless a member's lead carrier is on an account turned off for it."""
+    from . import db
+    from .database import Channel
+    from .db_utils import chunked
+    from .duplicate_streams import effective_health
+    out, off_lead = {}, []
+    for m in memberships:
+        if not m.recording_enabled or m.channel is None:
+            continue
+        out[m] = m.channel
+        offs = getattr(m, 'off_account_ids', None)
+        if offs and m.channel.account_id in offs:
+            off_lead.append(m)
+    if off_lead:
+        rows = {}
+        for chunk in chunked(sorted({m.provider_channel_id for m in off_lead}), 500):
+            for row in db.session.query(Channel).filter(
+                    Channel.provider_channel_id.in_(chunk)).order_by(
+                    effective_health().desc(), Channel.id.asc()):
+                rows.setdefault(row.provider_channel_id, []).append(row)
+        for m in off_lead:
+            offs = m.off_account_ids
+            best = next((row for row in rows.get(m.provider_channel_id, ())
+                         if row.account_id not in offs), None)
+            if best is None:
+                del out[m]
+            else:
+                out[m] = best
+    return out
 
 
 def recording_members(memberships):
-    """Channels of the recording-enabled memberships - the set record resolution and
-    failover choose from, before the format lock filters it further.
+    """The rows of the recording-enabled memberships - the set record resolution and
+    failover choose from, before the format lock filters it further: recording_rows()'
+    values.
 
     Membership in this set is user intent and nothing else: a member whose format does
     not match the group's lock is filtered out where members are CHOSEN, not here, and
     is never unticked in the database (DESIGN-channel-groups-model.md 4.1)."""
-    return [m.channel for m in memberships if m.recording_enabled]
+    return list(recording_rows(memberships).values())
+
+
+def shown_as(memberships):
+    """A function from any account's row of a member's stream to the row that member shows
+    as (its lead carrier), the row itself for one that is no member's: how a page that
+    draws one row per member names the row a recording would start on when that is another
+    account's (recording_rows())."""
+    by_stream = {m.provider_channel_id: m.channel for m in memberships if m.channel is not None}
+
+    def _shown(channel):
+        if channel is None:
+            return None
+        return by_stream.get(getattr(channel, 'provider_channel_id', None), channel)
+    return _shown
+
+
+def member_of(group, channel):
+    """The membership of `group` that `channel` is a row of, or None: a member is a
+    provider channel, so every account's row of the stream answers with the same member.
+    THE membership test; never compare a row's id with a member's `channel_id`, which
+    names only the lead carrier."""
+    if group is None or channel is None:
+        return None
+    stream = getattr(channel, 'provider_channel_id', None)
+    if stream is None:
+        return None
+    return next((m for m in group.memberships if m.provider_channel_id == stream), None)
+
+
+def memberships_of_channels_q(*columns):
+    """A query of (Channel.id, *columns) over every membership of each channel row's
+    provider channel: how "which groups is this row in" is asked, for any account's row of
+    a member's stream. The caller filters on Channel.id and joins ChannelGroup as it
+    needs."""
+    from . import db
+    from .database import Channel, ChannelGroupMember
+    return (db.session.query(Channel.id, *columns).select_from(ChannelGroupMember)
+            .join(Channel, Channel.provider_channel_id == ChannelGroupMember.provider_channel_id))
+
+
+def is_member(group, channel) -> bool:
+    """Whether `channel` is a row of one of `group`'s members (member_of())."""
+    return member_of(group, channel) is not None
+
+
+def members_by_channel_id(group, channel_ids) -> dict:
+    """{channel id: membership} for the ids that are a row of one of `group`'s members:
+    how a route turns the row ids a page sent into members. One query."""
+    from . import db
+    from .database import Channel
+    from .db_utils import chunked
+    by_stream = {m.provider_channel_id: m for m in group.memberships
+                 if m.provider_channel_id is not None}
+    out = {}
+    ids = sorted({int(c) for c in channel_ids if c is not None})
+    for chunk in chunked(ids, 900):
+        for cid, stream in db.session.query(Channel.id, Channel.provider_channel_id).filter(
+                Channel.id.in_(chunk)):
+            if stream in by_stream:
+                out[cid] = by_stream[stream]
+    return out
 
 
 def lock_ranking_ids(memberships):
@@ -943,8 +1056,9 @@ def lock_ranking_ids(memberships):
     Handed to format_buckets/plan_format_selection as `rank_ids`; the membership figures
     those return still cover every member, which is what the per-member previews
     read."""
-    return {m.channel_id for m in memberships if m.recording_enabled} or {
-        m.channel_id for m in memberships}
+    carried = [m for m in memberships if m.channel is not None]
+    return {m.channel_id for m in carried if m.recording_enabled} or {
+        m.channel_id for m in carried}
 
 
 def test_member_ids(memberships):
@@ -952,7 +1066,7 @@ def test_member_ids(memberships):
 
     Membership-scoped only. A run also honors Channel.test_enabled, the channel-wide off
     switch, which wins - see check_run_channels()."""
-    return {m.channel_id for m in memberships if m.test_enabled}
+    return {m.channel_id for m in memberships if m.test_enabled and m.channel is not None}
 
 
 def participation_is_recording(group, memberships=None) -> bool:
@@ -983,8 +1097,364 @@ def participating_member_ids(group, memberships):
     """Channel ids of the members currently taking part in what `group` is for, read
     through whichever switch participation_is_recording() names."""
     if participation_is_recording(group, memberships):
-        return {m.channel_id for m in memberships if m.recording_enabled}
+        return {m.channel_id for m in memberships
+                if m.recording_enabled and m.channel is not None}
     return test_member_ids(memberships)
+
+
+# ── A member is a provider channel (dev/changelog/2032) ───────────────────────
+
+def _streams_of(channel_ids) -> dict:
+    """{channel id: provider channel id} for the rows that exist. A row the fold's
+    recompute has not reached yet names none, so the recompute is run first for it: the
+    one writer of a provider channel (app/provider_channels.py)."""
+    from . import db
+    from .database import Channel
+    from .db_utils import chunked
+    ids = sorted({int(c) for c in channel_ids if c is not None})
+
+    def _read():
+        out = {}
+        for chunk in chunked(ids, 900):
+            out.update(db.session.query(Channel.id, Channel.provider_channel_id).filter(
+                Channel.id.in_(chunk)).all())
+        return out
+
+    streams = _read()
+    if any(stream is None for stream in streams.values()):
+        from . import duplicate_streams
+        from .config import load_config
+        duplicate_streams.recompute(load_config())
+        streams = _read()
+    return {cid: stream for cid, stream in streams.items() if stream is not None}
+
+
+def new_members(group, channel_ids, position=0) -> tuple:
+    """Add the provider channels these rows carry to `group`, in order from `position`,
+    WITHOUT committing: ([(channel id, membership)], [channel ids already covered]). A row
+    whose stream is already a member, or was named earlier in the same call through another
+    account's row, adds nothing and is reported back, so the caller can say so. THE one
+    place a ChannelGroupMember is made. The switches take the model's defaults."""
+    from . import db
+    from .database import ChannelGroupMember
+    ids = [int(c) for c in channel_ids]
+    streams = _streams_of(ids)
+    have = {m.provider_channel_id for m in group.memberships}
+    added, already = [], []
+    for cid in ids:
+        stream = streams.get(cid)
+        if stream is None:
+            continue
+        if stream in have:
+            already.append(cid)
+            continue
+        have.add(stream)
+        # provider-channel-write-ok: a group member's pointer, not a channel row's
+        # hidden-recompute-ok: each caller recomputes the rows it added, in its own unit
+        member = ChannelGroupMember(group_id=group.id, provider_channel_id=stream,
+                                    position=position + len(added))
+        db.session.add(member)
+        added.append((cid, member))
+    if added:
+        db.session.flush()
+        db.session.expire(group, ['memberships'])
+    return added, already
+
+
+def set_account_off(membership, account, off, surface='group_page') -> bool:
+    """Turn one account off, or back on, for one channel of a group, and log it: off means
+    this group never reaches the channel through that account, as a fallback included.
+
+    THE only writer of ChannelGroupMemberAccountOff, reached only from the person's own
+    action (the participation-switch rule). It never moves the member's switches. Mutates
+    and adds the ChannelGroupEvent without committing; True when the answer moved."""
+    from . import db
+    from .database import (ChannelGroupEvent, ChannelGroupMemberAccountOff,
+                           GROUP_MEMBER_ACCOUNT_SWITCH)
+    off = bool(off)
+    row = next((o for o in membership.account_offs if o.account_id == account.id), None)
+    if off == (row is not None):
+        return False
+    if off:
+        membership.account_offs.append(ChannelGroupMemberAccountOff(account_id=account.id))
+    else:
+        membership.account_offs.remove(row)
+    touch_group(membership.group)
+    where = PARTICIPATION_SURFACES[surface]
+    name = membership.channel.name if membership.channel is not None else 'this channel'
+    detail = (f'Account "{account.name}" turned {"off" if off else "back on"} for "{name}" '
+              'by hand' + (f' {where}' if where else ''))
+    db.session.add(ChannelGroupEvent(
+        group_id=membership.group_id, channel_id=membership.channel_id,
+        event_type=GROUP_MEMBER_ACCOUNT_SWITCH, detail=detail,
+        extra_data=json.dumps({'account_id': account.id, 'off': off, 'source': 'user',
+                               'surface': surface})))
+    return True
+
+
+def forget_account(account_id) -> int:
+    """Delete every "not through this account" answer naming an account that is being
+    deleted. No commit; the account delete's own unit calls it."""
+    from .database import ChannelGroupMemberAccountOff
+    # hidden-recompute-ok: an account answer on a member, which protects no channel
+    return ChannelGroupMemberAccountOff.query.filter_by(account_id=account_id).delete(
+        synchronize_session=False)
+
+
+def merge_members(keep, others, detail, extra=None, off_account_ids=(), channel_id=None):
+    """Fold `others` into `keep`, memberships of one group that are one provider channel,
+    and say so on the group's timeline. Nothing a person set is lost in silence
+    (DESIGN-provider-lineups.md 12): a switch that was on for any of them stays on,
+    written through set_participation() so it is logged as carried; the earliest position
+    and date are kept; every "not through this account" answer is kept, with
+    `off_account_ids` added. Deletes `others`. `channel_id` is the row the event names
+    when `keep` was loaded before it had a provider channel. No commit."""
+    from . import db
+    from .database import ChannelGroupEvent, GROUP_MEMBERS_MERGED
+    for field in PARTICIPATION_FIELDS:
+        if any(getattr(m, field) for m in others):
+            set_participation(keep, field, True, surface='merged')
+    keep.position = min([keep.position] + [m.position for m in others])
+    dates = [m.created_at for m in [keep] + list(others) if m.created_at is not None]
+    if dates:
+        keep.created_at = min(dates)
+    carry_account_offs(keep, others, off_account_ids)
+    for m in others:
+        db.session.delete(m)  # hidden-recompute-ok: `keep` still holds the same channel in the group
+    db.session.add(ChannelGroupEvent(
+        group_id=keep.group_id, channel_id=channel_id or keep.channel_id,
+        event_type=GROUP_MEMBERS_MERGED, detail=detail,
+        extra_data=json.dumps(extra or {})))
+
+
+def carry_account_offs(keep, others, off_account_ids=()) -> None:
+    """Give `keep` every "not through this account" answer `others` hold, with
+    `off_account_ids` added: what a member about to be deleted in favor of `keep` leaves
+    behind. A person's answers, carried and never invented; no event of its own, the
+    caller's says what happened. No commit."""
+    from .database import ChannelGroupMemberAccountOff
+    offs = set(off_account_ids)
+    for m in others:
+        offs |= set(m.off_account_ids)
+    for account_id in sorted(offs - set(keep.off_account_ids)):
+        keep.account_offs.append(ChannelGroupMemberAccountOff(account_id=account_id))
+
+
+def repoint_merged_members() -> int:
+    """Move every member whose provider channel was merged into another onto the channel
+    it became, folding it into the member its group already holds for that channel
+    (merge_members()). Called by the fold's recompute when it merged channels, in the same
+    transaction, so no reader meets a member naming a merged channel. No commit; returns
+    how many members moved."""
+    from . import db, provider_channels
+    from .database import ChannelGroupMember, ProviderChannel
+    stale = (ChannelGroupMember.query
+             .join(ProviderChannel, ProviderChannel.id == ChannelGroupMember.provider_channel_id)
+             .filter(ProviderChannel.merged_into_id.isnot(None))
+             .order_by(ChannelGroupMember.id).all())
+    moved = 0
+    targets = set()
+    for member in stale:
+        target = provider_channels.resolve(member.provider_channel_id)
+        if target is None or target == member.provider_channel_id:
+            continue
+        targets.add(target)
+        held = ChannelGroupMember.query.filter(
+            ChannelGroupMember.group_id == member.group_id,
+            ChannelGroupMember.provider_channel_id == target).first()
+        if held is None:
+            member.provider_channel_id = target  # provider-channel-write-ok: a group member's pointer, not a channel row's
+        else:
+            name = held.channel.name if held.channel is not None else 'a channel'
+            merge_members(
+                held, [member],
+                f'Two channels of this group turned out to be one stream ("{name}") and '
+                'are one channel here now. A switch that was on for either is on. If one of '
+                'them was a copy you kept Recording off for, turn its account off on the '
+                'channel\'s row.',
+                extra={'reason': 'provider_merge', 'provider_channel_id': target,
+                       'merged_provider_channel_id': member.provider_channel_id})
+        moved += 1
+        db.session.flush()
+    if moved:
+        log.info('Channel groups: %d member(s) followed a provider channel that was merged '
+                 'into another', moved)
+        # Every row of the channel a member moved onto is now protected from hiding.
+        from . import channel_hiding
+        from .database import Channel
+        channel_hiding.recompute([cid for (cid,) in db.session.query(Channel.id).filter(
+            Channel.provider_channel_id.in_(sorted(targets)))])
+    return moved
+
+
+def drop_members_without_carrier(provider_channel_ids, cause) -> dict:
+    """Remove the members whose provider channel is one of `provider_channel_ids` and has
+    no row left: what a delete a person asked for (missing channels, an account) does to
+    the groups that held only the rows it deleted. A channel another account still carries
+    keeps its member. Called AFTER the rows are deleted and flushed, inside the delete's own
+    unit; no commit. Returns {group id: how many members went}, each logged with `cause`."""
+    from . import db
+    from .database import ChannelGroupMember
+    from .db_utils import chunked
+    gone = {}
+    ids = sorted({int(p) for p in provider_channel_ids if p is not None})
+    for chunk in chunked(ids, 900):
+        carried = select_carried(chunk)
+        for member in ChannelGroupMember.query.filter(
+                ChannelGroupMember.provider_channel_id.in_(set(chunk) - carried)).all():
+            gone[member.group_id] = gone.get(member.group_id, 0) + 1
+            db.session.delete(member)  # hidden-recompute-ok: its channel has no row left to hide or show
+    for gid, count in sorted(gone.items()):
+        log.info('Channel group #%d: %s left it (%s)', gid, counted(count, 'channel'), cause)
+    return gone
+
+
+def member_fate(going_streams, still_carried) -> tuple:
+    """(gone, kept): how many group channels a delete would remove, and how many it would
+    leave because another row still carries them. `going_streams` is the provider channel
+    ids of the rows about to be deleted; `still_carried` a callable that says which of a
+    chunk of them have a row that is NOT being deleted. What a delete's confirm counts,
+    from the rule drop_members_without_carrier() applies. A fixed handful of queries."""
+    from . import db
+    from .database import ChannelGroupMember
+    from .db_utils import chunked
+    held = {}
+    ids = sorted({int(p) for p in going_streams if p is not None})
+    for chunk in chunked(ids, 900):
+        for stream, n in db.session.query(
+                ChannelGroupMember.provider_channel_id, db.func.count(ChannelGroupMember.id)
+        ).filter(ChannelGroupMember.provider_channel_id.in_(chunk)).group_by(
+                ChannelGroupMember.provider_channel_id):
+            held[stream] = n
+    stay = set()
+    for chunk in chunked(sorted(held), 900):
+        stay |= set(still_carried(chunk))
+    gone = sum(n for stream, n in held.items() if stream not in stay)
+    return gone, sum(held.values()) - gone
+
+
+def select_carried(provider_channel_ids) -> set:
+    """Which of these provider channels still have a row, as the session holds it."""
+    from . import db
+    from .database import Channel
+    return {p for (p,) in db.session.query(Channel.provider_channel_id).filter(
+        Channel.provider_channel_id.in_(list(provider_channel_ids))).distinct()}
+
+
+def remove_uncarried_members(group) -> int:
+    """Remove `group`'s members that no account carries, at the person's request. No
+    commit; returns how many went."""
+    from . import db
+    gone = uncarried_members(group.memberships)
+    for member in gone:
+        db.session.delete(member)  # hidden-recompute-ok: its channel has no row left to hide or show
+    if gone:
+        touch_group(group)
+    return len(gone)
+
+
+def _pointed_provider_channels():
+    from sqlalchemy import select
+    from .database import ChannelGroupMember
+    return select(ChannelGroupMember.provider_channel_id)
+
+
+def backfill_member_channels() -> None:
+    """Discharge migration 177's obligation: give every member its provider channel from
+    the row it named before, and fold the members of one group that turn out to be one
+    stream (merge_members()). Where a folded copy had Recording off while another had it
+    on, its account is kept off for the channel (set_account_off()'s table), so the group
+    goes on recording from exactly the accounts it did. A member whose row is gone names
+    nothing and is removed. Run from create_app() after provider_channels.backfill().
+
+    Reads the table migration 177 kept aside and drops it in the commit that holds the
+    work and the ledger's stamp, so a retry starts from the same rows."""
+    from sqlalchemy import text
+    from . import channel_hiding, db
+    from .database import Channel, ChannelGroupMember
+    from .db_utils import retry_on_locked
+    from .migrations import (GROUP_MEMBERS_BEFORE_177, _BF_GROUP_MEMBER_CHANNELS,
+                             finish_obligation, obligation_pending)
+    if not obligation_pending(_BF_GROUP_MEMBER_CHANNELS):
+        return
+
+    @retry_on_locked()
+    def _move_and_commit():
+        kept = db.session.execute(text(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=:n"),
+            {'n': GROUP_MEMBERS_BEFORE_177}).fetchone()
+        before = db.session.execute(text(
+            'SELECT o.id, o.group_id, o.channel_id, o.recording_enabled, o.test_enabled, '
+            'c.provider_channel_id, c.account_id, c.name, a.name '
+            f'FROM {GROUP_MEMBERS_BEFORE_177} o '
+            'LEFT JOIN channels c ON c.id = o.channel_id '
+            'LEFT JOIN accounts a ON a.id = c.account_id ORDER BY o.id')).all() if kept else []
+        members = {m.id: m for m in ChannelGroupMember.query.all()}
+        streams, lost = {}, 0
+        for row in before:
+            member = members.get(row[0])
+            if member is None:
+                continue
+            if row[5] is None:
+                db.session.delete(member)  # hidden-recompute-ok: its row is gone
+                lost += 1
+                continue
+            streams.setdefault((row[1], row[5]), []).append((member, row))
+        folded = offs = 0
+        for (_gid, stream), parts in streams.items():
+            keep = parts[0][0]
+            keep.provider_channel_id = stream  # provider-channel-write-ok: a group member's pointer, not a channel row's
+            if len(parts) == 1:
+                continue
+            recorded = any(row[3] for _m, row in parts)
+            on_accounts = {row[6] for _m, row in parts if row[3]}
+            off_accounts = ({row[6] for _m, row in parts if not row[3]} - on_accounts
+                            if recorded else set())
+            said = ', '.join(
+                f'"{row[7]}" on {row[8] or "an account"} '
+                f'(Recording {"on" if row[3] else "off"}, Health check {"on" if row[4] else "off"})'
+                for _m, row in parts)
+            if not off_accounts and len({(row[3], row[4]) for _m, row in parts}) == 1:
+                outcome = 'Their switches agreed, so nothing else changed.'
+            else:
+                outcome = 'A switch that was on for any of them is on.'
+                if off_accounts:
+                    names = join_labels(sorted(
+                        {row[8] or 'an account' for _m, row in parts if row[6] in off_accounts}))
+                    outcome += (f' {names} had Recording off, so this group still does not '
+                                'record this channel through it.')
+            merge_members(
+                keep, [m for m, _row in parts[1:]],
+                f'{len(parts)} copies of one channel are one channel here now: {said}. '
+                + outcome,
+                extra={'reason': 'upgrade', 'provider_channel_id': stream,
+                       'channel_ids': [row[2] for _m, row in parts]},
+                off_account_ids=off_accounts, channel_id=parts[0][1][2])
+            folded += len(parts) - 1
+            offs += len(off_accounts)
+        db.session.flush()
+        if kept:
+            db.session.execute(text(f'DROP TABLE {GROUP_MEMBERS_BEFORE_177}'))
+        finish_obligation(_BF_GROUP_MEMBER_CHANNELS)
+        db.session.commit()
+        return len(before), folded, offs, lost
+
+    total, folded, offs, lost = _move_and_commit()
+    log.info('Backfill: %d channel group member(s) now name a provider channel; %d were a '
+             'second copy of a channel their group already held and were folded into it '
+             '(each is on its group\'s Activity), %d account(s) kept off for a channel, %d '
+             'removed because their channel row no longer exists', total, folded, offs, lost)
+
+    # Membership now protects every account's row of a member's stream from hiding.
+    @retry_on_locked()
+    def _rehide_and_commit():
+        ids = [cid for (cid,) in db.session.query(Channel.id).filter(
+            Channel.provider_channel_id.in_(_pointed_provider_channels()))]
+        if ids:
+            channel_hiding.recompute(ids)
+        db.session.commit()
+
+    _rehide_and_commit()
 
 
 def touch_group(group):
@@ -1041,6 +1511,9 @@ PARTICIPATION_SURFACES = {
     # Carried from the member a replacement merged away (app/channel_successors.py): the
     # person accepting the replacement asked for it, and the switch only ever turns on.
     'replace': 'carried over from the channel it replaced',
+    # Carried from a member that turned out to be the same provider channel
+    # (merge_members()): a switch that was on for any copy stays on, and only ever turns on.
+    'merged': 'carried over from another copy of the same channel',
 }
 
 
@@ -1362,9 +1835,9 @@ def guide_invariant_check(group, losing_channel_ids=frozenset()):
     member removal and the guide button. A guard a bulk action can walk around is not a
     guard, so all four ask this rather than each counting members its own way.
 
-    `losing_channel_ids` is what the action is about to take away - the memberships whose
-    Recording switch is going off, or the ones being removed. Pass an empty set to ask
-    about the group as it stands, which is what the guide button does.
+    `losing_channel_ids` is what the action is about to take away - a row of each
+    membership whose Recording switch is going off, or of each one being removed. Pass an
+    empty set to ask about the group as it stands, which is what the guide button does.
 
     Returns a dict, never a bool: the caller needs the reason AND the facts to name in
     its confirm, and re-deriving them at each call site is how two surfaces end up
@@ -1379,15 +1852,17 @@ def guide_invariant_check(group, losing_channel_ids=frozenset()):
                       action outright rather than confirming it
       scheduled     - Recordings that would be cancelled if this goes ahead
     """
-    losing_ids = set(losing_channel_ids or ())
-    enabled = [m for m in group.memberships if m.recording_enabled]
-    losing = [m for m in enabled if m.channel_id in losing_ids]
+    going = {m.id for m in members_by_channel_id(group, losing_channel_ids or ()).values()}
+    # The members a recording can start from: a switch that is on for a channel whose
+    # every carrier's account was turned off for it records nothing (recording_rows()).
+    enabled = list(recording_rows(group.memberships))
+    losing = [m for m in enabled if m.id in going]
     remaining = len(enabled) - len(losing)
     breaches = bool(enabled) and remaining <= 0
     live = group_live_recordings(group) if breaches else []
     return {
         'breaches': breaches,
-        'losing': [m.channel for m in losing],
+        'losing': [m.channel for m in losing if m.channel is not None],
         'remaining': remaining,
         'in_guide': bool(group.in_guide),
         'live': live,
@@ -1586,13 +2061,18 @@ def guide_groups_missing_recording_member():
     guide groups were examined, since "0 of 6" and "0 of 0" are different answers.
     """
     from sqlalchemy.orm import selectinload
-    from .database import ChannelGroup
+    from .database import ChannelGroup, ChannelGroupMember
     groups = (ChannelGroup.query
-              .options(selectinload(ChannelGroup.memberships))
+              .options(selectinload(ChannelGroup.memberships)
+                       .selectinload(ChannelGroupMember.account_offs))
               .filter(ChannelGroup.in_guide.is_(True),
                       ChannelGroup.is_system.is_(False))
               .order_by(ChannelGroup.name).all())
-    broken = [g for g in groups if not any(m.recording_enabled for m in g.memberships)]
+    # One recording_rows() over every group's members: it reads other carriers only for
+    # the members whose shown row is on an account turned off for them.
+    usable = {m.group_id for m in recording_rows(
+        [m for g in groups for m in g.memberships])}
+    broken = [g for g in groups if g.id not in usable]
     return broken, len(groups)
 
 
@@ -1621,7 +2101,7 @@ def report_orphaned_guide_groups(group_ids, cause='A channel it could record fro
         group = db.session.get(ChannelGroup, gid)
         if group is None or not group.in_guide or group.is_system:
             continue
-        if any(m.recording_enabled for m in group.memberships):
+        if recording_rows(group.memberships):
             continue
         already = (ChannelGroupEvent.query
                    .filter_by(group_id=gid, event_type=GROUP_GUIDE_BROKEN)
@@ -1727,7 +2207,7 @@ def set_guide_listings_member(group, channel, reason='user'):
     if reason not in GUIDE_LISTINGS_REASONS:
         raise ValueError(f'Unknown reason "{reason}"')
     new_id = channel.id if channel is not None else None
-    if new_id is not None and new_id not in {m.channel_id for m in group.memberships}:
+    if channel is not None and not is_member(group, channel):
         raise ValueError('That channel is not a member of this group')
     previous_id = group.guide_listings_channel_id
     if previous_id == new_id:
@@ -1813,7 +2293,15 @@ def guide_listings_member(group):
     pinned = group.guide_listings_channel_id
     if pinned is None:
         return None
-    return next((m.channel for m in group.memberships if m.channel_id == pinned), None)
+    shown = next((m.channel for m in group.memberships if m.channel_id == pinned), None)
+    if shown is not None:
+        return shown
+    # The pin names another account's row of a member: the member's listings are its lead
+    # carrier's until the guide belongs to the provider channel.
+    from . import db
+    from .database import Channel
+    member = member_of(group, db.session.get(Channel, pinned))
+    return member.channel if member is not None else None
 
 
 def guide_listings_pin_is_stale(group):
@@ -1964,7 +2452,12 @@ def _guide_scope_group_members_q():
     """
     from . import db
     from .database import ChannelGroup, ChannelGroupMember
-    return (db.session.query(ChannelGroupMember.channel_id)
+    # Every account's row of a member's stream (dev/changelog/2032): the same set the
+    # channel search folds into the group's row, so the two halves still OR to the whole.
+    from .database import Channel
+    return (db.session.query(Channel.id)
+            .join(ChannelGroupMember,
+                  ChannelGroupMember.provider_channel_id == Channel.provider_channel_id)
             .join(ChannelGroup, ChannelGroupMember.group_id == ChannelGroup.id)
             .filter(ChannelGroup.in_guide.is_(True)))
 
@@ -3085,3 +3578,13 @@ def suggest_candidates(seed_channel, all_channels, latest_by_channel, reference_
     matches.sort(key=lambda m: (FORMAT_STATUS_STRENGTH[m[2]], MATCH_REASON_STRENGTH[m[1]],
                                 -effective_score(m[0]), m[0].id))
     return matches
+
+
+def _register_pointer():
+    """A provider channel a member names is kept while no account carries it
+    (provider_channels.register_pointer())."""
+    from . import provider_channels
+    provider_channels.register_pointer(_pointed_provider_channels)
+
+
+_register_pointer()

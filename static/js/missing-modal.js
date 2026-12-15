@@ -105,6 +105,13 @@ async function openMissingModal(opts) {
     const r = data.replaced_count;
     first += `<div class="notice notice-ok">${nf(r)} ${r === 1 ? 'was' : 'were'} replaced, and ${r === 1 ? 'its' : 'their'} history moves to the channel that replaced ${r === 1 ? 'it' : 'them'}.</div>`;
   }
+  /* A group's channel is the stream, so it leaves its groups only when these are the last
+     rows of it; one another account still carries stays (dev/changelog/2032). */
+  if (data.group_channels_removed) {
+    const g = data.group_channels_removed;
+    first += `<div class="notice notice-warn"><strong>${nf(g)}</strong> channel group ${g === 1 ? 'entry goes' : 'entries go'} with them: `
+      + `no other account carries ${g === 1 ? 'that channel' : 'those channels'}.</div>`;
+  }
   body.innerHTML = first + lead + warn
     + '<p class="text-muted small">Completed/failed/aborted recordings from these channels are kept '
     + '(name-only); scheduled or in-progress recordings block that channel from this batch entirely.</p>';

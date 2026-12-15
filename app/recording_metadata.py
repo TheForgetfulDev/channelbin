@@ -53,7 +53,7 @@ def _candidate_channel_ids(rec):
     and reading it is not re-deriving guide scope.
     """
     if rec.group_id is not None and rec.group is not None:
-        ids = [m.channel_id for m in rec.group.memberships]
+        ids = [m.channel_id for m in rec.group.memberships if m.channel is not None]
         # The serving channel first, then the one this was scheduled against, so a program
         # carried identically by several members resolves the same way on every run.
         head = [c for c in (rec.channel_id,) if c is not None]

@@ -109,7 +109,9 @@ class _Case(unittest.TestCase):
 def _reference_url_fold(channels, group_member_ids):
     """The fold as it was defined before the provider key existed, written out longhand:
     channels sharing a real stream_url are a cluster, and the copy kept is the first by
-    (not hidden, in guide, in a group, best health with unscored last, lowest id)."""
+    (not hidden, in guide, best health with unscored last, lowest id). "In a group" was a
+    rung until a group's member became the stream itself, which every copy shares
+    (dev/changelog/2032); `group_member_ids` is kept so the fixture still builds a group."""
     by_url = {}
     for ch in channels:
         if '://' in ch.stream_url:
@@ -123,7 +125,6 @@ def _reference_url_fold(channels, group_member_ids):
             health = (None if ch.health_score is None
                       else ch.health_score + (ch.manual_health_adjustment or 0))
             return (1 if ch.hidden else 0, 0 if ch.in_guide else 1,
-                    0 if ch.id in group_member_ids else 1,
                     0 if health is not None else 1, -(health or 0), ch.id)
 
         ranked = sorted(cluster, key=rank)
@@ -135,7 +136,9 @@ def _reference_url_fold(channels, group_member_ids):
 class UnlinkedIsUnchangedTests(_Case):
     def test_a_database_with_no_provider_folds_exactly_as_the_url_fold_did(self):
         """DESIGN-account-providers.md §11: an unlinked database produces identical fold
-        results before and after. Every rung of the old cascade decides a cluster here."""
+        results before and after. Every rung of the cascade decides a cluster here, and a
+        group membership decides none: 'group wins' is the name the row was given when it
+        did."""
         shared = 'shared.example'
         a1 = self.channel(self.curated, 1, host=shared, name='guide wins', in_guide=True)
         self.channel(self.direct, 1, host=shared, name='guide loses', health_score=99.0)
@@ -162,7 +165,7 @@ class UnlinkedIsUnchangedTests(_Case):
         self.assertEqual({c.id for c in channels if c.duplicate_cluster_id is not None},
                          want_flagged)
         self.assertEqual({c.id for c in channels if c.is_duplicate_loser}, want_losers)
-        self.assertEqual(self.losers(), ['group loses', 'guide loses', 'health loses',
+        self.assertEqual(self.losers(), ['group wins', 'guide loses', 'health loses',
                                          'id loses', 'unscored loses'])
 
     def test_the_search_hides_exactly_the_stored_losers(self):
@@ -367,10 +370,12 @@ class StoredAnswerStaysCurrentTests(_Case):
         db.session.commit()
         self.assertEqual(self.losers(), ['first'])
 
-    def test_a_group_membership_re_ranks_both_ways(self):
+    def test_a_group_membership_decides_nothing(self):
+        """A group's member is the stream, so every copy shares the membership and it
+        cannot rank one copy over another (dev/changelog/2032)."""
         grp = seed.make_group(name='G', members=[self.second])
         db.session.commit()
-        self.assertEqual(self.losers(), ['first'])
+        self.assertEqual(self.losers(), ['second'])
         for member in ChannelGroupMember.query.filter_by(group_id=grp.id).all():
             db.session.delete(member)
         db.session.commit()

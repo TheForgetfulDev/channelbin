@@ -431,20 +431,22 @@ def serving_channels(group_ids) -> dict:
     groups = []
     for chunk in _chunks(ids):
         groups += ChannelGroup.query.filter(ChannelGroup.id.in_(chunk)).options(*member_eager_options()).all()
-    member_ids = {m.channel_id for g in groups for m in g.memberships}
+    member_ids = {m.channel_id for g in groups for m in g.memberships if m.channel is not None}
     latest = latest_tests_by_channel(list(member_ids)) if member_ids else {}
     blocked = blocked_account_ids_now()
     return {g.id: serving_member(g, latest, blocked_account_ids=blocked).member for g in groups}
 
 
 def unchecked_in_groups(group_ids) -> set:
-    """{(group id, channel id)} of the memberships of `group_ids` whose Health check switch is
-    off (ChannelGroupMember.test_enabled): the owner's answer that this feed is not to be
-    checked in this group, which a category's check of the group keeps to. One query."""
+    """{(group id, channel id)} for every account's row of the memberships of `group_ids` whose
+    Health check switch is off (ChannelGroupMember.test_enabled): the owner's answer that this
+    channel is not to be checked in this group, which a category's check of the group keeps to.
+    One query."""
     ids = sorted(set(group_ids))
     if not ids:
         return set()
-    return {(gid, cid) for gid, cid in db.session.query(ChannelGroupMember.group_id, ChannelGroupMember.channel_id)
+    from .channel_groups import memberships_of_channels_q
+    return {(gid, cid) for cid, gid in memberships_of_channels_q(ChannelGroupMember.group_id)
             .filter(ChannelGroupMember.group_id.in_(ids), ChannelGroupMember.test_enabled.is_(False))}
 
 
@@ -615,7 +617,8 @@ def check_jobs_for_channel(channel) -> list:
     # the group would play from.
     via_group = (db.session.query(OutputDynamicMember.category_id, OutputDynamicMember.group_id)
                  .join(ChannelGroupMember, ChannelGroupMember.group_id == OutputDynamicMember.group_id)
-                 .filter(ChannelGroupMember.channel_id == channel.id, _checked_filter()).all())
+                 .filter(ChannelGroupMember.provider_channel_id == channel.provider_channel_id,
+                         _checked_filter()).all())
     if via_group:
         serving = serving_channels(gid for _c, gid in via_group)
         off = unchecked_in_groups(gid for _c, gid in via_group)

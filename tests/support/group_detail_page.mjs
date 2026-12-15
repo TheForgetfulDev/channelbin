@@ -247,67 +247,62 @@ result.fold = await run('fold', {
     obs.showing = text(c.d.getElementById('gd-row-count'));
     obs.lead = text(c.d.getElementById('gd-lead-count'));
     obs.sorted = text(c.d.querySelector('#gd-thead th.sorted'));
-    const fox = tableRow(c, F.fox_b);
+    obs.rows = c.d.querySelectorAll('#gd-tbody tr.gd-row').length;
+    const fox = tableRow(c, F.fox_a);
     obs.fox = {
       href: fox.querySelector('.gd-c-name .gd-name-link').getAttribute('href'),
-      sub: text(fox.querySelector('.gd-name-sub')),
       pill: text(fox.querySelector('.gd-acct-pill .acct-pill-name')),
       more: text(fox.querySelector('.gd-acct-more')),
       more_tip: fox.querySelector('.gd-acct-more').getAttribute('data-tip'),
-      rec: { mixed: !!fox.querySelector('td.gd-c-part.has-count .switch.mixed input[data-spart="rec"]'),
-        count: text(fox.querySelector('.gd-part-count')),
-        checked: fox.querySelector('input[data-spart="rec"]').checked },
-      test: { mixed: fox.querySelector('input[data-spart="test"]').closest('.switch').classList.contains('mixed'),
-        checked: fox.querySelector('input[data-spart="test"]').checked },
-      row_ids: Array.from(c.d.querySelectorAll(`#gd-tbody tr.gd-row[data-cid="${F.fox_a}"]`)).length,
+      rec: fox.querySelector('input[data-part="rec"]').checked,
+      test: fox.querySelector('input[data-part="test"]').checked,
+      other_rows: [F.fox_b, F.fox_c].filter((id) => tableRow(c, id)).length,
     };
     const news = tableRow(c, F.news_1);
-    obs.news = { sub: text(news.querySelector('.gd-name-sub')), dup: text(news.querySelector('.gd-dup')),
-      more: text(news.querySelector('.gd-acct-more')) };
+    obs.news = { dup: text(news.querySelector('.gd-dup')), more: text(news.querySelector('.gd-acct-more')) };
     const zed = tableRow(c, F.zed);
-    obs.zed = { plain: !!zed.querySelector('input[data-part="rec"]'), spart: !!zed.querySelector('input[data-spart]'),
-      more: text(zed.querySelector('.gd-acct-more')), caret: !!zed.querySelector('.gd-name-link[data-expand]') };
-    const solo = tableRow(c, F.solo);
-    obs.solo = { more: text(solo.querySelector('.gd-acct-more')), sub: text(solo.querySelector('.gd-name-sub')) };
+    obs.zed = { more: text(zed.querySelector('.gd-acct-more')), caret: !!zed.querySelector('.gd-name-link[data-expand]') };
+    obs.solo = { more: text(tableRow(c, F.solo).querySelector('.gd-acct-more')) };
     const banner = c.d.getElementById('gd-dup-banner');
     obs.banner = banner.style.display === 'none' ? null : text(banner.querySelector('.notice-banner-title'));
     obs.kebab_dedup_disabled = c.d.getElementById('gd-kebab-dedup').disabled;
+    obs.uncarried_banner = c.d.getElementById('gd-uncarried-banner').style.display !== 'none';
   },
   opened: async (c, obs) => {
-    await openRow(c, F.fox_b);
+    await openRow(c, F.fox_a);
     obs.lede = text(c.d.querySelector('.gd-copies-lede'));
     obs.lines = lines(c);
-    obs.line_menu = await menuItems(c, c.d.querySelector(`.gd-copies [data-rowmenu="${F.fox_a}"]`));
-    obs.row_menu = await menuItems(c, tableRow(c, F.fox_b).querySelector('.row-menu [data-rowmenu]'));
-    await closeRow(c, F.fox_b);
+    await closeRow(c, F.fox_a);
     await openRow(c, F.news_1);
     obs.news_lines = lines(c);
-    obs.news_line_menu = await menuItems(c, c.d.querySelector(`.gd-copies [data-rowmenu="${F.news_2}"]`));
     await closeRow(c, F.news_1);
   },
   row_switch: async (c, obs) => {
-    await flip(c, tableRow(c, F.fox_b).querySelector('input[data-spart="rec"]'), true);
+    await flip(c, tableRow(c, F.fox_a).querySelector('input[data-part="test"]'), false);
   },
-  line_switch: async (c, obs) => {
-    await openRow(c, F.fox_b);
-    await flip(c, c.d.querySelector(`.gd-copies input[data-part="rec"][data-cid="${F.fox_a}"]`), true);
-  },
-  backup_off: async (c, obs) => {
-    await openRow(c, F.fox_b);
+  account_off: async (c, obs) => {
+    await openRow(c, F.fox_a);
     await flip(c, c.d.querySelector(`.gd-copies input[data-apart][data-acid="${F.fox_c}"]`), false);
-    obs.still_open = tableRow(c, F.fox_b).classList.contains('expanded');
-    await closeRow(c, F.fox_b);
+    obs.still_open = tableRow(c, F.fox_a).classList.contains('expanded');
+  },
+  account_on: async (c, obs) => {
+    await openRow(c, F.fox_a);
+    await flip(c, c.d.querySelector(`.gd-copies input[data-apart][data-acid="${F.fox_a}"]`), true);
+    await closeRow(c, F.fox_a);
   },
   remove_channel: async (c, obs) => {
-    c.click(tableRow(c, F.fox_b).querySelector('.row-menu [data-rowmenu]'));
+    c.click(tableRow(c, F.fox_a).querySelector('.row-menu [data-rowmenu]'));
     await c.settle();
-    c.click(c.d.querySelector('.gd-rowmenu [data-rowact="remove-stream"]'));
+    obs.menu = Array.from(c.d.querySelectorAll('.gd-rowmenu .menu-item')).map(text);
+    const item = c.d.querySelector('.gd-rowmenu [data-rowact="remove-stream"], .gd-rowmenu [data-rowact="remove"]');
+    c.click(item);
     await c.settle();
     obs.dialog = c.dialog();
     if (obs.dialog) await c.confirm();
   },
   select_channel: async (c, obs) => {
-    await flip(c, tableRow(c, F.fox_b).querySelector('input[data-ssel]'), true);
+    const box = tableRow(c, F.fox_a).querySelector('input[data-ssel], input[data-sel], input.gd-sel');
+    await flip(c, box, true);
     obs.count = text(c.d.getElementById('gd-sel-count'));
     obs.test_btn = text(c.d.getElementById('gd-test-selected'));
     await flip(c, c.d.getElementById('gd-select-all'), true);
@@ -319,16 +314,21 @@ result.fold = await run('fold', {
     c.click(c.d.getElementById('gd-clear-selection'));
     await c.settle();
   },
-  show_duplicates: async (c, obs) => {
-    c.click(c.d.querySelector('#gd-dup-banner [data-review="dup"]'));
+});
+// The banner for channels no subscription carries, when the server counts one.
+result.fold_uncarried = await run('fold', {
+  banner: async (c, obs) => {
+    c.rows.uncarried_count = 2;
+    await openRow(c, F.zed);
+    const box = c.d.querySelector(`.gd-copies input[data-part="test"][data-cid="${F.zed}"]`);
+    await flip(c, box, !box.checked);
+    const el = c.d.getElementById('gd-uncarried-banner');
+    obs.shown = el.style.display !== 'none';
+    obs.title = text(el.querySelector('.notice-banner-title'));
+    c.click(el.querySelector('[data-act="remove-uncarried"]'));
     await c.settle();
-    obs.names = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-c-name .gd-name-link')).map(text);
-    obs.showing = text(c.d.getElementById('gd-row-count'));
-    obs.chips = Array.from(c.d.querySelectorAll('#gd-filter-chips .chip.active-filter')).map(text);
-    c.click(c.d.querySelector('#gd-dup-banner [data-act="dedup"]'));
-    await c.settle();
-    const m = c.top();
-    obs.dedup = m ? { title: text(m.querySelector('.modal-head h2')), body: text(m.querySelector('.modal-body')) } : null;
+    obs.dialog = c.dialog();
+    if (obs.dialog) await c.confirm();
   },
 });
 // What the server would send next, edited in place: the page re-reads it after any switch.
@@ -339,35 +339,16 @@ const reread = async (c) => {
   await closeRow(c, F.zed);
 };
 result.fold_changes = await run('fold', {
-  // A copy behind the row (not the one its facts are drawn from) is missing and carries an
-  // EPG id of its own.
-  a_copys_warning: async (c, obs) => {
+  // The row is missing from its feed and says so, on the row and on its own line.
+  a_rows_warning: async (c, obs) => {
     const row = (id) => c.rows.rows.find((r) => r.channel_id === id);
-    Object.assign(row(F.fox_a), { lifecycle: 'missing', lifecycle_date: '2026-11-01', epg_channel_id: 'fox.one' });
-    row(F.fox_b).epg_channel_id = 'FOX1.us';
+    Object.assign(row(F.fox_a), { lifecycle: 'missing', lifecycle_date: '2026-11-01' });
     await reread(c);
-    const fox = tableRow(c, F.fox_b);
+    const fox = tableRow(c, F.fox_a);
     obs.row_badges = Array.from(fox.querySelectorAll('.gd-c-name .badge')).map(text);
-    await openRow(c, F.fox_b);
+    await openRow(c, F.fox_a);
     obs.lines = lines(c).map((ln) => ({ account: ln.account, notes: ln.notes, badges: ln.badges }));
-    await closeRow(c, F.fox_b);
-  },
-  // A selected channel gains a row (an auto backup turned off): it stays selected, whole.
-  selection_follows_the_channel: async (c, obs) => {
-    await flip(c, tableRow(c, F.fox_b).querySelector('input[data-ssel]'), true);
-    const base = c.rows.rows.find((r) => r.channel_id === F.fox_b);
-    c.rows.rows.push({ ...base, channel_id: F.fox_c, channel_name: 'Fox 1 Cellar', account_id: 9999,
-      account_name: 'Cellar', recording_enabled: false, test_enabled: false, position: 9, is_best: false });
-    delete c.rows.others[String(base.stream)];
-    await reread(c);
-    obs.count = text(c.d.getElementById('gd-sel-count'));
-    obs.box = tableRow(c, F.fox_b).querySelector('input[data-ssel]').checked;
-    const before = c.calls.length;
-    c.click(c.d.getElementById('gd-bulk-remove'));
-    await c.settle();
-    obs.dialog = c.dialog();
-    await c.confirm();
-    obs.removed = c.calls.slice(before).filter((x) => x.url.endsWith('/members/remove')).map((x) => x.body.channel_ids);
+    await closeRow(c, F.fox_a);
   },
 });
 result.fold_filter = await run('fold', {
@@ -391,7 +372,7 @@ result.fold_phone = await run('fold', {
     obs.count = text(c.d.getElementById('gd-chan-count'));
     obs.sort_btn = text(c.d.getElementById('gd-sort-btn'));
     obs.select_chip = text(c.d.getElementById('gd-chip-select'));
-    const fox = tableRow(c, F.fox_b);
+    const fox = tableRow(c, F.fox_a);
     obs.fox = { chips: Array.from(fox.querySelectorAll('td.pc-chips .badge')).map(text),
       line: text(fox.querySelector('.gd-c-name .row-sub.pc-only')),
       more: text(fox.querySelector('.gd-acct-more')), sub: text(fox.querySelector('.gd-name-sub')) };
