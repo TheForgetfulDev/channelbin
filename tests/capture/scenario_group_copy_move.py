@@ -7,8 +7,9 @@ holds two channels of the first account and nothing of the second. The connectio
 group's best member closes, and its host then refuses the first account's login (401) while
 the same stream goes on playing for the second account on the other host. A refusal is the
 account's trouble, never the stream's, so the group does not move to its other member, a
-different channel: it takes the second account's row of the same stream, which is not a
-member, and the file is one channel from start to finish.
+different channel: it takes the second account's row of the same stream, which is the same
+member carried by another account (a member is a provider channel, dev/changelog/2032), and
+the file is one channel from start to finish.
 
 A characterization of the move, not a guard for one past defect.
 """
@@ -104,8 +105,9 @@ class GroupCopyMoveScenario(CaptureCase):
         extra = json.loads(move.extra_data)
         self.assertTrue(extra.get('stream_copy'), move.detail)
         self.assertEqual(extra['scope'], SCOPE_ACCOUNT, move.detail)
-        self.assertIs(extra['to_member'], False, move.detail)
-        self.assertIn('not a member of the group but is the same provider stream', move.detail)
+        self.assertIs(extra['to_member'], True, move.detail)
+        self.assertIn("That is the account's trouble, not the stream's", move.detail)
+        self.assertNotIn('not a channel of the group', move.detail)
         # The member is scored for its account alone, and the copy takes nothing from it.
         db.session.remove()
         [obs] = ChannelEvent.query.filter_by(
