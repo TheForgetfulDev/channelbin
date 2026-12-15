@@ -44,6 +44,7 @@ from app.database import (  # noqa: E402
 )
 from app.tz_utils import local_input_value  # noqa: E402
 from tests.support.clock import tomorrow_local_noon  # noqa: E402
+from tests.support.seed import stream_of as _stream_of  # noqa: E402
 
 
 def _events(recording_id, event_type):
@@ -336,7 +337,7 @@ class FailoverTests(_LiveCase):
         slot refusal and end the move with a member still available."""
         third_acct = seed.make_account(name='Third Account', max_connections=1)
         third = seed.make_channel(third_acct, name='Third Feed', health_score=40)
-        db.session.add(ChannelGroupMember(group_id=self.group_id, channel_id=third.id,
+        db.session.add(ChannelGroupMember(group_id=self.group_id, provider_channel_id=_stream_of(third),
                                           position=2, recording_enabled=True,
                                           test_enabled=True))
         db.session.commit()

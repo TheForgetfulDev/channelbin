@@ -532,6 +532,15 @@ GROUP_GUIDE_LISTINGS_SET        = 'GROUP_GUIDE_LISTINGS_SET'
 # old membership went and its switches were carried by set_participation). Position and both
 # switches are the member row's and do not move on a swap, so nothing else is written for them.
 GROUP_MEMBER_REPLACED           = 'GROUP_MEMBER_REPLACED'
+# Two or more of a group's members became one because they are one provider channel: the
+# rows of one stream a group held before a member was the stream itself, or two channels a
+# provider join made one (app/channel_groups.py::merge_members, dev/changelog/2032).
+# extra_data names the rows that met, the switches each held and what the member holds now.
+GROUP_MEMBERS_MERGED            = 'GROUP_MEMBERS_MERGED'
+# A person turned one account off, or back on, for one channel of the group
+# (ChannelGroupMemberAccountOff, written only by app/channel_groups.py::set_account_off).
+# extra_data names the account and the new state.
+GROUP_MEMBER_ACCOUNT_SWITCH     = 'GROUP_MEMBER_ACCOUNT_SWITCH'
 # The group's default recording profile was set, changed or cleared
 # (ChannelGroup.default_profile_id, written only by
 # app/channel_groups.py::set_default_profile). extra_data names the new and previous
@@ -702,6 +711,8 @@ EVENT_LABELS = {
     GROUP_GUIDE_BROKEN: 'In the guide with nothing to record',
     GROUP_GUIDE_LISTINGS_SET: 'Guide listings changed',
     GROUP_MEMBER_REPLACED: 'Channel replaced',
+    GROUP_MEMBERS_MERGED: 'Copies became one channel',
+    GROUP_MEMBER_ACCOUNT_SWITCH: 'Account switched for a channel',
     GROUP_DEFAULT_PROFILE_SET: 'Default profile changed',
     GROUP_EXAMPLE_KEPT: 'No longer an example',
     OUTPUT_FEED_SWITCHED: 'IPTV output switch changed',
@@ -3009,13 +3020,16 @@ class Channel(db.Model):
     epg_source_override_id = db.Column(db.Integer, db.ForeignKey('epg_sources.id'))
 
     default_profile =db.relationship('RecordingProfile', foreign_keys=[default_profile_id], lazy='joined')
-    # All group memberships. Membership has no bearing on this channel's own guide row:
-    # in_guide means "this channel is a guide row" and nothing else, and a member may hold
-    # one alongside its group's (dev/changelog/751). The membership row's .group
-    # eager-loads (joined) so iterating a channel's memberships is one query.
-    group_memberships = db.relationship('ChannelGroupMember',
-                                        backref=db.backref('channel', lazy='joined'),
-                                        lazy=True, cascade='all, delete-orphan')
+    # The memberships of this row's provider channel, read-only: a member is the stream, so
+    # every carrier of it answers with the same rows (dev/changelog/2032). Membership has no
+    # bearing on this channel's own guide row: in_guide means "this channel is a guide row"
+    # and nothing else (dev/changelog/751). The membership row's .group eager-loads (joined)
+    # so iterating a channel's memberships is one query. Deleting a row deletes no member:
+    # channel_groups.drop_members_without_carrier() is the delete paths' own step.
+    group_memberships = db.relationship(
+        'ChannelGroupMember',
+        primaryjoin='Channel.provider_channel_id == foreign(ChannelGroupMember.provider_channel_id)',
+        viewonly=True, lazy=True)
     epg_entries = db.relationship('EPGEntry', backref='channel', lazy=True,
                                   cascade='all, delete-orphan')
     tests       = db.relationship('ChannelTest', backref='channel', lazy=True,
@@ -3119,17 +3133,28 @@ class Channel(db.Model):
 
 
 class ChannelGroupMember(db.Model):
-    """Many-to-many group membership (DESIGN-groups-unification.md): a channel may
-    belong to any number of groups, no cap. Per-member state lives here, not on the
-    channel - one feed can record in group A and not in group B."""
+    """Group membership (DESIGN-groups-unification.md): a provider channel may belong to
+    any number of groups, no cap. Per-member state lives here, not on the channel - one
+    stream can record in group A and not in group B.
+
+    **A member is a provider channel, not one account's row of it** (`provider_channel_id`,
+    DESIGN-provider-lineups.md 3.2, dev/changelog/2032). Every account's row of the stream
+    is a way to reach it, chosen where a member is CHOSEN
+    (channel_groups.stream_candidates()). `channel` is the row the member shows as: its
+    provider channel's lead carrier, None while no account carries the stream. It is read
+    only; nothing may test membership with it (channel_groups.is_member() does that).
+
+    `channel_id` is that row's id, a read-only SQL expression (below the class).
+
+    `provider_channel_id` is NULL only between migration 177 and its backfill
+    (channel_groups.backfill_member_channels()); such a row is a member of nothing yet."""
     __tablename__ = 'channel_group_members'
 
     id         = db.Column(db.Integer, primary_key=True)
-    # No index=True: uq_group_member below is (group_id, channel_id), which answers a
-    # group_id seek itself - see RedundantPrefixIndexTests.
+    # No index=True: uq_group_member below is (group_id, provider_channel_id), which
+    # answers a group_id seek itself - see RedundantPrefixIndexTests.
     group_id   = db.Column(db.Integer, db.ForeignKey('channel_groups.id'), nullable=False)
-    channel_id = db.Column(db.Integer, db.ForeignKey('channels.id'),
-                           nullable=False, index=True)
+    provider_channel_id = db.Column(db.Integer, index=True)
     # Order within the group. Ranking for selection is by effective score, not by this.
     position   = db.Column(db.Integer, nullable=False, default=0)
     # ── The two participation columns (DESIGN-channel-groups-model.md 4.2) ──
@@ -3158,7 +3183,67 @@ class ChannelGroupMember(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     __table_args__ = (
-        db.UniqueConstraint('group_id', 'channel_id', name='uq_group_member'),
+        db.UniqueConstraint('group_id', 'provider_channel_id', name='uq_group_member'),
+    )
+
+    # Joined, so iterating a group's memberships is one query, not one per member.
+    channel = db.relationship(
+        'Channel', secondary=ProviderChannel.__table__,
+        primaryjoin=lambda: ChannelGroupMember.provider_channel_id == ProviderChannel.id,
+        secondaryjoin=lambda: ProviderChannel.lead_channel_id == Channel.id,
+        viewonly=True, uselist=False, lazy='joined')
+    # The accounts this group does not reach the channel through, a person's answers.
+    account_offs = db.relationship(
+        'ChannelGroupMemberAccountOff', backref='member', lazy='selectin',
+        primaryjoin='ChannelGroupMember.id == foreign(ChannelGroupMemberAccountOff.member_id)',
+        cascade='all, delete-orphan')
+
+    def __init__(self, **kw):
+        # `channel_id` and `channel` are read-only views of the provider channel's lead
+        # carrier; SQLAlchemy would accept either here and store nothing.
+        for name in ('channel_id', 'channel'):
+            if name in kw:
+                raise TypeError(f'ChannelGroupMember takes provider_channel_id, not {name}: '
+                                'channel_groups.new_members() resolves a channel row')
+        super().__init__(**kw)
+
+    @property
+    def off_account_ids(self) -> frozenset:
+        return frozenset(o.account_id for o in self.account_offs)
+
+
+# The id of the row a member shows as (`channel`): its provider channel's lead carrier, NULL
+# while no account carries the stream. A read-only SQL expression, so a query may select it
+# or join a member to that row through it. It is NOT how membership is asked: "is this row
+# in a group" compares `provider_channel_id`, which is indexed and true of every carrier
+# (channel_groups.is_member(), duplicate_streams.in_any_group_expr()).
+ChannelGroupMember.channel_id = db.column_property(
+    db.select(ProviderChannel.lead_channel_id)
+    .where(ProviderChannel.id == ChannelGroupMember.provider_channel_id)
+    .correlate_except(ProviderChannel).scalar_subquery())
+
+
+class ChannelGroupMemberAccountOff(db.Model):
+    """A person's answer that a group does not reach one of its channels through one
+    account: the Recording switch of that account's line on the group page, turned off
+    (dev/changelog/2032). Read where a member is CHOSEN
+    (recording_copies.group_allows(), channel_groups.stream_candidates()); it never moves
+    the member's own switches.
+
+    Written only by channel_groups.set_account_off(), from the explicit user action
+    (participation-switch rule). Deleted with its member, and with its account
+    (channel_groups.forget_account())."""
+    __tablename__ = 'channel_group_member_account_offs'
+
+    id         = db.Column(db.Integer, primary_key=True)
+    # No index=True: uq_group_member_account_off leads with it. No foreign key: migration
+    # 177 renames the members table aside, and SQLite would repoint the key at the old one.
+    member_id  = db.Column(db.Integer, nullable=False)
+    account_id = db.Column(db.Integer, nullable=False, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint('member_id', 'account_id', name='uq_group_member_account_off'),
     )
 
 

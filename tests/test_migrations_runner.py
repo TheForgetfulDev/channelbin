@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.seed import stream_of as _stream_of  # noqa: E402
 from app import db  # noqa: E402
 from app import migrations as M  # noqa: E402
 
@@ -466,7 +467,7 @@ class GroupKindSchemaTests(unittest.TestCase):
         self.assertEqual('highest_score', grp.format_strategy)
         self.assertFalse(grp.is_system)
         self.assertIsNotNone(grp.check, 'every group carries its one check (changelog 1077)')
-        m = ChannelGroupMember(group_id=grp.id, channel_id=ch.id, position=0)
+        m = ChannelGroupMember(group_id=grp.id, provider_channel_id=_stream_of(ch), position=0)
         db.session.add(m)
         db.session.commit()
         self.assertFalse(m.recording_enabled, 'a new member records nothing until a human says so')
@@ -481,9 +482,9 @@ class GroupKindSchemaTests(unittest.TestCase):
         ch = make_channel(acct)
         grp = make_group(members=())
         db.session.commit()
-        db.session.add(ChannelGroupMember(group_id=grp.id, channel_id=ch.id))
+        db.session.add(ChannelGroupMember(group_id=grp.id, provider_channel_id=_stream_of(ch)))
         db.session.commit()
-        db.session.add(ChannelGroupMember(group_id=grp.id, channel_id=ch.id))
+        db.session.add(ChannelGroupMember(group_id=grp.id, provider_channel_id=_stream_of(ch)))
         with self.assertRaises(IntegrityError):
             db.session.commit()
         db.session.rollback()
@@ -496,7 +497,7 @@ class GroupKindSchemaTests(unittest.TestCase):
         ch = make_channel(acct)
         grp = make_group(members=())
         db.session.commit()
-        db.session.add(ChannelGroupMember(group_id=grp.id, channel_id=ch.id))
+        db.session.add(ChannelGroupMember(group_id=grp.id, provider_channel_id=_stream_of(ch)))
         db.session.commit()
         db.session.delete(grp)
         db.session.commit()

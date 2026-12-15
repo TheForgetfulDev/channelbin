@@ -31,6 +31,7 @@ from app.database import (  # noqa: E402
     CHANNEL_ADDED_TO_GUIDE, CHANNEL_REMOVED_FROM_GUIDE,
 )
 from app import channel_successors as successors  # noqa: E402
+from app import channel_groups  # noqa: E402
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 
@@ -127,9 +128,12 @@ class RepointTransferTests(unittest.TestCase):
         transfer(missing, survivor, self.cfg)
         db.session.commit()
 
-        self.assertEqual(ChannelGroupMember.query.filter_by(channel_id=missing.id).count(), 0)
-        member = ChannelGroupMember.query.filter_by(group_id=group.id, channel_id=survivor.id).first()
-        self.assertIsNotNone(member)
+        # The pair is one stream, and a group's member is the stream (dev/changelog/2032):
+        # the group already holds the survivor, so nothing moves and it is still one member.
+        db.session.expire_all()
+        group = db.session.get(type(group), group.id)
+        self.assertTrue(channel_groups.is_member(group, survivor))
+        self.assertEqual(ChannelGroupMember.query.filter_by(group_id=group.id).count(), 1)
 
     def test_group_membership_skipped_when_survivor_already_a_member(self):
         """No silent partial transfer: if the survivor is already in the SAME group, the
@@ -158,8 +162,11 @@ class RepointTransferTests(unittest.TestCase):
         transfer(missing, survivor, self.cfg)
         db.session.commit()
 
-        self.assertTrue(ChannelGroupMember.query.filter_by(group_id=fg.id, channel_id=survivor.id).first())
-        self.assertTrue(ChannelGroupMember.query.filter_by(group_id=cg.id, channel_id=survivor.id).first())
+        db.session.expire_all()
+        for grp in (fg, cg):
+            grp = db.session.get(type(grp), grp.id)
+            self.assertTrue(channel_groups.is_member(grp, survivor))
+            self.assertEqual(len(grp.memberships), 1)
 
     def test_scheduled_recording_repointed_with_event(self):
         missing, survivor = self._pair()

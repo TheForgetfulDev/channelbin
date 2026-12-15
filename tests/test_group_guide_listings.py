@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.seed import stream_of as _stream_of  # noqa: E402
 from app import db  # noqa: E402
 from app.channel_groups import fill_listings  # noqa: E402
 from app.database import (ChannelGroup, ChannelGroupEvent, ChannelGroupMember,  # noqa: E402
@@ -215,7 +216,7 @@ class GuideListingsRouteTests(_GroupFixture):
 
     def test_removing_another_member_leaves_the_pin_alone(self):
         third = seed.make_channel(self.acc, stream_id=3, name='Third')
-        db.session.add(ChannelGroupMember(group_id=self.gid, channel_id=third.id, position=2,
+        db.session.add(ChannelGroupMember(group_id=self.gid, provider_channel_id=_stream_of(third), position=2,
                                           recording_enabled=True, test_enabled=True))
         db.session.commit()
         self._pin(self.long.id)

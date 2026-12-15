@@ -280,6 +280,11 @@ def create_app(config_overrides=None, start_scheduler=True):
         # reads the same cfg (dev/changelog/2029).
         from . import provider_channels
         provider_channels.backfill(cfg)
+        # Migration 177's: a member's provider channel exists only after the backfill above,
+        # and members that are one stream are folded with a group event each
+        # (dev/changelog/2032).
+        from . import channel_groups
+        channel_groups.backfill_member_channels()
         # Migration 98's: a default hide rule hides nothing until the one writer of
         # Channel.hidden runs, which is ORM code (dev/changelog/1276).
         from . import channel_hiding

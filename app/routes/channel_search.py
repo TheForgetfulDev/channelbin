@@ -734,7 +734,8 @@ def airing_record_context_api(epg_id):
     # ever carries ONE group_id, so there is no ambiguity in what a match means once found.
     groups = (ChannelGroup.query
               .join(ChannelGroupMember, ChannelGroupMember.group_id == ChannelGroup.id)
-              .filter(ChannelGroupMember.channel_id == ch.id).all())
+              .filter(ChannelGroupMember.provider_channel_id == ch.provider_channel_id,
+                      ChannelGroupMember.provider_channel_id.isnot(None)).all())
     candidates = []
     for group in groups:
         candidates += candidate_recs(indexes, ch, stream_url, group)

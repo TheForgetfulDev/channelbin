@@ -30,7 +30,8 @@ from ..database import (
     FAILURE_ALL_SEGMENTS_PLACEHOLDER,
     CANCEL_DURING_ANALYSIS, CANCEL_DURING_CONVERSION,
 )
-from ..channel_groups import (pick_best_member, recording_members,
+from ..channel_groups import (is_member, members_by_channel_id, pick_best_member,
+                              recording_members,
                               format_eligible_members, recording_formats,
                               format_label, effective_score, DEFAULT_FAILING_STREAK_THRESHOLD)
 from ..health_score import dismiss_recording_failing_alerts, evaluate_and_alert_recording
@@ -799,7 +800,7 @@ def _resolve_group_member(group, channel_id, start_utc, stop_utc, streak_thresho
     committed |= {ch.id for ch in active if ch.account_id in blocked}
 
     supplied_is_member = (channel_id is not None
-                          and channel_id in {m.channel_id for m in group.memberships})
+                          and channel_id in members_by_channel_id(group, [channel_id]))
     active_ids = {ch.id for ch in active}
     if supplied_is_member and channel_id in active_ids and channel_id not in committed:
         return channel_id, None
@@ -3538,7 +3539,7 @@ def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True):
         if group_id is not None:
             group = groups.get(group_id)
             if (group is None or group.is_system
-                    or ch.id not in {m.channel_id for m in group.memberships}):
+                    or not is_member(group, ch)):
                 plan['reason'] = 'This showing is not on a member of that channel group.'
                 continue
             plan['group_name'] = group.name

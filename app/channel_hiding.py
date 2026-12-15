@@ -878,7 +878,11 @@ def channels_in_any_group(channel_ids) -> set:
     ids = sorted({int(cid) for cid in channel_ids})
     if not ids:
         return set()
+    # Any account's row of a member's stream: the answer duplicate_streams.
+    # in_any_group_expr() gives in SQL.
     rows = db.session.execute(
-        select(ChannelGroupMember.channel_id)
-        .where(ChannelGroupMember.channel_id.in_(ids)).distinct()).all()
+        select(Channel.id).where(
+            Channel.id.in_(ids),
+            Channel.provider_channel_id.in_(select(ChannelGroupMember.provider_channel_id))
+        )).all()
     return {row[0] for row in rows}

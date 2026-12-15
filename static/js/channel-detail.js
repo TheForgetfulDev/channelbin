@@ -565,6 +565,13 @@
           return;
         }
         close();
+        // The group held this channel through another account's row: nothing joined, so
+        // there is nothing a reload would show.
+        if (data && Array.isArray(data.added) && !data.added.length
+            && (data.already || []).length) {
+          showToast(`"${data.group_name}" already has this channel, through another IPTV account's copy of it. Nothing was added.`);
+          return;
+        }
         location.reload();
       }).catch(e => showToast(e.message || 'Could not add the channel.', { type: 'error' }));
     }

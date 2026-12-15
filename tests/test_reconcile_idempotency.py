@@ -28,6 +28,7 @@ from app.database import (  # noqa: E402
     GROUP_FORMAT_HIGHEST_SCORE,
 )
 from tests.support import make_test_app  # noqa: E402
+from tests.support.seed import stream_of as _stream_of  # noqa: E402
 
 HD = ('1920x1080', 60)
 SD = ('1280x720', 30)
@@ -65,9 +66,9 @@ class ReconcileIdempotencyTests(unittest.TestCase):
             # recording_enabled: the format reference is derived from the members the
             # group would actually record from, so a group with none has no reference
             # and nothing to be an outlier of.
-            ChannelGroupMember(group_id=self.group.id, channel_id=self.ref_ch.id,
+            ChannelGroupMember(group_id=self.group.id, provider_channel_id=_stream_of(self.ref_ch),
                                position=0, recording_enabled=True),
-            ChannelGroupMember(group_id=self.group.id, channel_id=self.outlier.id,
+            ChannelGroupMember(group_id=self.group.id, provider_channel_id=_stream_of(self.outlier),
                                position=1, recording_enabled=True),
         ])
         db.session.commit()
@@ -175,11 +176,11 @@ class CrossGroupStateTests(unittest.TestCase):
         db.session.add_all([self.a, self.b])
         db.session.flush()
         db.session.add_all([
-            ChannelGroupMember(group_id=self.a.id, channel_id=self.ref_ch.id,
+            ChannelGroupMember(group_id=self.a.id, provider_channel_id=_stream_of(self.ref_ch),
                                position=0, recording_enabled=True),
-            ChannelGroupMember(group_id=self.a.id, channel_id=self.shared.id,
+            ChannelGroupMember(group_id=self.a.id, provider_channel_id=_stream_of(self.shared),
                                position=1, recording_enabled=True),
-            ChannelGroupMember(group_id=self.b.id, channel_id=self.shared.id,
+            ChannelGroupMember(group_id=self.b.id, provider_channel_id=_stream_of(self.shared),
                                position=0, recording_enabled=True),
         ])
         db.session.commit()
@@ -251,9 +252,9 @@ class FormatWarningGateTests(unittest.TestCase):
         db.session.add(self.group)
         db.session.flush()
         db.session.add_all([
-            ChannelGroupMember(group_id=self.group.id, channel_id=self.ref_ch.id,
+            ChannelGroupMember(group_id=self.group.id, provider_channel_id=_stream_of(self.ref_ch),
                                position=0, recording_enabled=False),
-            ChannelGroupMember(group_id=self.group.id, channel_id=self.outlier.id,
+            ChannelGroupMember(group_id=self.group.id, provider_channel_id=_stream_of(self.outlier),
                                position=1, recording_enabled=False),
         ])
         db.session.commit()

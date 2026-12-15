@@ -1334,8 +1334,9 @@ def _settle_group_formats(app, tested_channel_ids):
     if not tested_channel_ids:
         return
     with app.app_context():
+        from . import db
         from .config import load_config
-        from .database import ChannelGroupMember
+        from .database import Channel, ChannelGroupMember
         from .channel_groups import (apply_format_strategy, evaluate_and_reconcile_group,
                                      DEFAULT_FAILING_STREAK_THRESHOLD, bitrate_window_days)
         try:
@@ -1352,8 +1353,10 @@ def _settle_group_formats(app, tested_channel_ids):
                 measured.update(rows)
             groups = set()
             for start in range(0, len(measured), 900):
+                streams = db.session.query(Channel.provider_channel_id).filter(
+                    Channel.id.in_(sorted(measured)[start:start + 900]))
                 groups.update(m.group for m in ChannelGroupMember.query.filter(
-                    ChannelGroupMember.channel_id.in_(sorted(measured)[start:start + 900])).all()
+                    ChannelGroupMember.provider_channel_id.in_(streams)).all()
                     if m.group is not None)
         except Exception:
             log.exception('format strategy: could not resolve the groups for this run')
@@ -3223,8 +3226,9 @@ def _recheck_group_format(app, channel_id: int):
             from .database import ChannelGroupMember
             from .test_lookup import stream_rows
             rows = stream_rows([channel_id]).get(channel_id, [channel_id])
+            streams = db.session.query(Channel.provider_channel_id).filter(Channel.id.in_(rows))
             groups = {m.group for m in ChannelGroupMember.query.filter(
-                ChannelGroupMember.channel_id.in_(rows)).all() if m.group is not None}
+                ChannelGroupMember.provider_channel_id.in_(streams)).all() if m.group is not None}
             for group in sorted(groups, key=lambda g: g.id):
                 evaluate_and_reconcile_group(group, streak_threshold)
         except Exception:

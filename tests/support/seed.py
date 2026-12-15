@@ -83,6 +83,35 @@ def make_channel(account, stream_id=None, name='Test Channel', in_guide=False, *
     return ch
 
 
+def stream_of(ch):
+    """`ch`'s provider channel id, made on the spot for a fixture row the fold's recompute
+    never reached: a stream of this one row, as the recompute would store a row that shares
+    its key with nobody. What a group member names (dev/changelog/2032). Flushes."""
+    from app.database import ProviderChannel
+    # Asked of the table: the fold's recompute writes the column in SQL, so a row loaded
+    # before it ran still reads None here.
+    stored = db.session.query(Channel.provider_channel_id).filter(Channel.id == ch.id).scalar()
+    if stored != ch.provider_channel_id:
+        db.session.expire(ch, ['provider_channel_id', 'duplicate_cluster_id',
+                               'is_duplicate_loser'])
+    if stored is None:
+        pc = ProviderChannel(key_kind='url', lead_channel_id=ch.id, carried=True,
+                             first_seen_at=_UTC_NOW())
+        db.session.add(pc)
+        db.session.flush()
+        ch.provider_channel_id = pc.id
+        db.session.flush()
+    return ch.provider_channel_id
+
+
+def make_member(group, ch, **kw):
+    """One ChannelGroupMember of `group` for `ch`'s provider channel (stream_of()). Added,
+    not flushed."""
+    member = ChannelGroupMember(group_id=group.id, provider_channel_id=stream_of(ch), **kw)
+    db.session.add(member)
+    return member
+
+
 def one_stream(*channels, cluster=None):
     """Stamp these channel rows as one provider stream, the way the duplicate fold's
     recompute stores it: one `duplicate_cluster_id` (the first row's id, or `cluster`) and
@@ -103,10 +132,31 @@ def one_stream(*channels, cluster=None):
         db.session.add(pc)
         db.session.flush()
         pc_id = pc.id
+    absorbed = {ch.provider_channel_id for ch in channels
+                if ch.provider_channel_id not in (None, pc_id)}
     for ch in channels:
         ch.duplicate_cluster_id = cluster
         ch.provider_channel_id = pc_id
     db.session.flush()
+    if absorbed:
+        # Rows that already stood for a stream of their own (stream_of(), a group built
+        # first): what named those streams names this one, a group that held two of them
+        # holds it once, and a switch on for either stays on.
+        for member in ChannelGroupMember.query.filter(
+                ChannelGroupMember.provider_channel_id.in_(absorbed)).all():
+            kept = ChannelGroupMember.query.filter_by(
+                group_id=member.group_id, provider_channel_id=pc_id).first()
+            if kept is None:
+                member.provider_channel_id = pc_id
+            else:
+                kept.recording_enabled = kept.recording_enabled or member.recording_enabled
+                kept.test_enabled = kept.test_enabled or member.test_enabled
+                db.session.delete(member)
+            db.session.flush()
+        ProviderChannel.query.filter(ProviderChannel.id.in_(absorbed)).delete(
+            synchronize_session=False)
+        db.session.flush()
+        db.session.expire_all()
     return pc_id
 
 
@@ -123,6 +173,10 @@ def make_group(name='Test Group', members=(), in_guide=True, disabled=None,
     `disabled` is an iterable of channel ids whose Recording switch starts off;
     `test_disabled` the same for the Health check switch.
 
+    A member is a provider channel (stream_of()). Two of `members` that are one stream
+    make one member, as an upgrade folds them: a switch on for either is on, and a row
+    with Recording off beside one with it on has its account turned off for the channel.
+
     Every group carries exactly one OnDemandTestJob (`grp.check`), minted here the way
     `channel_groups.build_group_with_members()` mints it - QUEUED, no schedule - because
     the unique index on `on_demand_test_jobs.group_id` makes a second one impossible and
@@ -137,11 +191,29 @@ def make_group(name='Test Group', members=(), in_guide=True, disabled=None,
     db.session.flush()
     disabled = set(disabled or ())
     test_disabled = set(test_disabled or ())
+    from app.database import ChannelGroupMemberAccountOff
+    by_stream = {}
     for pos, ch in enumerate(members):
-        db.session.add(ChannelGroupMember(
-            group_id=grp.id, channel_id=ch.id, position=pos,
-            recording_enabled=recording and ch.id not in disabled,
-            test_enabled=ch.id not in test_disabled))
+        rec = recording and ch.id not in disabled
+        held = by_stream.get(stream_of(ch))
+        if held is None:
+            member = ChannelGroupMember(
+                group_id=grp.id, provider_channel_id=stream_of(ch), position=pos,
+                recording_enabled=rec, test_enabled=ch.id not in test_disabled)
+            db.session.add(member)
+            by_stream[stream_of(ch)] = (member, [(ch, rec)])
+            continue
+        member, rows = held
+        rows.append((ch, rec))
+        member.recording_enabled = member.recording_enabled or rec
+        member.test_enabled = member.test_enabled or ch.id not in test_disabled
+    db.session.flush()
+    for member, rows in by_stream.values():
+        on = {ch.account_id for ch, rec in rows if rec}
+        for account_id in sorted({ch.account_id for ch, rec in rows if not rec} - on):
+            if member.recording_enabled:
+                db.session.add(ChannelGroupMemberAccountOff(
+                    member_id=member.id, account_id=account_id))
     job_kw = {'name': job_name or f'{name} - health check', 'status': 'QUEUED'}
     job_kw.update(job)
     db.session.add(OnDemandTestJob(group_id=grp.id, **job_kw))

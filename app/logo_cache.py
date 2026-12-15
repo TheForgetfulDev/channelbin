@@ -117,9 +117,11 @@ def serve_logo(channel: Channel, cfg: dict, who: str):
 def _eligible_channel_ids_query():
     """Channels that qualify for logo caching: in the TV Guide, or a member of any
     channel group."""
-    member_ids = db.session.query(ChannelGroupMember.channel_id).distinct()
+    # Every account's row of a member's stream: a group may play any of them.
+    member_streams = db.session.query(ChannelGroupMember.provider_channel_id).filter(
+        ChannelGroupMember.provider_channel_id.isnot(None)).distinct()
     return Channel.query.filter(
-        db.or_(Channel.in_guide.is_(True), Channel.id.in_(member_ids)))  # guide-flag-read-ok: own row OR any membership, wider than guide scope on purpose
+        db.or_(Channel.in_guide.is_(True), Channel.provider_channel_id.in_(member_streams)))  # guide-flag-read-ok: own row OR any membership, wider than guide scope on purpose
 
 
 def _channels_needing_fetch(limit: int):

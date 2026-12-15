@@ -1804,6 +1804,24 @@ def _do_sync(account_id: int, stop_event: threading.Event, use_dump: bool = Fals
 
         _mark_success_and_commit()
 
+        # A row this sync did not list is "unlisted" only now that the sync is stamped, and
+        # the fold keeps a listed copy over an unlisted one (duplicate_streams.unlisted_expr()).
+        # Re-ranked here, so a stream the provider re-listed under a new row shows as that
+        # row at once, for a channel group's member first (dev/changelog/2032).
+        @retry_on_locked()
+        def _rerank_unlisted_and_commit():
+            bound = last_sync_bounds([account_id]).get(account_id)
+            if bound is None:
+                return 0
+            ids = [cid for (cid,) in db.session.query(Channel.id).filter(
+                Channel.account_id == account_id, Channel.duplicate_cluster_id.isnot(None),
+                Channel.last_seen_at < bound)]
+            moved = sum(duplicate_streams.rerank(chunk) for chunk in chunked(ids, 900))
+            db.session.commit()
+            return moved
+
+        _rerank_unlisted_and_commit()
+
         # The WAL size rides along because a sync is the other operation that can plausibly
         # grow dvr.db-wal by gigabytes - one mass DELETE of this account's future EPG rows
         # followed by ~200 insert batches, and any reader holding a snapshot across that run

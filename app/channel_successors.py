@@ -28,8 +28,8 @@ from datetime import datetime
 from . import db
 from .accounts import (channel_unlisted, last_sync_bounds, missing_channels_query,
                        normalize_url, unlisted_channel_expr)
-from .channel_groups import (PARTICIPATION_FIELDS, set_guide_listings_member,
-                             set_participation, touch_group)
+from .channel_groups import (PARTICIPATION_FIELDS, carry_account_offs,
+                             set_guide_listings_member, set_participation, touch_group)
 from .database import (
     Account, Channel, ChannelEvent, ChannelGroup, ChannelGroupEvent, ChannelGroupMember,
     ChannelHealthExclusion, ChannelReplacement, ChannelTest, Recording, RuleMatch,
@@ -289,31 +289,58 @@ def _recording_enabled_counts(group_ids):
 
 
 def _move_memberships(old, new, result):
-    """Section 8.1: every group the old channel is in. A swap changes the member row's channel
-    in place, so its position and both switches are the member's and are not written; a merge
-    (the new channel is already in the group) removes the old membership and carries each
-    switch that was on for it and off for the new one through set_participation(). Nothing is
-    turned off either way. A merge of two recording-enabled members leaves one where there were
+    """Section 8.1: a group's member moves to the new channel only while the old channel is
+    the row the member shows as. A member is a provider channel: one shown as another
+    account's row of the stream stays where it is, since the stream is still carried, and a
+    new channel that is the same stream moves nothing. A swap changes the member's provider
+    channel in place, so its position, both switches and its account answers are the
+    member's and are not written; a merge (the new channel is already in the group) removes
+    the old membership and carries each switch that was on for it and off for the new one
+    through set_participation(), and its account answers through carry_account_offs().
+    Nothing is turned off either way. A merge of two recording-enabled members leaves one where there were
     two, but it never leaves a group that had one with none, which is the guide invariant -
     asserted, not assumed."""
 
-    memberships = list(old.group_memberships)
+    from .channel_groups import _streams_of
+    new_stream = _streams_of([new.id]).get(new.id)
+    # The fold writes a row's provider channel in SQL: read both rows' again.
+    db.session.expire(new, ['provider_channel_id', 'group_memberships'])
+    db.session.expire(old, ['provider_channel_id', 'group_memberships'])
+    if new_stream is not None and new_stream == old.provider_channel_id:
+        # The same channel under a new row (a provider that renumbered its playlist): the
+        # groups already hold it and nothing moves. Each is named, so its timeline says the
+        # row changed and its scheduled recordings are restamped onto the new one.
+        for m in old.group_memberships:
+            group = m.group
+            db.session.add(ChannelGroupEvent(
+                group_id=group.id, channel_id=new.id, event_type=GROUP_MEMBER_REPLACED,
+                detail=(f'{_who(old)} replaced by {_who(new)}. Both are the same channel, so '
+                        'its place and switches in the group did not change'),
+                extra_data=json.dumps({
+                    'old_channel_id': old.id, 'new_channel_id': new.id, 'merged': False,
+                    'same_channel': True, 'surface': result['surface']})))
+            result['groups'].append({'id': group.id, 'name': group.name, 'merged': False})
+        return
+    memberships = ([m for m in old.group_memberships if m.channel_id == old.id]
+                   if new_stream is not None else [])
     group_ids = {m.group_id for m in memberships}
     before = _recording_enabled_counts(group_ids)
     existing = {m.group_id: m for m in ChannelGroupMember.query.filter(
-        ChannelGroupMember.channel_id == new.id,
+        ChannelGroupMember.provider_channel_id == new_stream,
         ChannelGroupMember.group_id.in_(list(group_ids))).all()} if group_ids else {}
     for m in memberships:
         group = m.group
         touch_group(group)
         kept = existing.get(m.group_id)
         if kept is None:
-            m.channel = new
+            m.provider_channel_id = new_stream  # provider-channel-write-ok: a group member's pointer, not a channel row's
             merged = False
         else:
             for field in PARTICIPATION_FIELDS:
                 if getattr(m, field) and not getattr(kept, field):
                     set_participation(kept, field, True, surface='replace')
+            # An account turned off for the old channel stays off for the one it became.
+            carry_account_offs(kept, [m])
             db.session.delete(m)  # hidden-recompute-ok: replace() recomputes both channels after every move
             merged = True
         detail = f'{_who(old)} replaced by {_who(new)}'

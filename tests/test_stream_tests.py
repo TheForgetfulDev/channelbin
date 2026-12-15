@@ -568,26 +568,16 @@ class RunTests(_Case):
         self.assertEqual(resp.status_code, 200, resp.get_json())
         self.assertEqual(start.call_args.kwargs['subset'], [self.solo.id])
 
-    def test_a_member_whose_health_check_switch_is_off_never_stands_in(self):
-        """The group lists b with its Health check switch off: with a's account full, b's
-        account free and c's full, the run does not test b in a's place."""
-        job = seed.make_test_job(name='Switches', channels=[self.a, self.b], disabled=[self.b.id])
+    def test_a_channel_whose_health_check_switch_is_off_is_tested_through_no_account(self):
+        """The switch is the channel's since dev/changelog/2032, with no per-account half:
+        off, no account's copy of it is tested, in its own place or another's."""
+        job = seed.make_test_job(name='Switches', channels=[self.a, self.solo],
+                                 disabled=[self.a.id])
         db.session.commit()
         self.job_id = job.id
-        self.fill(self.acct_a)
-        self.fill(self.acct_c)
-        self.results = {self.a.id: (None, '')}
+        self.results = {self.solo.id: (None, '')}
         self.run_job()
-        self.assertEqual(self.tested, [self.a.id])
-
-    def test_a_member_whose_switch_is_off_is_never_the_second_test(self):
-        job = seed.make_test_job(name='Switches', channels=[self.a, self.c], disabled=[self.c.id])
-        db.session.commit()
-        self.job_id = job.id
-        self.fill(self.acct_b)
-        self.results = {self.a.id: (TEST_STATUS_FAILED, TIMED_OUT)}
-        self.run_job()
-        self.assertEqual(self.tested, [self.a.id])
+        self.assertEqual(self.tested, [self.solo.id])
 
     def test_the_estimate_counts_streams(self):
         from app import check_owner
@@ -609,24 +599,30 @@ class PageTests(_Case):
         return {r['channel_id']: r for r in resp.get_json()['results']}
 
     def test_a_covered_row_names_the_copy_that_was_tested(self):
-        passed = self.observe(self.a, job_id=self.job.id)
+        # The check's page has one row per channel, the copy it shows as
+        # (dev/changelog/2032); a test through another account's copy is named on it.
+        copies = (self.a, self.b, self.c)
+        shown = next(cid for cid in self._results() if cid in {ch.id for ch in copies})
+        tested = next(ch for ch in copies if ch.id != shown)
+        passed = self.observe(tested, job_id=self.job.id)
         rows = self._results()
-        self.assertIsNone(rows[self.a.id]['covered'])
+        self.assertEqual(sorted(rows), sorted([shown, self.solo.id]))
         self.assertIsNone(rows[self.solo.id]['covered'])
-        for ch in (self.b, self.c):
-            covered = rows[ch.id]['covered']
-            self.assertEqual((covered['kind'], covered['channel_id'], covered['account_name']),
-                             ('covered', self.a.id, 'harbor-one'))
-            self.assertEqual(rows[ch.id]['last_test']['id'], passed.id)
+        covered = rows[shown]['covered']
+        self.assertEqual((covered['kind'], covered['channel_id'], covered['account_name']),
+                         ('covered', tested.id, tested.account.name))
+        self.assertEqual(rows[shown]['last_test']['id'], passed.id)
 
     def test_a_result_that_is_one_accounts_is_named_on_the_rows_it_did_not_reach(self):
-        self.observe(self.a, TEST_STATUS_FAILED, stderr=REFUSED, job_id=self.job.id)
+        # Scored, so the copy the channel shows as stays a's when b's test gives b a score.
+        self.a.health_score = 90.0
+        db.session.commit()
+        shown, tested = self.a.id, self.b
+        self.observe(tested, TEST_STATUS_FAILED, stderr=REFUSED, job_id=self.job.id)
         rows = self._results()
-        self.assertIsNone(rows[self.a.id]['covered'])
-        for ch in (self.b, self.c):
-            self.assertIsNone(rows[ch.id]['last_test'])
-            covered = rows[ch.id]['covered']
-            self.assertEqual((covered['kind'], covered['channel_id']), ('not_shared', self.a.id))
+        self.assertIsNone(rows[shown]['last_test'])
+        covered = rows[shown]['covered']
+        self.assertEqual((covered['kind'], covered['channel_id']), ('not_shared', tested.id))
 
     def test_the_tally_counts_a_stream_once(self):
         from app.routes.channel_tests import get_job_result_counts

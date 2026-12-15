@@ -36,7 +36,7 @@ from .database import (
     FAILURE_LAUNCH_FAILED, FAILURE_ACCOUNT_BLOCKED, FAILURE_SWITCHED_OFF,
     CANCEL_DURING_CAPTURE,
 )
-from .channel_groups import (effective_score, is_streaking, pick_best_member,
+from .channel_groups import (effective_score, is_member, is_streaking, pick_best_member,
                              recording_members,
                              format_eligible_members, format_key, format_label,
                              segment_pin_format_key, DEFAULT_FAILING_STREAK_THRESHOLD)
@@ -3092,7 +3092,8 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     single_ids = sorted({s.channel_id for s in showings if s.group_id is None})
     singles = ({c.id: c for c in Channel.query.filter(Channel.id.in_(single_ids))}
                if single_ids else {})
-    latest = (latest_tests_by_channel(sorted({m.channel_id for g in groups.values() for m in g.memberships}))
+    latest = (latest_tests_by_channel(sorted({m.channel_id for g in groups.values() for m in g.memberships
+                                             if m.channel is not None}))
               if groups else {})
     out, seen, from_group, group_passed = [], set(exclude_ids), set(), {}
     for s in showings:
@@ -3381,7 +3382,7 @@ def switch_choices(recording_id: int) -> list:
     state = get_state(recording_id)
     if rec is None or rec.group is None or state is None:
         return []
-    members = recording_members(rec.group.memberships)
+    members = _switchable_rows(rec.group, load_config())
     account_ids = {ch.account_id for ch in members}
     blocked = blocked_account_ids(account_ids)
     standing = connlim.seat_standing(account_ids, 'recording',
@@ -3405,8 +3406,7 @@ def switch_choices(recording_id: int) -> list:
         warn = False
         if ch.id == rec.channel_id:
             ok, why = False, 'Recording from it now.'
-        elif ch.id in state.failed_member_ids and ch.id not in recorded_from and (
-                row_key(ch) in state.dead_stream_keys):
+        elif ch.id not in recorded_from and row_key(ch) in state.dead_stream_keys:
             ok, why = False, ('The same stream failed on another account earlier in this '
                               'recording - not offered again this run.')
         elif ch.id in state.failed_member_ids:
@@ -3448,6 +3448,15 @@ def switch_choices(recording_id: int) -> list:
                     f'one of its pictures, and a TV watching it keeps its big picture.')
         out.append(SwitchChoice(ch, ok, why, warn))
     return out
+
+
+def _switchable_rows(group, cfg) -> list:
+    """Every row a person may switch a running recording of `group` to: the row each
+    recording channel starts from, then its rows on the other accounts the group may use
+    (channel_groups.stream_candidates(), so an account turned off for a channel is not
+    offered). The Switch channel dialog and the manual move read this one list."""
+    from .channel_groups import stream_candidates
+    return list(stream_candidates(group, recording_members(group.memberships), {}, cfg).channels)
 
 
 def block_move_preview(recording_id: int, pending: dict):
@@ -3587,8 +3596,8 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
                 # The stream is down, so this group's other rows of it are skipped with it
                 # for the rest of this pass, never tried one account at a time.
                 state.failed_member_ids |= {
-                    m.channel_id for m in rec.group.memberships
-                    if m.channel is not None and row_key(m.channel) == old_key}
+                    ch.id for ch in recording_members(rec.group.memberships)
+                    if row_key(ch) == old_key}
         from .account_blocks import blocked_account_ids, split_blocked
         from .test_lookup import latest_tests_by_channel
         pin_mismatch = False
@@ -3604,8 +3613,9 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
             # still read, so the event can say what the pick cost, and the pin is read so
             # a format change is named rather than discovered in the file. A feed that
             # already died this run and a blocked account are still refused.
-            members = [ch for ch in recording_members(rec.group.memberships)
-                       if ch.id not in state.failed_member_ids]
+            members = [ch for ch in _switchable_rows(rec.group, cfg)
+                       if ch.id not in state.failed_member_ids
+                       and row_key(ch) not in state.dead_stream_keys]
             members, skipped_blocked = split_blocked(members, blocked_account_ids(None))
             latest_by_channel = latest_tests_by_channel([ch.id for ch in members])
             best = next((ch for ch in members if ch.id == target_channel_id), None)
@@ -3620,8 +3630,7 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
                 target_name = target.name if target is not None else f'channel {target_channel_id}'
                 why = ('the same stream already failed on another account during this '
                        'recording'
-                       if (target is not None and target_channel_id in state.failed_member_ids
-                           and row_key(target) in state.dead_stream_keys
+                       if (target is not None and row_key(target) in state.dead_stream_keys
                            and target_channel_id != (old_channel.id if old_channel else None))
                        else 'its feed already died during this recording'
                        if target_channel_id in state.failed_member_ids else
@@ -4100,9 +4109,10 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     if not recording_copies.enabled(cfg):
         # Said once per recording, and asked of its events: the state that would remember
         # is replaced at every retry.
-        member_ids = ({m.channel_id for m in group.memberships} if group is not None
-                      else frozenset())
-        if (any(c.account_id != old_account_id and c.id not in member_ids
+        # With a group, said only for a row the setting itself keeps out: one the group's
+        # own switches would have let it use.
+        group_would = recording_copies.group_allows(group, {})
+        if (any(c.account_id != old_account_id and group_would(c)
                 for c in usable_copies(old_channel, cfg))
                 and not RecordingEvent.query.filter_by(
                     recording_id=recording_id, event_type=DIAGNOSTICS,
@@ -4140,9 +4150,9 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     new_account = best.account.name if best.account else f'account {best.account_id}'
     where = (f'recording the same stream through account "{new_account}" ("{best.name}", '
              f'score {effective_score(best)})')
-    is_member = group is not None and best.id in {m.channel_id for m in group.memberships}
-    if group is not None and not is_member:
-        where += ', which is not a member of the group but is the same provider stream'
+    to_member = group is not None and is_member(group, best)
+    if group is not None and not to_member:
+        where += ', which is not a channel of the group but is the same provider stream'
     lead = f'Group "{group.name}": ' if group is not None else ''
     if block_move:
         detail = f'{lead}{reason} - {where}'
@@ -4178,7 +4188,7 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
                                    'stream_copy': True, 'scope': scope,
                                    # False = a row the group brought in for one of its
                                    # members; None for a recording outside a group.
-                                   'to_member': is_member if group is not None else None,
+                                   'to_member': to_member if group is not None else None,
                                    'from_channel_id': old_channel.id,
                                    'from_account_id': old_account_id,
                                    'to_channel_id': best.id,
@@ -4252,7 +4262,7 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
         tried.add(rec.channel_id)
     if rec.group is not None:
         # Its own members were the group's to choose, and it chose none of them.
-        tried |= {m.channel_id for m in rec.group.memberships}
+        tried |= {m.channel_id for m in rec.group.memberships if m.channel is not None}
     found = game_failover_channels(rec, frozenset(tried), cfg=cfg)
     if found.event is None:
         return False
@@ -4890,13 +4900,12 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
     allows = recording_copies.group_allows(group, cfg)
     seated = recording_copies.for_start(old, recording_id, cfg)
     copies = [c for c in seated if allows(c)]
-    member_ids = ({m.channel_id for m in group.memberships} if group is not None
-                  else frozenset())
     if seated and not copies:
-        # Rows exist and none is this group's to use: the setting when one of them is not
-        # a member, else the person's own Recording switches, which need no saying.
+        # Rows exist and none is this group's to use: the setting when it alone keeps one
+        # out, else the person's own switches, which need no saying.
+        group_would = recording_copies.group_allows(group, {})
         turned_off = (not recording_copies.enabled(cfg)
-                      and any(c.id not in member_ids for c in seated))
+                      and any(group_would(c) for c in seated))
         return StartMove(note=recording_copies.NOTE_TURNED_OFF if turned_off else None)
     old_id, old_name = old.id, old.name
     old_account = old.account.name if old.account else f'account {account_id}'
@@ -4908,16 +4917,16 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
         detail = (f'Recording the same stream through account "{new_account}" ("{ch.name}") '
                   f'instead of "{old_name}" on "{old_account}": {why}. Both are the same '
                   f'provider stream, so what is recorded does not change.')
-        to_member = ch.id in member_ids if group is not None else None
+        to_member = is_member(group, ch) if group is not None else None
         if to_member is False:
-            detail += f' "{ch.name}" is not a member of the group "{group.name}".'
+            detail += f' "{ch.name}" is not a channel of the group "{group.name}".'
         return _write_start_move(
             recording_id, old_id, ch, normalize_url(ch.stream_url, ch.account, cfg),
             RECORDING_MOVED_TO_COPY, detail,
             {'from_channel_id': old_id, 'from_account_id': account_id,
              'to_channel_id': ch.id, 'to_account_id': ch.account_id,
              'stream_key': row_key(old), 'why': why,
-             # False = a row the group brought in; None for a recording outside a group.
+             # False = a row of no member of the group; None for a recording outside one.
              'to_member': to_member},
             statuses=statuses)
     return StartMove(note=NOTE_NO_COPY_FREE)

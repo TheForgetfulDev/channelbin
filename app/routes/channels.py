@@ -23,7 +23,8 @@ from ..accounts import (
     NORM_DISABLED, resolve_normalization_mode, url_is_normalizable,
     missing_channels_query, next_sync_map,
 )
-from ..channel_groups import (clear_guide_listings_pins_on, group_channel_ids,
+from ..channel_groups import (clear_guide_listings_pins_on, drop_members_without_carrier,
+                              group_channel_ids,
                               report_orphaned_guide_groups)
 from .. import (admission, channel_avoids, channel_hiding, duplicate_streams, history_filter,
                long_jobs, pip_channels, provider_channels)
@@ -242,6 +243,9 @@ def _missing_delete_candidates(account_id, cfg, group_id=None, channel_ids=None)
         return [], [], []
 
     candidate_ids = [ch.id for ch in candidates]
+    # Only the row a member shows as is held back: another account's row of a grouped
+    # stream may be deleted, and the member stays on the rows that remain
+    # (drop_members_without_carrier()).
     grouped_ids_q = (
         db.session.query(ChannelGroupMember.channel_id)
         .filter(ChannelGroupMember.channel_id.in_(candidate_ids))
@@ -1591,9 +1595,20 @@ def missing_delete_preview():
     waiting = sum(1 for cid in stranded if props.get(cid))
 
     account = db.session.get(Account, account_id) if account_id and not group_id else None
+    # What the delete does to channel groups: a channel goes from its groups only when these
+    # are the last rows of its stream (channel_groups.member_fate()).
+    from ..channel_groups import member_fate
+    eligible_ids = {ch.id for ch in eligible}
+
+    def _carried_elsewhere(chunk):
+        return {pc for pc, cid in db.session.query(Channel.provider_channel_id, Channel.id)
+                .filter(Channel.provider_channel_id.in_(chunk)) if cid not in eligible_ids}
+    gone, kept = member_fate([ch.provider_channel_id for ch in eligible], _carried_elsewhere)
     return jsonify({
         'success': True,
         'account_name': account.name if account else None,
+        'group_channels_removed': gone,
+        'group_channels_kept': kept,
         'eligible_count': len(eligible),
         'replacement_waiting_count': waiting,
         'replaced_count': len(replaced),
@@ -1796,10 +1811,22 @@ def _missing_delete(account_id, group_id, requested_ids, explicit, cfg):
 
 def _delete_channel_rows(ids, pip_rows) -> int:
     """Every row of these channels, the channels last. Does not commit. Returns how many
-    finished recordings were unlinked from them."""
+    finished recordings were unlinked from them.
+
+    A group member is a provider channel and outlives one account's row of it: it goes only
+    when these were the last rows of its stream (drop_members_without_carrier())."""
     # No recording on an eligible channel is still capturing: an active one blocks it.
     unlinked = detach_channel_references(ids, pip_rows=pip_rows)
-    for model in (ChannelGroupMember, ChannelTest, ChannelEvent,
+    streams = {pc for (pc,) in db.session.query(Channel.provider_channel_id).filter(
+        Channel.id.in_(ids), Channel.provider_channel_id.isnot(None)).distinct()}
+    # The other rows of the streams these are copies of: one of them is the row its
+    # provider channel shows as once the kept copy is gone, and a group member reads that
+    # row, so it is chosen here and not at the recompute that ends the job.
+    clusters = db.session.query(Channel.duplicate_cluster_id).filter(
+        Channel.id.in_(ids), Channel.duplicate_cluster_id.isnot(None))
+    siblings = [cid for (cid,) in db.session.query(Channel.id).filter(
+        Channel.duplicate_cluster_id.in_(clusters), Channel.id.notin_(ids))]
+    for model in (ChannelTest, ChannelEvent,
                   # A query-level delete skips Channel.health_exclusions' ORM cascade.
                   ChannelHealthExclusion,
                   EPGEntry, EpgAlternateEntry, EpgChannelKey, EpgSourceAgreement,
@@ -1810,6 +1837,8 @@ def _delete_channel_rows(ids, pip_rows) -> int:
         db.session.query(model).filter(model.channel_id.in_(ids)).delete(
             synchronize_session=False)
     db.session.query(Channel).filter(Channel.id.in_(ids)).delete(synchronize_session=False)
+    duplicate_streams.rerank(siblings)
+    drop_members_without_carrier(streams, 'its last row was deleted')
     return unlinked
 
 

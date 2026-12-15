@@ -989,20 +989,23 @@ def current_stats(account_ids, cfg):
                                .filter(Account.id.in_(account_ids))):
         out[aid]['channels_offered'] = max(0, (count or 0) - (hidden or 0))
 
-    # The membership counts are driven FROM the membership table, with each member's
-    # account looked up by primary key. Written as a join, SQLite starts from channels (the
-    # account_id index) and probes memberships for every channel of every account - 24 ms
-    # on 139k channels for 316 memberships, where this is 0.4 ms (dev/changelog/1029).
-    member_account = (db.session.query(Channel.account_id)
-                      .filter(Channel.id == ChannelGroupMember.channel_id)
-                      .correlate(ChannelGroupMember).scalar_subquery())
+    # The membership counts are driven FROM the membership table: a member is a provider
+    # channel, so an account's rows in a group are its rows of the members' streams
+    # (dev/changelog/2032), each member's few carriers found by the provider_channel_id
+    # index. Left to itself SQLite starts from channels (the account_id index) and probes
+    # memberships for every channel of every account - 24 ms on 139k channels for 316
+    # memberships against 0.4 ms (dev/changelog/1029) - so the account test is written as
+    # `account_id + 0`, which no index answers, and the planner has only the one order.
+    account_of_row = Channel.account_id + 0
     for aid, in_group, recording in (
-            db.session.query(member_account,
-                             func.count(func.distinct(ChannelGroupMember.channel_id)),
+            db.session.query(Channel.account_id,
+                             func.count(func.distinct(Channel.id)),
                              func.sum(case((ChannelGroupMember.recording_enabled.is_(True), 1),
                                            else_=0)))
-            .group_by(member_account)
-            .having(member_account.in_(account_ids))):
+            .select_from(ChannelGroupMember)
+            .join(Channel, Channel.provider_channel_id == ChannelGroupMember.provider_channel_id)
+            .filter(account_of_row.in_(account_ids))
+            .group_by(Channel.account_id)):
         out[aid]['in_group'] = in_group
         out[aid]['recording_memberships'] = recording or 0
 
@@ -1018,12 +1021,13 @@ def current_stats(account_ids, cfg):
                     .group_by(Channel.account_id).all())
     rows_total = guide_groups + sum(own_rows.values())
     fed_groups = dict(
-        db.session.query(member_account, func.count(func.distinct(ChannelGroupMember.group_id)))
+        db.session.query(Channel.account_id, func.count(func.distinct(ChannelGroupMember.group_id)))
         .select_from(ChannelGroupMember)
         .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-        .filter(ChannelGroup.in_guide.is_(True), ChannelGroupMember.recording_enabled.is_(True))
-        .group_by(member_account)
-        .having(member_account.in_(account_ids)).all())
+        .join(Channel, Channel.provider_channel_id == ChannelGroupMember.provider_channel_id)
+        .filter(ChannelGroup.in_guide.is_(True), ChannelGroupMember.recording_enabled.is_(True),
+                account_of_row.in_(account_ids))
+        .group_by(Channel.account_id).all())
     for aid in account_ids:
         out[aid]['guide_rows_total'] = rows_total
         out[aid]['guide_rows_fed'] = fed_groups.get(aid, 0) + own_rows.get(aid, 0)

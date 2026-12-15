@@ -42,6 +42,7 @@ from app.duplicate_streams import (  # noqa: E402
     duplicate_sets)
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.seed import stream_of as _stream_of  # noqa: E402
 
 
 class _Case(unittest.TestCase):
@@ -251,32 +252,21 @@ class AddTimeWarningTests(_Case):
     def _members(self, gid):
         return {m.channel_id for m in ChannelGroupMember.query.filter_by(group_id=gid)}
 
-    def test_a_recording_group_is_warned_with_the_set_and_nothing_is_added(self):
-        gid = self._group()
-        data = self._add(gid)
-        self.assertFalse(data['success'])
-        self.assertTrue(data['duplicate_warning'])
-        self.assertNotIn('provider_copies', data)
-        self.assertIs(data['copies_brought'], True,
-                      'the note cannot say a member already brings its copies (dev/changelog/1891)')
-        (dset,) = data['dup_groups']
-        self.assertEqual(dset['provider'], 'skyline')
-        self.assertEqual({c['channel_id'] for c in dset['channels']}, {self.a.id, self.b.id})
-        self.assertEqual(dset['suggested_keep_id'], self.a.id,
-                         'the member the group already holds is the one kept by default')
-        self.assertEqual(self._members(gid), {self.a.id})
-
-    def test_force_proceeds(self):
-        gid = self._group()
-        data = self._add(gid, force=True)
-        self.assertTrue(data['success'])
-        self.assertEqual(self._members(gid), {self.a.id, self.b.id})
-
-    def test_a_group_nobody_records_from_is_not_interrupted(self):
-        gid = self._group(recording=False)
-        data = self._add(gid)
-        self.assertTrue(data['success'])
-        self.assertEqual(self._members(gid), {self.a.id, self.b.id})
+    def test_another_accounts_copy_of_a_held_channel_adds_nothing_and_is_named(self):
+        """A group's member is the channel (dev/changelog/2032), so there is no duplicate
+        to warn about: the copy is the channel the group already holds. It used to stop
+        with a duplicate warning, and add a second member when forced."""
+        for recording in (True, False):
+            for force in (False, True):
+                with self.subTest(recording=recording, force=force):
+                    gid = self._group(recording=recording)
+                    data = self._add(gid, force=force)
+                    self.assertTrue(data['success'])
+                    self.assertNotIn('duplicate_warning', data)
+                    self.assertEqual((data['added'], data['already']), ([], [self.b.id]))
+                    self.assertEqual(ChannelGroupMember.query.filter_by(group_id=gid).count(), 1)
+                    ChannelGroupMember.query.filter_by(group_id=gid).delete()
+                    db.session.commit()
 
 
 class GroupPageTests(_Case):
@@ -296,27 +286,24 @@ class GroupPageTests(_Case):
     def _rows(self):
         return self.client.get(f'/api/channel-groups/{self.gid}/detail-rows').get_json()
 
-    def test_the_set_appears_and_goes_with_the_provider(self):
+    def test_two_members_a_provider_makes_one_channel_are_folded_and_the_group_says_so(self):
+        """Before the accounts share a provider the two rows are two channels and two
+        members. Joining makes them one stream, so the group holds it once
+        (channel_groups.repoint_merged_members(), dev/changelog/2032): one row, no duplicate
+        set, and a line on the group's timeline."""
+        from app.database import ChannelGroupEvent, GROUP_MEMBERS_MERGED
         self._group()
+        self.assertEqual(len(self._rows()['rows']), 2)
         self.assertEqual(self._rows()['dup_groups'], [])
-        provider = self.link(self.curated, self.direct)
-        data = self._rows()
-        self.assertEqual(len(data['dup_groups']), 1)
-        self.assertEqual(data['dup_groups'][0]['provider'], 'skyline')
-        self.assertNotIn('provider_copies', data)
-        links.delete_provider(provider.id)
-        db.session.expire_all()
-        self.assertEqual(self._rows()['dup_groups'], [])
-
-    def test_the_set_is_on_the_page_once_and_no_row_repeats_it(self):
-        """The page marks a duplicate from the rows' own stream and account, and the Remove
-        duplicates dialog reads `dup_groups`; a per-row role or tooltip has no reader
-        (dev/changelog/1938)."""
-        self._group()
         self.link(self.curated, self.direct)
+        db.session.expire_all()
         data = self._rows()
-        self.assertEqual(len(data['dup_groups']), 1)
-        self.assertEqual(len(data['rows']), 2)
+        self.assertEqual(len(data['rows']), 1)
+        self.assertEqual(data['dup_groups'], [])
+        self.assertNotIn('provider_copies', data)
+        self.assertEqual(ChannelGroupMember.query.filter_by(group_id=self.gid).count(), 1)
+        self.assertEqual(ChannelGroupEvent.query.filter_by(
+            group_id=self.gid, event_type=GROUP_MEMBERS_MERGED).count(), 1)
         for row in data['rows']:
             self.assertNotIn('dup_role', row)
             self.assertNotIn('duplicate_title', row)
@@ -329,19 +316,13 @@ class GroupPageTests(_Case):
         self.gid = g.id
         self.assertEqual(self._rows()['dup_groups'], [])
 
-    def test_the_lead_is_the_recording_enabled_copy_even_when_ranked_lower(self):
-        """The lead is what the group would record from first, so keeping it never changes
-        the feed a recording uses. A recording-off copy that scores higher ranks above it
-        in the member list, and is still the extra."""
-        db.session.get(Channel, self.b.id).health_score = 95
-        db.session.get(Channel, self.a.id).health_score = 40
-        db.session.commit()
+    def test_a_switch_on_for_either_member_is_on_for_the_folded_one(self):
+        """One of the two had Recording off: the channel they became records."""
         self._group(disabled={self.b.id})
         self.link(self.curated, self.direct)
-        data = self._rows()
-        self.assertEqual([r['channel_id'] for r in data['rows']][0], self.b.id,
-                         'precondition: the recording-off copy ranks first')
-        self.assertEqual(data['dup_groups'][0]['suggested_keep_id'], self.a.id)
+        db.session.expire_all()
+        (member,) = ChannelGroupMember.query.filter_by(group_id=self.gid).all()
+        self.assertTrue(member.recording_enabled)
 
     def test_the_page_has_one_duplicates_banner(self):
         self._group()
@@ -385,23 +366,10 @@ class RemoveExtrasTests(_Case):
             json={'removals': [{'channel_id': self.b.id, 'keep_channel_id': self.a.id}],
                   'transfer': transfer, 'confirm': confirm})
 
-    def test_a_provider_copy_transfers_onto_the_lead(self):
-        """Transfer used to demand the same stream URL, so a provider copy was skipped and its
-        guide listing stayed behind while the dialog's Transfer box said otherwise."""
-        data = self._remove().get_json()
-        self.assertTrue(data['success'])
-        self.assertEqual(data['transfer_skipped'], [])
-        self.assertEqual(data['transferred'], [self.b.id])
-        db.session.expire_all()
-        self.assertEqual({m.channel_id for m in ChannelGroupMember.query.filter_by(
-            group_id=self.gid)}, {self.a.id})
-        self.assertTrue(db.session.get(Channel, self.a.id).in_guide)
-        self.assertFalse(db.session.get(Channel, self.b.id).in_guide)
-
     def test_an_unrelated_keeper_is_still_refused_the_transfer(self):
         c = self.channel(self.other, 555, 'Unrelated')
         db.session.commit()
-        db.session.add(ChannelGroupMember(group_id=self.gid, channel_id=c.id, position=5,
+        db.session.add(ChannelGroupMember(group_id=self.gid, provider_channel_id=_stream_of(c), position=5,
                                           recording_enabled=True, test_enabled=True))
         db.session.commit()
         data = self.client.post(
@@ -411,15 +379,15 @@ class RemoveExtrasTests(_Case):
         self.assertEqual([s['channel_id'] for s in data['transfer_skipped']], [self.b.id])
         self.assertEqual(data['removed'], [self.b.id])
 
-    def test_removing_every_recording_member_still_asks_first(self):
-        """The guide-membership gate covers this path like every other removal."""
+    def test_removing_the_only_recording_channel_still_asks_first(self):
+        """The guide-membership gate covers this path like every other removal. The two rows
+        are one channel of the group since dev/changelog/2032, so either names it."""
         resp = self.client.post(
             f'/api/channel-groups/{self.gid}/members/remove',
-            json={'removals': [{'channel_id': self.a.id, 'keep_channel_id': self.b.id},
-                               {'channel_id': self.b.id, 'keep_channel_id': self.a.id}]})
+            json={'removals': [{'channel_id': self.b.id, 'keep_channel_id': self.a.id}]})
         self.assertEqual(resp.status_code, 409)
         db.session.expire_all()
-        self.assertEqual(ChannelGroupMember.query.filter_by(group_id=self.gid).count(), 2)
+        self.assertEqual(ChannelGroupMember.query.filter_by(group_id=self.gid).count(), 1)
 
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

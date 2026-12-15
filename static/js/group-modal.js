@@ -84,9 +84,25 @@ function dupSetsSummary(sets) {
    level so the group-create flow draws the identical warnings from the identical response
    rather than paraphrasing them a second time (dev/changelog/831).
 
+   groupAddedCounts() below reads the same route's success answer.
+
    `forceId` is the id to put on the Proceed anyway button - the caller owns the click,
    because what "proceed" re-submits is the caller's own request. `dedupId`, when given,
    adds the "Choose which to keep…" button for a caller that can host openDupModal. */
+/* What an add to an existing group did, from its answer: `added` rows joined, `already`
+   rows were the group's before (a member is a channel, whichever IPTV account's row was
+   picked, dev/changelog/2032). `asked` stands in for a route that answers with neither
+   list. Returns {added, already, note}; `note` is the sentence about the ones the group
+   held, '' when there were none. */
+function groupAddedCounts(data, asked) {
+  const added = Array.isArray(data.added) ? data.added.length : asked;
+  const already = Array.isArray(data.already) ? data.already.length : 0;
+  const note = already
+    ? ` ${already === 1 ? '1 was' : `${already} were`} already in the group, as the same channel on this or another IPTV account.`
+    : '';
+  return { added, already, note };
+}
+
 function groupWarningsHtml(data, forceId, dedupId) {
   let html = '';
   if (data.format_mismatch) {
@@ -122,11 +138,12 @@ function groupWarningsHtml(data, forceId, dedupId) {
     // duplicates which is what Choose which to keep shows.
     const { extras, reason } = dupSetsSummary(data.dup_groups);
     // A group records a member through its other accounts by itself, so a copy on another
-    // account is not a backup it lacks (dev/changelog/1891). Two rows with one URL were
-    // never a backup for each other.
+    // account is not a backup it lacks (dev/changelog/1891), and every account's row of a
+    // stream is one member (dev/changelog/2032). Two rows with one URL were never a backup
+    // for each other.
     const viaProvider = (data.dup_groups || []).some((g) => g.provider);
     const brought = data.copies_brought && viaProvider
-      ? ' The group already uses a channel\'s copy on your other accounts when its own account cannot carry it, so the extra rows are not needed as backups. As members they get their own Recording and Health check switches.'
+      ? ' The group already uses a channel\'s copy on your other accounts when its own account cannot carry it, so the extra rows are not needed as backups. The group holds a channel once, whichever account\'s row you add, so they join as that one channel.'
       : '';
     html += `<div style="margin-bottom:0.5rem;"><strong style="color:var(--warn);">${icon('warning')} ${extras} duplicate channel${extras === 1 ? '' : 's'}</strong>
       <span class="small text-muted">${escHtml(reason)}.${escHtml(brought)}</span></div>`;
@@ -414,8 +431,9 @@ function openGroupModal(opts) {
       const data = await jsonFetch(url, { method: 'POST', body: JSON.stringify(body2) });
       if (data.success) {
         modal.closeModal();
+        const did = groupAddedCounts(data, channelIds.length);
         showToast(fixedGroup || mode === 'existing'
-          ? `Added ${channelIds.length} channel(s) to "${data.group_name}".`
+          ? `Added ${counted(did.added, 'channel')} to "${data.group_name}".${did.note}`
           : `Group "${data.group_name}" created.`);
         onDone();
         return;

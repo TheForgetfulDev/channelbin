@@ -640,8 +640,7 @@ def walk_note(found, event, now: datetime, one: str = 'game') -> str:
     guide lists the game, and a member with the group's Recording off is never walked, though it
     lists the game. A difference neither explains is named without a reason, never given a group's
     (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM)."""
-    from . import db
-    from .database import ChannelGroupMember
+    from .database import Channel, ChannelGroupMember
     from .duplicate_streams import own_key, stream_keys
     from .sports_match import carrying_channel_ids
     listed_rows, walked_rows = carrying_channel_ids(event.id, now), {c.id for c in found.channels}
@@ -659,8 +658,9 @@ def walk_note(found, event, now: datetime, one: str = 'game') -> str:
     # A stream left out is put down to Recording off only when every copy that lists the game is
     # a member with it off; anything less is named without a reason.
     left_rows = {cid for cid in listed_rows if stream_of.get(cid, own_key(cid)) in left}
-    off_rows = {cid for (cid,) in db.session.query(ChannelGroupMember.channel_id).filter(
-        ChannelGroupMember.channel_id.in_(sorted(left_rows)),
+    from .channel_groups import memberships_of_channels_q
+    off_rows = {cid for (cid,) in memberships_of_channels_q().filter(
+        Channel.id.in_(sorted(left_rows)),
         ChannelGroupMember.recording_enabled.is_(False))} if left_rows else set()
     off = {k for k in left if all(cid in off_rows for cid in left_rows if stream_of.get(cid, own_key(cid)) == k)}
 
@@ -1334,9 +1334,8 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
     Each channel carries `passed`, {side: why} for a side that passes it over: the league's
     recording or IPTV output quality, or its channel group's own format setting
     (game_quality, dev/changelog/1807); `quality` is each side's choice in a sentence."""
-    from . import db
     from .channel_groups import effective_score
-    from .database import Account, ChannelGroup, ChannelGroupMember
+    from .database import Account, Channel, ChannelGroup, ChannelGroupMember
     from .recorder import game_failover_channels
     from .test_lookup import latest_tests_by_channel
     walk = None
@@ -1353,10 +1352,10 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
         Account.id.in_({r.channel.account_id for r in rows if r.channel.account_id is not None}))} if rows else {}
     groups = {}
     if ids:
-        for gid, cid, name in (db.session.query(ChannelGroupMember.group_id, ChannelGroupMember.channel_id,
-                                                ChannelGroup.name)
+        from .channel_groups import memberships_of_channels_q
+        for cid, gid, name in (memberships_of_channels_q(ChannelGroupMember.group_id, ChannelGroup.name)
                                .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-                               .filter(ChannelGroupMember.channel_id.in_(ids))
+                               .filter(Channel.id.in_(ids))
                                .order_by(ChannelGroupMember.group_id)):
             groups.setdefault(cid, (gid, name))
     latest = latest_tests_by_channel(ids)

@@ -390,8 +390,9 @@ function openGroupCreateFlow(opts) {
           return;
         }
         close();
-        showToast(`Added ${picked.length} channel${picked.length === 1 ? '' : 's'} to `
-          + `${groupLink(data.group_id, data.group_name || (g ? g.name : ''))}.`,
+        const did = groupAddedCounts(data, picked.length);
+        showToast(`Added ${counted(did.added, 'channel')} to `
+          + `${groupLink(data.group_id, data.group_name || (g ? g.name : ''))}.${did.note}`,
         { html: true, durationMs: CG_TOAST_MS });
         onDone();
       }).catch((err) => showErr(err.message || 'Request failed.'))

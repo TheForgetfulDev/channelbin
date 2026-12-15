@@ -55,7 +55,10 @@ from ..channel_groups import (
     build_group_with_members, group_name_conflict, serving_member, touch_group,
     schedule_is_live, set_delete_at, parse_delete_at, note_game_channels, delete_status,
     delete_alert_source,
+    is_member, member_of, members_by_channel_id, new_members, remove_uncarried_members,
+    set_account_off, shown_as, uncarried_members,
 )
+from .. import provider_channels
 from ..alerts import GROUP_DELETE_HELD, dismiss_open_alerts
 from ..channel_successors import group_stranded_view, stranded_match_counts
 from ..config import load_config
@@ -268,7 +271,9 @@ def _group_view(g, latest_by_channel=None, monitored_ids=None, memberships=None,
     # List-view summary stats: the best recording-enabled member (where a group
     # recording actually starts) and the most recent test across all members.
     disabled = [ch for ch in members if ch.id not in participating_ids]
-    best_active = pick_best_member(active, latest_by_channel, streak_threshold=streak_threshold)
+    # Named by the row its member shows as: a recording may start through another account.
+    best_active = shown_as(memberships)(
+        pick_best_member(active, latest_by_channel, streak_threshold=streak_threshold))
     tested_at = [t.test_started_at for t in latest_by_channel.values()
                  if t and t.test_started_at]
     last_tested = max(tested_at) if tested_at else None
@@ -523,9 +528,29 @@ def _last_activity(members, checks):
     return max(stamps) if stamps else ''
 
 
+def _other_carriers(memberships) -> dict:
+    """{provider channel id: [(channel id, channel name, account id, account name, account
+    color)]} for every account's row of these members' streams: what a Groups list row adds
+    to the rows its members show as, so its account dots and its search box still cover a
+    channel's other accounts (dev/changelog/2032). One query however many groups."""
+    from ..database import Account
+    streams = sorted({m.provider_channel_id for m in memberships
+                      if m.provider_channel_id is not None})
+    out = {}
+    for start in range(0, len(streams), 900):
+        for row in (db.session.query(Channel.provider_channel_id, Channel.id, Channel.name,
+                                     Account.id, Account.name, Account.color)
+                    .join(Account, Account.id == Channel.account_id)
+                    .filter(Channel.provider_channel_id.in_(streams[start:start + 900]))
+                    .order_by(Channel.id)):
+            out.setdefault(row[0], []).append(tuple(row[1:]))
+    return out
+
+
 def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_channel_ids,
                        memberships, job, blocking_recordings, tests_by_job,
-                       streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD, ct_cfg=None, cfg=None):
+                       streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD, ct_cfg=None, cfg=None,
+                       carriers=None):
     view = _group_view(g, latest_by_channel, monitored_ids, memberships, streak_threshold)
     off_tooltip = (_RECORDING_OFF_TOOLTIP if participation_is_recording(g, memberships)
                    else _TEST_DISABLED_TOOLTIP)
@@ -627,6 +652,12 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
     for m in members:
         accounts.setdefault(m['account_id'], {'id': m['account_id'], 'name': m['account_name'],
                                               'color': m['account_color']})
+    # The channels' rows on other accounts: the group can reach them there too.
+    shown = {ch.id for ch in view['members']}
+    others = [row for ch in view['members']
+              for row in (carriers or {}).get(ch.provider_channel_id, ()) if row[0] not in shown]
+    for _cid, _name, account_id, account_name, color in others:
+        accounts.setdefault(account_id, {'id': account_id, 'name': account_name, 'color': color})
     return {
         'id': g.id, 'name': g.name,
         'in_guide': g.in_guide, 'format_strategy': g.format_strategy,
@@ -636,7 +667,8 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
         # Counted in channels, as the group's own page counts them: a provider stream once,
         # however many accounts' rows of it are members (dev/changelog/1893).
         'member_count': member_count,
-        'search_names': ' '.join(m['names'] for m in table),
+        'search_names': ' '.join(dict.fromkeys(
+            [m['names'] for m in table] + [row[1] for row in others])),
         'stream_keys': {member_stream_key(ch) for ch in view['members']},
         'lead': lead,
         'account_list': sorted(accounts.values(), key=lambda a: a['name'].lower()),
@@ -660,7 +692,7 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
         'check': check, 'inherited_check': inherited_check,
         'check_dim': _check_dimension(check),
         'recordings': recordings,
-        'accounts': sorted({m['account_name'] for m in members}),
+        'accounts': sorted({a['name'] for a in accounts.values()}),
         'issues': issues,
         # Needs attention: the row's health class (a mixed format, a poor or fair score,
         # channels nothing monitors, a failing or warning check), or a failure in its last
@@ -718,7 +750,7 @@ def groups_page():
 
     all_member_ids = set()
     for gid, memberships in memberships_by_group.items():
-        all_member_ids.update(m.channel_id for m in memberships)
+        all_member_ids.update(m.channel_id for m in memberships if m.channel is not None)
     # The TV Guide's own check is not drawn here (it lives on the TV Guide, dev/changelog/1967);
     # only what it covers of each group's channels is (the row's "+ TV Guide check").
     system_channels = []
@@ -743,10 +775,12 @@ def groups_page():
         for r in recs:
             blocking_by_group.setdefault(r.group_id, []).append(r)
 
+    carriers = _other_carriers([m for rows in memberships_by_group.values() for m in rows])
     group_rows = [_channel_group_row(g, latest, monitored_ids, system_job, system_channel_ids,
                                      memberships_by_group.get(g.id, []), job_by_group.get(g.id),
                                      blocking_by_group.get(g.id, []),
-                                     tests_by_job, streak_threshold, ct_cfg, cfg)
+                                     tests_by_job, streak_threshold, ct_cfg, cfg,
+                                     carriers=carriers)
                   for g in groups if not g.is_system]
     # A group's delete date (dev/changelog/1839), from the column alone: what a due one waits
     # on is its own page's question, so the list asks nothing per row.
@@ -1174,22 +1208,40 @@ def test_source_map(latest, is_own):
 
 
 def _auto_backups(group, channels, latest_any, cfg, streak_threshold):
-    """{stream key: [copy, ...]} for the page's "auto backup" lines: each member stream's
-    row on an account that holds no row of it in `group`, one an account, which the group
-    falls back to while it records the stream (DESIGN-provider-streams.md 8.1). Asked of
+    """{stream key: [copy, ...]} for the page's "auto backup" lines: each member's row on
+    another account than the one it shows as, one an account, which the group falls back
+    to while it records the channel (DESIGN-provider-streams.md 8.1). Asked of
     channel_groups.stream_candidates(), the one place a group's copies are gathered, with
-    every member row whatever its switches, so the page lists what a recording would be
+    every member whatever its switches, so the page lists what a recording would be
     handed and nothing else: no copy while `recording.use_stream_copies` is off, none on
-    an account under a block right now. Keyed by str(stream key), a JSON object's key.
+    an account under a block right now. An account the person turned off for a channel
+    (ChannelGroupMember.account_offs) is listed too, with `off`, so it can be turned back
+    on. Keyed by str(stream key), a JSON object's key.
 
     A fixed handful of queries however many members: the streams' rows, the narrowing,
-    and the copies' accounts."""
+    the rows on accounts turned off, and the copies' accounts."""
     from ..database import Account
     # A copy of the map: stream_candidates() fills in each copy's entry, and the caller's
     # map is the one the rows and the lock facts are read from.
     streams = stream_candidates(group, channels, dict(latest_any), cfg,
                                 streak_threshold=streak_threshold)
     copies = [ch for ch in streams.channels if ch.id in streams.brought]
+    off_ids = set()
+    off_by_stream = {m.provider_channel_id: m.off_account_ids
+                     for m in group.memberships if m.account_offs}
+    if off_by_stream:
+        shown = {ch.id for ch in channels}
+        seen = set()
+        for row in (Channel.query
+                    .filter(Channel.provider_channel_id.in_(sorted(off_by_stream)))
+                    .order_by(Channel.id)):
+            key = (row.provider_channel_id, row.account_id)
+            if (row.id in shown or key in seen
+                    or row.account_id not in off_by_stream[row.provider_channel_id]):
+                continue
+            seen.add(key)
+            off_ids.add(row.id)
+            copies.append(row)
     if not copies:
         return {}
     accounts = {a.id: a for a in
@@ -1206,6 +1258,7 @@ def _auto_backups(group, channels, latest_any, cfg, streak_threshold):
             'health_score': ch.health_score,
             'manual_health_adjustment': ch.manual_health_adjustment,
             'health_score_sample_count': ch.health_score_sample_count,
+            'off': ch.id in off_ids,
         })
     return out
 
@@ -1288,8 +1341,8 @@ def group_detail_rows(group, job):
     outlier_ids = {ch.id for ch in outliers}
     best_active_id = None
     if stored:
-        best = pick_best_member(recording_members(memberships), latest_any,
-                                streak_threshold=streak_threshold)
+        best = shown_as(memberships)(pick_best_member(
+            recording_members(memberships), latest_any, streak_threshold=streak_threshold))
         best_active_id = best.id if best else None
 
     # Which members the format lock would drop at selection time, asked of the one helper
@@ -1301,7 +1354,7 @@ def group_detail_rows(group, job):
     format_override = False
     if stored:
         sel = format_eligible_members(group, recording_members(memberships), latest_any)
-        format_blocked_ids = {ch.id for ch in sel.filtered}
+        format_blocked_ids = {shown_as(memberships)(ch).id for ch in sel.filtered}
         format_override = sel.override
     recording_ids = {m.channel_id for m in memberships if m.recording_enabled}
     test_ids = test_member_ids(memberships)
@@ -1355,7 +1408,10 @@ def group_detail_rows(group, job):
     # says which stream it is and when it joined the group: the row is named after the
     # copy that joined first, a name no switch moves.
     from ..recording_copies import enabled as copies_enabled
-    position_by_channel = {m.channel_id: m.position for m in memberships} if stored else {}
+    position_by_channel = ({m.channel_id: m.position for m in memberships
+                            if m.channel is not None} if stored else {})
+    own_account_off = ({m.channel_id for m in memberships if m.channel is not None
+                        and m.channel.account_id in m.off_account_ids} if stored else set())
     brings_copies = stored and copies_enabled(cfg)
     # Member rows past the first of one stream on one account: the same stream through the
     # same connection, which is the one kind of copy the page still calls a duplicate.
@@ -1404,6 +1460,8 @@ def group_detail_rows(group, job):
             tags=tags_matching(all_tags, ch.name),
             stream=duplicate_streams.row_key(ch),
             position=position_by_channel.get(ch.id),
+            # The person turned this row's own account off for the channel in this group.
+            account_off=ch.id in own_account_off,
         )
         for ch in channels
     ]
@@ -1435,6 +1493,9 @@ def group_detail_rows(group, job):
         'in_guide': bool(stored and group.in_guide),
         # `total` is member rows; a channel on several accounts is one channel.
         'channel_total': stream_count(channels),
+        # Channels of the group that no account carries right now: kept, since the stream
+        # can come back, and removable from the page (dev/changelog/2032).
+        'uncarried_count': len(uncarried_members(memberships)) if stored else 0,
         # The auto backup lines by stream, and whether the group brings copies at all.
         'others': others,
         'brings_copies': brings_copies,
@@ -2130,15 +2191,17 @@ def set_group_delete_at(group_id):
 
 @channel_groups_bp.route('/api/channel-groups/<int:group_id>/members', methods=['POST'])
 def add_members(group_id):
-    """Add channels to a group. A new row starts with Recording off and Health check on.
+    """Add channels to a group. A new member starts with Recording off and Health check on.
+
+    A member is a provider channel: a row whose stream the group already holds, through
+    this account or another, adds nothing and is named in `already`
+    (dev/changelog/2032).
 
     `recording_enabled` / `test_enabled` (optional booleans) are the person's answer for
-    the rows this request adds, written through set_participation() in the add's own unit
-    so each is logged like any other move of a switch. The group page sends both false
-    when an auto backup account is turned off: the answer "this group stays off that
-    account for this channel" needs a member row to be stored on (dev/changelog/1893).
-    Recording on needs no gate here, as on the participation routes: on only adds to the
-    set a recording chooses from."""
+    the members this request adds, written through set_participation() in the add's own
+    unit so each is logged like any other move of a switch. Recording on needs no gate
+    here, as on the participation routes: on only adds to the set a recording chooses
+    from."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
@@ -2158,8 +2221,13 @@ def add_members(group_id):
     if err:
         return err
 
-    existing_ids = {m.channel_id for m in group.memberships}
-    new_channels = [ch for ch in channels if ch.id not in existing_ids]
+    new_channels, seen = [], set()
+    for ch in channels:
+        stream = duplicate_streams.row_key(ch)
+        if is_member(group, ch) or stream in seen:
+            continue
+        seen.add(stream)
+        new_channels.append(ch)
     existing_channels = member_channels(group.memberships)
 
     warnings = _pending_warnings(
@@ -2173,29 +2241,27 @@ def add_members(group_id):
     @retry_on_locked()
     def _add():
         g = db.session.get(ChannelGroup, group_id)
-        chans = Channel.query.filter(Channel.id.in_(new_ids)).all()
         next_pos = max((m.position for m in g.memberships), default=-1) + 1
-        by_id = {ch.id: ch for ch in chans}
-        added = [ChannelGroupMember(group_id=g.id, channel_id=cid, position=next_pos + idx)
-                 for idx, cid in enumerate(new_ids)]
-        db.session.add_all(added)
-        _grouping_events([by_id[cid] for cid in new_ids], g,
+        # new_members() flushes, so each new row holds its column defaults and a switch
+        # value that matches one is the no-op set_participation() logs nothing for.
+        added, _already = new_members(g, new_ids, position=next_pos)
+        added_ids = [cid for cid, _m in added]
+        by_id = {ch.id: ch for ch in Channel.query.filter(Channel.id.in_(added_ids)).all()}
+        _grouping_events([by_id[cid] for cid in added_ids], g,
                          CHANNEL_GROUPED, 'Added to channel group "{group_name}"')
-        if switches:
-            # After the flush, so each new row holds its column defaults and a value that
-            # matches one is the no-op set_participation() logs nothing for.
-            db.session.flush()
-            for m in added:
-                for field, enabled in switches.items():
-                    set_participation(m, field, enabled)
+        for _cid, m in added:
+            for field, enabled in switches.items():
+                set_participation(m, field, enabled)
         # Re-read inside the unit: a game deleted since the request was checked leaves no line.
-        event = db.session.get(SportsEvent, game[0]) if game is not None and new_ids else None
+        event = db.session.get(SportsEvent, game[0]) if game is not None and added_ids else None
         if event is not None:
-            note_game_channels(g, event, game[1], len(new_ids), made=False)
-        channel_hiding.recompute(new_ids)
+            note_game_channels(g, event, game[1], len(added_ids), made=False)
+        # Membership protects every account's row of the stream from hiding.
+        channel_hiding.recompute(provider_channels.with_other_carriers(added_ids))
         touch_group(g)
         db.session.commit()
-    _add()
+        return added_ids
+    new_ids = _add()
 
     group = db.session.get(ChannelGroup, group_id)
     evaluate_and_reconcile_group(group)
@@ -2204,7 +2270,76 @@ def add_members(group_id):
         # as the participation routes' own switch does (dev/changelog/933).
         resolve_broken_guide_row(group_id)
     return jsonify({'success': True, 'group_id': group.id, 'group_name': group.name,
-                    'added': new_ids})
+                    'added': new_ids,
+                    'already': [ch.id for ch in channels if ch.id not in new_ids]})
+
+
+@channel_groups_bp.route('/api/channel-groups/<int:group_id>/members/account', methods=['POST'])
+def set_member_account(group_id):
+    """Turn one account off, or back on, for one channel of the group: the Recording switch
+    of that account's line under the channel on the group page. Off means the group never
+    reaches the channel through that account, as a fallback included; the member's own
+    switches do not move (channel_groups.set_account_off()).
+
+    Body: `channel_id` (any row of the member's stream on the account in question) and
+    `off`. Turning off the last account a recording-enabled member could be reached through
+    is refused: that is the channel's own Recording switch, which asks what the guide row
+    needs to know first."""
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data.get('off'), bool):
+        return jsonify({'error': 'off must be true or false'}), 400
+    channels, err = _load_channels_or_error([data.get('channel_id')])
+    if err:
+        return err
+    off = data['off']
+
+    @retry_on_locked()
+    def _set_and_commit():
+        g = db.session.get(ChannelGroup, group_id)
+        if g is None:
+            return None, ('Group not found', 404)
+        ch = db.session.get(Channel, channels[0].id)
+        member = member_of(g, ch)
+        if member is None:
+            return None, ('That channel is not in this group', 404)
+        from ..database import Account
+        account = db.session.get(Account, ch.account_id)
+        if off and member.recording_enabled:
+            others = {row.account_id for row in provider_channels.carriers(
+                member.provider_channel_id)} - member.off_account_ids - {account.id}
+            if not others:
+                return None, (
+                    f'"{account.name}" is the only account this group can record '
+                    f'"{ch.name}" through. Turn Recording off for the channel instead.', 409)
+        changed = set_account_off(member, account, off)
+        db.session.commit()
+        return changed, None
+
+    changed, problem = _set_and_commit()
+    if problem is not None:
+        return jsonify({'error': problem[0]}), problem[1]
+    return jsonify({'success': True, 'changed': changed, 'off': off})
+
+
+@channel_groups_bp.route('/api/channel-groups/<int:group_id>/members/remove-uncarried',
+                         methods=['POST'])
+def remove_uncarried(group_id):
+    """Remove the group's channels that no account carries any more
+    (channel_groups.uncarried_members()). They record nothing, so the guide invariant has
+    nothing to ask; a group left in the guide with nothing to record from already says so."""
+    @retry_on_locked()
+    def _remove_and_commit():
+        g = db.session.get(ChannelGroup, group_id)
+        if g is None:
+            return None
+        count = remove_uncarried_members(g)
+        db.session.commit()
+        return count
+
+    count = _remove_and_commit()
+    if count is None:
+        return jsonify({'error': 'Group not found'}), 404
+    return jsonify({'success': True, 'removed': count})
 
 
 @channel_groups_bp.route('/api/channel-groups/<int:group_id>/members/remove', methods=['POST'])
@@ -2257,7 +2392,12 @@ def remove_members(group_id):
     @retry_on_locked()
     def _remove():
         g = db.session.get(ChannelGroup, group_id)
-        by_channel = {m.channel_id: m for m in g.memberships}
+        # Any account's row of a member's stream names the member.
+        by_channel = members_by_channel_id(g, [r.get('channel_id') for r in removals])
+        shown_ids = {m.channel_id for m in g.memberships if m.channel is not None}
+        pinned = members_by_channel_id(g, [g.guide_listings_channel_id]).get(
+            g.guide_listings_channel_id)
+        gone_members = set()
         cfg = load_config() if transfer else None
         removed = []
         transferred = []
@@ -2268,9 +2408,9 @@ def remove_members(group_id):
         touched_group_ids = set()
         for r in removals:
             m = by_channel.get(r.get('channel_id'))
-            if m is None:
+            if m is None or m.id in gone_members:
                 continue
-            ch = m.channel
+            ch = db.session.get(Channel, r.get('channel_id'))
             did_transfer = False
             if transfer:
                 keep_id = r.get('keep_channel_id')
@@ -2279,7 +2419,7 @@ def remove_members(group_id):
                 # one stored duplicate cluster (a copy through a provider,
                 # dev/changelog/1175).
                 problem = transfer_keeper_problem(
-                    ch, keeper, member_ids=by_channel, where=' in this group',
+                    ch, keeper, member_ids=shown_ids, where=' in this group',
                     same_stream=lambda src, kp: (
                         kp.stream_url == src.stream_url
                         or (kp.duplicate_cluster_id is not None
@@ -2291,15 +2431,17 @@ def remove_members(group_id):
                     results.append(successors.replace(
                         ch, keeper, successors.DEDUP_PIECES, successors.SURFACE_DEDUP, cfg=cfg))
                     transferred.append(ch.id)
+                    gone_members.add(m.id)
                     did_transfer = True
             if not did_transfer:
                 removed.append(ch)
+                gone_members.add(m.id)
                 db.session.delete(m)
         # A pin on a channel that just left - removed, or transferred onto a keeper - is
         # cleared here, where a person is doing it, rather than left to come back to life if
         # the channel is ever re-added. Paths that drop a membership with nobody present
         # leave it for guide_listings_member() to ignore and the group page to name.
-        if g.guide_listings_channel_id in {c.id for c in removed} | set(transferred):
+        if pinned is not None and pinned.id in gone_members:
             set_guide_listings_member(g, None, reason='removed')
         # Transferred channels get their own event trail from replace() (a group event
         # naming both channels, guide and scheduled-recording events) - a plain "Removed
@@ -2309,7 +2451,8 @@ def remove_members(group_id):
         cancelled = _apply_demotion(g, state) if demoting else []
         # Transferred channels are already covered - replace() recomputes both ends
         # itself, because it moves guide rows as well as memberships.
-        channel_hiding.recompute([ch.id for ch in removed])
+        db.session.flush()
+        channel_hiding.recompute(provider_channels.with_other_carriers(ch.id for ch in removed))
         # A transfer changes this group's member set too - the source's membership is
         # reassigned to the keeper or deleted - so the date moves for either outcome,
         # not only for a plain removal. replace() also touches every group it moves a
@@ -2461,7 +2604,7 @@ def set_member_participation(group_id):
 
     @retry_on_locked()
     def _set():
-        m = ChannelGroupMember.query.filter_by(group_id=group_id, channel_id=cid).first()
+        m = members_by_channel_id(db.session.get(ChannelGroup, group_id), [cid]).get(cid)
         if m is None:
             return None, []
         changed = set_participation(m, field, enabled)
@@ -2538,9 +2681,9 @@ def set_members_participation_bulk(group_id):
 
     @retry_on_locked()
     def _set():
-        members = ChannelGroupMember.query.filter(
-            ChannelGroupMember.group_id == group_id,
-            ChannelGroupMember.channel_id.in_(cids)).all()
+        # Any account's row of a member's stream names the member, once.
+        members = list({m.id: m for m in members_by_channel_id(
+            db.session.get(ChannelGroup, group_id), cids).values()}.values())
         if not members:
             return None, []
         moved = sum(1 for m in members if set_participation(m, field, enabled))
@@ -2988,7 +3131,7 @@ def set_group_guide_listings(group_id):
     raw = (request.get_json(silent=True) or {}).get('channel_id')
     if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
         return jsonify({'error': 'channel_id must be a channel id or null'}), 400
-    if raw is not None and raw not in {m.channel_id for m in group.memberships}:
+    if raw is not None and raw not in members_by_channel_id(group, [raw]):
         return jsonify({'error': 'That channel is not a member of this group'}), 400
 
     @retry_on_locked()
@@ -3495,9 +3638,10 @@ def suggest():
     result_ids = [r['channel_id'] for r in results]
     groups_by_channel = {}
     if result_ids:
-        rows = (db.session.query(ChannelGroupMember.channel_id, ChannelGroup.name)
+        from ..channel_groups import memberships_of_channels_q
+        rows = (memberships_of_channels_q(ChannelGroup.name)
                 .join(ChannelGroup, ChannelGroupMember.group_id == ChannelGroup.id)
-                .filter(ChannelGroupMember.channel_id.in_(result_ids))
+                .filter(Channel.id.in_(result_ids))
                 .order_by(db.func.lower(ChannelGroup.name)).all())
         for cid, gname in rows:
             groups_by_channel.setdefault(cid, []).append(gname)

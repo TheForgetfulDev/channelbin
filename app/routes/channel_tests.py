@@ -1370,11 +1370,15 @@ def remove_duplicate_channels(job_id):
     if not removals:
         return jsonify({'error': 'No channels specified'}), 400
 
-    by_channel = {m.channel_id: m for m in group.memberships}
+    from ..channel_groups import members_by_channel_id
+    # A member is a provider channel: any account's row of it names the member.
+    by_channel = members_by_channel_id(
+        group, [r.get('channel_id') for r in removals if isinstance(r.get('channel_id'), int)])
+    shown_ids = {m.channel_id for m in group.memberships if m.channel is not None}
     remove_ids = [r['channel_id'] for r in removals if r.get('channel_id') in by_channel]
     if not remove_ids:
         return jsonify({'error': 'None of the specified channels are in this job'}), 400
-    if len(by_channel) - len(remove_ids) < 1:
+    if len(group.memberships) - len({by_channel[cid].id for cid in remove_ids}) < 1:
         return jsonify({'error': 'Cannot remove every channel from a test'}), 400
 
     cfg = load_config()
@@ -1401,7 +1405,7 @@ def remove_duplicate_channels(job_id):
             if transfer and ch is not None:
                 keep_id = r.get('keep_channel_id')
                 keeper = db.session.get(Channel, keep_id) if keep_id else None
-                problem = transfer_keeper_problem(ch, keeper, member_ids=by_channel,
+                problem = transfer_keeper_problem(ch, keeper, member_ids=shown_ids,
                                                   where=' in this test')
                 if problem:
                     transfer_skipped.append({'channel_id': cid, 'reason': problem})
@@ -1411,7 +1415,8 @@ def remove_duplicate_channels(job_id):
                     transferred.append(cid)
                     did_transfer = True
             if not did_transfer:
-                db.session.delete(by_channel[cid])
+                if by_channel[cid] not in db.session.deleted:
+                    db.session.delete(by_channel[cid])
                 left_the_group.append(cid)
                 if r.get('remove_from_guide') and ch and ch.in_guide:
                     ch.in_guide = False
@@ -1488,7 +1493,8 @@ def toggle_job_channel_enabled(job_id, channel_id):
     if group is None:
         return error
 
-    membership = next((m for m in group.memberships if m.channel_id == channel_id), None)
+    from ..channel_groups import members_by_channel_id
+    membership = members_by_channel_id(group, [channel_id]).get(channel_id)
     if membership is None:
         return jsonify({'error': 'Channel is not part of this job'}), 404
 

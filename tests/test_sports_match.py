@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry  # noqa: E402
+from tests.support.seed import stream_of as _stream_of  # noqa: E402
 
 from app import admission, db, sports_data, sports_match, sports_skips, sports_times  # noqa: E402
 from app.config import load_config  # noqa: E402
@@ -2083,9 +2084,9 @@ class OneChannelCountTests(MatchCase):
         group = ChannelGroup(name='PFL feeds')
         db.session.add(group)
         db.session.flush()
-        db.session.add_all([ChannelGroupMember(group_id=group.id, channel_id=on_time[0].id, recording_enabled=True),
-                            ChannelGroupMember(group_id=group.id, channel_id=on_time[1].id, recording_enabled=False),
-                            ChannelGroupMember(group_id=group.id, channel_id=spare.id, recording_enabled=True)])
+        db.session.add_all([ChannelGroupMember(group_id=group.id, provider_channel_id=_stream_of(on_time[0]), recording_enabled=True),
+                            ChannelGroupMember(group_id=group.id, provider_channel_id=_stream_of(on_time[1]), recording_enabled=False),
+                            ChannelGroupMember(group_id=group.id, provider_channel_id=_stream_of(spare), recording_enabled=True)])
         db.session.commit()
         note = game_check.check_reach(event, {}, NOW)['note']
         self.assertEqual(note, 'The league page counts 2 channels carrying this game. 1 more channel comes from '

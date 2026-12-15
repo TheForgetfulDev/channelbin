@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_group,  # noqa: E402
                                 make_channel_test, make_test_job)
+from tests.support.seed import stream_of as _stream_of  # noqa: E402
 from app import db  # noqa: E402
 from app.channel_groups import FORMAT_STRATEGIES, FORMAT_STRATEGY_LABELS  # noqa: E402
 from app.database import (ChannelGroup, ChannelGroupMember, ChannelGroupEvent,  # noqa: E402
@@ -69,7 +70,7 @@ class SchemaDefaultsTests(unittest.TestCase):
         grp = ChannelGroup(name='Fresh')
         db.session.add(grp)
         db.session.flush()
-        m = ChannelGroupMember(group_id=grp.id, channel_id=ch.id)
+        m = ChannelGroupMember(group_id=grp.id, provider_channel_id=_stream_of(ch))
         db.session.add(m)
         db.session.commit()
         self.assertFalse(m.recording_enabled, 'nothing records until a human says so')
@@ -98,8 +99,8 @@ class SchemaDefaultsTests(unittest.TestCase):
                 with self.assertRaises(IntegrityError):
                     db.session.execute(db.text(
                         f'INSERT INTO channel_group_members '
-                        f'(group_id, channel_id, position, recording_enabled, test_enabled) '
-                        f"VALUES ({grp.id}, {ch.id}, 0, "
+                        f'(group_id, provider_channel_id, position, recording_enabled, test_enabled) '
+                        f"VALUES ({grp.id}, {_stream_of(ch)}, 0, "
                         f"{'NULL' if col == 'recording_enabled' else '0'}, "
                         f"{'NULL' if col == 'test_enabled' else '0'})"))
                     db.session.commit()

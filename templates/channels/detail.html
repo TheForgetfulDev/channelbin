@@ -1210,7 +1210,7 @@ tr.cd-inherited td { background: var(--bg2); }
               <td data-label="Listed as">
                 {% if c.this %}<strong>{{ c.name }}</strong> <span class="badge b-neutral tip-plain" data-tip="This page.&#10;The copy the rest of this page is about.">This page</span>
                 {% else %}<a href="{{ url_for('channels.channel_detail', channel_id=c.id) }}">{{ c.name }}</a>{% endif %}
-                {% if c.lead and carriers.total > 1 %}<span class="badge b-neutral tip-plain" data-tip="Shown in search.&#10;Channel search lists this stream under this name and category: a copy still in its feed first, then one in your guide, then one in a channel group, then the best health score.">Shown in search</span>{% endif %}
+                {% if c.lead and carriers.total > 1 %}<span class="badge b-neutral tip-plain" data-tip="Shown in search.&#10;Channel search lists this stream under this name and category: a copy still in its feed first, then one in your guide, then the best health score.">Shown in search</span>{% endif %}
                 {% if c.hidden %}<span class="badge b-abort tip-plain" data-tip="Hidden.&#10;A hide rule matches this account's copy, or you hid the channel, which hides every copy. The channel stays in search while a copy is not hidden.">Hidden</span>{% endif %}
               </td>
               <td data-label="Category">{{ c.category or '--' }}</td>

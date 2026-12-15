@@ -38,7 +38,8 @@ def rows(event, cfg: dict, now: datetime) -> dict:
     (_star()) and `group` (the channel group whose showing brought it in, else the first it is
     in). A fixed handful of queries and two searches at most, whatever the count."""
     from .channel_tester import resolve_health_check_settings
-    from .database import Account, ChannelGroup, ChannelGroupMember
+    from .channel_groups import memberships_of_channels_q
+    from .database import Account, Channel, ChannelGroup, ChannelGroupMember
     from .game_check import event_walk
     from .routes.channel_groups import test_source_map
     from .routes.channel_tests import _channel_result_row
@@ -57,9 +58,9 @@ def rows(event, cfg: dict, now: datetime) -> dict:
             set_committed_value(ch, 'account', accounts.get(ch.account_id))
     groups = {}
     if ids:
-        for cid, gid, name in (db.session.query(ChannelGroupMember.channel_id, ChannelGroup.id, ChannelGroup.name)
+        for cid, gid, name in (memberships_of_channels_q(ChannelGroup.id, ChannelGroup.name)
                                .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-                               .filter(ChannelGroupMember.channel_id.in_(ids))
+                               .filter(Channel.id.in_(ids))
                                .order_by(ChannelGroupMember.group_id)):
             groups.setdefault(cid, {'id': gid, 'name': name, 'url': f'/channel-groups/{gid}'})
     latest = latest_finished_tests_by_channel(ids)

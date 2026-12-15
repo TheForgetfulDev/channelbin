@@ -36,6 +36,7 @@
   let ROWS = G.rows.slice();
   let DUP_GROUPS = G.dupGroups.slice();
   let MISSING_CHANNELS = G.missingChannels.slice();
+  let UNCARRIED = G.uncarriedCount || 0;
   // {channel id: its account, last sync, last listing and replacements} for each member its
   // account's last sync did not list (channel_successors.group_stranded_view).
   let STRANDED = G.stranded || {};
@@ -342,13 +343,14 @@
   const linesSorted = (st) => linesOf(st).slice().sort((a, b) =>
     (a.account_name || '').toLowerCase().localeCompare((b.account_name || '').toLowerCase()) ||
     a.channel_name.toLowerCase().localeCompare(b.channel_name.toLowerCase()) || a.channel_id - b.channel_id);
-  // How many of a channel's lines a switch is in effect on, and out of how many. An auto
-  // backup has a Recording switch only, and it is in effect only while one of the group's
-  // own rows has Recording on: an auto backup alone records nothing.
+  // How many of a channel's lines a switch is in effect on, and out of how many. Recording
+  // is the channel's own switch, and while it is on each account that carries the channel
+  // has a switch of its own: off keeps this group off that account for the channel.
   const partTotal = (st, which) => (which === 'rec' ? linesOf(st).length : st.rows.length);
   const partCount = (st, which) => {
     const on = st.rows.filter(r => r[PART_COLS[which]]).length;
-    return which === 'rec' && on > 0 ? on + st.others.length : on;
+    if (which !== 'rec' || on === 0) return on;
+    return st.rows.filter(r => !r.account_off).length + st.others.filter(c => !c.off).length;
   };
   const accountsOf = (st) => {
     const by = new Map();
@@ -362,7 +364,7 @@
   const otherAccounts = (st) => accountsOf(st)
     .filter(rows => rows[0].account_id !== st.lead.account_id)
     .map(rows => ({ name: rows[0].account_name, off: !rows.some(r => r.recording_enabled) }))
-    .concat(st.others.map(c => ({ name: c.account_name, off: false, backup: true })));
+    .concat(st.others.map(c => ({ name: c.account_name, off: !!c.off, backup: !c.off })));
   // Rows of a stream past the first on one account: the same stream through the same
   // connection, which is the one kind of copy that is still only a duplicate.
   const repeatRows = (st) => accountsOf(st).reduce((out, rows) => out.concat(rows.slice(1)), []);
@@ -381,12 +383,17 @@
   // they keep ANDing: "recording on AND not tested" is the setup 16.1 warns about, so it
   // has to be a question the list can answer directly.
 
+  // The other accounts a row's channel is on (its auto backups and the accounts turned
+  // off for it): a channel is on an account whichever of its rows the page draws.
+  const otherLinesOf = (r) => (r.stream != null && G.hasChannel && OTHERS[String(r.stream)]) || [];
   const accountValues = () => {
     const seen = new Map();
+    const note = (id, name) => {
+      if (id != null && !seen.has(String(id))) seen.set(String(id), name || `Account ${id}`);
+    };
     ROWS.forEach(r => {
-      if (r.account_id != null && !seen.has(String(r.account_id))) {
-        seen.set(String(r.account_id), r.account_name || `Account ${r.account_id}`);
-      }
+      note(r.account_id, r.account_name);
+      otherLinesOf(r).forEach(c => note(c.account_id, c.account_name));
     });
     return Array.from(seen.entries())
       .sort((a, b) => a[1].toLowerCase().localeCompare(b[1].toLowerCase()))
@@ -582,7 +589,8 @@
     { k: 'account',
       label: 'Account',
       values: accountValues,
-      match: (r, v) => String(r.account_id) === v,
+      match: (r, v) => String(r.account_id) === v ||
+        otherLinesOf(r).some(c => String(c.account_id) === v),
       // One account across every member is not a question worth a menu row.
       available: () => accountValues().length > 1 },
     // The dimension the EPG mismatch banner points at. Gated the same way Format is - one
@@ -1329,11 +1337,12 @@
     const n = partTotal(st, which);
     const on = partCount(st, which);
     let said = on > 0 && on < n
-      ? `On for ${on} of the ${n} copies of this channel. This switch turns it on for all ${n}.`
-      : `${on === n ? 'On' : 'Off'} for all ${n} copies of this channel. This switch turns it ${on === n ? 'off' : 'on'} for all of them.`;
+      ? `On, through ${on} of the ${n} accounts that carry this channel. This switch turns it off for the channel.`
+      : `${on === n ? 'On' : 'Off'} for this channel${n > 1 ? `, on all ${n} accounts that carry it` : ''}. ` +
+        `This switch turns it ${on === n ? 'off' : 'on'}.`;
     if (which === 'rec' && on === 0 && st.others.length) {
-      said = 'Off: this group does not record this channel, so its auto backup accounts are not used either. ' +
-        'This switch turns it on for every account.';
+      said = 'Off: this group does not record this channel through any account. ' +
+        'This switch turns it on for every account not turned off for it.';
     }
     return `${COL_LABEL[which]}.&#10;${escHtml(said)} Open the row to set one account.`;
   }
@@ -1345,7 +1354,7 @@
     const label = COL_LABEL[which];
     return `<td class="gd-c-part${state === 'mixed' ? ' has-count' : ''}"><span class="gd-part">` +
       `<label class="switch${state === 'mixed' ? ' mixed' : ''} tip-plain" data-tip="${streamPartTip(st, which)}">` +
-      `<input type="checkbox" data-spart="${which}" data-skey="${st.lead.channel_id}"${state === 'on' ? ' checked' : ''}` +
+      `<input type="checkbox" data-spart="${which}" data-skey="${st.lead.channel_id}"${state !== 'off' ? ' checked' : ''}` +
       ` aria-label="${escHtml(label)} for every copy of ${escHtml(st.named.channel_name)}">` +
       `<span class="knob"></span></label>` +
       (state === 'mixed' ? `<span class="gd-part-count">${on} of ${n}</span>` : '') + `</span></td>`;
@@ -1362,7 +1371,7 @@
       `${accountPill({ name: a.account_name || 'Account', color: a.account_color })}</span>`;
     if (!rest.length) return h;
     const recorded = G.hasChannel && partCount(st, 'rec') > 0;
-    const names = rest.map(o => `${o.name}${o.backup ? ' (auto backup)' : ''}${recorded && o.off ? ' (Recording off)' : ''}`);
+    const names = rest.map(o => `${o.name}${recorded && o.off ? ' (Recording off)' : ''}`);
     h += `<span class="gd-acct-more tip-plain" data-tip="${escHtml(`Also on ${counted(rest.length, 'more account')}.`)}&#10;` +
       `${escHtml(`${joinLabels(names)}. Open the row for each account's switches.`)}">+${rest.length} more</span>`;
     return h;
@@ -1451,7 +1460,13 @@
     ? '<span class="badge b-running"><span class="pulse"></span>Testing</span>' : statusBadgeOwn(st.lead));
 
   // The lines are in account-name order, so the one a recording starts on has to say so.
-  const usedFirstNote = (r, st) => (G.hasChannel && r === st.lead && linesOf(st).length > 1 && r.recording_enabled
+  // The line a recording of the channel starts on: the row's own, or the best other account
+  // when the row's own account is turned off for the channel.
+  const usedFirstLine = (st) => {
+    if (!G.hasChannel || linesOf(st).length < 2 || !st.lead.recording_enabled) return null;
+    return st.lead.account_off ? (st.others.find(c => !c.off) || null) : st.lead;
+  };
+  const usedFirstNote = (r, st) => (usedFirstLine(st) === r
     ? `<span class="gd-note tip-plain" data-tip="Used first.&#10;The first account with Recording on, in health score order. A recording of this channel starts here.">used first</span>`
     : '');
 
@@ -1493,7 +1508,7 @@
       `<span class="gd-copy-acct">${accountPill({ name: r.account_name || 'Account', color: r.account_color })}</span>` +
       `<span class="gd-copy-name"><a href="/channels/${r.channel_id}" class="gd-name-link">${escHtml(r.channel_name)}</a>` +
       `<span class="gd-flags">${flags.join('')}</span></span>` +
-      (G.hasChannel ? `<span class="gd-copy-part">${partSwitch(r, 'rec')}</span>` +
+      (G.hasChannel ? `<span class="gd-copy-part">${linesOf(st).length > 1 ? accountSwitch(r, !!r.account_off) : partSwitch(r, 'rec')}</span>` +
         `<span class="gd-copy-part">${partSwitch(r, 'test')}</span>` : '<span></span><span></span>') +
       `<span>${statusBadgeOwn(r)}</span>` +
       `<span>${scoreCell(r)}</span>` +
@@ -1502,24 +1517,27 @@
       `</div>`;
   }
 
-  // An account that carries the channel and holds no row of it in this group: an auto
-  // backup. Its one switch is its own answer and nothing else moves it. It is on until the
-  // person turns it off, and it is in effect only while one of the group's own rows has
-  // Recording on.
-  const BACKUP_SAID = 'This account has the channel too, but its copy is not one of the group\'s own rows. While the group ' +
-    'records this channel, it falls back to this account when its own cannot carry a recording.';
+  // Another account that carries the channel: an auto backup. Its one switch is its own
+  // answer and nothing else moves it. It is on until the person turns it off, and it is in
+  // effect only while the channel's Recording switch is on.
+  const BACKUP_SAID = 'This account carries the channel too. While the group records this channel, it falls back to ' +
+    'this account when the one it starts on cannot carry a recording.';
+  const ACCOUNT_OFF_SAID = 'Off keeps this group off this account for this channel.';
   const backupNote = () => `<span class="gd-note tip-plain" data-tip="Auto backup.&#10;${escHtml(BACKUP_SAID)}">auto backup</span>`;
-  const backupTip = () => `Recording, as an auto backup.&#10;${escHtml(`${BACKUP_SAID} Off keeps this group off this account for this channel.`)}`;
-  const backupLabel = (c) => `Recording as an auto backup for ${escHtml(c.channel_name)} on ${escHtml(c.account_name)}`;
+  // One account's Recording switch for a channel, on the line of any row of it there.
+  function accountSwitch(c, off) {
+    return `<span class="gd-part"><label class="switch tip-plain" data-tip="Recording through this account.&#10;${escHtml(ACCOUNT_OFF_SAID)}">` +
+      `<input type="checkbox" data-apart="rec" data-acid="${c.channel_id}"${off ? '' : ' checked'} ` +
+      `aria-label="Recording ${escHtml(c.channel_name)} through ${escHtml(c.account_name)}">` +
+      `<span class="knob"></span></label></span>`;
+  }
 
-  function otherLine(c) {
+  function otherLine(c, st) {
     return `<div class="gd-copy" data-other="${c.channel_id}">` +
       `<span class="gd-copy-acct">${accountPill({ name: c.account_name || 'Account', color: c.account_color })}</span>` +
       `<span class="gd-copy-name"><a href="/channels/${c.channel_id}" class="gd-name-link">${escHtml(c.channel_name)}</a>` +
-      `<span class="gd-flags">${backupNote()}</span></span>` +
-      `<span class="gd-copy-part"><span class="gd-part"><label class="switch tip-plain" data-tip="${backupTip()}">` +
-      `<input type="checkbox" data-apart="rec" data-acid="${c.channel_id}" checked aria-label="${backupLabel(c)}">` +
-      `<span class="knob"></span></label></span></span><span></span>` +
+      `<span class="gd-flags">${usedFirstNote(c, st) || (c.off ? '' : backupNote())}</span></span>` +
+      `<span class="gd-copy-part">${accountSwitch(c, !!c.off)}</span><span></span>` +
       `<span></span><span>${scoreCell(c)}</span><span></span><span></span>` +
       `</div>`;
   }
@@ -1536,11 +1554,11 @@
     if (G.hasChannel) {
       lede += partCount(st, 'rec') > 0
         ? ' A recording starts on the account marked used first. When that account cannot carry it, the group moves to ' +
-          'another with Recording on, its auto backups last.'
-        : ' This group does not record it: Recording is off on every account.';
+          'another with Recording on.'
+        : ' This group does not record it: Recording is off for the channel.';
     }
     return `<div class="gd-copies"><div class="gd-copies-lede">${escHtml(lede)}</div>${head}` +
-      linesSorted(st).map(x => (st.rows.includes(x) ? copyLine(x, st) : otherLine(x))).join('') + `</div>`;
+      linesSorted(st).map(x => (st.rows.includes(x) ? copyLine(x, st) : otherLine(x, st))).join('') + `</div>`;
   }
 
   function streamDrawer(st) {
@@ -2473,6 +2491,36 @@
     el.style.display = '';
   }
 
+  // Channels of the group that no account carries any more. They have no row to draw, so
+  // they are counted here, where they can be removed.
+  function renderUncarriedBanner() {
+    const el = byId('gd-uncarried-banner');
+    if (!el) return;
+    if (!UNCARRIED) { el.style.display = 'none'; return; }
+    el.className = 'notice-banner notice-banner-warn';
+    el.innerHTML =
+      `<div class="notice-banner-body">` +
+      `<div class="notice-banner-title">${icon('warning')} ${counted(UNCARRIED, 'channel')} in this group ` +
+      `${UNCARRIED === 1 ? 'is' : 'are'} on no IPTV subscription right now</div>` +
+      `<div class="notice-banner-sub">No account carries ${UNCARRIED === 1 ? 'it' : 'them'}, so nothing records or checks ` +
+      `${UNCARRIED === 1 ? 'it' : 'them'}. ${UNCARRIED === 1 ? 'It starts' : 'They start'} working again if a sync lists the stream.</div></div>` +
+      `<button type="button" class="btn btn-sm btn-danger-outline" data-act="remove-uncarried">Remove ${UNCARRIED === 1 ? 'it' : 'them'}</button>`;
+    el.style.display = '';
+  }
+
+  function removeUncarried() {
+    confirmModal({
+      title: 'Remove channels no subscription carries',
+      message: `${counted(UNCARRIED, 'channel')} will be taken out of ${G.groupName}. Nothing else is deleted.`,
+      confirmLabel: 'Remove',
+    }).then((ok) => {
+      if (!ok) return;
+      jsonFetch(api('members/remove-uncarried'), { method: 'POST', body: '{}' })
+        .then((resp) => { showToast(`${counted(resp.removed, 'channel')} removed from ${G.groupName}.`); refreshRows(); })
+        .catch(e => showToast(e.message || 'Request failed.', { type: 'error' }));
+    });
+  }
+
   function openDeleteMissing() {
     if (!MISSING_CHANNELS.length) { showToast('No missing channels here.', { type: 'error' }); return; }
     openMissingModal({
@@ -3231,6 +3279,7 @@
         return;
       case 'dedup': openDedup(); return;
       case 'delete-missing': openDeleteMissing(); return;
+      case 'remove-uncarried': removeUncarried(); return;
       // No 'create-group' case: promoting a health check into a channel group was the
       // two-object model's only reason to exist, and there is one object now
       // (DESIGN-channel-groups-model.md DECIDED 2, dev/changelog/752). Cloning a group
@@ -3626,19 +3675,17 @@
     });
   }
 
-  // An auto backup's switch, turned off. The person's answer needs a row to be stored on,
-  // so the copy joins the group with both switches off: the group then stays off that
-  // account for this channel, health checks included, and the line is a row like the
-  // others, whose switches turn it back on.
-  function stopBackup(cid) {
-    const st = allStreams().find(x => x.others.some(c => c.channel_id === cid));
-    const c = st && st.others.find(x => x.channel_id === cid);
+  // One account's switch for a channel. Off is the person's answer that this group stays
+  // off that account for this channel; the channel's own switches do not move.
+  function setAccount(cid, off) {
+    const st = allStreams().find(x => linesOf(x).some(c => c.channel_id === cid));
+    const c = st && linesOf(st).find(x => x.channel_id === cid);
     if (!c) { renderList(); return; }
-    const body = { channel_ids: [cid], force: true, recording_enabled: false, test_enabled: false };
-    jsonFetch(api('members'), { method: 'POST', body: JSON.stringify(body) })
+    jsonFetch(api('members/account'), { method: 'POST', body: JSON.stringify({ channel_id: cid, off }) })
       .then(() => {
-        showToast(`This group will not use ${c.account_name} for "${st.named.channel_name}". Its line now has both switches, off: ` +
-          'turn them back on there to use that account again.');
+        showToast(off
+          ? `This group will not use ${c.account_name} for "${st.named.channel_name}". Turn its switch back on to use that account again.`
+          : `This group can use ${c.account_name} for "${st.named.channel_name}" again.`);
         refreshRows();
       })
       .catch(e => { showToast(e.message || 'Request failed.', { type: 'error' }); renderList(); });
@@ -3781,6 +3828,7 @@
         OTHERS = data.others || {};
         BRINGS = !!data.brings_copies;
         MISSING_CHANNELS = data.missing_channels;
+        UNCARRIED = data.uncarried_count || 0;
         STRANDED = data.stranded || {};
         COUNTS = data.counts;
         ROW_TOTAL = data.total;
@@ -3815,6 +3863,7 @@
         renderDupBanner();
         renderStrandedBanner();
         renderMissingBanner();
+        renderUncarriedBanner();
         // The rows just changed underneath the bar, so its account values are re-derived
         // and any filter that no longer matches anything present is dropped with its chip.
         filterBar.render();
@@ -4060,9 +4109,8 @@
     if (part) { changePart(Number(part.dataset.cid), part.dataset.part, part.checked); return; }
     const streamPart = e.target.closest('[data-spart]');
     if (streamPart) { changeStreamPart(Number(streamPart.dataset.skey), streamPart.dataset.spart, streamPart.checked); return; }
-    // An auto backup's switch only turns off: on is what it already is.
-    const backup = e.target.closest('[data-apart]');
-    if (backup) { if (backup.checked) renderList(); else stopBackup(Number(backup.dataset.acid)); return; }
+    const account = e.target.closest('[data-apart]');
+    if (account) { setAccount(Number(account.dataset.acid), !account.checked); return; }
     const streamSel = e.target.closest('[data-ssel]');
     if (streamSel) {
       const st = streamOfRow(Number(streamSel.dataset.ssel));
@@ -4176,6 +4224,7 @@
   renderDupBanner();
   renderStrandedBanner();
   renderMissingBanner();
+  renderUncarriedBanner();
   renderFieldsMenu();
   renderList();
   pollStatus();

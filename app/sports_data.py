@@ -1521,7 +1521,7 @@ def recording_channel_ids(rec) -> list:
     ids = {rec.channel_id} if rec.channel_id else set()
     if rec.group_id:
         ids |= {i for (i,) in db.session.query(ChannelGroupMember.channel_id).filter(
-            ChannelGroupMember.group_id == rec.group_id)}
+            ChannelGroupMember.group_id == rec.group_id, ChannelGroupMember.channel_id.isnot(None))}
     return sorted(ids)
 
 

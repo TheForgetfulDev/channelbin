@@ -1417,7 +1417,8 @@ def logo_channel(channel_id: int):
                    .filter(OutputDynamicMember.group_id == ChannelGroupMember.group_id).exists())
     in_served_group = (db.session.query(ChannelGroupMember.id)
                        .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-                       .filter(ChannelGroupMember.channel_id == channel_id,
+                       .filter(ChannelGroupMember.provider_channel_id == channel.provider_channel_id,
+                               ChannelGroupMember.provider_channel_id.isnot(None),
                                db.or_(ChannelGroup.in_guide.is_(True), in_category))
                        .first())
     return channel if in_served_group is not None else None
@@ -1429,12 +1430,14 @@ def logo_in_lineup(login: FeedLogin, channel_id: int) -> bool:
     of its channels - the only rows whose logo is that channel's (catalog()). One query."""
     if not login.narrowed or login.offers(feed_id_for_channel(channel_id)):
         return True
-    from .database import ChannelGroupMember, OutputDynamicMember
+    from . import db
+    from .database import Channel, ChannelGroupMember, OutputDynamicMember
     if any(login.offers(feed_id_for_dynamic(mid)) for (mid,) in
            OutputDynamicMember.query.with_entities(OutputDynamicMember.id).filter_by(channel_id=channel_id)):
         return True
     group_ids = [gid for (gid,) in ChannelGroupMember.query.with_entities(ChannelGroupMember.group_id)
-                 .filter(ChannelGroupMember.channel_id == channel_id)]
+                 .filter(ChannelGroupMember.provider_channel_id.in_(
+                     db.session.query(Channel.provider_channel_id).filter(Channel.id == channel_id)))]
     if any(login.offers(feed_id_for_group(gid)) for gid in group_ids):
         return True
     if not group_ids:
@@ -1456,7 +1459,7 @@ def _group_lead(group, members, latest_by_channel, blocked):
                                  members=members).member
         if serving is not None:
             return serving
-    return next((m.channel for m in group.memberships), None)
+    return next((m.channel for m in group.memberships if m.channel is not None), None)
 
 
 def catalog(cfg=None, everything: bool = False, login: Optional[FeedLogin] = None,

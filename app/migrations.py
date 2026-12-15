@@ -164,6 +164,13 @@ _BF_LOGIN_HOME_ACCOUNT = 'm175.login_home_account'
 #: Discharged by provider_channels.backfill() from create_app(): a provider channel is
 #: written by the fold's recompute, which is ORM code and reads config (dev/changelog/2029).
 _BF_PROVIDER_CHANNELS = 'm176.provider_channels'
+#: Discharged by channel_groups.backfill_member_channels() from create_app(), after
+#: _BF_PROVIDER_CHANNELS: a member's provider channel exists only once the fold's recompute
+#: has written it, and members that turn out to be one stream are folded with a group event
+#: each, which is ORM code (dev/changelog/2032).
+_BF_GROUP_MEMBER_CHANNELS = 'm177.group_member_channels'
+#: The members as migration 177 found them, kept until that backfill has read them.
+GROUP_MEMBERS_BEFORE_177 = 'channel_group_members_m177'
 
 
 def _register_backfill(conn, cur, name: str):
@@ -4739,6 +4746,57 @@ def _m176_provider_channels(conn, cur):
     conn.commit()
 
 
+def _m177_group_member_channels(conn, cur):
+    """channel_group_members.provider_channel_id: a group member is a provider channel, not
+    one account's row of it (DESIGN-provider-lineups.md 3.2, dev/changelog/2032).
+
+    The table is rebuilt, since its unique constraint and an index name `channel_id`. A
+    member's provider channel cannot be written here: on a database crossing 176 and 177 in
+    one upgrade no provider channel exists until the fold's recompute runs from create_app().
+    So the old table is kept whole under GROUP_MEMBERS_BEFORE_177, every member is copied
+    with its id and switches and no provider channel, and
+    channel_groups.backfill_member_channels() fills the column, folds the members that are
+    one stream and drops the kept table. Until it has run, a group reads as having no
+    members; create_app() runs it before anything is served or scheduled.
+
+    The obligation is registered before the rebuild, which is one transaction. Guarded on
+    the old column, so the step is re-runnable from the top; a fresh build is already in
+    the new shape and nothing here runs."""
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(channel_group_members)').fetchall()}
+    if not cols or 'channel_id' not in cols:
+        return
+    _register_backfill(conn, cur, _BF_GROUP_MEMBER_CHANNELS)
+    if not conn.in_transaction:
+        cur.execute('BEGIN')
+    cur.execute(f'DROP TABLE IF EXISTS {GROUP_MEMBERS_BEFORE_177}')
+    cur.execute(f'ALTER TABLE channel_group_members RENAME TO {GROUP_MEMBERS_BEFORE_177}')
+    cur.execute('DROP INDEX IF EXISTS ix_channel_group_members_channel_id')
+    cur.execute("""
+        CREATE TABLE channel_group_members (
+            id INTEGER NOT NULL,
+            group_id INTEGER NOT NULL,
+            provider_channel_id INTEGER,
+            position INTEGER NOT NULL,
+            recording_enabled BOOLEAN DEFAULT 0 NOT NULL,
+            test_enabled BOOLEAN DEFAULT 1 NOT NULL,
+            created_at DATETIME,
+            PRIMARY KEY (id),
+            CONSTRAINT uq_group_member UNIQUE (group_id, provider_channel_id),
+            FOREIGN KEY(group_id) REFERENCES channel_groups (id)
+        )""")
+    cur.execute('CREATE INDEX ix_channel_group_members_provider_channel_id '
+                'ON channel_group_members (provider_channel_id)')
+    cur.execute(f"""
+        INSERT INTO channel_group_members
+            (id, group_id, position, recording_enabled, test_enabled, created_at)
+        SELECT id, group_id, position, recording_enabled, test_enabled, created_at
+        FROM {GROUP_MEMBERS_BEFORE_177}""")
+    copied = cur.rowcount
+    conn.commit()
+    log.info('Migration 177: %d channel group member(s) copied into the new table; each is '
+             'given its provider channel once the provider channels exist', copied)
+
+
 def _m163_channel_group_delete_at(conn, cur):
     """channel_groups.delete_at: when a person wants the group and its health check deleted
     (app/channel_groups.py::set_delete_at, dev/changelog/1839). No backfill and no obligation to
@@ -5831,6 +5889,8 @@ SCHEMA_MIGRATIONS = [
           'channel_events, account_stat_login_days', _m175_carrier_attribution),
     (176, 'provider_channels + channels.provider_channel_id: one stored row per stream',
      _m176_provider_channels),
+    (177, 'channel_group_members.provider_channel_id: a group member is a provider channel',
+     _m177_group_member_channels),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
