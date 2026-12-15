@@ -2385,7 +2385,6 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     from .channel_groups import member_eager_options
     from .database import Channel, ChannelGroup
     from .duplicate_streams import narrow_copies, playable_rows_by_stream, row_key
-    from .recording_copies import enabled
     from .test_lookup import latest_tests_by_channel
     if cfg is None:
         from .config import load_config
@@ -2397,9 +2396,7 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     singles = {c.id: c for c in Channel.query.filter(Channel.id.in_(single_ids))} if single_ids else {}
     latest = latest_tests_by_channel(sorted(set(singles) | {m.channel_id for g in groups.values()
                                                              for m in g.memberships}))
-    # Only while a recording of the game may use them (recording.use_stream_copies), as a
-    # group's copies do through stream_candidates().
-    by_stream = playable_rows_by_stream(list(singles.values()), cfg) if enabled(cfg) else {}
+    by_stream = playable_rows_by_stream(list(singles.values()), cfg)
     usable = {c.id for c in narrow_copies(
         list({r.id: r for rows in by_stream.values() for r in rows if r.id not in singles}.values()),
         blocked, allowed)}
@@ -6130,7 +6127,7 @@ def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refuse
         return None
     group = (db.session.get(ChannelGroup, session.copy_group_id)
              if session.copy_group_id is not None else None)
-    allows = group_allows(group, cfg)
+    allows = group_allows(group)
     pairs = [(shared, c) for shared, c in copies_after_failure(
         failed, cfg, left_accounts=session.copy_left_accounts | {failed.account_id},
         tried_ids=frozenset(session.failed_ids | refused), blocked=blocked_account_ids_now(),

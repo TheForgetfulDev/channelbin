@@ -166,9 +166,7 @@ def _pending_warnings(existing_members, new_channels, force, ask_format):
         (duplicate_streams.duplicate_sets(), DESIGN-account-providers.md §9) - that
         involve at least one NEW channel (sets purely among existing members were already
         accepted when they were added). Each set's pre-selected keeper is an existing
-        member when it has one. `copies_brought` says a member already brings its copies on
-        other accounts (`recording.use_stream_copies`), so the dialog can say the extra
-        rows are not needed as backups.
+        member when it has one.
     """
     if force or not ask_format:
         return {}
@@ -182,11 +180,9 @@ def _pending_warnings(existing_members, new_channels, force, ask_format):
         if any(ch.id in new_ids for ch in s['channels'])
     ]
     if dup_sets:
-        from ..recording_copies import enabled as copies_enabled
         cfg = load_config()
         warnings['duplicate_warning'] = True
         warnings['dup_groups'] = _serialize_dup_sets(dup_sets, cfg)
-        warnings['copies_brought'] = copies_enabled(cfg)
 
     mismatch, unverified_new = _format_warnings(existing_members, new_channels)
     if mismatch:
@@ -1213,8 +1209,8 @@ def _auto_backups(group, channels, latest_any, cfg, streak_threshold):
     to while it records the channel (DESIGN-provider-streams.md 8.1). Asked of
     channel_groups.stream_candidates(), the one place a group's copies are gathered, with
     every member whatever its switches, so the page lists what a recording would be
-    handed and nothing else: no copy while `recording.use_stream_copies` is off, none on
-    an account under a block right now. An account the person turned off for a channel
+    handed and nothing else: none on an account under a block
+    right now. An account the person turned off for a channel
     (ChannelGroupMember.account_offs) is listed too, with `off`, so it can be turned back
     on. Keyed by str(stream key), a JSON object's key.
 
@@ -1407,12 +1403,11 @@ def group_detail_rows(group, job):
     # The page draws one row per provider stream (dev/changelog/1893), so each member row
     # says which stream it is and when it joined the group: the row is named after the
     # copy that joined first, a name no switch moves.
-    from ..recording_copies import enabled as copies_enabled
     position_by_channel = ({m.channel_id: m.position for m in memberships
                             if m.channel is not None} if stored else {})
     own_account_off = ({m.channel_id for m in memberships if m.channel is not None
                         and m.channel.account_id in m.off_account_ids} if stored else set())
-    brings_copies = stored and copies_enabled(cfg)
+    brings_copies = stored
     # Member rows past the first of one stream on one account: the same stream through the
     # same connection, which is the one kind of copy the page still calls a duplicate.
     held, repeat_rows = set(), 0

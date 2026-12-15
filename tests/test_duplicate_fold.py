@@ -13,9 +13,8 @@ What this file pins, and why each matters:
     rule reads has to re-rank it. A missed hook shows the wrong copy as kept with no error
     anywhere, which is why each input gets its own test.
   - WhereTheFoldIsOffTests: the airing grain keeps provider duplicates on screen and still
-    folds URL duplicates; the group picker does the same only while a member does not bring
-    its copies by itself (`recording.use_stream_copies` off), and folds both kinds otherwise
-    (dev/changelog/1891).
+    folds URL duplicates; the group picker folds both kinds, since a member brings its
+    copies by itself (dev/changelog/1891, 2033).
   - FoldFollowsTheResultsTests, FoldFollowsTheResultsOnAiringsTests,
     AddBackRespectsGroupCollapseTests, FacetsAgreeWithTheirFilterTests: a duplicate is hidden only while its kept copy is in the
     results, and the count line and the facets say the same (dev/docs/BUGS.md 2026-11-04).
@@ -419,11 +418,7 @@ class StoredAnswerStaysCurrentTests(_Case):
 
 class WhereTheFoldIsOffTests(_Case):
     """§8.4 and §8.5. Both searches keep "Show duplicates" off, which is the point: the
-    option still folds URL duplicates there. The picker's half holds only while recordings
-    may not use another account's copy (DESIGN-provider-streams.md 8.3)."""
-
-    def copies_off(self):
-        self.t.sandbox_config({'recording': {'use_stream_copies': False}})
+    option still folds URL duplicates there."""
 
     def setUp(self):
         super().setUp()
@@ -446,22 +441,6 @@ class WhereTheFoldIsOffTests(_Case):
         lists a stream once, as the channel search does."""
         self.assertEqual(self.names(add_to_group=self.group.id), ['provider kept', 'url kept'])
 
-    def test_with_copies_turned_off_the_picker_lists_every_row(self):
-        """Then the other account's row is the only way to have the backup. A same-URL copy
-        is listed too: left out whatever was typed, it would be a row the picker cannot find."""
-        self.copies_off()
-        self.assertEqual(self.names(add_to_group=self.group.id),
-                         ['provider copy', 'provider kept', 'url copy', 'url kept'])
-        self.assertEqual(self.names(add_to_group=self.group.id, q='url copy'), ['url copy'])
-
-    def test_the_pickers_count_and_facets_follow_its_rows(self):
-        self.copies_off()
-        state = SearchState(standing=only_hiding(), add_to_group=self.group.id)
-        result = search(state, SearchContext.build())
-        self.assertEqual(result.channel_total, 4)
-        self.assertEqual(sum(result.facets['acct'].values()), 4)
-        self.assertEqual(result.kept_ids, frozenset())
-
     def test_the_airing_grain_searches_every_guide(self):
         state = SearchState(grain=GRAIN_AIRINGS, facets=(),
                             standing=only_hiding('showdup'))
@@ -475,12 +454,6 @@ class WhereTheFoldIsOffTests(_Case):
             f'/api/channels/search?add_to_group={self.group.id}&{hiding}')
         self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
         return sorted(r['name'] for r in resp.get_json()['rows'] if r['kind'] == 'channel')
-
-    def test_the_picker_endpoint_carries_the_same_answer(self):
-        self.assertEqual(self.picker_names(), ['provider kept', 'url kept'])
-        self.copies_off()
-        self.assertEqual(self.picker_names(),
-                         ['provider copy', 'provider kept', 'url copy', 'url kept'])
 
 
 def _cat(*values):

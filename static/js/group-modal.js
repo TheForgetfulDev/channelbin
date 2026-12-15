@@ -142,7 +142,7 @@ function groupWarningsHtml(data, forceId, dedupId) {
     // stream is one member (dev/changelog/2032). Two rows with one URL were never a backup
     // for each other.
     const viaProvider = (data.dup_groups || []).some((g) => g.provider);
-    const brought = data.copies_brought && viaProvider
+    const brought = viaProvider
       ? ' The group already uses a channel\'s copy on your other accounts when its own account cannot carry it, so the extra rows are not needed as backups. The group holds a channel once, whichever account\'s row you add, so they join as that one channel.'
       : '';
     html += `<div style="margin-bottom:0.5rem;"><strong style="color:var(--warn);">${icon('warning')} ${extras} duplicate channel${extras === 1 ? '' : 's'}</strong>

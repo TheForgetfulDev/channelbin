@@ -160,7 +160,13 @@ class PickTests(_Case):
             [c.id for c in recording_copies.after_failure(
                 self.a, 1, cfg, tried_ids={self.c.id})], [self.b.id])
 
+    def level(self):
+        """No other account's row scores higher than the recording's own."""
+        self.b.health_score = self.a.health_score
+        db.session.commit()
+
     def test_the_start_target_is_the_own_row_while_its_account_can_carry_it(self):
+        self.level()
         target = recording_copies.start_target(self.a, 1, load_config())
         self.assertTrue(target.own)
         self.assertEqual(target.channel.id, self.a.id)
@@ -171,11 +177,6 @@ class PickTests(_Case):
         self.assertFalse(target.own)
         self.assertEqual(target.channel.id, self.b.id)
         self.assertIn('no connection free', target.why)
-
-    def test_the_start_target_stays_put_with_the_setting_off(self):
-        self.configure(use_stream_copies=False)
-        self.fill(self.acct_a)
-        self.assertTrue(recording_copies.start_target(self.a, 1, load_config()).own)
 
 
 class _StartCase(_Case):
@@ -224,6 +225,8 @@ class StartTests(_StartCase):
         self.assertIn('is blocked', self.events(rid, RECORDING_MOVED_TO_COPY)[0].detail)
 
     def test_an_account_that_can_carry_it_keeps_the_row_that_was_picked(self):
+        self.b.health_score = self.a.health_score
+        db.session.commit()
         rid = self.scheduled()
         rec, _ = self.start(rid)
         self.assertEqual(rec.channel_id, self.a.id)
@@ -265,17 +268,6 @@ class StartTests(_StartCase):
         [ev] = self.events(rid, RECORDING_START_DEFERRED)
         self.assertIn(recorder.NOTE_NO_COPY_FREE, ev.detail)
 
-    def test_turned_off_it_waits_on_its_own_account_and_says_a_copy_exists(self):
-        self.configure(use_stream_copies=False)
-        self.fill(self.acct_a)
-        rid = self.scheduled()
-        rec, rearm = self.start(rid)
-        self.assertEqual((rec.channel_id, rec.status), (self.a.id, REC_STATUS_SCHEDULED))
-        self.assertTrue(rearm.called)
-        self.assertEqual(self.seated_on(rid), set())
-        [ev] = self.events(rid, RECORDING_START_DEFERRED)
-        self.assertIn(recording_copies.NOTE_TURNED_OFF, ev.detail)
-
     def test_the_per_recording_same_program_switch_does_not_hold_a_copy_back(self):
         self.fill(self.acct_a)
         rid = self.scheduled(move_when_account_full=False)
@@ -308,16 +300,6 @@ class StartTests(_StartCase):
         self.assertEqual((rec.channel_id, rec.status), (self.b.id, REC_STATUS_IN_PROGRESS))
         self.assertEqual(self.seated_on(rid), {self.acct_b.id})
         self.assertEqual(len(self.events(rid, RECORDING_MOVED_TO_COPY)), 1)
-
-    def test_a_resume_that_could_not_use_a_copy_says_why(self):
-        self.configure(use_stream_copies=False)
-        self.fill(self.acct_a)
-        rid = self.scheduled(status=REC_STATUS_RETRYING)
-        with mock.patch('app.scheduler.reschedule_recording_resume') as rearm:
-            recorder.resume_recording(self.t.app, rid)
-        self.assertTrue(rearm.called)
-        [ev] = self.events(rid, RECORDING_START_DEFERRED)
-        self.assertIn(recording_copies.NOTE_TURNED_OFF, ev.detail)
 
 
 class _LiveCase(_Case):
@@ -488,15 +470,6 @@ class FailureTests(_LiveCase):
         self.assertTrue(moved)
         self.assertEqual(rec.channel_id, self.c.id)
 
-    def test_turned_off_it_stays_and_says_so_once(self):
-        self.configure(use_stream_copies=False)
-        rid = self.recording()
-        self.assertFalse(self.feed_dies(rid, REFUSED)[0])
-        self.assertFalse(self.feed_dies(rid, REFUSED)[0])
-        [note] = self.notes(rid)
-        self.assertEqual(note.detail, recording_copies.NOTE_TURNED_OFF)
-        self.assertEqual(self.moves(rid), [])
-
     def test_the_watchdogs_block_check_moves_a_single_channel_to_a_copy(self):
         from app.watchdog import WatchdogThread
         rid = self.recording()
@@ -585,14 +558,6 @@ class RetryTests(_LiveCase):
         recorder._adopt_copy_memory(other, self.state)
         self.assertNotIn(rid, recorder._copy_memory)
         self.assertIn(other, recorder._copy_memory)
-
-    def test_turned_off_the_note_is_written_once_across_retries(self):
-        self.configure(use_stream_copies=False)
-        rid = self.recording()
-        self.feed_dies(rid, REFUSED)
-        self.retry(rid)
-        self.feed_dies(rid, REFUSED)
-        self.assertEqual(len(self.notes(rid)), 1)
 
 
 class WiringTests(unittest.TestCase):
@@ -712,14 +677,6 @@ class AlertTests(_StartCase):
         assess_scheduled_recording_impact(self.t.app, failed.id)
         self.assertEqual(self.open_alerts(rec.id), [])
 
-    def test_turned_off_the_channel_is_judged_alone(self):
-        self.configure(use_stream_copies=False)
-        self.streak(self.a)
-        rec = self.later()
-        evaluate_and_alert_recording(rec, load_config())
-        [alert] = self.open_alerts(rec.id)
-        self.assertNotIn('copy of the stream', alert.body)
-
     def test_a_pass_on_one_copy_clears_the_warning_on_a_recording_of_another(self):
         self.streak(self.a, self.b, self.c)
         rec = self.later()
@@ -750,6 +707,8 @@ class PreCheckTests(_StartCase):
         return rec.id
 
     def test_it_tests_the_recordings_own_row_while_its_account_can_carry_it(self):
+        self.b.health_score = self.a.health_score
+        db.session.commit()
         run = self.check(self.later())
         self.assertEqual(run.call_args[0][1], self.a.id)
 

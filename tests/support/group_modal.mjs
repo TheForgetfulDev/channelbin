@@ -222,10 +222,8 @@ await scenario('fixed_mismatch',
     provider: draw([{ suggested_keep_id: 1, provider: '<b>Strong</b>', channels: [ch(1), ch(2), ch(3)] }]),
     url: draw([{ suggested_keep_id: 4, provider: null, channels: [ch(4), ch(5)] }]),
     // A member already brings its copies on other accounts (dev/changelog/1891).
-    brought: draw([{ suggested_keep_id: 1, provider: 'Strong', channels: [ch(1), ch(2)] }],
-      { copies_brought: true }),
-    brought_url: draw([{ suggested_keep_id: 4, provider: null, channels: [ch(4), ch(5)] }],
-      { copies_brought: true }),
+    brought: draw([{ suggested_keep_id: 1, provider: 'Strong', channels: [ch(1), ch(2)] }]),
+    brought_url: draw([{ suggested_keep_id: 4, provider: null, channels: [ch(4), ch(5)] }]),
     both: draw([{ suggested_keep_id: 1, provider: 'Strong', channels: [ch(1), ch(2)] },
                 { suggested_keep_id: 4, provider: null, channels: [ch(4), ch(5)] }]),
   };

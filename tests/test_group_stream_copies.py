@@ -40,7 +40,7 @@ from app.config import load_config  # noqa: E402
 from app.database import (  # noqa: E402
     AccountBlock, ChannelEvent, ChannelGroupEvent, Recording, RecordingEvent,
     GROUP_MEMBER_PARTICIPATION,
-    CHANNEL_FAILOVER_HEALTH_OBSERVATION, DIAGNOSTICS, GROUP_FAILOVER,
+    CHANNEL_FAILOVER_HEALTH_OBSERVATION, GROUP_FAILOVER,
     GROUP_MEMBER_SELECTED, RECORDING_FORMAT_OVERRIDE, RECORDING_MOVED_TO_COPY,
     REC_STATUS_IN_PROGRESS,
     REC_STATUS_RETRYING, REC_STATUS_SCHEDULED, SCOPE_ACCOUNT, SCOPE_STREAM,
@@ -164,7 +164,6 @@ class CandidateTests(_Case):
                          [self.a1.id, self.c.id, self.a2.id, self.a3.id])
         self.assertEqual({cid: member.id for cid, (_o, member) in found.brought.items()},
                          {self.a2.id: self.a1.id, self.a3.id: self.a1.id})
-        self.assertFalse(found.turned_off)
         self.assertEqual(cg.stands_in_for(found, self.a2).id, self.a1.id)
         self.assertIsNone(cg.stands_in_for(found, self.a1))
 
@@ -192,14 +191,6 @@ class CandidateTests(_Case):
         ranked = cg.rank_members(found.channels, streams=found)
         self.assertEqual(ranked[0].id, self.a2.id,
                          'the copy did not keep the place its blocked member earned')
-
-    def test_turned_off_nothing_is_brought_and_it_says_something_would_have_been(self):
-        self.configure(use_stream_copies=False)
-        grp = self.group(self.a1, self.c)
-        found = self.candidates(grp, [self.a1, self.c])
-        self.assertEqual(found.brought, {})
-        self.assertTrue(found.turned_off)
-        self.assertFalse(self.candidates(grp, [self.c]).turned_off)
 
     def test_a_stream_found_dead_and_a_row_already_tried_bring_nothing(self):
         grp = self.group(self.a1)
@@ -290,25 +281,6 @@ class StartTests(_StartCase):
         self.assertEqual(rec.channel_id, self.a2.id)
         event, _extra = self.selected(rid)
         self.assertIn('blocked', event.detail)
-
-    def test_turned_off_the_group_uses_only_the_row_each_channel_shows_as(self):
-        """dev/changelog/2032: with copies off a channel is reached through its lead
-        carrier alone, so a full account one is passed over for the next channel."""
-        self.configure(use_stream_copies=False)
-        rid = self.scheduled(self.group(self.a1, self.c))
-        self.fill(self.one)
-        rec, _ = self.start(rid)
-        self.assertEqual(rec.channel_id, self.c.id)
-
-    def test_turned_off_a_start_that_waits_says_a_copy_exists(self):
-        self.configure(use_stream_copies=False)
-        rid = self.scheduled(self.group(self.a1))
-        self.fill(self.one)
-        rec, rearm = self.start(rid)
-        self.assertTrue(rearm.called)
-        self.assertEqual(rec.channel_id, self.a1.id)
-        event, _extra = self.selected(rid)
-        self.assertIn('is turned off', event.detail)
 
     def test_the_check_before_the_start_tests_the_row_the_start_would_use(self):
         grp = self.group(self.a1, self.b2)
@@ -442,26 +414,6 @@ class FailoverTests(_LiveCase):
         self.assertEqual(rec.channel_id, self.c.id)
         self.assertEqual([a for a, _e in self.state.unconfirmed_left[
             duplicate_streams.row_key(self.b1)]], [self.one.id])
-
-    def test_turned_off_a_group_moves_to_its_next_channel_not_another_account(self):
-        """dev/changelog/2032: a channel's rows on other accounts are all copies now, so
-        with copies off the group goes on to a different channel."""
-        self.configure(use_stream_copies=False)
-        grp = self.group(self.a1, self.a3, self.c)
-        rid = self.recording(grp, self.a1)
-        moved, rec = self.feed_dies(rid, REFUSED)
-        self.assertTrue(moved)
-        self.assertEqual(rec.channel_id, self.c.id)
-
-    def test_turned_off_a_group_never_takes_a_row_that_is_not_a_member(self):
-        self.configure(use_stream_copies=False)
-        grp = self.group(self.a1, self.c)
-        rid = self.recording(grp, self.a1)
-        moved, rec = self.feed_dies(rid, REFUSED)
-        self.assertTrue(moved)
-        self.assertEqual(rec.channel_id, self.c.id)
-        notes = [e for e in self.events(rid, DIAGNOSTICS) if 'is turned off' in (e.detail or '')]
-        self.assertEqual(len(notes), 1, 'nothing said another account carries the stream')
 
     def test_a_stall_moves_to_the_same_stream_on_another_account_first(self):
         grp = self.group(self.a1, self.b2)
@@ -641,10 +593,10 @@ class ReviewedEdgeTests(_LiveCase):
     def test_a_block_move_may_go_back_to_a_stream_found_down_when_nothing_else_is_left(self):
         """A verdict from earlier in the run must not strand a recording on an account the
         person has just blocked."""
-        self.configure(use_stream_copies=False)
         grp = self.group(self.c, self.b1)
         rid = self.recording(grp, self.b1)
         self.state.dead_stream_keys.add(duplicate_streams.row_key(self.c))
+        self.block(self.two)
         self.block(self.one)
         self.assertEqual(recorder.block_move_preview(rid, {})['to'].id, self.c.id)
         moved, rec = self.feed_dies(rid, '', reason='account blocked', block_move=True)
@@ -746,7 +698,7 @@ class ReviewedEdgeTests(_LiveCase):
         found = self.candidates(grp, [self.a1])
         self.assertEqual(set(found.brought), {self.a3.id})
         from app import recording_copies
-        allows = recording_copies.group_allows(grp, load_config())
+        allows = recording_copies.group_allows(grp)
         self.assertFalse(allows(db.session.get(type(self.a2), twin.id)))
         self.assertTrue(allows(self.a3))
 
@@ -778,18 +730,6 @@ class ResumeNoteTests(_StartCase):
         # The channel is the member, on whichever account (dev/changelog/2032).
         self.assertIs(json.loads(event.extra_data)['to_member'], True)
         self.assertNotIn('is not a channel of the group', event.detail)
-
-    def test_turned_off_a_resume_that_waits_says_the_setting_and_not_that_copies_were_full(self):
-        self.configure(use_stream_copies=False)
-        grp = self.group(self.a1, self.c)
-        self.fill(self.one)
-        rid = self.scheduled(grp, status=REC_STATUS_RETRYING, channel=self.a1)
-        rec, rearm = self.resume(rid)
-        self.assertTrue(rearm.called)
-        self.assertEqual(rec.channel_id, self.a1.id)
-        details = ' '.join(e.detail or '' for e in RecordingEvent.query.filter_by(recording_id=rid))
-        self.assertIn('is turned off', details)
-        self.assertNotIn(recorder.NOTE_NO_COPY_FREE, details)
 
 
 class OutputEdgeTests(_Case):
@@ -862,12 +802,6 @@ class GroupPageRowsTests(_Case):
         grp = self.group(self.a1)
         self.block(self.two)
         self.assertEqual(self.backups(grp, self.a1), [self.a3.id])
-
-    def test_nothing_is_listed_with_the_setting_off(self):
-        self.configure(use_stream_copies=False)
-        data = self.payload(self.group(self.a1, self.b1))
-        self.assertEqual(data['others'], {})
-        self.assertIs(data['brings_copies'], False)
 
     def test_the_page_is_served_already_counting_channels(self):
         """Server-rendered state equals what the script would draw: the header sentence and

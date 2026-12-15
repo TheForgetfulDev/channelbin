@@ -150,7 +150,7 @@ class AccountOffTests(_Case):
         cfg = load_config()
         brought = cg.stream_candidates(grp, cg.recording_members(grp.memberships), {}, cfg)
         self.assertEqual({ch.id for ch in brought.channels}, {self.a1.id, self.a3.id})
-        allows = recording_copies.group_allows(grp, cfg)
+        allows = recording_copies.group_allows(grp)
         self.assertEqual([allows(ch) for ch in (self.a1, self.a2, self.a3)], [True, False, True])
 
     def test_turned_back_on_it_is_brought_again(self):
@@ -184,11 +184,6 @@ class AccountOffTests(_Case):
         lines = {c['channel_id']: c['off']
                  for c in data['others'][str(duplicate_streams.row_key(self.a1))]}
         self.assertEqual(lines, {self.a2.id: True, self.a3.id: False})
-
-    def test_with_copies_turned_off_a_group_uses_the_one_row_it_starts_from(self):
-        grp = self.group(self.a1)
-        allows = recording_copies.group_allows(grp, {'recording': {'use_stream_copies': False}})
-        self.assertEqual([allows(ch) for ch in (self.a1, self.a2, self.a3)], [True, False, False])
 
 
 class DeleteTests(_Case):
@@ -464,7 +459,7 @@ class UpgradeBackfillTests(_Case):
         [member] = self.members(grp)
         self.assertTrue(member.recording_enabled)
         self.assertEqual(member.off_account_ids, frozenset({self.one.id}))
-        allows = recording_copies.group_allows(db.session.get(ChannelGroup, grp.id), load_config())
+        allows = recording_copies.group_allows(db.session.get(ChannelGroup, grp.id))
         self.assertEqual([allows(ch) for ch in (self.a1, self.a2, self.a3)], [False, True, True])
         [event] = ChannelGroupEvent.query.filter_by(
             group_id=grp.id, event_type=GROUP_MEMBERS_MERGED).all()

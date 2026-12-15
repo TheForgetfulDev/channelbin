@@ -1349,16 +1349,6 @@ class ProviderChannelRowTests(_EngineTestCase):
         self.assertEqual(result.total, 1)
         self.assertEqual(self.run_search(SearchState(standing=only_hiding())).facets['cat']['News'], 2)
 
-    def test_adding_to_a_group_lists_every_row_while_copies_are_off(self):
-        """A group member is one account's row, and with recording.use_stream_copies off
-        another row of the stream is the only way to add the backup."""
-        off = SearchContext.build({**TEST_CFG, 'recording': {'use_stream_copies': False}})
-        on = SearchContext.build({**TEST_CFG, 'recording': {'use_stream_copies': True}})
-        state = self.no_standing(add_to_group=self.group.id)
-        self.assertIn('Sky Sports Action HD', self.names(state, off))
-        self.assertEqual(self.run_search(state, off).channel_total, Channel.query.count())
-        self.assertNotIn('Sky Sports Action HD', self.names(state, on))
-
     def test_matching_channels_is_the_pages_own_rows(self):
         self.build_indexes()
         found = matching_channels(self.no_standing(q='Sky'), self.context())
