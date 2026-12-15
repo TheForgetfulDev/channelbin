@@ -2168,13 +2168,34 @@ class ProviderChannelWriteTests(unittest.TestCase):
                     offenders.append(f'{rel}:{i + 1}: {raw_lines[i].strip()}')
         return offenders
 
+    #: The guide's columns on the table (`epg_source_id`, derived, `epg_source_override_id`,
+    #: a person's, and `guide_resolve_owed`) are written by app/epg_sources.py, which also
+    #: keys its own tables on a provider channel (dev/changelog/2039). It writes nothing
+    #: else of a provider channel: test_the_guide_writes_only_its_own_columns holds that.
+    _GUIDE_WRITER = 'app/epg_sources.py'
+
     def test_the_table_and_the_column_have_one_writer(self):
-        offenders = self._offenders(self._WRITE, (self._WRITER, 'app/database.py'))
+        offenders = self._offenders(self._WRITE,
+                                    (self._WRITER, 'app/database.py', self._GUIDE_WRITER))
         self.assertEqual(
             offenders, [],
             'provider_channels or Channel.provider_channel_id written outside '
             'app/provider_channels.py, their one writer. Run duplicate_streams.recompute() '
             'instead:\n' + '\n'.join(offenders))
+
+    def test_the_guide_writes_only_its_own_columns(self):
+        source = _read(os.path.join(APP_DIR, 'epg_sources.py'))
+        self.assertIsNone(re.search(r'\b(?:delete|insert)\(\s*ProviderChannel\b'
+                                    r'|\bProviderChannel\s*\(|Channel\.provider_channel_id\s*=(?!=)',
+                                    _mask_comments_and_strings(source)))
+        updates = list(re.finditer(r'\bupdate\(\s*ProviderChannel\b', source))
+        self.assertTrue(updates, 'the scan no longer sees the guide\'s writes')
+        for m in updates:
+            statement = source[m.start():source.index('execution_options', m.start())]
+            self.assertTrue('epg_source' in statement or '{col: None}' in statement
+                            or 'guide_resolve_owed' in statement, statement)
+            self.assertNotRegex(statement, r'lead_channel_id\s*=|carried\s*=|stream_key\s*='
+                                           r'|merged_into_id\s*=|on_output\s*=')
 
     def test_the_writer_runs_only_inside_the_fold(self):
         offenders = self._offenders(self._CALL, (self._WRITER, 'app/duplicate_streams.py'))
@@ -2428,7 +2449,7 @@ class EpgOrderWriteBypassTests(unittest.TestCase):
 
 
 class GuideListingsWriteBypassTests(unittest.TestCase):
-    """`ChannelGroup.guide_listings_channel_id` is the user's answer to "whose guide data
+    """`ChannelGroup.guide_listings_provider_channel_id` is the user's answer to "whose guide data
     do I trust for this group" - the participation-switch rule applied to a group's
     listings. One writer, `channel_groups.set_guide_listings_member()`, which logs
     GROUP_GUIDE_LISTINGS_SET beside the write (dev/changelog/1116).
@@ -2439,7 +2460,7 @@ class GuideListingsWriteBypassTests(unittest.TestCase):
 
     _MARKER = 'guide-listings-write-ok'
     _CANONICAL = {('app/channel_groups.py', 'set_guide_listings_member')}
-    _PATTERN = re.compile(r'\bguide_listings_channel_id\s*=(?!=)')
+    _PATTERN = re.compile(r'\bguide_listings_provider_channel_id\s*=(?!=)')
 
     def test_the_pin_has_one_writer(self):
         offenders = []
@@ -2457,7 +2478,7 @@ class GuideListingsWriteBypassTests(unittest.TestCase):
                 offenders.append(f'{_rel(path)}:{i + 1}: {raw_lines[i].strip()}')
         self.assertEqual(
             offenders, [],
-            'ChannelGroup.guide_listings_channel_id written outside app/channel_groups.py::'
+            'ChannelGroup.guide_listings_provider_channel_id written outside app/channel_groups.py::'
             'set_guide_listings_member(), its one writer. A direct write moves the pin with '
             'no GROUP_GUIDE_LISTINGS_SET event behind it:\n' + '\n'.join(offenders))
 
@@ -5103,7 +5124,10 @@ _MEASURED_PREFIX_EXEMPTIONS = {
     # channel_id, so with only the wider index available the planner builds an AUTOMATIC
     # PARTIAL COVERING INDEX over all 1.97M rows on every query instead. The default airings
     # page goes 0.098s to 2.914s on the production database (dev/changelog/692).
-    ('epg_entries', 'ix_epg_entries_channel_id', 'ix_epg_entries_channel_stop'),
+    # Measured when the column was a channel row's id; the index is the same shape on the
+    # provider channel the listing belongs to now (dev/changelog/2039).
+    ('epg_entries', 'ix_epg_entries_provider_channel_id',
+     'ix_epg_entries_provider_channel_stop'),
 }
 
 
@@ -5179,7 +5203,7 @@ class RedundantPrefixIndexTests(unittest.TestCase):
         self.assertIn('epg_entries', by_table)
         names = {n for n, _ in by_table['epg_entries']}
         self.assertIn('ix_epg_entries_start_stop', names)
-        self.assertIn('ix_epg_entries_channel_stop', names)
+        self.assertIn('ix_epg_entries_provider_channel_stop', names)
         # 25 entries as of dev/changelog/692. The floor only has to be high enough that an
         # import returning nothing fails here rather than passing the check above.
         self.assertGreater(sum(len(v) for v in by_table.values()), 20,
@@ -5704,9 +5728,6 @@ class StandingIndexCoverageTests(unittest.TestCase):
         self.assertIn('hidden', found['showhidden'])
         self.assertIn('in_guide', found['showmembers'])
         self.assertEqual(found['shownotnorm'], {'url_normalizable', 'account_id'})
-        # The fold's answer is stored (app/duplicate_streams.py), so hiding duplicates is
-        # one column - and the index has to carry it.
-        self.assertEqual(found['showdup'], {'is_duplicate_loser'})
 
 
 class CiWorkflowToolingTests(unittest.TestCase):

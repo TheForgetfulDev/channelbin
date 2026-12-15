@@ -21,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import db  # noqa: E402
+from tests.support.guide import override, pc  # noqa: E402
 from app.accounts import import_source  # noqa: E402
 from app.database import (Channel, ChannelEvent, EpgAlternateEntry, EpgSource,  # noqa: E402
                           EpgSourceChannel,
@@ -220,7 +221,7 @@ class OverrideTests(_TwoSources):
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertTrue(r.get_json()['changed'])
         db.session.expire_all()
-        self.assertEqual(db.session.get(Channel, self.both.id).epg_source_override_id, self.ext.id)
+        self.assertEqual(override(db.session.get(Channel, self.both.id)), self.ext.id)
         self.assertEqual(self._winner(self.both), self.ext.id)
         self.assertEqual({t for _s, t in self._active(self.both)}, set(OTHER))
         self.assertEqual({t for s, t in self._alternates(self.both) if s == self.src.id}, set(REAL))
@@ -238,7 +239,7 @@ class OverrideTests(_TwoSources):
         self.assertTrue(r.get_json()['changed'])
         self.assertEqual(self._winner(self.both), self.src.id)
         self.assertEqual({t for _s, t in self._active(self.both)}, set(REAL))
-        self.assertIsNone(db.session.get(Channel, self.both.id).epg_source_override_id)
+        self.assertIsNone(override(db.session.get(Channel, self.both.id)))
         self.assertEqual(len(self._events(self.both)), 2)
 
     def test_the_same_answer_twice_changes_nothing(self):
@@ -275,7 +276,7 @@ class OverrideTests(_TwoSources):
                                        + _schedule('ext.test', OTHER)
                                        + _schedule('banner.test', OTHER)
                                        + _schedule('src.test', OTHER)), epg_days=3, cfg=CFG)
-        EpgAlternateEntry.query.filter_by(channel_id=self.src_only.id,
+        EpgAlternateEntry.query.filter_by(provider_channel_id=pc(self.src_only),
                                           source_id=self.ext.id).delete()
         db.session.commit()
         r = self._override(self.src_only, self.ext.id)
@@ -293,7 +294,7 @@ class OverrideTests(_TwoSources):
         self.assertEqual(self._winner(self.both), self.src.id)
         self.assertEqual({t for _s, t in self._active(self.both)}, set(REAL))
         ch = db.session.get(Channel, self.both.id)
-        self.assertEqual(ch.epg_source_override_id, self.ext.id, 'the answer is kept')
+        self.assertEqual(override(ch), self.ext.id, 'the answer is kept')
         view = channel_guide_view(ch, case_sensitive=False)
         self.assertEqual(view['override']['state'], OVERRIDE_NOT_READ)
         self.assertEqual(view['active'].id, self.src.id)
@@ -318,7 +319,7 @@ class OverrideTests(_TwoSources):
         db.session.get(EpgSource, self.src.id).refresh_started_at = datetime.utcnow()
         db.session.commit()
         self.assertEqual(self._override(self.both, self.ext.id).status_code, 409)
-        self.assertIsNone(db.session.get(Channel, self.both.id).epg_source_override_id)
+        self.assertIsNone(override(db.session.get(Channel, self.both.id)))
 
 
 class PageTests(_TwoSources):

@@ -67,14 +67,14 @@ class _GroupedAndUngrouped(unittest.TestCase):
                                                   offset_minutes=5)
                               for ch in self.loners]
         db.session.commit()
-        self.member_ids = tuple(ch.id for ch in (self.best, self.worst))
-        # `commit()` expires every loaded instance, so the FIRST touch of `.channel_id` inside
+        self.member_ids = tuple(ch.provider_channel_id for ch in (self.best, self.worst))
+        # `commit()` expires every loaded instance, so the FIRST touch of `.provider_channel_id` inside
         # a measured block would be a lazy refresh SELECT and would be counted as though the
         # narrowing had queried. Load them here instead. The real call site never has this
         # problem - it hands over rows `_page_rows()` has just returned in the same session -
         # so forcing it in the fixture measures the code rather than the fixture.
         for entry in self.grouped_entries + self.loner_entries:
-            entry.id, entry.channel_id
+            entry.id, entry.provider_channel_id
 
     def tearDown(self):
         self.ctx.pop()
@@ -140,7 +140,7 @@ class TheWinnersAreUnchangedTests(_GroupedAndUngrouped):
 
 class TheAiringPageStillLabelsItsGroupRowsTests(_GroupedAndUngrouped):
     """End to end through `search()`, because the call site changed too - it now hands over
-    `ctx.group_member_channel_ids` rather than a list of ids, and a wrong argument there
+    `ctx.group_member_provider_channel_ids` rather than a list of ids, and a wrong argument there
     would un-label every group row on the page with nothing raised."""
 
     def test_the_surviving_row_is_labelled_with_its_group(self):

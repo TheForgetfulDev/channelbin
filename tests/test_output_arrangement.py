@@ -265,7 +265,7 @@ class WhereSomethingNewLandsTests(_ArrangeCase):
         self.assertEqual(db.session.get(OutputCategory, item.category_id).source_name, 'Movies')
         # Pinning the other member's listings, which is the member a group's row used to take
         # its category from, moves nothing.
-        group.guide_listings_channel_id = two.id
+        group.guide_listings_provider_channel_id = two.provider_channel_id
         db.session.commit()
         output_arrangement.reconcile()
         feed.forget_answers()

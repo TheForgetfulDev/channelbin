@@ -596,6 +596,10 @@ class GameTests(_Game):
         return self.fail_over(rid)
 
     def test_a_dead_streams_other_copy_is_never_the_games_next_channel(self):
+        """The game's channels come from the Programs search, which lists a stream once
+        whichever accounts carry it (dev/changelog/2039). So once the stream is found dead
+        its third account's copy is not a channel the game could move to at all: it is never
+        taken, and there is no dead copy left in the list to be passed over."""
         first, second, third = self.copies
         rid = self.recording(first)
         moved, rec = self.feed_dies(rid, TIMED_OUT)
@@ -606,7 +610,8 @@ class GameTests(_Game):
         self.assertEqual(rec.channel_id, self.wide.id,
                          'the game moved to a third account\'s copy of the dead stream')
         last = self.moves(rid)[-1]
-        self.assertEqual(last['skipped_dead_stream_channel_ids'], [third.id])
+        self.assertEqual(last['skipped_dead_stream_channel_ids'], [])
+        self.assertNotIn(third.id, [m.get('to_channel_id') for m in self.moves(rid)])
         self.assertNotIn('stream_copy', last)
         scopes = [json.loads(e.extra_data)['scope'] for e in ChannelEvent.query.filter(
             ChannelEvent.event_type == CHANNEL_FAILOVER_HEALTH_OBSERVATION,

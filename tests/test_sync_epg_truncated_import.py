@@ -47,6 +47,7 @@ from app.alerts import ALERT_TYPES  # noqa: E402
 from app.database import Account, AccountSyncLog, Alert, Channel, EPGEntry, M3uAccount  # noqa: E402
 from tests.support import make_test_app  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 
 M3U_URL = 'http://provider.test/playlist.m3u8?user=realuser&pass=realpass'
 EPG_URL = 'http://provider.test/xmltv.php?username=realuser&password=realpass'
@@ -145,13 +146,13 @@ class TruncatedImportTests(unittest.TestCase):
         self.t.cleanup()
 
     def _epg_count(self):
-        return EPGEntry.query.filter_by(channel_id=self.channel.id).count()
+        return EPGEntry.query.filter_by(provider_channel_id=pc(self.channel)).count()
 
     def _seed_old_epg(self, count):
         now = datetime.utcnow()
         for i in range(count):
             db.session.add(EPGEntry(
-                channel_id=self.channel.id, title=f'Old {i}',
+                provider_channel_id=pc(self.channel), title=f'Old {i}',
                 source_id=make_epg_source(self.account).id,
                 start_time=now + timedelta(hours=i),
                 stop_time=now + timedelta(hours=i, minutes=30),

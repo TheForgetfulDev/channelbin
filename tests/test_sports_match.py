@@ -1607,18 +1607,19 @@ class TeardownTests(MatchCase):
         gone, gone_entry = self.row('PFL Football', sub_title='Harborview Gulls at Ironvale Bears')
         self.run_match()
         self.assertEqual(len(self.matches(event)), 2)
-        found = [sports_match.Found(sports_match.Row(e.channel_id, None, e.title, e.sub_title, e.start_time,
+        found = [sports_match.Found(sports_match.Row(ch.id, None, e.title, e.sub_title, e.start_time,
                                                      e.stop_time, False), SPORTS_MATCH_STRONG, 'x')
-                 for e in (keep_entry, gone_entry)]
+                 for ch, e in ((keep, keep_entry), (gone, gone_entry))]
         path = self.t.app.config['SQLALCHEMY_DATABASE_URI'].replace('sqlite:///', '', 1)
         gone_id, real, fired = gone.id, sports_match._apply_answer, []
+        gone_stream = _stream_of(gone)
 
         def delete_once(match, covered, now):
             if not fired:
                 fired.append(1)
                 other = sqlite3.connect(path)
                 other.execute('DELETE FROM sports_matches WHERE channel_id = ?', (gone_id,))
-                other.execute('DELETE FROM epg_entries WHERE channel_id = ?', (gone_id,))
+                other.execute('DELETE FROM epg_entries WHERE provider_channel_id = ?', (gone_stream,))
                 other.execute('DELETE FROM channels WHERE id = ?', (gone_id,))
                 other.commit()
                 other.close()
@@ -2114,11 +2115,15 @@ class ProviderStreamCountTests(MatchCase):
         self._urls = 0
         # "CA: TSN 2 RAW": one provider stream on three accounts, a replay later on one copy.
         self.tsn = [self.copy(a, 'CA: TSN 2 RAW', '1239040') for a in self.strong]
-        self.row('PFL Football', sub_title=self.TEAMS, start=KICKOFF + timedelta(hours=5), channel=self.tsn[2])
         # "CA: TSN 2 (BK) RAW": three rows of one name on ONE account, three provider streams.
         self.bk = [self.copy(self.strong[0], 'CA: TSN 2 (BK) RAW', str(sid)) for sid in (1239036, 1239037, 1239038)]
         account_links.create_provider('Strong', [a.id for a in self.strong])
         duplicate_streams.recompute()
+        db.session.commit()
+        db.session.expire_all()
+        # The replay is listed once the three rows are one stream: a listing is the stream's
+        # (dev/changelog/2039), so it is every copy's whichever row it is seeded through.
+        self.row('PFL Football', sub_title=self.TEAMS, start=KICKOFF + timedelta(hours=5), channel=self.tsn[2])
         db.session.commit()
         self.run_match()
 
@@ -2143,8 +2148,9 @@ class ProviderStreamCountTests(MatchCase):
         self.assertEqual(sum(counts['kinds'].values()), counts['channels'])
         self.assertEqual(len(sports_match.carrying_channel_ids(self.event.id, NOW)), 6,
                          'a group made from the game still takes every copy')
-        # Listings are still counted one by one: six at kickoff and the replay.
-        self.assertEqual((counts['first'] + counts['unknown'], counts['replay']), (6, 1))
+        # Listings are counted one by one, and a stream's is one listing whichever accounts
+        # carry it (dev/changelog/2039): four at kickoff and the replay.
+        self.assertEqual((counts['first'] + counts['unknown'], counts['replay']), (4, 1))
 
     def test_the_dialog_has_one_row_per_stream_with_every_account_on_it(self):
         found = sports_match.listing_sections(self.event.id, None, False, NOW)
@@ -2353,6 +2359,74 @@ class TrustAndRunTests(MatchCase):
         note = self.run_match()
         self.assertIn('Found 1 event of 2 in the guide, on 1 listing', note)
         self.assertIsNotNone(db.session.get(SportsState, 1).last_match_at)
+
+
+class OneGuidePerStreamTests(MatchCase):
+    """A listing is its provider channel's (dev/changelog/2039): the matcher reads a stream's
+    guide once, on the row the stream shows as, so one game on a stream two accounts carry is
+    one match, and a match stored on the other account's row before that is the same match."""
+
+    def setUp(self):
+        super().setUp()
+        from tests.support.seed import one_stream
+        self.other = make_account(name='Other')
+        self.lead = self.channel(name='Local West')
+        self.copy = make_channel(self.other, name='Local West HD')
+        one_stream(self.lead, self.copy)
+        self.copy.is_duplicate_loser = True
+        db.session.commit()
+        self.event = self.game(2, 1)
+        _ch, self.entry = self.row('PFL Football', sub_title='Harborview Gulls at Ironvale Bears',
+                                   channel=self.copy)
+
+    def test_a_game_on_a_stream_two_accounts_carry_is_matched_once(self):
+        self.run_match()
+        found = self.matches(self.event)
+        self.assertEqual([m.channel_id for m in found], [self.lead.id],
+                         'one match, on the row the stream shows as')
+
+    def test_a_match_stored_on_the_other_accounts_row_moves_and_keeps_what_it_knew(self):
+        seen = NOW - timedelta(days=2)
+        db.session.add(SportsMatch(
+            event_id=self.event.id, channel_id=self.copy.id, kind='guide', strength='strong',
+            airing='first', title_key='pfl football', program_title='PFL Football',
+            program_start_time=KICKOFF, program_stop_time=KICKOFF + timedelta(hours=3),
+            reason='stored before', first_seen=seen, last_seen=seen, rejected_at=seen))
+        db.session.commit()
+        self.run_match()
+        found = self.matches(self.event)
+        self.assertEqual(len(found), 1, 'never a second match beside it')
+        self.assertEqual(found[0].channel_id, self.lead.id)
+        self.assertEqual(found[0].first_seen, seen)
+        self.assertEqual(found[0].rejected_at, seen, 'a person\'s "wrong match" is kept')
+        self.assertIsNone(found[0].gone_since)
+
+    def test_where_both_rows_hold_the_match_the_other_one_is_marked_gone(self):
+        for ch in (self.lead, self.copy):
+            db.session.add(SportsMatch(
+                event_id=self.event.id, channel_id=ch.id, kind='guide', strength='strong',
+                airing='first', title_key='pfl football', program_title='PFL Football',
+                program_start_time=KICKOFF, program_stop_time=KICKOFF + timedelta(hours=3),
+                reason='stored before', first_seen=NOW, last_seen=NOW))
+        db.session.commit()
+        self.run_match()
+        by_row = {m.channel_id: m for m in self.matches(self.event)}
+        self.assertIsNone(by_row[self.lead.id].gone_since)
+        self.assertIsNotNone(by_row[self.copy.id].gone_since)
+
+    def test_a_recording_made_from_either_row_is_of_the_game(self):
+        from types import SimpleNamespace
+        self.run_match()
+        for row in (self.lead, self.copy):
+            rec = SimpleNamespace(source_channel_id=row.id, program_start_time=KICKOFF)
+            self.assertEqual(sports_match.recording_game(rec).id, self.event.id, row.name)
+
+    def test_a_group_member_reached_through_either_row_carries_the_game(self):
+        self.run_match()
+        found = sports_match.members_for_game([self.lead.id, self.copy.id], self.event.id, KICKOFF,
+                                              'pfl football')
+        self.assertEqual(found.carry, frozenset({self.lead.id, self.copy.id}))
+        self.assertEqual(found.other, {})
 
 
 if __name__ == '__main__':

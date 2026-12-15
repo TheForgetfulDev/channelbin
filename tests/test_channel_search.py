@@ -152,7 +152,7 @@ class _EngineTestCase(unittest.TestCase):
         it, so a fixture that had drifted into the past would silently stop testing tags.
         """
         start = datetime.utcnow() + timedelta(minutes=offset_minutes)
-        entry = EPGEntry(channel_id=channel.id, title=title, sub_title=sub_title,
+        entry = EPGEntry(provider_channel_id=channel.provider_channel_id, title=title, sub_title=sub_title,
                          description=description, start_time=start,
                          stop_time=start + timedelta(hours=1))
         db.session.add(entry)
@@ -609,7 +609,7 @@ class DescriptionScopeTests(_EngineTestCase):
     def test_only_future_programs_are_searchable(self):
         """chan_prog is built over `stop_time >= now`, and the unindexed path applies the
         same window on purpose - the two must not disagree about what a channel is airing."""
-        past = EPGEntry(channel_id=self.ae.id, title='Ancient History',
+        past = EPGEntry(provider_channel_id=self.ae.provider_channel_id, title='Ancient History',
                         start_time=datetime.utcnow() - timedelta(days=2),
                         stop_time=datetime.utcnow() - timedelta(days=2, hours=-1))
         db.session.add(past)
@@ -1320,7 +1320,8 @@ class ProviderChannelRowTests(_EngineTestCase):
     def test_show_duplicates_is_not_an_option_here_and_naming_it_changes_nothing(self):
         """A stored or bookmarked search that still names the key parses, and lists the same
         rows as one that does not."""
-        self.assertNotIn('showdup', {s.key for s in standing_options_for(GRAIN_CHANNELS)})
+        for grain in (GRAIN_CHANNELS, GRAIN_AIRINGS):
+            self.assertNotIn('showdup', {s.key for s in standing_options_for(grain)})
         named = SearchState.from_params(MultiDict(
             [('standing', k) for k in sorted(only_hiding() | {'showdup'})]))
         self.assertEqual(self.names(named), self.names(self.no_standing()))
@@ -1366,7 +1367,9 @@ class SourceOverrideFilterTests(_EngineTestCase):
         src = make_epg_source(self.acct)
         # Pinned, not in force: the source has no listings for it. The filter reads the
         # user's answer, not whether it currently decides the guide.
-        self.bbc.epg_source_override_id = src.id
+        # The answer is the provider channel's (dev/changelog/2039).
+        from app.database import ProviderChannel
+        db.session.get(ProviderChannel, self.bbc.provider_channel_id).epg_source_override_id = src.id  # epg-override-write-ok: a fixture
         db.session.commit()
 
     def test_include_lists_the_pinned_channels_and_exclude_the_rest(self):

@@ -88,7 +88,7 @@ class _SimSync(unittest.TestCase):
     def imported_entries(self, account_id):
         rows = (db.session.query(Channel.raw_stream_url, EPGEntry.start_time, EPGEntry.stop_time,
                                  EPGEntry.title)
-                .join(EPGEntry, EPGEntry.channel_id == Channel.id)
+                .join(EPGEntry, EPGEntry.provider_channel_id == Channel.provider_channel_id)
                 .filter(Channel.account_id == account_id))
         return set(rows)
 

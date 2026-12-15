@@ -59,6 +59,7 @@ grains can agree about a channel. What it adds is per-showing: the times, the pr
 and the recording state the Record button draws its five states from.
 """
 import logging
+from dataclasses import replace
 from datetime import datetime
 
 from sqlalchemy import and_, case, select
@@ -66,13 +67,13 @@ from sqlalchemy.orm import selectinload
 
 from . import db, duplicate_streams, health_bands
 from .channel_search import (FIELDS, GRAIN_AIRINGS, GRAIN_CHANNELS,
-                             cluster_is_folded,
-                             HEALTH_UNTESTED, SearchStateError, effective_health,
+                             HEALTH_UNTESTED, SearchStateError,
                              field_hit_predicate, include_terms,
                              lists_provider_channels, mark_labels, matching_programs,
                              tag_hit_predicate)
 from .logo_cache import resolve_logo_url
-from .database import (Channel, ChannelGroup, ChannelGroupMember, EPGEntry, Provider,
+from .provider_channels import lead_rows
+from .database import (Channel, ChannelGroup, ChannelGroupMember, EPGEntry,
                        ProviderChannel, Recording,
                        REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED, REC_STATUS_RETRYING,
                        REC_STATUS_CONCATENATING, REC_STATUS_ANALYZING, REC_STATUS_CONVERTING,
@@ -85,25 +86,12 @@ from .url_utils import mask_creds
 
 log = logging.getLogger(__name__)
 
-#: How many of a duplicate cluster's other members the DUP tooltip names before it says
-#: "+ N more". The mockup's number; listed per channel and never deduped by name, because a
-#: cluster whose copies share one name is exactly the finding the badge exists to show.
-DUP_TOOLTIP_MEMBERS = 4
-
 #: What a row IS. Sent on every row of the channel grain, because a page can now hold two
 #: kinds and a renderer that has to infer the kind from which keys are present is one payload
 #: change away from drawing a group as a channel.
 CHANNEL_ROW = 'channel'
 GROUP_ROW = 'group'
 
-#: Which rung of the keep-rule cascade decided a KEPT row. Says which one actually decided
-#: it, not all five - "kept because it is in your guide" is actionable, a recital of the
-#: rule is not.
-KEEP_REASON_NOT_HIDDEN = 'the others are hidden'
-KEEP_REASON_IN_FEED = 'still in the provider\'s feed'
-KEEP_REASON_IN_GUIDE = 'already in your TV Guide'
-KEEP_REASON_HEALTH = 'the best health score'
-KEEP_REASON_ID = 'the lowest channel id'
 
 
 def build_rows(result, state, ctx) -> list:
@@ -206,7 +194,8 @@ def _plain_channel_rows(rows, result, state, ctx) -> list:
 
 def _streams(rows, state, ctx) -> dict:
     """{row id: {carriers, also, categories, carried, matched_as}} for a page whose rows are
-    provider channels; {} for one that lists every account's row.
+    provider channels, or showings on them (`rows` is then each showing's channel row); {}
+    for one that lists every account's row.
 
     `carriers` is every account's row of the stream, the row on the page first. `also` is the
     names the other carriers give it that differ from the row's, and `categories` every
@@ -218,7 +207,7 @@ def _streams(rows, state, ctx) -> dict:
 
     Two queries for the page, and a third when something was typed.
     """
-    if not lists_provider_channels(state, ctx):
+    if not (lists_provider_channels(state, ctx) or state.grain == GRAIN_AIRINGS):
         return {}
     by_stream = {r.provider_channel_id: r for r in rows if r.provider_channel_id is not None}
     stream_ids = sorted(by_stream)
@@ -232,7 +221,10 @@ def _streams(rows, state, ctx) -> dict:
     # By NAME only: the mark says "also listed as", so a carrier that matched on what it is
     # airing or on its category is not a name the search found.
     matched = None
-    by_name = field_hit_predicate('name', state, ctx) if 'name' in state.fields else None
+    # Asked as the channel grain asks it, of each carrier's own row: the airing grain's form
+    # of the predicate reads the showing, which this statement does not have.
+    by_name = (field_hit_predicate('name', replace(state, grain=GRAIN_CHANNELS), ctx)
+               if 'name' in state.fields else None)
     if by_name is not None:
         matched = {row[0] for row in db.session.execute(
             select(Channel.id).where(and_(Channel.provider_channel_id.in_(stream_ids), by_name)))}
@@ -420,9 +412,11 @@ def _airing_rows(result, state, ctx) -> list:
     entries = list(result.rows)
     if not entries:
         return []
-    channel_ids = list({e.channel_id for e in entries})
-    channels = Channel.query.filter(Channel.id.in_(channel_ids)).all()
-    channels_by_id = {c.id: c for c in channels}
+    # A showing is its provider channel's (dev/changelog/2039), and the row it is shown on
+    # is that channel's lead carrier: one read for the page.
+    shown_on = lead_rows({e.provider_channel_id for e in entries})
+    channels = list(shown_on.values())
+    channel_ids = [c.id for c in channels]
 
     hits = _airing_field_hits(channel_ids, state, ctx)
     groups, guide_via = _groups_by_channel(channel_ids)
@@ -430,8 +424,8 @@ def _airing_rows(result, state, ctx) -> list:
     # the row itself is a showing that is usually not the one on now - see tag_hit_predicate.
     tags = _tags_by_channel(channel_ids, ctx, now_scoped=False)
     lifecycle = _lifecycle(channels, ctx)
-    clusters = _duplicate_clusters(channels, ctx, state)
-    recordings = _recordings_for(entries, channels_by_id)
+    streams = _streams(channels, state, ctx)
+    recordings = _recordings_for(entries, shown_on)
     stands_for = _airing_group_labels(result, ctx)
     namings = _filename_namings(channels, ctx)
     all_tags = list(ctx.tags)
@@ -443,12 +437,13 @@ def _airing_rows(result, state, ctx) -> list:
 
     out = []
     for entry in entries:
-        ch = channels_by_id.get(entry.channel_id)
+        ch = shown_on.get(entry.provider_channel_id)
         if ch is None:
             # The join that produced this row guarantees the channel exists, so this is
             # unreachable rather than tolerated - but skipping beats an AttributeError in a
             # response, and the log line says a row went missing.
-            log.warning('Airing %s has no channel row %s; skipped', entry.id, entry.channel_id)
+            log.warning('Airing %s has no channel row for provider channel %s; skipped',
+                        entry.id, entry.provider_channel_id)
             continue
         account = ctx.accounts_by_id.get(ch.account_id)
         state_name, since = lifecycle.get(ch.id, (None, None))
@@ -521,7 +516,9 @@ def _airing_rows(result, state, ctx) -> list:
                 'groups': groups.get(ch.id, []),
                 'guide_via': guide_via.get(ch.id, []),
                 'tags': tags.get(ch.id, []),
-                'dup': clusters.get(ch.id),
+                # The provider channel the showing is on: every account that carries it, its
+                # other names and categories, as on a channel row (`_streams()`).
+                'stream': streams.get(ch.id),
                 'default_profile_id': ch.default_profile_id,
                 'logo_url': resolve_logo_url(ch),
                 'initials': initials(ch.name),
@@ -618,7 +615,11 @@ def _airing_field_hits(channel_ids, state, ctx) -> dict:
     for field in FIELDS:
         if field.key not in state.fields or field.source != SOURCE_CHANNEL:
             continue
-        predicate = field_hit_predicate(field.key, state, ctx)
+        # Asked as the channel grain asks it, of the row the showing is shown on: this
+        # grain's own form of the predicate reads the showing (channel_search._on_any_carrier()),
+        # which a statement over `channels` alone does not have. A showing found under
+        # another account's name says so through its `stream` payload instead.
+        predicate = field_hit_predicate(field.key, replace(state, grain=GRAIN_CHANNELS), ctx)
         if predicate is None:
             continue
         keys.append(field.key)
@@ -643,7 +644,7 @@ def _airing_why(channel_id, hits):
             'program': None}
 
 
-def _recordings_for(entries, channels_by_id) -> dict:
+def _recordings_for(entries, shown_on) -> dict:
     """{entry id: Recording} - one query for the page, matched exactly as the guide does.
 
     The window is the page's own span rather than "everything in the future", because this
@@ -677,13 +678,13 @@ def _recordings_for(entries, channels_by_id) -> dict:
     from .channel_groups import memberships_of_channels_q
     rows = (memberships_of_channels_q(ChannelGroup)
             .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-            .filter(Channel.id.in_(list(channels_by_id))).all())
+            .filter(Channel.id.in_([c.id for c in shown_on.values()])).all())
     for channel_id, group in rows:
         groups_by_channel.setdefault(channel_id, []).append(group)
 
     out = {}
     for entry in entries:
-        ch = channels_by_id.get(entry.channel_id)
+        ch = shown_on.get(entry.provider_channel_id)
         if ch is None or not entry.start_time or not entry.stop_time:
             continue
         recs = []
@@ -813,14 +814,17 @@ def _now_airing(ids) -> dict:
     """{channel id: {title, sub_title, start_time, stop_time}} for what is on right now.
 
     Straight off epg_entries rather than chan_prog: chan_prog is deduped, so it has no
-    per-airing times to compare against the clock, and "now" is a time question.
+    per-airing times to compare against the clock, and "now" is a time question. Asked by
+    channel row and answered from each row's provider channel, whose guide it is.
     """
     now = datetime.utcnow()
-    rows = (db.session.query(EPGEntry.channel_id, EPGEntry.title, EPGEntry.sub_title,
+    rows = (db.session.query(Channel.id, EPGEntry.title, EPGEntry.sub_title,
                              EPGEntry.start_time, EPGEntry.stop_time)
-            .filter(EPGEntry.channel_id.in_(ids),
+            .select_from(Channel)
+            .join(EPGEntry, EPGEntry.provider_channel_id == Channel.provider_channel_id)
+            .filter(Channel.id.in_(ids),
                     EPGEntry.start_time <= now, EPGEntry.stop_time > now)
-            .order_by(EPGEntry.channel_id, EPGEntry.start_time).all())
+            .order_by(Channel.id, EPGEntry.start_time).all())
     out = {}
     for channel_id, title, sub_title, start, stop in rows:
         out.setdefault(channel_id, {
@@ -899,98 +903,6 @@ def _tags_by_channel(ids, ctx, now_scoped=True) -> dict:
 def _lifecycle(rows, ctx) -> dict:
     from .accounts import lifecycle_states_for_channels
     return lifecycle_states_for_channels(rows, ctx.cfg, accounts_by_id=ctx.accounts_by_id)
-
-
-def _duplicate_clusters(rows, ctx, state) -> dict:
-    """{channel id: {count, others, kept_id, kept_reason, key, kept_absent}} for every duplicate
-    row on the page.
-
-    `kept_absent` is true on a copy the fold would hide but did not, which on a page of results
-    can only mean its kept copy is not in them (dev/changelog/1435).
-
-    The cluster is the one the fold stored (app/duplicate_streams.py), read over the whole
-    channels table rather than over the result set: which copy is KEPT must not change
-    because of what the user typed. One query for every cluster the page touches, plus one
-    for the provider names when any of them is keyed on a provider.
-    """
-    cluster_ids = {r.duplicate_cluster_id for r in rows
-                   if r.duplicate_cluster_id is not None}
-    if not cluster_ids:
-        return {}
-
-    members = (db.session.query(Channel.id, Channel.name, Channel.category_name,
-                                Channel.duplicate_cluster_id, Channel.account_id,
-                                Channel.provider_stream_id, Channel.is_duplicate_loser,
-                                Channel.in_guide, Channel.hidden,
-                                duplicate_streams.unlisted_expr().label('unlisted'),
-                                duplicate_streams.missing_expr(ctx.cfg).label('missing'),
-                                effective_health().label('health'))
-               .filter(Channel.duplicate_cluster_id.in_(cluster_ids)).all())
-    by_cluster = {}
-    for member in members:
-        by_cluster.setdefault(member.duplicate_cluster_id, []).append(member)
-
-    def provider_id(member):
-        account = ctx.accounts_by_id.get(member.account_id)
-        if account is None or member.provider_stream_id is None:
-            return None
-        return account.provider_id
-
-    provider_ids = {provider_id(m) for m in members} - {None}
-    provider_names = (dict(db.session.query(Provider.id, Provider.name)
-                           .filter(Provider.id.in_(provider_ids)).all())
-                      if provider_ids else {})
-
-    out = {}
-    for cluster in by_cluster.values():
-        # The kept copy is the one the fold did not flag. Sorted so it leads and the rest
-        # read in a stable order; a cluster caught between a write and its re-rank can
-        # briefly carry none, and then the lowest id stands in.
-        ranked = sorted(cluster, key=lambda m: (bool(m.is_duplicate_loser), m.id))
-        keep = ranked[0]
-        reason = _keep_reason(keep, cluster)
-        key = duplicate_streams.key_payload(
-            keep.provider_stream_id, provider_names.get(provider_id(keep)))
-        for member in cluster:
-            others = [m for m in ranked if m.id != member.id]
-            out[member.id] = {
-                'count': len(cluster),
-                # Every member, so the badge's drill-in can ask for exactly this cluster by
-                # id (`f.chan=`). It cannot search the URL the way the mockup did: the row
-                # payload masks stream URLs, so the text on screen is not the text in the
-                # database. `others` is the TOOLTIP's list and is truncated; this one is not.
-                'ids': [m.id for m in ranked],
-                'others': [{'id': o.id, 'name': o.name, 'category': o.category_name or ''}
-                           for o in others[:DUP_TOOLTIP_MEMBERS]],
-                'others_hidden': max(0, len(others) - DUP_TOOLTIP_MEMBERS),
-                'kept_absent': (bool(member.is_duplicate_loser)
-                                and cluster_is_folded(member, state, ctx)),
-                'kept_id': keep.id,
-                'kept_reason': reason,
-                # What made these one stream: {'kind': 'url'} or {'kind': 'provider',
-                # 'stream_id', 'provider'} - the badge names it.
-                'key': key,
-            }
-    return out
-
-
-def _keep_reason(keep, cluster) -> str:
-    """The one rung that actually decided it - the first on which the winner differs from
-    anything else in the cluster. A rung the whole cluster ties on explains nothing.
-
-    Walks `duplicate_streams.keep_order()`'s rungs in its order. That function decides which
-    copy is kept and this one only explains it, so a rung added there is added here in the
-    same edit, or the badge describes a rule the list did not follow."""
-    if any(m.id != keep.id and bool(m.hidden) != bool(keep.hidden) for m in cluster):
-        return KEEP_REASON_NOT_HIDDEN
-    if any(m.id != keep.id and (bool(m.unlisted) != bool(keep.unlisted)
-                                or bool(m.missing) != bool(keep.missing)) for m in cluster):
-        return KEEP_REASON_IN_FEED
-    if any(m.id != keep.id and bool(m.in_guide) != bool(keep.in_guide) for m in cluster):
-        return KEEP_REASON_IN_GUIDE
-    if any(m.id != keep.id and m.health != keep.health for m in cluster):
-        return KEEP_REASON_HEALTH
-    return KEEP_REASON_ID
 
 
 # ---------------------------------------------------------------------------

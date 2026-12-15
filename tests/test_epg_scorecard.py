@@ -38,6 +38,7 @@ from app.epg_scorecard import (ChannelSource, account_scorecard, best_source,  #
 from app.epg_sources import (CMP_IDENTICAL, CMP_MOSTLY, CMP_UNRELATED,  # noqa: E402
                              delete_url_source, last_local_day)
 from tests.support import make_test_app, seed  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 
 ET = ZoneInfo('America/New_York')
 CFG = {'sync': {'epg_collapse_threshold_percent': 20}}
@@ -111,7 +112,7 @@ class ScanCountTests(unittest.TestCase):
         self.assertEqual((row.entry_count, row.described, row.subtitled, row.categorized,
                           row.rated, row.flagged, row.doubled), (4, 1, 1, 2, 1, 2, 1))
         # An empty <desc/> is not a description, in the count and in the listing alike.
-        described = EPGEntry.query.filter(EPGEntry.channel_id == self.ch.id,
+        described = EPGEntry.query.filter(EPGEntry.provider_channel_id == pc(self.ch),
                                           EPGEntry.description.isnot(None),
                                           EPGEntry.description != '').count()
         self.assertEqual(described, row.described)
@@ -277,7 +278,7 @@ class AccountScorecardTests(_TwoSources):
 
     def test_a_key_moves_a_channel_onto_another_id(self):
         from app.database import EpgChannelKey, EPG_KEY_ACCEPTED, EPG_KEY_ORIGIN_MANUAL
-        db.session.add(EpgChannelKey(channel_id=self.a_only.id, source_id=self.b.id,
+        db.session.add(EpgChannelKey(provider_channel_id=pc(self.a_only), source_id=self.b.id,
                                      key='both.test', origin=EPG_KEY_ORIGIN_MANUAL,
                                      status=EPG_KEY_ACCEPTED))
         db.session.commit()
@@ -300,7 +301,7 @@ class AccountScorecardTests(_TwoSources):
                                    epg_source_id=self.a.id)
             for src in (self.a, self.b):
                 self._dir(src, f'm{i}.test', 5, self.until_a, described=1, doubled=0)
-            db.session.add(EpgSourceAgreement(channel_id=ch.id, source_id=self.a.id,
+            db.session.add(EpgSourceAgreement(provider_channel_id=pc(ch), source_id=self.a.id,
                                               other_source_id=self.b.id, verdict=CMP_IDENTICAL,
                                               compared=3, paired=3,
                                               checked_at=datetime.utcnow()))
@@ -328,7 +329,7 @@ class _Listings(_TwoSources):
         model = EPGEntry if active else EpgAlternateEntry
         start = datetime.utcnow().replace(second=0, microsecond=0) + timedelta(minutes=30)
         for i, title in enumerate(titles):
-            db.session.add(model(channel_id=channel.id, source_id=source.id, title=title,
+            db.session.add(model(provider_channel_id=pc(channel), source_id=source.id, title=title,
                                  start_time=start + timedelta(minutes=30 * i),
                                  stop_time=start + timedelta(minutes=30 * (i + 1))))
         db.session.commit()
@@ -337,7 +338,7 @@ class _Listings(_TwoSources):
 class CheckTests(_Listings):
 
     def _rows(self):
-        return {(r.channel_id, r.source_id, r.other_source_id): r.verdict
+        return {(r.provider_channel_id, r.source_id, r.other_source_id): r.verdict
                 for r in EpgSourceAgreement.query}
 
     def test_the_verdict_of_each_pair_is_stored_and_rewritten(self):
@@ -346,12 +347,12 @@ class CheckTests(_Listings):
         self._listings(self.both, self.b, titles, active=False)
         self._listings(self.a_only, self.a, titles, active=True)
         run_check()
-        self.assertEqual(self._rows(), {(self.both.id, self.a.id, self.b.id): CMP_IDENTICAL})
+        self.assertEqual(self._rows(), {(pc(self.both), self.a.id, self.b.id): CMP_IDENTICAL})
 
-        EpgAlternateEntry.query.filter_by(channel_id=self.both.id).delete()
+        EpgAlternateEntry.query.filter_by(provider_channel_id=pc(self.both)).delete()
         self._listings(self.both, self.b, ['Other'] * 6, active=False)
         run_check()
-        self.assertEqual(self._rows(), {(self.both.id, self.a.id, self.b.id): CMP_UNRELATED})
+        self.assertEqual(self._rows(), {(pc(self.both), self.a.id, self.b.id): CMP_UNRELATED})
         card = account_scorecard(self.acct.id, ET, case_sensitive=False)
         self.assertEqual((card.sources[0].compared, card.sources[0].disagree), (1, 1))
 
@@ -387,7 +388,7 @@ class CheckTests(_Listings):
 
     def test_the_channel_bulk_delete_and_the_orm_cascade_take_its_verdicts(self):
         for ch in (self.both, self.a_only):
-            db.session.add(EpgSourceAgreement(channel_id=ch.id, source_id=self.a.id,
+            db.session.add(EpgSourceAgreement(provider_channel_id=pc(ch), source_id=self.a.id,
                                               other_source_id=self.b.id, verdict=CMP_IDENTICAL,
                                               compared=3, paired=3,
                                               checked_at=datetime.utcnow()))
@@ -398,9 +399,13 @@ class CheckTests(_Listings):
         resp = self.t.app.test_client().post('/channels/missing-delete',
                                              json={'channel_ids': [self.both.id]})
         self.assertEqual(resp.get_json()['deleted_count'], 1, resp.get_data(as_text=True))
-        self.assertEqual([k[0] for k in self._rows()], [self.a_only.id])
-        # The ORM cascade, which an account delete reaches.
+        self.assertEqual([k[0] for k in self._rows()], [pc(self.a_only)])
+        # A row deleted through the ORM, as an account delete does: the verdict is the
+        # provider channel's and goes when the fold's recompute finds its last row gone.
+        from app import duplicate_streams
         db.session.delete(db.session.get(Channel, self.a_only.id))
+        db.session.flush()
+        duplicate_streams.recompute()
         db.session.commit()
         self.assertEqual(self._rows(), {})
 

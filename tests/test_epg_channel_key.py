@@ -23,6 +23,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import db  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 from app import accounts as accounts_mod  # noqa: E402
 from app.accounts import import_source  # noqa: E402
 from app.database import (Channel, ChannelEvent, EpgChannelKey, EpgSource,  # noqa: E402
@@ -68,7 +69,7 @@ class SurvivesSyncTests(_KeyFixture):
         import_source(self.src, xml, epg_days=3, cfg=CFG)
 
         self.assertEqual(self._titles(self._active(ch)), set(RIGHT))
-        self.assertEqual(EpgChannelKey.query.filter_by(channel_id=ch.id).one().key, 'wtog.test')
+        self.assertEqual(EpgChannelKey.query.filter_by(provider_channel_id=pc(ch)).one().key, 'wtog.test')
 
     def test_a_key_on_one_source_does_not_leak_into_another(self):
         ch = self._channel('Alpha One', 'a1.test')
@@ -87,7 +88,7 @@ class SurvivesSyncTests(_KeyFixture):
         import_source(self.src, xml, epg_days=3, cfg=CFG)
         self._set(ch, self.src, 'other.test')
         self._set(ch, self.src, '')
-        self.assertIsNone(EpgChannelKey.query.filter_by(channel_id=ch.id).first())
+        self.assertIsNone(EpgChannelKey.query.filter_by(provider_channel_id=pc(ch)).first())
         self.assertIn('cleared', self._key_events(ch)[-1].detail)
         import_source(self.src, xml, epg_days=3, cfg=CFG)
         self.assertEqual(self._titles(self._active(ch)), set(REAL))
@@ -219,11 +220,11 @@ class RouteTests(_KeyFixture):
         r = self._post({'source_id': self.src.id, 'key': ' wtog.test '})
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertTrue(r.get_json()['changed'])
-        self.assertEqual(EpgChannelKey.query.filter_by(channel_id=self.ch.id).one().key,
+        self.assertEqual(EpgChannelKey.query.filter_by(provider_channel_id=pc(self.ch)).one().key,
                          'wtog.test')
         r = self._post({'source_id': self.src.id, 'key': ''})
         self.assertEqual(r.status_code, 200)
-        self.assertIsNone(EpgChannelKey.query.filter_by(channel_id=self.ch.id).first())
+        self.assertIsNone(EpgChannelKey.query.filter_by(provider_channel_id=pc(self.ch)).first())
 
     def test_a_source_the_account_does_not_read_is_refused(self):
         other = self._second_source(name='Elsewhere')

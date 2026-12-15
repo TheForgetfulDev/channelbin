@@ -91,7 +91,7 @@ class _CacheTestCase(unittest.TestCase):
         still passing.
         """
         start = datetime.utcnow() + timedelta(minutes=offset_minutes)
-        entry = EPGEntry(channel_id=channel.id, title=title, start_time=start,
+        entry = EPGEntry(provider_channel_id=channel.provider_channel_id, title=title, start_time=start,
                          stop_time=start + timedelta(hours=1))
         db.session.add(entry)
         db.session.flush()
@@ -121,7 +121,7 @@ class ChannelGrainCorrectnessTests(_CacheTestCase):
         channel-name match stays live (it is already cheap, see DESIGN-channel-search.md
         §6). chan_name's own name carries the pattern but nothing it airs does."""
         ids = _cached_tag_channel_ids(self.tag, ['LIVECAST'], CACHE_ON)
-        self.assertEqual(ids, frozenset({self.chan_air.id}))
+        self.assertEqual(ids, frozenset({self.chan_air.provider_channel_id}))
 
 
 class ChannelGrainNowScopeTests(_CacheTestCase):
@@ -174,8 +174,8 @@ class ChannelGrainNowScopeTests(_CacheTestCase):
         # And the ids it carries are the now-scoped set, which is strictly narrower here than
         # the "ever airs" one the airing grain still uses - so the shapes matching is not the
         # same thing as the answers matching.
-        self.assertEqual(ctx.now_tag_channel_ids(self.tag), (self.chan_air.id,))
-        self.assertIn(self.chan_later.id,
+        self.assertEqual(ctx.now_tag_channel_ids(self.tag), (self.chan_air.provider_channel_id,))
+        self.assertIn(self.chan_later.provider_channel_id,
                       _cached_tag_channel_ids(self.tag, ['LIVECAST'], CACHE_ON))
 
     def test_a_second_request_inside_the_ttl_does_not_scan_again(self):
@@ -192,11 +192,11 @@ class ChannelGrainNowScopeTests(_CacheTestCase):
         """This cache expires on a wall clock, not on a watermark, so nothing about an edited
         tag makes an entry look stale by itself - the key has to carry the patterns."""
         self.assertEqual(self.ctx(CACHE_ON).now_tag_channel_ids(self.tag),
-                         (self.chan_air.id,))
+                         (self.chan_air.provider_channel_id,))
         db.session.add(TagPattern(tag_id=self.tag.id, pattern='WEMBLEY'))
         db.session.commit()
         self.assertEqual(sorted(self.ctx(CACHE_ON).now_tag_channel_ids(self.tag)),
-                         sorted([self.chan_air.id, self.chan_name.id]))
+                         sorted([self.chan_air.provider_channel_id, self.chan_name.provider_channel_id]))
 
 
 class AiringGrainCorrectnessTests(_CacheTestCase):
@@ -265,13 +265,13 @@ class InvalidationTests(_CacheTestCase):
         with IOCounter(all_engines()) as c:
             ids = _cached_tag_channel_ids(self.tag, ['LIVECAST'], CACHE_ON)
         self.assertGreater(c.queries, 0, 'the watermark moved, so this must recompute')
-        self.assertEqual(ids, frozenset({self.chan_air.id, self.chan_none.id}))
+        self.assertEqual(ids, frozenset({self.chan_air.provider_channel_id, self.chan_none.provider_channel_id}))
 
     def test_an_edited_pattern_invalidates_the_cache_with_no_watermark_change(self):
         _cached_tag_channel_ids(self.tag, ['LIVECAST'], CACHE_ON)
         # A different pattern, same tag id, same underlying data - only the KEY changed.
         ids = _cached_tag_channel_ids(self.tag, ['WEMBLEY'], CACHE_ON)
-        self.assertEqual(ids, frozenset({self.chan_air.id, self.chan_name.id}))
+        self.assertEqual(ids, frozenset({self.chan_air.provider_channel_id, self.chan_name.provider_channel_id}))
 
     def test_clear_empties_the_cache(self):
         _cached_tag_channel_ids(self.tag, ['LIVECAST'], CACHE_ON)
@@ -318,7 +318,7 @@ class TagDeleteEvictsCacheTests(unittest.TestCase):
         self.acct = seed.make_account()
         self.chan = seed.make_channel(self.acct, name='Channel Air',
                                       last_seen_at=datetime.utcnow())
-        entry = EPGEntry(channel_id=self.chan.id, title='Livecast Special',
+        entry = EPGEntry(provider_channel_id=self.chan.provider_channel_id, title='Livecast Special',
                          start_time=datetime.utcnow() + timedelta(minutes=30),
                          stop_time=datetime.utcnow() + timedelta(hours=1, minutes=30))
         db.session.add(entry)

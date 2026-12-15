@@ -26,7 +26,7 @@ from app.database import Channel, EpgSource, EPG_KEY_ORIGIN_NAME_MATCH  # noqa: 
 from app.epg_sources import keyed_channel_ids, set_channel_key  # noqa: E402
 from tests.test_epg_sources import CFG, REAL, _Fixture, _schedule, _xmltv  # noqa: E402
 
-NO_ID_NOTE = 'No source this account reads has a key for this channel'
+NO_ID_NOTE = 'No source read by an account that carries this channel has a key for it'
 
 
 class _Keyed(_Fixture):

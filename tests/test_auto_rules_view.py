@@ -94,7 +94,7 @@ class DescribeStateTests(unittest.TestCase):
 
     def test_standing_options_that_differ_from_the_default(self):
         d = describe_state(state('grain=airings&q=cup&standing=showhidden&standing=grpdedup'
-                                 '&standing=showdup&standing=shownoepg&standing=showuntested'),
+                                 '&standing=shownoepg&standing=showuntested'),
                            tz=NY, h24=False)
         self.assertEqual(lines(d)[2:], [('Show hidden channels', False, [('On', False)])])
         self.assertTrue(d['summary'].endswith('show hidden channels on'))
@@ -198,7 +198,7 @@ class GuideStripTests(unittest.TestCase):
 
     def listing(self, ch, days):
         start = self.now + timedelta(days=days)
-        db.session.add(EPGEntry(channel_id=ch.id, title='Race', start_time=start,
+        db.session.add(EPGEntry(provider_channel_id=ch.provider_channel_id, title='Race', start_time=start,
                                 stop_time=start + timedelta(hours=1)))
         db.session.commit()
 

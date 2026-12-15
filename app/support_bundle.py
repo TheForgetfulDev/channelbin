@@ -476,7 +476,11 @@ def _row_to_dict(row):
     """Every column of `row`, generic column introspection so a schema change is picked
     up automatically rather than needing a hand-maintained field list. No per-field URL
     masking here - the write-time choke point handles that uniformly."""
-    return {col.name: _json_value(getattr(row, col.name)) for col in row.__table__.columns}
+    # Read through the mapper: a column's attribute is not always named as the column is
+    # (a column kept in the table under a `legacy_` attribute, dev/changelog/2039).
+    mapper = row.__mapper__
+    return {col.name: _json_value(getattr(row, mapper.get_property_by_column(col).key))
+            for col in row.__table__.columns}
 
 
 def _account_to_dict(acct, sanitizer):

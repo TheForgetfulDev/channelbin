@@ -661,7 +661,9 @@ def settle_owed_after_request(logger) -> None:
     gained or lost a copy (duplicate_streams._queue_rescores flags `g`). They run once the
     request's own commit is in - after the response is built (app/__init__.py), or at the end
     of a long job's body (app/long_jobs.py) - and never fail it: a row left queued is replayed
-    by the next sync or the next start (dev/changelog/1883)."""
+    by the next sync or the next start (dev/changelog/1883). The guide's re-resolve after a merge
+    of provider channels is owed the same way (epg_sources.settle_owed_guides(),
+    dev/changelog/2039)."""
     from flask import g
     from . import db
     if g.pop('health_rescore_queued', False):
@@ -671,6 +673,14 @@ def settle_owed_after_request(logger) -> None:
             db.session.rollback()
             logger.exception('Health scores: the recompute owed after a change of copies '
                              'failed and stays queued for the next sync or start')
+    if g.pop('guide_resolve_queued', False):
+        from . import epg_sources
+        try:
+            epg_sources.settle_owed_guides()
+        except Exception:  # noqa: BLE001 - the request's own work is already committed
+            db.session.rollback()
+            logger.exception('EPG: the choice of guide source owed after a merge of provider '
+                             'channels failed and stays owed for the next import or start')
 
 
 def settle_stream_changes(cfg=None, resumed: bool = False) -> int:

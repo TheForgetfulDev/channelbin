@@ -36,7 +36,7 @@ from werkzeug.datastructures import MultiDict  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 from tests.support import seed  # noqa: E402
-from tests.support.search import only_hiding  # noqa: E402
+from tests.support.search import only_hiding, shown_on_id  # noqa: E402
 from app import db  # noqa: E402
 from app.database import EPGEntry, Tag, TagPattern  # noqa: E402
 from sqlalchemy import select  # noqa: E402
@@ -107,7 +107,7 @@ class _AiringTestCase(unittest.TestCase):
 
     def _epg(self, channel, title, offset_minutes, duration=60, desc=None, sub=None):
         start = self.now + timedelta(minutes=offset_minutes)
-        entry = EPGEntry(channel_id=channel.id, title=title, sub_title=sub, description=desc,
+        entry = EPGEntry(provider_channel_id=channel.provider_channel_id, title=title, sub_title=sub, description=desc,
                          start_time=start, stop_time=start + timedelta(minutes=duration))
         db.session.add(entry)
         db.session.flush()
@@ -173,7 +173,7 @@ class GrainScopingTests(_AiringTestCase):
         self.assertEqual(default_standing_for(GRAIN_CHANNELS),
                          frozenset({'shownoepg', 'showuntested', 'showmembers'}))
         self.assertEqual(default_standing_for(GRAIN_AIRINGS),
-                         frozenset({'showdup', 'shownoepg', 'showuntested', 'grpdedup'}))
+                         frozenset({'shownoepg', 'showuntested', 'grpdedup'}))
         # `showmembers` is channel-grain only and since dev/changelog/860 does NOT hide by
         # default - a group member keeps a row of its own. It is therefore in the first set
         # and in neither `hiding` set below; the airing grain has no equivalent at all and
@@ -551,20 +551,20 @@ class StandingOptionTests(_AiringTestCase):
         uses to pick a member - a collapse that kept a different member than the recorder
         would pick is a row that records the wrong feed."""
         result = self.run_search(standing=only_hiding('grpdedup'), q='wembley cup')
-        titles = [(r.title, r.channel_id) for r in result.rows]
+        titles = [(r.title, shown_on_id(r)) for r in result.rows]
         self.assertEqual(titles, [('Wembley Cup Final', self.espn.id)])
         self.assertEqual(result.standing_hidden, {'grpdedup': 1})
 
     def test_grpdedup_off_shows_every_member(self):
         result = self.run_search(standing=only_hiding(), q='wembley cup')
-        self.assertEqual(sorted(r.channel_id for r in result.rows),
+        self.assertEqual(sorted(shown_on_id(r) for r in result.rows),
                          sorted([self.espn.id, self.sky.id]))
 
     def test_firstonly_keeps_each_channels_earliest_matching_showing(self):
         result = self.run_search(standing=only_hiding('firstonly'))
         by_channel = {}
         for row in result.rows:
-            by_channel.setdefault(row.channel_id, []).append(row)
+            by_channel.setdefault(shown_on_id(row), []).append(row)
         self.assertTrue(all(len(v) == 1 for v in by_channel.values()))
 
 
@@ -590,7 +590,7 @@ class ChannelsMatchedTests(_AiringTestCase):
         checkable against them directly."""
         result = self.run_search()
         self.assertEqual(result.channels_matched,
-                         len({row.channel_id for row in result.rows}))
+                         len({shown_on_id(row) for row in result.rows}))
         # A real number, or this asserts nothing: the default search keeps the collapsed
         # group's one row plus BBC's two unfinished showings.
         self.assertEqual(result.channels_matched, 2)
@@ -701,7 +701,7 @@ class ClusterScopeTests(_AiringTestCase):
         removed. Ranked over the whole table, ESPN2's surviving Wembley Cup Final would be a
         "later showing" and the channel would contribute NO row at all."""
         result = self.run_search(standing=only_hiding('showpast', 'firstonly'))
-        self.assertIn(self.espn.id, {r.channel_id for r in result.rows})
+        self.assertIn(self.espn.id, {shown_on_id(r) for r in result.rows})
 
     def test_grpdedup_falls_back_to_the_next_member_when_the_best_one_is_filtered_out(self):
         """Filter to Sky's showing alone and it must survive. Ranked over the whole table,
@@ -709,7 +709,7 @@ class ClusterScopeTests(_AiringTestCase):
         left would be discarded and the search would return nothing."""
         result = self.run_search(standing=only_hiding('grpdedup'),
                                  filters=(DimensionFilter('chan', (str(self.sky.id),)),))
-        self.assertEqual([r.channel_id for r in result.rows], [self.sky.id])
+        self.assertEqual([shown_on_id(r) for r in result.rows], [self.sky.id])
 
 
 class GroupCollapseSpellingTests(_AiringTestCase):
@@ -782,7 +782,7 @@ class GroupCollapseSpellingTests(_AiringTestCase):
         """End to end through `search()`, not just the subquery: two group winners survive
         and the disclosure count matches what was actually removed."""
         result = self.run_search(standing=only_hiding('grpdedup'), q='wembley cup')
-        self.assertEqual(sorted(r.channel_id for r in result.rows),
+        self.assertEqual(sorted(shown_on_id(r) for r in result.rows),
                          sorted([self.espn.id, self.sky.id]))
         self.assertEqual(result.standing_hidden, {'grpdedup': 1})
 
@@ -880,6 +880,14 @@ class PlannerEquivalenceTests(_AiringTestCase):
                           'Wembley Highlights'])
 
 
+def _is_narrowing_conjunct(pred) -> bool:
+    """Is this predicate, as a whole, `epg_entries.provider_channel_id IN (...)`. A term's
+    own channel-name arm reads the same column from inside its OR, which is not it."""
+    from sqlalchemy.sql import operators
+    return (getattr(pred, 'operator', None) is operators.in_op
+            and str(pred.left) == 'epg_entries.provider_channel_id')
+
+
 class NarrowingConjunctTests(_AiringTestCase):
     """The top-level `channel_id IN (...)` conjunct (dev/changelog/677).
 
@@ -973,7 +981,7 @@ class NarrowingConjunctTests(_AiringTestCase):
                 self.assertFalse(airing_narrowing_decision(state, ctx)[0])
                 preds = text_predicates(state, ctx)
                 self.assertFalse(
-                    any('epg_entries.channel_id IN' in str(p.compile()) for p in preds))
+                    any(_is_narrowing_conjunct(p) for p in preds))
 
     def test_a_narrowed_search_actually_emits_it(self):
         """The other half of the test above - that the conjunct is reached at all on the
@@ -984,7 +992,7 @@ class NarrowingConjunctTests(_AiringTestCase):
         ctx = SearchContext.build(TEST_CFG)
         self.assertTrue(airing_narrowing_decision(state, ctx)[0])
         preds = text_predicates(state, ctx)
-        self.assertTrue(any('epg_entries.channel_id IN' in str(p.compile()) for p in preds))
+        self.assertTrue(any(_is_narrowing_conjunct(p) for p in preds))
 
 
 class RowPayloadTests(_AiringTestCase):
@@ -1094,7 +1102,7 @@ class SortTests(_AiringTestCase):
         self.assertEqual(starts, sorted(starts))
 
     def test_a_channel_column_can_order_airings_because_the_query_joins_channels(self):
-        names = [r.channel_id for r in self.run_search(standing=only_hiding(),
+        names = [shown_on_id(r) for r in self.run_search(standing=only_hiding(),
                                                        sort='channel').rows]
         self.assertEqual(names[0], self.bbc.id)
 
@@ -1351,30 +1359,27 @@ class QueryPlanTests(_AiringTestCase):
         a delta against the same search with no facets, so unrelated query-count drift in the
         row path cannot move it.
 
-        The duplicates a value would bring back are one more pass between the four, for the same
-        reason: two statements, the kept copies and the duplicates (dev/changelog/1435). The
+        The pass reads every carrier of each showing's provider channel, since a value is
+        one account's row's (channel_search._carrier_facet_scan(), dev/changelog/2039). The
         showings "Collapse channel groups" hides that a value would bring back are one more pair:
         the collapse's window, and the grouped channels' answers - asked whether or not anything
         is hidden, so the count does not move with the data. A Group facet adds its memberships
         (dev/changelog/1448). Other's `unlisted` value reads the accounts' last sync bounds once
         per request, one more statement (dev/changelog/1798)."""
-        # With duplicates hidden, which is no longer the default (dev/changelog/1458): that
-        # is the search that pays for the duplicates' pair.
-        folding = default_standing_for(GRAIN_AIRINGS) - {'showdup'}
+        folding = default_standing_for(GRAIN_AIRINGS)
         without = len(self._statements(standing=folding, facets=()))
         with_four = len(self._statements(standing=folding,
                                          facets=('acct', 'cat', 'health', 'other')))
-        self.assertEqual(with_four - without, 6,
+        self.assertEqual(with_four - without, 4,
                          'the four single-scan facet dimensions should add one statement '
-                         'between them, one pair each for the duplicates and the collapse, and '
-                         'the sync bounds, not one each')
+                         'between them, a pair for the collapse, and the sync bounds, not one '
+                         'each')
 
     def test_a_filtered_dimension_still_falls_back_to_its_own_aggregate(self):
         """The combined pass counts each dimension against the same base, so a dimension the
         user has filtered ON cannot join it - its own filter has to come off first. Filtering
-        one of the four therefore costs two statements, not one, plus a pair for the duplicates
-        and a pair for the collapsed showings each of those passes would bring back
-        (dev/changelog/1435, 1448), and the sync bounds Other's `unlisted` value reads once per
+        one of the four therefore costs two statements, not one, plus a pair for the collapsed
+        showings each of those passes would bring back (dev/changelog/1448), and the sync bounds Other's `unlisted` value reads once per
         request (dev/changelog/1798).
 
         The baseline also carries the cat filter (facets=()) rather than being fully
@@ -1382,12 +1387,12 @@ class QueryPlanTests(_AiringTestCase):
         (dev/changelog/598), which pays its own fixed watermark-check cost that a filtered
         search never does. Isolating the facet-only cost means holding that variable equal on
         both sides, not comparing a cached-path baseline to an uncached one."""
-        folding = default_standing_for(GRAIN_AIRINGS) - {'showdup'}
+        folding = default_standing_for(GRAIN_AIRINGS)
         state = dict(standing=folding, facets=('acct', 'cat', 'health', 'other'))
         cat_filter = (DimensionFilter('cat', ('Sports',), ()),)
         without = len(self._statements(filters=cat_filter, standing=folding, facets=()))
         filtered = len(self._statements(filters=cat_filter, **state))
-        self.assertEqual(filtered - without, 11)
+        self.assertEqual(filtered - without, 7)
 
     def test_the_combined_pass_returns_exactly_what_the_separate_aggregates_did(self):
         """The correctness half. Collapsing four aggregates into one grouped scan changes

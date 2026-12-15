@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 from app import db  # noqa: E402
 from app import epg_similarity as es  # noqa: E402
 from app.database import (EPGEntry, EpgAlternateEntry, EpgFinding, EpgScan,  # noqa: E402
@@ -66,13 +67,13 @@ def _observe():
                     categorized=5, rated=0, flagged=2, doubled=0))
         for h in range(6):
             start = now + timedelta(hours=h + 1)
-            db.session.add(EPGEntry(channel_id=news.id, source_id=first.id, title=f'Show {h}',
+            db.session.add(EPGEntry(provider_channel_id=pc(news), source_id=first.id, title=f'Show {h}',
                                     description='About it.', start_time=start,
                                     stop_time=start + timedelta(hours=1)))
-            db.session.add(EpgAlternateEntry(channel_id=news.id, source_id=second.id,
+            db.session.add(EpgAlternateEntry(provider_channel_id=pc(news), source_id=second.id,
                                              title=f'Show {h}', start_time=start,
                                              stop_time=start + timedelta(hours=1)))
-            db.session.add(EPGEntry(channel_id=film.id, source_id=first.id, title=f'Show {h}',
+            db.session.add(EPGEntry(provider_channel_id=pc(film), source_id=first.id, title=f'Show {h}',
                                     description='About it.', start_time=start,
                                     stop_time=start + timedelta(hours=1)))
         db.session.add(EpgFinding(account_id=acc.id, source_id=second.id,
@@ -123,9 +124,11 @@ def _observe():
             preview = f'/api/accounts/{acc.id}/epg-sources/{second.id}/move-preview?direction=up'
             routes[preview] = get(preview)
         entry = mock.Mock(xml_id='TS', display_names=['Radio TS'])
+        from app.epg_sources import ChannelForMatch
+        misled = tuple(ChannelForMatch(c.id, c.name, c.account_id, c.epg_channel_id, first.id,
+                                       c.provider_channel_id) for c in (news, film))
         with mock.patch('app.routes.epg_manager.shared_ids',
-                        return_value=[SharedId(first.id, acc.id, entry, (news, film),
-                                               (news, film), ())]):
+                        return_value=[SharedId(first.id, acc.id, entry, misled, misled, ())]):
             shared = f'/api/epg-manager/accounts/{acc.id}/shared?xml_id=TS'
             routes[shared] = get(shared)
         with open(os.path.join(tmp, 'page.html'), 'w', encoding='utf-8') as fh:

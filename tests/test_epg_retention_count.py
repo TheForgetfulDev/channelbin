@@ -32,6 +32,7 @@ from app import db  # noqa: E402
 from app.accounts import cleanup_old_epg_entries  # noqa: E402
 from app.database import EPGEntry  # noqa: E402
 from tests.support import make_test_app, seed  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 
 # stop_time this far in the past is well before a 1-day cutoff.
 TEN_DAYS_MIN = 10 * 24 * 60
@@ -63,7 +64,7 @@ class EpgRetentionCountTests(unittest.TestCase):
 
         self._run_sweep(keep_days=1)
 
-        remaining = EPGEntry.query.filter_by(channel_id=self.channel.id).count()
+        remaining = EPGEntry.query.filter_by(provider_channel_id=pc(self.channel)).count()
         self.assertEqual(remaining, 1)
         self.assertEqual(self.account.epg_entry_count, 1)
 

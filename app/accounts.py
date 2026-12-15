@@ -36,6 +36,7 @@ from .account_links import (clear_rolled_alert_after_sync, host_list, list_playl
 from .database import (
     Account, Alert, Channel, ChannelEvent, EPGEntry, AccountSyncLog,
     EpgAlternateEntry, EpgSource, EpgSourceRefresh, EPG_SOURCE_PROVIDER, EPG_SOURCE_URL,
+    ProviderChannel,
     EPG_STATUS_FAILED, EPG_STATUS_OK, EPG_STATUS_REFUSED, EPG_STATUS_TRUNCATED,
     Recording,
     CHANNEL_URL_CHANGED,
@@ -46,11 +47,13 @@ from .database import (
 )
 from .db_utils import chunked, current_wal_size_bytes, retry_on_locked
 from .epg_sources import (
-    DISTINCT_TITLE_CAP, EXPIRY_PASSED, EXPIRY_SOON, UPCOMING_TITLES, DirectoryRow, key_answers,
-    apply_winners, case_sensitive_matching, channel_key, demote_others,
+    DISTINCT_TITLE_CAP, EXPIRY_PASSED, EXPIRY_SOON, UPCOMING_TITLES, Coverage, DirectoryRow,
+    key_answers,
+    IgnoredId, account_pc_ids, apply_winners, lead_row_ids, case_sensitive_matching, demote_others, ignores,
+    load_units, settle_owed_guides, unit_candidates, unit_key,
     directory_coverage, drop_alternates, expiry_state, owner_label,
     ensure_provider_source, file_id_for, held_coverage, holding_rows, make_room_for_first,
-    norm_key, place_stretches, promote,
+    norm_key, pick_listed_id, place_stretches, promote,
     retire_expired_listings,
     provider_xmltv_url, prune_refresh_history, refresh_source_counts, resolve_row,
     sources_refreshed_by_sync,
@@ -1656,6 +1659,14 @@ def _do_sync(account_id: int, stop_event: threading.Event, use_dump: bool = Fals
 
             _ensure_provider_source_and_commit()
 
+        # A row this sync inserted has no provider channel until the fold's recompute gives
+        # it one, and a guide is its provider channel's: without this a new account's first
+        # sync would import no listings, and a new channel none until the sync after
+        # (dev/changelog/2039). The recompute further down still runs, since the playlist's
+        # host rows can re-render URLs after this.
+        duplicate_streams.recompute_and_commit()
+        _raise_if_cancelled(stop_event, _CANCEL_KEPT_EPG)
+
         # One refresh per source this sync carries (DESIGN-epg-sources.md §8.1). Each writes
         # its own status and alerts; the sync finishes PARTIAL naming every source that
         # degraded (§9.1), so the sync log keeps the meaning DESIGN-sync-resilience.md §2
@@ -1735,9 +1746,7 @@ def _do_sync(account_id: int, stop_event: threading.Event, use_dump: bool = Fals
         # this count IS the visible one. Adding a hidden filter here would hide leftover rows
         # from a purge that failed, which is exactly the discrepancy worth being able to see
         # (dev/changelog/781).
-        epg_entry_count_total = EPGEntry.query.join(Channel).filter(
-            Channel.account_id == account_id
-        ).count()
+        epg_entry_count_total = account_listing_count(account_id)
         # The playlist's own host and login as rows on the account, re-rendering the URLs when
         # the host list changed - its own commit, ahead of the success closure for the reason
         # above. One pass over the channels answers both and the stamp (dev/changelog/1670).
@@ -3232,7 +3241,8 @@ def report_source_removed(source_id: int, source_name: str, cause: str, readers,
     if mine:
         body += f' {len(mine) - len(lost):,} of those channel(s) now take their guide from another source'
         if lost:
-            body += f'; {len(lost):,} have no guide from any source now: {_named_sample(lost)}'
+            body += (f'; {len(lost):,} have no guide from any source now: '
+                     f'{_named_sample(lead_row_ids(lost).values(), len(lost))}')
         body += '.'
     from .alerts import create_alert
     create_alert('EPG_SOURCE_REMOVED', f'EPG source "{source_name}" was removed', body,
@@ -3439,10 +3449,41 @@ class ProjectedEpgCount(NamedTuple):
     feed_map: dict | None = None
 
 
+def _one_id_per_channel(feed_map: dict, counts: dict, prefer: dict,
+                        case_sensitive: bool, titles: dict | None = None) -> dict[str, list[int]]:
+    """`feed_map` with each provider channel under ONE of the file's ids. A provider channel
+    carried by several accounts can be keyed on any of their guide ids for a source
+    (epg_sources.unit_candidates()), so the channel map lists it under each; reading them
+    all would give it two schedules. It keeps the one epg_sources.pick_listed_id() takes
+    from its ids in `prefer`'s order ({pc_id: [ids as its carriers spell them]}), asked of
+    the file's own counts (`titles` is {file id: its distinct titles}) - the rule
+    epg_sources.unit_key() applies to the directory this import is about to write, so every
+    later resolve picks the same id (dev/changelog/2039)."""
+    titles = titles or {}
+    where: dict[int, dict[str, str]] = {}
+    for fid, ids in feed_map.items():
+        nk = norm_key(fid, case_sensitive)
+        for pid in ids:
+            where.setdefault(pid, {})[nk] = fid
+    out: dict[str, list[int]] = {}
+    for pid, by_key in where.items():
+        def listed(k, by_key=by_key):
+            fid = by_key.get(norm_key(k, case_sensitive))
+            n = counts.get(fid, 0) if fid is not None else 0
+            return Coverage(n, len(titles.get(fid, ()))) if n > 0 else None
+        picked = pick_listed_id(prefer.get(pid, ()), listed)
+        fid = by_key[norm_key(picked, case_sensitive)] if picked is not None else None
+        if fid is None:
+            fid = sorted(by_key.values())[0]
+        out.setdefault(fid, []).append(pid)
+    return out
+
+
 def _count_projected_epg_entries(xml_bytes: bytes, channel_map: dict, case_sensitive: bool,
                                   window_start: datetime, window_end: datetime,
                                   stop_event: threading.Event | None = None,
-                                  cancel_detail: str = _CANCEL_KEPT_EPG
+                                  cancel_detail: str = _CANCEL_KEPT_EPG,
+                                  prefer: dict | None = None
                                   ) -> ProjectedEpgCount:
     """One pass over the feed that counts the entries the real import would create - the
     collapse guard's projected count (DESIGN-sync-resilience.md §4) - and builds the source
@@ -3453,7 +3494,9 @@ def _count_projected_epg_entries(xml_bytes: bytes, channel_map: dict, case_sensi
     Runs on every import, not only when the guard is armed: the directory is what decides
     which source wins a channel, and that has to be known before any row is written.
 
-    `channel_map` is {key as the channel spells it: [channel ids]}. Which of the file's ids
+    `channel_map` is {key as the channel spells it: [provider channel ids]}; `prefer`
+    ({pc_id: [its ids, first choice first]}) is given when a channel may be listed under
+    several keys, and leaves it under one (_one_id_per_channel()). Which of the file's ids
     each key reads is decided here, from the per-id counts, and handed back as `feed_map`;
     the projected count is taken over that same map, so it is exactly what the import loop
     will write (dev/changelog/1139).
@@ -3532,6 +3575,8 @@ def _count_projected_epg_entries(xml_bytes: bytes, channel_map: dict, case_sensi
             upcoming=tuple(upcoming.get(xml_id, ())),
             **detail.of(xml_id)))
     feed_map = _feed_map(channel_map, counts, case_sensitive)
+    if prefer:
+        feed_map = _one_id_per_channel(feed_map, counts, prefer, case_sensitive, titles)
     total = sum(counts[fid] * len(ids) for fid, ids in feed_map.items())
     return ProjectedEpgCount(total, error, seen, channels, directory, feed_map)
 
@@ -3632,9 +3677,20 @@ def _playlist_in_place_of_guide(xml_bytes: bytes) -> str | None:
             f'provider is serving a channel list where its guide should be')
 
 
+def account_listing_count(account_id: int) -> int:
+    """The guide listings of the provider channels one account carries: what
+    `Account.epg_entry_count` stores. A listing is its provider channel's, so one a second
+    account also carries counts for both, and the accounts' numbers can add up to more than
+    the guide holds (dev/changelog/2039)."""
+    carried = select(Channel.provider_channel_id).where(
+        Channel.account_id == account_id, Channel.provider_channel_id.isnot(None))
+    return db.session.query(func.count(EPGEntry.id)).filter(
+        EPGEntry.provider_channel_id.in_(carried)).scalar() or 0
+
+
 def _visible_source_baseline(source_id: int) -> int:
     """The collapse guard's baseline for one source: the rows it holds, in both tables, on
-    channels that are NOT hidden (DESIGN-epg-sources.md §8.2).
+    provider channels with a visible row (DESIGN-epg-sources.md §8.2).
 
     Per source, not per account: an account-wide count would read a second, smaller feed
     imported after the first as a 90% collapse and refuse it forever.
@@ -3651,9 +3707,11 @@ def _visible_source_baseline(source_id: int) -> int:
     """
     total = 0
     for model in (EPGEntry, EpgAlternateEntry):
-        total += db.session.query(func.count(model.id)).join(
-            Channel, Channel.id == model.channel_id).filter(
-                model.source_id == source_id, Channel.hidden.is_(False)).scalar() or 0
+        visible = select(Channel.id).where(
+            Channel.provider_channel_id == model.provider_channel_id,
+            Channel.hidden.is_(False)).exists()
+        total += db.session.query(func.count(model.id)).filter(
+            model.source_id == source_id, visible).scalar() or 0
     return total
 
 
@@ -3745,37 +3803,54 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
     window_start = now - timedelta(hours=1)
     window_end = now + timedelta(days=epg_days)
 
-    # Every channel this import can say anything about: the subscribers' channels, plus any
-    # channel elsewhere still pointing at this source (its account unsubscribed since).
+    # Every provider channel this import can say anything about: the ones its subscribers
+    # carry, plus any still starting its guide with this source (its accounts unsubscribed
+    # since). A guide is the provider channel's, so one row is written per provider channel
+    # however many accounts carry it (dev/changelog/2039).
+    settle_owed_guides(case_sensitive)
     subscribers = subscriber_ids(source_id)
-    scope = Channel.epg_source_id == source_id
-    if subscribers:
-        scope = db.or_(Channel.account_id.in_(subscribers), scope)
-    channels = db.session.query(
-        Channel.id, Channel.account_id, Channel.epg_channel_id, Channel.hidden,
-        Channel.epg_source_id, Channel.epg_source_override_id).filter(scope).all()
-    order = subscriptions_for({c.account_id for c in channels})
+    # A row no recompute has reached names no provider channel and would import nothing.
+    # A sync stamps its rows before its own imports; this covers a refresh on its own
+    # interval that lands between another sync's insert and its recompute.
+    if subscribers and db.session.query(Channel.id).filter(
+            Channel.account_id.in_(subscribers),
+            Channel.provider_channel_id.is_(None)).first() is not None:
+        duplicate_streams.recompute_and_commit()
+    channels = load_units(set(account_pc_ids(subscribers)) | {
+        pid for (pid,) in db.session.query(ProviderChannel.id).filter(
+            ProviderChannel.epg_source_id == source_id)})
+    order = subscriptions_for({aid for c in channels for aid in c.account_ids})
     candidate_sources = {sid for sids in order.values() for sid in sids}
     candidate_sources |= {c.epg_source_override_id for c in channels
                           if c.epg_source_override_id}
     candidate_sources.add(source_id)
     user_keys = key_answers(candidate_sources)
 
-    # {key as the channel spells it: [channel ids]} over this source's key for each channel
-    # (§7.1). Not normalized here: the scan pass folds it and picks one of the file's ids per
-    # key (`feed_map`), and the spelling is what picks between ids differing only in case.
-    # HIDDEN CHANNELS ARE EXCLUDED, and this is the whole EPG saving of dev/changelog/781:
-    # the map decides which <programme> elements become rows. The guard's count and the
-    # import loop both read the scan pass's `feed_map`, so they cannot drift on what counts
-    # as a match.
+    # {key as a carrier spells it: [provider channel ids]} over every id each channel could
+    # be keyed on in this source (§7.1, unit_candidates()); `prefer` keeps the order, and
+    # the scan pass leaves each channel under the one id the file lists (`feed_map`). Not
+    # normalized here: the scan pass folds it and picks one of the file's ids per key, and
+    # the spelling is what picks between ids differing only in case.
+    # CHANNELS WITH NO VISIBLE ROW ARE EXCLUDED, and this is the whole EPG saving of
+    # dev/changelog/781: the map decides which <programme> elements become rows. The
+    # guard's count and the import loop both read the scan pass's `feed_map`, so they
+    # cannot drift on what counts as a match.
     subscribed = set(subscribers)
     channel_map: dict[str, list[int]] = {}
+    prefer: dict[int, list[str]] = {}
     for c in channels:
-        if c.hidden or c.account_id not in subscribed:
+        if c.hidden or not subscribed.intersection(c.account_ids):
             continue
-        k = channel_key(c.epg_channel_id, user_keys.get((c.id, source_id)))
-        if k:
+        answer = user_keys.get((c.id, source_id))
+        if answer and not isinstance(answer, IgnoredId):
+            ids = [answer]
+        else:
+            ids = [eid for eid, _aid in unit_candidates(c, source_id, order)
+                   if not ignores(eid, answer)]
+        for k in ids:
             channel_map.setdefault(k, []).append(c.id)
+        if len(ids) > 1:
+            prefer[c.id] = ids
 
     if not channel_map:
         # No visible channel has a key into this source, so the file matches nothing and
@@ -3795,7 +3870,7 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
     baseline = _visible_source_baseline(source_id)
     count = _count_projected_epg_entries(
         xml_bytes, channel_map, case_sensitive, window_start, window_end,
-        stop_event=stop_event, cancel_detail=kept_detail)
+        stop_event=stop_event, cancel_detail=kept_detail, prefer=prefer)
     projected = count.projected
     reason = None
     if (threshold_pct > 0 and baseline == 0 and channel_map
@@ -3862,10 +3937,9 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
     covered_here = 0
     here = coverage.get(source_id, {})
     for c in channels:
-        new, why = resolve_row(c, order.get(c.account_id, []), user_keys, coverage,
-                                case_sensitive, held)
-        if not c.hidden and c.account_id in subscribed:
-            k = channel_key(c.epg_channel_id, user_keys.get((c.id, source_id)))
+        new, why = resolve_row(c, order, user_keys, coverage, case_sensitive, held)
+        if not c.hidden and subscribed.intersection(c.account_ids):
+            k = unit_key(c, source_id, order, user_keys, here, case_sensitive)
             if k and norm_key(k, case_sensitive) in here:
                 covered_here += 1
         winners[c.id] = new
@@ -3887,8 +3961,10 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
             del changes[ch_id]
             del reasons[ch_id]
             winners[ch_id] = old
-    lost = [c.id for c in channels if not c.hidden and c.id in changes
-            and changes[c.id] == (c.epg_source_id, None) and c.epg_source_id is not None]
+    # Named by the row each provider channel shows as, which is what the alert lists.
+    lost = [c.lead_channel_id for c in channels if not c.hidden and c.id in changes
+            and changes[c.id] == (c.epg_source_id, None) and c.epg_source_id is not None
+            and c.lead_channel_id is not None]
     guided_before = sum(1 for c in channels if not c.hidden and c.epg_source_id is not None)
 
     # A change of winner is a move between the two tables, never a re-fetch (§5.4). Done
@@ -3984,7 +4060,7 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
                 winner = winners.get(channel_id)
                 if winner is None:
                     continue
-                row = {'channel_id': channel_id, 'source_id': source_id, 'title': title,
+                row = {'provider_channel_id': channel_id, 'source_id': source_id, 'title': title,
                        'description': description, 'sub_title': sub_title,
                        'start_time': start_dt, 'stop_time': stop_dt,
                        'category': category, 'rating': rating,
@@ -4196,7 +4272,8 @@ def _report_ran_out(source_id: int, name: str, cfg: dict | None) -> str | None:
     if moved:
         what.append(f'{len(moved):,} now take their guide from another source')
     if lost:
-        what.append(f'{len(lost):,} have no guide from any source now: {_named_sample(lost)}')
+        what.append(f'{len(lost):,} have no guide from any source now: '
+                    f'{_named_sample(lead_row_ids(lost).values(), len(lost))}')
     note = (f'EPG source "{name}" has not refreshed, and the listings it kept have all '
             f'passed for {len(ran_out.channel_ids):,} channel(s) that took their guide from '
             f'it. {"; ".join(what)}.')
@@ -4226,13 +4303,16 @@ def _report_ran_out(source_id: int, name: str, cfg: dict | None) -> str | None:
 _LOST_CHANNELS_NAMED = 10
 
 
-def _named_sample(channel_ids) -> str:
+def _named_sample(channel_ids, total: int | None = None) -> str:
     """'Alpha, Beta, Gamma, and 4 more' - the first _LOST_CHANNELS_NAMED channels by name,
-    then how many were left unnamed. One spelling for both coverage-lost bodies."""
-    ids = list(channel_ids)
+    then how many were left unnamed. One spelling for both coverage-lost bodies.
+    `channel_ids` are channel ROWS, the row each provider channel shows as
+    (epg_sources.lead_row_ids()); `total` is the count the sample is of, when some of the
+    provider channels have no row to name."""
+    ids = sorted(channel_ids)
     sample = [n for (n,) in db.session.query(Channel.name).filter(
         Channel.id.in_(ids[:_LOST_CHANNELS_NAMED])).order_by(Channel.name)]
-    more = len(ids) - len(sample)
+    more = (len(ids) if total is None else total) - len(sample)
     return ', '.join(sample) + (f', and {more:,} more' if more > 0 else '')
 _EPG_STATUS_BY_ALERT = {
     'EPG_SOURCE_FETCH_FAILED': EPG_STATUS_FAILED,
@@ -4330,8 +4410,8 @@ def cleanup_old_epg_entries(app):
                 # Counted before anything is assigned and with autoflush off, so the write
                 # lock is taken at the commit and not held across the counting.
                 per_account = dict(
-                    db.session.query(Channel.account_id, func.count(EPGEntry.id))
-                    .join(EPGEntry, EPGEntry.channel_id == Channel.id)
+                    db.session.query(Channel.account_id, func.count(func.distinct(EPGEntry.id)))
+                    .join(EPGEntry, EPGEntry.provider_channel_id == Channel.provider_channel_id)
                     .group_by(Channel.account_id))
                 with db.session.no_autoflush:
                     for account in Account.query.all():

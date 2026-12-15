@@ -45,7 +45,7 @@ class _Case(unittest.TestCase):
         return seed.make_channel(self.acct, name=name, **kw)
 
     def listing(self, channel, start_hours, stop_hours, title='A Program'):
-        db.session.add(EPGEntry(channel_id=channel.id, title=title,
+        db.session.add(EPGEntry(provider_channel_id=channel.provider_channel_id, title=title,
                                 start_time=self.now + timedelta(hours=start_hours),
                                 stop_time=self.now + timedelta(hours=stop_hours)))
 
@@ -121,21 +121,25 @@ class TheNumberIsTheRowsTests(_Case):
 
 
 class DuplicatesTests(_Case):
-    """A copy with no listings whose kept copy has them: the copy passes the filter, so the
-    channel is listed, once, as the channel (dev/changelog/2030; each account's copy has a
-    guide of its own). The notice counts it the same."""
+    """A stream's listings are its provider channel's, whichever account's row they were
+    made through (dev/changelog/2039): a channel one row of which has listings has them, so
+    neither row lists it under "no scheduled listings", and the count agrees."""
 
     def test_the_count_and_the_rows_agree_about_a_copy(self):
         kept = self.channel('Same Stream Flyers', health_score=99.0)
         copy = self.channel('Same Stream Flyers HD', health_score=10.0)
-        self.listing(kept, 1, 2)
         kept.stream_url = copy.stream_url = 'http://example.test/live/u/p/77'
         duplicate_streams.recompute()
         db.session.commit()
+        db.session.expire_all()
         self.assertTrue(copy.is_duplicate_loser)
         query = 'q=Same+Stream&f.listings=none'
         self.assertEqual(self.names(query), ['Same Stream Flyers'])
         self.assertEqual(self.counts(query)['total'], 1)
+        self.listing(copy, 1, 2)
+        db.session.commit()
+        self.assertEqual(self.names(query), [])
+        self.assertEqual(self.counts(query)['total'], 0)
 
 
 class OnlyOnTheChannelsTabTests(_Case):

@@ -37,10 +37,12 @@ _FIELDS = (
 )
 
 
-def _candidate_channel_ids(rec):
-    """The channel ids whose listings could hold this recording's program.
+def _candidate_provider_channel_ids(rec):
+    """The provider channels whose guide could hold this recording's program. A guide is the
+    provider channel's (dev/changelog/2039), so the account's row the recording is on only
+    says which stream.
 
-    For a channel-backed recording that is just its channel. For a GROUP-backed one it is
+    For a channel-backed recording that is the stream it is of. For a GROUP-backed one it is
     every member of the group, because `channel_id` is re-resolved at record start to
     whichever member is serving - so by the time the refresh runs, the channel carrying
     the listing we snapshotted from is frequently not the channel we are recording.
@@ -52,13 +54,19 @@ def _candidate_channel_ids(rec):
     an unrelated channel match. The group's own membership is the narrower, correct set,
     and reading it is not re-deriving guide scope.
     """
+    from .provider_channels import of_rows
+    rows = of_rows([rec.channel_id, rec.source_channel_id])
+    # The serving channel first, then the one this was scheduled against, then the stream
+    # the recording is of (its rows may be gone), so a program carried identically by
+    # several members resolves the same way on every run.
+    head = list(dict.fromkeys(p for p in (rows.get(rec.channel_id),
+                                          rows.get(rec.source_channel_id),
+                                          rec.provider_channel_id) if p is not None))
     if rec.group_id is not None and rec.group is not None:
-        ids = [m.channel_id for m in rec.group.memberships if m.channel is not None]
-        # The serving channel first, then the one this was scheduled against, so a program
-        # carried identically by several members resolves the same way on every run.
-        head = [c for c in (rec.channel_id,) if c is not None]
-        return head + [c for c in ids if c not in head]
-    return [rec.channel_id] if rec.channel_id is not None else []
+        ids = [m.provider_channel_id for m in rec.group.memberships
+               if m.provider_channel_id is not None]
+        return head + [p for p in ids if p not in head]
+    return head
 
 
 def find_program_entry(rec):
@@ -72,19 +80,19 @@ def find_program_entry(rec):
     one thing that moves the snapshot is auto-record retrack, which moves it WITH the
     program it followed, so the lookup still lands on that program (dev/changelog/1188).
     """
-    channel_ids = _candidate_channel_ids(rec)
-    if not channel_ids or rec.program_start_time is None:
+    pc_ids = _candidate_provider_channel_ids(rec)
+    if not pc_ids or rec.program_start_time is None:
         return None
     rows = EPGEntry.query.filter(
-        EPGEntry.channel_id.in_(channel_ids),
+        EPGEntry.provider_channel_id.in_(pc_ids),
         EPGEntry.start_time == rec.program_start_time,
     ).all()
     if not rows:
         return None
-    by_channel = {r.channel_id: r for r in rows}
-    for cid in channel_ids:
-        if cid in by_channel:
-            return by_channel[cid]
+    by_channel = {r.provider_channel_id: r for r in rows}
+    for pc_id in pc_ids:
+        if pc_id in by_channel:
+            return by_channel[pc_id]
     return None
 
 

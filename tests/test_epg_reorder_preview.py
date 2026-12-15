@@ -35,6 +35,7 @@ from app.database import (Account, Channel, EPGEntry, EpgAlternateEntry, EpgChan
                           EpgSource, EpgSourceSubscription, ProviderEpgOrder)
 from tests.support import seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
+from tests.support.guide import first_source, pc  # noqa: E402
 
 CFG = {'sync': {'epg_collapse_threshold_percent': 20}}
 
@@ -90,10 +91,11 @@ class _Rig(unittest.TestCase):
         """({channel: first source}, {channel: last stop in epg_entries},
         {channel: [the sources continuing its guide]})."""
         db.session.expire_all()
-        first = {cid: db.session.get(Channel, cid).epg_source_id for cid in channel_ids}
+        first = {cid: first_source(db.session.get(Channel, cid)) for cid in channel_ids}
         ends = {cid: db.session.query(db.func.max(EPGEntry.stop_time)).filter(
-            EPGEntry.channel_id == cid).scalar() for cid in channel_ids}
-        return first, ends, es.filling_sources(channel_ids)
+            EPGEntry.provider_channel_id == pc(cid)).scalar() for cid in channel_ids}
+        fills = es.filling_sources([pc(cid) for cid in channel_ids])
+        return first, ends, {cid: fills[pc(cid)] for cid in channel_ids if pc(cid) in fills}
 
     def _actual(self, before, after):
         """What the action did, counted the way the preview counts it."""
@@ -118,11 +120,13 @@ class _Rig(unittest.TestCase):
     def _fingerprint(self):
         """Everything an order change writes."""
         db.session.expire_all()
-        return (sorted((r.channel_id, r.source_id, r.start_time) for r in EPGEntry.query),
-                sorted((r.channel_id, r.source_id, r.start_time) for r in EpgAlternateEntry.query),
-                sorted((r.channel_id, r.source_id, r.outcome) for r in EpgChannelStretch.query),
+        return (sorted((r.provider_channel_id, r.source_id, r.start_time) for r in EPGEntry.query),
+                sorted((r.provider_channel_id, r.source_id, r.start_time)
+                       for r in EpgAlternateEntry.query),
+                sorted((r.provider_channel_id, r.source_id, r.outcome)
+                       for r in EpgChannelStretch.query),
                 sorted((s.account_id, s.source_id, s.priority) for s in EpgSourceSubscription.query),
-                sorted((c.id, c.epg_source_id) for c in Channel.query),
+                sorted((c.id, first_source(c)) for c in Channel.query),
                 sorted((e.provider_id, e.position, e.entry, e.source_id)
                        for e in ProviderEpgOrder.query))
 
@@ -246,7 +250,7 @@ class AccountOrderTests(_OneAccount):
                      + _slots('c6.test', 0, 9, 'Long', desc=True)
                      + _slots('c7.test', 0, 9, 'Late', desc=True))
         self.assertEqual(self._state([c7])[0][c7], self.src_id)
-        self.assertEqual(EpgAlternateEntry.query.filter_by(channel_id=c7).count(), 0)
+        self.assertEqual(EpgAlternateEntry.query.filter_by(provider_channel_id=pc(c7)).count(), 0)
         trial = es.stop_trial(self.acct_id, self.src_id)
         p = self._assert_predicts(
             trial, lambda: es.stop_using_source(self.acct_id, self.src_id, False),
@@ -279,7 +283,8 @@ class ProviderOrderTests(_Rig):
         full = self._url_source(alpha, 'Full', 2)
         self.a1 = seed.make_channel(alpha, name='A1', epg_channel_id='a.test').id
         self.a2 = seed.make_channel(alpha, name='A2', epg_channel_id='b.test').id
-        self.b1 = seed.make_channel(beta, name='B1', epg_channel_id='b.test').id
+        self.b1 = seed.make_channel(beta, stream_id=101, name='B1',
+                                    epg_channel_id='b.test').id
         db.session.commit()
         self.alpha, self.beta = alpha.id, beta.id
         self.ag, self.bg, self.full = ag.id, bg.id, full.id
@@ -329,8 +334,8 @@ class ProviderOrderTests(_Rig):
     def test_joining_reads_a_source_it_does_not_read_yet_through_its_donor(self):
         pid = self._strong()
         es.move_provider_entry(pid, self._full_entry(), -1, False)
-        self.assertEqual(EpgAlternateEntry.query.filter_by(channel_id=self.b1).count()
-                         + EPGEntry.query.filter_by(channel_id=self.b1, source_id=self.full).count(),
+        self.assertEqual(EpgAlternateEntry.query.filter_by(provider_channel_id=pc(self.b1)).count()
+                         + EPGEntry.query.filter_by(provider_channel_id=pc(self.b1), source_id=self.full).count(),
                          0, 'Beta holds nothing of full before it joins')
         trial = es.join_trial([self.beta], pid)
         p = self._assert_predicts(

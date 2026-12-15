@@ -429,8 +429,8 @@ CHANNEL_EPG_SOURCE_CHANGED = 'CHANNEL_EPG_SOURCE_CHANGED'
 # latest one per source to say a key is waiting for that source's next refresh
 # (dev/changelog/1102).
 CHANNEL_EPG_KEY_CHANGED = 'CHANNEL_EPG_KEY_CHANGED'
-# The user set or cleared this channel's EPG source override (Channel.epg_source_override_id,
-# written only by app/epg_sources.py::set_source_override). extra_data carries source_id and
+# The user set or cleared this channel's EPG source override
+# (ProviderChannel.epg_source_override_id, written only by app/epg_sources.py::set_source_override). extra_data carries source_id and
 # previous; detail says where the guide comes from after it (dev/changelog/1107).
 CHANNEL_EPG_SOURCE_OVERRIDE_CHANGED = 'CHANNEL_EPG_SOURCE_OVERRIDE_CHANGED'
 # Which sources continue this channel's guide past the end of its first one changed
@@ -522,7 +522,7 @@ GROUP_GUIDE_REMOVED             = 'GROUP_GUIDE_REMOVED'
 # while the alert and the group page's banner carry it to the user. Group-wide.
 GROUP_GUIDE_BROKEN              = 'GROUP_GUIDE_BROKEN'
 # Which member's listings fill this group's guide row was pinned, moved or set back to
-# automatic (ChannelGroup.guide_listings_channel_id, written only by
+# automatic (ChannelGroup.guide_listings_provider_channel_id, written only by
 # app/channel_groups.py::set_guide_listings_member). Carries the pinned channel_id when there
 # is one; extra_data names the previous pin and why it moved (dev/changelog/1116).
 GROUP_GUIDE_LISTINGS_SET        = 'GROUP_GUIDE_LISTINGS_SET'
@@ -2418,6 +2418,18 @@ class ProviderChannel(db.Model):
       the channel's own guide row off the IPTV output while it stays in the TV Guide.
       Written only by app/output_feed.py::set_on_output(), never by the fold, and never
       derived from or read as `Channel.in_guide` (dev/changelog/2036).
+    * `epg_source_id`: DERIVED, the source this channel's guide starts with, the one whose
+      listings are in epg_entries for it; NULL = no source covers it. Written only by
+      app/epg_sources.py and rewritten by any import (DESIGN-epg-sources.md 5,
+      dev/changelog/2039).
+    * `epg_source_override_id`: a person's answer, the source they chose for this channel
+      (DESIGN-epg-sources.md 6.2). One writer, epg_sources.set_source_override(); it counts
+      only while an account that carries the channel reads that source and is never cleared
+      for not counting.
+    * `guide_resolve_owed`: a merge folded another channel's guide into this one and its
+      first source has not been re-decided since. Set inside the fold's recompute and
+      cleared by epg_sources.settle_owed_guides() once the re-resolve has committed, so a
+      run that stops in between still owes it (dev/changelog/2039).
     """
     __tablename__ = 'provider_channels'
     __table_args__ = (
@@ -2427,6 +2439,8 @@ class ProviderChannel(db.Model):
         db.Index('ix_provider_channels_lead', 'lead_channel_id'),
         db.Index('ix_provider_channels_merged', 'merged_into_id',
                  sqlite_where=db.text('merged_into_id IS NOT NULL')),
+        # Every import and re-resolve counts channels per source on it.
+        db.Index('ix_provider_channels_epg_source', 'epg_source_id'),
         # AUTOINCREMENT: an id is never issued to a second stream, whatever was deleted.
         {'sqlite_autoincrement': True},
     )
@@ -2443,6 +2457,11 @@ class ProviderChannel(db.Model):
     last_carried_at = db.Column(db.DateTime)
     on_output       = db.Column(db.Boolean, nullable=False, default=True,
                                 server_default=db.text('1'))
+    epg_source_id   = db.Column(db.Integer)
+    # epg-override-write-ok: the column definition
+    epg_source_override_id = db.Column(db.Integer)
+    guide_resolve_owed = db.Column(db.Boolean, nullable=False, default=False,
+                                   server_default=db.text('0'))
 
 
 class AccountHost(db.Model):
@@ -2769,9 +2788,14 @@ class ChannelGroup(db.Model):
     # automatic (the serving member). Display only: it never moves who records, fails over
     # or gets health-checked. Ignored while the channel is not a member, since a cascade can
     # take the membership away without asking. One writer,
-    # app/channel_groups.py::set_guide_listings_member() (dev/changelog/1116).
+    # app/channel_groups.py::set_guide_listings_member() (dev/changelog/1116). A member is a
+    # provider channel, so the pin names one (dev/changelog/2039).
     # guide-listings-write-ok: the column definition
-    guide_listings_channel_id = db.Column(db.Integer, db.ForeignKey('channels.id'))
+    guide_listings_provider_channel_id = db.Column(db.Integer)
+    # Left in the table, read only by the upgrade's backfill: the pin as a channel row,
+    # before migration 180.
+    legacy_guide_listings_channel_id = db.Column('guide_listings_channel_id', db.Integer,
+                                                 db.ForeignKey('channels.id'))
 
     # The recording profile the record modal pre-selects for a showing on this group's row,
     # over the serving member's own Channel.default_profile_id. NULL = no group default,
@@ -2887,8 +2911,8 @@ class Channel(db.Model):
     # human. duplicate_cluster_id is the lowest channel id among the channels that are the
     # same stream as this one (same provider + stream id for an account on a provider, same
     # stream_url otherwise), NULL when there is no other. is_duplicate_loser is True on
-    # every member of a cluster except the copy the keep rule kept; "Show duplicates" off
-    # hides these while that copy is in the results (channel_search._fold_reject).
+    # every member of a cluster except the copy the keep rule kept: the provider channel's
+    # lead row, the one a search result and a showing stand on.
     duplicate_cluster_id = db.Column(db.Integer)
     is_duplicate_loser   = db.Column(db.Boolean, nullable=False, default=False,
                                      server_default=db.text('0'))
@@ -3026,20 +3050,15 @@ class Channel(db.Model):
     # **Any new writer of those four columns must stamp this.** Today that is
     # accounts.py::_upsert_channels and routes/accounts.py::_renormalize_chunk.
     search_text_updated_at = db.Column(db.DateTime, index=True)
-    # DERIVED: the source whose listings are in epg_entries for this channel, written only
-    # by epg_sources.resolve_active_source() and rewritten by any import
-    # (DESIGN-epg-sources.md §5). NULL = no source covers it. Indexed (migration 102): every
-    # import and re-resolve counts channels per source on it, and the account page reads
-    # other accounts' readers off it - 135 ms warm and 3.0 s cold per count as a scan of
-    # 201,057 channels, against +0.1 s on a 50,000-row bulk UPDATE of the column measured
-    # for the index (dev/changelog/1298).
-    epg_source_id          = db.Column(db.Integer, db.ForeignKey('epg_sources.id'), index=True)
-    # USER-OWNED: the source the user chose for this channel (DESIGN-epg-sources.md §6.2).
-    # Participation-switch rule - no sync or refresh writes it; one writer,
-    # epg_sources.set_source_override(). It counts only while the account reads that
-    # source, and is never cleared for not counting (dev/changelog/1107).
-    # epg-override-write-ok: the column definition
-    epg_source_override_id = db.Column(db.Integer, db.ForeignKey('epg_sources.id'))
+    # Left in the table and read by nothing but the upgrade's backfill: a channel's first
+    # source and a person's override are its provider channel's since migration 180
+    # (ProviderChannel.epg_source_id / .epg_source_override_id, dev/changelog/2039). Named
+    # apart from those so nothing reads a row's by habit; dropping them would rebuild
+    # `channels`.
+    legacy_epg_source_id = db.Column('epg_source_id', db.Integer,
+                                     db.ForeignKey('epg_sources.id'), index=True)
+    legacy_epg_source_override_id = db.Column('epg_source_override_id', db.Integer,
+                                              db.ForeignKey('epg_sources.id'))
 
     default_profile =db.relationship('RecordingProfile', foreign_keys=[default_profile_id], lazy='joined')
     # The memberships of this row's provider channel, read-only: a member is the stream, so
@@ -3052,8 +3071,6 @@ class Channel(db.Model):
         'ChannelGroupMember',
         primaryjoin='Channel.provider_channel_id == foreign(ChannelGroupMember.provider_channel_id)',
         viewonly=True, lazy=True)
-    epg_entries = db.relationship('EPGEntry', backref='channel', lazy=True,
-                                  cascade='all, delete-orphan')
     tests       = db.relationship('ChannelTest', backref='channel', lazy=True,
                                   order_by='ChannelTest.test_started_at',
                                   cascade='all, delete-orphan')
@@ -3069,13 +3086,10 @@ class Channel(db.Model):
     # (dev/changelog/1129).
     health_exclusions = db.relationship('ChannelHealthExclusion', backref='channel',
                                         lazy=True, cascade='all, delete-orphan')
-    epg_alternate_entries = db.relationship('EpgAlternateEntry', lazy=True,
-                                            cascade='all, delete-orphan')
-    epg_keys = db.relationship('EpgChannelKey', lazy=True, cascade='all, delete-orphan')
-    epg_stretches = db.relationship('EpgChannelStretch', lazy=True,
-                                    cascade='all, delete-orphan')
-    epg_agreements = db.relationship('EpgSourceAgreement', lazy=True,
-                                     cascade='all, delete-orphan')
+    # No relationship to the guide tables: listings, keys, stretches and agreements are the
+    # provider channel's (dev/changelog/2039), so deleting one account's row deletes none of
+    # them. They go with the last row of the stream, in epg_sources.forget_provider_channels(),
+    # which every path that deletes rows calls.
 
     # Declared here as well as in migration 24, because a FRESH database never runs
     # migrations - run_migrations() stamps it at CURRENT_SCHEMA_VERSION and returns - so an
@@ -3096,7 +3110,13 @@ class Channel(db.Model):
         # is why migration 45 dropped them (dev/changelog/781).
         db.Index('ix_channels_in_guide', 'in_guide'),
         db.Index('ix_channels_duplicate_cluster_id', 'duplicate_cluster_id'),
-        db.Index('ix_channels_provider_channel_id', 'provider_channel_id'),
+        # A provider channel's rows, and its lead among them (is_duplicate_loser false): the
+        # Programs search shows a showing on its stream's lead row and asks whether any row
+        # of the stream passes a filter, so both lookups start here. The two trailing columns
+        # cover the lead and hidden tests; without them the landing count was 573 ms on a
+        # copy of prod's channels against 274 ms (dev/changelog/2039).
+        db.Index('ix_channels_provider_channel_lead', 'provider_channel_id',
+                 'is_duplicate_loser', 'hidden'),
         # Partial, over the rare value only: the few hundred rows of streams somebody has
         # observed, which duplicate_streams.recompute() reads around its whole-table write.
         db.Index('ix_channels_stream_observed', 'id', sqlite_where=db.text('stream_observed')),
@@ -3661,15 +3681,19 @@ class EPGEntry(db.Model):
     __tablename__ = 'epg_entries'
 
     id          = db.Column(db.Integer, primary_key=True)
-    # A strict prefix of ix_epg_entries_channel_stop, and KEPT ANYWAY - the one measured
-    # exception to RedundantPrefixIndexTests, which carries it in _MEASURED_PREFIX_EXEMPTIONS
-    # rather than inferring it. Dropping it does not make SQLite fall through to the wider
-    # index: the airing grain's group-dedup subquery needs title/start_time/stop_time as well
-    # as channel_id, so with only the wider index available the planner builds an AUTOMATIC
-    # PARTIAL COVERING INDEX over epg_entries on every query instead. The default airings page
-    # goes 0.098s to 2.914s on the production database (dev/changelog/692).
-    channel_id  = db.Column(db.Integer, db.ForeignKey('channels.id'),
-                             nullable=False, index=True)
+    # The provider channel whose guide this listing is part of (dev/changelog/2039): one
+    # guide per stream, whichever account's row plays it. A row reads it through
+    # Channel.provider_channel_id.
+    #
+    # Its index is a strict prefix of ix_epg_entries_provider_channel_stop, and KEPT ANYWAY
+    # - the one measured exception to RedundantPrefixIndexTests, which carries it in
+    # _MEASURED_PREFIX_EXEMPTIONS rather than inferring it. Dropping it does not make SQLite
+    # fall through to the wider index: the airing grain's group-dedup subquery needs
+    # title/start_time/stop_time as well as the channel, so with only the wider index
+    # available the planner builds an AUTOMATIC PARTIAL COVERING INDEX over epg_entries on
+    # every query instead. The default airings page goes 0.098s to 2.914s on the production
+    # database (dev/changelog/692, measured when the column was a channel row's id).
+    provider_channel_id = db.Column(db.Integer, nullable=False, index=True)
     title       = db.Column(db.String(512), nullable=False)
     sub_title   = db.Column(db.String(512))
     description = db.Column(db.Text)
@@ -3699,7 +3723,7 @@ class EPGEntry(db.Model):
     __table_args__ = (
         # The account page's per-account EPG-match diagnostic
         # (accounts.py::_epg_match_counts, migration 17).
-        db.Index('ix_epg_entries_channel_stop', 'channel_id', 'stop_time'),
+        db.Index('ix_epg_entries_provider_channel_stop', 'provider_channel_id', 'stop_time'),
         # The airing grain's first page: `stop_time > now ORDER BY start_time LIMIT n`. Both
         # columns in one index let SQLite skip the already-ended prefix off the index instead
         # of reading a table row per candidate - 1,716ms to 127ms on the production database
@@ -3723,8 +3747,9 @@ class EPGEntry(db.Model):
 
     # The source this row was imported from (app/epg_sources.py). Displayed and used as a
     # refresh's delete scope; never a filter a guide or search reader applies - a row is in
-    # this table only because its source is the channel's active one (DESIGN-epg-sources.md
-    # §4). NULL only on rows imported before migration 72 on an account that had no source.
+    # this table only because its source starts or continues the channel's guide
+    # (DESIGN-epg-sources.md §4, §14). NULL only on rows imported before migration 72 on an
+    # account that had no source.
     source_id   = db.Column(db.Integer, db.ForeignKey('epg_sources.id'))
 
 
@@ -3902,7 +3927,7 @@ class EpgAlternateEntry(db.Model):
 
     id          = db.Column(db.Integer, primary_key=True)
     source_id   = db.Column(db.Integer, db.ForeignKey('epg_sources.id'), nullable=False)
-    channel_id  = db.Column(db.Integer, db.ForeignKey('channels.id'), nullable=False)
+    provider_channel_id = db.Column(db.Integer, nullable=False)
     title       = db.Column(db.String(512), nullable=False)
     sub_title   = db.Column(db.String(512))
     description = db.Column(db.Text)
@@ -3914,25 +3939,23 @@ class EpgAlternateEntry(db.Model):
     is_new      = db.Column(db.Boolean)
 
     __table_args__ = (
-        db.Index('ix_epg_alt_source_channel', 'source_id', 'channel_id'),
-        # By channel alone, for the three statements that name no source: the Channel
-        # cascade's per-channel SELECT on an account delete, the hide purge and the channel
-        # bulk delete. Without it each is a scan of the whole table - 11.6 ms per channel at
-        # 200,000 rows, 57,711 channels on the largest account, so about eleven minutes
-        # inside the delete's one transaction; 0.023 ms with it. Measured against +3 s per
-        # 200,000 alternate inserts on the import side (migration 102, dev/changelog/1298).
-        db.Index('ix_epg_alt_channel', 'channel_id'),
+        db.Index('ix_epg_alt_source_provider_channel', 'source_id', 'provider_channel_id'),
+        # By channel alone, for the statements that name no source (a stream losing its
+        # last row, the hide purge). Without it each is a scan of the whole table: 11.6 ms
+        # per channel at 200,000 rows, 0.023 ms with it (migration 102, dev/changelog/1298).
+        db.Index('ix_epg_alt_provider_channel', 'provider_channel_id'),
     )
 
 
 class EpgChannelKey(db.Model):
     """The user's per-channel, per-source XMLTV id (DESIGN-epg-sources.md §6.1). A user's
-    answer to a judgment call: no sync, refresh or migration writes it, and the one writer
-    is epg_sources.set_channel_key()."""
+    answer to a judgment call: no sync or refresh writes it, and the one writer is
+    epg_sources.set_channel_key(). The channel is a provider channel: the answer is about
+    the stream, whichever account's row it was given from (dev/changelog/2039)."""
     __tablename__ = 'epg_channel_keys'
 
     id         = db.Column(db.Integer, primary_key=True)
-    channel_id = db.Column(db.Integer, db.ForeignKey('channels.id'), nullable=False)
+    provider_channel_id = db.Column(db.Integer, nullable=False)
     source_id  = db.Column(db.Integer, db.ForeignKey('epg_sources.id'), nullable=False)
     key        = db.Column(db.String(255))           # NULL with status rejected; the refused provider id with ignored
     origin     = db.Column(db.String(16), nullable=False)   # EPG_KEY_ORIGIN_*
@@ -3944,7 +3967,7 @@ class EpgChannelKey(db.Model):
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     __table_args__ = (
-        db.UniqueConstraint('channel_id', 'source_id', name='uq_epg_channel_key'),
+        db.UniqueConstraint('provider_channel_id', 'source_id', name='uq_epg_channel_key'),
         # A key's donor lookup (epg_sources._key_donor()) matches keys case-folded
         # (dev/changelog/1718).
         db.Index('ix_epg_channel_keys_lower_key', 'source_id', db.func.lower(key)),
@@ -3983,7 +4006,7 @@ class EpgSourceAgreement(db.Model):
     __tablename__ = 'epg_source_agreements'
 
     id              = db.Column(db.Integer, primary_key=True)
-    channel_id      = db.Column(db.Integer, db.ForeignKey('channels.id'), nullable=False)
+    provider_channel_id = db.Column(db.Integer, nullable=False)
     source_id       = db.Column(db.Integer, db.ForeignKey('epg_sources.id'), nullable=False)
     other_source_id = db.Column(db.Integer, db.ForeignKey('epg_sources.id'), nullable=False)
     verdict         = db.Column(db.String(16), nullable=False)   # epg_sources.CMP_*
@@ -3992,7 +4015,7 @@ class EpgSourceAgreement(db.Model):
     checked_at      = db.Column(db.DateTime, nullable=False)
 
     __table_args__ = (
-        db.UniqueConstraint('channel_id', 'source_id', 'other_source_id',
+        db.UniqueConstraint('provider_channel_id', 'source_id', 'other_source_id',
                             name='uq_epg_source_agreement'),
     )
 
@@ -4014,14 +4037,14 @@ EPG_STRETCH_OUTCOMES = (EPG_STRETCH_FILLS, EPG_STRETCH_NOTHING_PAST_END, EPG_STR
 class EpgChannelStretch(db.Model):
     """What the resolver decided for each source after a channel's first one that covers the
     channel (DESIGN-epg-sources.md §14.5): whether it continues the guide, or why not. The
-    first source is Channel.epg_source_id and has no row. Derived, written only by
+    first source is ProviderChannel.epg_source_id and has no row. Derived, written only by
     epg_sources.place_stretches(), never the user's. Where a seam falls is not stored: it is
     read from the listings held each time. A deleted channel or source, a stopped
     subscription and a hidden channel take their rows."""
     __tablename__ = 'epg_channel_stretches'
 
     id         = db.Column(db.Integer, primary_key=True)
-    channel_id = db.Column(db.Integer, db.ForeignKey('channels.id'), nullable=False)
+    provider_channel_id = db.Column(db.Integer, nullable=False)
     source_id  = db.Column(db.Integer, db.ForeignKey('epg_sources.id'), nullable=False)
     position   = db.Column(db.Integer, nullable=False)      # 1 = the first source after the first
     # The source of the stretch it was judged against: the one it continues, or would have.
@@ -4030,7 +4053,7 @@ class EpgChannelStretch(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False)     # when the outcome last changed
 
     __table_args__ = (
-        db.UniqueConstraint('channel_id', 'source_id', name='uq_epg_channel_stretch'),
+        db.UniqueConstraint('provider_channel_id', 'source_id', name='uq_epg_channel_stretch'),
         db.Index('ix_epg_channel_stretches_source', 'source_id', 'outcome'),
     )
 

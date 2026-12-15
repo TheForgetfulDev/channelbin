@@ -752,63 +752,6 @@ async function tableScenario() {
   c.type(c.bar(), '');
   await c.settle();
 
-  /* The DUP drill-in, from a Programs row: a channel row is a provider channel and carries
-     no copies, while each account's copy still has a guide of its own on that grain
-     (dev/changelog/2030). It goes by channel id: the row payload MASKS stream URLs, so
-     searching the URL on screen would match nothing. */
-  const dupAirings = (over = {}) => {
-    const air = JSON.parse(JSON.stringify(ROWS_AIRINGS));
-    const ch = air.rows.find((r) => !r.group).channel;
-    const dup = { count: 3, others: [{ id: 999998, name: 'Kept copy', category: 'Sports' },
-                                     { id: 999999, name: 'Other copy', category: '' }],
-                  others_hidden: 0, kept_id: 999998, kept_reason: 'already in your TV Guide',
-                  kept_absent: false, ids: [ch.id, 999998, 999999], key: { kind: 'url' }, ...over };
-    air.rows.forEach((r) => { if (r.channel && r.channel.id === ch.id) r.channel.dup = dup; });
-    return { air, ch, dup };
-  };
-  const AIR_URL = 'http://localhost:5000/channels?grain=airings';
-  const d0 = dupAirings();
-  const d = boot({ url: AIR_URL, airings: d0.air });
-  await d.settle();
-  const before = d.window.location.search;
-  const badge = d.$('#ch-list [data-act="dup-badge"]');
-  obs.dup_badge_rendered = !!badge;
-  obs.dup_badge_tip = badge ? badge.getAttribute('data-tip') : '';
-  obs.channel_rows_with_a_dup_badge = c.$$('#ch-list [data-act="dup-badge"]').length;
-  if (badge) {
-    obs.dup_payload_ids = d0.dup.ids;
-    obs.dup_payload_count = d0.dup.count;
-    d.click(badge);
-    await d.settle();
-    obs.drill_in_filters = d.params()['f.chan'] || [];
-    obs.drill_in_standing = d.params().standing || [];
-    obs.back_button_offered = !!d.$('#cs-back');
-    if (d.$('#cs-back')) {
-      d.click(d.$('#cs-back'));
-      await d.settle();
-      obs.address_bar_after_back = d.window.location.search;
-      obs.address_bar_before_drill_in = before;
-      obs.back_button_after_use = !!d.$('#cs-back');
-    }
-  }
-
-  /* A copy the fold would hide, on the page because its kept copy is not in the results
-     (dev/changelog/1435). The server decides that; the tooltip only says it. */
-  const ka = dupAirings({ kept_absent: true, others_hidden: 3 });
-  const keptAbsent = boot({ url: AIR_URL, airings: ka.air });
-  await keptAbsent.settle();
-  const copyBadge = keptAbsent.$('#ch-list [data-act="dup-badge"]');
-  obs.kept_absent_tip = copyBadge ? copyBadge.getAttribute('data-tip') : '';
-  obs.kept_absent_kept_name = 'Kept copy';
-
-  /* A cluster with more copies than the tooltip lists: `others_hidden` is how many the
-     server's short list left out. */
-  const bc = dupAirings({ others_hidden: 3 });
-  const bigCluster = boot({ url: AIR_URL, airings: bc.air });
-  await bigCluster.settle();
-  const bigBadge = bigCluster.$('#ch-list [data-act="dup-badge"]');
-  obs.big_cluster_tip = bigBadge ? bigBadge.getAttribute('data-tip') : '';
-  obs.dup_errors = [...d.errors, ...keptAbsent.errors, ...bigCluster.errors];
 
   /* The third guide state (dev/changelog/759). `discovery` is a member of the in-guide
      group "Fox" with no guide row of its own, so it is the row whose every control used
@@ -1020,7 +963,6 @@ async function phoneMarksScenario() {
   obs.card_marks = card ? Array.from(card.querySelectorAll('.cc-badges .cs-mark'))
     .map((m) => m.getAttribute('aria-label')) : null;
   obs.card_word_chips = card ? card.querySelectorAll('.cc-badges .badge').length : -1;
-  obs.card_dup_marks = card ? card.querySelectorAll('.cs-mark[data-act="dup-badge"]').length : -1;
   obs.pill_verbs = c.$$('#grainslot-panel .grainpill .gp-verb').map((el) => el.textContent);
   obs.pill_words = c.$$('#grainslot-panel .grainpill').map((b) => b.textContent.trim());
   obs.errors = c.errors;
@@ -1037,9 +979,8 @@ async function phoneMarksScenario() {
   if (a1) {
     Object.assign(a1.channel, {
       in_guide: true, guide_via: [{ id: 41, name: 'Fox' }], lifecycle: 'new', lifecycle_date: '2026-12-10',
-      dup: { count: 2, others: [{ id: 999999, name: 'Other copy', category: '' }], others_hidden: 0,
-             kept_id: 999999, kept_reason: 'in your guide', kept_absent: false,
-             ids: [a1.channel.id, 999999], key: { kind: 'url' } },
+      stream: { carriers: [], also: [{ name: 'Other copy', account: { name: 'Beta' } }],
+                categories: [], carried: true, matched_as: null },
     });
   }
   const a = boot({ url: 'http://localhost:5000/channels?grain=airings', airings: air, width: 375 });
@@ -1154,13 +1095,13 @@ async function savedScenario() {
       params: 'in=name&in=epg-title&f.health=poor&f.health=untested&sort=category',
       is_default: false },
     // The case the "a saved search carries the standing options" rule exists for: you
-    // cannot clean up duplicates while a standing option is hiding them. `showdup` is
-    // therefore PRESENT - since the inversion (dev/changelog/778) the key means show, and
+    // cannot clean up hidden duplicates while a standing option is hiding them. `showhidden`
+    // is therefore PRESENT - since the inversion (dev/changelog/778) the key means show, and
     // a bare `standing=` would hide the very rows this search exists to clean up.
     // per_page=1 is in it so the pager has a Next to click: the pager renders only when
     // there are more matches than one page holds, and this corpus is seven rows.
     { name: 'Duplicate cleanup',
-      params: 'in=name&f.other=dupurl&standing=showdup&standing=showhidden'
+      params: 'in=name&f.other=dupurl&standing=showhidden'
               + '&standing=shownoepg&standing=showuntested&sort=category&per_page=1',
       is_default: true },
   ];
@@ -1703,36 +1644,6 @@ async function mobileSheetsScenario() {
     await c.settle();
   }
 
-  /* The DUP badge opens a SHEET here rather than drilling straight in: touch has
-     no hover, and the hover tooltip is what said what the cluster was. On a Programs card:
-     a channel card is a provider channel and carries no copies (dev/changelog/2030). */
-  const pa = JSON.parse(JSON.stringify(ROWS_AIRINGS));
-  const pch = pa.rows.find((r) => !r.group).channel;
-  const pdup = { count: 3, others: [{ id: 999998, name: 'Kept copy', category: 'Sports' },
-                                    { id: 999999, name: 'Other copy', category: '' }],
-                 others_hidden: 0, kept_id: 999998, kept_reason: 'already in your TV Guide',
-                 kept_absent: false, ids: [pch.id, 999998, 999999], key: { kind: 'url' } };
-  pa.rows.forEach((r) => { if (r.channel && r.channel.id === pch.id) r.channel.dup = pdup; });
-  const p = boot({ url: 'http://localhost:5000/channels?grain=airings', airings: pa, width: 375 });
-  await p.settle();
-  const pTitle = () => ((p.$('.cs-sheet .modal-head h2') || {}).textContent || '').trim();
-  p.click(p.$('#ch-list [data-act="dup-badge"]'));
-  await p.settle();
-  obs.card_badge_opened_a_sheet = !!p.$('.cs-sheet');
-  obs.card_badge_did_not_drill_in = !(p.params()['f.chan'] || []).length;
-  obs.dup_sheet_title = pTitle();
-  obs.dup_sheet_lists_others = p.$$('.cs-sheet .prow .pv').map((el) => el.textContent.trim());
-  obs.dup_sheet_says_kept_reason = !!p.$('.cs-sheet')
-    && p.$('.cs-sheet').textContent.includes(pdup.kept_reason);
-  obs.dup_sheet_has_drill_button = !!p.$('.cs-sheet [data-dupdrill]');
-  if (p.$('.cs-sheet [data-dupdrill]')) {
-    p.click(p.$('.cs-sheet [data-dupdrill]'));
-    await p.settle();
-  }
-  obs.after_drill_params = p.params();
-  obs.dup_sheet_closed_after_drill = !p.$('.cs-sheet');
-  obs.dup_cluster_ids = pdup.ids.map(String);
-  obs.phone_dup_errors = p.errors;
   obs.errors = c.errors;
   return obs;
 }

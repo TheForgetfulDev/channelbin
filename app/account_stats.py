@@ -938,9 +938,12 @@ def epg_match_counts(account_ids):
     """{account_id: {'with_epg', 'no_match', 'no_id'}} - each account's channels split by
     whether they have confirmed EPG data: a program showing in the next 24h ('with_epg'),
     an epg_channel_id set but currently matching nothing ('no_match'), or no epg_channel_id
-    at all ('no_id'). One grouped query for every account.
+    at all ('no_id'). One grouped query for every account. A guide is the provider channel's
+    (dev/changelog/2039), so a row counts as 'with_epg' when its stream has listings,
+    whichever account's source they came from, and accounts that carry one stream each
+    count it.
 
-    The correlated EXISTS is backed by ix_epg_entries_channel_stop (migration 17)."""
+    The correlated EXISTS is backed by ix_epg_entries_provider_channel_stop."""
     out = {aid: {'with_epg': 0, 'no_match': 0, 'no_id': 0} for aid in account_ids}
     if not account_ids:
         return out
@@ -948,7 +951,7 @@ def epg_match_counts(account_ids):
     window_end = now + timedelta(hours=24)
     has_id = db.and_(Channel.epg_channel_id.isnot(None), Channel.epg_channel_id != '')
     has_epg = (db.session.query(EPGEntry.id)
-               .filter(EPGEntry.channel_id == Channel.id,
+               .filter(EPGEntry.provider_channel_id == Channel.provider_channel_id,
                        EPGEntry.stop_time >= now, EPGEntry.start_time <= window_end)
                .exists())
     rows = (db.session.query(Channel.account_id, func.count(Channel.id),

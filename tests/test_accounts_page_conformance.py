@@ -1377,7 +1377,7 @@ class AccountsListLabelTests(unittest.TestCase):
             html = fh.read()
         head = html.split('<div class="acct-head">')[1].split('</div>')[0]
         self.assertIn('>Programs</span>', head)
-        self.assertIn("Every listing in this account's guide data", head)
+        self.assertIn('Every listing of the channels this account carries', head)
         self.assertNotIn('>EPG<', head)
 
 

@@ -54,7 +54,7 @@ class _Case(unittest.TestCase):
         start = datetime.utcnow() + timedelta(hours=hours)
         # Long and distinct, so the index needs more than one page.
         words = ' '.join(f'word{i}x{n}' for n in range(120))
-        row = model(channel_id=self.ch.id, source_id=self.src.id, title=f'Program {i}',
+        row = model(provider_channel_id=self.ch.provider_channel_id, source_id=self.src.id, title=f'Program {i}',
                     description=f'About program {i}. {words}', start_time=start,
                     stop_time=start + timedelta(minutes=30))
         db.session.add(row)

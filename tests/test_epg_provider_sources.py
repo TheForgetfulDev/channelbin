@@ -40,6 +40,7 @@ from app import epg_sources as es  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
+from tests.support.guide import first_source, pc  # noqa: E402
 from tests.test_epg_sources import BANNER, CFG, _schedule, _xmltv  # noqa: E402
 
 FULL = ['Full News', 'Full Film', 'Full Sport']
@@ -66,7 +67,8 @@ class _Fixture(unittest.TestCase):
                                              priority=2))
         self.ach = seed.make_channel(self.alpha, name='Alpha A', epg_channel_id='a.test')
         self.ach_b = seed.make_channel(self.alpha, name='Alpha B', epg_channel_id='b.test')
-        self.bch = seed.make_channel(self.beta, name='Beta B', epg_channel_id='b.test')
+        self.bch = seed.make_channel(self.beta, stream_id=101, name='Beta B',
+                                     epg_channel_id='b.test')
         db.session.commit()
         import_source(self.aguide, _xmltv(_schedule('a.test', BANNER)), epg_days=3, cfg=CFG)
         import_source(self.full, _xmltv(_schedule('a.test', FULL) + _schedule('b.test', FULL)),
@@ -87,12 +89,12 @@ class _Fixture(unittest.TestCase):
 
     def _winner(self, ch_id):
         db.session.expire_all()
-        return db.session.get(Channel, ch_id).epg_source_id
+        return first_source(db.session.get(Channel, ch_id))
 
     def _rows(self, ch_id, source_id):
         """(active, alternate) listing counts for a channel from one source."""
-        return (EPGEntry.query.filter_by(channel_id=ch_id, source_id=source_id).count(),
-                EpgAlternateEntry.query.filter_by(channel_id=ch_id, source_id=source_id).count())
+        return (EPGEntry.query.filter_by(provider_channel_id=pc(ch_id), source_id=source_id).count(),
+                EpgAlternateEntry.query.filter_by(provider_channel_id=pc(ch_id), source_id=source_id).count())
 
     def _provider(self, *account_ids, name='Strong'):
         provider, _ = links.create_provider(name, list(account_ids), case_sensitive=False)
@@ -102,13 +104,13 @@ class _Fixture(unittest.TestCase):
         """No channel holds a source's listings in both tables, or twice in one: a doubled
         program at a seam is the defect every move here could make."""
         for model in (EPGEntry, EpgAlternateEntry):
-            dup = db.session.query(model.channel_id, model.start_time, model.source_id,
+            dup = db.session.query(model.provider_channel_id, model.start_time, model.source_id,
                                    db.func.count()).group_by(
-                model.channel_id, model.start_time, model.source_id).having(
+                model.provider_channel_id, model.start_time, model.source_id).having(
                 db.func.count() > 1).all()
             self.assertEqual(dup, [], f'{model.__tablename__} holds a listing twice')
-        both = db.session.query(EPGEntry.channel_id, EPGEntry.source_id).join(
-            EpgAlternateEntry, db.and_(EpgAlternateEntry.channel_id == EPGEntry.channel_id,
+        both = db.session.query(EPGEntry.provider_channel_id, EPGEntry.source_id).join(
+            EpgAlternateEntry, db.and_(EpgAlternateEntry.provider_channel_id == EPGEntry.provider_channel_id,
                                        EpgAlternateEntry.source_id == EPGEntry.source_id)).all()
         self.assertEqual(both, [], 'a channel holds one source in both tables')
 

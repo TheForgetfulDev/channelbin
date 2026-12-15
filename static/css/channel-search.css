@@ -260,12 +260,6 @@
    .sortnote, whose warning colour would make the airing grain's ordinary count line look
    like something went wrong; the dotted rule is only there to say a tooltip exists. */
 .cs-count .onchans { cursor: help; text-decoration: underline dotted var(--text-faint); }
-.cs-back {
-  font: inherit; font-size: var(--fs-sm); font-weight: 700; cursor: pointer;
-  background: var(--accent-soft); color: var(--accent-text);
-  border: 1px solid rgba(var(--accent-rgb),.45); border-radius: 999px; padding: 1px 10px;
-}
-.cs-back:hover { filter: brightness(1.15); }
 
 /* ── Panel popovers ────────────────────────────────────────────────
    These are production .menu elements (util.js owns open/close/position/scroll

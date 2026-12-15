@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_channel_test,  # noqa: E402
                                 make_epg_source)
+from tests.support import guide, seed  # noqa: E402
 from app import db  # noqa: E402
 from app.database import (AutoRule, EPGEntry, EpgAlternateEntry, EpgSourceChannel,  # noqa: E402
                           RULE_MATCH_SKIPPED_CAP, RULE_MATCH_SKIPPED_REPEAT, RuleMatch, Tag,
@@ -113,11 +114,11 @@ class LabelledCellTests(unittest.TestCase):
             make_channel_test(ch, status=TEST_STATUS_COMPLETED, resolution='1920x1080')
             # A second guide listing the channel, so the comparison page has rows.
             other = make_epg_source(acc, kind='provider', name='Other guide')
-            ch.epg_source_id = src.id
+            guide.set_first_source(ch, src.id)
             soon = datetime.utcnow() + timedelta(hours=1)
-            db.session.add(EPGEntry(channel_id=ch.id, source_id=src.id, title='News',
+            db.session.add(EPGEntry(provider_channel_id=seed.stream_of(ch), source_id=src.id, title='News',
                                     start_time=soon, stop_time=soon + timedelta(hours=1)))
-            db.session.add(EpgAlternateEntry(channel_id=ch.id, source_id=other.id,
+            db.session.add(EpgAlternateEntry(provider_channel_id=seed.stream_of(ch), source_id=other.id,
                                              title='News', start_time=soon,
                                              stop_time=soon + timedelta(hours=1)))
             rule = AutoRule(name='Reflow rule', search_params='grain=airings&q=News')

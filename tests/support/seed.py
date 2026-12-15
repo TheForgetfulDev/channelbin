@@ -73,6 +73,9 @@ def make_channel(account, stream_id=None, name='Test Channel', in_guide=False,
     # the subject of a filter, a column and a warning banner, so a caller has to be able to
     # seed two members sharing one id, or a member carrying none at all.
     kw.setdefault('epg_channel_id', f'ch{stream_id}.test')
+    # The source a guide starts with and a person's override are the provider channel's
+    # (dev/changelog/2039); a fixture still names them on the row it is building.
+    guide = {k: kw.pop(k) for k in ('epg_source_id', 'epg_source_override_id') if k in kw}
     ch = Channel(
         account_id=account.id, stream_id=stream_id, name=name,
         stream_url=f'http://example.test/live/{stream_id}',
@@ -86,8 +89,13 @@ def make_channel(account, stream_id=None, name='Test Channel', in_guide=False,
     # row (dev/changelog/2036). A fixture row is a stream of its own until one_stream() or
     # a recompute says otherwise. `provider_channel=False` leaves the row as a sync inserts
     # it, a moment before the fold stamps it.
-    if provider_channel:
-        stream_of(ch)
+    if provider_channel or guide:
+        pc_id = stream_of(ch)
+        if guide:
+            from app.database import ProviderChannel
+            db.session.query(ProviderChannel).filter(ProviderChannel.id == pc_id).update(
+                guide, synchronize_session=False)  # epg-override-write-ok: fixture
+            db.session.flush()
     return ch
 
 
@@ -351,8 +359,10 @@ def make_epg_entry(channel, title='Test Program', offset_minutes=0, duration_min
     if source_id is None:
         owned = EpgSource.query.filter_by(owner_account_id=channel.account_id).first()
         source_id = owned.id if owned is not None else None
+    # A listing is its provider channel's (dev/changelog/2039): every account's row of the
+    # stream reads this one row.
     entry = EPGEntry(
-        channel_id=channel.id, title=title, sub_title=sub_title, description=description,
+        provider_channel_id=stream_of(channel), title=title, sub_title=sub_title, description=description,
         category=category, rating=rating, source_id=source_id, is_live=is_live, is_new=is_new,
         start_time=start, stop_time=start + timedelta(minutes=duration_minutes))
     db.session.add(entry)
@@ -374,7 +384,7 @@ def make_guide_match(event, channel, start=None, hours=3.0, title='PFL Football'
     match = SportsMatch(event_id=event.id, channel_id=channel.id, program_start_time=start,
                         program_stop_time=start + timedelta(hours=hours), **row)
     db.session.add(match)
-    if row['kind'] == 'guide' and EPGEntry.query.filter_by(channel_id=channel.id, start_time=start).first() is None:
+    if row['kind'] == 'guide' and EPGEntry.query.filter_by(provider_channel_id=stream_of(channel), start_time=start).first() is None:
         make_epg_entry(channel, title=title, start_time=start, duration_minutes=int(hours * 60))
     db.session.flush()
     return match

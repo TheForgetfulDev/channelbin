@@ -54,6 +54,7 @@ from app.epg_sources import (Coverage, REASON_NONE, REASON_ONLY_LISTING,  # noqa
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
+from tests.support.guide import first_source, pc  # noqa: E402
 
 CFG = {'sync': {'epg_collapse_threshold_percent': 20}}
 
@@ -152,16 +153,16 @@ class _Fixture(unittest.TestCase):
 
     def _active(self, ch):
         return [(e.source_id, e.title) for e in
-                EPGEntry.query.filter_by(channel_id=ch.id).order_by(EPGEntry.start_time)]
+                EPGEntry.query.filter_by(provider_channel_id=pc(ch)).order_by(EPGEntry.start_time)]
 
     def _alternates(self, ch):
         return [(e.source_id, e.title) for e in
-                EpgAlternateEntry.query.filter_by(channel_id=ch.id)
+                EpgAlternateEntry.query.filter_by(provider_channel_id=pc(ch))
                 .order_by(EpgAlternateEntry.start_time)]
 
     def _winner(self, ch):
         db.session.expire_all()
-        return db.session.get(Channel, ch.id).epg_source_id
+        return first_source(db.session.get(Channel, ch.id))
 
 
 class ImportTests(_Fixture):
@@ -441,7 +442,7 @@ class TeardownTests(_Fixture):
     def test_the_retention_prune_covers_alternates(self):
         ch = self._channel('Alpha One', 'a1.test')
         old = datetime.utcnow() - timedelta(days=5)
-        db.session.add(EpgAlternateEntry(source_id=self.src.id, channel_id=ch.id, title='Old',
+        db.session.add(EpgAlternateEntry(source_id=self.src.id, provider_channel_id=pc(ch), title='Old',
                                          start_time=old, stop_time=old + timedelta(hours=1)))
         db.session.commit()
         with mock.patch('app.accounts.load_config',

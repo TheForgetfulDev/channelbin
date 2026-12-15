@@ -33,6 +33,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import auto_rules, db  # noqa: E402
+from tests.support.guide import pc, set_first_source  # noqa: E402
 from app.accounts import import_source  # noqa: E402
 from app.database import (CHANNEL_EPG_FILL_CHANGED, Channel, ChannelEvent, EPGEntry,  # noqa: E402
                           EPG_FINDING_SHARED_ID, EPG_STRETCH_FILLS, EPG_STRETCH_NO_OVERLAP,
@@ -234,19 +235,19 @@ class _Fill(_Fixture):
     def _outcomes(self, ch=None):
         db.session.expire_all()
         return {r.source_id: r.outcome for r in
-                EpgChannelStretch.query.filter_by(channel_id=(ch or self.ch).id)}
+                EpgChannelStretch.query.filter_by(provider_channel_id=pc(ch or self.ch))}
 
     def _assert_one_timeline(self, ch=None):
         """No two listings in epg_entries overlap, and no listing is in both tables."""
         ch = ch or self.ch
-        rows = EPGEntry.query.filter_by(channel_id=ch.id).order_by(EPGEntry.start_time).all()
+        rows = EPGEntry.query.filter_by(provider_channel_id=pc(ch)).order_by(EPGEntry.start_time).all()
         for a, b in zip(rows, rows[1:]):
             self.assertLessEqual(a.stop_time, b.start_time,
                                  f'{a.title} (source {a.source_id}) overlaps {b.title} '
                                  f'(source {b.source_id})')
         both = ({(r.source_id, r.start_time) for r in rows}
                 & {(r.source_id, r.start_time)
-                   for r in EpgAlternateEntry.query.filter_by(channel_id=ch.id)})
+                   for r in EpgAlternateEntry.query.filter_by(provider_channel_id=pc(ch))})
         self.assertFalse(both, 'a listing sits in both tables')
 
     def _assert_guide(self, first_slots, second_slots, first=None, second=None):
@@ -368,7 +369,7 @@ class SeamTests(_Fill):
             move_source(self.acct.id, self.src.id, -1, False)
         self.assertEqual(self._guide(), [(self.src.id, t) for t in _titles(0, 9)],
                          'short until it is placed, and nothing doubled')
-        place_stretches([self.ch.id], False)
+        place_stretches([pc(self.ch)], False)
         self._assert_guide((0, 9), (10, 19))
 
     def test_an_import_that_changes_the_first_source_moves_the_others_out_first(self):
@@ -434,7 +435,7 @@ class RefusalTests(_Fill):
                                   kind=EPG_FINDING_SHARED_ID, subject='C.TEST', count=2,
                                   found_at=datetime.utcnow()))
         db.session.commit()
-        place_stretches([self.ch.id], False)
+        place_stretches([pc(self.ch)], False)
         self._assert_guide((0, 9), None)
         self.assertEqual(self._outcomes(), {self.ext.id: EPG_STRETCH_SHARED_ID})
 
@@ -461,7 +462,7 @@ class RefusalTests(_Fill):
         when the fill is carrying the guide (§14.3)."""
         self._import(self.ext, _run('c.test', 0, 19))
         later = self.base + timedelta(minutes=60 + 8 * 30 + 5)   # inside slot 8
-        placed = place_stretches([self.ch.id], False, now=later)
+        placed = place_stretches([pc(self.ch)], False, now=later)
         self.assertEqual(placed.channels, 0)
         self.assertEqual(self._outcomes(), {self.ext.id: EPG_STRETCH_FILLS})
         self._assert_guide((0, 9), (10, 19))
@@ -480,7 +481,7 @@ class ThinTests(_Fill):
         db.session.add(EpgSourceChannel(source_id=self.ext.id, xml_id='c.test', entry_count=20,
                                         distinct_titles=20))
         db.session.commit()
-        place_stretches([self.ch.id], False)
+        place_stretches([pc(self.ch)], False)
         self.assertEqual(self._outcomes(), {self.ext.id: EPG_STRETCH_WAITING})
         self._assert_guide(self.FIRST, None)
 
@@ -489,27 +490,27 @@ class RerunTests(_Fill):
 
     def _rows(self):
         return (sorted((r.source_id, r.title) for r in
-                       EPGEntry.query.filter_by(channel_id=self.ch.id)),
+                       EPGEntry.query.filter_by(provider_channel_id=pc(self.ch))),
                 sorted((r.source_id, r.title) for r in
-                       EpgAlternateEntry.query.filter_by(channel_id=self.ch.id)))
+                       EpgAlternateEntry.query.filter_by(provider_channel_id=pc(self.ch))))
 
     def test_run_twice_it_moves_nothing(self):
-        self.assertEqual(place_stretches([self.ch.id], False), (0, 0, 0))
+        self.assertEqual(place_stretches([pc(self.ch)], False), (0, 0, 0))
 
     def test_rows_left_in_the_wrong_table_are_put_back(self):
         """What a move interrupted by a restart leaves: every row of the filling source in
         epg_entries, every program doubled; and the reverse, every row in the alternates."""
         from app.epg_sources import demote, promote
         want = self._rows()
-        promote([self.ch.id], self.ext.id)
+        promote([pc(self.ch)], self.ext.id)
         self.assertEqual(len(self._guide()), 30, 'doubled')
-        placed = place_stretches([self.ch.id], False)
+        placed = place_stretches([pc(self.ch)], False)
         self.assertEqual(self._rows(), want)
         self.assertEqual((placed.moved_in, placed.moved_out), (0, 10))
-        demote([self.ch.id], self.ext.id)
-        demote([self.ch.id], self.src.id)
+        demote([pc(self.ch)], self.ext.id)
+        demote([pc(self.ch)], self.src.id)
         self.assertEqual(self._guide(), [])
-        place_stretches([self.ch.id], False)
+        place_stretches([pc(self.ch)], False)
         self.assertEqual(self._rows(), want)
         self._assert_one_timeline()
 
@@ -524,14 +525,13 @@ class RerunTests(_Fill):
              mock.patch.object(epg_sources, '_plan_stretches',
                                side_effect=lambda *a, **k: (order.append('plan'),
                                                             real_plan(*a, **k))[1]):
-            place_stretches([self.ch.id], False)
+            place_stretches([pc(self.ch)], False)
         self.assertEqual(order, ['lock', 'plan'])
 
     def test_a_channel_with_no_first_source_keeps_no_stretch_rows(self):
-        db.session.execute(db.update(Channel).where(Channel.id == self.ch.id)
-                           .values(epg_source_id=None))
+        set_first_source(self.ch, None)
         db.session.commit()
-        place_stretches([self.ch.id], False)
+        place_stretches([pc(self.ch)], False)
         self.assertEqual(self._outcomes(), {})
 
 
@@ -785,8 +785,13 @@ class TeardownTests(_Fill):
         db.session.commit()
         self.assertEqual(EpgChannelStretch.query.count(), 0)
 
-    def test_a_channel_deleted_through_the_orm_takes_them(self):
+    def test_the_last_row_of_a_stream_takes_them(self):
+        """A stretch row is the provider channel's (dev/changelog/2039): it goes when the
+        stream's last row does, through the fold's recompute, not with an ORM cascade."""
+        from app import duplicate_streams
         db.session.delete(db.session.get(Channel, self.ch.id))
+        db.session.flush()
+        duplicate_streams.recompute()
         db.session.commit()
         self.assertEqual(EpgChannelStretch.query.count(), 0)
 
@@ -832,7 +837,8 @@ class AccountDeleteTests(_Fill):
 _MOVERS = {'_move_rows', '_move', 'demote', 'promote', 'demote_others', '_copy_listings',
            'from_select'}
 #: Calls that end in the placement for the channels touched.
-_PLACERS = {'place_stretches', 'place_channel_now', 'reresolve_channels', 'reresolve_account'}
+_PLACERS = {'place_stretches', 'place_channel_now', 'place_unit_now', 'reresolve_channels',
+            'reresolve_account'}
 #: A function that moves listings and does not place them itself, with the functions that
 #: call it and do. Every caller in app/ must be named, and each must reach a placer.
 _PLACED_BY_CALLER = {
@@ -843,13 +849,19 @@ _PLACED_BY_CALLER = {
     'demote': set(),
     'promote': {'reresolve_channels', '_import_source'},
     'demote_others': {'reresolve_channels', '_import_source'},
-    '_apply_placements': {'place_stretches', 'place_channel_now'},
+    '_apply_placements': {'place_stretches', 'place_unit_now'},
     # Makes room before an import writes; the import places at its end.
     'make_room_for_first': {'_import_source'},
     # Copies into the alternates; each caller re-resolves the channels copied.
     'copy_held_listings': {'subscribe_to_source', 'settle_accounts'},
     '_copy_listings': {'copy_held_listings'},
 }
+#: Moves listings and needs no placement, because it cannot put a second source's programs
+#: in a guide: a merged provider channel's listings go to the surviving channel's kept
+#: listings, or become its whole guide (first source, continuing sources and stretch rows
+#: together) when it had none. The survivor is re-resolved after the recompute commits
+#: (epg_sources.settle_owed_guides(), dev/changelog/2039).
+_NEVER_MIXES = {'_fold_merged'}
 
 
 def _module_functions(path):
@@ -892,7 +904,8 @@ class EveryMoverPlacesTests(unittest.TestCase):
 
     def test_every_function_that_moves_listings_places_them_or_names_who_does(self):
         missing = [fn for fn, calls in sorted(self.calls.items())
-                   if calls & _MOVERS and not calls & _PLACERS and fn not in _PLACED_BY_CALLER]
+                   if calls & _MOVERS and not calls & _PLACERS and fn not in _PLACED_BY_CALLER
+                   and fn not in _NEVER_MIXES]
         self.assertFalse(missing, 'these move or copy listings and neither end in '
                                   'place_stretches() nor name the caller that does: '
                                   f'{missing}')

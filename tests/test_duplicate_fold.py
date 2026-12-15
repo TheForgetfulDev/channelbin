@@ -37,8 +37,7 @@ from app import account_links as links  # noqa: E402
 from app import channel_hiding  # noqa: E402
 from app.channel_search import (  # noqa: E402
     GRAIN_AIRINGS, GRAIN_CHANNELS, GROUP_ANY, OTHER_DUP_URL, OTHER_PROVIDER, DimensionFilter,
-    SearchContext, SearchState, clear_standing_breakdown_cache, default_standing_for, search,
-    search_counts, search_facets)
+    SearchContext, SearchState, search, search_facets)
 from app.channel_search_rows import build_rows  # noqa: E402
 from app.accounts import NORM_DISABLED, NORM_MPEGTS  # noqa: E402
 from app.database import (  # noqa: E402
@@ -98,7 +97,7 @@ class _Case(unittest.TestCase):
         return sorted(n for n, (dup, _loser) in self.state_of().items() if dup)
 
     def names(self, **kw):
-        kw.setdefault('standing', only_hiding('showdup'))
+        kw.setdefault('standing', only_hiding())
         kw.setdefault('facets', ())
         state = SearchState(**kw)
         return sorted(r.name for r in search(state, SearchContext.build()).rows
@@ -429,7 +428,8 @@ class WhereTheFoldIsOffTests(_Case):
         self.channel(self.other, 8, host='shared.example', name='url copy')
         self.group = seed.make_group(name='Backups', members=[])
         self.fold()
-        for ch in Channel.query.all():
+        # A listing is its provider channel's (dev/changelog/2039): one per stream.
+        for ch in Channel.query.filter(Channel.is_duplicate_loser.is_(False)).all():
             seed.make_epg_entry(ch, title=f'Show on {ch.name}')
         db.session.commit()
 
@@ -441,15 +441,21 @@ class WhereTheFoldIsOffTests(_Case):
         lists a stream once, as the channel search does."""
         self.assertEqual(self.names(add_to_group=self.group.id), ['provider kept', 'url kept'])
 
-    def test_the_airing_grain_searches_every_guide(self):
+    def test_the_airing_grain_lists_a_streams_showing_once(self):
+        """One guide per provider channel, so one showing however many accounts carry it,
+        and it is found through either account (dev/changelog/2039)."""
         state = SearchState(grain=GRAIN_AIRINGS, facets=(),
-                            standing=only_hiding('showdup'))
+                            standing=only_hiding())
         titles = sorted(e.title for e in search(state, SearchContext.build()).rows)
-        self.assertEqual(titles, ['Show on provider copy', 'Show on provider kept',
-                                  'Show on url kept'])
+        self.assertEqual(titles, ['Show on provider kept', 'Show on url kept'])
+        for account in (self.curated, self.direct):
+            picked = SearchState(grain=GRAIN_AIRINGS, facets=(), standing=only_hiding(),
+                                 filters=(DimensionFilter('acct', (str(account.id),)),))
+            self.assertEqual([e.title for e in search(picked, SearchContext.build()).rows],
+                             ['Show on provider kept'])
 
     def picker_names(self):
-        hiding = '&'.join(f'standing={k}' for k in sorted(only_hiding('showdup')))
+        hiding = '&'.join(f'standing={k}' for k in sorted(only_hiding()))
         resp = self.client.get(
             f'/api/channels/search?add_to_group={self.group.id}&{hiding}')
         self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
@@ -476,7 +482,7 @@ class FoldFollowsTheResultsTests(_Case):
         self.fold()
 
     def result(self, **kw):
-        kw.setdefault('standing', only_hiding('showdup'))
+        kw.setdefault('standing', only_hiding())
         kw.setdefault('facets', ())
         return search(SearchState(**kw), SearchContext.build())
 
@@ -533,8 +539,6 @@ class FoldFollowsTheResultsTests(_Case):
     def test_which_copy_is_kept_does_not_move(self):
         self.names(filters=_cat('NHL Package'))
         self.assertEqual(self.losers(), ['US NHL Network'])
-        result = self.result(filters=_cat('NHL Package'))
-        self.assertEqual(result.kept_ids, frozenset())
 
     def test_a_standing_option_only_the_other_copy_passes_still_lists_the_channel(self):
         """The kept copy has no guide and the other has one. "Show channels with no EPG data"
@@ -548,7 +552,7 @@ class FoldFollowsTheResultsTests(_Case):
         """One account normalizes and one does not, so the option takes the kept copy and leaves
         the other, and the channel is still listed. Where both do, it takes the pair, which the
         unfiltered page relies on to answer from the kept copies alone."""
-        hiding = only_hiding('showdup', 'shownotnorm')
+        hiding = only_hiding('shownotnorm')
         normalizes = seed.make_account(name='normalizes', url_normalization=NORM_MPEGTS,
                                        last_sync_at=self.now)
         leaves_alone = seed.make_account(name='leaves-alone', url_normalization=NORM_DISABLED,
@@ -577,12 +581,12 @@ class FoldFollowsTheResultsTests(_Case):
         self.kept.in_guide = False
         db.session.commit()
         self.fold()
-        names = self.names(standing=only_hiding('showdup', 'showmembers'))
+        names = self.names(standing=only_hiding('showmembers'))
         self.assertEqual(names, ['Hockey Night'])
 
     def test_naming_show_duplicates_changes_nothing_on_this_grain(self):
         self.assertEqual(self.names(standing=only_hiding()), ['Hockey Night', 'NHL Network'])
-        self.assertEqual(self.names(standing=only_hiding('showdup')),
+        self.assertEqual(self.names(standing=only_hiding()),
                          ['Hockey Night', 'NHL Network'])
 
     def test_the_row_lists_the_category_that_found_it(self):
@@ -595,182 +599,22 @@ class FoldFollowsTheResultsTests(_Case):
         self.assertEqual([o['name'] for o in stream['also']], ['US NHL Network'])
         self.assertNotIn('dup', rows['NHL Network'])
 
-    def test_the_row_makes_no_such_claim_for_a_provider_copy_left_unfolded(self):
-        """The airing grain never hides these, so being there says nothing about the kept copy."""
+    def test_a_showing_names_every_account_that_carries_its_channel(self):
+        """A showing is one row for the stream, shown on the copy the fold keeps, and its
+        payload lists the carriers as a channel row's does (dev/changelog/2039)."""
         self.link(self.curated, self.direct)
         kept = self.channel(self.curated, 7, name='Curated copy', in_guide=True)
-        copy = self.channel(self.direct, 7, name='Direct copy')
+        self.channel(self.direct, 7, name='Direct copy')
         self.fold()
         seed.make_epg_entry(kept, title='Show')
-        seed.make_epg_entry(copy, title='Show')
         db.session.commit()
-        state = SearchState(grain=GRAIN_AIRINGS, standing=only_hiding('showdup'), facets=())
+        state = SearchState(grain=GRAIN_AIRINGS, standing=only_hiding(), facets=())
         ctx = SearchContext.build()
-        rows = build_rows(search(state, ctx), state, ctx)
-        dups = {r['channel']['name']: r['channel']['dup'] for r in rows
-                if r['channel']['name'] in ('Curated copy', 'Direct copy')}
-        self.assertEqual(sorted(dups), ['Curated copy', 'Direct copy'])
-        self.assertFalse(dups['Direct copy']['kept_absent'])
-
-
-class FoldFollowsTheResultsOnAiringsTests(_Case):
-    """The same rule on Programs, where being in the results means having a showing in them."""
-
-    def setUp(self):
-        super().setUp()
-        self.kept = self.channel(self.other, 1, host='shared.example', name='NHL Network',
-                                 category_name='TV Guide', in_guide=True)
-        self.copy = self.channel(self.other, 1, host='shared.example', name='NHL Network copy',
-                                 category_name='NHL Package')
-        self.fold()
-
-    def rows(self, **kw):
-        kw.setdefault('standing', only_hiding('showdup'))
-        kw.setdefault('facets', ())
-        state = SearchState(grain=GRAIN_AIRINGS, **kw)
-        result = search(state, SearchContext.build())
-        return result, sorted((e.channel_id, e.title) for e in result.rows)
-
-    def both_carry(self, title='Flyers at Penguins'):
-        seed.make_epg_entry(self.kept, title=title)
-        seed.make_epg_entry(self.copy, title=title)
-        db.session.commit()
-
-    def test_a_listing_on_both_copies_is_found_with_the_kept_copy_filtered_out(self):
-        """The reported search: the listing exists twice and appeared on neither."""
-        self.both_carry()
-        result, rows = self.rows(filters=_cat('NHL Package'))
-        self.assertEqual(rows, [(self.copy.id, 'Flyers at Penguins')])
-        self.assertEqual(result.total, 1)
-        self.assertEqual(result.channels_matched, 1)
-        self.assertEqual(result.standing_hidden, {})
-
-    def test_a_listing_on_both_copies_shows_once_with_no_filter(self):
-        self.both_carry()
-        result, rows = self.rows()
-        self.assertEqual(rows, [(self.kept.id, 'Flyers at Penguins')])
-        self.assertEqual(result.standing_hidden, {'showdup': 1})
-
-    def test_a_kept_copy_with_no_guide_does_not_hide_the_one_with_a_guide(self):
-        """Nothing filtered at all. 96 of the channels this grain folds are in this shape on the
-        production database, which hid 4,424 listings."""
-        seed.make_epg_entry(self.copy, title='Only here')
-        db.session.commit()
-        result, rows = self.rows()
-        self.assertEqual(rows, [(self.copy.id, 'Only here')])
-        self.assertEqual(result.standing_hidden, {})
-
-    def test_a_kept_copy_whose_showings_have_all_ended_does_not_hide_the_other(self):
-        seed.make_epg_entry(self.kept, title='Earlier', offset_minutes=-300)
-        seed.make_epg_entry(self.copy, title='Later', offset_minutes=60)
-        db.session.commit()
-        _result, rows = self.rows(standing=only_hiding('showdup', 'showpast'))
-        self.assertEqual(rows, [(self.copy.id, 'Later')])
-
-    def test_typed_text_only_the_other_copy_matches_is_found(self):
-        seed.make_epg_entry(self.kept, title='Something else')
-        seed.make_epg_entry(self.copy, title='Flyers at Penguins')
-        db.session.commit()
-        _result, rows = self.rows(q='Flyers')
-        self.assertEqual(rows, [(self.copy.id, 'Flyers at Penguins')])
-
-    def test_the_counts_only_endpoint_says_the_same_as_the_rows(self):
-        self.both_carry()
-        state = SearchState(grain=GRAIN_AIRINGS, standing=only_hiding('showdup'),
-                            filters=_cat('NHL Package'))
-        hidden, total, _pages, _groups, matched = search_counts(state, SearchContext.build())
-        self.assertEqual((hidden, total, matched), ({}, 1, 1))
-
-
-class AddBackRespectsGroupCollapseTests(_Case):
-    """A copy added back to a facet count still has to survive "Collapse channel groups". With a
-    filter on another dimension the collapse ranks over the same rows either way, so the facet
-    can be held to the list's own total."""
-
-    def setUp(self):
-        super().setUp()
-        kept = self.channel(self.other, 1, host='a.example', name='Kept', category_name='Guide',
-                            in_guide=True)
-        self.copy = self.channel(self.other, 1, host='a.example', name='Copy',
-                                 category_name='Package', health_score=30.0)
-        self.member = self.channel(self.other, 2, name='Member', category_name='Package',
-                                   health_score=60.0)
-        seed.make_group(name='Feeds', members=[self.copy, self.member])
-        db.session.commit()
-        self.fold()
-        for ch in (kept, self.copy, self.member):
-            seed.make_epg_entry(ch, title='The game', start_time=self.now + timedelta(hours=1))
-        db.session.commit()
-
-    def counts(self):
-        state = SearchState(grain=GRAIN_AIRINGS, filters=_cat('Package'),
-                            standing=only_hiding('showdup', 'grpdedup'))
-        ctx = SearchContext.build()
-        result = search(state, ctx)
-        return result.total, sum(search_facets(state, SearchContext.build())['acct'].values())
-
-    def test_a_copy_the_collapse_folds_is_not_added_back(self):
-        total, facet = self.counts()
-        self.assertEqual(total, 1)
-        self.assertEqual(facet, 1)
-
-    def test_a_copy_the_collapse_keeps_is_added_back(self):
-        self.copy.health_score = 90.0
-        db.session.commit()
-        self.fold()
-        total, facet = self.counts()
-        self.assertEqual(total, 1)
-        self.assertEqual(facet, 1)
-        state = SearchState(grain=GRAIN_AIRINGS, filters=_cat('Package'),
-                            standing=only_hiding('showdup', 'grpdedup'))
-        rows = search(state, SearchContext.build()).rows
-        self.assertEqual([e.channel_id for e in rows], [self.copy.id])
-
-
-class DuplicateCountLeavesEndedAiringsOutTests(_Case):
-    """"N duplicates" on Programs is what ticking Show duplicates gives back, and an ended airing
-    on a duplicate is not: ended airings stay hidden. Counted first-in-registry-order it was, and
-    prod's Programs page read "13,924 duplicates" beside 6,163 that the box brought back
-    (dev/docs/BUGS.md 2026-11-05)."""
-
-    def setUp(self):
-        super().setUp()
-        self.kept = self.channel(self.other, 1, host='shared.example', name='NHL Network',
-                                 in_guide=True)
-        self.copy = self.channel(self.other, 1, host='shared.example', name='NHL Network copy')
-        self.fold()
-        for ch in (self.kept, self.copy):
-            seed.make_epg_entry(ch, title='Tonight', offset_minutes=60)
-            seed.make_epg_entry(ch, title='This morning', offset_minutes=-300)
-            seed.make_epg_entry(ch, title='Earlier', offset_minutes=-180)
-        db.session.commit()
-
-    def counts(self, standing, **kw):
-        clear_standing_breakdown_cache()
-        state = SearchState(grain=GRAIN_AIRINGS, standing=standing, facets=(), **kw)
-        hidden, total, *_ = search_counts(state, SearchContext.build())
-        return hidden, total
-
-    def assert_count_is_what_ticking_gives_back(self, **kw):
-        # Duplicates hidden, which the default no longer does (dev/changelog/1458).
-        default = default_standing_for(GRAIN_AIRINGS) - {'showdup'}
-        hidden, total = self.counts(default, **kw)
-        _hidden, ticked = self.counts(default | {'showdup'}, **kw)
-        self.assertEqual(hidden.get('showdup', 0), ticked - total)
-        return hidden
-
-    def test_unfiltered(self):
-        self.assertEqual(self.assert_count_is_what_ticking_gives_back(), {'showdup': 1})
-
-    def test_typed(self):
-        self.assertEqual(self.assert_count_is_what_ticking_gives_back(q='NHL'), {'showdup': 1})
-
-    def test_with_ended_airings_shown_every_copy_counts(self):
-        default = (default_standing_for(GRAIN_AIRINGS) - {'showdup'}) | {'showpast'}
-        hidden, total = self.counts(default)
-        _hidden, ticked = self.counts(default | {'showdup'})
-        self.assertEqual(hidden, {'showdup': 3})
-        self.assertEqual(ticked - total, 3)
+        rows = [r for r in build_rows(search(state, ctx), state, ctx) if r['title'] == 'Show']
+        self.assertEqual([r['channel']['name'] for r in rows], ['Curated copy'])
+        self.assertNotIn('dup', rows[0]['channel'])
+        self.assertEqual(sorted(c['name'] for c in rows[0]['channel']['stream']['carriers']),
+                         ['Curated copy', 'Direct copy'])
 
 
 class FacetsAgreeWithTheirFilterTests(_Case):
@@ -820,13 +664,18 @@ class FacetsAgreeWithTheirFilterTests(_Case):
         db.session.add(TagPattern(tag_id=tag.id, pattern='Hockey'))
         db.session.commit()
         self.fold()
-        for ch in Channel.query.all():
+        # One guide per provider channel, whichever account's rows carry it
+        # (dev/changelog/2039): the listings are made once per stream.
+        guided = set()
+        for ch in Channel.query.order_by(Channel.id).all():
+            if ch.provider_channel_id in guided:
+                continue
+            guided.add(ch.provider_channel_id)
             title = f'Hockey on {ch.name}' if 'Linked' in ch.name else f'Show on {ch.name}'
-            # A copy's guide can mark what its kept copy's does not.
             seed.make_epg_entry(ch, title=title, offset_minutes=-10, is_live='copy' in ch.name)
             seed.make_epg_entry(ch, title=title, offset_minutes=120, is_new='kept' in ch.name)
-        # The kept copy of this cluster has no guide at all.
-        EPGEntry.query.filter_by(channel_id=missing_kept.id).delete()
+        # This stream has no guide at all.
+        EPGEntry.query.filter_by(provider_channel_id=missing_kept.provider_channel_id).delete()
         db.session.commit()
 
     def total_for(self, state, key, value):
@@ -836,7 +685,7 @@ class FacetsAgreeWithTheirFilterTests(_Case):
         return search(picked, SearchContext.build()).channel_total
 
     def assert_facets_agree(self, **kw):
-        kw.setdefault('standing', only_hiding('showdup'))
+        kw.setdefault('standing', only_hiding())
         grain = kw.setdefault('grain', GRAIN_CHANNELS)
         state = SearchState(**kw)
         facets = search_facets(state, SearchContext.build())
@@ -861,7 +710,7 @@ class FacetsAgreeWithTheirFilterTests(_Case):
         self.assert_facets_agree(filters=_cat('Package'))
 
     def test_they_agree_on_airings_with_the_past_hidden(self):
-        self.assert_facets_agree(grain=GRAIN_AIRINGS, standing=only_hiding('showdup', 'showpast'))
+        self.assert_facets_agree(grain=GRAIN_AIRINGS, standing=only_hiding('showpast'))
 
     def test_they_agree_on_the_airing_grain_with_a_filter(self):
         self.assert_facets_agree(grain=GRAIN_AIRINGS, filters=_cat('Guide'))
@@ -873,20 +722,20 @@ class FacetsAgreeWithTheirFilterTests(_Case):
         self.assert_facets_agree(grain=GRAIN_AIRINGS, q='Hockey')
 
     def test_they_agree_with_another_option_hiding_rows(self):
-        self.assert_facets_agree(standing=only_hiding('showdup', 'showuntested'))
+        self.assert_facets_agree(standing=only_hiding('showuntested'))
 
     def test_the_any_group_count_is_there_and_is_not_a_group_named_any(self):
-        facets = search_facets(SearchState(standing=only_hiding('showdup')),
+        facets = search_facets(SearchState(standing=only_hiding()),
                                SearchContext.build())['group']
         self.assertEqual(facets[GROUP_ANY], self.total_for(
-            SearchState(standing=only_hiding('showdup')), 'group', GROUP_ANY))
+            SearchState(standing=only_hiding()), 'group', GROUP_ANY))
         self.assertGreater(facets[GROUP_ANY], 0)
 
     def test_a_blank_category_is_not_a_facet_value(self):
         """The plain counts drop it, so the add-back has to as well."""
         Channel.query.filter_by(name='Hockey copy').update({'category_name': ''})
         db.session.commit()
-        facets = search_facets(SearchState(standing=only_hiding('showdup')),
+        facets = search_facets(SearchState(standing=only_hiding()),
                                SearchContext.build())
         self.assertNotIn('', facets['cat'])
 
@@ -895,7 +744,7 @@ class FacetsAgreeWithTheirFilterTests(_Case):
         Fading copy's kept copy has no guide, so its showings count."""
         for key, value in (('tod', 'tod:00:00..23:59'), ('duration', 'dur:30..')):
             with self.subTest(dimension=key):
-                state = SearchState(grain=GRAIN_AIRINGS, standing=only_hiding('showdup'),
+                state = SearchState(grain=GRAIN_AIRINGS, standing=only_hiding(),
                                     filters=(DimensionFilter(key, (value,)),))
                 facets = search_facets(state, SearchContext.build())
                 self.assertEqual(facets[key][value], self.total_for(state, key, value))

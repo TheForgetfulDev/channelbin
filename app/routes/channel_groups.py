@@ -2390,8 +2390,9 @@ def remove_members(group_id):
         # Any account's row of a member's stream names the member.
         by_channel = members_by_channel_id(g, [r.get('channel_id') for r in removals])
         shown_ids = {m.channel_id for m in g.memberships if m.channel is not None}
-        pinned = members_by_channel_id(g, [g.guide_listings_channel_id]).get(
-            g.guide_listings_channel_id)
+        pinned = next((m for m in g.memberships
+                       if g.guide_listings_provider_channel_id is not None
+                       and m.provider_channel_id == g.guide_listings_provider_channel_id), None)
         gone_members = set()
         cfg = load_config() if transfer else None
         removed = []

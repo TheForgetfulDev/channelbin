@@ -1027,7 +1027,7 @@ def _guide_of_channel(channel, cfg, fmt) -> dict:
     view = channel_guide_view(channel, case_sensitive_matching(cfg))
     now = datetime.utcnow()
     upcoming = db.session.query(db.func.count(EPGEntry.id)).filter(
-        EPGEntry.channel_id == channel.id, EPGEntry.stop_time > now,
+        EPGEntry.provider_channel_id == channel.provider_channel_id, EPGEntry.stop_time > now,
         EPGEntry.start_time < now + timedelta(hours=24)).scalar()
     override = view['override']
     return {

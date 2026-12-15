@@ -29,6 +29,7 @@ from app.epg_sources import add_url_source, ignore_shared_id, shared_ids  # noqa
 from app.logo_cache import _fetch_one_logo, resolve_logo_url  # noqa: E402
 from sim.faults import _GAME_SLOT  # noqa: E402
 from tests.support.sim_sync import FAULT_WORLD, SimSyncCase, names_a_cut_chunk  # noqa: E402
+from tests.support.guide import first_source, pc  # noqa: E402
 
 
 class _GuideCase(SimSyncCase):
@@ -41,10 +42,10 @@ class _GuideCase(SimSyncCase):
 
     def schedules(self, aid) -> dict:
         """{channel id: [(start, title)] in start order} for every channel with listings."""
-        rows = (db.session.query(EPGEntry.channel_id, EPGEntry.start_time, EPGEntry.title)
-                .join(Channel, Channel.id == EPGEntry.channel_id)
+        rows = (db.session.query(EPGEntry.provider_channel_id, EPGEntry.start_time, EPGEntry.title)
+                .join(Channel, Channel.provider_channel_id == EPGEntry.provider_channel_id)
                 .filter(Channel.account_id == aid)
-                .order_by(EPGEntry.channel_id, EPGEntry.start_time))
+                .order_by(EPGEntry.provider_channel_id, EPGEntry.start_time))
         out = defaultdict(list)
         for cid, start, title in rows:
             out[cid].append((start, title))
@@ -185,14 +186,14 @@ class GuideGoneForDaysTests(_GuideCase):
         db.session.commit()
         self.synced(aid)
         provider_id = EpgSource.query.filter_by(owner_account_id=aid, kind='provider').one().id
-        on_dying = {c.id for c in self.channels(aid) if c.epg_source_id == dying_id}
-        spare = {cid for (cid,) in db.session.query(EpgAlternateEntry.channel_id).filter(
+        on_dying = {c.id for c in self.channels(aid) if first_source(c) == dying_id}
+        spare = {cid for (cid,) in db.session.query(EpgAlternateEntry.provider_channel_id).filter(
             EpgAlternateEntry.source_id == provider_id).distinct()} & on_dying
         self.assertTrue(spare, 'the world must give the provider guide listings to offer')
         # One channel only the dying source lists, so the loss has someone to name.
         alone = sorted(spare)[0]
         spare.discard(alone)
-        EpgAlternateEntry.query.filter_by(channel_id=alone).delete()
+        EpgAlternateEntry.query.filter_by(provider_channel_id=pc(alone)).delete()
         EpgSourceChannel.query.filter(
             EpgSourceChannel.source_id == provider_id,
             db.func.lower(EpgSourceChannel.xml_id)
@@ -211,11 +212,11 @@ class GuideGoneForDaysTests(_GuideCase):
         self.assertAlert('EPG_SOURCE_FETCH_FAILED', f'epg-source:{dying_id}:fetch')
         moved_first = [c.args[0].id for c in imp.call_args_list]
         self.assertEqual(moved_first, [provider_id], 'the dead source was never imported')
-        now_on = {c.id: c.epg_source_id for c in self.channels(aid)}
+        now_on = {c.id: first_source(c) for c in self.channels(aid)}
         self.assertEqual({cid for cid in spare if now_on[cid] == provider_id}, spare,
                          'every channel the provider guide holds listings for moved to it')
-        ahead = {cid for (cid,) in db.session.query(EPGEntry.channel_id).filter(
-            EPGEntry.channel_id.in_(spare), EPGEntry.source_id == provider_id,
+        ahead = {cid for (cid,) in db.session.query(EPGEntry.provider_channel_id).filter(
+            EPGEntry.provider_channel_id.in_(spare), EPGEntry.source_id == provider_id,
             EPGEntry.stop_time > datetime.utcnow()).distinct()}
         self.assertEqual(ahead, spare, 'and each has listings ahead again')
         alert = self.assertAlert('EPG_SOURCE_COVERAGE_LOST', f'epg-source:{dying_id}:coverage')
@@ -533,7 +534,7 @@ class FillerGuideTests(_GuideCase):
                       if ch.name in filler and (m := slot.search(ch.name))), None)
         self.assertIsNotNone(found, 'the fault world carries no timed event slot')
         ch, m = found
-        self.assertEqual({e.title for e in EPGEntry.query.filter_by(channel_id=ch.id)}, {ch.name})
+        self.assertEqual({e.title for e in EPGEntry.query.filter_by(provider_channel_id=pc(ch))}, {ch.name})
         sport, away, home = m.groups()
         league = SportsLeague(tsdb_id=9100, name=sport, match_terms=json.dumps([sport]))
         db.session.add(league)
@@ -565,7 +566,7 @@ class RenamedSlotGuideTests(_GuideCase):
         found = None
         for ch in Channel.query.filter_by(account_id=aid).all():
             m = _GAME_SLOT.search(ch.name)
-            titles = {e.title for e in EPGEntry.query.filter_by(channel_id=ch.id)} if m else set()
+            titles = {e.title for e in EPGEntry.query.filter_by(provider_channel_id=pc(ch))} if m else set()
             if m and ch.name in titles and len(titles) == 2:
                 found = ch, m, titles
                 break
@@ -591,8 +592,9 @@ class RenamedSlotGuideTests(_GuideCase):
 
 
 class DuplicateCopyNameTests(_GuideCase):
-    """One provider, two logins listing the same streams. On the first, a slot renamed for its game
-    keeps a guide block under its former name; the second has no guide for it."""
+    """One provider, two logins listing the same streams, so each stream is one provider channel
+    with one guide (dev/changelog/2039). A slot renamed for its game on one login only is the same
+    stream under two names."""
     world_source = {
         'seed': 11, 'calibration': 'prod',
         'backends': [{'name': 'north', 'channels': 120, 'stream_hosts': 2}],
@@ -603,9 +605,11 @@ class DuplicateCopyNameTests(_GuideCase):
 
     def test_a_game_named_only_by_a_duplicate_copy_is_recorded_from_the_kept_copy(self):
         """Guards dev/docs/BUGS.md 2026-11-16 (a strong name on a duplicate copy was thrown away)
-        through a real sync of both logins: the kept copy has a real guide row at the game's time,
-        so it is never read by its name; the other login's copy is, and it is a duplicate. The
-        game must still have a channel to record from, the kept one, saying whose name was read."""
+        through a real sync of both logins. Both copies read the stream's one guide now, so a
+        copy can no longer be the only one without a listing; what can still happen is that the
+        game is named by the duplicate copy's NAME alone: the stream has no listing at the game's
+        time and the kept copy's own name names no game. The game must still have a channel to
+        record from, the kept one, saying whose name was read."""
         from app import duplicate_streams
         from app.auto_rules_sports import GameIndex, event_pick
         from app.database import Provider
@@ -624,20 +628,28 @@ class DuplicateCopyNameTests(_GuideCase):
         found = None
         for ch in Channel.query.filter_by(account_id=first).all():
             m = _GAME_SLOT.search(ch.name)
-            titles = {e.title for e in EPGEntry.query.filter_by(channel_id=ch.id)} if m else set()
+            titles = {e.title for e in EPGEntry.query.filter_by(provider_channel_id=pc(ch))} if m else set()
             if m and len(titles) == 2:
                 found = ch, m
                 break
         self.assertIsNotNone(found, 'the world carries no renamed event slot')
         kept, m = found
         copy_ = Channel.query.filter_by(account_id=second, provider_stream_id=kept.provider_stream_id).one()
-        self.assertEqual(EPGEntry.query.filter_by(channel_id=copy_.id).count(), 0)
+        # The copy is the same stream, so it reads the kept copy's guide and its own name
+        # is the only thing that differs.
+        self.assertEqual(pc(copy_), pc(kept))
         kept.health_score, copy_.health_score = 90, 10
         db.session.commit()
         duplicate_streams.recompute_and_commit()
         db.session.expire_all()
         self.assertFalse(kept.is_duplicate_loser)
         self.assertTrue(copy_.is_duplicate_loser)
+        # The stream is listed by nothing, so its rows are read by their names, and only the
+        # duplicate copy's names the game.
+        for model in (EPGEntry, EpgAlternateEntry):
+            model.query.filter_by(provider_channel_id=pc(kept)).delete()
+        kept.name = 'North Spare 1'
+        db.session.commit()
         sport, away, home = m.groups()
         league = SportsLeague(tsdb_id=9103, name=sport, match_terms=json.dumps([sport]))
         db.session.add(league)
@@ -645,8 +657,6 @@ class DuplicateCopyNameTests(_GuideCase):
             db.session.add(SportsTeam(tsdb_id=tid, full_name=team, names=json.dumps([team]), city='',
                                       last_looked_up=self.now))
         db.session.flush()
-        # Started while the kept copy's former-name block was on, so that copy is read by its
-        # listing, which names no game.
         start = on_air + timedelta(minutes=5)
         event = SportsEvent(tsdb_id=7004, league_id=league.id, name=f'{home} vs {away}', home_team_id=931,
                             away_team_id=932, home_name=home, away_name=away, start_at=start, local_date=start.date())
@@ -658,7 +668,7 @@ class DuplicateCopyNameTests(_GuideCase):
         league.trust_sample, league.trust_agreed = 30, 30
         db.session.commit()
         named = {x.channel_id for x in SportsMatch.query.filter_by(event_id=event.id, kind=SPORTS_MATCH_KIND_CHANNEL_NAME)}
-        self.assertEqual(named, {copy_.id}, 'only the copy with no guide is read by its name')
+        self.assertEqual(named, {copy_.id}, 'only the copy whose name names the game is read by it')
         games = GameIndex.load([league.id], datetime.utcnow())
         (one,) = games.named_by.get(event.id, [])
         self.assertEqual((one.channel_id, one.source_name), (kept.id, copy_.name))
@@ -677,7 +687,7 @@ class GuideSpellingTests(_GuideCase):
         log = self.sync(aid)
         self.assertEqual(log.status, 'SUCCESS', log.error_message)
         for ch in Channel.query.filter_by(account_id=aid).all():
-            entry = (EPGEntry.query.filter(EPGEntry.channel_id == ch.id, EPGEntry.start_time > datetime.utcnow())
+            entry = (EPGEntry.query.filter(EPGEntry.provider_channel_id == pc(ch), EPGEntry.start_time > datetime.utcnow())
                      .order_by(EPGEntry.start_time).first())
             m = shape.match(entry.title) if entry is not None else None
             if m:
@@ -736,7 +746,7 @@ class DescriptionOnlyGameTests(_GuideCase):
         self.assertEqual(log.status, 'SUCCESS', log.error_message)
         shape = re.compile(r'^The ([A-Za-z]+) host the ([A-Za-z]+) in ([A-Za-z]+) regular-season play')
         found = None
-        for entry in (EPGEntry.query.join(Channel, Channel.id == EPGEntry.channel_id)
+        for entry in (EPGEntry.query.join(Channel, Channel.provider_channel_id == EPGEntry.provider_channel_id)
                       .filter(Channel.account_id == aid, EPGEntry.start_time > datetime.utcnow(),
                               EPGEntry.title.like('Live: %')).order_by(EPGEntry.start_time)):
             m = shape.match(entry.description or '')
@@ -760,7 +770,10 @@ class DescriptionOnlyGameTests(_GuideCase):
         db.session.commit()
         sports_match.run(pause=0)
         db.session.expire_all()
-        at_start = SportsMatch.query.filter_by(event_id=event.id, channel_id=entry.channel_id,
+        # A match names the row its listing's provider channel shows as.
+        from app.epg_sources import lead_row_ids
+        shown = lead_row_ids([entry.provider_channel_id])[entry.provider_channel_id]
+        at_start = SportsMatch.query.filter_by(event_id=event.id, channel_id=shown,
                                                program_start_time=entry.start_time).one()
         self.assertEqual(at_start.strength, SPORTS_MATCH_STRONG)
         self.assertIn("in its description's first sentence", at_start.reason)
@@ -780,7 +793,7 @@ class TeamChannelTests(_GuideCase):
                       if (m := shape.match(ch.name))), None)
         self.assertIsNotNone(found, 'the fault world carries no team channel')
         ch, m = found
-        self.assertEqual({e.title for e in EPGEntry.query.filter_by(channel_id=ch.id)}, {ch.name})
+        self.assertEqual({e.title for e in EPGEntry.query.filter_by(provider_channel_id=pc(ch))}, {ch.name})
         sport, home, away = (x.title() for x in m.groups())
         league = SportsLeague(tsdb_id=9101, name=sport, match_terms=json.dumps([sport]))
         db.session.add(league)

@@ -268,17 +268,6 @@ class DuplicateKeepCascadeTests(_HidingTestCase):
         self._hide(self.first)
         self.assertEqual(self.search_names(), ['Copy Two'])
 
-    def test_the_kept_badge_names_the_copy_the_list_kept(self):
-        """`channel_search_rows._duplicate_clusters()` explains what the stored fold decided.
-        A disagreement is a KEPT badge naming a rule the list did not follow."""
-        from app.channel_search_rows import KEEP_REASON_NOT_HIDDEN, _duplicate_clusters
-        self._hide(self.first)
-        db.session.expire_all()
-        rows = Channel.query.order_by(Channel.id).all()
-        cluster = _duplicate_clusters(rows, SearchContext.build({}), SearchState())[self.second.id]
-        self.assertEqual(cluster['kept_id'], self.second.id)
-        self.assertEqual(cluster['kept_reason'], KEEP_REASON_NOT_HIDDEN)
-
 
 class IncrementalMatchesFromScratchTests(_HidingTestCase):
     """The cache, maintained by ~16 hooks, must equal what a full recompute would say.

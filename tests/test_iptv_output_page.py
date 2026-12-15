@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.output_pages import output_items  # noqa: E402
 from tests.support.output_feed import FeedCase as _Case, feed_cfg as _cfg  # noqa: E402
+from tests.support import seed  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
 import app.output_feed_view as view  # noqa: E402
@@ -386,10 +387,10 @@ class NeedsAttentionTests(_PageCase):
 class WatchingTests(_PageCase):
     def test_a_play_is_listed_with_the_program_its_guide_lists_now(self):
         now = datetime.utcnow()
-        db.session.add(EPGEntry(channel_id=self.alpha.id, title='Evening News',
+        db.session.add(EPGEntry(provider_channel_id=seed.stream_of(self.alpha), title='Evening News',
                                 start_time=now - timedelta(minutes=10),
                                 stop_time=now + timedelta(minutes=20)))
-        db.session.add(EPGEntry(channel_id=self.alpha.id, title='Later Show',
+        db.session.add(EPGEntry(provider_channel_id=seed.stream_of(self.alpha), title='Later Show',
                                 start_time=now + timedelta(minutes=20),
                                 stop_time=now + timedelta(minutes=80)))
         db.session.commit()
@@ -427,7 +428,7 @@ class WatchingTests(_PageCase):
         """dev/changelog/2017: a group's row names the channel playing it, linked, its account,
         linked, and the provider login and host of the stretch open now, on both pages."""
         now = datetime.utcnow()
-        db.session.add(EPGEntry(channel_id=self.member.id, title='Member Show',
+        db.session.add(EPGEntry(provider_channel_id=seed.stream_of(self.member), title='Member Show',
                                 start_time=now - timedelta(minutes=5), stop_time=now + timedelta(minutes=25)))
         db.session.commit()
         s = self.session(feed.feed_id_for_group(self.group.id))

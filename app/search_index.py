@@ -167,8 +167,9 @@ SEARCH_INDEX_DDL = (
         content='channels', content_rowid='id', tokenize='trigram'
     )
     """,
-    # chan_prog is a derived cache, not a source of truth: DISTINCT (channel_id, title,
-    # sub_title, description) over *future* EPG entries. The point is size - 1M EPG rows
+    # chan_prog is a derived cache, not a source of truth: DISTINCT (provider_channel_id,
+    # title, sub_title, description) over *future* EPG entries. The channel is a provider
+    # channel, as a listing's is (dev/changelog/2039). The point is size - 1M EPG rows
     # collapse to ~344k distinct rows, and "which channels air something matching q" needs
     # nothing else, so the index answers that 12x faster off this table with an identical
     # result set.
@@ -182,13 +183,14 @@ SEARCH_INDEX_DDL = (
     """
     CREATE TABLE IF NOT EXISTS chan_prog (
         id          INTEGER PRIMARY KEY,
-        channel_id  INTEGER NOT NULL,
+        provider_channel_id INTEGER NOT NULL,
         title       TEXT,
         sub_title   TEXT,
         description TEXT
     )
     """,
-    'CREATE INDEX IF NOT EXISTS ix_chan_prog_channel_id ON chan_prog (channel_id)',
+    'CREATE INDEX IF NOT EXISTS ix_chan_prog_provider_channel_id '
+    'ON chan_prog (provider_channel_id)',
     """
     CREATE VIRTUAL TABLE IF NOT EXISTS chan_prog_fts USING fts5(
         title, sub_title, description,
@@ -234,11 +236,11 @@ REBUILD_SQL = {
             # possibly still present on this connection.
             'DROP TABLE IF EXISTS temp.chan_prog_stage',
             'CREATE TEMP TABLE chan_prog_stage AS '
-            'SELECT DISTINCT channel_id, title, sub_title, description FROM epg_entries '
+            'SELECT DISTINCT provider_channel_id, title, sub_title, description FROM epg_entries '
             f'WHERE {_CHAN_PROG_WINDOW}',
             'DELETE FROM chan_prog',
-            'INSERT INTO chan_prog (channel_id, title, sub_title, description) '
-            'SELECT channel_id, title, sub_title, description FROM chan_prog_stage',
+            'INSERT INTO chan_prog (provider_channel_id, title, sub_title, description) '
+            'SELECT provider_channel_id, title, sub_title, description FROM chan_prog_stage',
             # Dropped inside this unit, not after the chunks: the temp table lives on
             # whichever connection ran it, and the ORM driver releases its connection back to
             # the pool at every commit. Nothing after this unit may assume it still exists.
@@ -335,9 +337,9 @@ def _clear_programs_units(scalar):
 def _diff_program_rows(want, have, max_changed: int):
     """(chan_prog ids to remove, rows to add) to turn `have` into `want`, or None past the cap.
 
-    Both are streams ordered by channel_id: `want` yields (channel_id, title, sub_title,
-    description) and may repeat a row, `have` yields (id, channel_id, title, sub_title,
-    description). Compared one channel at a time so only one channel's rows are in memory
+    Both are streams ordered by provider channel: `want` yields (provider_channel_id, title,
+    sub_title, description) and may repeat a row, `have` yields (id, provider_channel_id,
+    title, sub_title, description). Compared one channel at a time so only one channel's rows are in memory
     beyond the differences themselves. A row repeated in `have` keeps one copy, so the result
     is the same distinct set the full rebuild's SELECT DISTINCT produces.
 
@@ -381,10 +383,11 @@ def _program_changes(max_changed: int):
     raw = db.session.connection().connection
     want, have = raw.cursor(), raw.cursor()
     try:
-        want.execute('SELECT channel_id, title, sub_title, description FROM epg_entries '
-                     f'WHERE {_CHAN_PROG_WINDOW} ORDER BY channel_id')
-        have.execute('SELECT id, channel_id, title, sub_title, description FROM chan_prog '
-                     'ORDER BY channel_id')
+        want.execute('SELECT provider_channel_id, title, sub_title, description '
+                     f'FROM epg_entries WHERE {_CHAN_PROG_WINDOW} '
+                     'ORDER BY provider_channel_id')
+        have.execute('SELECT id, provider_channel_id, title, sub_title, description '
+                     'FROM chan_prog ORDER BY provider_channel_id')
         return _diff_program_rows(want, have, max_changed)
     finally:
         want.close()
@@ -414,8 +417,8 @@ def _apply_program_changes(remove_ids: list, add_rows: list):
     @retry_on_locked()
     def _add_chunk_and_commit(params):
         db.session.execute(text(
-            'INSERT INTO chan_prog (id, channel_id, title, sub_title, description) '
-            'VALUES (:id, :channel_id, :title, :sub_title, :description)'), params)
+            'INSERT INTO chan_prog (id, provider_channel_id, title, sub_title, description) '
+            'VALUES (:id, :provider_channel_id, :title, :sub_title, :description)'), params)
         db.session.execute(text(
             'INSERT INTO chan_prog_fts(rowid, title, sub_title, description) '
             'VALUES (:id, :title, :sub_title, :description)'), params)
@@ -427,7 +430,7 @@ def _apply_program_changes(remove_ids: list, add_rows: list):
     db.session.rollback()
     for start in range(0, len(add_rows), DIFF_CHUNK_ROWS):
         _add_chunk_and_commit([
-            {'id': next_id + start + offset, 'channel_id': row[0], 'title': row[1],
+            {'id': next_id + start + offset, 'provider_channel_id': row[0], 'title': row[1],
              'sub_title': row[2], 'description': row[3]}
             for offset, row in enumerate(add_rows[start:start + DIFF_CHUNK_ROWS])])
 
@@ -1111,11 +1114,11 @@ def _like_predicate(q: str, epg_cols: tuple):
     # Straight off epg_entries, not chan_prog: chan_prog is only ever populated by a
     # rebuild, so in exactly the situations this fallback exists for it may be empty or
     # stale. Same future-only window as the chan_prog build, so the two agree on results.
-    airing = select(EPGEntry.channel_id).where(
+    airing = select(EPGEntry.provider_channel_id).where(
         EPGEntry.stop_time >= datetime.utcnow(),
         or_(*[getattr(EPGEntry, col).ilike(pattern) for col in epg_cols]),
     )
-    return or_(name_match, Channel.id.in_(airing))
+    return or_(name_match, Channel.provider_channel_id.in_(airing))
 
 
 def _fts_predicate(q: str, epg_cols: tuple):
@@ -1130,9 +1133,9 @@ def _fts_predicate(q: str, epg_cols: tuple):
     # of the 2026-07-30 widening, so a bare `term` here would search descriptions even for
     # callers that only asked for titles. `{a b} : q` is FTS5's column-filter syntax.
     scoped = '{' + ' '.join(epg_cols) + '} : ' + term
-    airing = select(column('channel_id')).select_from(table('chan_prog')).where(
+    airing = select(column('provider_channel_id')).select_from(table('chan_prog')).where(
         column('id').in_(_fts_rowids('chan_prog_fts', scoped)))
-    return or_(matches, Channel.id.in_(airing))
+    return or_(matches, Channel.provider_channel_id.in_(airing))
 
 
 def fts_rowid_select(fts_table: str, match_expr: str):
@@ -1261,12 +1264,12 @@ def airing_probe_count(term_text: str, columns: tuple) -> int:
     return db.session.execute(select(func.count()).select_from(inner)).scalar() or 0
 
 
-def airing_narrowing_channel_ids(term_text: str, columns: tuple):
-    """The channel ids the index says could carry an airing matching this term.
+def airing_narrowing_provider_channel_ids(term_text: str, columns: tuple):
+    """The provider channel ids the index says could carry an airing matching this term.
 
     **This narrows; it never decides.** The caller still applies the real LIKE to the
     `epg_entries` row, so the two paths return identical row sets - which is the property the
-    whole planner rests on. It holds because `chan_prog` is DISTINCT (channel_id, title,
+    whole planner rests on. It holds because `chan_prog` is DISTINCT (provider_channel_id, title,
     sub_title, description) over *future* entries: every future entry matching a term is on a
     channel with a matching chan_prog row, so this is a proven superset per term, and being a
     per-term superset it composes under match-all and match-any alike.
@@ -1275,7 +1278,7 @@ def airing_narrowing_channel_ids(term_text: str, columns: tuple):
     why the narrowing is by channel rather than by row.
     """
     scope = '{' + ' '.join(columns) + '} : '
-    return (select(column('channel_id')).select_from(table('chan_prog'))
+    return (select(column('provider_channel_id')).select_from(table('chan_prog'))
             .where(column('id').in_(
                 fts_rowid_select('chan_prog_fts', scope + fts_match_term(term_text)))))
 

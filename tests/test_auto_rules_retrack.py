@@ -51,6 +51,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import app.config as config_mod  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.search import shown_on_id  # noqa: E402
 from tests.test_auto_rules_ledger import _LedgerCase, _future  # noqa: E402
 from app import auto_rules, db  # noqa: E402
 from app.alerts import create_alert  # noqa: E402
@@ -114,7 +115,7 @@ class _RetrackCase(_LedgerCase):
         """What an import does to a program that moved: its listing is deleted and a new one
         is written at the new time on the same channel - a new id, never an update."""
         old = db.session.get(EPGEntry, entry.id)
-        ch = db.session.get(Channel, old.channel_id)
+        ch = db.session.get(Channel, shown_on_id(old))
         title, sub = old.title, old.sub_title
         db.session.delete(old)
         new = self.showing(ch, title, start, minutes=minutes, sub_title=sub)

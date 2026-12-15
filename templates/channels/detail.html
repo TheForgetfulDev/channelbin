@@ -491,13 +491,14 @@ tr.cd-inherited td { background: var(--bg2); }
   <span class="gd-ab-msg">
     {{ hide.label }}
     {% if hide.deferred %}It drops out of every list the moment that is no longer true.{% endif %}
-    {# The gap a hide leaves behind: hiding deletes a channel's EPG entries and un-hiding
-       does not bring them back, so its guide is empty until the account next syncs. Said
+    {# The gap a hide leaves behind: hiding the last visible copy of a channel deletes its
+       EPG entries and un-hiding does not bring them back, so its guide is empty until an
+       account that carries it next syncs (dev/changelog/2039). Said
        out loud here because an empty guide row is otherwise indistinguishable from a
        broken channel. The sentence lives in the template rather than in hide_state()
        because it needs a timestamp rendered in the user's timezone. #}
     {% if hide.epg_gap %}
-    No guide data is stored for this channel - hidden channels do not have EPG imported.
+    No guide data is stored for this channel. Its listings went while every account's copy of it was hidden, and showing it again does not bring them back.
     {{ channel.account.name }} will fill it in on its next sync
     {%- if channel.account.sync_enabled and next_sync_at %}, {{ next_sync_at | time_until }}.
     {%- elif not channel.account.sync_enabled %}, but automatic sync is off for that account.
@@ -871,9 +872,9 @@ tr.cd-inherited td { background: var(--bg2); }
          of the tvg-id: a channel with none is guided by a key you set or a name match you
          accepted (dev/changelog/1105). #}
       {% if total_epg_count == 0 and guide_source.hidden %}
-      <p class="card-note">Hidden channels have no guide data imported from any source.</p>
+      <p class="card-note">No account's copy of this channel is visible, so no guide data is imported for it. Hiding one account's copy keeps the guide while another copy is visible.</p>
       {% elif total_epg_count == 0 and not guide_source.keyed %}
-      <p class="card-note">No source this account reads has a key for this channel, so no program guide data can be matched to it. Set a key in Guide source below.</p>
+      <p class="card-note">No source read by an account that carries this channel has a key for it, so no program guide data can be matched to it. Set a key in Guide source below.</p>
       {% elif total_epg_count == 0 %}
       <p class="card-note">This channel is matched{% if guide_source.key %} on <code>{{ guide_source.key }}</code>{% endif %} but no program data has been loaded yet. Try syncing the account.</p>
       {% else %}
@@ -1043,7 +1044,7 @@ tr.cd-inherited td { background: var(--bg2); }
   </div>
 
   {# Guide source (DESIGN-epg-sources.md §9.3): which source this channel's listings come
-     from and why, then what every source the account reads says about it. A channel
+     from and why, then what every source read by an account that carries it says about it. A channel
      listing one title is shown WITH that title, never called filler: the same shape is how
      an event or PPV channel describes itself (§5.3). #}
   {% set gs = guide_source %}
@@ -1069,11 +1070,11 @@ tr.cd-inherited td { background: var(--bg2); }
     </div>
     <div class="card-body">
       <p class="card-note">
-        {% if gs.hidden %}Hidden channels have no guide data imported from any source.
+        {% if gs.hidden %}No account's copy of this channel is visible, so no guide data is imported for it. Hiding one account's copy keeps the guide while another copy is visible.
         {% elif gs.active %}Listings come from <strong>{{ gs.active.name }}</strong>{% if gs.reason in gs_reasons %}: {{ gs_reasons[gs.reason] }}{% endif %}.
           {% if gs.chain | length > 1 %}Its listings end {{ gs.chain[0].until | local_time }}, and the guide continues from {% for c in gs.chain[1:] %}<strong>{{ c.name }}</strong> until {{ c.until | local_time }}{{ ', then ' if not loop.last }}{% endfor %}.{% endif %}
-        {% elif gs.rows %}No source this account reads has listings for this channel right now.
-        {% else %}This account reads no EPG source, so no guide data is imported for it.
+        {% elif gs.rows %}No source read by an account that carries this channel has listings for it right now.
+        {% else %}No account that carries this channel reads an EPG source, so no guide data is imported for it.
         {% endif %}
       </p>
       {# An override that is not in force must never read as one that is (§5.1 step 1): it is

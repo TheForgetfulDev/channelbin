@@ -31,7 +31,7 @@ from ..channel_successors import guide_rows_view
 from ..fmt_utils import iso_seconds_or_none
 from ..recording_story import partial_note, stopped_early_note
 from ..config import load_config
-from ..db_utils import retry_on_locked
+from ..db_utils import chunked, retry_on_locked
 from ..logo_cache import resolve_logo_url
 # The three moved to app/recording_match.py so the channel search's airing grain can
 # reach them without importing from a route module (dev/changelog/412). Aliased to
@@ -373,14 +373,15 @@ def _one_group_row(group, streak_threshold):
     return ([('group', group, ranked[0])] if ranked else []), False
 
 
-def _schedules_payload(group, row, ref_entries, lead_channel_id, cell, entries_by_channel,
+def _schedules_payload(group, row, ref_entries, lead_stream_id, cell, entries_by_channel,
                        cfg, records, source_names):
     """The What's On card's schedules for `group` (dev/changelog/1324): every distinct
     schedule its channels carry (channel_groups.member_schedules()), each judged program by
     program against the group's own row (`row`, whose listings are `ref_entries`) with
     epg_sources.listing_agreement(). Also marks the row's own programs.
 
-    Works over rows the caller already holds - `entries_by_channel` is epg_api's one
+    `lead_stream_id` is the provider channel the row's listings start from. Works over rows
+    the caller already holds - `entries_by_channel` is epg_api's one
     windowed query, which covers every member - plus keys_read()'s two queries, so the
     cost does not grow with the member count. `cell` builds one program dict the way the
     group row's are built, so a schedule's cell records from the group, as the row does."""
@@ -442,7 +443,7 @@ def _schedules_payload(group, row, ref_entries, lead_channel_id, cell, entries_b
             'epg_id': s.file_id,
             'spellings': s.spellings,
             'source_name': source_names.get(s.source_id) if s.source_id is not None else None,
-            'lead': any(ch.id == lead_channel_id for ch in s.channels),
+            'lead': any(ch.provider_channel_id == lead_stream_id for ch in s.channels),
             'split': s.split,
             'verdict': cmp.verdict,
             'counts': {'compared': cmp.compared, 'same': cmp.same, 'moved': cmp.moved,
@@ -842,15 +843,22 @@ def epg_api():
     # One windowed query for every channel the page might need entries for (target_ids
     # plus every other group member the fallback loop below may probe), grouped in
     # Python - not one EPGEntry query per row (dev/changelog/567, BUGS.md 2026-08-11).
-    epg_ids = target_ids + other_member_ids
-    window_entries = EPGEntry.query.filter(
-        EPGEntry.channel_id.in_(epg_ids),
-        EPGEntry.start_time < window_end,
-        EPGEntry.stop_time > window_start,
-    ).order_by(EPGEntry.channel_id, EPGEntry.start_time).all()
-    entries_by_channel = {}
-    for entry in window_entries:
-        entries_by_channel.setdefault(entry.channel_id, []).append(entry)
+    #
+    # A listing is its provider channel's (dev/changelog/2039): read once per stream, then
+    # handed to every row of it the page holds, so `entries_by_channel` is still keyed on a
+    # channel row and two rows of one stream share one list.
+    from ..provider_channels import of_rows
+    stream_of = of_rows(target_ids + other_member_ids)
+    entries_by_stream = {}
+    for chunk in chunked(sorted(set(stream_of.values())), 900):
+        for entry in EPGEntry.query.filter(
+                EPGEntry.provider_channel_id.in_(chunk),
+                EPGEntry.start_time < window_end,
+                EPGEntry.stop_time > window_start,
+        ).order_by(EPGEntry.provider_channel_id, EPGEntry.start_time):
+            entries_by_stream.setdefault(entry.provider_channel_id, []).append(entry)
+    entries_by_channel = {cid: entries_by_stream[pc_id] for cid, pc_id in stream_of.items()
+                          if pc_id in entries_by_stream}
 
     def _entries_in_window(channel_id):
         return entries_by_channel.get(channel_id, [])
@@ -877,15 +885,18 @@ def epg_api():
             ranked = rank_members(member_channels(group.memberships), latest_test_by_channel,
                                   streak_threshold=streak_threshold)
             pinned = guide_listings_member(group)
-            chain = list(dict.fromkeys(
-                ([pinned.id] if pinned is not None else []) + [ch.id]
-                + [m.id for m in ranked]))
-            entries = fill_listings(chain, entries_by_channel)
-            listings_names = {m.id: m.name for m in ranked}
+            # Walked by provider channel, so the serving member reached through another
+            # account's row is not a second link of its own stream.
+            links = ([pinned] if pinned is not None else []) + [ch] + list(ranked)
+            chain = list(dict.fromkeys(m.provider_channel_id for m in links
+                                       if m.provider_channel_id is not None))
+            entries = fill_listings(chain, entries_by_stream)
+            listings_names = {m.provider_channel_id: m.name for m in ranked}
         # Which members other than the one it records from supplied this row's listings,
         # so the row can say so rather than leave a borrowed schedule looking like its own.
-        borrowed_ids = list(dict.fromkeys(e.channel_id for e in entries
-                                          if e.channel_id != ch.id)) if group is not None else []
+        borrowed_ids = list(dict.fromkeys(
+            e.provider_channel_id for e in entries
+            if e.provider_channel_id != ch.provider_channel_id)) if group is not None else []
 
         stream_url = normalize_url(ch.stream_url, ch.account, cfg)
         channel_recs = _candidate_recs(rec_indexes, ch, stream_url, group)
@@ -923,8 +934,8 @@ def epg_api():
                     tags_by_name=tags_by_name, tz=tz, source_names=source_names,
                     display_name=display_name,
                     group_id=group.id if group is not None else None,
-                    listings_from=listings_names.get(entry.channel_id)
-                    if entry.channel_id != ch.id else None,
+                    listings_from=listings_names.get(entry.provider_channel_id)
+                    if entry.provider_channel_id != ch.provider_channel_id else None,
                 ))
 
         lt = latest_test_by_channel.get(ch.id)

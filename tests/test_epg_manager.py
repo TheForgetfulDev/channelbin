@@ -33,6 +33,7 @@ from app.epg_scorecard import (AccountScorecard, ChannelScore, ChannelSource,  #
 from app.epg_sources import (OrderPreview, VERDICT_BETTER, VERDICT_MIXED,  # noqa: E402
                              VERDICT_WORSE, preview_verdict)
 from tests.support import make_test_app, seed  # noqa: E402
+from tests.support.guide import override, pc  # noqa: E402
 
 ET = ZoneInfo('America/New_York')
 
@@ -308,13 +309,13 @@ class RouteTests(_AppCase):
 
     def test_a_channels_listings_come_from_both_tables(self):
         now = datetime.utcnow()
-        db.session.add(EPGEntry(channel_id=self.ch.id, source_id=self.first.id, title='Live one',
+        db.session.add(EPGEntry(provider_channel_id=pc(self.ch), source_id=self.first.id, title='Live one',
                                 start_time=now + timedelta(hours=1),
                                 stop_time=now + timedelta(hours=2)))
-        db.session.add(EpgAlternateEntry(channel_id=self.ch.id, source_id=self.second.id,
+        db.session.add(EpgAlternateEntry(provider_channel_id=pc(self.ch), source_id=self.second.id,
                                          title='Kept one', start_time=now + timedelta(hours=1),
                                          stop_time=now + timedelta(hours=2)))
-        db.session.add(EPGEntry(channel_id=self.ch.id, source_id=self.first.id, title='Too late',
+        db.session.add(EPGEntry(provider_channel_id=pc(self.ch), source_id=self.first.id, title='Too late',
                                 start_time=now + timedelta(hours=40),
                                 stop_time=now + timedelta(hours=41)))
         db.session.commit()
@@ -340,14 +341,14 @@ class RouteTests(_AppCase):
         self.assertIn('1 not on this account', body['message'])
         recheck.assert_called_once()
         db.session.expire_all()
-        self.assertEqual(db.session.get(Channel, self.ch.id).epg_source_override_id, self.second.id)
-        self.assertIsNone(db.session.get(Channel, self.foreign.id).epg_source_override_id)
+        self.assertEqual(override(db.session.get(Channel, self.ch.id)), self.second.id)
+        self.assertIsNone(override(db.session.get(Channel, self.foreign.id)))
         with mock.patch('app.epg_scorecard.recheck_soon'):
             body = self.client.post(url, json={'channel_ids': [self.ch.id],
                                                'source_id': None}).get_json()
         self.assertEqual(body['changed'], 1)
         db.session.expire_all()
-        self.assertIsNone(db.session.get(Channel, self.ch.id).epg_source_override_id)
+        self.assertIsNone(override(db.session.get(Channel, self.ch.id)))
 
     def test_pins_refuse_a_source_the_account_does_not_read(self):
         src = seed.make_epg_source(self.other, name='Theirs')
@@ -377,17 +378,21 @@ class RouteTests(_AppCase):
         self.assertEqual((body['changed'], body['skipped']), (1, 1), body)
         self.assertEqual(body['skipped_ids'], [{'id': self.ch2.id, 'reason': 'not_counted'}])
         db.session.expire_all()
-        self.assertEqual(db.session.get(Channel, self.ch.id).epg_source_override_id, self.second.id)
+        self.assertEqual(override(db.session.get(Channel, self.ch.id)), self.second.id)
         # Shown but no longer counted: left alone.
-        self.assertIsNone(db.session.get(Channel, self.ch2.id).epg_source_override_id)
+        self.assertIsNone(override(db.session.get(Channel, self.ch2.id)))
         # Counted but never shown: never touched.
-        self.assertIsNone(db.session.get(Channel, third.id).epg_source_override_id)
+        self.assertIsNone(override(db.session.get(Channel, third.id)))
 
     def test_shared_lists_the_channels_an_id_misleads(self):
         from app.epg_sources import SharedId
         entry = mock.Mock(xml_id='TS', display_names=['Radio TS'])
-        fake = [SharedId(self.first.id, self.acc.id, entry, (self.ch, self.ch2),
-                         (self.ch, self.ch2), ())]
+        # What find_shared_ids() hands back: ChannelForMatch rows, whose guide is read from
+        # each one's provider channel.
+        from app.epg_sources import ChannelForMatch
+        members = tuple(ChannelForMatch(c.id, c.name, c.account_id, c.epg_channel_id, None,
+                                        c.provider_channel_id) for c in (self.ch, self.ch2))
+        fake = [SharedId(self.first.id, self.acc.id, entry, members, members, ())]
         with mock.patch('app.routes.epg_manager.shared_ids', return_value=fake):
             body = self.client.get(f'/api/epg-manager/accounts/{self.acc.id}/shared?xml_id=ts').get_json()
         self.assertEqual([c['name'] for c in body['channels']], ['Film', 'News'])

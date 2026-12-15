@@ -245,6 +245,20 @@ class ReadingTests(NameCase):
         (m,) = self.named(event)
         self.assertEqual((m.channel_id, m.strength, m.airing), (ch.id, SPORTS_MATCH_STRONG, SPORTS_AIRING_UNKNOWN))
 
+    def test_a_channel_whose_guide_is_a_days_placeholder_is_read_by_its_name(self):
+        """A curator's guide fills an event channel with 24-hour "No Game Today" blocks. The
+        stream's guide is every account's row's, so read as a listing the block took the name
+        away from every copy: 20 event channels of one evening's games on a copy of prod
+        (dev/changelog/2039). A block of 12 hours or more says nothing about when a game is on."""
+        event = self.game(11, 12)
+        ch = self.channel('PHL  | 06 - 1pm Blackhawks at Lightning')
+        make_epg_entry(ch, title='No Game Today', description='No game is assigned to this channel today.',
+                       start_time=FACEOFF - timedelta(hours=8), duration_minutes=24 * 60)
+        db.session.commit()
+        self.run_match()
+        (m,) = self.named(event)
+        self.assertEqual(m.channel_id, ch.id)
+
     def test_filler_is_never_a_guide_match(self):
         """dev/docs/BUGS.md 2026-11-08 10:07: the block at the start read as the live airing and the
         blocks after it, during and after the game, as its replays."""

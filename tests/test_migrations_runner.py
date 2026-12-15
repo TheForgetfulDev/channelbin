@@ -1707,6 +1707,10 @@ _CURRENT_CODE_IMPORTS = {
     ('_m023_chan_prog_description', '.search_index.SEARCH_INDEX_PROGRAMS'): _DEFINED_BY,
     ('_m023_chan_prog_description', '.search_index.STATUS_OK'): _DEFINED_BY,
     ('_m023_chan_prog_description', '.search_index.rebuild_through_cursor'): _DEFINED_BY,
+    # Migration 180 leaves the program index empty in whatever shape search_index.py builds
+    # today, for the app to fill once the guide has been folded (dev/changelog/2039).
+    ('_m180_program_index', '.search_index.SEARCH_INDEX_DDL'): _DEFINED_BY,
+    ('_m180_program_index', '.search_index.SEARCH_INDEX_PROGRAMS'): _DEFINED_BY,
     # channels.url_normalizable is defined as this function's answer - the column exists
     # only because deriving it per request was measured too expensive.
     ('_m024_channel_search_support', '.accounts.url_is_normalizable'): _DEFINED_BY,
@@ -1902,8 +1906,11 @@ class PrefixRedundantIndexMigrationTests(unittest.TestCase):
             self.assertNotIn(name, declared,
                              f'{name} is dropped by migration 39 but still declared on the '
                              'models, so fresh installs would keep building it')
-        self.assertIn(_M039_KEPT, declared,
-                      f'{_M039_KEPT} is deliberately kept - a fresh install needs it too')
+        # The kept index's column is the provider channel since migration 180
+        # (dev/changelog/2039); the exemption moved with it.
+        self.assertIn('ix_epg_entries_provider_channel_id', declared,
+                      'the measured prefix exemption is deliberately kept - a fresh install '
+                      'needs it too')
 
     def test_m039_registered_at_its_own_version(self):
         registered = {v: fn for v, _d, fn in M.SCHEMA_MIGRATIONS}

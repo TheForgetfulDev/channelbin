@@ -661,18 +661,22 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
     stretches (output_feed.stretches_now()), whose newest names the login and host it streams
     from, all from memory."""
     from . import db
-    listing_ids = {by_feed[s.feed_id].listings_channel_id for s in sessions
-                   if s.feed_id in by_feed and by_feed[s.feed_id].listings_channel_id}
-    listing_ids |= {s.channel_id for s in sessions if s.channel_id is not None}
+    # A guide is the provider channel's (dev/changelog/2039): `programs` is keyed on one, and
+    # a play's own channel row is looked up through `stream_of`.
+    from .provider_channels import of_rows
+    stream_of = of_rows(s.channel_id for s in sessions if s.channel_id is not None)
+    listing_ids = {by_feed[s.feed_id].listings_provider_channel_id for s in sessions
+                   if s.feed_id in by_feed and by_feed[s.feed_id].listings_provider_channel_id}
+    listing_ids |= set(stream_of.values())
     programs = {}
     if listing_ids:
-        found = (db.session.query(EPGEntry.channel_id, EPGEntry.title, EPGEntry.start_time,
+        found = (db.session.query(EPGEntry.provider_channel_id, EPGEntry.title, EPGEntry.start_time,
                                   EPGEntry.stop_time)
-                 .filter(EPGEntry.channel_id.in_(list(listing_ids)),
+                 .filter(EPGEntry.provider_channel_id.in_(list(listing_ids)),
                          EPGEntry.start_time <= now, EPGEntry.stop_time > now)
                  .order_by(EPGEntry.start_time).all())
-        for channel_id, title, start, stop in found:
-            programs[channel_id] = (title, start, stop)   # the latest start wins an overlap
+        for pc_id, title, start, stop in found:
+            programs[pc_id] = (title, start, stop)   # the latest start wins an overlap
     out = []
     for s in sorted(sessions, key=lambda x: x.started_at):
         row = by_feed.get(s.feed_id)
@@ -714,7 +718,7 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
                 'host': current.host if current is not None else '',
                 'chain': [_stretch_view(leg, accounts, tz, h24, live=leg is legs[-1] and current is not None)
                           for leg in legs]}
-        own = programs.get(s.channel_id) if playing and s.channel_id is not None else None
+        own = programs.get(stream_of.get(s.channel_id)) if playing and s.channel_id is not None else None
         if row is not None and row.kind == output_feed.KIND_UP_NEXT:
             view['row_url'] = (url_for('sports.sports_page') if row.row.everything
                                else url_for('sports.league_page', league_id=row.row.league.id))
@@ -738,7 +742,7 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
             view['row_url'] = (url_for('channels.channel_detail', channel_id=row.row.id)
                                if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC)
                                else url_for('channel_groups.group_detail', group_id=row.row.id))
-            hit = own if own is not None else programs.get(row.listings_channel_id)
+            hit = own if own is not None else programs.get(row.listings_provider_channel_id)
             if hit is not None:
                 view['program'] = hit[0] or ''
                 view['program_times'] = _program_times(hit[1], hit[2], tz, h24)

@@ -117,7 +117,7 @@ class _ApiTestCase(unittest.TestCase):
         # On air right now, so the "now airing" column has something to carry; the search
         # below matches on its DESCRIPTION, which is the case the why-chip exists for.
         self.airing = EPGEntry(
-            channel_id=self.discovery.id, title='Wembley Cup Final', sub_title='Semi Final',
+            provider_channel_id=self.discovery.provider_channel_id, title='Wembley Cup Final', sub_title='Semi Final',
             description='Liverpool play at Wembley',
             start_time=now - timedelta(minutes=10), stop_time=now + timedelta(minutes=50))
         db.session.add(self.airing)
@@ -125,7 +125,7 @@ class _ApiTestCase(unittest.TestCase):
         # wins" a real assertion rather than a vacuous one: without this, a name search
         # matches nothing else on the row and the chip is empty either way.
         db.session.add(EPGEntry(
-            channel_id=self.espn2.id, title='ESPN Sunday Night', description='Highlights',
+            provider_channel_id=self.espn2.provider_channel_id, title='ESPN Sunday Night', description='Highlights',
             start_time=now + timedelta(hours=2), stop_time=now + timedelta(hours=3)))
 
         tag = Tag(name='sports-tag')
@@ -227,7 +227,7 @@ class EnvelopeTests(_ApiTestCase):
         self.assertIn('q=espn', payload['query_string'])
         self.assertIn('sort=-health', payload['query_string'])
         self.assertIn('f.cat=Sports', payload['query_string'])
-        self.assertIn('standing=showdup', payload['query_string'])
+        self.assertIn('standing=showhidden', payload['query_string'])
         again = self.t.client.get(SEARCH_URL + '?' + payload['query_string']).get_json()
         self.assertEqual([r['id'] for r in again['rows']],
                          [r['id'] for r in payload['rows']])
@@ -477,7 +477,7 @@ class StreamPayloadTests(_ApiTestCase):
         """The mark says "also listed as", so only a NAME match earns it: dup_low is airing
         the match right now and its name does not contain the word."""
         now = datetime.utcnow()
-        db.session.add(EPGEntry(channel_id=self.dup_low.id, title='Zebra Hour',
+        db.session.add(EPGEntry(provider_channel_id=self.dup_low.provider_channel_id, title='Zebra Hour',
                                 start_time=now - timedelta(minutes=5),
                                 stop_time=now + timedelta(minutes=50)))
         db.session.commit()
@@ -943,7 +943,7 @@ class AiringGroupLabelTests(_ApiTestCase):
         # exists for: one row survives and it should be the group's.
         for ch in (self.espn2, self.discovery):
             db.session.add(EPGEntry(
-                channel_id=ch.id, title='Shared Kickoff', description='Both feeds carry it',
+                provider_channel_id=ch.provider_channel_id, title='Shared Kickoff', description='Both feeds carry it',
                 start_time=now + timedelta(hours=5), stop_time=now + timedelta(hours=6)))
         db.session.commit()
 

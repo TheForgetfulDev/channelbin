@@ -31,7 +31,7 @@ from sqlalchemy import and_, or_
 from . import admission, channel_avoids, db, event_names, sports_skips, sports_words
 from .duplicate_streams import own_key, stream_key
 from .database import (
-    Account, Channel, EPGEntry, SPORTS_AIRING_FIRST, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN,
+    Account, Channel, EPGEntry, ProviderChannel, SPORTS_AIRING_FIRST, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN,
     SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_KIND_GUIDE, SPORTS_MATCH_STRONG, SPORTS_MATCH_WEAK, SportsEvent, SportsLeague,
     SportsLeagueCategory, SportsMatch, SportsState, SportsTeam,
 )
@@ -497,6 +497,11 @@ def _candidate_rows(lt: LeagueText, lo: datetime, hi: datetime, model=EPGEntry, 
     channel in one of its categories, never a filler row and never on a hidden channel. LIKE only
     narrows; the whole-word check is in Python. The start_time index bounds the scan of the guide.
 
+    A listing is its provider channel's (dev/changelog/2039), so each is read once, on the row that
+    channel shows as: its lead carrier, whose name, category and hidden answer stand for the stream
+    and whose id a match stores. The fold keeps a visible row ahead of a hidden one, so a lead that
+    is hidden means every row of the stream is.
+
     `model` and `scope` are for source_games(), which reads one source's listings for one account's
     channels from either table, so its dry run reads rows by this one rule and no second spelling
     of it. A run reads the guide, EPGEntry, whole."""
@@ -507,10 +512,11 @@ def _candidate_rows(lt: LeagueText, lo: datetime, hi: datetime, model=EPGEntry, 
         conds.append(Channel.category_name.in_(list(lt.categories)))
     if not conds:
         return []
-    q = (db.session.query(model.channel_id, Channel.category_name, model.title, model.sub_title,
+    q = (db.session.query(Channel.id, Channel.category_name, model.title, model.sub_title,
                           model.start_time, model.stop_time, model.is_live,
                           db.func.substr(model.description, 1, OPENING_CHARS), stream_key())
-         .join(Channel, Channel.id == model.channel_id)
+         .join(ProviderChannel, ProviderChannel.id == model.provider_channel_id)
+         .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
          .filter(model.start_time >= lo, model.start_time < hi, or_(*conds), ~_filler(model), _offered(),
                  *scope))
     out = []
@@ -1537,13 +1543,23 @@ def _event_spans(event) -> list:
     return [(s, s + length) for s in sorted(starts)]
 
 
+#: A listing this long is a day's placeholder, never a game's own block (_drop_listed()).
+_ALL_DAY = timedelta(hours=12)
+
+
 def _drop_listed(named: dict, events: dict) -> dict:
     """The name matches whose channel's guide has nothing real at the event's time: a channel with a
     listing then is read by its listing (6.3), never by its name as well. Asked per event rather than
     per channel, since an event channel renamed for its next game keeps its earlier blocks under its
     former name (`NCAAF 27:` before `NCAAF 27: 1pm Arkansas State at Coastal Carolina`), which no
     longer equal its name and so are not filler. Asking whether the channel had any real row at all
-    left 10 of 2026-11-14's college football games matched to nothing (dev/changelog/1562)."""
+    left 10 of 2026-11-14's college football games matched to nothing (dev/changelog/1562).
+
+    A block of _ALL_DAY or longer says nothing about when a game is on, so it is not a listing in
+    this sense: a curator's guide fills an event channel with 24-hour "No Game Today" blocks, and
+    the stream's guide is every account's row's (dev/changelog/2039), so reading those as listings
+    took the name away from every copy of the channel (20 event channels of one evening's NHL
+    games on a copy of prod)."""
     ids = sorted({f.channel.channel_id for items in named.values() for f in items})
     if not ids:
         return named
@@ -1553,11 +1569,12 @@ def _drop_listed(named: dict, events: dict) -> dict:
     listed = defaultdict(list)
     for chunk in chunked(ids, 500):
         for channel_id, start, stop in (
-                db.session.query(EPGEntry.channel_id, EPGEntry.start_time, EPGEntry.stop_time)
-                .join(Channel, Channel.id == EPGEntry.channel_id)
-                .filter(EPGEntry.channel_id.in_(chunk), EPGEntry.start_time < hi, EPGEntry.stop_time > lo,
+                db.session.query(Channel.id, EPGEntry.start_time, EPGEntry.stop_time)
+                .join(EPGEntry, EPGEntry.provider_channel_id == Channel.provider_channel_id)
+                .filter(Channel.id.in_(chunk), EPGEntry.start_time < hi, EPGEntry.stop_time > lo,
                         ~_filler()).all()):
-            listed[channel_id].append((start, stop))
+            if stop - start < _ALL_DAY:
+                listed[channel_id].append((start, stop))
     return {eid: [f for f in items
                   if not any(start < hi_ and stop > lo_ for start, stop in listed[f.channel.channel_id]
                              for lo_, hi_ in spans[eid])]
@@ -1592,6 +1609,27 @@ def _utc(when) -> str:
     return when.strftime('%Y-%m-%d %H:%M') if when else 'none'
 
 
+def _on_lead_rows(existing: dict) -> dict:
+    """`existing` ({(channel id, start, title key): guide match}) with every match that sits on
+    another row of its stream moved to the row the stream's listings are read on, its lead carrier
+    (_candidate_rows()). A match made before listings were a provider channel's, or before the fold
+    kept another copy, is the same match of the same listing: moved, it keeps its first-seen time
+    and a person's "wrong match". Where the lead row already has that match the other is left under
+    its own key, to be marked gone. Does not commit. Two queries (dev/changelog/2039)."""
+    from .provider_channels import lead_rows, of_rows
+    streams = of_rows({key[0] for key in existing})
+    lead = {pc_id: ch.id for pc_id, ch in lead_rows(set(streams.values())).items()}
+    out = dict(existing)
+    for (channel_id, start, key), match in existing.items():
+        to = lead.get(streams.get(channel_id))
+        if to is None or to == channel_id or (to, start, key) in out:
+            continue
+        del out[(channel_id, start, key)]
+        match.channel_id = to
+        out[(to, start, key)] = match
+    return out
+
+
 @retry_on_locked(retry_stale=True)
 def _store_event(event_id: int, found: list, guide_start, guide_channels: int, now: datetime,
                  behind=None, covered: dict = None) -> tuple:
@@ -1604,8 +1642,8 @@ def _store_event(event_id: int, found: list, guide_start, guide_channels: int, n
     if event is None:
         db.session.rollback()
         return 0, 0
-    existing = {(m.channel_id, m.program_start_time, m.title_key): m for m in SportsMatch.query.filter_by(
-        event_id=event_id, kind=SPORTS_MATCH_KIND_GUIDE).all()}
+    existing = _on_lead_rows({(m.channel_id, m.program_start_time, m.title_key): m for m in SportsMatch.query.filter_by(
+        event_id=event_id, kind=SPORTS_MATCH_KIND_GUIDE).all()})
     # The rows were read before this run's pauses, and a channel deleted since then must not get a
     # match: channel ids are re-issued, so the next channel given its id would inherit it (9). One
     # hidden since then is not offered either.
@@ -2033,6 +2071,11 @@ def source_games(account_id: int, source_ids, now: datetime, skip_rules=None) ->
     follows = _followed_teams()
     if not follows or not source_ids:
         return out
+    # The account's channels are the provider channels it carries: a listing is the stream's, read
+    # on its lead row, which may be another account's (dev/changelog/2039).
+    carried = (db.session.query(Channel.provider_channel_id)
+               .filter(Channel.account_id == account_id, Channel.provider_channel_id.isnot(None))
+               .scalar_subquery())
     ends = [db.session.query(db.func.max(EPGEntry.start_time)).scalar(),
             db.session.query(db.func.max(EpgAlternateEntry.start_time))
             .filter(EpgAlternateEntry.source_id.in_(source_ids)).scalar()]
@@ -2065,7 +2108,7 @@ def source_games(account_id: int, source_ids, now: datetime, skip_rules=None) ->
                 # The source compared plainly, never through epg_sources.of_sources(): with no
                 # channel named, the guide's source index bounded by stop_time reads the least.
                 # A row starting at or after `lo` stops after it, so the bound drops nothing.
-                rows += _candidate_rows(lt, lo, hi, model, (Channel.account_id == account_id,
+                rows += _candidate_rows(lt, lo, hi, model, (model.provider_channel_id.in_(carried),
                                                             model.source_id == sid, model.stop_time > lo))
             hits = _identify_matchups(lt, matchups, rows)
             found = {e.id: _judge_matchup(e, lt, hits.get(e.id, []), trusted, now, clock, rejected)[0]
@@ -2164,6 +2207,19 @@ def _kind_rank(now: datetime):
                    else_=LISTING_KINDS.index(LISTING_AIRED))
 
 
+def _on_every_copy(query):
+    """`query` over SportsMatch joined to Channel as EVERY account's row of the stream a guide
+    match sits on, where a plain join gives the one row the match names. One game on one stream is
+    one match, kept on the stream's lead row (dev/changelog/2039), and every copy of the stream
+    carries the listing it was read from; a reader that lists or counts the rows carrying a game
+    asks through this. A match read from a channel's name is that row's alone."""
+    on = db.aliased(Channel)
+    same_stream = and_(SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE, on.provider_channel_id.isnot(None),
+                       Channel.provider_channel_id == on.provider_channel_id)
+    return (query.join(on, on.id == SportsMatch.channel_id)
+            .join(Channel, or_(Channel.id == on.id, same_stream)))
+
+
 def carrying_channel_ids(event_id: int, now: datetime = None) -> set:
     """The channel rows carrying the game `event_id`, as ids: each copy whose own listing carries it,
     so several rows can be one stream game_counts() counts once. What a group made from the game
@@ -2178,8 +2234,7 @@ def carrying_channels(event_ids: list, now: datetime = None) -> dict:
     if not event_ids:
         return {}
     out = {}
-    for event_id, cid in (_live_matches().with_entities(SportsMatch.event_id, SportsMatch.channel_id)
-                          .join(Channel, Channel.id == SportsMatch.channel_id)
+    for event_id, cid in (_on_every_copy(_live_matches().with_entities(SportsMatch.event_id, Channel.id))
                           .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
                           .filter(SportsMatch.event_id.in_(event_ids), _offered(),
                                   _carrying(now or datetime.utcnow())).distinct()):
@@ -2197,8 +2252,7 @@ def carried_at_start(event_ids: list) -> dict:
         return {}
     began = db.func.coalesce(SportsEvent.guide_start, SportsEvent.start_at)
     out = {}
-    for event_id, cid in (_live_matches().with_entities(SportsMatch.event_id, SportsMatch.channel_id)
-                          .join(Channel, Channel.id == SportsMatch.channel_id)
+    for event_id, cid in (_on_every_copy(_live_matches().with_entities(SportsMatch.event_id, Channel.id))
                           .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
                           .filter(SportsMatch.event_id.in_(event_ids), _offered(), _carrying(began)).distinct()):
         out.setdefault(event_id, set()).add(cid)
@@ -2210,8 +2264,7 @@ def carrying_ends(event_id: int, now: datetime = None) -> dict:
     with when each carrying listing ends, for a group made from the game, whose delete date starts
     at the latest of them (dev/changelog/1839). One query."""
     out = {}
-    for cid, stop in (_live_matches().with_entities(SportsMatch.channel_id, SportsMatch.program_stop_time)
-                      .join(Channel, Channel.id == SportsMatch.channel_id)
+    for cid, stop in (_on_every_copy(_live_matches().with_entities(Channel.id, SportsMatch.program_stop_time))
                       .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
                       .filter(SportsMatch.event_id == event_id, _offered(),
                               _carrying(now or datetime.utcnow()))):
@@ -2384,15 +2437,21 @@ def members_for_game(member_ids, event_id: int, start: datetime, key: str) -> Ga
     ids = sorted(set(member_ids))
     if not ids:
         return GameMembers(frozenset(), frozenset(), {})
-    entries = (db.session.query(EPGEntry.channel_id, EPGEntry.start_time, EPGEntry.title)
-               .filter(EPGEntry.channel_id.in_(ids), EPGEntry.start_time < start + MEMBER_LOOK_AHEAD,
+    # A member's guide is its provider channel's, and a match is stored on whichever row of the
+    # stream was its lead: both are asked of the stream and answered per member row.
+    entries = (db.session.query(Channel.id, EPGEntry.start_time, EPGEntry.title)
+               .join(EPGEntry, EPGEntry.provider_channel_id == Channel.provider_channel_id)
+               .filter(Channel.id.in_(ids), EPGEntry.start_time < start + MEMBER_LOOK_AHEAD,
                        EPGEntry.stop_time > start).all())
     if not entries:
         return GameMembers(frozenset(ids), frozenset(), {})
+    member, carrier = db.aliased(Channel), db.aliased(Channel)
     matched = {}
     for channel_id, at, matched_event in (_live_matches().with_entities(
-            SportsMatch.channel_id, SportsMatch.program_start_time, SportsMatch.event_id)
-            .filter(SportsMatch.channel_id.in_(sorted({e[0] for e in entries})),
+            member.id, SportsMatch.program_start_time, SportsMatch.event_id)
+            .join(carrier, carrier.id == SportsMatch.channel_id)
+            .join(member, member.provider_channel_id == carrier.provider_channel_id)
+            .filter(member.id.in_(sorted({e[0] for e in entries})),
                     SportsMatch.program_start_time.in_(sorted({e[1] for e in entries})))):
         matched.setdefault((channel_id, at), set()).add(matched_event)
     by_channel = {}
@@ -2417,6 +2476,15 @@ def members_for_game(member_ids, event_id: int, start: datetime, key: str) -> Ga
     return GameMembers(frozenset(i for i in ids if i not in other), frozenset(carry), other)
 
 
+def listing_row_ids(rec) -> list:
+    """Every channel row of the stream whose listing a recording was made from: its
+    `source_channel_id` and the other accounts' rows of that provider channel. A guide match is
+    stored on one row of the stream, whichever was its lead when the matcher ran, so a reader that
+    holds a row asks for the match on any of them (dev/changelog/2039). Two queries."""
+    from .provider_channels import with_other_carriers
+    return with_other_carriers([rec.source_channel_id]) if rec.source_channel_id is not None else []
+
+
 def recording_game(rec):
     """The SportsEvent the listing a recording was made from is matched to - its
     `source_channel_id` at its `program_start_time` - or None: no source (a recording made
@@ -2426,7 +2494,7 @@ def recording_game(rec):
     if rec.source_channel_id is None or rec.program_start_time is None:
         return None
     events = {e for (e,) in _live_matches().with_entities(SportsMatch.event_id).filter(
-        SportsMatch.channel_id == rec.source_channel_id, SportsMatch.program_start_time == rec.program_start_time)}
+        SportsMatch.channel_id.in_(listing_row_ids(rec)), SportsMatch.program_start_time == rec.program_start_time)}
     return db.session.get(SportsEvent, events.pop()) if len(events) == 1 else None
 
 
@@ -2446,7 +2514,7 @@ def recording_live_game(rec):
         return (SportsEvent.query.filter_by(tsdb_id=snap.tsdb_event_id).first()
                 if snap is not None else None)
     if snap is None and _live_matches().filter(
-            SportsMatch.channel_id == rec.source_channel_id,
+            SportsMatch.channel_id.in_(listing_row_ids(rec)),
             SportsMatch.program_start_time == rec.program_start_time,
             SportsMatch.airing == SPORTS_AIRING_REPLAY).first() is not None:
         return None
@@ -2506,8 +2574,8 @@ def provider_counts(event_ids: list) -> list:
     {'key', 'name', 'events', 'channels'}: a guide source by its id, LINE_NAMES for the matches read
     from a channel's name, LINE_UNLISTED for a guide match whose listing is no longer in the guide,
     LINE_NO_SOURCE for one on a listing stored with no source. A guide match's source is the source
-    of the listing it was made on (EPGEntry.source_id), found by channel and stop time on
-    ix_epg_entries_channel_stop: the start is compared as text joined to nothing, so the planner
+    of the listing it was made on (EPGEntry.source_id), found by provider channel and stop time on
+    ix_epg_entries_provider_channel_stop: the start is compared as text joined to nothing, so the planner
     can never take ix_epg_entries_start_stop instead, which holds every channel's listing of the
     slot and read them all for each match (12.7 s against 4 ms on 480,000 listings). The
     matches counted are game_counts()' and name_counts()' together: not gone, not marked wrong, on
@@ -2527,10 +2595,10 @@ def provider_counts(event_ids: list) -> list:
         group['accounts'].append(name)
     # NULL when no listing is left, 0 when the listing has no source.
     source = (db.session.query(db.func.max(db.func.coalesce(EPGEntry.source_id, 0)))
-              .filter(EPGEntry.channel_id == SportsMatch.channel_id,
+              .filter(EPGEntry.provider_channel_id == Channel.provider_channel_id,
                       EPGEntry.stop_time == SportsMatch.program_stop_time,
                       EPGEntry.start_time.op('||')('') == SportsMatch.program_start_time)
-              .correlate(SportsMatch).scalar_subquery())
+              .correlate(SportsMatch, Channel).scalar_subquery())
     for chunk in chunked(sorted(set(event_ids)), 900):
         for kind, which in ((SPORTS_MATCH_KIND_GUIDE, source), (SPORTS_MATCH_KIND_CHANNEL_NAME, db.null())):
             rows = (db.session.query(SportsMatch.event_id, Channel.account_id, stream_key(), which)
@@ -2582,7 +2650,7 @@ def _name_why(reason: str) -> str:
 # The account columns the listings dialog draws beside each channel (its pill), then which stream
 # the channel is and whether it is a copy the duplicate fold hides, read in the same query.
 _ACCOUNT_COLS = (Account.id, Account.name, Account.color)
-_STREAM_COLS = (stream_key(), Channel.is_duplicate_loser)
+_STREAM_COLS = (stream_key(), Channel.is_duplicate_loser, Channel.id)
 
 
 @dataclass
@@ -2594,11 +2662,14 @@ class _Copy:
     account: dict
     stream: int
     loser: bool
+    # The row itself: not always the match's, since a guide match is kept once per stream and
+    # every account's row of it is a copy (_on_every_copy()).
+    channel_id: int
 
 
-def _copy(m, name, category, acct_id, acct_name, acct_color, stream, loser) -> _Copy:
+def _copy(m, name, category, acct_id, acct_name, acct_color, stream, loser, channel_id) -> _Copy:
     return _Copy(m, name, category or '', {'id': acct_id, 'name': acct_name, 'color': acct_color}, stream,
-                 bool(loser))
+                 bool(loser), channel_id)
 
 
 def _stream_row(copies: list, lead_match=None) -> dict:
@@ -2611,19 +2682,19 @@ def _stream_row(copies: list, lead_match=None) -> dict:
     placed = [c for c in copies if lead_match is not None and c.match is lead_match]
     lead = (kept or placed or copies)[0]
     by_account = {}
-    for c in sorted(copies, key=lambda c: c.match.channel_id):
+    for c in sorted(copies, key=lambda c: c.channel_id):
         entry = by_account.get(c.account['id'])
         if entry is None:
-            by_account[c.account['id']] = {'channel_id': c.match.channel_id, 'account': dict(c.account),
-                                           'rows': {c.match.channel_id}}
+            by_account[c.account['id']] = {'channel_id': c.channel_id, 'account': dict(c.account),
+                                           'rows': {c.channel_id}}
         else:
-            entry['rows'].add(c.match.channel_id)
+            entry['rows'].add(c.channel_id)
     lead_acct = lead.account['id']
     accounts = sorted(by_account.values(),
                       key=lambda e: (e['account']['id'] != lead_acct, (e['account']['name'] or '').lower()))
     for e in accounts:
         e['rows'] = len(e['rows'])
-    return {'id': lead.match.id, 'channel_id': lead.match.channel_id, 'name': lead.name,
+    return {'id': lead.match.id, 'channel_id': lead.channel_id, 'name': lead.name,
             'category': lead.category, 'account': dict(lead.account), 'copies': accounts,
             'match_ids': list(dict.fromkeys(c.match.id for c in copies))}
 
@@ -2708,9 +2779,8 @@ def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict
     whatever the size."""
     from .fmt_utils import join_labels
     now = now or datetime.utcnow()
-    rows = (db.session.query(SportsMatch, _kind_rank(now), Channel.name, Channel.category_name, *_ACCOUNT_COLS,
-                             *_STREAM_COLS)
-            .join(Channel, Channel.id == SportsMatch.channel_id)
+    rows = (_on_every_copy(db.session.query(SportsMatch, _kind_rank(now), Channel.name, Channel.category_name,
+                                            *_ACCOUNT_COLS, *_STREAM_COLS))
             .join(Account, Account.id == Channel.account_id)
             .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
             .filter(SportsMatch.event_id == event_id, SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
@@ -2735,7 +2805,9 @@ def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict
         return m.program_title, m.program_sub_title, m.airing, m.program_start_time
     by_wording = defaultdict(list)
     for _kind, c in ok:
-        by_wording[wording(c.match)].append(c.match.id)
+        # Once per listing: every copy of a stream names the same match.
+        if c.match.id not in by_wording[wording(c.match)]:
+            by_wording[wording(c.match)].append(c.match.id)
 
     def group_of(groups, m, kind):
         key = (kind,) + wording(m)

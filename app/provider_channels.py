@@ -94,6 +94,32 @@ def carriers(provider_channel_id) -> list:
         .order_by(Channel.id.asc())).scalars())
 
 
+def of_rows(channel_ids) -> dict:
+    """{channel row id: its provider channel id} for the rows that name one. What a reader
+    holding row ids asks before it reads anything stored per provider channel (a guide
+    listing, dev/changelog/2039). One query per 900 ids."""
+    out = {}
+    for chunk in chunked(sorted({int(c) for c in channel_ids if c is not None}), 900):
+        out.update((cid, pc_id) for cid, pc_id in db.session.execute(
+            select(Channel.id, Channel.provider_channel_id)
+            .where(Channel.id.in_(chunk), Channel.provider_channel_id.isnot(None))))
+    return out
+
+
+def lead_rows(provider_channel_ids) -> dict:
+    """{provider channel id: the Channel it shows as}, its lead carrier, for the ones that
+    have a carrier. The row a listing, a search result or a link stands on when what is held
+    is the provider channel. One query per 900 ids."""
+    out = {}
+    for chunk in chunked(sorted({int(p) for p in provider_channel_ids if p is not None}), 900):
+        for pc_id, channel in db.session.execute(
+                select(ProviderChannel.id, Channel)
+                .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
+                .where(ProviderChannel.id.in_(chunk))):
+            out[pc_id] = channel
+    return out
+
+
 def with_other_carriers(channel_ids) -> list:
     """These channel rows and every other row of the provider channels they carry, sorted:
     what an answer a person gives about a channel is written to, while it is still stored on

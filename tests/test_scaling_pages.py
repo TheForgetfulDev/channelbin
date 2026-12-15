@@ -35,6 +35,7 @@ from tests.support.output_feed import ensure_login
 from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.search import unfolded_query  # noqa: E402
+from tests.support import guide  # noqa: E402
 from app import account_links, account_stats, db  # noqa: E402
 from app.database import (Account, AccountStatDay, AccountHost, AccountLogin, AccountSyncLog, Alert, Channel, ChannelEvent,  # noqa: E402
                           ChannelGroup, ChannelHideRule, HealthCheckProfile,
@@ -283,7 +284,7 @@ def _seed_guide_channels(n):
         ch = seed.make_channel(acc, name=f'Channel {i}', in_guide=True)
         rows.append(ch)
         db.session.add(seed.EPGEntry(
-            channel_id=ch.id, title='Show',
+            provider_channel_id=ch.provider_channel_id, title='Show',
             start_time=datetime.utcnow(),
             stop_time=datetime.utcnow() + timedelta(hours=1)))
     _strand(acc, rows)
@@ -308,7 +309,7 @@ def _seed_readiness_shape(n):
             m.recording_enabled = True
         ch = seed.make_channel(acc, name=f'Guide channel {i}', in_guide=True)
         db.session.add(seed.EPGEntry(
-            channel_id=ch.id, title='Show',
+            provider_channel_id=ch.provider_channel_id, title='Show',
             start_time=datetime.utcnow(),
             stop_time=datetime.utcnow() + timedelta(hours=1)))
     db.session.commit()
@@ -330,7 +331,7 @@ def _seed_guide_scope(n):
         grp.guide_sort_order = 1000 + i
         for c in (ch, a, b):
             db.session.add(seed.EPGEntry(
-                channel_id=c.id, title=f'Show {i}',
+                provider_channel_id=c.provider_channel_id, title=f'Show {i}',
                 start_time=datetime.utcnow(),
                 stop_time=datetime.utcnow() + timedelta(hours=1)))
     db.session.commit()
@@ -641,7 +642,7 @@ def _seed_search_channels(n):
         ch = seed.make_channel(acc, name=f'Channel {i}', category_name='Sports',
                                health_score=50.0 + (i % 40), last_seen_at=now)
         db.session.add(seed.EPGEntry(
-            channel_id=ch.id, title='Wembley Show', sub_title='Part One',
+            provider_channel_id=ch.provider_channel_id, title='Wembley Show', sub_title='Part One',
             description='Liverpool play at Wembley',
             start_time=now - timedelta(minutes=5),
             stop_time=now + timedelta(hours=1)))
@@ -690,7 +691,7 @@ def _seed_search_groups(n):
             ch = seed.make_channel(acc, name=f'Item {i:03d} Feed {j}', category_name='Sports',
                                    health_score=50.0 + j, last_seen_at=now)
             db.session.add(seed.EPGEntry(
-                channel_id=ch.id, title='Wembley Show', sub_title='Part One',
+                provider_channel_id=ch.provider_channel_id, title='Wembley Show', sub_title='Part One',
                 description='Liverpool play at Wembley',
                 start_time=now - timedelta(minutes=5),
                 stop_time=now + timedelta(hours=1)))
@@ -721,7 +722,7 @@ def _seed_replacements(n):
         new.provider_stream_id = str(5000 + i)
         new.last_seen_at = started + timedelta(minutes=1)
         seed.make_recording(status='SCHEDULED', channel_id=old.id)
-        db.session.add(EpgChannelKey(channel_id=old.id, source_id=source.id, key=f'old.{i}',
+        db.session.add(EpgChannelKey(provider_channel_id=seed.stream_of(old), source_id=source.id, key=f'old.{i}',
                                      origin=EPG_KEY_ORIGIN_MANUAL, status=EPG_KEY_ACCEPTED))
         if not i % 2:
             grouped.append(old)
@@ -1275,7 +1276,7 @@ def _seed_account_history(n):
     for i in range(n):
         ch = _seed_ledger_sources(acc, i, in_guide=(i % 2 == 0))
         ch.epg_channel_id = f'sd{ch.id}.test'
-        ch.epg_source_id = guides[0].id
+        guide.set_first_source(ch, guides[0].id)
         for src in guides:
             db.session.add(EpgSourceChannel(
                 source_id=src.id, xml_id=ch.epg_channel_id, entry_count=20,
@@ -1285,7 +1286,7 @@ def _seed_account_history(n):
             db.session.add(EpgSourceRefresh(source_id=src.id, started_at=datetime.utcnow(),
                                             finished_at=datetime.utcnow(),
                                             status='OK' if i % 3 else 'REFUSED', entries=i))
-        db.session.add(EpgSourceAgreement(channel_id=ch.id, source_id=guides[0].id,
+        db.session.add(EpgSourceAgreement(provider_channel_id=seed.stream_of(ch), source_id=guides[0].id,
                                           other_source_id=guides[1].id,
                                           verdict='identical' if i % 2 else 'unrelated',
                                           compared=5, paired=5, checked_at=datetime.utcnow()))
@@ -1379,7 +1380,7 @@ def _seed_name_match_review(n):
             upcoming_titles=_json.dumps([[soon.isoformat(), f'Other show {i}']])))
         ch = seed.make_channel(acc, name=f'Named {i}',
                                epg_channel_id=f'other{i}.test' if i % 3 == 1 else None)
-        ch.epg_source_id = src.id if i % 2 else None
+        guide.set_first_source(ch, src.id if i % 2 else None)
         # Three channels of unrelated names on one id per i: the Shared ids view lists n of
         # them (dev/changelog/1716), each with its channels.
         db.session.add(EpgSourceChannel(
@@ -1390,7 +1391,7 @@ def _seed_name_match_review(n):
             seed.make_channel(acc, name=f'{word} {i}', epg_channel_id=f'trio{i}.test')
         if i % 3 == 2:
             db.session.flush()
-            db.session.add(EpgChannelKey(channel_id=ch.id, source_id=src.id, key=None,
+            db.session.add(EpgChannelKey(provider_channel_id=seed.stream_of(ch), source_id=src.id, key=None,
                                          origin='name_match', status='rejected',
                                          matched_on=f'Named {i}'))
     db.session.commit()
@@ -1406,17 +1407,17 @@ def _seed_guide_compare(n):
     src = seed.make_epg_source(acc, name='Scaling Compare Active')
     other = seed.make_epg_source(acc, kind='provider', name='Scaling Compare Other')
     ch = seed.make_channel(acc, name='Scaling Compare Channel', epg_channel_id='cmp.test')
-    ch.epg_source_id = src.id
+    guide.set_first_source(ch, src.id)
     db.session.flush()
     base = datetime.utcnow() + timedelta(hours=1)
     for i in range(n):
         start = base + timedelta(hours=i)
-        db.session.add(EPGEntry(channel_id=ch.id, source_id=src.id, title=f'Show {i}',
+        db.session.add(EPGEntry(provider_channel_id=seed.stream_of(ch), source_id=src.id, title=f'Show {i}',
                                 description='About it.', start_time=start,
                                 stop_time=start + timedelta(hours=1)))
         shift = {1: timedelta(minutes=90), 3: timedelta(minutes=30)}.get(i % 4, timedelta(0))
         db.session.add(EpgAlternateEntry(
-            channel_id=ch.id, source_id=other.id,
+            provider_channel_id=seed.stream_of(ch), source_id=other.id,
             title=f'Other {i}' if i % 4 == 2 else f'Show {i}',
             start_time=start + shift, stop_time=start + shift + timedelta(hours=1)))
     db.session.commit()

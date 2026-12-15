@@ -29,9 +29,11 @@ from datetime import date, datetime
 from typing import NamedTuple
 
 from sqlalchemy import delete, select
+from sqlalchemy.orm import aliased
 
 from . import admission, db
 from .database import (Account, Channel, EPGEntry, EpgAlternateEntry, EpgFinding, EpgSource,
+                       ProviderChannel,
                        EpgSourceAgreement, EpgSourceGames, EpgSourceChannel, EpgSourceRefresh,
                        EpgSourceSubscription, EPG_FINDING_ADDS_NOTHING,
                        EPG_FINDING_BETTER_SOURCE, EPG_FINDING_NAME_MATCHES,
@@ -40,9 +42,11 @@ from .database import (Account, Channel, EPGEntry, EpgAlternateEntry, EpgFinding
 from .db_utils import chunked, retry_on_locked
 from .epg_sources import (CMP_AGREEING, CMP_NO_OVERLAP, CMP_UNRELATED, MATCH_DISAGREE, MATCH_NEW,
                           REAL_SCHEDULE_MIN_TITLES, Listing,
-                          Reach, account_filling_sources, channel_key, compare_listings, file_id_for, key_answers,
+                          Reach, account_filling_sources, account_pc_ids, account_row_keys,
+                          channel_key, compare_listings, file_id_for, load_units,
                           norm_key, of_sources, placeholder_names, reach_from_horizons,
-                          sources_without_directory)
+                          row_first_source, row_override, sources_without_directory,
+                          subscriptions_for, unit_order)
 from .fmt_utils import counted, iso_or_none, plural
 
 log = logging.getLogger(__name__)
@@ -133,7 +137,7 @@ class AccountScorecard(NamedTuple):
 class ChannelScore(NamedTuple):
     channel_id: int
     name: str | None
-    current: int | None     # Channel.epg_source_id
+    current: int | None     # ProviderChannel.epg_source_id
     best: int
     reasons: list           # [str]
     sources: list           # [ChannelSource], in the account's order
@@ -182,14 +186,18 @@ def _directories(source_ids, case_sensitive: bool):
 
 
 def channel_sources(channels, order, answers, variants, rows,
-                    case_sensitive: bool) -> dict[int, list[ChannelSource]]:
+                    case_sensitive: bool, key_of=None) -> dict[int, list[ChannelSource]]:
     """{channel_id: [ChannelSource]} in `order` for each channel some source covers - pure.
-    `channels` is (id, epg_channel_id) pairs; `answers` key_answers() over `order`."""
+    `channels` is (id, epg_channel_id) pairs; `answers` {(channel id, source id): answer}.
+    `key_of(channel id, source id)`, when given, is the key to read instead of working it
+    out from the row's own id: a row's provider channel may be keyed through another
+    account's row (epg_sources.account_row_keys())."""
     out: dict[int, list[ChannelSource]] = {}
     for cid, provider_id in channels:
         found = []
         for sid in order:
-            key = channel_key(provider_id, answers.get((cid, sid)))
+            key = (key_of(cid, sid) if key_of is not None
+                   else channel_key(provider_id, answers.get((cid, sid))))
             if not key:
                 continue
             fid = file_id_for(key, variants.get(sid, {}).get(norm_key(key, case_sensitive), {}))
@@ -226,13 +234,15 @@ def _refresh_history(source_ids) -> dict[int, list]:
 
 
 def _stored_verdicts(account_id: int, order) -> dict[int, dict[tuple[int, int], str]]:
-    """{channel_id: {(earlier, later): verdict}} for this account's channels, keeping only
+    """{channel row id: {(earlier, later): verdict}} for this account's rows, read from
+    each one's provider channel, keeping only
     pairs of sources it reads now, in its order now. One query."""
     rank = {sid: i for i, sid in enumerate(order)}
     out: dict[int, dict] = {}
-    rows = (db.session.query(EpgSourceAgreement.channel_id, EpgSourceAgreement.source_id,
+    rows = (db.session.query(Channel.id, EpgSourceAgreement.source_id,
                              EpgSourceAgreement.other_source_id, EpgSourceAgreement.verdict)
-            .join(Channel, Channel.id == EpgSourceAgreement.channel_id)
+            .join(Channel,
+                  Channel.provider_channel_id == EpgSourceAgreement.provider_channel_id)
             .filter(Channel.account_id == account_id))
     for cid, a, b, verdict in rows:
         if a in rank and b in rank:
@@ -344,19 +354,20 @@ def account_scorecard(account_id: int, tz, case_sensitive: bool,
                  .filter(EpgSource.id.in_(order)))
     ch = Channel.__table__.c
     channels = db.session.execute(
-        select(ch.id, ch.epg_channel_id, ch.epg_source_id, ch.name, ch.epg_source_override_id)
+        select(ch.id, ch.epg_channel_id, row_first_source(), ch.name, row_override())
         .where(ch.account_id == account_id, ch.hidden.is_(False))).all()
-    answers = key_answers(order)
     variants, rows = _directories(order, case_sensitive)
-    per_channel = channel_sources([(c[0], c[1]) for c in channels], order, answers, variants,
-                                  rows, case_sensitive)
+    pc_of, key_of = account_row_keys(account_id, order, variants, case_sensitive)
+    per_channel = channel_sources([(c[0], c[1]) for c in channels], order, {}, variants,
+                                  rows, case_sensitive, key_of)
     history = _refresh_history(order)
     verdicts = _stored_verdicts(account_id, order) if len(order) > 1 else {}
     no_directory = sources_without_directory(order)
 
     # A guide a later source continues runs as far as the furthest of its sources
     # (epg_sources.place_stretches()).
-    filled = account_filling_sources(account_id) if len(order) > 1 else {}
+    by_pc = account_filling_sources(account_id) if len(order) > 1 else {}
+    filled = {cid: by_pc[pc] for cid, pc in pc_of.items() if pc in by_pc}
     guides = Counter(c[2] for c in channels if c[2] is not None)
     # Horizons are counted by value: channels share a few hundred of them, and turning each
     # into a local day is what costs (0.5 s per call over account 2's 29,000 channels).
@@ -600,11 +611,12 @@ def provider_scorecard(provider_id: int, tz, case_sensitive: bool) -> ProviderSc
             return OWN_GUIDE_ROW if sid == _own else str(sid)
 
         rows = db.session.execute(
-            select(ch.id, ch.epg_channel_id, ch.provider_stream_id, ch.epg_source_id)
+            select(ch.id, ch.epg_channel_id, ch.provider_stream_id, row_first_source())
             .where(ch.account_id == aid, ch.hidden.is_(False))).all()
         variants, dirs = _directories(order, case_sensitive)
-        per = channel_sources([(r[0], r[1]) for r in rows], order, key_answers(order),
-                              variants, dirs, case_sensitive)
+        _pc_of, key_of = account_row_keys(aid, order, variants, case_sensitive)
+        per = channel_sources([(r[0], r[1]) for r in rows], order, {},
+                              variants, dirs, case_sensitive, key_of)
         mine = set()
         for cid, _pid, stream, current in rows:
             key = stream or f'c{cid}'
@@ -1098,13 +1110,13 @@ def name_games_text(named: dict, listed_ids, noun: tuple) -> tuple[str, str] | N
 
 # ── The check that stores agreement ──────────────────────────────────────────
 
-def _held_listings(channel_ids, source_ids, now) -> dict[int, dict[int, list]]:
-    """{channel_id: {source_id: [Listing] by start}} from now on, from both tables."""
+def _held_listings(pc_ids, source_ids, now) -> dict[int, dict[int, list]]:
+    """{pc_id: {source_id: [Listing] by start}} from now on, from both tables."""
     out: dict[int, dict[int, list]] = {}
     for model in (EPGEntry, EpgAlternateEntry):
-        q = (db.session.query(model.channel_id, model.source_id, model.title, model.sub_title,
+        q = (db.session.query(model.provider_channel_id, model.source_id, model.title, model.sub_title,
                               model.description, model.start_time, model.stop_time)
-             .filter(model.channel_id.in_(list(channel_ids)), model.stop_time > now,
+             .filter(model.provider_channel_id.in_(list(pc_ids)), model.stop_time > now,
                      of_sources(model, source_ids)))
         for cid, sid, title, sub, desc, start, stop in q:
             out.setdefault(cid, {}).setdefault(sid, []).append(
@@ -1124,36 +1136,43 @@ def judge(held: dict[int, list], order, placeholders) -> list[tuple[int, int, ob
 
 
 def check_account(account_id: int, order, now: datetime) -> int:
-    """Rewrite the stored agreement for one account's channels. Returns the pairs judged.
+    """Rewrite the stored agreement for the provider channels one account carries. Returns
+    the pairs judged.
 
-    Only channels with a guide can hold listings from two sources (the alternates are kept
-    for a channel with an active source, §4), so those are read, a chunk at a time. Each
-    chunk's rows are replaced in one retry_on_locked unit; comparing happens before it."""
+    Agreement is a provider channel's, judged over its own order (epg_sources.unit_order()):
+    every account that carries it then writes the same pairs, so the last account checked
+    never takes away a pair only another reads (dev/changelog/2039). Only channels with a
+    guide can hold listings from two sources (the alternates are kept for a channel with an
+    active source, §4), so those are read, a chunk at a time. Each chunk's rows are
+    replaced in one retry_on_locked unit; comparing happens before it."""
     judged = 0
     if len(order) < 2:
         _clear_account(account_id)
         return 0
-    names = dict(db.session.query(Channel.id, Channel.name).filter(
-        Channel.account_id == account_id, Channel.hidden.is_(False),
-        Channel.epg_source_id.isnot(None)))
-    guided = list(names)
-    _clear_unguided(account_id)
+    _clear_unguided()
+    guided = [u for u in load_units(account_pc_ids([account_id], visible_only=True))
+              if not u.hidden and u.epg_source_id is not None]
+    subs = subscriptions_for({aid for u in guided for aid in u.account_ids})
     for chunk in chunked(guided, _CHUNK):
-        held = _held_listings(chunk, order, now)
+        orders = {u.id: unit_order(u, subs) for u in chunk}
+        held = _held_listings([u.id for u in chunk],
+                              sorted({sid for o in orders.values() for sid in o}), now)
         db.session.rollback()   # end the read before the CPU work, so no snapshot is held
         found = []
-        for cid in chunk:
-            for a, b, cmp in judge(held.get(cid, {}), order, placeholder_names([names[cid]])):
-                found.append({'channel_id': cid, 'source_id': a, 'other_source_id': b,
+        for u in chunk:
+            for a, b, cmp in judge(held.get(u.id, {}), orders[u.id],
+                                   placeholder_names([u.name])):
+                found.append({'provider_channel_id': u.id, 'source_id': a, 'other_source_id': b,
                               'verdict': cmp.verdict, 'compared': cmp.compared,
                               'paired': cmp.same + cmp.moved, 'checked_at': now})
             time_mod.sleep(0)   # yield the GIL to request threads between channels
         judged += len(found)
+        ids = [u.id for u in chunk]
 
         @retry_on_locked()
-        def _replace_and_commit(chunk=chunk, found=found):
+        def _replace_and_commit(ids=ids, found=found):
             db.session.execute(delete(EpgSourceAgreement)
-                               .where(EpgSourceAgreement.channel_id.in_(chunk)))
+                               .where(EpgSourceAgreement.provider_channel_id.in_(ids)))
             if found:
                 db.session.bulk_insert_mappings(EpgSourceAgreement, found)
             db.session.commit()
@@ -1163,41 +1182,54 @@ def check_account(account_id: int, order, now: datetime) -> int:
 
 
 def _clear_account(account_id: int) -> None:
+    """An account reading fewer than two sources has nothing of its own to compare: the
+    agreement of the channels only it carries goes. One another account also carries is
+    that account's check's to rewrite."""
+    other = aliased(Channel)
+    alone = select(Channel.provider_channel_id).where(
+        Channel.account_id == account_id, Channel.provider_channel_id.isnot(None),
+        ~select(other.id).where(other.provider_channel_id == Channel.provider_channel_id,
+                                other.account_id != account_id).exists())
+
     @retry_on_locked()
     def _clear_and_commit():
         db.session.execute(delete(EpgSourceAgreement).where(
-            EpgSourceAgreement.channel_id.in_(
-                select(Channel.id).where(Channel.account_id == account_id))))
+            EpgSourceAgreement.provider_channel_id.in_(alone)))
         db.session.commit()
     _clear_and_commit()
 
 
-def _clear_unguided(account_id: int) -> None:
-    """A channel hidden or left with no guide since the last check has nothing to compare."""
+def _clear_unguided() -> None:
+    """A channel left with no guide since the last check (every row hidden, or no source)
+    has nothing to compare."""
     @retry_on_locked()
     def _clear_and_commit():
         db.session.execute(delete(EpgSourceAgreement).where(
-            EpgSourceAgreement.channel_id.in_(
-                select(Channel.id).where(Channel.account_id == account_id,
-                                         db.or_(Channel.hidden.is_(True),
-                                                Channel.epg_source_id.is_(None))))))
+            EpgSourceAgreement.provider_channel_id.in_(
+                select(ProviderChannel.id).where(ProviderChannel.epg_source_id.is_(None)))))
+        shown = select(Channel.provider_channel_id).where(
+            Channel.hidden.is_(False), Channel.provider_channel_id.isnot(None))
+        db.session.execute(delete(EpgSourceAgreement).where(
+            EpgSourceAgreement.provider_channel_id.notin_(shown)))
         db.session.commit()
     _clear_and_commit()
 
 
 def _clear_unread(account_ids) -> None:
-    """An account that reads no source any more keeps no agreement, finding or game count."""
+    """A provider channel no reading account carries keeps no agreement, and an account
+    that reads no source any more keeps no finding or game count."""
     @retry_on_locked()
     def _clear_and_commit():
-        accounts = select(Channel.id)
+        agreements = delete(EpgSourceAgreement)
         findings = delete(EpgFinding)
         games = delete(EpgSourceGames)
         if account_ids:
-            accounts = accounts.where(Channel.account_id.notin_(account_ids))
+            read = select(Channel.provider_channel_id).where(
+                Channel.account_id.in_(account_ids), Channel.provider_channel_id.isnot(None))
+            agreements = agreements.where(EpgSourceAgreement.provider_channel_id.notin_(read))
             findings = findings.where(EpgFinding.account_id.notin_(account_ids))
             games = games.where(EpgSourceGames.account_id.notin_(account_ids))
-        db.session.execute(delete(EpgSourceAgreement).where(
-            EpgSourceAgreement.channel_id.in_(accounts)))
+        db.session.execute(agreements)
         db.session.execute(findings)
         db.session.execute(games)
         db.session.commit()
@@ -1226,10 +1258,7 @@ def _place_where_flags_moved(before: dict, after: dict) -> None:
         return
     cs = case_sensitive_matching(load_config())
     for aid in moved:
-        ids = [cid for (cid,) in db.session.query(Channel.id).filter(
-            Channel.account_id == aid, Channel.hidden.is_(False),
-            Channel.epg_source_id.isnot(None))]
-        placed = place_stretches(ids, cs)
+        placed = place_stretches(account_pc_ids([aid], visible_only=True), cs)
         log.info('EPG source check: shared ids changed on account %d, %d channel(s) placed '
                  'again', aid, placed.channels)
 

@@ -30,6 +30,7 @@ from app.database import (Alert, Channel, ChannelEvent, EpgSource,  # noqa: E402
 from app.epg_sources import borrowable_sources, subscribe_to_source  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
+from tests.support.guide import pc  # noqa: E402
 from tests.test_epg_sources import BANNER, CFG, REAL, _Fixture, _schedule, _xmltv  # noqa: E402
 
 OTHER = ['Other News', 'Other Film', 'Other Sport']
@@ -52,10 +53,10 @@ class _TwoAccounts(_Fixture):
             + _schedule('ev.test', OTHER) + _schedule('wait.test', OTHER)), epg_days=3, cfg=CFG)
         self.beta = seed.make_account(name='Beta')
         self.bsrc = make_epg_source(self.beta)
-        self.gap = seed.make_channel(self.beta, name='Beta Gap', epg_channel_id='a1.test')
-        self.has = seed.make_channel(self.beta, name='Beta Has', epg_channel_id='shared.test')
-        self.ev = seed.make_channel(self.beta, name='Beta Event', epg_channel_id='ev.test')
-        self.wait = seed.make_channel(self.beta, name='Beta Wait', epg_channel_id='wait.test')
+        self.gap = seed.make_channel(self.beta, stream_id=101, name='Beta Gap', epg_channel_id='a1.test')
+        self.has = seed.make_channel(self.beta, stream_id=102, name='Beta Has', epg_channel_id='shared.test')
+        self.ev = seed.make_channel(self.beta, stream_id=103, name='Beta Event', epg_channel_id='ev.test')
+        self.wait = seed.make_channel(self.beta, stream_id=104, name='Beta Wait', epg_channel_id='wait.test')
         db.session.commit()
         import_source(self.bsrc, _xmltv(_schedule('shared.test', REAL)
                                         + _schedule('ev.test', BANNER)), epg_days=3, cfg=CFG)
@@ -285,13 +286,13 @@ class QueryPlanTests(_TwoAccounts):
                 continue
             checked += 1
             self.assertNotIn('ix_epg_entries_source', steps, statement)
-            self.assertIn('(channel_id=?)', steps, statement)
+            self.assertIn('(provider_channel_id=?)', steps, statement)
         self.assertTrue(checked, 'nothing reached epg_entries by channel')
 
     def test_the_copy_and_the_moves_reach_rows_by_channel(self):
         from app.epg_sources import demote
         self._assert_channel_index(lambda: self._subscribe())
-        self._assert_channel_index(lambda: demote([self.gap.id], self.src.id))
+        self._assert_channel_index(lambda: demote([pc(self.gap)], self.src.id))
 
     def test_stop_using_reaches_rows_by_channel(self):
         """dev/docs/BUGS.md 2026-10-26: stop_using_source()'s deletes named the source and

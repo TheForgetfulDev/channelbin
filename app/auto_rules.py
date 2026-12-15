@@ -37,6 +37,7 @@ from . import admission, db, sports_words
 from .database import (
     AutoRule, CANCEL_BEFORE_START, CANCEL_DURING_ANALYSIS, CANCEL_DURING_CAPTURE,
     CANCEL_DURING_CONVERSION, CANCEL_GROUP_CHANGE, Channel, ChannelGroup, EPGEntry,
+    ProviderChannel,
     REC_STATUS_ABORTED, REC_STATUS_FAILED, REC_STATUS_SCHEDULED, RECORDING_RULE_PROGRAM_MOVED,
     rule_status,
     RECORDING_RULE_GAME_CHANGED, RECORDING_RULE_RELEASED, RECORDING_RULE_RETRACKED,
@@ -49,10 +50,11 @@ from .database import (
     add_recording_event,
     detach_recording_references,
 )
-from .db_utils import retry_on_locked
+from .db_utils import chunked, retry_on_locked
 from .epg_sources import filling_source_ids, filling_sources, latest_listing_start
 from .fmt_utils import counted, iso_seconds_or_none
 from .program_titles import title_key
+from .provider_channels import lead_rows, of_rows
 
 log = logging.getLogger(__name__)
 
@@ -598,8 +600,8 @@ def _guide_reach() -> _Reach:
     whole guide - the latest single listing, because the question is how far a rule can
     schedule. Two index reads per source (epg_sources.latest_listing_start()). The pages'
     "guide reaches" asks where most channels end instead (epg_sources.source_reach())."""
-    winning = [sid for (sid,) in db.session.query(Channel.epg_source_id).filter(
-        Channel.epg_source_id.isnot(None)).distinct()]
+    winning = [sid for (sid,) in db.session.query(ProviderChannel.epg_source_id).filter(
+        ProviderChannel.epg_source_id.isnot(None)).distinct()]
     # And per source that continues one past its first source's end
     # (epg_sources.place_stretches()): a match is seen through its own channel's sources
     # (_reach_inputs()), so a short first source is short for every channel nothing continues.
@@ -669,11 +671,17 @@ def _reach_inputs(rule_ids):
         channel_ids.update(cids)
     channel_source = {}
     if channel_ids:
-        filled = filling_sources(sorted(channel_ids))
-        channel_source = {cid: [first] + filled.get(cid, [])
-                          for cid, first in db.session.query(
-                              Channel.id, Channel.epg_source_id).filter(
-                              Channel.id.in_(sorted(channel_ids)))}
+        # A guide is its provider channel's (dev/changelog/2039): each row answers with the
+        # sources of the channel it carries.
+        stream_of = of_rows(channel_ids)
+        streams = sorted(set(stream_of.values()))
+        filled = filling_sources(streams)
+        first_of = {}
+        for chunk in chunked(streams, 900):
+            first_of.update(db.session.query(ProviderChannel.id, ProviderChannel.epg_source_id)
+                            .filter(ProviderChannel.id.in_(chunk)))
+        channel_source = {cid: [first_of.get(pc_id)] + filled.get(pc_id, [])
+                          for cid, pc_id in stream_of.items()}
     return by_rule, member_channels, channel_source
 
 
@@ -1039,7 +1047,10 @@ def _search_rule(state, run, capped=True):
             page += 1
             result = search(replace(base, page=page), run.ctx, want_counts=False,
                             want_facets=False)
-            entries += [_EntrySnap.of(e) for e in result.rows]
+            # One read per page for the rows the showings are shown on (dev/changelog/2039).
+            shown_on = lead_rows({e.provider_channel_id for e in result.rows})
+            entries += [_EntrySnap.of(e, shown_on[e.provider_channel_id].id)
+                        for e in result.rows if e.provider_channel_id in shown_on]
             wins.update(result.airing_group_ids)
             if len(result.rows) < MAX_PAGE_SIZE:
                 break
@@ -1061,6 +1072,8 @@ def _search_rule(state, run, capped=True):
 @dataclass
 class _EntrySnap:
     id: int
+    #: The channel ROW the showing is shown on, its provider channel's lead carrier: what a
+    #: recording of it is scheduled on. The listing itself is the provider channel's.
     channel_id: int
     title: str
     sub_title: str
@@ -1068,8 +1081,8 @@ class _EntrySnap:
     stop: datetime
 
     @classmethod
-    def of(cls, e):
-        return cls(id=e.id, channel_id=e.channel_id, title=e.title or '',
+    def of(cls, e, channel_id):
+        return cls(id=e.id, channel_id=channel_id, title=e.title or '',
                    sub_title=e.sub_title or '', start=e.start_time, stop=e.stop_time)
 
 
@@ -2381,7 +2394,8 @@ def _listing_is(entry, showing) -> bool:
     """Does the listing row read now still hold the program this showing judged? An import
     that ran since the search (a sync never yields to a rule check) deletes and re-inserts a
     source's listings, and SQLite can hand a deleted id to a different program."""
-    return (entry is not None and entry.channel_id == showing.channel_id
+    return (entry is not None
+            and entry.provider_channel_id == of_rows([showing.channel_id]).get(showing.channel_id)
             and entry.start_time == showing.start
             and title_key(entry.title) == showing.title_key
             and title_key(entry.sub_title) == showing.episode_raw)
@@ -2882,7 +2896,7 @@ def _rendered_name(showing, profile, run):
     entry = db.session.get(EPGEntry, showing.entry_id)
     if not _listing_is(entry, showing):
         return None
-    ch = db.session.get(Channel, entry.channel_id)
+    ch = db.session.get(Channel, showing.channel_id)
     if ch is None:
         return None
     tags = {t.name: t for t in Tag.query.all()}

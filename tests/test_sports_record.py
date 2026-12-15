@@ -20,6 +20,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry, make_recording  # noqa: E402
 
+
+def _row_id(entry):
+    """The channel row a listing shows on: its provider channel's lead carrier."""
+    from app.provider_channels import lead_rows
+    return lead_rows([entry.provider_channel_id])[entry.provider_channel_id].id
+
 from app import db, sports_match, sports_times  # noqa: E402
 from app.database import (  # noqa: E402
     AutoRule, Recording, RecordingSports, SportsEvent, SportsFollow, SportsLeague, SportsMatch,
@@ -305,7 +311,7 @@ class PickReasonTests(Case):
             r = self.client.post('/recordings/new-json', data={
                 'name': 'PFL Football', 'url': 'http://example.test/live/1',
                 'start_time': local_input_value(entry.start_time), 'stop_time': local_input_value(entry.stop_time),
-                'channel_id': str(entry.channel_id), 'source_epg_id': str(entry.id),
+                'channel_id': str(_row_id(entry)), 'source_epg_id': str(entry.id),
                 'sports_event_id': str(rig.event_id), 'force': '1'})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         from app.database import RECORDING_CREATED, RecordingEvent
@@ -810,7 +816,7 @@ class GameTimesTests(Case):
             r = self.client.post('/recordings/new-json', data={
                 'name': 'PFL Football', 'url': 'http://example.test/live/1',
                 'start_time': local_input_value(entry.start_time), 'stop_time': local_input_value(entry.stop_time),
-                'channel_id': str(entry.channel_id), 'source_epg_id': str(entry.id),
+                'channel_id': str(_row_id(entry)), 'source_epg_id': str(entry.id),
                 'sports_event_id': str(event_id), 'force': '1'})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         db.session.expire_all()

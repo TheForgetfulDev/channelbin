@@ -139,9 +139,11 @@ class SuccessClosureRetryTests(unittest.TestCase):
         return statements, recomputes
 
     def _epg_counts(self, statements):
-        """The success mark's EPG count - a COUNT joining epg_entries to channels."""
+        """The success mark's EPG count - a COUNT of epg_entries over the provider channels
+        the account's rows carry (accounts.account_listing_count())."""
         return [s for s in statements
-                if 'count(' in s.lower() and 'epg_entries' in s.lower() and 'JOIN' in s]
+                if 'count(' in s.lower() and 'epg_entries' in s.lower()
+                and 'channels.account_id' in s]
 
     def test_the_epg_count_is_run_once_despite_the_retry(self):
         statements, _ = self._sync_with_one_lock_retry()
@@ -151,7 +153,10 @@ class SuccessClosureRetryTests(unittest.TestCase):
 
     def test_the_duplicate_recompute_runs_once_despite_the_retry(self):
         _, recomputes = self._sync_with_one_lock_retry()
-        self.assertEqual(len(recomputes), 1,
+        # Two in a sync: one before the guide imports, so a new row has its provider channel
+        # when its listings arrive (dev/changelog/2039), and the one at the end. A third
+        # would be the retried closure running it again.
+        self.assertEqual(len(recomputes), 2,
                          'the duplicate-URL recompute must not be inside the retried closure')
 
     def test_the_counts_are_still_correct_after_the_retry(self):

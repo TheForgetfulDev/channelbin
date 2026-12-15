@@ -1375,13 +1375,17 @@ def _preview_program(args):
         program = _custom_program(args)
     elif src == 'epg':
         from ..database import db, EPGEntry
+        from ..provider_channels import lead_rows
         entry = db.session.get(EPGEntry, args.get('epg_id', type=int) or 0)
-        if entry is not None and entry.channel is not None:
+        # The row a listing shows on is its provider channel's lead carrier.
+        shown = (lead_rows([entry.provider_channel_id]).get(entry.provider_channel_id)
+                 if entry is not None else None)
+        if shown is not None:
             program = {
                 'title': entry.title or '',
                 'sub_title': entry.sub_title or '',
                 'description': entry.description or '',
-                'channel_name': entry.channel.name,
+                'channel_name': shown.name,
                 'category': entry.category or '',
                 'start_time': entry.start_time,
                 'stop_time': entry.stop_time,

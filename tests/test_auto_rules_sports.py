@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.search import shown_on_id  # noqa: E402
 from app import admission, auto_rules, db, sports_data, sports_match, sports_times  # noqa: E402
 from app.alerts import AUTO_RULE_GAME_UNLISTED  # noqa: E402
 from app.database import (  # noqa: E402
@@ -1117,7 +1118,7 @@ class StartFilterTests(_Case):
         ctx = channel_search.SearchContext.build({})
         for extra in (f'f.acct={self.acc.id}', f'x.acct={self.acc.id}', f'f.acct={self.acc.id}&f.acct={other.id}'):
             state = auto_rules.parse_search(f'grain=airings&q=Acct&{extra}')
-            got = {r.channel_id for r in channel_search.search(
+            got = {shown_on_id(r) for r in channel_search.search(
                 state, ctx, want_counts=False, want_facets=False).rows}
             accounts = {mine_ch.id: self.acc.id, theirs.id: other.id}
             mine = {cid for cid, aid in accounts.items() if channel_search.account_passes(state, aid)}

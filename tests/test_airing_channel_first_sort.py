@@ -97,20 +97,20 @@ class ChannelFirstSortTests(_AiringTestCase):
     def test_a_listed_sort_reads_channels_first(self):
         for sort in ('category', 'channel', 'tvg'):
             with self.subTest(sort):
-                self.assertIn('+channels.id', self._statements(sort=sort))
+                self.assertIn('+channels.provider_channel_id', self._statements(sort=sort))
 
     def test_an_unlisted_sort_does_not(self):
         for sort in ('when', 'title', 'account', 'health', 'sid', 'url'):
             with self.subTest(sort):
-                self.assertNotIn('+channels.id', self._statements(sort=sort))
+                self.assertNotIn('+channels.provider_channel_id', self._statements(sort=sort))
 
     def test_a_typed_query_does_not(self):
         rebuild_search_indexes('test')
-        self.assertNotIn('+channels.id', self._statements(
+        self.assertNotIn('+channels.provider_channel_id', self._statements(
             sort='category', q='wembley', fields=('name', 'epg-title')))
 
     def test_a_tag_filter_does_not(self):
-        self.assertNotIn('+channels.id', self._statements(
+        self.assertNotIn('+channels.provider_channel_id', self._statements(
             sort='category', filters=(cs.DimensionFilter('tag', ('sports',), ()),)))
 
 
