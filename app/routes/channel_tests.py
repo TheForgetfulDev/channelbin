@@ -1419,7 +1419,8 @@ def remove_duplicate_channels(job_id):
                     db.session.delete(by_channel[cid])
                 left_the_group.append(cid)
                 if r.get('remove_from_guide') and ch and ch.in_guide:
-                    ch.in_guide = False
+                    from .. import channel_answers
+                    channel_answers.take_guide_row(ch)
                     guide_removed.append(cid)
         # Every channel that left the check's group, guide row or not: that membership can
         # be the last protection it had. After the deletes, since a recompute that runs

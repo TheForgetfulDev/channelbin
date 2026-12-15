@@ -1223,6 +1223,8 @@ class PlainChannelCopyPickTests(_FeedCase):
         self.ch = make_channel(self.account, name='HBO', in_guide=True)
         self.copy = make_channel(self.second, name='HBO')
         self.copy3 = make_channel(self.third, name='HBO')
+        # The channel shows as its lead carrier, the best-scored row: Acct's here.
+        self.ch.health_score = 90.0
         self.copy.health_score, self.copy3.health_score = 80.0, 60.0
         one_stream(self.ch, self.copy, self.copy3)
         db.session.commit()
@@ -1332,7 +1334,9 @@ class PlainChannelCopyPickTests(_FeedCase):
         keeps: the better-scored row on Second here (dev/changelog/2036)."""
         from app.database import (DYNAMIC_IN, OUTPUT_CATEGORY_MADE, OutputCategory, OutputDynamicMember,
                                   ProviderChannel)
-        self.ch.in_guide = False
+        from app import channel_answers
+        channel_answers.take_guide_row(self.ch)
+        self.ch.health_score = 10.0
         cat = OutputCategory(origin=OUTPUT_CATEGORY_MADE, name='Movies')
         db.session.add(cat)
         db.session.flush()
@@ -3152,6 +3156,8 @@ class HandMoveTests(_Relay):
         ch = self._clip_channel('HBO', clip='a.ts')
         copy = self._clip_channel('HBO', clip='b.ts', account=second)
         copy3 = self._clip_channel('HBO', clip='b.ts', account=third)
+        # The channel shows as its lead carrier, the best-scored row.
+        ch.health_score = 90.0
         copy.health_score, copy3.health_score = 80.0, 60.0
         ch.in_guide = True
         one_stream(ch, copy, copy3)
@@ -3177,8 +3183,9 @@ class HandMoveTests(_Relay):
         self.assertTrue(_wait(lambda: not feed.live_sessions(), 5))
         resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
-        self.assertEqual(self._session().channel_id, ch.id,
-                         'the channel itself still starts its own play while its account is free')
+        self.assertEqual(self._session().channel_id, copy.id,
+                         'the row marked bad no longer leads its stream, so the channel\'s '
+                         'next play starts on the best-scored row')
 
     def test_an_answer_for_every_copy_never_moves_to_a_copy(self):
         """An answer kept for every copy says the stream is not wanted (dev/changelog/1889), so the

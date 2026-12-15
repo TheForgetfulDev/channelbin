@@ -1,8 +1,9 @@
 """A person's answers about a channel, held once per provider channel.
 
-Notes, the default recording profile, pacing and the health check switch are answers about
-the stream, whichever account's row they were given on
-(dev/docs/DESIGN-provider-lineups.md 3.2, dev/changelog/2042). The manual health adjustment
+Notes, the default recording profile, pacing, the health check switch and the channel's own
+guide row (with its place in the guide) are answers about the stream, whichever account's row
+they were given on (dev/docs/DESIGN-provider-lineups.md 3.2, dev/changelog/2042,
+dev/changelog/2043). The manual health adjustment
 and the hide override are not among them: a person can give either for one account's copy
 alone, so they are answers about a carrier row.
 
@@ -23,7 +24,8 @@ and nowhere else:
   and its stream's score is replayed.
 
 **Where rows of one stream disagree** (`merge()`): the health check switch is on when it was
-on for any of them; for anything else the first value a person set wins, the fold's kept
+on for any of them, and the channel is its own guide row when any of them was, at the place
+of the first that was; for anything else the first value a person set wins, the fold's kept
 copy asked first, and in a merge the channel that stays before the rows that join it. Every such case is logged and put on the channel's timeline
 (`CHANNEL_ANSWERS_MERGED`) with each row's value, so nothing is overwritten in silence.
 """
@@ -33,7 +35,8 @@ import logging
 from sqlalchemy import and_, or_, select, update
 
 from . import db
-from .database import (CHANNEL_ANSWERS, CHANNEL_ANSWERS_MERGED, Account, Channel, ChannelEvent,
+from .database import (CHANNEL_ADDED_TO_GUIDE, CHANNEL_ANSWERS, CHANNEL_ANSWERS_MERGED,
+                       CHANNEL_REMOVED_FROM_GUIDE, Account, Channel, ChannelEvent,
                        ProviderChannel)
 from .db_utils import chunked, retry_on_locked
 
@@ -41,18 +44,22 @@ log = logging.getLogger(__name__)
 
 #: What each answer is on a channel nobody has said anything about.
 DEFAULTS = {'notes': None, 'default_profile_id': None, 'pace_realtime': None,
-            'test_enabled': True}
+            'test_enabled': True, 'in_guide': False, 'guide_sort_order': 0}
 
 #: What a person reads in the report for each answer.
 LABELS = {'notes': 'Notes', 'default_profile_id': 'Default recording profile',
-          'pace_realtime': 'Pacing', 'test_enabled': 'Health check switch'}
+          'pace_realtime': 'Pacing', 'test_enabled': 'Health check switch',
+          'in_guide': 'Its own TV Guide row', 'guide_sort_order': 'Its place in the TV Guide'}
+
+#: The answers that are on when they were on for any row of the stream.
+_ON_FOR_ANY = ('test_enabled', 'in_guide')
 
 def _normal(name, value):
     """A stored value as the type the answer has: SQLite hands a boolean back as 0/1 on a row
     read without the ORM, and an empty note is no note."""
     if value is None:
         return DEFAULTS[name]
-    if name in ('pace_realtime', 'test_enabled'):
+    if name in ('pace_realtime', 'test_enabled', 'in_guide'):
         return bool(value)
     if name == 'notes':
         return value if str(value).strip() else None
@@ -60,8 +67,13 @@ def _normal(name, value):
 
 
 def answers_of(row) -> dict:
-    """{answer: value} read off a Channel, a ProviderChannel or a result row."""
-    return {name: _normal(name, getattr(row, name)) for name in CHANNEL_ANSWERS}
+    """{answer: value} read off a Channel, a ProviderChannel or a result row. A place in the
+    guide is read only off a row that is in it: the column keeps its last value when a guide
+    row is taken away, and that leftover is nobody's answer."""
+    out = {name: _normal(name, getattr(row, name)) for name in CHANNEL_ANSWERS}
+    if not out['in_guide']:
+        out['guide_sort_order'] = DEFAULTS['guide_sort_order']
+    return out
 
 
 def carrier_rows(channel) -> list:
@@ -99,17 +111,55 @@ def store(channel, **values) -> list:
     return rows
 
 
+def give_guide_row(channel, position, detail=None) -> bool:
+    """Make `channel`'s channel its own guide row at `position` (the ordering space channels
+    and groups share), whichever account's row it was asked on. THE one spelling of the
+    write: the answer, the line on the channel's timeline, and the hide pass for every row
+    of the stream, since a guide row keeps a channel visible when something says hide it.
+    False, and nothing written, when it already is one. Does NOT commit."""
+    if channel.in_guide:
+        return False
+    rows = store(channel, in_guide=True, guide_sort_order=position)
+    db.session.add(ChannelEvent(
+        channel_id=channel.id, event_type=CHANNEL_ADDED_TO_GUIDE,
+        detail=detail or f'Added to guide at position {position}'))
+    from . import channel_hiding
+    channel_hiding.recompute([r.id for r in rows])
+    return True
+
+
+def take_guide_row(channel, detail=None) -> bool:
+    """Take the own guide row of `channel`'s channel away, on every account's row of it: the
+    inverse of give_guide_row(), with the same three parts. A guide row DEFERS a hide, so
+    losing it is what lets a deferred hide take effect. False when it has none. Does NOT
+    commit."""
+    if not channel.in_guide:
+        return False
+    was = channel.guide_sort_order
+    # The place goes with the row: a leftover position is nobody's answer.
+    rows = store(channel, in_guide=False, guide_sort_order=DEFAULTS['guide_sort_order'])
+    db.session.add(ChannelEvent(
+        channel_id=channel.id, event_type=CHANNEL_REMOVED_FROM_GUIDE,
+        detail=detail or f'Removed from guide (was position {was})'))
+    from . import channel_hiding
+    channel_hiding.recompute([r.id for r in rows])
+    return True
+
+
 def merge(candidates) -> tuple:
     """(answers, differing) for value dicts of one stream, the one to prefer first.
 
-    The health check switch is on when any candidate has it on. For anything else the first
+    The health check switch is on when any candidate has it on, and so is the channel's own
+    guide row, whose place is the first candidate's that is one. For anything else the first
     candidate holding a value a person set wins, so a value set on only one row is the
     channel's and the preferred row wins a real disagreement. `differing` names the answers
     the candidates did not all agree on."""
     out = dict(DEFAULTS)
     for name in CHANNEL_ANSWERS:
-        if name == 'test_enabled':
+        if name in _ON_FOR_ANY:
             out[name] = any(c[name] for c in candidates)
+        elif name == 'guide_sort_order':
+            out[name] = next((c[name] for c in candidates if c['in_guide']), DEFAULTS[name])
         else:
             out[name] = next((c[name] for c in candidates if c[name] != DEFAULTS[name]),
                              DEFAULTS[name])
@@ -121,13 +171,18 @@ def merge(candidates) -> tuple:
 def _set_expr(model):
     """A row of `model` holds an answer a person gave: anything but every default."""
     return or_(model.notes.isnot(None), model.default_profile_id.isnot(None),
-               model.pace_realtime.isnot(None), model.test_enabled.is_(False))
+               model.pace_realtime.isnot(None), model.test_enabled.is_(False),
+               model.in_guide.is_(True))  # guide-flag-read-ok: a row holding the answer "its own guide row", for the merge
 
 
 def _words(name, value, profiles) -> str:
     """One answer's value as a person reads it on the timeline."""
     if name == 'test_enabled':
         return 'on' if value else 'off'
+    if name == 'in_guide':
+        return 'yes' if value else 'no'
+    if name == 'guide_sort_order':
+        return f'position {value}' if value else 'none'
     if name == 'pace_realtime':
         return 'follows Settings' if value is None else ('on' if value else 'off')
     if name == 'default_profile_id':
@@ -226,16 +281,24 @@ def _adopt(pc_rows: dict, with_stored=frozenset(), only_if_set=None) -> int:
 
 def _copy_to_rows(pc_ids) -> int:
     """Make every carrier row of these provider channels hold its channel's answers. Returns
-    how many rows changed."""
+    how many rows changed.
+
+    A row whose guide flag moved is protected from hiding, or no longer is, so the hide pass
+    is asked about those rows here (channel_hiding.recompute(), which mutates and does not
+    commit, like this)."""
     pc = ProviderChannel
     differs = or_(*[getattr(Channel, n).is_distinct_from(getattr(pc, n))
                     for n in CHANNEL_ANSWERS])
     table = Channel.__table__
-    stale = []
+    stale, guide_moved = [], []
     for chunk in chunked(sorted(pc_ids), 900):
-        stale.extend(db.session.execute(
-            select(Channel.id).join(pc, pc.id == Channel.provider_channel_id)
-            .where(pc.id.in_(chunk), differs)).scalars())
+        for cid, moved in db.session.execute(
+                select(Channel.id, Channel.in_guide.is_distinct_from(pc.in_guide))
+                .join(pc, pc.id == Channel.provider_channel_id)
+                .where(pc.id.in_(chunk), differs)):
+            stale.append(cid)
+            if moved:
+                guide_moved.append(cid)
     values = {n: select(getattr(pc, n)).where(pc.id == table.c.provider_channel_id)
               .scalar_subquery() for n in CHANNEL_ANSWERS}
     # updated_at is kept: this is the channel's answer arriving, not a change to the row.
@@ -250,6 +313,9 @@ def _copy_to_rows(pc_ids) -> int:
         for obj in list(db.session.identity_map.values()):
             if isinstance(obj, Channel) and obj.id in written:
                 db.session.expire(obj, list(CHANNEL_ANSWERS))
+    if guide_moved:
+        from . import channel_hiding
+        channel_hiding.recompute(guide_moved)
     return len(stale)
 
 
@@ -264,7 +330,10 @@ def fold_changed(stats: dict) -> int:
       defaults included: a switch that was on for the rows that joined stays on.
     * A row that named no channel yet (a sync inserted it a moment ago) and already holds
       an answer brings it to the channel it joins.
-    * Every other row that came to carry a channel takes that channel's answers."""
+    * Every other row that came to carry a channel takes that channel's answers.
+
+    A channel left with no row at all stops being its own guide row in the fold's own
+    write (provider_channels._write_facts())."""
     moved = stats.get('moved_rows') or {}
     if not moved or not _ready():
         return 0
@@ -284,21 +353,24 @@ def fold_changed(stats: dict) -> int:
 
 
 def _ready() -> bool:
-    """Whether the upgrade's backfill has run. While it has not, every answer is still only
+    """Whether the upgrade's backfills have run. While one has not, an answer is still only
     on the rows, and copying a provider channel's empty columns over them would lose it."""
-    from .migrations import _BF_CHANNEL_ANSWERS, obligation_pending
-    return not obligation_pending(_BF_CHANNEL_ANSWERS)
+    from .migrations import _BF_CHANNEL_ANSWERS, _BF_GUIDE_ROWS, obligation_pending
+    return not (obligation_pending(_BF_CHANNEL_ANSWERS) or obligation_pending(_BF_GUIDE_ROWS))
 
 
 def backfill(cfg) -> None:
-    """Discharge migration 181's obligation: every provider channel takes the answers its
-    carrier rows hold and its stream's score. Run from create_app() after the fold's own
-    backfill. Gated on the ledger; every part derives its answer from the rows and the stored
-    observations, so a run that stopped partway is repeated from the top."""
+    """Discharge migration 181's obligation and migration 182's: every provider channel
+    takes the answers its carrier rows hold (182 added its own guide row to them) and, for
+    181, its stream's score. Run from create_app() after the fold's own backfill. Gated on
+    the ledger; every part derives its answer from the rows and the stored observations, so
+    a run that stopped partway, or the answers read a second time for 182 on a database
+    that had already discharged 181, is repeated from the top with the same result."""
     from sqlalchemy import text
-    from .migrations import (_BF_CHANNEL_ANSWERS, _utc_stamp, finish_obligation,
-                             obligation_pending)
-    if not obligation_pending(_BF_CHANNEL_ANSWERS):
+    from .migrations import (_BF_CHANNEL_ANSWERS, _BF_GUIDE_ROWS, _utc_stamp,
+                             finish_obligation, obligation_pending)
+    scores_owed = obligation_pending(_BF_CHANNEL_ANSWERS)
+    if not scores_owed and not obligation_pending(_BF_GUIDE_ROWS):
         return
     # "Started" is recorded before the first write, so a run that stopped partway is named
     # when it is repeated and never inferred from what it left behind (dev/changelog/686).
@@ -320,6 +392,16 @@ def backfill(cfg) -> None:
 
     @retry_on_locked()
     def _answers_and_commit():
+        # A row that is not a guide row keeps no place in the guide: the column used to
+        # hold its last one after a removal, which would read as a copy that differs from
+        # its channel's. updated_at is kept, as in _copy_to_rows().
+        table = Channel.__table__
+        db.session.execute(
+            update(table).where(table.c.in_guide.is_(False),  # guide-flag-read-ok: rows with no guide row of their own, whose leftover place is cleared
+                                or_(table.c.guide_sort_order.is_(None),
+                                    table.c.guide_sort_order != 0))
+            .values(guide_sort_order=0, updated_at=table.c.updated_at),
+            execution_options={'synchronize_session': False})
         named = {}
         for cid, pc_id in db.session.execute(
                 select(Channel.id, Channel.provider_channel_id)
@@ -332,16 +414,25 @@ def backfill(cfg) -> None:
                 named[pc_id].append(cid)
         reported = _adopt(named)
         _copy_to_rows(named)
+        # The fold no longer ranks a guide row above its stream's other rows
+        # (dev/changelog/2043), so the copy kept is re-decided for the guide's channels.
+        from . import duplicate_streams
+        guide_rows = db.session.execute(
+            select(Channel.id).where(Channel.in_guide.is_(True))).scalars().all()  # guide-flag-read-ok: the rows whose stream's kept copy the removed guide rung may have decided
+        duplicate_streams.rerank(guide_rows, cfg)
         db.session.commit()
         return len(named), reported
 
     channels, reported = _answers_and_commit()
-    from .health_recompute import backfill_stream_scores
-    scored = backfill_stream_scores(cfg)
+    scored = 0
+    if scores_owed:
+        from .health_recompute import backfill_stream_scores
+        scored = backfill_stream_scores(cfg)
 
     @retry_on_locked()
     def _finish_and_commit():
         finish_obligation(_BF_CHANNEL_ANSWERS)
+        finish_obligation(_BF_GUIDE_ROWS)
         finish_obligation(attempt)
         db.session.commit()
 

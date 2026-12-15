@@ -5,10 +5,10 @@ from flask import Blueprint, render_template, request, redirect, url_for, jsonif
 from sqlalchemy.orm import selectinload
 
 from .. import db
-from ..database import (Account, Channel, ChannelEvent, ChannelGroup, EPGEntry, EpgSource,
+from ..database import (Account, Channel, ChannelGroup, EPGEntry, EpgSource,
                         OnDemandTestJob, Recording, RecordingProfile, Tag, SavedSearch,
                         UserPref,
-                        CHANNEL_ADDED_TO_GUIDE, CHANNEL_REMOVED_FROM_GUIDE,
+                        
                         REC_STATUS_ABORTED, REC_STATUS_FAILED)
 from ..accounts import (normalize_url, render_filename_template, split_sports_name,
                         duplicates_within, lifecycle_states_for_channels,
@@ -25,7 +25,7 @@ from ..channel_groups import (effective_score, rank_members, member_channels,
 from ..epg_sources import (Listing, listing_agreement, keys_read, case_sensitive_matching,
                            placeholder_names,
                            AGREE_DOUBLED, AGREE_PAST, AGREE_REFERENCE, COMPARE_VERDICTS)
-from .. import channel_hiding
+from .. import channel_answers, channel_hiding
 from ..channel_search import mark_labels
 from ..channel_successors import guide_rows_view
 from ..fmt_utils import iso_seconds_or_none
@@ -588,29 +588,20 @@ def give_own_guide_row(channel):
     form (routes/channels.py::toggle_channel) and the example channels (app/examples.py) -
     so none of them can leave out the event or the hiding recompute."""
     # Channels and groups share one guide ordering space - the next slot must
-    # clear both, or a channel lands on a group's sort position.
-    channel.guide_sort_order = _next_guide_sort_order()
-    channel.in_guide = True
-    # Gaining a guide row used to leave no trace on the channel's own timeline from the
-    # search page, so the two ways of doing one thing disagreed about whether it happened
-    # (dev/changelog/792).
-    db.session.add(ChannelEvent(
-        channel_id=channel.id, event_type=CHANNEL_ADDED_TO_GUIDE,
-        detail=f'Added to guide at position {channel.guide_sort_order}',
-    ))
-    # A guide row keeps a channel visible even when something says hide it, so gaining
-    # one has to rewrite the answer - otherwise a hidden channel added to the guide
-    # stays out of every picker that put it there.
-    channel_hiding.recompute([channel.id])
+    # clear both, or a channel lands on a group's sort position. The row is the provider
+    # channel's, so every account's row of the stream gains it (dev/changelog/2043).
+    channel_answers.give_guide_row(channel, _next_guide_sort_order())
 
 
 @guide_bp.route('/api/guide/channels/<int:channel_id>/add', methods=['POST'])
 @retry_on_locked()
 def add_channel_to_guide(channel_id):
     """Give THIS channel its own guide row, which is what the button says and now all it
-    does. Group membership is irrelevant here: it used to redirect the write onto the
-    member's group, so the guide gained a row nobody asked for while the channel the user
-    clicked gained nothing (dev/changelog/751). A group's own row is added from the group."""
+    does. The row is its provider channel's: asked on one account's row of a stream that
+    already has it, this changes nothing and answers that the channel is in the guide.
+    Group membership is irrelevant here: it used to redirect the write onto the member's
+    group, so the guide gained a row nobody asked for while the channel the user clicked
+    gained nothing (dev/changelog/751). A group's own row is added from the group."""
     channel = db.session.get(Channel, channel_id)
     if channel is None:
         return jsonify({'error': 'Channel not found'}), 404
@@ -669,20 +660,10 @@ def remove_channels_from_guide():
     for ch in Channel.query.filter(Channel.id.in_(ids)).all():
         # Already out of the guide is a no-op, not an error: the client's button is an
         # offer, never the gate, and a stale row payload must not be able to fail a
-        # request the database says is already satisfied.
-        if not ch.in_guide:
-            continue
-        db.session.add(ChannelEvent(
-            channel_id=ch.id, event_type=CHANNEL_REMOVED_FROM_GUIDE,
-            detail=f'Removed from guide (was position {ch.guide_sort_order})',
-        ))
-        ch.in_guide = False
-        removed.append(ch.id)
-    # A guide row DEFERS a hide rather than refusing it, so losing the row is what finally
-    # lets a deferred hide take effect. Batched over the whole request rather than called
-    # per channel - the helper takes a list and its pass is a single UPDATE.
-    if removed:
-        channel_hiding.recompute(removed)
+        # request the database says is already satisfied. Two named rows of one stream
+        # are one guide row, and the second finds it gone.
+        if channel_answers.take_guide_row(ch):
+            removed.append(ch.id)
     db.session.commit()
     return jsonify({'success': True, 'removed': removed})
 
@@ -744,14 +725,15 @@ def _remove_from_guide(removals, transfer, cfg, results, removed, transferred, t
                 transferred.append(cid)
                 did_transfer = True
         if not did_transfer:
-            ch.in_guide = False
+            channel_answers.take_guide_row(ch)
             removed.append(cid)
     # Both halves change protection: a removal drops a guide row, and a transfer moves one
     # (plus its group memberships) from one channel to another. Every channel named in the
     # request is recomputed rather than only the removed ones, so the keeper is covered too.
-    channel_hiding.recompute([r.get('channel_id') for r in removals if r.get('channel_id')]
-                             + [r.get('keep_channel_id') for r in removals
-                                if r.get('keep_channel_id')])
+    from ..provider_channels import with_other_carriers
+    channel_hiding.recompute(with_other_carriers(
+        [r.get('channel_id') for r in removals if r.get('channel_id')]
+        + [r.get('keep_channel_id') for r in removals if r.get('keep_channel_id')]))
 
 
 @guide_bp.route('/api/guide/epg')

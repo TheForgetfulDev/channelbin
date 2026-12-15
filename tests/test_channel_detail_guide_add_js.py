@@ -46,9 +46,10 @@ def _observe():
         b = seed.make_channel(acc_b, stream_id=202, name='TSN 2')
         other = seed.make_channel(acc_a, stream_id=303, name='TSN 2')
         a.stream_url = 'http://a.example.test/live/u/p/101'
-        b.stream_url = 'http://b.example.test/live/v/q/202'
+        # A different provider channel on the guide row's exact address: the one clash left
+        # now that a guide row is its provider channel's on every account (dev/changelog/2043).
+        b.stream_url = a.stream_url
         other.stream_url = 'http://a.example.test/live/u/p/303'
-        seed.one_stream(a, b)
         db.session.commit()
         client = t.app.test_client()
         for name, ch in (('conflict', b), ('clean', other)):

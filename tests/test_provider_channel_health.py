@@ -155,7 +155,8 @@ class StoreTests(_Case):
 
     #: Assignments to a column of the same name on another model, by file and receiver.
     _OTHER_MODELS = {
-        ('channel_groups.py', 'group'),         # ChannelGroup.default_profile_id
+        ('channel_groups.py', 'group'),         # ChannelGroup.default_profile_id, .in_guide
+        ('channel_groups.py', 'g'),             # ChannelGroup.in_guide, .guide_sort_order
         ('output_feed.py', 'session'),          # RelaySession.pace_realtime
     }
 
@@ -461,8 +462,8 @@ class BackfillTests(_Case):
             migrations._register_backfill = real
         self.assertEqual(seen[0], (migrations._BF_CHANNEL_ANSWERS, False))
         cols = {r[1] for r in cur.execute('PRAGMA table_info(provider_channels)').fetchall()}
-        for name in CHANNEL_ANSWERS + ('health_score', 'health_score_sample_count',
-                                       'health_score_updated_at'):
+        for name in ('notes', 'default_profile_id', 'pace_realtime', 'test_enabled',
+                     'health_score', 'health_score_sample_count', 'health_score_updated_at'):
             self.assertIn(name, cols)
         self.assertTrue(migrations._backfill_pending(cur, migrations._BF_CHANNEL_ANSWERS))
         conn.close()

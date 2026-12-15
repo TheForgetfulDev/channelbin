@@ -14,7 +14,7 @@ from ..database import (
     Account, Channel, ChannelGroup, ChannelGroupMember, EPGEntry, Recording,
     ChannelTest, ChannelEvent, ChannelHealthExclusion, OnDemandTestJob, Tag,
     RecordingProfile, HealthCheckProfile, SportsMatch, detach_channel_references,
-    CHANNEL_REMOVED_FROM_GUIDE,
+    
     CHANNEL_NEEDING_STATUSES, REC_STATUS_SCHEDULED,
 )
 from ..accounts import (
@@ -95,26 +95,49 @@ channels_bp = Blueprint('channels', __name__)
 
 
 def _guide_conflicts(channel):
-    """Other channels already in the guide that are the same stream as this one: the same
-    URL, or the same provider stream on another account (duplicate_streams.stream_sets()'
-    rule; dev/docs/DESIGN-provider-streams.md section 10). One query."""
-    same = []
-    if duplicate_streams.url_key(channel.stream_url) is not None:
-        same.append(Channel.stream_url == channel.stream_url)
-    if channel.provider_channel_id is not None:
-        same.append(Channel.provider_channel_id == channel.provider_channel_id)
-    if not same:
+    """Other channels already in the guide that play the same address as this one while
+    being a different provider channel: the one way two guide rows can still be one stream,
+    since a guide row is its provider channel's and every account's row of a stream shares it
+    (dev/changelog/2043). Any account's row of a guide channel may be the one on that
+    address, so every row holding the guide row is asked, and each channel is named once, by
+    the row that plays the address. One query."""
+    if duplicate_streams.url_key(channel.stream_url) is None:
         return []
-    return (
-        Channel.query
-        .filter(
-            db.or_(*same),
-            Channel.id != channel.id,
-            Channel.in_guide == True,  # guide-flag-read-ok: two OWN ROWS for one stream is the conflict
-        )
-        .order_by(Channel.id.asc())
-        .all()
-    )
+    query = Channel.query.filter(
+        Channel.stream_url == channel.stream_url, Channel.id != channel.id,
+        Channel.in_guide.is_(True))  # guide-flag-read-ok: any account's row of a channel that is its own guide row
+    if channel.provider_channel_id is not None:
+        query = query.filter(db.or_(Channel.provider_channel_id.is_(None),
+                                    Channel.provider_channel_id != channel.provider_channel_id))
+    return _one_per_channel(query.order_by(Channel.is_duplicate_loser.asc(), Channel.id.asc()).all())
+
+
+def _one_per_channel(rows) -> list:
+    """`rows` with one row kept per provider channel, the first given; a row the fold has
+    not reached yet stands for itself. In id order."""
+    seen, out = set(), []
+    for row in rows:
+        key = row.provider_channel_id if row.provider_channel_id is not None else ('row', row.id)
+        if key not in seen:
+            seen.add(key)
+            out.append(row)
+    return sorted(out, key=lambda r: r.id)
+
+
+def _guide_duplicate_groups() -> list:
+    """What Review Duplicates resolves: guide channels that play one address while being
+    different provider channels, each group one row per channel (its lead carrier when that
+    row is among them). Every row holding a guide row is read, since the address two
+    channels share may be on a row that is not either one's lead; rows of ONE provider
+    channel are one guide row and never a group by themselves. One query."""
+    rows = (Channel.query.filter(Channel.in_guide.is_(True))  # guide-flag-read-ok: every account's row of a channel that is its own guide row
+            .order_by(Channel.is_duplicate_loser.asc(), Channel.id.asc()).all())
+    groups = []
+    for group in duplicate_groups_within(rows):
+        kept = _one_per_channel(sorted(group, key=lambda r: (bool(r.is_duplicate_loser), r.id)))
+        if len(kept) > 1:
+            groups.append(kept)
+    return groups
 
 
 def _conflict_names(conflicts) -> str:
@@ -519,8 +542,9 @@ def _channel_search_page_context():
     # Review Duplicates is guide-scoped by design - it resolves channels already in the
     # guide that are one stream, which is a different question from the account-global
     # DUP badge a row carries. in_guide is true on a handful of rows, so this is cheap.
-    guide_channels = Channel.query.filter_by(in_guide=True).all()  # guide-flag-read-ok: own-row duplicates, per the comment above
-    dup_groups = _serialize_dup_groups(duplicate_groups_within(guide_channels), cfg)
+    # Two accounts' rows of one provider channel are one guide row and nothing to resolve
+    # (dev/changelog/2043).
+    dup_groups = _serialize_dup_groups(_guide_duplicate_groups(), cfg)
 
     health_check_profiles = HealthCheckProfile.query.order_by(HealthCheckProfile.name).all()
     check_profiles = health_check_profile_payload(
@@ -1338,16 +1362,9 @@ def toggle_channel(channel_id):
     # is free to hold one alongside its group's (dev/changelog/751). The route used to
     # refuse outright for any member and flash "add the group on the Groups tab instead".
     if channel.in_guide:
-        db.session.add(ChannelEvent(
-            channel_id=channel.id, event_type=CHANNEL_REMOVED_FROM_GUIDE,
-            detail=f'Removed from guide (was position {channel.guide_sort_order})',
-        ))
-        channel.in_guide = False
+        # The row is the provider channel's: it goes from every account's row of the stream.
+        channel_answers.take_guide_row(channel)
         flash(f'"{channel.name}" removed from guide.', 'success')
-        # A guide row DEFERS a hide rather than refusing it, so losing the row is what
-        # finally lets a deferred hide take effect. Same call in both directions - gaining
-        # a row is what makes a hidden channel visible again.
-        channel_hiding.recompute([channel.id])
         db.session.commit()
         return redirect(next_url)
 
