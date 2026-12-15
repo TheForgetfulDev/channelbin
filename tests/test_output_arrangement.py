@@ -74,10 +74,10 @@ class SameOutputAsBeforeTests(_ArrangeCase):
         got = [(s['num'], s['name'], s['stream_id'], s['category_id'], s['category_ids'])
                for s in self.streams()]
         self.assertEqual(got, [
-            (1, 'Alpha', feed.feed_id_for_channel(self.a.id), str(ids['News']), [ids['News']]),
-            (2, 'Bravo', feed.feed_id_for_channel(self.b.id), str(ids['News']), [ids['News']]),
-            (3, 'Charlie', feed.feed_id_for_channel(self.c.id), str(ids['Sports']), [ids['Sports']]),
-            (4, 'Delta', feed.feed_id_for_channel(self.d.id), str(ids[feed.UNCATEGORIZED]),
+            (1, 'Alpha', feed.feed_id_of(self.a), str(ids['News']), [ids['News']]),
+            (2, 'Bravo', feed.feed_id_of(self.b), str(ids['News']), [ids['News']]),
+            (3, 'Charlie', feed.feed_id_of(self.c), str(ids['Sports']), [ids['Sports']]),
+            (4, 'Delta', feed.feed_id_of(self.d), str(ids[feed.UNCATEGORIZED]),
              [ids[feed.UNCATEGORIZED]]),
         ])
 
@@ -108,7 +108,7 @@ class SameOutputAsBeforeTests(_ArrangeCase):
         names = [(s['num'], s['name']) for s in self.streams()]
         self.assertEqual(names, [(1, 'Alpha'), (2, 'Bravo'), (3, 'Echo'), (4, 'Charlie'), (5, 'Delta')])
         self.assertIsNotNone(OutputItem.query.filter_by(
-            item_kind=OUTPUT_ITEM_FEED, item_id=feed.feed_id_for_channel(echo.id)).one_or_none())
+            item_kind=OUTPUT_ITEM_FEED, item_id=feed.feed_id_of(echo)).one_or_none())
 
 
 class FixedIdTests(_ArrangeCase):
@@ -123,7 +123,7 @@ class FixedIdTests(_ArrangeCase):
         """A category's id was its place in one answer, so a login without the News channel was
         told Sports was category 1. A player that hid it by id hid something else."""
         add_login('kid', 'kid-pass', name='Kid',
-                  lineup=json.dumps([feed.feed_id_for_channel(self.sport.id)]))
+                  lineup=json.dumps([feed.feed_id_of(self.sport)]))
         feed.forget_answers()
         everyone = {c['category_name']: c['category_id'] for c in self.categories()}
         kid = {c['category_name']: c['category_id'] for c in self.categories(username='kid', password='kid-pass')}
@@ -164,7 +164,7 @@ class AGetNeverWritesTests(_ArrangeCase):
         rows_before = (OutputCategory.query.count(), OutputItem.query.count())
         with self.assertLogs('app.output_arrangement', level='WARNING') as logs:
             got = self.streams()
-        self.assertIn(f'Zulu ({feed.feed_id_for_channel(later.id)})', logs.output[0])
+        self.assertIn(f'Zulu ({feed.feed_id_of(later)})', logs.output[0])
         self.assertIn('a write path missed', logs.output[0])
         db.session.remove()
         self.assertEqual((OutputCategory.query.count(), OutputItem.query.count()), rows_before)
@@ -284,7 +284,7 @@ class TeardownTests(_ArrangeCase):
         from app.database import Channel, detach_channel_references
         keep = self.channel('Alpha', 'News', 1)
         gone = self.channel('Bravo', 'News', 2)
-        fid, keep_fid = feed.feed_id_for_channel(gone.id), feed.feed_id_for_channel(keep.id)
+        fid, keep_fid = feed.feed_id_of(gone), feed.feed_id_of(keep)
         only = add_login('only', 'only-pass', lineup=json.dumps([keep_fid, fid]))
         except_ = add_login('except', 'except-pass', lineup_except=json.dumps([fid]))
         output_arrangement.reconcile()
@@ -370,7 +370,7 @@ class CarryTests(_ArrangeCase):
         new = make_channel(self.account, name='Bravo again', category_name='Other')
         db.session.commit()
         output_arrangement.reconcile()
-        place = OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(old.id)).one().id
+        place = OutputItem.query.filter_by(item_id=feed.feed_id_of(old)).one().id
         channel_successors.replace(db.session.get(Channel, old.id), db.session.get(Channel, new.id),
                                    channel_successors.DEDUP_PIECES, channel_successors.SURFACE_DEDUP, cfg={})
         db.session.commit()
@@ -379,8 +379,8 @@ class CarryTests(_ArrangeCase):
         got = [(s['num'], s['name'], s['category_id']) for s in self.streams()]
         news = str(OutputCategory.query.filter_by(source_name='News').one().id)
         self.assertEqual(got[:2], [(1, 'Alpha', news), (2, 'Bravo again', news)])
-        self.assertIsNone(OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(old.id)).first())
-        self.assertEqual(OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(new.id)).one().id, place)
+        self.assertIsNone(OutputItem.query.filter_by(item_id=feed.feed_id_of(old)).first())
+        self.assertEqual(OutputItem.query.filter_by(item_id=feed.feed_id_of(new)).one().id, place)
         self.assertIsNotNone(first)
 
 
@@ -433,7 +433,7 @@ class BackfillTests(_ArrangeCase):
         output_arrangement.backfill(None)
         self.assertEqual(OutputCategory.query.count(), 2, 'a finished backfill does not run again')
         output_arrangement.reconcile()
-        self.assertIsNotNone(OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(later.id)).one_or_none(),
+        self.assertIsNotNone(OutputItem.query.filter_by(item_id=feed.feed_id_of(later)).one_or_none(),
                              'what came after the backfill is placed by reconcile()')
         self.assertEqual(OutputCategory.query.filter_by(source_name='Movies').one().item_sort,
                          OUTPUT_SORT_PROVIDER, 'a category that arrives later is a new one')

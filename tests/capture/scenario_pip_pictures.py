@@ -88,7 +88,7 @@ class PipPicturesScenario(CaptureCase):
 
     def simple(self):
         big, small = self.guide(self.channel('cove-tv', 0)), self.guide(self.channel('reed-tv', 0))
-        row_id = self.make({'kind': PIP_SOURCE_CHANNEL, 'ref': big.id}, {'kind': PIP_SOURCE_CHANNEL, 'ref': small.id})
+        row_id = self.make({'kind': PIP_SOURCE_CHANNEL, 'ref': big.provider_channel_id}, {'kind': PIP_SOURCE_CHANNEL, 'ref': small.provider_channel_id})
         return big, small, row_id
 
     def assertBigNeverStopped(self, tv, play, since, combiner=None):
@@ -164,7 +164,7 @@ class PipPicturesScenario(CaptureCase):
         row.in_guide = True
         db.session.commit()
         row_id = self.make({'kind': PIP_SOURCE_GROUP, 'ref': group.id},
-                           {'kind': PIP_SOURCE_CHANNEL, 'ref': small_ch.id})
+                           {'kind': PIP_SOURCE_CHANNEL, 'ref': small_ch.provider_channel_id})
         tv, play, big, small = self.tune_in(row_id)
         self.assertEqual((big.session.channel_id, small.session.channel_id), (first.id, small_ch.id))
         since = time.monotonic()

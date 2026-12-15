@@ -62,7 +62,7 @@ class _SortCase(unittest.TestCase):
         group = make_group('Movies', members=[one, two])
         group.in_guide, group.guide_sort_order = True, 9
         db.session.commit()
-        self.fid = {name: feed.feed_id_for_channel(ch.id) for name, ch in rows.items()}
+        self.fid = {name: feed.feed_id_of(ch) for name, ch in rows.items()}
         self.fid['Movies'] = feed.feed_id_for_group(group.id)
         output_arrangement.reconcile()
         feed.forget_answers()
@@ -145,13 +145,13 @@ class ItemSortTests(_SortCase):
         news = self.cat('News').id
         self.ok(f'/categories/{news}/sort', sort='manual')
         self.assertEqual(self.names()[:3], ['Bravo', 'Charlie', 'Alpha'])
-        db.session.get(Channel, feed.decode_feed_id(self.fid['Charlie'])[1]).provider_position = 0
+        feed.guide_row_of(feed.decode_feed_id(self.fid['Charlie'])[1]).provider_position = 0
         db.session.commit()
         self.assertEqual(self.names()[:3], ['Bravo', 'Charlie', 'Alpha'], 'Manual reads positions only')
 
     def test_a_channel_moved_into_a_sorted_category_goes_where_the_sort_puts_it(self):
         news = self.cat('News').id
-        db.session.get(Channel, feed.decode_feed_id(self.fid['Delta'])[1]).provider_position = 2
+        feed.guide_row_of(feed.decode_feed_id(self.fid['Delta'])[1]).provider_position = 2
         db.session.commit()
         answer = self.ok(f'/items/{self.item("Delta").id}/move', category=news, place='bottom')
         self.assertEqual((answer['sorted'], answer['manual']), (True, False))
@@ -262,7 +262,8 @@ class HiddenCategoryTests(_SortCase):
         self.assertEqual(self.numbered(), [(1, 'Delta'), (2, 'Movies')])
         self.assertEqual(self.categories(), ['Sport', 'Films'])
         db.session.remove()
-        self.assertTrue(all(c.on_output for c in Channel.query.filter_by(category_name='News')),
+        self.assertTrue(all(feed.channel_on_output(c.provider_channel_id)
+                            for c in Channel.query.filter_by(category_name='News')),
                         "hiding a category never writes its channels' switches")
         self.ok(f'/categories/{self.cat("News").id}/hidden', hidden=False)
         self.assertEqual(self.numbered(), before)

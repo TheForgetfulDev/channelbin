@@ -219,7 +219,7 @@ def _observe():
         ch = seed.make_channel(db.session.get(Account, zulu_id), name='Feed ch', in_guide=True)
         db.session.commit()
         play = feed.RelaySession(
-            id='play1', feed_id=feed.feed_id_for_channel(ch.id), label='channel (Feed ch)',
+            id='play1', feed_id=feed.feed_id_of(ch), label='channel (Feed ch)',
             client='10.0.0.9', group_id=None, channel_id=ch.id, channel_name='Feed ch',
             account_id=zulu_id, ring=feed.Ring(1024, 0), started_mono=time.monotonic() - 90)
         with feed._lock:

@@ -189,8 +189,8 @@ class SavedWhileWatchedTests(_Engine):
         other = self.plain_channel('Other one')
         combiner = s.proc
         pip.change(self.row.id, pip.clean({
-            'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.big.id),
-            'inset': src(PIP_SOURCE_CHANNEL, other.id), 'layout': 'corner', 'corner': 'br', 'size': 's',
+            'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id),
+            'inset': src(PIP_SOURCE_CHANNEL, other.provider_channel_id), 'layout': 'corner', 'corner': 'br', 'size': 's',
             'swapped_copy': True}))
         self.assertEqual(feed.refresh_pip(self.row.id), (0, 0, 1))
         self.assertTrue(wait_for(lambda: small.live and small.session.channel_id == other.id, 15), small.pane)
@@ -204,8 +204,8 @@ class SavedWhileWatchedTests(_Engine):
         _resp, s = self.combined()
         first = s.proc
         pip.change(self.row.id, pip.clean({
-            'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.big.id),
-            'inset': src(PIP_SOURCE_CHANNEL, self.small.id), 'layout': 'side', 'swapped_copy': True}))
+            'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id),
+            'inset': src(PIP_SOURCE_CHANNEL, self.small.provider_channel_id), 'layout': 'side', 'swapped_copy': True}))
         self.assertEqual(feed.refresh_pip(self.row.id), (0, 0, 1))
         self.assertTrue(wait_for(lambda: s.proc is not None and s.proc is not first
                                  and s.state == feed.STATE_STREAMING, 20), s)
@@ -239,8 +239,8 @@ class SavedDuringTuneInTests(_Engine):
 
     def test_a_swap_saved_during_the_tune_in_puts_the_pictures_in_the_swapped_windows(self):
         done = self._save_during_asks({
-            'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.small.id),
-            'inset': src(PIP_SOURCE_CHANNEL, self.big.id), 'layout': 'corner', 'corner': 'br', 'size': 's',
+            'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.small.provider_channel_id),
+            'inset': src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id), 'layout': 'corner', 'corner': 'br', 'size': 's',
             'swapped_copy': True})
         _resp, s = self.combined()
         self.assertTrue(done, 'the save ran inside the tune-in')
@@ -250,8 +250,8 @@ class SavedDuringTuneInTests(_Engine):
     def test_a_layout_saved_during_the_tune_in_is_the_first_combiners(self):
         from app.proc_utils import pip_geometry
         done = self._save_during_asks({
-            'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.big.id),
-            'inset': src(PIP_SOURCE_CHANNEL, self.small.id), 'layout': 'side', 'swapped_copy': True})
+            'name': 'PiP 1', 'main': src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id),
+            'inset': src(PIP_SOURCE_CHANNEL, self.small.provider_channel_id), 'layout': 'side', 'swapped_copy': True})
         _resp, s = self.combined()
         self.assertTrue(done, 'the save ran inside the tune-in')
         self.assertEqual(s.combined.geometry, pip_geometry('side'))
@@ -266,7 +266,7 @@ class DeletedSourceTests(_Engine):
         _resp, s = self.combined()
         big, small = self.pictures()
         kept, gone = big.session, small.session
-        rows = pip.detach_refs(PIP_SOURCE_CHANNEL, [self.small.id])
+        rows = pip.detach_refs(PIP_SOURCE_CHANNEL, [self.small.provider_channel_id])
         db.session.commit()
         pip.refresh_detached(rows, 'channel')
         self.assertTrue(wait_for(lambda: not gone.live and small.pane.state == pip.PANE_GONE, 15), small.pane)
@@ -543,7 +543,7 @@ class SharedPicturesTests(_Engine):
         self.assertTrue(wait_for(lambda: not s.live, 10))
         self.assertTrue(held.live)
         # A plain play of the big picture's own channel needs the one connection its account has.
-        self.read(self.play(feed.feed_id_for_channel(self.big.id)))
+        self.read(self.play(feed.feed_id_of(self.big)))
         plain = self.only_session()
         self.assertEqual(self.seats(self.account), [('viewer', plain.id)])
         self.assertFalse(held.live)
@@ -633,7 +633,7 @@ class SamePictureTests(_Engine):
         db.session.flush()
         big.duplicate_cluster_id = copy.duplicate_cluster_id = big.id
         db.session.commit()
-        row = self.make(name='One stream twice', main=src(PIP_SOURCE_CHANNEL, big.id),
+        row = self.make(name='One stream twice', main=src(PIP_SOURCE_CHANNEL, big.provider_channel_id),
                         inset=src(PIP_SOURCE_SEARCH, query='Big'), swapped_copy=False)
         resp = self.play(feed_id_for_pip(row.id))
         s = self.only_session()
@@ -645,7 +645,7 @@ class SamePictureTests(_Engine):
         resp.close()
 
     def test_the_small_picture_never_plays_the_channel_the_big_one_is_on(self):
-        row = self.make(name='Two searches', main=src(PIP_SOURCE_CHANNEL, self.big.id),
+        row = self.make(name='Two searches', main=src(PIP_SOURCE_CHANNEL, self.big.provider_channel_id),
                         inset=src(PIP_SOURCE_SEARCH, query='Big'), swapped_copy=False)
         resp = self.play(feed_id_for_pip(row.id))
         s = self.only_session()

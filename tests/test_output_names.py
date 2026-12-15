@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import add_login  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_group  # noqa: E402
+from tests.support.seed import set_on_output as seed_set_on_output  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
 from app import db, output_arrangement  # noqa: E402
@@ -69,7 +70,7 @@ class _NamesCase(unittest.TestCase):
 class ThePlayerGetsTheOutputNameTests(_NamesCase):
     def setUp(self):
         super().setUp()
-        self.alpha_fid = feed.feed_id_for_channel(self.alpha.id)
+        self.alpha_fid = feed.feed_id_of(self.alpha)
         self.group_fid = feed.feed_id_for_group(self.group.id)
         # Kept answers from before the rename, so the test also proves the write drops them.
         self.streams()
@@ -128,7 +129,7 @@ class ThePlayerGetsTheOutputNameTests(_NamesCase):
 
 class ClearingTests(_NamesCase):
     def test_null_sends_the_real_name_again(self):
-        item_id = self.item(feed.feed_id_for_channel(self.alpha.id)).id
+        item_id = self.item(feed.feed_id_of(self.alpha)).id
         self.name_item(item_id, 'Alpha')
         r = self.name_item(item_id, None)
         self.assertEqual(r.get_json(), {'success': True, 'name': 'ALPHA | HD', 'real': 'ALPHA | HD',
@@ -138,7 +139,7 @@ class ClearingTests(_NamesCase):
         self.assertIn('ALPHA | HD', [s['name'] for s in self.streams()])
 
     def test_typing_the_real_name_stores_nothing(self):
-        item_id = self.item(feed.feed_id_for_channel(self.alpha.id)).id
+        item_id = self.item(feed.feed_id_of(self.alpha)).id
         self.assertFalse(self.name_item(item_id, '  ALPHA | HD ').get_json()['renamed'])
         cat_id = self.cat('US| NEWS').id
         self.assertFalse(self.name_cat(cat_id, 'US| NEWS').get_json()['renamed'])
@@ -156,7 +157,7 @@ class ClearingTests(_NamesCase):
 
 class TheNameIsCheckedTests(_NamesCase):
     def test_bad_names_are_refused_and_nothing_is_written(self):
-        item_id = self.item(feed.feed_id_for_channel(self.alpha.id)).id
+        item_id = self.item(feed.feed_id_of(self.alpha)).id
         for bad in ('', '   ', 'x' * 101, 'Two\nlines', 'Tab\there', 'Say "hi"', 7, ['Alpha']):
             r = self.name_item(item_id, bad)
             self.assertEqual(r.status_code, 400, repr(bad))
@@ -221,7 +222,7 @@ class ARenameMovesNoStreamTests(_NamesCase):
         """16.8: an arrangement change moves no stream and ends no play."""
         before = feed._login_generation()
         with mock.patch.object(feed, '_finish') as finish, mock.patch.object(feed, 'stop_login') as stop:
-            self.name_item(self.item(feed.feed_id_for_channel(self.alpha.id)).id, 'Alpha')
+            self.name_item(self.item(feed.feed_id_of(self.alpha)).id, 'Alpha')
             self.name_cat(self.cat('US| NEWS').id, 'News')
             self.streams()
         finish.assert_not_called()
@@ -266,7 +267,7 @@ class ArrangePageTests(_NamesCase):
     def test_switched_off_and_left_out_are_told_apart(self):
         """A row the owner switched off is not a row the output leaves out; the second says
         why, as the IPTV Output page does."""
-        self.alpha.on_output = False
+        seed_set_on_output(self.alpha, False)
         other = make_account('Other')
         make_channel(other, name='Yankee', in_guide=True, category_name='US| NEWS')
         db.session.commit()
@@ -281,7 +282,7 @@ class ArrangePageTests(_NamesCase):
         self.assertIn('<span class="chip-n">1</span>', chip, 'the Hidden chip counts only what was switched off')
 
     def test_a_unicode_line_break_is_refused(self):
-        item_id = self.item(feed.feed_id_for_channel(self.alpha.id)).id
+        item_id = self.item(feed.feed_id_of(self.alpha)).id
         for sep in (' ', ' ', '\u0085'):
             self.assertEqual(self.name_item(item_id, f'One{sep}Two').status_code, 400, repr(sep))
 

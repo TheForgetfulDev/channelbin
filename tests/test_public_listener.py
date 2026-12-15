@@ -105,13 +105,13 @@ class AlwaysRelayedTests(_PublicCase):
     def test_relays_for_relays_the_public_port_in_every_mode(self):
         # The rig's login is the moved main one, sent to the provider at home (dev/changelog/1781).
         main = feed.feed_login_for(feed.feed_config(feed_cfg()), USER, PASS)
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         for mode in (feed.MODE_REDIRECT, feed.MODE_MIXED):
             self.assertFalse(feed.relays_for({'mode': mode}, fid, main), mode)
             self.assertTrue(feed.relays_for({'mode': mode}, fid, main, public=True), mode)
 
     def test_a_main_login_play_on_the_public_port_is_relayed_in_redirect_mode(self):
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         with mock.patch.object(feed, 'start_session', side_effect=feed.FeedRefused('stub', 409)) as start, \
                 mock.patch.object(feed, 'redirect_play') as redirect:
             resp = self.public_get(f'/live/{USER}/{PASS}/{fid}.ts')
@@ -126,7 +126,7 @@ class AlwaysRelayedTests(_PublicCase):
         start.assert_not_called()
 
     def test_watching_now_lists_a_public_play_in_redirect_mode(self):
-        s = self.session(feed.feed_id_for_channel(self.alpha.id))
+        s = self.session(feed.feed_id_of(self.alpha))
         self.assertFalse(feed.seen_in_mode(s, feed.MODE_REDIRECT))
         s.public = True
         self.assertTrue(feed.seen_in_mode(s, feed.MODE_REDIRECT))
@@ -307,7 +307,7 @@ class PublicPlayIsAlwaysRelayedTests(FeedCase):
     FEED = feed_cfg(mode=feed.MODE_REDIRECT)
 
     def test_its_waiting_screen_moves_to_the_game_in_place(self):
-        play = feed.Play(feed.feed_id_for_channel(self.alpha.id), 'NHL 1', sports=True)
+        play = feed.Play(feed.feed_id_of(self.alpha), 'NHL 1', sports=True)
         play.member = self.alpha
         for public, ended in ((True, False), (False, True)):
             s = self.session(play.feed_id)
@@ -318,7 +318,7 @@ class PublicPlayIsAlwaysRelayedTests(FeedCase):
             self.assertEqual(s.reason == feed.REASON_WINDOW_OPENED, ended, public)
 
     def test_its_waiting_screen_says_the_game_starts_by_itself(self):
-        play = feed.Play(feed.feed_id_for_channel(self.alpha.id), 'NHL 1', sports=True)
+        play = feed.Play(feed.feed_id_of(self.alpha), 'NHL 1', sports=True)
         seen = {}
 
         class _Screens:
@@ -339,7 +339,7 @@ class PublicPlayIsAlwaysRelayedTests(FeedCase):
             self.assertEqual(seen['mode'], feed.MODE_REDIRECT)
 
     def test_start_session_marks_the_play_public(self):
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         made = {}
 
         def start(*_a, **_k):

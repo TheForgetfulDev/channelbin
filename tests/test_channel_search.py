@@ -1339,7 +1339,7 @@ class ProviderChannelRowTests(_EngineTestCase):
 
     def test_a_row_the_fold_has_not_reached_is_listed_and_counted(self):
         """A sync inserts a row a moment before the recompute gives it a provider channel."""
-        fresh = self._channel('Just Synced', category_name='News')
+        fresh = self._channel('Just Synced', category_name='News', provider_channel=False)
         fresh.stream_url = 'http://example.test/live/just-synced'
         db.session.commit()
         self.assertIsNone(fresh.provider_channel_id)

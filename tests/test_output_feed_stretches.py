@@ -72,7 +72,7 @@ class _Case(unittest.TestCase):
 
     def session(self, channel, sid='s1', **kw):
         session = feed.RelaySession(
-            id=sid, feed_id=kw.pop('feed_id', feed.feed_id_for_channel(channel.id)),
+            id=sid, feed_id=kw.pop('feed_id', feed.feed_id_of(channel)),
             label=kw.pop('label', f'channel {channel.id} ({channel.name})'), client='10.0.0.2',
             group_id=kw.pop('group_id', None), channel_id=channel.id, channel_name=channel.name,
             account_id=channel.account_id, ring=feed.Ring(feed.READ_CHUNK * 2, 0),

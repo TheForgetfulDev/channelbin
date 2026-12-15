@@ -46,7 +46,7 @@ class ViewerOpeningBurstScenario(CaptureCase):
         row = db.session.get(Channel, ch.id)
         row.in_guide = True
         db.session.commit()
-        resp = self.t.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_for_channel(ch.id)}.ts')
+        resp = self.t.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts')
         self.addCleanup(resp.close)
         self.addCleanup(feed.stop_all)
         self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True)[:300]

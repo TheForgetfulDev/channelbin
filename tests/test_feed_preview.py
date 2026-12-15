@@ -397,7 +397,7 @@ class GroupPreviewTests(_FeedPreview):
     def test_the_route_turns_away_a_plain_channel_and_an_unknown_feed(self):
         ch = self.clip_channel('Plain')
         db.session.commit()
-        resp = self.client.post(f'/api/feed/{feed.feed_id_for_channel(ch.id)}/preview')
+        resp = self.client.post(f'/api/feed/{feed.feed_id_of(ch)}/preview')
         self.assertEqual(resp.status_code, 400)
         self.assertIn('channel page', resp.get_json()['error'])
         self.assertEqual(self.client.post(f'/api/feed/{feed.feed_id_for_group(999)}/preview').status_code, 404)

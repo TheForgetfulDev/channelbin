@@ -54,10 +54,10 @@ class PipSetupDialogTests(FeedCase):
             make_guide_match(event, self.beta, now + ahead, title=f'g{n}', reason='r')
         db.session.commit()
         cfg = load_config()
-        for name, sources in (('PiP 1', {'main': {'kind': PIP_SOURCE_CHANNEL, 'ref': self.alpha.id},
+        for name, sources in (('PiP 1', {'main': {'kind': PIP_SOURCE_CHANNEL, 'ref': self.alpha.provider_channel_id},
                                          'inset': {'kind': PIP_SOURCE_GROUP, 'ref': self.group.id}}),
-                              ('PiP 2', {'main': {'kind': PIP_SOURCE_CHANNEL, 'ref': self.beta.id},
-                                         'inset': {'kind': PIP_SOURCE_CHANNEL, 'ref': self.alpha.id}})):
+                              ('PiP 2', {'main': {'kind': PIP_SOURCE_CHANNEL, 'ref': self.beta.provider_channel_id},
+                                         'inset': {'kind': PIP_SOURCE_CHANNEL, 'ref': self.alpha.provider_channel_id}})):
             row = pip.create(pip.clean({'name': name, **sources}))
         pip.clear(row.id)
         html = self.client.get('/iptv-output').get_data(as_text=True)
@@ -72,7 +72,7 @@ class PipSetupDialogTests(FeedCase):
                                   text=True, cwd=REPO, timeout=120)
         if proc.returncode != 0:
             raise AssertionError(f'harness failed:\n{proc.stdout}\n{proc.stderr[-4000:]}')
-        _OBSERVED.update(json.loads(proc.stdout), alpha=self.alpha.id, beta=self.beta.id, group=self.group.id)
+        _OBSERVED.update(json.loads(proc.stdout), alpha=self.alpha.provider_channel_id, beta=self.beta.provider_channel_id, group=self.group.id)
         self.obs = _OBSERVED
 
     def test_no_script_errors(self):

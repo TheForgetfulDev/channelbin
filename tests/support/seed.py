@@ -64,7 +64,8 @@ def make_epg_source(account, kind=None, url=None, name=None, priority=None):
     return src
 
 
-def make_channel(account, stream_id=None, name='Test Channel', in_guide=False, **kw):
+def make_channel(account, stream_id=None, name='Test Channel', in_guide=False,
+                 provider_channel=True, **kw):
     if stream_id is None:
         # Unique within the account (uq_channel_account_stream) - count existing + 1.
         stream_id = Channel.query.filter_by(account_id=account.id).count() + 1
@@ -80,6 +81,13 @@ def make_channel(account, stream_id=None, name='Test Channel', in_guide=False, *
         **kw)
     db.session.add(ch)
     db.session.flush()
+    # Every row names a provider channel once any fold recompute has committed, and the IPTV
+    # output, a dynamic category and a picture-in-picture source point at that, never at the
+    # row (dev/changelog/2036). A fixture row is a stream of its own until one_stream() or
+    # a recompute says otherwise. `provider_channel=False` leaves the row as a sync inserts
+    # it, a moment before the fold stamps it.
+    if provider_channel:
+        stream_of(ch)
     return ch
 
 
@@ -87,7 +95,6 @@ def stream_of(ch):
     """`ch`'s provider channel id, made on the spot for a fixture row the fold's recompute
     never reached: a stream of this one row, as the recompute would store a row that shares
     its key with nobody. What a group member names (dev/changelog/2032). Flushes."""
-    from app.database import ProviderChannel
     # Asked of the table: the fold's recompute writes the column in SQL, so a row loaded
     # before it ran still reads None here.
     stored = db.session.query(Channel.provider_channel_id).filter(Channel.id == ch.id).scalar()
@@ -95,13 +102,38 @@ def stream_of(ch):
         db.session.expire(ch, ['provider_channel_id', 'duplicate_cluster_id',
                                'is_duplicate_loser'])
     if stored is None:
-        pc = ProviderChannel(key_kind='url', lead_channel_id=ch.id, carried=True,
-                             first_seen_at=_UTC_NOW())
-        db.session.add(pc)
-        db.session.flush()
+        pc = _new_provider_channel(ch.id)
         ch.provider_channel_id = pc.id
         db.session.flush()
     return ch.provider_channel_id
+
+
+#: Where a fixture's provider channel ids start: far from any fixture channel's id, so a test
+#: that hands a channel row's id to something keyed on a provider channel (a feed id, a
+#: dynamic member, a picture) fails instead of passing because the two happened to be equal.
+FIXTURE_PROVIDER_CHANNEL_BASE = 70001
+
+
+def _new_provider_channel(lead_channel_id):
+    """One URL-keyed provider channel led by `lead_channel_id`, flushed."""
+    from app.database import ProviderChannel
+    first = db.session.query(ProviderChannel.id).first() is None
+    pc = ProviderChannel(key_kind='url', lead_channel_id=lead_channel_id, carried=True,
+                         first_seen_at=_UTC_NOW())
+    if first:
+        pc.id = FIXTURE_PROVIDER_CHANNEL_BASE
+    db.session.add(pc)
+    db.session.flush()
+    return pc
+
+
+def set_on_output(ch, on: bool):
+    """Set a fixture channel's On the output switch, which is its provider channel's
+    (ProviderChannel.on_output): the state a test starts from, with no event. Flushes."""
+    from app.database import ProviderChannel
+    db.session.get(ProviderChannel, stream_of(ch)).on_output = bool(on)
+    db.session.flush()
+    return ch
 
 
 def make_member(group, ch, **kw):
@@ -127,11 +159,7 @@ def one_stream(*channels, cluster=None):
         named = db.session.get(Channel, cluster)
         pc_id = named.provider_channel_id if named is not None else None
     if pc_id is None:
-        pc = ProviderChannel(key_kind='url', lead_channel_id=cluster, carried=True,
-                             first_seen_at=_UTC_NOW())
-        db.session.add(pc)
-        db.session.flush()
-        pc_id = pc.id
+        pc_id = _new_provider_channel(cluster).id
     absorbed = {ch.provider_channel_id for ch in channels
                 if ch.provider_channel_id not in (None, pc_id)}
     for ch in channels:

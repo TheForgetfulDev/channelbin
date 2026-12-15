@@ -1921,7 +1921,7 @@ CHANNEL_NEEDING_STATUSES = (REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS, REC_ST
                             REC_STATUS_ANALYZING)
 
 
-def detach_channel_references(channel_ids, pip_rows: set = None) -> int:
+def detach_channel_references(channel_ids, pip_rows: set = None, going=None) -> int:
     """Unlink the history rows that name a channels.id and outlive the channel: a recording
     whose capture is over, that recording's segments, a group's event, an auto-record rule's
     ledger row, a Recent plays line and any recording's source listing. The EPG similarity
@@ -1930,7 +1930,10 @@ def detach_channel_references(channel_ids, pip_rows: set = None) -> int:
 
     Mutates without committing, like detach_recording_references above: both channel delete
     paths call it inside the closure that deletes the rows. `channel_ids` is one chunk, sized
-    by the caller.
+    by the caller. `going` is every channel id the caller's delete takes, when it calls this a
+    chunk at a time before any row has gone: what is held for a provider channel is taken down
+    when no row of it OUTSIDE the delete is left, which one chunk cannot see for a stream
+    whose rows fall in two (dev/changelog/2036).
 
     channels.id is not AUTOINCREMENT, so SQLite hands the id of a row deleted from the top of
     the table to the next channel a sync creates. A row still holding that id then reads as
@@ -1962,15 +1965,19 @@ def detach_channel_references(channel_ids, pip_rows: set = None) -> int:
         return 0
     # The channel's place on the IPTV output and its id in any login's channel list go too, for
     # the same reason (output_arrangement.forget_items(), dev/changelog/1797).
+    # Each is held for the provider channel, so it goes only when these are the last rows of
+    # its stream; one another account still carries keeps its place (dev/changelog/2036).
+    from .provider_channels import losing_last_carrier
     from .output_arrangement import forget_items
     from .output_feed import feed_id_for_channel
-    forget_items(feed_ids=[feed_id_for_channel(i) for i in ids])
+    last_rows_of = losing_last_carrier(ids, going)
+    forget_items(feed_ids=[feed_id_for_channel(pc) for pc in sorted(last_rows_of)])
     # And its row in every dynamic category, whose id is a feed id of its own
     # (dynamic_categories.forget_channels(), DESIGN-output-feed.md 17.12).
     from .dynamic_categories import forget_channels
-    forget_channels(ids)
+    forget_channels(ids, last_rows_of=last_rows_of)
     from .pip_channels import detach_refs
-    touched = detach_refs(PIP_SOURCE_CHANNEL, ids)
+    touched = detach_refs(PIP_SOURCE_CHANNEL, sorted(last_rows_of))
     if pip_rows is not None:
         pip_rows.update(touched)
     # A recording still to capture is of a provider channel, so it goes to another account's
@@ -2407,6 +2414,10 @@ class ProviderChannel(db.Model):
     * `lead_channel_id`: the carrier the fold keeps (`is_duplicate_loser` false), NULL with
       no carrier. `carried`: some carrier is still in its account's feed.
     * `last_carried_at`: when `carried` last changed, or the row's creation.
+    * `on_output`: a person's switch, the one column here that is not derived. False keeps
+      the channel's own guide row off the IPTV output while it stays in the TV Guide.
+      Written only by app/output_feed.py::set_on_output(), never by the fold, and never
+      derived from or read as `Channel.in_guide` (dev/changelog/2036).
     """
     __tablename__ = 'provider_channels'
     __table_args__ = (
@@ -2430,6 +2441,8 @@ class ProviderChannel(db.Model):
                                 server_default=db.text('0'))
     first_seen_at   = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     last_carried_at = db.Column(db.DateTime)
+    on_output       = db.Column(db.Boolean, nullable=False, default=True,
+                                server_default=db.text('1'))
 
 
 class AccountHost(db.Model):
@@ -2861,9 +2874,9 @@ class Channel(db.Model):
     raw_stream_url   = db.Column(db.String(2048))                   # original URL from M3U/API
     epg_channel_id   = db.Column(db.String(255), index=True)
     in_guide         = db.Column(db.Boolean, nullable=False, default=False)
-    # A person's switch: False keeps this guide row off the IPTV output while it stays in the
-    # TV Guide. Nothing but app/output_feed.py::set_on_output writes it, and it is never
-    # derived from in_guide or read as it (dev/changelog/1525). The feed id does not move.
+    # No longer read or written: a channel's On the output switch is its provider channel's
+    # (ProviderChannel.on_output, dev/changelog/2036), which the upgrade filled from this.
+    # Kept because dropping it would rebuild the whole table for nothing.
     on_output        = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))
     guide_sort_order = db.Column(db.Integer, default=0)
     test_enabled     = db.Column(db.Boolean, nullable=False, default=True,
@@ -4313,8 +4326,8 @@ class PipChannel(db.Model):
     row's id from being issued again.
 
     A picture is a kind (PIP_SOURCE_*) with a `ref` (a game's TheSportsDB event id, never a
-    sports_events row id, which goes with its league; a channel's id; a group's id) or a
-    search's words in `query`. Both kinds NULL is a channel with nothing set up, which is still
+    sports_events row id, which goes with its league; a channel's provider channel id, never
+    one account's row of it (dev/changelog/2036); a group's id) or a search's words in `query`. Both kinds NULL is a channel with nothing set up, which is still
     listed. Written only by app/pip_channels.py; `on_output` only by
     output_feed.set_on_output()."""
     __tablename__ = 'pip_channels'
@@ -4736,18 +4749,24 @@ class OutputDynamicMember(db.Model):
     """One channel (or channel group) a dynamic category's search has matched (17.2). Its id,
     plus output_feed.DYNAMIC_FEED_BASE, is the feed id an IPTV player caches, so AUTOINCREMENT
     keeps it from ever naming another channel and the row stays when the channel stops matching.
-    Exactly one of channel_id and group_id is set. `state`, `reason`, `state_since` and the two
-    matched times are written only by dynamic_categories.refresh(); `left_out_at` and `added_at`
-    are the owner's answers and the refresh never writes them. Deleted only with its channel,
-    its group or its category."""
+    Exactly one of provider_channel_id and group_id is set. A channel member is a provider
+    channel, not one account's row of it (DESIGN-provider-lineups.md 3.2, dev/changelog/2036):
+    `channel_id` is the row it shows as, its provider channel's lead carrier, a read-only SQL
+    expression (below the class) that is NULL while no account carries the stream. "Is this a
+    channel member" is asked of `provider_channel_id`, never of `channel_id`. `state`,
+    `reason`, `state_since` and the two matched times are written only by
+    dynamic_categories.refresh(); `left_out_at` and `added_at` are the owner's answers and the
+    refresh never writes them. Deleted only with the last row of its channel, its group or its
+    category."""
     __tablename__ = 'output_dynamic_members'
-    __table_args__ = (db.UniqueConstraint('category_id', 'channel_id', name='uq_output_dynamic_member_channel'),
+    __table_args__ = (db.UniqueConstraint('category_id', 'provider_channel_id',
+                                          name='uq_output_dynamic_member_provider_channel'),
                       db.UniqueConstraint('category_id', 'group_id', name='uq_output_dynamic_member_group'),
-                      db.Index('ix_output_dynamic_members_channel', 'channel_id'),
+                      db.Index('ix_output_dynamic_members_provider_channel', 'provider_channel_id'),
                       {'sqlite_autoincrement': True})
     id               = db.Column(db.Integer, primary_key=True)
     category_id      = db.Column(db.Integer, db.ForeignKey('output_categories.id'), nullable=False)
-    channel_id       = db.Column(db.Integer)
+    provider_channel_id = db.Column(db.Integer)
     group_id         = db.Column(db.Integer)
     state            = db.Column(db.String(16), nullable=False)
     reason           = db.Column(db.String(255))
@@ -4762,6 +4781,22 @@ class OutputDynamicMember(db.Model):
     sent             = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
     # When the owner added this group by hand; NULL for one the search matched.
     added_at         = db.Column(db.DateTime)
+
+    def __init__(self, **kw):
+        # `channel_id` is a read-only view of the provider channel's lead carrier; SQLAlchemy
+        # would accept it here and store nothing.
+        if 'channel_id' in kw:
+            raise TypeError('OutputDynamicMember takes provider_channel_id, not channel_id')
+        super().__init__(**kw)
+
+
+# The id of the row a channel member shows as: its provider channel's lead carrier, NULL for
+# a group member and while no account carries the stream. Read-only, so a query may select it
+# or join a member to that row through it.
+OutputDynamicMember.channel_id = db.column_property(
+    db.select(ProviderChannel.lead_channel_id)
+    .where(ProviderChannel.id == OutputDynamicMember.provider_channel_id)
+    .correlate_except(ProviderChannel).scalar_subquery())
 
 
 class OutputCategoryChange(db.Model):

@@ -24,8 +24,8 @@ class ShortRefusalTests(FeedCase):
                                        max_streams=1))
         db.session.commit()
         # A row taken off the output: refused 409 with a sentence naming the IPTV Output page.
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
-        self.fid = feed.feed_id_for_channel(self.alpha.id)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
+        self.fid = feed.feed_id_of(self.alpha)
 
     def play(self, user, password, feed_id=None, public=False):
         environ = {public_listener.PUBLIC_ENVIRON_KEY: True} if public else {}

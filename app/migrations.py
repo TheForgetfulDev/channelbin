@@ -175,6 +175,14 @@ _BF_GROUP_MEMBER_CHANNELS = 'm177.group_member_channels'
 _BF_RECORDING_TARGETS = 'm178.recording_targets'
 #: The members as migration 177 found them, kept until that backfill has read them.
 GROUP_MEMBERS_BEFORE_177 = 'channel_group_members_m177'
+#: Discharged by output_feed.backfill_provider_channels() from create_app(), after
+#: _BF_PROVIDER_CHANNELS: everything the IPTV output stores about a plain channel is re-keyed
+#: from an account's row to its provider channel, which exists only once the fold's recompute
+#: has written it (dev/changelog/2036).
+_BF_OUTPUT_PROVIDER_CHANNELS = 'm179.output_provider_channels'
+#: The dynamic categories' members as migration 179 found them, kept until that backfill
+#: has read them.
+OUTPUT_DYNAMIC_MEMBERS_BEFORE_179 = 'output_dynamic_members_m179'
 
 
 def _register_backfill(conn, cur, name: str):
@@ -4364,7 +4372,7 @@ def _m167_output_dynamic_categories(conn, cur):
         CREATE TABLE IF NOT EXISTS output_dynamic_members (
             id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
             category_id INTEGER NOT NULL REFERENCES output_categories (id),
-            channel_id INTEGER,
+            provider_channel_id INTEGER,
             group_id INTEGER,
             state VARCHAR(16) NOT NULL,
             reason VARCHAR(255),
@@ -4374,11 +4382,11 @@ def _m167_output_dynamic_categories(conn, cur):
             left_out_at DATETIME,
             sent BOOLEAN NOT NULL DEFAULT 0,
             added_at DATETIME,
-            CONSTRAINT uq_output_dynamic_member_channel UNIQUE (category_id, channel_id),
+            CONSTRAINT uq_output_dynamic_member_provider_channel UNIQUE (category_id, provider_channel_id),
             CONSTRAINT uq_output_dynamic_member_group UNIQUE (category_id, group_id)
         );
-        CREATE INDEX IF NOT EXISTS ix_output_dynamic_members_channel
-            ON output_dynamic_members (channel_id);
+        CREATE INDEX IF NOT EXISTS ix_output_dynamic_members_provider_channel
+            ON output_dynamic_members (provider_channel_id);
         CREATE TABLE IF NOT EXISTS output_category_changes (
             id INTEGER NOT NULL PRIMARY KEY,
             category_id INTEGER NOT NULL REFERENCES output_categories (id),
@@ -4820,6 +4828,80 @@ def _m178_recording_targets(conn, cur):
             cur.execute(f'CREATE INDEX IF NOT EXISTS ix_{table}_provider_channel_id '
                         f'ON {table} (provider_channel_id)')
     conn.commit()
+
+
+_DYNAMIC_MEMBERS_179_DDL = """
+    CREATE TABLE output_dynamic_members (
+        id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+        category_id INTEGER NOT NULL REFERENCES output_categories (id),
+        provider_channel_id INTEGER,
+        group_id INTEGER,
+        state VARCHAR(16) NOT NULL,
+        reason VARCHAR(255),
+        state_since DATETIME NOT NULL,
+        first_matched_at DATETIME NOT NULL,
+        last_matched_at DATETIME,
+        left_out_at DATETIME,
+        sent BOOLEAN NOT NULL DEFAULT 0,
+        added_at DATETIME,
+        CONSTRAINT uq_output_dynamic_member_provider_channel UNIQUE (category_id, provider_channel_id),
+        CONSTRAINT uq_output_dynamic_member_group UNIQUE (category_id, group_id)
+    )"""
+
+
+def _m179_output_provider_channels(conn, cur):
+    """The IPTV output points at provider channels (DESIGN-provider-lineups.md 3.2 and 9.4,
+    dev/changelog/2036): provider_channels.on_output, the On the output switch of a plain
+    channel, and output_dynamic_members.provider_channel_id in place of channel_id.
+
+    Nothing can be re-keyed here: on a database crossing 176 and 179 in one upgrade no
+    provider channel exists until the fold's recompute runs from create_app(). So the
+    obligation is registered first, whatever tables this database has, and
+    output_feed.backfill_provider_channels() discharges it: the switch, the arranged items,
+    every login's channel list, the dynamic members and the picture-in-picture sources.
+
+    output_dynamic_members is rebuilt, since its unique constraint and its index name
+    channel_id. The old table is kept whole under OUTPUT_DYNAMIC_MEMBERS_BEFORE_179 and every
+    row is copied with its id and no provider channel; the backfill fills the column, folds
+    the members of one category that are one stream and drops the kept table. Until then a
+    channel member reads as naming nothing; create_app() runs the backfill before anything is
+    served. The table's AUTOINCREMENT high-water mark is carried over, so a member id, which
+    is a feed id a player caches, is never issued twice.
+
+    Guarded on the old columns, so the step is re-runnable from the top."""
+    _register_backfill(conn, cur, _BF_OUTPUT_PROVIDER_CHANNELS)
+    pc_cols = {r[1] for r in cur.execute('PRAGMA table_info(provider_channels)').fetchall()}
+    if pc_cols and 'on_output' not in pc_cols:
+        cur.execute('ALTER TABLE provider_channels ADD COLUMN on_output BOOLEAN NOT NULL DEFAULT 1')
+        conn.commit()
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(output_dynamic_members)').fetchall()}
+    if not cols or 'channel_id' not in cols:
+        return
+    if not conn.in_transaction:
+        cur.execute('BEGIN')
+    high = cur.execute("SELECT seq FROM sqlite_sequence WHERE name = 'output_dynamic_members'").fetchone()
+    cur.execute(f'DROP TABLE IF EXISTS {OUTPUT_DYNAMIC_MEMBERS_BEFORE_179}')
+    cur.execute(f'ALTER TABLE output_dynamic_members RENAME TO {OUTPUT_DYNAMIC_MEMBERS_BEFORE_179}')
+    cur.execute('DROP INDEX IF EXISTS ix_output_dynamic_members_channel')
+    cur.execute(_DYNAMIC_MEMBERS_179_DDL)
+    cur.execute('CREATE INDEX ix_output_dynamic_members_provider_channel '
+                'ON output_dynamic_members (provider_channel_id)')
+    cur.execute(f"""
+        INSERT INTO output_dynamic_members
+            (id, category_id, group_id, state, reason, state_since, first_matched_at,
+             last_matched_at, left_out_at, sent, added_at)
+        SELECT id, category_id, group_id, state, reason, state_since, first_matched_at,
+               last_matched_at, left_out_at, sent, added_at
+        FROM {OUTPUT_DYNAMIC_MEMBERS_BEFORE_179}""")
+    copied = cur.rowcount
+    if high is not None and high[0] is not None:
+        cur.execute("DELETE FROM sqlite_sequence WHERE name = 'output_dynamic_members'")
+        cur.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('output_dynamic_members', ?)",
+                    (high[0],))
+    conn.commit()
+    log.info('Migration 179: %d dynamic category member(s) copied into the new table; each '
+             'channel among them is given its provider channel once the provider channels exist',
+             copied)
 
 
 def _m163_channel_group_delete_at(conn, cur):
@@ -5918,6 +6000,8 @@ SCHEMA_MIGRATIONS = [
      _m177_group_member_channels),
     (178, 'recordings.provider_channel_id + rule_matches.provider_channel_id: a recording '
           'and a rule pick are of a provider channel', _m178_recording_targets),
+    (179, 'provider_channels.on_output + output_dynamic_members.provider_channel_id: the IPTV '
+          'output lists and plays provider channels', _m179_output_provider_channels),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

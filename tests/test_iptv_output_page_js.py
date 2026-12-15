@@ -39,7 +39,7 @@ class IptvOutputScriptTests(FeedCase):
             self.obs = _OBSERVED
             return
         super().setUp()
-        self.alpha_feed = feed.feed_id_for_channel(self.alpha.id)
+        self.alpha_feed = feed.feed_id_of(self.alpha)
         self.session(self.alpha_feed)
         # A login with a channel list of its own, for the Choose channels dialog.
         db.session.add(OutputFeedLogin(name='Kim', username='kim', password='couch42',
@@ -58,7 +58,7 @@ class IptvOutputScriptTests(FeedCase):
         _OBSERVED.update(json.loads(proc.stdout), alpha_feed=self.alpha_feed,
                          login_id=OutputFeedLogin.query.filter_by(username='kim').one().id,
                          login_ids={r.username: r.id for r in OutputFeedLogin.query},
-                         beta_feed=feed.feed_id_for_channel(self.beta.id),
+                         beta_feed=feed.feed_id_of(self.beta),
                          account_id=self.account.id, stored_in_page=STORED in html)
         self.obs = _OBSERVED
 

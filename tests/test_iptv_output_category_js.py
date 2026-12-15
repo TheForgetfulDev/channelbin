@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import add_login  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_group  # noqa: E402
+from tests.support.seed import set_on_output as seed_set_on_output  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
 from app import db, dynamic_categories, output_arrangement  # noqa: E402
@@ -52,7 +53,7 @@ class CategoryScriptTests(unittest.TestCase):
             for n, name in enumerate(('Bravo', 'Charlie', 'Echo'), start=2):
                 ch = make_channel(account, name=name, in_guide=True, category_name='Sports')
                 ch.guide_sort_order = n
-                ch.on_output = name != 'Charlie'
+                seed_set_on_output(ch, name != 'Charlie')
                 chans[name] = ch
             db.session.commit()
             output_arrangement.reconcile()
@@ -60,7 +61,7 @@ class CategoryScriptTests(unittest.TestCase):
             news = OutputCategory.query.filter_by(source_name='News').one().id
             ids = {'sports': sports, 'news': news}
             for name, ch in chans.items():
-                fid = feed.feed_id_for_channel(ch.id)
+                fid = feed.feed_id_of(ch)
                 ids[name] = OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_FEED, item_id=fid).one().id
                 ids[f'{name}_feed'] = fid
                 ids[f'{name}_channel'] = ch.id

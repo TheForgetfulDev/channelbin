@@ -376,39 +376,66 @@ def _move_memberships(old, new, result):
                            'recording; it only ever keeps or turns on switches')
 
 
+def _sole_carrier(old) -> bool:
+    """Whether `old` is the only row of its provider channel: what a replacement of one
+    account's row asks before it moves something held for the stream itself. False for a row
+    that names no provider channel yet."""
+    if old.provider_channel_id is None:
+        return False
+    return db.session.query(Channel.id).filter(
+        Channel.provider_channel_id == old.provider_channel_id, Channel.id != old.id).first() is None
+
+
 def _carry_guide(old, new, result):
     """The old channel's own guide row (section 8.2): the new one takes it, in the same sort
     slot, and the old one gives it up either way, since a row on a channel the playlist no
-    longer lists records nothing. The IPTV output switch goes with the row (section 8.3)."""
+    longer lists records nothing. The IPTV output switch goes with the row (section 8.3).
+
+    A place on the IPTV output is a provider channel's (dev/changelog/2036), so it is carried
+    from the old row's provider channel to the new row's. Nothing moves when the two rows
+    are one stream, nor when another account's row of the old stream is a guide row too:
+    the old channel is then still on the output through that row and keeps its place."""
     if not old.in_guide:
         return None
     from .output_arrangement import carry_item
-    from .output_feed import KIND_CHANNEL, feed_id_for_channel, set_on_output, swap_lineup_id
+    from .output_feed import (KIND_CHANNEL, channel_on_output, feed_id_for_channel, set_on_output,
+                              swap_lineup_id)
+    old_pc, new_pc = old.provider_channel_id, new.provider_channel_id
+    still_shown = old_pc is not None and db.session.query(Channel.id).filter(
+        Channel.provider_channel_id == old_pc, Channel.id != old.id,
+        Channel.in_guide.is_(True)).first() is not None  # guide-flag-read-ok: whether the old stream keeps a guide row of its own
+    moves = old_pc is not None and new_pc is not None and old_pc != new_pc and not still_shown
+    was_on = channel_on_output(old_pc)
     # Its place on the IPTV output too, so the player's number and folder hold; a new channel
     # that already had a place keeps its own (DESIGN-output-feed.md 16.1, dev/changelog/1797).
-    carry_item(feed_id_for_channel(old.id), feed_id_for_channel(new.id))
+    if moves:
+        carry_item(feed_id_for_channel(old_pc), feed_id_for_channel(new_pc))
     state = KEPT_OWN
     if not new.in_guide:
         # Each login's channel list follows the row; a new channel that already had a row of
         # its own has its own place in them, and the old id leaves them when its row is
         # deleted (output_arrangement.forget_items()).
-        result['lineup_logins'] = swap_lineup_id(feed_id_for_channel(old.id),
-                                                 feed_id_for_channel(new.id))
+        if moves:
+            result['lineup_logins'] = swap_lineup_id(feed_id_for_channel(old_pc),
+                                                     feed_id_for_channel(new_pc))
         new.in_guide = True  # hidden-recompute-ok: replace() recomputes both channels after every move
         new.guide_sort_order = old.guide_sort_order
         db.session.add(ChannelEvent(
             channel_id=new.id, event_type=CHANNEL_ADDED_TO_GUIDE,
             detail=f'Added to guide at position {new.guide_sort_order}, in place of {_who(old)}'))
-        if bool(old.on_output) != bool(new.on_output):
-            set_on_output(KIND_CHANNEL, new.id, bool(old.on_output),
+        if moves and was_on != channel_on_output(new_pc):
+            db.session.flush()
+            set_on_output(KIND_CHANNEL, new_pc, was_on,
                           why=f'carried over from {_who(old)}, which it replaced')
-        result['on_output'] = bool(old.on_output)
+        result['on_output'] = was_on
         state = CARRIED
     old.in_guide = False  # hidden-recompute-ok: replace() recomputes both channels after every move
     db.session.add(ChannelEvent(
         channel_id=old.id, event_type=CHANNEL_REMOVED_FROM_GUIDE,
         detail=f'Removed from guide - {_who(new)} took its place'))
-    result['old_feed_ids'].append(old.id)
+    if moves:
+        # The old provider channel's id, which is what its feed id carries.
+        result['old_feed_ids'].append(old_pc)
     return state
 
 
@@ -540,8 +567,12 @@ def replace(old, new, options, surface, *, cfg, link=None, health=None):
     moved_groups = {g['id'] for g in result['groups']}
     # Its row in each dynamic category on the IPTV output goes to the new channel, so the feed
     # id a player has there keeps playing (DESIGN-output-feed.md 17.4).
+    # A member is the stream, so it moves only when `old` was the stream's one row: while
+    # another account carries it the member stays, and the category's search decides the rest.
     from .dynamic_categories import carry_member
-    carry_member(old.id, new.id)
+    sole = _sole_carrier(old)
+    if sole:
+        carry_member(old.provider_channel_id, new.provider_channel_id)
     # Its answers keeping it off games go too, as a person's word about the channel that now
     # stands in its place; the next match run marks the new channel's listings
     # (channel_avoids.repoint, dev/changelog/1889).
@@ -600,7 +631,10 @@ def replace(old, new, options, surface, *, cfg, link=None, health=None):
 
     if CARRY_PIP in options:
         from .pip_channels import repoint_refs
-        touched = repoint_refs(old.id, new.id)
+        # A picture is the stream too, and follows only when `old` was its one row.
+        touched = (repoint_refs(old.provider_channel_id, new.provider_channel_id)
+                   if sole and new.provider_channel_id is not None
+                   and old.provider_channel_id != new.provider_channel_id else set())
         result['pip_rows'] = touched
         if touched:
             record(CARRY_PIP, CARRIED)
@@ -687,8 +721,8 @@ def after_commit(results) -> None:
             log.exception('Picture-in-picture channel %d: plays not refreshed after a replacement',
                           row_id)
     try:
-        for channel_id in sorted(feed_ids):
-            output_feed.stop_feed_id(output_feed.feed_id_for_channel(channel_id),
+        for provider_channel_id in sorted(feed_ids):
+            output_feed.stop_feed_id(output_feed.feed_id_for_channel(provider_channel_id),
                                     output_feed.REASON_TAKEN_OFF)
         if feed_ids:
             output_feed.forget_answers()

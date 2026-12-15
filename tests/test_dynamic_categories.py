@@ -89,6 +89,10 @@ class _Case(unittest.TestCase):
         db.session.remove()
         return OutputDynamicMember.query.filter_by(category_id=cat_id, channel_id=self.ids[name]).one()
 
+    def pc(self, name):
+        """The provider channel id of one of the rig's channels."""
+        return db.session.get(Channel, self.ids[name]).provider_channel_id
+
     def feed_id(self, cat_id, name):
         return feed.feed_id_for_dynamic(self.member(cat_id, name).id)
 
@@ -291,7 +295,7 @@ class ServedTests(_Case):
         output_arrangement.reconcile()
         cat_id = self.make()
         ids = sorted(s['stream_id'] for s in self.streams() if s['name'] == 'Cinema')
-        self.assertEqual(ids, [feed.feed_id_for_channel(self.ids['Cinema']), self.feed_id(cat_id, 'Cinema')])
+        self.assertEqual(ids, [feed.feed_id_of(db.session.get(Channel, self.ids['Cinema'])), self.feed_id(cat_id, 'Cinema')])
 
     def test_the_sort_orders_what_a_player_gets_and_a_channel_with_no_score_goes_last(self):
         cat_id = self.make()
@@ -339,7 +343,7 @@ class ServedTests(_Case):
     def test_nothing_is_moved_into_or_out_of_it(self):
         cat_id = self.make()
         item = OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_DYNAMIC, item_id=cat_id).one()
-        news = OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(self.ids['News'])).one()
+        news = OutputItem.query.filter_by(item_id=feed.feed_id_of(db.session.get(Channel, self.ids['News']))).one()
         with self.assertRaises(output_arrangement.Refused):
             output_arrangement.move_item(item.id, news.category_id, output_arrangement.PLACE_BOTTOM)
         with self.assertRaises(output_arrangement.Refused):
@@ -504,15 +508,16 @@ class TeardownTests(_Case):
     def test_a_replaced_channels_row_goes_to_its_successor_with_its_feed_id(self):
         cat_id = self.make()
         member_id = self.member(cat_id, 'Drama').id
-        new_id = make_channel(self.acct(), name='Drama HD', category_name='Series').id
+        new = make_channel(self.acct(), name='Drama HD', category_name='Series')
+        new_id, new_pc = new.id, new.provider_channel_id
         db.session.commit()
-        dc.carry_member(self.ids['Drama'], new_id)
+        dc.carry_member(self.pc('Drama'), new_pc)
         db.session.commit()
         db.session.remove()
         self.assertEqual(db.session.get(OutputDynamicMember, member_id).channel_id, new_id)
         # One that already has a row there keeps its own, and the old row goes.
         cinema_member = self.member(cat_id, 'Cinema').id
-        dc.carry_member(self.ids['Action'], self.ids['Cinema'])
+        dc.carry_member(self.pc('Action'), self.pc('Cinema'))
         db.session.commit()
         db.session.remove()
         self.assertEqual(self.member(cat_id, 'Cinema').id, cinema_member)
@@ -643,7 +648,7 @@ class PageTests(_Case):
         self.assertEqual(self.post('/members/999999/left-out', left_out=True).status_code, 404)
         res = self.post(f'/categories/{cat_id}/refresh')
         self.assertEqual(res.get_json()['queued'], False)
-        news = OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(self.ids['News'])).one()
+        news = OutputItem.query.filter_by(item_id=feed.feed_id_of(db.session.get(Channel, self.ids['News']))).one()
         self.assertEqual(self.post(f'/categories/{news.category_id}/refresh').status_code, 400)
         res = self.post(f'/categories/{cat_id}/search', search='f.cat=News')
         self.assertEqual(res.status_code, 200, res.get_json())
@@ -772,7 +777,7 @@ class HistoryTests(_Case):
         self.assertIn('after the sync of account 1', html)
         self.assertIn(f'f.catchange={self.second_id}.left', html)
         # An ordinary category has no history card.
-        news = OutputItem.query.filter_by(item_id=feed.feed_id_for_channel(self.ids['News'])).one()
+        news = OutputItem.query.filter_by(item_id=feed.feed_id_of(db.session.get(Channel, self.ids['News']))).one()
         self.assertNotIn('id="ct-history"', self.client.get(f'/iptv-output/arrange/{news.category_id}').get_data(as_text=True))
 
     def test_a_count_links_to_a_search_of_exactly_those_channels(self):
@@ -992,7 +997,7 @@ class WiringTests(_Case):
         import inspect
         from app import channel_successors
         source = inspect.getsource(channel_successors.replace)
-        self.assertIn('carry_member(old.id, new.id)', source)
+        self.assertIn('carry_member(old.provider_channel_id, new.provider_channel_id)', source)
         self.assertLess(source.index('_move_memberships('), source.index('carry_member('))
 
 

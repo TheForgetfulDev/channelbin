@@ -42,6 +42,8 @@ class _Base(unittest.TestCase):
         self.t.cleanup()
 
     def _channel(self, account, stream_id, url, **kw):
+        # As a sync inserts it: the recompute under test is what gives a row its provider channel.
+        kw.setdefault('provider_channel', False)
         ch = seed.make_channel(account, stream_id=stream_id, name=f'Ch {stream_id}', **kw)
         ch.stream_url = url
         return ch

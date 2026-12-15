@@ -283,9 +283,9 @@ class AddressNoticeHideTests(_PageCase):
 
 class ChannelRowTests(_PageCase):
     def test_every_guide_row_is_listed_with_its_number_and_what_it_plays_from(self):
-        expected = sorted([(feed.feed_id_for_channel(self.alpha.id), 'in'),
+        expected = sorted([(feed.feed_id_of(self.alpha), 'in'),
                            (feed.feed_id_for_group(self.group.id), 'in'),
-                           (feed.feed_id_for_channel(self.beta.id), 'in')])
+                           (feed.feed_id_of(self.beta), 'in')])
         group = self.group.name
         items = self.items()
         self.assertEqual(sorted((it['feed_id'], it['status']) for it in items.values()), expected)
@@ -295,10 +295,10 @@ class ChannelRowTests(_PageCase):
         self.assertIn('Channels on the output</div><div class="m-v">3</div>', self.page())
 
     def test_taking_a_row_off_is_stored_evented_and_drawn(self):
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         resp = self.post(f'/api/iptv-output/rows/{fid}', {'on': False})
         self.assertEqual(resp.get_json(), {'success': True, 'name': 'Alpha', 'on': False, 'cut': 0})
-        self.assertFalse(db.session.get(type(self.alpha), self.alpha.id).on_output)
+        self.assertFalse(feed.channel_on_output(self.alpha.provider_channel_id))
         self.assertEqual(ChannelEvent.query.filter_by(event_type=OUTPUT_FEED_SWITCHED).count(), 1)
         self.assertNotIn('Alpha', [s['name'] for s in self.streams()])
         html = self.page()
@@ -310,7 +310,7 @@ class ChannelRowTests(_PageCase):
         self.assertIn('Alpha', [s['name'] for s in self.streams()])
 
     def test_taking_a_watched_row_off_cuts_that_play_by_name(self):
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         s = self.session(fid)
         self.assertEqual(self.items()['Alpha']['watching'], 1)
         resp = self.post(f'/api/iptv-output/rows/{fid}', {'on': False})
@@ -318,10 +318,10 @@ class ChannelRowTests(_PageCase):
         self.assertEqual((s.live, s.reason), (False, feed.REASON_TAKEN_OFF))
 
     def test_the_row_route_refuses_what_it_cannot_switch(self):
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         self.assertEqual(self.post(f'/api/iptv-output/rows/{fid}', {'on': 'no'}).status_code, 400)
         self.assertEqual(self.post(f'/api/iptv-output/rows/{fid}', {}).status_code, 400)
-        loose = feed.feed_id_for_channel(self.loose.id)
+        loose = feed.feed_id_of(self.loose)
         self.assertEqual(self.post(f'/api/iptv-output/rows/{loose}', {'on': False}).status_code, 404)
         sports = feed.feed_id_for_sports(1)
         resp = self.post(f'/api/iptv-output/rows/{sports}', {'on': False})
@@ -393,7 +393,7 @@ class WatchingTests(_PageCase):
                                 start_time=now + timedelta(minutes=20),
                                 stop_time=now + timedelta(minutes=80)))
         db.session.commit()
-        self.session(feed.feed_id_for_channel(self.alpha.id))
+        self.session(feed.feed_id_of(self.alpha))
         html = self.page()
         watching = _region(html, 'of-watching-all')
         self.assertIn('192.168.1.23', watching)
@@ -404,13 +404,13 @@ class WatchingTests(_PageCase):
 
     def test_at_the_limit_the_page_says_the_next_one_is_refused(self):
         self.t.sandbox_config(_cfg(password=SECRET, max_viewers=1))
-        self.session(feed.feed_id_for_channel(self.alpha.id))
+        self.session(feed.feed_id_of(self.alpha))
         self.assertIn('which is the most allowed at once', self.page())
 
     def test_a_move_is_said_in_words_and_never_as_its_reason_code(self):
         """dev/docs/BUGS.md 2026-11-15 @ 03:51:40 PM: the tip printed the move's REASON_* code.
         The moves are the play's chain now (dev/changelog/2017), each stretch saying why it left."""
-        s = self.session(feed.feed_id_for_channel(self.alpha.id))
+        s = self.session(feed.feed_id_of(self.alpha))
         s.failovers.append(('Alpha', 'Beta', feed.REASON_FFMPEG_EXITED))
         s.failovers.append(('Beta', 'Gamma', feed.REASON_CONNECT_TIMEOUT))
         s.stretches = [feed.PlayStretch(self.alpha.id, 'Alpha', self.account.id, left_reason=feed.REASON_FFMPEG_EXITED),
@@ -445,7 +445,7 @@ class WatchingTests(_PageCase):
             self.assertIn('Member Show', card)
 
     def test_a_channel_row_playing_itself_is_not_named_twice(self):
-        self.session(feed.feed_id_for_channel(self.alpha.id))
+        self.session(feed.feed_id_of(self.alpha))
         watching = _region(self.page(), 'of-watching')
         self.assertNotIn(f'<a class="name-link" href="/channels/{self.alpha.id}">', watching)
         self.assertIn(f'<a class="ch-pill acct-pill" href="/accounts/{self.account.id}">', watching)
@@ -461,7 +461,7 @@ class WatchingTests(_PageCase):
         self.assertNotIn(feed.MOVE_NOWHERE_TEXT, watching)
         self.assertIn('js/play-move.js', self.page())
         feed._finish(group_play, feed.REASON_STOPPED)
-        self.session(feed.feed_id_for_channel(self.alpha.id))
+        self.session(feed.feed_id_of(self.alpha))
         watching = _region(self.page(), 'of-watching')
         self.assertNotIn('data-act="move-play"', watching)
         self.assertIn(f'<button class="menu-item" disabled>{feed.MOVE_NOWHERE_TEXT}</button>', watching)
@@ -471,10 +471,10 @@ class WatchingTests(_PageCase):
         internal label, "group 3 (FS1)", where this page names the row and its kind."""
         live = self.session(feed.feed_id_for_group(self.group.id))
         live.label = f'group {self.group.id} (Game feeds)'
-        ended = self.session(feed.feed_id_for_channel(self.beta.id))
+        ended = self.session(feed.feed_id_of(self.beta))
         ended.label = f'channel {self.beta.id} (Beta)'
         feed._finish(ended, feed.REASON_CLIENT_GONE)
-        feed._note_refused(feed.feed_id_for_channel(self.alpha.id), f'channel {self.alpha.id} (Alpha)',
+        feed._note_refused(feed.feed_id_of(self.alpha), f'channel {self.alpha.id} (Alpha)',
                            '192.168.1.24', f'Nothing to play for channel {self.alpha.id} (Alpha): its account is off.')
         html = self.client.get('/').get_data(as_text=True)
         # Home draws this page's own row (_iptv_output_parts.html::watching_row); the ended
@@ -500,7 +500,7 @@ class WatchingTests(_PageCase):
     def test_an_ended_play_keeps_why_it_moved_in_recent_plays(self):
         """A sports channel has no group timeline, so the play's own line is where a move's
         reason outlives the play (dev/changelog/1568)."""
-        s = self.session(feed.feed_id_for_channel(self.alpha.id))
+        s = self.session(feed.feed_id_of(self.alpha))
         s.failovers.append(('Alpha', 'Beta', feed.REASON_FFMPEG_EXITED))
         with mock.patch.object(feed, '_queue_play') as queued:
             feed._finish(s, feed.REASON_CLIENT_GONE)
@@ -509,7 +509,7 @@ class WatchingTests(_PageCase):
         self.assertIn('Moved from "Alpha" to "Beta": "Alpha" stopped delivering.', line['message'])
 
     def test_a_play_on_less_reserve_than_set_says_so_while_it_plays(self):
-        s = self.session(feed.feed_id_for_channel(self.alpha.id))
+        s = self.session(feed.feed_id_of(self.alpha))
         self.assertNotIn('went out sooner than', _region(self.page(), 'of-watching-all'))
         s.ring.released_early = 5 * 1024 * 1024
         watching = _region(self.page(), 'of-watching-all')
@@ -517,7 +517,7 @@ class WatchingTests(_PageCase):
         self.assertIn('buffer was nearly full', watching)
 
     def test_stop_ends_the_play_as_stopped_from_the_page(self):
-        s = self.session(feed.feed_id_for_channel(self.alpha.id))
+        s = self.session(feed.feed_id_of(self.alpha))
         resp = self.post(f'/api/iptv-output/plays/{s.id}/stop', {})
         self.assertEqual(resp.get_json(), {'success': True})
         self.assertEqual((s.live, s.reason), (False, feed.REASON_STOPPED))
@@ -536,7 +536,7 @@ class AccountTests(_PageCase):
         html = self.page()
         alpha = self.items()['Alpha']
         self.assertEqual(alpha['status'], 'unlisted')
-        self.assertEqual(alpha['plays']['text'], 'Not on the output: its account is switched off under '
+        self.assertEqual(alpha['plays']['text'], 'Not on the output: every account that carries it is switched off under '
                                                  'Accounts it plays from, on the IPTV Output page\'s Overview.')
         self.assertIn('Channels on the output</div><div class="m-v">1</div>', html)
 
@@ -553,7 +553,7 @@ class AccountTests(_PageCase):
         self.assertEqual(self.feed_cfg()['accounts'], [self.other.id])
 
     def test_switching_an_account_off_cuts_the_plays_on_it_by_name(self):
-        s = self.session(feed.feed_id_for_channel(self.alpha.id))
+        s = self.session(feed.feed_id_of(self.alpha))
         self.assertEqual(self.allow(self.account, False).get_json()['cut'], 1)
         self.assertEqual((s.live, s.reason), (False, feed.REASON_ACCOUNT_OFF))
         self.assertIn(feed.REASON_ACCOUNT_OFF, feed.REASON_TEXT)
@@ -626,7 +626,7 @@ class SettingsRouteTests(_PageCase):
 class RecentPlaysTests(_PageCase):
     def seed_plays(self, ended, refused):
         now = datetime.utcnow()
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         for i in range(ended):
             db.session.add(OutputFeedPlay(
                 kind=FEED_PLAY_ENDED, at=now - timedelta(minutes=i), first_at=now, feed_id=fid,
@@ -676,7 +676,7 @@ class RecentPlaysLinkTests(_PageCase):
     def add_play(self, kind, **fields):
         now = datetime.utcnow()
         db.session.add(OutputFeedPlay(kind=kind, at=now, first_at=now,
-                                      feed_id=feed.feed_id_for_channel(self.alpha.id),
+                                      feed_id=feed.feed_id_of(self.alpha),
                                       label=f'channel {self.alpha.id} (Alpha)', client='192.168.1.23',
                                       seconds=600, **fields))
         db.session.commit()

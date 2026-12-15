@@ -610,7 +610,7 @@ class OutputSwitchTests(_Case):
 
     def _session(self, sid='s1', register=True, **kw):
         session = feed.RelaySession(
-            id=sid, feed_id=feed.feed_id_for_channel(self.ch_cur.id), label='channel (News)',
+            id=sid, feed_id=feed.feed_id_of(self.ch_cur), label='channel (News)',
             client='10.0.0.2', group_id=None, channel_id=self.ch_cur.id, channel_name='News',
             account_id=self.cur_id, ring=feed.Ring(feed.READ_CHUNK * 2, 0),
             started_mono=time.monotonic(), app=self.t.app, **kw)

@@ -76,7 +76,7 @@ class IptvOutputPageConformanceTests(FeedCase):
         from app.database import FEED_PLAY_ENDED, OutputFeedPlay
         now = datetime.utcnow()
         db.session.add(OutputFeedPlay(
-            kind=FEED_PLAY_ENDED, at=now, first_at=now, feed_id=feed.feed_id_for_channel(self.alpha.id),
+            kind=FEED_PLAY_ENDED, at=now, first_at=now, feed_id=feed.feed_id_of(self.alpha),
             label=f'channel {self.alpha.id} (Alpha)', client='192.168.1.23', feed_login='tv',
             channel_name='Alpha', message='Ended.', seconds=600))
         db.session.commit()
@@ -150,9 +150,9 @@ class IptvOutputPageConformanceTests(FeedCase):
         import app.pip_channels as pip
         from app.database import PIP_SOURCE_CHANNEL, PIP_SOURCE_GROUP
         pip.create(pip.clean({'name': 'PiP 1', 'swapped_copy': True,
-                              'main': {'kind': PIP_SOURCE_CHANNEL, 'ref': self.alpha.id},
+                              'main': {'kind': PIP_SOURCE_CHANNEL, 'ref': self.alpha.provider_channel_id},
                               'inset': {'kind': PIP_SOURCE_GROUP, 'ref': self.group.id}}))
-        self.session(feed.feed_id_for_channel(self.alpha.id))
+        self.session(feed.feed_id_of(self.alpha))
         self.play()
         for block in ({}, {'mode': 'redirect'}):
             parser = _Tables()
@@ -169,7 +169,7 @@ class IptvOutputPageConformanceTests(FeedCase):
         import app.pip_channels as pip
         from app.database import PIP_SOURCE_CHANNEL, PIP_SOURCE_GROUP
         pip.create(pip.clean({'name': 'PiP 1', 'swapped_copy': True,
-                              'main': {'kind': PIP_SOURCE_CHANNEL, 'ref': self.alpha.id},
+                              'main': {'kind': PIP_SOURCE_CHANNEL, 'ref': self.alpha.provider_channel_id},
                               'inset': {'kind': PIP_SOURCE_GROUP, 'ref': self.group.id}}))
         card = _panel(self.render(), 'pip')
         parser = _Tables()

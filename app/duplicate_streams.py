@@ -233,6 +233,10 @@ def recompute(cfg=None) -> int:
         # Two channels became one: a group that held both now holds it once.
         from . import channel_groups
         channel_groups.repoint_merged_members()
+    if stats.get('merges') or stats.get('removed_ids'):
+        # And the IPTV output's own pointers follow a merge, or go with a channel that went.
+        from . import output_feed
+        output_feed.provider_channels_changed(stats.get('merges') or {}, stats.get('removed_ids') or ())
     return len(changed)
 
 

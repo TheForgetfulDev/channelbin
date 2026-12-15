@@ -112,8 +112,8 @@ class ServedUrlTests(_LoginCase):
     def test_the_login_answer_is_the_logins_own(self):
         self.login.max_streams = 3
         db.session.commit()
-        self.play(feed.feed_id_for_channel(self.alpha.id), login=self.friend())
-        self.play(feed.feed_id_for_channel(self.beta.id))   # the main login's, not counted
+        self.play(feed.feed_id_of(self.alpha), login=self.friend())
+        self.play(feed.feed_id_of(self.beta))   # the main login's, not counted
         info = self.get_as('/player_api.php').get_json()['user_info']
         self.assertEqual((info['username'], info['password']), (FRIEND, FRIEND_PASS))
         self.assertEqual((info['max_connections'], info['active_cons']), ('3', '1'))
@@ -140,7 +140,7 @@ class StreamLimitTests(_LoginCase):
         patcher = mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.2)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.feed_id = feed.feed_id_for_channel(self.alpha.id)
+        self.feed_id = feed.feed_id_of(self.alpha)
 
     def stub_play(self, feed_id=None):
         return mock.Mock(feed_id=feed_id or self.feed_id, label='channel (Alpha)')
@@ -173,7 +173,7 @@ class StreamLimitTests(_LoginCase):
     def test_the_same_player_changing_channel_takes_its_plays_place(self):
         old = self.play(self.feed_id, login=self.friend(), player='10.0.0.9')
         room = feed._LoginRoom(self.friend())
-        room.claim(self.stub_play(feed.feed_id_for_channel(self.beta.id)), '10.0.0.9', '10.0.0.9',
+        room.claim(self.stub_play(feed.feed_id_of(self.beta)), '10.0.0.9', '10.0.0.9',
                    alert=False)
         self.assertTrue(room.held)
         self.assertEqual(old.reason, feed.REASON_REPLACED)
@@ -184,10 +184,10 @@ class SameAddressTests(_LoginCase):
     def test_two_logins_behind_one_address_never_end_each_others_play(self):
         """Behind one router two users are one address: the play a player is leaving is only
         ever one on its own login (dev/changelog/1760)."""
-        mine = self.play(feed.feed_id_for_channel(self.alpha.id), player='203.0.113.7')
-        other = feed._leaving_play_of('203.0.113.7', self.login.id, feed.feed_id_for_channel(self.beta.id))
+        mine = self.play(feed.feed_id_of(self.alpha), player='203.0.113.7')
+        other = feed._leaving_play_of('203.0.113.7', self.login.id, feed.feed_id_of(self.beta))
         self.assertIsNone(other)
-        self.assertIs(feed._leaving_play_of('203.0.113.7', None, feed.feed_id_for_channel(self.beta.id)),
+        self.assertIs(feed._leaving_play_of('203.0.113.7', None, feed.feed_id_of(self.beta)),
                       mine)
 
 
@@ -196,7 +196,7 @@ class RelayTests(_LoginCase):
         """A redirect sends the provider's own stream URL, with the owner's provider login in it."""
         for mode in (feed.MODE_REDIRECT, feed.MODE_MIXED):
             fcfg = {'mode': mode}
-            fid = feed.feed_id_for_channel(self.alpha.id)
+            fid = feed.feed_id_of(self.alpha)
             self.assertTrue(feed.relays_for(fcfg, fid, self.friend()), mode)
             # The rig's own login is the moved main one, whose switch is on (dev/changelog/1781).
             main = feed.feed_login_for(feed.feed_config(feed_cfg()), USER, PASS)
@@ -204,7 +204,7 @@ class RelayTests(_LoginCase):
 
     def test_the_live_route_relays_a_login_in_redirect_mode(self):
         self.t.sandbox_config(feed_cfg(mode=feed.MODE_REDIRECT))
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         with mock.patch.object(feed, 'start_session', side_effect=feed.FeedRefused('stub', 409)) as start, \
                 mock.patch.object(feed, 'redirect_play') as redirect:
             resp = self.client.get(f'/live/{FRIEND}/{FRIEND_PASS}/{fid}.ts')
@@ -243,20 +243,20 @@ class LoginRouteTests(_LoginCase):
         self.assertNotIn(FRIEND_PASS, page)
 
     def test_turning_a_login_off_ends_its_plays(self):
-        s = self.play(feed.feed_id_for_channel(self.alpha.id), login=self.friend())
+        s = self.play(feed.feed_id_of(self.alpha), login=self.friend())
         resp = self.client.post(f'/api/iptv-output/logins/{self.login.id}', json={'enabled': False})
         self.assertEqual(resp.get_json()['ended'], 1)
         self.assertEqual(s.reason, feed.REASON_LOGIN_OFF)
 
     def test_a_new_password_ends_its_plays_and_a_new_name_does_not(self):
-        s = self.play(feed.feed_id_for_channel(self.alpha.id), login=self.friend())
+        s = self.play(feed.feed_id_of(self.alpha), login=self.friend())
         self.client.post(f'/api/iptv-output/logins/{self.login.id}', json={'name': 'Kim B', 'max_streams': 2})
         self.assertTrue(s.live)
         self.client.post(f'/api/iptv-output/logins/{self.login.id}', json={'password': 'new1'})
         self.assertEqual(s.reason, feed.REASON_LOGIN_OFF)
 
     def test_delete_ends_its_plays_and_keeps_its_lines(self):
-        s = self.play(feed.feed_id_for_channel(self.alpha.id), login=self.friend())
+        s = self.play(feed.feed_id_of(self.alpha), login=self.friend())
         resp = self.client.delete(f'/api/iptv-output/logins/{self.login.id}')
         self.assertEqual(resp.get_json()['ended'], 1)
         self.assertEqual(s.reason, feed.REASON_LOGIN_OFF)
@@ -279,7 +279,7 @@ class RecentPlaysTests(_LoginCase):
         self.assertEqual([x.feed_login for x in lines], [FRIEND, None])
 
     def test_watching_now_and_recent_plays_name_the_login(self):
-        self.play(feed.feed_id_for_channel(self.alpha.id), login=self.friend())
+        self.play(feed.feed_id_of(self.alpha), login=self.friend())
         page = self.client.get('/iptv-output').get_data(as_text=True)
         self.assertIn(f'Login {FRIEND}', page)
 
@@ -290,8 +290,8 @@ class RedirectModeVisibilityTests(_LoginCase):
     FEED = feed_cfg(mode=feed.MODE_REDIRECT)
 
     def test_watching_now_lists_a_logins_play_in_redirect_mode(self):
-        mine = self.play(feed.feed_id_for_channel(self.alpha.id), login=self.friend())
-        main = self.play(feed.feed_id_for_channel(self.beta.id))
+        mine = self.play(feed.feed_id_of(self.alpha), login=self.friend())
+        main = self.play(feed.feed_id_of(self.beta))
         self.assertTrue(feed.seen_in_mode(mine, feed.MODE_REDIRECT))
         self.assertFalse(feed.seen_in_mode(main, feed.MODE_REDIRECT))
         page = self.client.get('/iptv-output').get_data(as_text=True)
@@ -303,7 +303,7 @@ class RedirectModeVisibilityTests(_LoginCase):
         """In redirect mode a main-login waiting screen ends when the game comes on, since a
         redirected player has to tune in again; a login's play is relayed, so it moves to the
         game in place."""
-        play = feed.Play(feed.feed_id_for_channel(self.alpha.id), 'NHL 1', sports=True)
+        play = feed.Play(feed.feed_id_of(self.alpha), 'NHL 1', sports=True)
         play.member = self.alpha
         for login, ended in ((self.friend(), False), (None, True)):
             s = self.play(play.feed_id, login=login)
@@ -326,7 +326,7 @@ class StartWrapperTests(_LoginCase):
         return mock.patch.object(feed, '_start_session', side_effect=start)
 
     def test_a_waiting_screen_play_carries_its_login(self):
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         with self.stub_start(fid, state=feed.STATE_WAITING):
             s = feed.start_session(fid, 'a', login=self.friend())
         self.assertEqual((s.feed_login_id, s.feed_login), (self.login.id, FRIEND))
@@ -335,7 +335,7 @@ class StartWrapperTests(_LoginCase):
     def test_a_login_changed_while_its_play_started_is_refused(self):
         login = self.friend()            # what the gate read
         feed.stop_login(self.login.id)   # the owner turned it off before the play registered
-        fid = feed.feed_id_for_channel(self.alpha.id)
+        fid = feed.feed_id_of(self.alpha)
         with self.stub_start(fid):
             with self.assertRaises(feed.FeedRefused) as cm:
                 feed.start_session(fid, 'a', login=login)
@@ -348,7 +348,7 @@ class StartWrapperTests(_LoginCase):
         patcher = mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.2)
         patcher.start()
         self.addCleanup(patcher.stop)
-        alpha, beta = (feed.feed_id_for_channel(c.id) for c in (self.alpha, self.beta))
+        alpha, beta = (feed.feed_id_of(c) for c in (self.alpha, self.beta))
         old = self.play(alpha, login=self.friend(), player='203.0.113.7')
         room = feed._LoginRoom(self.friend())
         room.claim(mock.Mock(feed_id=beta, label='Beta'), 'x', '203.0.113.7', alert=False)
@@ -362,17 +362,17 @@ class StartWrapperTests(_LoginCase):
         patcher = mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.2)
         patcher.start()
         self.addCleanup(patcher.stop)
-        old = self.play(feed.feed_id_for_channel(self.alpha.id), login=self.friend(), player='p')
+        old = self.play(feed.feed_id_of(self.alpha), login=self.friend(), player='p')
         old.state = feed.STATE_WAITING
         room = feed._LoginRoom(self.friend())
-        room.claim(mock.Mock(feed_id=feed.feed_id_for_channel(self.beta.id), label='Beta'), 'x', 'p',
+        room.claim(mock.Mock(feed_id=feed.feed_id_of(self.beta), label='Beta'), 'x', 'p',
                    alert=False)
         self.assertTrue(room.held)
         self.assertEqual(old.reason, feed.REASON_REPLACED)
         room.release()
 
     def test_recent_plays_names_the_login(self):
-        s = self.play(feed.feed_id_for_channel(self.alpha.id), login=self.friend())
+        s = self.play(feed.feed_id_of(self.alpha), login=self.friend())
         feed._finish(s, feed.REASON_CLIENT_GONE)
         feed.flush_play_log()
         page = self.client.get('/iptv-output').get_data(as_text=True)
@@ -407,7 +407,7 @@ class StartLogLineTests(_LoginCase):
 
     def setUp(self):
         super().setUp()
-        self.fid = feed.feed_id_for_channel(self.alpha.id)
+        self.fid = feed.feed_id_of(self.alpha)
         _stand_in_screens(self)
 
     def lines(self, play, login, refused=False):
@@ -492,8 +492,8 @@ class _LineupCase(_LoginCase):
 
     def setUp(self):
         super().setUp()
-        self.fid_alpha = feed.feed_id_for_channel(self.alpha.id)
-        self.fid_beta = feed.feed_id_for_channel(self.beta.id)
+        self.fid_alpha = feed.feed_id_of(self.alpha)
+        self.fid_beta = feed.feed_id_of(self.beta)
         self.fid_group = feed.feed_id_for_group(self.group.id)
 
     def set_lineup(self, ids):
@@ -640,7 +640,7 @@ class LineupSaveTests(_LineupCase):
 
 class LineupPageTests(_LineupCase):
     def test_the_dialog_lists_every_row_and_the_logins_picks(self):
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
         self.set_lineup([self.fid_alpha, 999_998])     # the second names a row that is gone
         d = self.client.get(f'/api/iptv-output/logins/{self.login.id}/channels').get_json()
         self.assertEqual(d['mode'], feed.LINEUP_ONLY)
@@ -653,7 +653,7 @@ class LineupPageTests(_LineupCase):
     def test_the_logins_card_says_what_its_player_lists(self):
         page = self.client.get('/iptv-output').get_data(as_text=True)
         self.assertIn('>Everything<', page)
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)
         self.set_lineup([self.fid_alpha, self.fid_beta])
         page = self.client.get('/iptv-output').get_data(as_text=True)
         logins = page[page.index('id="of-logins"'):page.index('<div data-tab-panel="pip"')]
@@ -754,7 +754,7 @@ class LineupExceptPlayTests(_ExceptCase):
         self.alpha.logo_url = 'http://logos.example.test/alpha.png'
         self.member.logo_url = 'http://logos.example.test/member.png'
         db.session.commit()
-        self.set_except([self.fid_alpha, feed.feed_id_for_channel(self.member.id)])
+        self.set_except([self.fid_alpha, feed.feed_id_of(self.member)])
         with mock.patch('app.logo_cache.download_logo', return_value=(b'png', 'image/png')):
             member = self.client.get(f'/logo/{FRIEND}/{FRIEND_PASS}/{self.member.id}')
             alpha = self.client.get(f'/logo/{FRIEND}/{FRIEND_PASS}/{self.alpha.id}')
@@ -828,7 +828,7 @@ class LineupExceptPageTests(_ExceptCase):
         self.assertEqual((d['mode'], d['picked']), (feed.LINEUP_ALL, []))
 
     def test_the_logins_card_says_everything_but_the_count_still_on_the_output(self):
-        self.switch(feed.KIND_CHANNEL, self.alpha.id, False)     # off the output, still a row
+        self.switch(feed.KIND_CHANNEL, self.alpha.provider_channel_id, False)     # off the output, still a row
         self.set_except([self.fid_alpha, self.fid_beta, 999_998])
         page = self.client.get('/iptv-output').get_data(as_text=True)
         logins = page[page.index('id="of-logins"'):page.index('<div data-tab-panel="pip"')]
@@ -988,8 +988,8 @@ class _AccountsCase(_LoginCase):
 
     def setUp(self):
         super().setUp()
-        self.fid_alpha = feed.feed_id_for_channel(self.alpha.id)
-        self.fid_beta = feed.feed_id_for_channel(self.beta.id)
+        self.fid_alpha = feed.feed_id_of(self.alpha)
+        self.fid_beta = feed.feed_id_of(self.beta)
         self.fid_group = feed.feed_id_for_group(self.group.id)
 
     def set_accounts(self, ids):

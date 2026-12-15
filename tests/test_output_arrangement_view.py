@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import add_login  # noqa: E402
 from tests.support.seed import make_account, make_channel  # noqa: E402
+from tests.support.seed import set_on_output as seed_set_on_output  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
 from app import db, output_arrangement  # noqa: E402
@@ -37,7 +38,7 @@ class _Case(unittest.TestCase):
         for n, (name, cat) in enumerate((('Alpha', 'News'), ('Bravo', 'News'), ('Charlie', 'Sports')), start=1):
             ch = make_channel(self.account, name=name, in_guide=True, category_name=cat)
             ch.guide_sort_order = n
-            ch.on_output = name != 'Bravo'
+            seed_set_on_output(ch, name != 'Bravo')
         db.session.commit()
         output_arrangement.reconcile()
         self.news = OutputCategory.query.filter_by(source_name='News').one().id
@@ -107,7 +108,7 @@ class CategoryRowTests(_Case):
         output_arrangement.set_hidden(self.news, False)
         db.session.remove()
         from app.database import Channel
-        Channel.query.filter_by(name='Alpha').one().on_output = False
+        seed_set_on_output(Channel.query.filter_by(name='Alpha').one(), False)
         db.session.commit()
         news = self.cats()[self.news]
         self.assertEqual(news['meta'], 'Not sent: 2 channels in it, none on the output')

@@ -208,8 +208,8 @@ def _exists(source: Source, which: str) -> None:
         if SportsEvent.query.filter_by(tsdb_id=source.ref).first() is None:
             raise PipRefused(f'The {which} picture\'s game is no longer in the sports schedule. Choose another.', 409)
     elif source.kind == PIP_SOURCE_CHANNEL:
-        ch = db.session.get(Channel, source.ref)
-        if ch is None or not ch.in_guide:  # guide-flag-read-ok: a picture may be any channel that is its own guide row
+        # A channel picture names a provider channel that is its own guide row.
+        if output_feed.guide_row_of(source.ref) is None:
             raise PipRefused(f'The {which} picture\'s channel is no longer in your TV Guide. Choose another.', 409)
     elif source.kind == PIP_SOURCE_GROUP:
         group = db.session.get(ChannelGroup, source.ref)
@@ -234,9 +234,9 @@ def same_now(a: Source, b: Source, cfg: dict, now: Optional[datetime] = None) ->
         return False
     member = pane.play.member
     if other.kind == PIP_SOURCE_CHANNEL:
-        # A copy of the channel's provider stream is the channel's picture (dev/changelog/1876).
-        from .duplicate_streams import same_stream_ids
-        return member.id == other.ref or member.id in same_stream_ids(other.ref)
+        # Any account's row of the channel's provider stream is the channel's picture.
+        from .provider_channels import resolve
+        return member.provider_channel_id is not None and member.provider_channel_id == resolve(other.ref)
     if other.kind == PIP_SOURCE_GROUP:
         return db.session.query(ChannelGroupMember.id).filter_by(
             group_id=other.ref, channel_id=member.id).first() is not None
@@ -301,8 +301,9 @@ def change(row_id: int, spec: dict) -> Optional[PipChannel]:
 def detach_refs(kind: str, ids) -> set:
     """Unlink every picture of kind `kind` (PIP_SOURCE_CHANNEL or PIP_SOURCE_GROUP) that names
     one of `ids`, which are being deleted: the picture keeps its kind with no ref, which
-    resolve_source() and describe() read as removed until a person chooses again. Channel and
-    group ids are re-issued, so a ref left behind would play whatever gets the id next
+    resolve_source() and describe() read as removed until a person chooses again. A channel
+    picture's ids are provider channel ids, and it is unlinked when the last row of its stream
+    goes. A group's id is re-issued, so a ref left behind would play whatever gets the id next
     (dev/docs/BUGS.md 2026-11-25 @ 07:47:14 PM). Mutates without committing, inside the
     caller's delete unit; returns the row ids it unlinked, for refresh_detached() after that
     commit."""
@@ -321,9 +322,11 @@ def detach_refs(kind: str, ids) -> set:
 
 
 def repoint_refs(old_channel_id: int, new_channel_id: int) -> set:
-    """Point every picture of the old channel at the channel that replaced it
-    (app/channel_successors.py, dev/docs/DESIGN-channel-successors.md section 8.2). A picture
-    names one channel, so there is nothing to merge. Mutates without committing, inside the
+    """Point every picture of the old provider channel at the one that took its place: the
+    channel that replaced it (app/channel_successors.py, dev/docs/DESIGN-channel-successors.md
+    section 8.2) or the channel it was merged into (output_feed.provider_channels_changed()).
+    Both ids are provider channel ids. A picture names one channel, so there is nothing to
+    merge. Mutates without committing, inside the
     accept's unit; returns the row ids it changed, for output_feed.refresh_pip() after that
     commit."""
     touched = set()
@@ -333,6 +336,42 @@ def repoint_refs(old_channel_id: int, new_channel_id: int) -> set:
         touched.update(row_id for (row_id,) in hit.with_entities(PipChannel.id))
         hit.update({f'{role}_ref': new_channel_id}, synchronize_session=False)
     return touched
+
+
+def channel_refs() -> set:
+    """The provider channel ids every channel picture names. One query."""
+    out = set()
+    for row in db.session.query(PipChannel.main_kind, PipChannel.main_ref, PipChannel.inset_kind,
+                                PipChannel.inset_ref):
+        out.update(ref for kind, ref in ((row[0], row[1]), (row[2], row[3]))
+                   if kind == PIP_SOURCE_CHANNEL and ref is not None)
+    return out
+
+
+def backfill_refs() -> dict:
+    """Migration 179's obligation for this module's table, inside
+    output_feed.backfill_provider_channels()'s unit: every channel picture names its provider
+    channel in place of the account's row it named before. A picture whose row is gone is
+    unlinked, as a delete would have left it, since its number would come to name another
+    channel. Mutates without committing. Returns {'named', 'gone'} as counts."""
+    counts = {'named': 0, 'gone': 0}
+    rows = PipChannel.query.all()
+    refs = sorted({getattr(row, f'{role}_ref') for row in rows for role in ROLES
+                   if getattr(row, f'{role}_kind') == PIP_SOURCE_CHANNEL and getattr(row, f'{role}_ref') is not None})
+    now = (dict(db.session.query(Channel.id, Channel.provider_channel_id).filter(Channel.id.in_(refs)).all())
+           if refs else {})
+    for row in rows:
+        for role in ROLES:
+            ref = getattr(row, f'{role}_ref')
+            if getattr(row, f'{role}_kind') != PIP_SOURCE_CHANNEL or ref is None:
+                continue
+            pc = now.get(ref)
+            setattr(row, f'{role}_ref', pc)
+            counts['named' if pc is not None else 'gone'] += 1
+            if pc is None:
+                log.warning('Backfill: picture-in-picture channel %d (%s) showed a channel that no '
+                            'longer exists; choose another for it', row.id, row.name)
+    return counts
 
 
 def refresh_detached(row_ids, what: str) -> None:
@@ -527,7 +566,8 @@ def resolve_source(source: Optional[Source], cfg: dict, *, feed_id: int, label: 
             # Unlinked by detach_refs() when it was deleted.
             return Pane(PANE_GONE, source, f'A {what} that was removed',
                         why=f'the {what} is no longer in your TV Guide')
-        row = db.session.get(ChannelGroup if group else Channel, source.ref)
+        # A channel's ref is its provider channel's id, shown as its guide row.
+        row = db.session.get(ChannelGroup, source.ref) if group else output_feed.guide_row_of(source.ref)
         row_feed = (output_feed.feed_id_for_group if group else output_feed.feed_id_for_channel)(source.ref)
         play, could = _row_play(row_feed, cfg, exclude_ids, viewer_id)
         if row is None or play is None:
@@ -835,8 +875,13 @@ def describe(rows, now: Optional[datetime] = None, guide=None, after: Optional[t
     by_feed = {r.feed_id: r for r in guide} if guide is not None else None
     listed_on = {event_id: sorted(found, key=lambda r: (r[2] is None, r[2]))[0][0]
                  for event_id, found in listings.items() if found}
-    channel_ids = sorted(set(refs(PIP_SOURCE_CHANNEL)) | set(listed_on.values()))
+    channel_ids = sorted(set(listed_on.values()))
     channels = ({c.id: c for c in Channel.query.filter(Channel.id.in_(channel_ids))} if channel_ids else {})
+    # A channel picture names a provider channel: the row its guide row shows as, by that id.
+    pictured = (output_feed.shown_guide_rows(Channel.query.filter(
+        Channel.provider_channel_id.in_(refs(PIP_SOURCE_CHANNEL)),
+        Channel.in_guide.is_(True)))  # guide-flag-read-ok: a picture is a channel that is its own guide row
+        if refs(PIP_SOURCE_CHANNEL) else {})
     groups = ({g.id: g for g in ChannelGroup.query.filter(ChannelGroup.id.in_(refs(PIP_SOURCE_GROUP)))}
               if refs(PIP_SOURCE_GROUP) else {})
     from .channel_groups import channel_counts
@@ -865,12 +910,12 @@ def describe(rows, now: Optional[datetime] = None, guide=None, after: Optional[t
             out[key] = Described(source.kind, f'{leagues[event.league_id].name}: {game}', game,
                                  f'{when}{where}', over=over, window=window)
         elif source.kind == PIP_SOURCE_CHANNEL:
-            ch = channels.get(source.ref)
-            if ch is None or not ch.in_guide:  # guide-flag-read-ok: a picture is a channel that is its own guide row
+            ch = pictured.get(source.ref)
+            if ch is None:
                 out[key] = Described(source.kind, 'A channel that is no longer in your TV Guide',
-                                     ch.name if ch is not None else 'Channel removed', gone=True)
+                                     'Channel removed', gone=True)
                 continue
-            row = by_feed.get(output_feed.feed_id_for_channel(ch.id)) if by_feed is not None else None
+            row = by_feed.get(output_feed.feed_id_for_channel(source.ref)) if by_feed is not None else None
             out[key] = Described(source.kind, ch.name, ch.name, 'Channel',
                                  member=row.plays if row is not None else None)
         elif source.kind == PIP_SOURCE_GROUP:
@@ -1096,7 +1141,9 @@ def picker_data(cfg: dict, now: Optional[datetime] = None) -> dict:
             sub = f'Channel on {accounts.get(row.row.account_id, "an account that was removed")}'
         else:
             raise ValueError(f'Not a TV Guide row: "{row.kind}"')
-        rows.append({'kind': row.kind, 'ref': row.row.id, 'name': row.name, 'sub': sub})
+        # A channel is picked as its provider channel, a group as itself.
+        ref = row.row.provider_channel_id if row.kind == output_feed.KIND_CHANNEL else row.row.id
+        rows.append({'kind': row.kind, 'ref': ref, 'name': row.name, 'sub': sub})
     return {'games': games, 'channels': rows, 'guide_days': output_feed.guide_days(fcfg),
             'name_max': NAME_MAX, 'query_max': QUERY_MAX}
 

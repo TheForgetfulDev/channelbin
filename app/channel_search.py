@@ -3995,7 +3995,8 @@ def search_counts(state: SearchState, ctx: SearchContext) -> tuple:
 
 
 def matching_channels(state: SearchState, ctx: SearchContext | None = None) -> list:
-    """Every channel a channel-grain search finds, as (id, name, account_id, last_seen_at) rows:
+    """Every channel a channel-grain search finds, as (id, name, account_id, last_seen_at,
+    provider_channel_id) rows:
     the whole result with no paging, order, counts or facets, for a caller that keeps a list in
     step with a search (app/dynamic_categories.py, dev/changelog/1869). The page's own row
     filters (`channel_row_filters()`), so a row is a provider channel's lead carrier, in one
@@ -4006,7 +4007,8 @@ def matching_channels(state: SearchState, ctx: SearchContext | None = None) -> l
     ctx = ctx or SearchContext.build()
     narrowing = text_predicates(state, ctx) + dimension_predicates(state, ctx)
     kept = standing_predicates(state, ctx, narrowing)
-    return (db.session.query(Channel.id, Channel.name, Channel.account_id, Channel.last_seen_at)
+    return (db.session.query(Channel.id, Channel.name, Channel.account_id, Channel.last_seen_at,
+                             Channel.provider_channel_id)
             .filter(*channel_row_filters(state, ctx, narrowing, kept)).all())
 
 
