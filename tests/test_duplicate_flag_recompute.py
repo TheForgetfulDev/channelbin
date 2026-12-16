@@ -213,13 +213,17 @@ class RecomputeStatementShapeTests(_Base):
         # tests/test_provider_channels.py.
         # ... and the guide's hook asking the backfill ledger whether it may run, then for
         # a guided provider channel nobody carries (epg_sources.provider_channels_changed()).
+        # ... and the lineups' hook asking whether anybody has one (provider_lineups.
+        # fold_changed(), dev/changelog/2046).
         self.assertTrue(all('provider_channel' in s or 'migration_backfills' in s
-                            or 'sqlite_master' in s for s in c.statements[3:]), c.statements)
+                            or 'sqlite_master' in s or 'FROM provider_lineups' in s
+                            for s in c.statements[3:]), c.statements)
         first = len(c.statements)
         with IOCounter(all_engines()) as again:
             _recompute_duplicate_stream_urls()
-        # Ten of the fold and the provider channels, two of the guide's hook.
-        self.assertLessEqual(again.queries, 12, again.statements)
+        # Eleven of the fold and the provider channels, two of the guide's hook, one of the
+        # lineups'.
+        self.assertLessEqual(again.queries, 14, again.statements)
         self.assertLess(again.queries, first)
 
     def test_recompute_leaves_nothing_dirty_in_the_session(self):

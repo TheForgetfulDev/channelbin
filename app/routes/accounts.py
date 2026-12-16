@@ -17,7 +17,7 @@ from ..accounts import (NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_M
                         start_source_refresh, sync_signature, update_source_expiry_alerts,
                         update_source_stale_alert)
 from .. import account_expiry, account_stats_view
-from ..fmt_utils import iso_or_none, plural
+from ..fmt_utils import iso_or_none, join_labels, plural
 from ..account_links import (add_host, add_login, add_login_host, configured_seats,
                              copy_account_hosts_to_login, delete_hosts_for_account,
                              delete_logins_for_account, host_list, hosts_all_off,
@@ -1141,10 +1141,12 @@ def _delete_account_and_jobs(account_id):
     }
 
     pip_rows = set()
+    lineups_gone = []
 
     @retry_on_locked()
     def _delete():
         pip_rows.clear()    # a retried attempt names only what it deleted
+        lineups_gone.clear()
         account = db.session.get(Account, account_id)
         if account is None:
             return None
@@ -1166,6 +1168,9 @@ def _delete_account_and_jobs(account_id):
         # Nor are its EPG sources, which may hold hundreds of thousands of rows across two
         # tables and are bulk-deleted rather than cascaded (DESIGN-epg-sources.md §9.5).
         delete_sources_for_account(account_id)
+        # Nor a lineup it owns, which names nothing without it (dev/changelog/2046).
+        from .. import provider_lineups
+        lineups_gone.extend(provider_lineups.forget_account(account_id))
         # Its standing alerts describe an account that no longer exists; account ids are
         # never re-issued, so every `account:<id>:` source is this account's (dev/changelog/1732).
         mark_cleared(Alert.query.filter(Alert.source.like(f'account:{account_id}:%'),
@@ -1209,6 +1214,12 @@ def _delete_account_and_jobs(account_id):
         return name
 
     name = _delete()
+    if lineups_gone:
+        from .. import provider_lineups
+        provider_lineups.forget_jobs([lineup_id for lineup_id, _name in lineups_gone])
+        current_app.logger.info('Account %s: its %s %s went with it', account_id,
+                 plural(len(lineups_gone), 'lineup'),
+                 join_labels([f'"{n}"' for _id, n in lineups_gone]))
     if channel_ids:
         # Its channels leave every rule that matched them (dev/changelog/1291).
         channel_hiding.refresh_rule_stats_and_commit()

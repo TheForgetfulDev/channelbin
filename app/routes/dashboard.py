@@ -1116,6 +1116,8 @@ def _activity_status_dict():
                     return ('Account / EPG Sync', url_for('accounts.accounts_list'))
                 if base.startswith('epg_source_refresh_'):
                     return ('EPG refresh', jobs_url)
+                if base.startswith('provider_lineup_refresh_'):
+                    return ('Lineup refresh', jobs_url)
                 if sys_job is not None and base == f'od_job_{sys_job.id}':
                     return (sys_job.name, jobs_url)
                 if base.startswith('od_job_'):

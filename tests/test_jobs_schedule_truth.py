@@ -69,6 +69,9 @@ SAMPLE_IDS = {
     ('schedule_epg_source_refresh', 'job_id'): ['epg_source_refresh_{src}'],
     ('defer_source_refresh', 'epg_source_retry_job_id(source_id)'):
         ['epg_source_refresh_retry_{src}'],
+    ('schedule_provider_lineup_refresh', 'job_id'): ['provider_lineup_refresh_{lineup}'],
+    ('defer_provider_lineup_refresh', 'provider_lineup_retry_job_id(lineup_id)'):
+        ['provider_lineup_refresh_retry_{lineup}'],
     ('_defer_sync_past_recording', 'sync_retry_job_id(account_id)'):
         ['account_sync_retry_{acc}'],
     ('_defer_sync_for_contention', 'sync_retry_job_id(account_id)'):
@@ -155,8 +158,12 @@ class EveryScheduledJobIsNamedTests(unittest.TestCase):
             chk = AccountStreamCheck(account_id=acc.id, trigger='manual',
                                      status=STREAM_CHECK_WAITING)
             db.session.add(chk)
+            from app import provider_lineups
+            lineup = provider_lineups.add(provider_lineups.account_owner(acc.id), 'Curated',
+                                          'https://lists.example/x')
             db.session.commit()
-            fill = dict(rec=rec.id, live=live.id, acc=acc.id, src=src.id, od=od.id, chk=chk.id)
+            fill = dict(rec=rec.id, live=live.id, acc=acc.id, src=src.id, od=od.id, chk=chk.id,
+                        lineup=lineup.id)
             _sites, bases = _scheduler_add_job_sites()
             ids = {i.format(**fill) for samples in SAMPLE_IDS.values() for i in samples}
             ids |= {f'{b}_retry' for b in bases}

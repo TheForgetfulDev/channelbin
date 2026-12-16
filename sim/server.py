@@ -468,6 +468,10 @@ class Simulator:
     def guide_site_url(self, site: str, gzipped: bool = False) -> str:
         return self.url(site, '/guide.xml.gz' if gzipped else '/guide.xml')
 
+    def curated_playlist_url(self, site: str) -> str:
+        """The curator's playlist of a guide site declared with `playlist: true`."""
+        return self.url(site, '/playlist.m3u')
+
     def stream_urls(self, panel: str, username: str | None = None) -> dict:
         """{stream id: URL} for every channel a panel lists, as it lists them to one login,
         with the panel's faults applied."""

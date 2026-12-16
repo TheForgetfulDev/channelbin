@@ -2174,9 +2174,18 @@ class ProviderChannelWriteTests(unittest.TestCase):
     #: else of a provider channel: test_the_guide_writes_only_its_own_columns holds that.
     _GUIDE_WRITER = 'app/epg_sources.py'
 
+    #: What the lineups say about a channel (`name`, `logo_url`, `named_by_lineup_id`,
+    #: `listed`) is written by the placement in app/provider_lineups.py and by nothing else
+    #: (dev/changelog/2046). It creates no channel (the fold does, for a stream only a lineup
+    #: names too) and writes no other column: test_the_placement_writes_only_its_own_columns
+    #: holds that.
+    _PLACEMENT_WRITER = 'app/provider_lineups.py'
+    _PLACEMENT_COLUMNS = ('name', 'logo_url', 'named_by_lineup_id', 'listed')
+
     def test_the_table_and_the_column_have_one_writer(self):
         offenders = self._offenders(self._WRITE,
-                                    (self._WRITER, 'app/database.py', self._GUIDE_WRITER))
+                                    (self._WRITER, 'app/database.py', self._GUIDE_WRITER,
+                                     self._PLACEMENT_WRITER))
         self.assertEqual(
             offenders, [],
             'provider_channels or Channel.provider_channel_id written outside '
@@ -2196,6 +2205,29 @@ class ProviderChannelWriteTests(unittest.TestCase):
                             or 'guide_resolve_owed' in statement, statement)
             self.assertNotRegex(statement, r'lead_channel_id\s*=|carried\s*=|stream_key\s*='
                                            r'|merged_into_id\s*=|on_output\s*=')
+
+    @staticmethod
+    def _values_of(code, start):
+        """The keyword names of the first `.values(...)` call at or after `start`."""
+        at = code.index('.values(', start) + len('.values(')
+        depth, end = 1, at
+        while depth:
+            depth += {'(': 1, ')': -1}.get(code[end], 0)
+            end += 1
+        return set(re.findall(r'\b(\w+)=(?!=)', code[at:end - 1]))
+
+    def test_the_placement_writes_only_its_own_columns(self):
+        source = _read(os.path.join(APP_DIR, 'provider_lineups.py'))
+        code = _mask_comments_and_strings(source)
+        self.assertIsNone(re.search(r'\b(?:delete|insert)\(\s*ProviderChannel\b'
+                                    r'|\bProviderChannel\s*\(|\bpc\.__table__\.(?:insert|delete)'
+                                    r'|Channel\.provider_channel_id\s*=(?!=)', code))
+        writes = [m.start() for m in re.finditer(
+            r'\bupdate\(\s*ProviderChannel\b|\btable = pc\.__table__', code)]
+        self.assertGreaterEqual(len(writes), 3, 'the scan no longer sees the placement\'s writes')
+        for start in writes:
+            self.assertLessEqual(self._values_of(code, start), set(self._PLACEMENT_COLUMNS),
+                                 code[start:start + 200])
 
     def test_the_writer_runs_only_inside_the_fold(self):
         offenders = self._offenders(self._CALL, (self._WRITER, 'app/duplicate_streams.py'))
@@ -2534,7 +2566,10 @@ class HideOverrideWriteBypassTests(unittest.TestCase):
     """
 
     _MARKER = 'hide-override-write-ok'
-    _CANONICAL = {('app/channel_hiding.py', 'set_hidden_override')}
+    #: A lineup entry has an override of its own, a different table's column with the same
+    #: rule: one writer, which writes the lineup's activity (dev/changelog/2046).
+    _CANONICAL = {('app/channel_hiding.py', 'set_hidden_override'),
+                  ('app/provider_lineups.py', 'set_entry_hidden_override')}
     _PATTERN = re.compile(r'\.hidden_override\s*=(?!=)')
 
     def test_the_override_has_one_writer(self):

@@ -2309,6 +2309,10 @@ class Account(db.Model):
     #: user's answer: written only by epg_sources.set_epg_order_mode(), and once set no sync,
     #: sweep or migration moves it (dev/changelog/1721).
     epg_order_mode    = db.Column(db.String(8))
+    #: For an account on no provider that owns a lineup: Provider.show_outside_lineups for
+    #: its own channels. One writer, provider_lineups.set_switch() (dev/changelog/2046).
+    show_outside_lineups = db.Column(db.Boolean, nullable=False, default=False,
+                                     server_default=db.text('0'))
     #: Created by "Try it with example channels" (app/examples.py, dev/changelog/1281) and
     #: nothing else: Delete the examples deletes exactly the accounts carrying it. Never set
     #: on an account the user added, and never derived from the name or the URL.
@@ -2400,6 +2404,13 @@ class Provider(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow,
                            onupdate=datetime.utcnow)
+    # A person's two answers about what its lists hold once it has a lineup
+    # (DESIGN-provider-lineups.md 5.3, 4.2). One writer, provider_lineups.set_switch(), which
+    # logs each change; no sync, sweep or migration moves either.
+    show_outside_lineups = db.Column(db.Boolean, nullable=False, default=False,
+                                     server_default=db.text('0'))
+    hide_uncarried       = db.Column(db.Boolean, nullable=False, default=True,
+                                     server_default=db.text('1'))
 
 
 class ProviderChannel(db.Model):
@@ -2500,6 +2511,162 @@ class ProviderChannel(db.Model):
     health_score_sample_count  = db.Column(db.Integer, nullable=False, default=0,
                                            server_default=db.text('0'))
     health_score_updated_at    = db.Column(db.DateTime)
+    # ── What the lineups say (app/provider_lineups.py::place(), dev/changelog/2046) ──
+    #
+    # DERIVED, written only by the placement. `listed`: some enabled lineup of the channel's
+    # owner has an entry for it, hidden or not. `name` / `logo_url` / `named_by_lineup_id`:
+    # from the first enabled lineup in the listing order with an entry for it that is not
+    # hidden, its earliest in the file; all NULL when no lineup names it, and a reader then
+    # shows the lead carrier's own.
+    name               = db.Column(db.String(512))
+    logo_url           = db.Column(db.String(2048))
+    named_by_lineup_id = db.Column(db.Integer)
+    listed             = db.Column(db.Boolean, nullable=False, default=False,
+                                   server_default=db.text('0'))
+
+
+LINEUP_REFRESH_OK      = 'OK'
+LINEUP_REFRESH_FAILED  = 'FAILED'    # the fetch or the parse raised; old entries kept
+LINEUP_REFRESH_REFUSED = 'REFUSED'   # empty, or under half of what it held; old entries kept
+
+LISTING_ORDER_LINEUP    = 'lineup'
+LISTING_ORDER_OWN_LISTS = 'own_lists'   # the slot the subscriptions' own lists fill
+
+
+class ProviderLineup(db.Model):
+    """A curated channel list, owned by a provider or by one account that is on none
+    (DESIGN-provider-lineups.md 3.3, dev/changelog/2046). It names, orders and categorizes
+    its owner's channels and is never something a stream is opened on: the host and login in
+    its file are not stored. Read the owner through provider_lineups.owner_of(), never one
+    column alone. Written only by app/provider_lineups.py.
+
+    The four counts are DERIVED by the placement: `entry_count` lines held, `carried_count`
+    streams some subscription lists now, `uncarried_count` streams none does, `no_id_count`
+    lines whose URL carries no stream id."""
+    __tablename__ = 'provider_lineups'
+    __table_args__ = (
+        db.CheckConstraint('(owner_account_id IS NULL) != (owner_provider_id IS NULL)',
+                           name='ck_provider_lineups_one_owner'),
+        {'sqlite_autoincrement': True},
+    )
+
+    id                = db.Column(db.Integer, primary_key=True)
+    name              = db.Column(db.String(255), nullable=False)
+    owner_provider_id = db.Column(db.Integer, index=True)
+    owner_account_id  = db.Column(db.Integer, index=True)
+    # Secret in full, like Account.m3u_url: render through mask_url_path().
+    url               = db.Column(db.String(2048), nullable=False)
+    # The guide that goes with this list: an entry's guide id is its channel's key in this
+    # one source (epg_sources.unit_candidates()). NULL = it came with none.
+    epg_source_id     = db.Column(db.Integer)
+    refresh_interval_hours = db.Column(db.Integer, nullable=False, default=24,
+                                       server_default=db.text('24'))
+    # A person's switch; one writer, provider_lineups.set_enabled().
+    enabled           = db.Column(db.Boolean, nullable=False, default=True,
+                                  server_default=db.text('1'))
+    last_refresh_at   = db.Column(db.DateTime)   # naive UTC, moved forward only
+    last_success_at   = db.Column(db.DateTime)
+    last_status       = db.Column(db.String(16))  # LINEUP_REFRESH_*, NULL = never refreshed
+    last_error        = db.Column(db.Text)        # masked
+    entry_count       = db.Column(db.Integer, nullable=False, default=0,
+                                  server_default=db.text('0'))
+    carried_count     = db.Column(db.Integer, nullable=False, default=0,
+                                  server_default=db.text('0'))
+    uncarried_count   = db.Column(db.Integer, nullable=False, default=0,
+                                  server_default=db.text('0'))
+    no_id_count       = db.Column(db.Integer, nullable=False, default=0,
+                                  server_default=db.text('0'))
+    created_at        = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at        = db.Column(db.DateTime, nullable=False, default=datetime.utcnow,
+                                  onupdate=datetime.utcnow)
+
+
+class ProviderLineupEntry(db.Model):
+    """One line of a lineup's file (DESIGN-provider-lineups.md 3.3). Written by the
+    lineup's refresh and the placement and by nothing else; the one answer a person gives
+    about an entry is `hidden_override` (provider_lineups.set_entry_hidden_override()).
+
+    * `file_id`: the file's own id for the line (CUID) when it has one; with it an entry
+      keeps its identity across refreshes, and without it the identity is the stream, the
+      category and the name.
+    * `stream_key`: the stream id from the line's URL, NULL when the URL has none. The rest
+      of the URL is dropped at the refresh.
+    * `provider_channel_id`, `carried`: DERIVED by the placement. The channel the entry
+      names inside its lineup's owner, NULL while nothing can be keyed on it; and whether a
+      subscription listed that stream at the last placement (NULL = not placed yet).
+    * `from_channel_id`: the `channels` row an entry was made from when an account was
+      turned into a lineup; NULL for an entry read from a file.
+    * `tags`: JSON, every attribute on the line this table has no column for, raw."""
+    __tablename__ = 'provider_lineup_entries'
+    __table_args__ = (
+        db.Index('ix_provider_lineup_entries_lineup', 'lineup_id', 'position'),
+        db.Index('ix_provider_lineup_entries_channel', 'provider_channel_id'),
+        {'sqlite_autoincrement': True},
+    )
+
+    id              = db.Column(db.Integer, primary_key=True)
+    lineup_id       = db.Column(db.Integer, nullable=False)
+    file_id         = db.Column(db.Text)
+    from_channel_id = db.Column(db.Integer)
+    position        = db.Column(db.Integer, nullable=False)
+    stream_key      = db.Column(db.Text)
+    provider_channel_id = db.Column(db.Integer)
+    carried         = db.Column(db.Boolean)
+    name            = db.Column(db.String(512), nullable=False)
+    category        = db.Column(db.String(255))
+    logo_url        = db.Column(db.String(2048))
+    guide_id        = db.Column(db.String(255))
+    tags            = db.Column(db.Text)
+    hidden          = db.Column(db.Boolean, nullable=False, default=False,
+                                server_default=db.text('0'))
+    hidden_reason   = db.Column(db.String(32))   # channel_hiding.HIDE_REASONS
+    hidden_override = db.Column(db.Boolean)
+    first_seen_at   = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    last_seen_at    = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class ProviderListingOrder(db.Model):
+    """The order in which an owner's lineups name its channels, with one slot,
+    LISTING_ORDER_OWN_LISTS, for what its subscriptions list themselves
+    (DESIGN-provider-lineups.md 5.1). A person's answer: written only by
+    app/provider_lineups.py, from an add, a delete or a move."""
+    __tablename__ = 'provider_listing_order'
+    __table_args__ = (
+        db.CheckConstraint('(account_id IS NULL) != (provider_id IS NULL)',
+                           name='ck_provider_listing_order_one_owner'),
+        db.Index('uq_provider_listing_order_lineup', 'lineup_id', unique=True,
+                 sqlite_where=db.text('lineup_id IS NOT NULL')),
+        db.Index('ix_provider_listing_order_provider', 'provider_id', 'position'),
+        db.Index('ix_provider_listing_order_account', 'account_id', 'position'),
+    )
+
+    id          = db.Column(db.Integer, primary_key=True)
+    provider_id = db.Column(db.Integer)
+    account_id  = db.Column(db.Integer)
+    position    = db.Column(db.Integer, nullable=False)
+    entry       = db.Column(db.String(16), nullable=False)    # LISTING_ORDER_*
+    lineup_id   = db.Column(db.Integer)                        # NULL for the slot
+
+
+class ProviderLineupEvent(db.Model):
+    """What happened to a lineup, its owner's listing order or its switches: the activity
+    a lineup's page shows (DESIGN-provider-lineups.md 3.3, 4.2). `kind` is one of
+    provider_lineups.EVENT_KINDS; `extra_data` is JSON for what `detail` does not say. A
+    deleted lineup's rows stay, under its owner, with `lineup_id` kept as the record; an
+    owner's rows go when the owner is deleted."""
+    __tablename__ = 'provider_lineup_events'
+    __table_args__ = (
+        db.Index('ix_provider_lineup_events_lineup', 'lineup_id', 'created_at'),
+    )
+
+    id          = db.Column(db.Integer, primary_key=True)
+    lineup_id   = db.Column(db.Integer)
+    provider_id = db.Column(db.Integer)
+    account_id  = db.Column(db.Integer)
+    kind        = db.Column(db.String(32), nullable=False)
+    detail      = db.Column(db.Text, nullable=False)
+    extra_data  = db.Column(db.Text)
+    created_at  = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 #: The answers a person gives about a channel that are stored on its provider channel and

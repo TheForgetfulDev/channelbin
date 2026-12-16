@@ -28,7 +28,8 @@ carrier together. So a URL-keyed channel stores no key and is known by the rows 
 4. A group nobody claims gets a new channel.
 
 A channel with no carrier is kept, as not carried, while anything points at it
-(`register_pointer()`), and removed otherwise. One kept that way gives up its key when its
+(`register_pointer()`), and removed otherwise. A stream an enabled lineup of a provider names
+that no sync lists is given a channel here too, in the same recompute (`_name_lineup_streams()`). One kept that way gives up its key when its
 provider is deleted.
 
 Design: dev/docs/DESIGN-provider-lineups.md 3.2 and 12, dev/changelog/2029.
@@ -277,6 +278,7 @@ def assign(cfg=None, changed=None) -> dict:
     stats['facts'] = _write_facts(cfg, now, None if whole else set(work) | seed)
     stats['removed_ids'] = _remove_unused()
     stats['removed'] = len(stats['removed_ids'])
+    stats['named'] = _name_lineup_streams(now)
     if stats['created'] or stats['rekeyed'] or stats['merged'] or stats['removed']:
         log.info('Provider channels: %d new, %d took a new key, %d merged into another, '
                  '%d removed; %d channel row(s) changed which one they carry',
@@ -483,6 +485,35 @@ def relead(clusters) -> int:
         .values(lead_channel_id=Channel.id),
         execution_options={'synchronize_session': False})
     return result.rowcount
+
+
+def _name_lineup_streams(now) -> int:
+    """Give a provider channel to every stream an enabled lineup of a provider names that has
+    none: a stream no subscription's sync lists (DESIGN-provider-lineups.md 3.2, 4.2,
+    dev/changelog/2046). The channel is id-keyed with no carrier, so it is not carried; rule 1
+    of _settle() hands it the rows of the first sync that lists the stream. Run last in
+    assign(), after _remove_unused(): the lineup's entries point at it only once the
+    placement that follows this recompute has run, and it is kept from then on because they
+    do (register_pointer()). One read, and one insert when it finds any. Returns how many it
+    made."""
+    from .database import ProviderLineup, ProviderLineupEntry
+    pc, lineup, entry = ProviderChannel, ProviderLineup, ProviderLineupEntry
+    have = (select(pc.id).where(pc.key_kind == KIND_ID,
+                                pc.provider_id == lineup.owner_provider_id,
+                                pc.stream_key == entry.stream_key)
+            .correlate(lineup, entry).exists())
+    wanted = db.session.execute(
+        select(lineup.owner_provider_id, entry.stream_key)
+        .join(lineup, lineup.id == entry.lineup_id)
+        .where(lineup.enabled, lineup.owner_provider_id.isnot(None),
+               entry.stream_key.isnot(None), ~have)
+        .distinct()).all()
+    if wanted:
+        db.session.execute(pc.__table__.insert(), [
+            {'key_kind': KIND_ID, 'provider_id': provider_id, 'stream_key': stream_key,
+             'carried': False, 'first_seen_at': now, 'last_carried_at': now}
+            for provider_id, stream_key in wanted])
+    return len(wanted)
 
 
 def _pointed_at():

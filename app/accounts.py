@@ -208,9 +208,10 @@ def _parse_m3u_as_streams(content: str) -> list:
     the provider's own get_live_streams response, applied by
     xtream_client.classify_live_streams(). This parser is only the playlist reader.
 
-    Each entry records `_id_source` ('cuid' | 'url' | 'hash') describing how stream_id was
-    derived. The classifier needs it: a synthesized hash id must never be accepted as a
-    match against a real live stream_id.
+    Each entry carries `_attrs`, every attribute on its line as written, and records
+    `_id_source` ('cuid' | 'url' | 'hash') describing how stream_id was derived. The
+    classifier needs it: a synthesized hash id must never be accepted as a match against a
+    real live stream_id.
     """
     from urllib.parse import urlparse
 
@@ -267,6 +268,9 @@ def _parse_m3u_as_streams(content: str) -> list:
                         'category_id': '',
                         '_stream_url': url,
                         '_id_source': id_source,
+                        # Every attribute on the line, raw: a lineup stores the ones no
+                        # column holds (provider_lineups.parse_lines()).
+                        '_attrs': attrs,
                     })
         i += 1
 
