@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry, make_recording  # noqa: E402
 
@@ -78,7 +79,7 @@ class Case(unittest.TestCase):
         self.entry = make_epg_entry(self.ch, title=TITLE, sub_title=SUB, start_time=self.listed,
                                     duration_minutes=self.hours * 60)
         db.session.add(SportsMatch(
-            event_id=self.event.id, channel_id=self.ch.id, kind='guide', program_start_time=self.listed,
+            event_id=self.event.id, provider_channel_id=_pc_of(self.ch), kind='guide', program_start_time=self.listed,
             program_stop_time=self.stop, title_key=title_key(TITLE), episode_key=title_key(SUB),
             program_title=TITLE, program_sub_title=SUB, strength='strong', airing='first', reason='x'))
         db.session.commit()

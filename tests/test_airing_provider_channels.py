@@ -37,6 +37,7 @@ from app.channel_search import (GRAIN_AIRINGS, GRAIN_CHANNELS, DimensionFilter, 
                                 search_facets, standing_options_for)
 from app.channel_search_rows import build_rows  # noqa: E402
 from app.database import AutoRule, Channel, SearchIndexState  # noqa: E402
+from tests.support.seed import stream_of as _pc_of
 from tests.support import make_test_app, seed  # noqa: E402
 from tests.support.search import only_hiding, shown_on_id  # noqa: E402
 
@@ -183,7 +184,7 @@ class OneShowingPerStreamTests(_Case):
         db.session.add(event)
         db.session.flush()
         db.session.add(SportsMatch(
-            event_id=event.id, channel_id=self.copy.id, kind='guide', strength='strong',
+            event_id=event.id, provider_channel_id=_pc_of(self.copy), kind='guide', strength='strong',
             airing='first', title_key='cup final', program_title='Cup Final',
             program_start_time=self.game.start_time, program_stop_time=self.game.stop_time,
             reason='Matched.'))

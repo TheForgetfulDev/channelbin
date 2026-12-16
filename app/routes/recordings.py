@@ -738,29 +738,25 @@ def _members_committed_in_window(members, start_utc, stop_utc, exclude_recording
             if ch.account_id in seats.accounts and not seats.free_for(ch.account_id, ch.id)}
 
 
-def _listing_channel_id(entry, prefer_id=None):
-    """The channel row a guide listing stands on. A listing is its provider channel's
-    (dev/changelog/2039), so that is `prefer_id` when that row carries the stream (the row
-    the person recorded from), else the channel's lead carrier; None when no account
-    carries it. At most two queries."""
-    from ..provider_channels import lead_rows, of_rows
-    if not isinstance(entry, EPGEntry):
-        # An event channel's stand-in listing names the row it was read from.
-        return entry.channel_id
-    if prefer_id is not None and of_rows([prefer_id]).get(prefer_id) == entry.provider_channel_id:
-        return prefer_id
-    shown = lead_rows([entry.provider_channel_id]).get(entry.provider_channel_id)
-    return shown.id if shown is not None else None
+def _listing_provider_channel_id(entry):
+    """The provider channel a guide listing is of, which is what a recording keeps as its source
+    (Recording.source_provider_channel_id, dev/changelog/2044). An event channel's stand-in
+    listing names the row it was read from, so that row's provider channel is asked (one query);
+    None when it has none."""
+    from ..provider_channels import of_rows
+    if isinstance(entry, EPGEntry):
+        return entry.provider_channel_id
+    return of_rows([entry.channel_id]).get(entry.channel_id)
 
 
-def _listing_of(source, channel_id=None):
+def _listing_of(source, of_stream=None):
     """The listing a recording is (or will be) made from, in the shape recorder.game_members()
     reads: `source` is the guide entry at schedule time, or the recording itself at an edit.
-    `channel_id` is the row the entry stands on when the caller already has it (a plan over
-    many showings loads them in one batch)."""
+    `of_stream` is the listing's provider channel when the caller already has it (a plan over many
+    showings holds each one's row), which saves a stand-in listing its lookup."""
     if isinstance(source, Recording):
         return source
-    return SimpleNamespace(source_channel_id=channel_id or _listing_channel_id(source),
+    return SimpleNamespace(source_provider_channel_id=of_stream or _listing_provider_channel_id(source),
                            program_start_time=source.start_time, program_title=source.title)
 
 
@@ -3162,9 +3158,9 @@ def _create_scheduled_recording(cfg, *, name, url, start_utc, stop_utc, channel_
     program_start_time = program_stop_time = None
     program_title = program_sub_title = None
     metadata_description = metadata_category = metadata_rating = None
-    source_channel_id = None
+    source_provider_channel_id = None
     if entry is not None:
-        source_channel_id = _listing_channel_id(entry, channel_id)
+        source_provider_channel_id = _listing_provider_channel_id(entry)
         program_start_time = entry.start_time
         program_stop_time = entry.stop_time
         program_title = entry.title
@@ -3192,7 +3188,7 @@ def _create_scheduled_recording(cfg, *, name, url, start_utc, stop_utc, channel_
             program_stop_time=program_stop_time,
             program_title=program_title,
             program_sub_title=program_sub_title,
-            source_channel_id=source_channel_id,
+            source_provider_channel_id=source_provider_channel_id,
             sports_name_template=sports_name_template,
             sports_record_tsdb_id=sports_record_tsdb_id,
             # The start a recording made after its own start time is given, so it stays ChannelBin's.
@@ -3574,7 +3570,7 @@ def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True):
             # earlier picks, so a multi-account group rolls onto an account with room.
             resolved, _reason = _resolve_group_member(
                 group, ch.id, start, stop, streak_threshold, pending=pending,
-                listing=_listing_of(entry, ch.id))
+                listing=_listing_of(entry, ch.provider_channel_id))
             if resolved is None:
                 group = None
                 plan['group_id'] = None

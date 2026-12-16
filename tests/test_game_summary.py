@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_channel_test, make_epg_entry  # noqa: E402
@@ -66,7 +67,7 @@ class SummaryCase(unittest.TestCase):
         ch.health_score = health
         start = start or event.guide_start
         make_epg_entry(ch, title='PHL Hockey', start_time=start, duration_minutes=180)
-        db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind='guide', program_start_time=start,
+        db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide', program_start_time=start,
                                    program_stop_time=start + timedelta(hours=3), title_key='phl hockey',
                                    program_title='PHL Hockey', program_sub_title='Harborview Gulls at Ironvale Bears',
                                    strength=strength, airing=airing, reason='Matched.'))

@@ -199,6 +199,14 @@ _BF_CHANNEL_ANSWERS = 'm181.channel_answers'
 #: rows, every row of it then holds a copy, and the hide pass and the fold's ranking are
 #: re-run for those rows, all ORM code (dev/changelog/2043).
 _BF_GUIDE_ROWS = 'm182.guide_rows'
+#: Discharged by sports_match.backfill_provider_channels() from create_app(), after
+#: _BF_PROVIDER_CHANNELS: a sports match and the listing a recording was made from are re-keyed
+#: from an account's row to its provider channel, which exists only once the fold's recompute
+#: has written it, and the matches of one stream's copies are folded into one (dev/changelog/2044).
+_BF_SPORTS_MATCH_CHANNELS = 'm183.sports_match_channels'
+#: The matches as migration 183 found them, keyed on a channel row, kept until that backfill
+#: has read them.
+SPORTS_MATCHES_BEFORE_183 = 'sports_matches_m183'
 #: The guide tables as migration 180 found them, keyed on a channel row, kept until that
 #: backfill has read them. {current table name: kept name}.
 GUIDE_TABLES_BEFORE_180 = {
@@ -3529,7 +3537,7 @@ def _m115_sports_matches(conn, cur):
         CREATE TABLE IF NOT EXISTS sports_matches (
             id INTEGER NOT NULL PRIMARY KEY,
             event_id INTEGER NOT NULL REFERENCES sports_events (id),
-            channel_id INTEGER NOT NULL,
+            provider_channel_id INTEGER NOT NULL,
             kind VARCHAR(16) NOT NULL,
             program_start_time DATETIME,
             program_stop_time DATETIME,
@@ -3545,12 +3553,17 @@ def _m115_sports_matches(conn, cur):
             gone_since DATETIME,
             rejected_at DATETIME
         );
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_sports_matches_guide
-            ON sports_matches (event_id, channel_id, program_start_time, title_key) WHERE kind = 'guide';
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_sports_matches_channel
-            ON sports_matches (event_id, channel_id) WHERE kind = 'channel_name';
-        CREATE INDEX IF NOT EXISTS ix_sports_matches_channel ON sports_matches (channel_id);
     """)
+    # The table names a provider channel since migration 183, which builds its indexes; these
+    # exist only on a database still in the older shape.
+    if _has_column(cur, 'sports_matches', 'channel_id'):
+        cur.executescript("""
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_sports_matches_guide
+                ON sports_matches (event_id, channel_id, program_start_time, title_key) WHERE kind = 'guide';
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_sports_matches_channel
+                ON sports_matches (event_id, channel_id) WHERE kind = 'channel_name';
+            CREATE INDEX IF NOT EXISTS ix_sports_matches_channel ON sports_matches (channel_id);
+        """)
     for table, column, decl in (('sports_leagues', 'trust_sample', 'INTEGER'),
                                 ('sports_leagues', 'trust_agreed', 'INTEGER'),
                                 ('sports_leagues', 'trust_measured_at', 'DATETIME'),
@@ -5987,6 +6000,86 @@ def _m182_guide_rows(conn, cur):
     conn.commit()
 
 
+def _m183_indexes(cur):
+    """sports_matches' indexes in the shape migration 183 leaves, each made only when missing."""
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_sports_matches_guide ON sports_matches "
+                "(event_id, provider_channel_id, program_start_time, title_key) WHERE kind = 'guide'")
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_sports_matches_channel ON sports_matches "
+                "(event_id, provider_channel_id) WHERE kind = 'channel_name'")
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_sports_matches_provider_channel '
+                'ON sports_matches (provider_channel_id)')
+    if _has_column(cur, 'sports_matches', 'avoid_id'):
+        cur.execute('CREATE INDEX IF NOT EXISTS ix_sports_matches_avoid '
+                    'ON sports_matches (avoid_id) WHERE avoid_id IS NOT NULL')
+
+
+def _m183_sports_match_channels(conn, cur):
+    """A sports match is of a provider channel (DESIGN-provider-lineups.md 3.2,
+    dev/changelog/2044): sports_matches is keyed on provider_channel_id, and
+    recordings.source_provider_channel_id names the provider channel whose listing a recording
+    was made from.
+
+    The table is rebuilt, since both unique indexes name `channel_id`. A match's provider
+    channel cannot be written here: on a database crossing 176 and 183 in one upgrade no
+    provider channel exists until the fold's recompute runs from create_app(). So the old
+    table is kept whole under SPORTS_MATCHES_BEFORE_183, the new one starts empty, and
+    sports_match.backfill_provider_channels() fills it, folding the matches of one stream's
+    copies into one, and drops the kept table. Until it has run no game has a match;
+    create_app() runs it before anything is served or scheduled.
+
+    The obligation is registered before the rebuild, which is one transaction. Guarded on the
+    old column, so the step is re-runnable from the top; a fresh build is already in the new
+    shape and owes nothing."""
+    rec_cols = {r[1] for r in cur.execute('PRAGMA table_info(recordings)').fetchall()}
+    cols = {r[1] for r in cur.execute('PRAGMA table_info(sports_matches)').fetchall()}
+    rebuild = bool(cols) and 'channel_id' in cols
+    add_source = bool(rec_cols) and 'source_provider_channel_id' not in rec_cols
+    if rebuild or add_source:
+        _register_backfill(conn, cur, _BF_SPORTS_MATCH_CHANNELS)
+    if add_source:
+        cur.execute('ALTER TABLE recordings ADD COLUMN source_provider_channel_id INTEGER')
+        conn.commit()
+    if not rebuild:
+        # A table step 115 made in the new shape, on a database that started below it, has
+        # no index yet; on a fresh build each of these is already there.
+        if cols:
+            _m183_indexes(cur)
+            conn.commit()
+        return
+    if not conn.in_transaction:
+        cur.execute('BEGIN')
+    cur.execute(f'DROP TABLE IF EXISTS {SPORTS_MATCHES_BEFORE_183}')
+    cur.execute(f'ALTER TABLE sports_matches RENAME TO {SPORTS_MATCHES_BEFORE_183}')
+    for index in ('uq_sports_matches_guide', 'uq_sports_matches_channel', 'ix_sports_matches_channel',
+                  'ix_sports_matches_avoid'):
+        cur.execute(f'DROP INDEX IF EXISTS {index}')
+    cur.execute("""
+        CREATE TABLE sports_matches (
+            id INTEGER NOT NULL PRIMARY KEY,
+            event_id INTEGER NOT NULL REFERENCES sports_events (id),
+            provider_channel_id INTEGER NOT NULL,
+            kind VARCHAR(16) NOT NULL,
+            program_start_time DATETIME,
+            program_stop_time DATETIME,
+            title_key VARCHAR(512),
+            episode_key VARCHAR(512) NOT NULL DEFAULT '',
+            program_title VARCHAR(512),
+            program_sub_title VARCHAR(512),
+            strength VARCHAR(8) NOT NULL,
+            airing VARCHAR(8) NOT NULL,
+            reason TEXT NOT NULL,
+            first_seen DATETIME,
+            last_seen DATETIME,
+            gone_since DATETIME,
+            rejected_at DATETIME,
+            avoid_id INTEGER
+        )""")
+    _m183_indexes(cur)
+    conn.commit()
+    log.info('Migration 183: sports_matches rebuilt on the provider channel; the matches it held '
+             'are folded in once the provider channels exist')
+
+
 SCHEMA_MIGRATIONS = [
     (1,'baseline: pre-versioning additive migrations + backfills', _m001_baseline),
     (2, 'recordings: program_title/program_sub_title snapshot columns + backfill', _m002_program_title),
@@ -6352,6 +6445,9 @@ SCHEMA_MIGRATIONS = [
           'health score', _m181_channel_answers),
     (182, 'provider_channels holds a channel\'s own guide row and its place in the guide',
      _m182_guide_rows),
+    (183, 'sports_matches.provider_channel_id + recordings.source_provider_channel_id: a sports '
+          'match and a recording\'s source listing are of a provider channel',
+     _m183_sports_match_channels),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

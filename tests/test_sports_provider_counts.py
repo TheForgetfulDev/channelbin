@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry  # noqa: E402
 from tests.support.seed import one_stream  # noqa: E402
@@ -68,8 +69,8 @@ class _Case(unittest.TestCase):
         hidden = make_channel(dream, name='Dream PFL hidden', hidden=True)
         b2 = make_channel(dream, name='Dream PFL two')
         db.session.flush()
+        # One match for the stream both of Strong's accounts carry.
         self.match(e1, a1c1, self.shared)
-        self.match(e1, a2c1, self.shared)
         self.match(e2, a1c2, self.own)
         self.match(e1, a1c2, None, kind=SPORTS_MATCH_KIND_CHANNEL_NAME)
         self.match(e3, b1, self.shared)
@@ -93,7 +94,7 @@ class _Case(unittest.TestCase):
                     entry.source_id = None
             kw.update(program_start_time=start, program_stop_time=start + timedelta(minutes=180),
                       program_title='PFL Football', title_key='pfl football')
-        db.session.add(SportsMatch(event_id=event.id, channel_id=channel.id, kind=kind, strength=SPORTS_MATCH_STRONG,
+        db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(channel), kind=kind, strength=SPORTS_MATCH_STRONG,
                                    airing=SPORTS_AIRING_FIRST, reason='Matched.', **kw))
 
 

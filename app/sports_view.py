@@ -1927,10 +1927,11 @@ def _listings_ahead(event_ids, now) -> dict:
     from .database import SPORTS_MATCH_KIND_GUIDE, Channel, SportsMatch
     if not event_ids:
         return {}
-    rows = (db.session.query(SportsMatch.event_id, SportsMatch.title_key, SportsMatch.episode_key,
-                             SportsMatch.program_start_time, SportsMatch.program_stop_time, SportsMatch.channel_id,
-                             SportsMatch.airing, SportsMatch.strength)
-            .join(Channel, Channel.id == SportsMatch.channel_id)
+    # Once per listing, on the row its provider channel shows as.
+    rows = (sports_match.on_lead(db.session.query(
+        SportsMatch.event_id, SportsMatch.title_key, SportsMatch.episode_key,
+        SportsMatch.program_start_time, SportsMatch.program_stop_time, Channel.id,
+        SportsMatch.airing, SportsMatch.strength))
             .filter(SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
                     SportsMatch.rejected_at.is_(None), SportsMatch.gone_since.is_(None),
                     SportsMatch.program_start_time.isnot(None), SportsMatch.program_stop_time > now,
@@ -2166,10 +2167,10 @@ def _pick_notice(pick, event, league, one, many, now, tz, h24, times_text="The t
 
 
 def _record_channel_words(named) -> str:
-    """Which channel an event pick records from: the one whose name was read, or the kept copy of
-    its stream when the name read is a duplicate copy's."""
+    """Which channel an event pick records from: the one whose name was read, or the row its
+    channel shows as when the name read is another account's row of the same stream."""
     if named.source_name:
-        return f'"{named.channel_name}", the copy of that stream ChannelBin keeps'
+        return f'"{named.channel_name}", which is the same channel under another name'
     return 'that channel'
 
 
@@ -2518,16 +2519,14 @@ def record_mark(event_id, entry):
     """TheSportsDB's id for the game when `entry` is a listing the matcher found for it and nobody
     marked wrong, else None: what Recording.sports_record_tsdb_id holds for a league page's Record
     on a listing (dev/changelog/1630). One query. The page's event id is never taken on trust."""
-    from .database import SPORTS_MATCH_KIND_GUIDE, Channel, SportsMatch
+    from .database import SPORTS_MATCH_KIND_GUIDE, SportsMatch
     if entry.provider_channel_id is None:
         return None
-    # A listing is its provider channel's and its match sits on one row of that stream
-    # (dev/changelog/2039).
     row = (db.session.query(SportsEvent.tsdb_id)
            .join(SportsMatch, SportsMatch.event_id == SportsEvent.id)
-           .join(Channel, Channel.id == SportsMatch.channel_id)
            .filter(SportsEvent.id == event_id, SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
-                   Channel.provider_channel_id == entry.provider_channel_id, SportsMatch.program_start_time == entry.start_time,
+                   SportsMatch.provider_channel_id == entry.provider_channel_id,
+                   SportsMatch.program_start_time == entry.start_time,
                    SportsMatch.rejected_at.is_(None)).first())
     return row[0] if row is not None else None
 

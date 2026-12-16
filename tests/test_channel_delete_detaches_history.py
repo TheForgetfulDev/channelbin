@@ -243,42 +243,30 @@ class ThreeMoreColumnsTests(_Base):
 
 class SourceListingTests(_Base):
     """BUGS.md 2026-11-23 @ 11:54:37 PM: recordings.source_channel_id kept a deleted channel's id,
-    which SQLite re-issues to the next channel a sync creates."""
+    which SQLite re-issues to the next channel a sync creates. The listing a recording was made
+    from is a provider channel since dev/changelog/2044, whose id is never issued twice, so a
+    delete leaves it alone and no later channel can answer for it."""
 
     def _made_from(self, status):
         ch = seed.make_channel(self.account, stream_id=7, name='Gone')
         db.session.commit()
         rec = seed.make_recording(status=status, channel_id=self.kept.id, name='Game')
-        rec.source_channel_id = ch.id
+        rec.source_provider_channel_id = seed.stream_of(ch)
         db.session.commit()
-        return ch.id, rec.id
+        return ch.id, rec.id, rec.source_provider_channel_id
 
-    def test_the_account_delete_clears_a_scheduled_recordings_source(self):
-        from app.database import REC_STATUS_SCHEDULED
-        from app.routes.accounts import _delete_account_and_jobs
-        channel_id, rec_id = self._made_from(REC_STATUS_SCHEDULED)
-        _delete_account_and_jobs(self.account.id)
-        db.session.expire_all()
-        rec = db.session.get(Recording, rec_id)
-        self.assertIsNone(db.session.get(Channel, channel_id))
-        self.assertIsNone(rec.source_channel_id)
-        self.assertEqual(rec.channel_id, self.kept.id, 'the channel it records from is untouched')
-
-    def test_the_helper_clears_it_on_a_running_and_a_finished_recording_only_for_its_ids(self):
+    def test_a_deleted_row_leaves_the_source_and_no_new_channel_inherits_it(self):
         from app.database import detach_channel_references
-        gone_id, live_id = self._made_from(REC_STATUS_IN_PROGRESS)
-        done = seed.make_recording(status=REC_STATUS_COMPLETED, channel_id=self.kept.id, name='Done')
-        done.source_channel_id = gone_id
-        other = seed.make_recording(status=REC_STATUS_COMPLETED, channel_id=self.kept.id, name='Other')
-        other.source_channel_id = self.kept.id
-        db.session.commit()
-        done_id, other_id = done.id, other.id
+        gone_id, rec_id, source = self._made_from(REC_STATUS_IN_PROGRESS)
         detach_channel_references([gone_id])
+        Channel.query.filter_by(id=gone_id).delete()
+        db.session.commit()
+        later = seed.make_channel(self.account, stream_id=99, name='Later')
         db.session.commit()
         db.session.expire_all()
-        self.assertIsNone(db.session.get(Recording, live_id).source_channel_id)
-        self.assertIsNone(db.session.get(Recording, done_id).source_channel_id)
-        self.assertEqual(db.session.get(Recording, other_id).source_channel_id, self.kept.id)
+        self.assertEqual(db.session.get(Recording, rec_id).source_provider_channel_id, source)
+        self.assertNotEqual(seed.stream_of(later), source,
+                            'a provider channel id is never handed to another stream')
 
 
 class HelperTests(_Base):

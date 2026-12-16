@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry  # noqa: E402
 from tests.support.seed import one_stream  # noqa: E402
@@ -85,11 +86,16 @@ class Rig:
         return a, b
 
     def listing(self, ch, event=None, start=None, airing='first', strength='strong', rejected_at=None):
-        """A guide listing and the match the matcher would have stored for it."""
+        """A guide listing and the match the matcher would have stored for it. Both are the
+        provider channel's, so a second row of the same stream gets the one there is."""
         event = event or self.game
         start = start or event.start_at
+        have = SportsMatch.query.filter_by(event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide',
+                                           program_start_time=start).first()
+        if have is not None:
+            return have
         make_epg_entry(ch, title=TITLE, sub_title=SUB, start_time=start, duration_minutes=180)
-        m = SportsMatch(event_id=event.id, channel_id=ch.id, kind='guide', program_start_time=start,
+        m = SportsMatch(event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide', program_start_time=start,
                         program_stop_time=start + timedelta(hours=3), title_key=title_key(TITLE),
                         episode_key=title_key(SUB), program_title=TITLE, program_sub_title=SUB,
                         strength=strength, airing=airing, reason='Matched on the league named in the listing.',
@@ -132,12 +138,72 @@ class KeepTests(Case):
         self.assertEqual(self.rejected(mb), (True, ans.id))
         self.assertEqual(self.rejected(other), (False, None))
 
+    def carrying(self, event=None):
+        from app import sports_match
+        event = event or self.rig.game
+        return sports_match.carrying_channel_ids(event.id, event.start_at)
+
     def test_one_reach_covers_only_its_row(self):
+        """dev/docs/BUGS.md 2026-12-15 @ 07:48:13 PM: a one-copy answer on a row that was not the
+        stream's lead kept nothing off the game, and one on the lead took every account's row."""
         a, b = self.rig.stream()
-        ma, mb = self.rig.listing(a), self.rig.listing(b)
-        (ans,) = self.keep([a.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
-        self.assertEqual(self.rejected(ma), (True, ans.id))
-        self.assertEqual(self.rejected(mb), (False, None))
+        m = self.rig.listing(a)
+        self.assertEqual(self.carrying(), {a.id, b.id})
+        for row, other in ((a, b), (b, a)):
+            (ans,) = self.keep([row.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
+            self.assertEqual(self.rejected(m), (False, None), 'the stream still has a row to take the game from')
+            self.assertEqual(self.carrying(), {other.id})
+            channel_avoids.undo(ans.id)
+            db.session.commit()
+            self.assertEqual(self.carrying(), {a.id, b.id})
+
+    def test_one_reach_on_every_row_rejects_the_match(self):
+        a, b = self.rig.stream()
+        m = self.rig.listing(a)
+        (first,) = self.keep([a.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
+        self.assertEqual(self.rejected(m), (False, None))
+        self.keep([b.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
+        self.assertEqual(self.rejected(m), (True, first.id), 'no row of the stream is left for the game')
+        self.assertEqual(self.carrying(), set())
+
+    def test_undoing_one_of_two_one_copy_answers_puts_its_row_back(self):
+        """Together they reject the match under the older answer's id; with either undone the
+        match counts again and only the other row stays out."""
+        for undone in (0, 1):
+            with self.subTest(undone=undone):
+                a, b = self.rig.stream(f'TSN {undone}')
+                event = self.rig.other_game if undone else self.rig.game
+                m = self.rig.listing(a, event=event)
+                answers = [self.keep([row.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE,
+                                     event=event)[0] for row in (a, b)]
+                self.assertEqual(self.rejected(m), (True, answers[0].id))
+                channel_avoids.undo(answers[undone].id)
+                db.session.commit()
+                self.assertEqual(self.rejected(m), (False, None))
+                self.assertEqual(self.carrying(event), {(a, b)[undone].id})
+
+    def test_a_one_copy_league_or_sport_answer_keeps_its_row_off_those_games_only(self):
+        """A league or sport answer read the league of an arbitrary game: its subquery was not
+        tied to the match being asked about."""
+        r = self.rig
+        a, b = r.stream()
+        for event in (r.game, r.other_game, r.afl_game, r.phl_game):
+            r.listing(a, event=event)
+        both = {a.id, b.id}
+        (league,) = self.keep([b.id], channel_avoids.AVOID_LEAGUE, reach=channel_avoids.REACH_ONE)
+        self.assertEqual([self.carrying(e) for e in (r.game, r.other_game, r.afl_game, r.phl_game)],
+                         [{a.id}, {a.id}, both, both])
+        channel_avoids.undo(league.id)
+        db.session.commit()
+        self.keep([b.id], channel_avoids.AVOID_SPORT, reach=channel_avoids.REACH_ONE)
+        self.assertEqual([self.carrying(e) for e in (r.game, r.other_game, r.afl_game, r.phl_game)],
+                         [{a.id}, {a.id}, {a.id}, both])
+
+    def test_one_reach_on_a_stream_of_one_row_rejects_the_match(self):
+        ch = self.rig.channel()
+        m = self.rig.listing(ch)
+        (ans,) = self.keep([ch.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
+        self.assertEqual(self.rejected(m), (True, ans.id))
 
     def test_league_sport_and_all_each_reach_their_games(self):
         r = self.rig
@@ -170,18 +236,17 @@ class KeepTests(Case):
         self.assertEqual(self.rejected(old), (True, None))
 
     def test_undo_takes_back_only_its_own_listings(self):
-        a, b = self.rig.stream()
-        ma = self.rig.listing(a)
-        mb = self.rig.listing(b)
-        (first,) = self.keep([a.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
-        (second,) = self.keep([b.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
+        ch, other = self.rig.channel(), self.rig.channel()
+        ma, mb = self.rig.listing(ch), self.rig.listing(other)
+        (first,) = self.keep([ch.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
+        (second,) = self.keep([other.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
         channel_avoids.undo(first.id)
         db.session.commit()
         self.assertEqual(self.rejected(ma), (False, None))
         self.assertEqual(self.rejected(mb), (True, second.id))
         self.assertIsNone(db.session.get(ChannelAvoid, first.id))
         events = [json.loads(e.extra_data)['action'] for e in ChannelEvent.query.filter_by(
-            channel_id=a.id, event_type=CHANNEL_AVOID_CHANGED).order_by(ChannelEvent.id)]
+            channel_id=ch.id, event_type=CHANNEL_AVOID_CHANGED).order_by(ChannelEvent.id)]
         self.assertEqual(events, ['set', 'undone'])
 
     def test_an_answer_that_cannot_be_kept_is_refused_with_nothing_written(self):
@@ -433,20 +498,38 @@ class RouteTests(Case):
 
 class TeardownTests(Case):
     def test_a_deleted_channel_takes_its_one_row_answers_and_what_they_kept(self):
+        from app import sports_match
         from app.routes.accounts import _delete_account_and_jobs
         a, b = self.rig.stream()
-        mb = self.rig.listing(b)
-        self.keep([b.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
-        self.keep([a.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
-        self.assertTrue(self.rejected(mb)[0])
-        mb_id = mb.id
-        self.rig.acc1, self.rig.acc2 = self.rig.acc2, self.rig.acc1
-        self.assertTrue(self.rejected(mb)[0])
-        deleted, _ = _delete_account_and_jobs(self.rig.acc1.id)
+        m = self.rig.listing(b)
+        (on_b,) = self.keep([b.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
+        (on_a,) = self.keep([a.id], channel_avoids.AVOID_GAME, reach=channel_avoids.REACH_ONE)
+        self.assertEqual(self.rejected(m), (True, on_b.id))
+        m_id = m.id
+        deleted, _ = _delete_account_and_jobs(self.rig.acc2.id)
         self.assertTrue(deleted)
         db.session.expire_all()
-        self.assertEqual([a.channel_id for a in ChannelAvoid.query.all()], [a.id])
-        self.assertIsNone(db.session.get(SportsMatch, mb_id), 'the match on the deleted row goes too')
+        self.assertEqual([x.channel_id for x in ChannelAvoid.query.all()], [a.id])
+        kept = db.session.get(SportsMatch, m_id)
+        self.assertIsNotNone(kept, 'the match is the stream\'s, and the other account still carries it')
+        self.assertEqual(kept.avoid_id, on_a.id,
+                         'the one row left is kept off by its own answer, which now covers the whole stream')
+        self.assertIsNotNone(kept.rejected_at)
+        self.assertEqual(sports_match.carrying_channel_ids(self.rig.game.id, self.rig.game.start_at), set())
+
+    def test_a_match_goes_with_the_last_row_of_its_stream(self):
+        """dev/docs/BUGS.md 2026-12-15 @ 07:48:13 PM: deleting one account's row of a stream deleted
+        the game's match while other accounts still carried the stream."""
+        from app.routes.accounts import _delete_account_and_jobs
+        a, b = self.rig.stream()
+        m_id = self.rig.listing(a).id
+        db.session.commit()
+        self.assertTrue(_delete_account_and_jobs(self.rig.acc1.id)[0])
+        db.session.expire_all()
+        self.assertIsNotNone(db.session.get(SportsMatch, m_id))
+        self.assertTrue(_delete_account_and_jobs(self.rig.acc2.id)[0])
+        db.session.expire_all()
+        self.assertIsNone(db.session.get(SportsMatch, m_id))
 
     def test_an_every_copy_answer_moves_to_a_copy_that_stays_when_its_row_is_deleted(self):
         """A provider dropping the row an every-copy answer is stored on must not quietly put the

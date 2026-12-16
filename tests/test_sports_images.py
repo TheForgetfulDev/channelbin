@@ -34,6 +34,7 @@ from app.metadata_sidecar import (  # noqa: E402
 from app.profile_posters import MAX_BYTES, store_poster, sniff_image  # noqa: E402
 from app.recorder import recording_image_paths  # noqa: E402
 from app.storage_dirs import SPORTS_IMAGES, image_dir  # noqa: E402
+from tests.support.seed import stream_of as _pc_of
 from tests.support import seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.fake_sportsdb import FakeSportsDB  # noqa: E402
@@ -80,7 +81,7 @@ class _Case(unittest.TestCase):
                         poster_url=poster_url, thumb_url=thumb_url)
         db.session.add(e)
         db.session.flush()
-        db.session.add(SportsMatch(event_id=e.id, channel_id=self.ch.id, kind=SPORTS_MATCH_KIND_GUIDE,
+        db.session.add(SportsMatch(event_id=e.id, provider_channel_id=_pc_of(self.ch), kind=SPORTS_MATCH_KIND_GUIDE,
                                    program_start_time=start, program_stop_time=start + timedelta(hours=3),
                                    title_key='pfl football', program_title='PFL Football',
                                    strength=SPORTS_MATCH_STRONG, airing=SPORTS_AIRING_FIRST,

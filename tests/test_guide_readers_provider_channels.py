@@ -241,8 +241,8 @@ class RecordFromListingTests(_TwoCarriers):
     def test_recorded_from_the_other_accounts_row_it_keeps_that_row_and_the_program(self):
         rec = self.save(self.copy.id)
         self.assertEqual(rec.channel_id, self.copy.id)
-        self.assertEqual(rec.source_channel_id, self.copy.id,
-                         'the row the person recorded from carries the listing\'s stream')
+        self.assertEqual(rec.source_provider_channel_id, self.pc,
+                         'the listing it was made from is the provider channel\'s')
         self.assertEqual(rec.provider_channel_id, self.pc)
         self.assertEqual(rec.program_title, 'Evening News')
         self.assertEqual(rec.program_start_time, self.entry.start_time)
@@ -258,7 +258,7 @@ class RecordFromListingTests(_TwoCarriers):
         provider channel's."""
         from app.recording_metadata import find_program_entry
         rec = self.save(self.copy.id)
-        rec.channel_id = rec.source_channel_id = None
+        rec.channel_id = None
         Channel.query.filter_by(id=self.copy.id).delete()
         db.session.commit()
         self.assertEqual(rec.provider_channel_id, self.pc)

@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_recording  # noqa: E402
 
@@ -56,7 +57,7 @@ class Case(unittest.TestCase):
                         away_name='Harborview Gulls', start_at=start, guide_start=start, local_date=start.date(), **kw)
         db.session.add(e)
         db.session.flush()
-        db.session.add(SportsMatch(event_id=e.id, channel_id=self.ch.id, kind='guide', program_start_time=start,
+        db.session.add(SportsMatch(event_id=e.id, provider_channel_id=_pc_of(self.ch), kind='guide', program_start_time=start,
                                    program_stop_time=start + 3 * H, title_key='pfl football', episode_key='x',
                                    program_title='PFL Football', strength='strong', airing='first', reason='x'))
         db.session.commit()

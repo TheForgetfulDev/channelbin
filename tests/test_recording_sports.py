@@ -28,6 +28,7 @@ from app.database import (  # noqa: E402
 )
 from app.metadata_sidecar import render_nfo  # noqa: E402
 from app.tz_utils import get_display_tz, local_input_value  # noqa: E402
+from tests.support.seed import stream_of as _pc_of
 from tests.support import seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.clock import tomorrow_local_noon  # noqa: E402
@@ -63,7 +64,7 @@ class _Case(unittest.TestCase):
         return e
 
     def match(self, event, channel, start=KICKOFF, strength=SPORTS_MATCH_STRONG, title='PFL Football', **kw):
-        m = SportsMatch(event_id=event.id, channel_id=channel.id, kind=SPORTS_MATCH_KIND_GUIDE,
+        m = SportsMatch(event_id=event.id, provider_channel_id=_pc_of(channel), kind=SPORTS_MATCH_KIND_GUIDE,
                         program_start_time=start, program_stop_time=start + timedelta(hours=3),
                         title_key=title.lower(), program_title=title, strength=strength,
                         airing=kw.pop('airing', SPORTS_AIRING_FIRST),

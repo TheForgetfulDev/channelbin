@@ -161,30 +161,61 @@ def said(reason, note) -> str:
 # Which rows and which games an answer covers
 # ---------------------------------------------------------------------------
 
-def _reach_ids(answers) -> dict:
-    """{answer id: set of channel ids} for these answers: the row each was set on, and for a
-    stream answer every copy of its stream as the stored fold has it now. Two queries at most per
-    900 answers, whatever the copies."""
-    out = {a.id: {a.channel_id} for a in answers}
-    stream = [a for a in answers if a.reach == REACH_STREAM]
-    if not stream:
-        return out
-    cluster_of = {}
-    for chunk in chunked(sorted({a.channel_id for a in stream}), 900):
-        cluster_of.update(db.session.execute(
+def _stream_of(answers) -> dict:
+    """{channel id: provider channel id} for the rows these answers were set on, read live: an
+    answer for every copy covers the provider channel its row is of now, so a row that joins the
+    stream later is covered too. One query per 900 rows."""
+    out = {}
+    for chunk in chunked(sorted({a.channel_id for a in answers}), 900):
+        out.update(db.session.execute(
             select(Channel.id, Channel.provider_channel_id)
             .where(Channel.id.in_(chunk), Channel.provider_channel_id.isnot(None))).all())
-    members = {}
-    for chunk in chunked(sorted(set(cluster_of.values())), 900):
-        for cid, cluster in db.session.execute(
-                select(Channel.id, Channel.provider_channel_id)
-                .where(Channel.provider_channel_id.in_(chunk))).all():
-            members.setdefault(cluster, set()).add(cid)
-    for a in stream:
-        cluster = cluster_of.get(a.channel_id)
-        if cluster is not None:
-            out[a.id] |= members.get(cluster, set())
     return out
+
+
+def _visible_carriers(provider_channel_ids, without=()) -> dict:
+    """{provider channel id: the ids of its rows that are not hidden}, less `without` (rows a
+    delete in progress is taking). One query per 900."""
+    out, without = {}, set(without)
+    for chunk in chunked(sorted(set(provider_channel_ids)), 900):
+        for cid, pc in db.session.execute(
+                select(Channel.id, Channel.provider_channel_id)
+                .where(Channel.provider_channel_id.in_(chunk), Channel.hidden.is_(False))).all():
+            if cid not in without:
+                out.setdefault(pc, set()).add(cid)
+    return out
+
+
+class Covered(dict):
+    """covered()'s answer, {event id: {provider channel id: answer id}}, with `answers`, the id
+    of every answer standing when it was read: what tells an answer that no longer covers a
+    match from one given after the read."""
+    answers = frozenset()
+
+
+def one_copy_answer(channel_id=Channel.id, event_id=SportsMatch.event_id):
+    """The oldest one-copy answer keeping the row `channel_id` off the game `event_id`, as a
+    scalar SQL expression (NULL when none), correlated to the query it is used in. A game's match
+    is of the whole provider channel (dev/changelog/2044), so an answer about one account's copy
+    is applied where a match is turned into the rows that carry it
+    (sports_match.on_carriers()), never by rejecting the match, unless it leaves the stream no
+    row at all (covered()). Every scope is named; the aliases keep it from correlating to a
+    SportsEvent the outer query joins."""
+    from sqlalchemy.orm import aliased
+    a, ev, lg = aliased(ChannelAvoid), aliased(SportsEvent), aliased(SportsLeague)
+    # Each level names the outer tables it reads: left to itself a nested subquery correlates
+    # only to the query around it, and these two would read `event_id` from a table of their own.
+    outer = (event_id.table, channel_id.table)
+    league = select(ev.league_id).where(ev.id == event_id).correlate(*outer).scalar_subquery()
+    sport = (select(lg.sport).join(ev, ev.league_id == lg.id).where(ev.id == event_id)
+             .correlate(*outer).scalar_subquery())
+    return (select(func.min(a.id))
+            .where(a.reach == REACH_ONE, a.channel_id == channel_id,
+                   or_(a.scope == AVOID_ALL,
+                       and_(a.scope == AVOID_GAME, a.event_id == event_id),
+                       and_(a.scope == AVOID_LEAGUE, a.league_id == league),
+                       and_(a.scope == AVOID_SPORT, a.sport == sport)))
+            .correlate(*outer).scalar_subquery())
 
 
 def _events_filter(answer):
@@ -203,44 +234,63 @@ def _events_filter(answer):
     raise ValueError(f'Unknown avoid scope "{answer.scope}"')
 
 
-def _mark(answers, now: datetime) -> int:
-    """Reject every listing these answers cover that nothing has rejected yet, naming the answer.
-    A listing already rejected (a person's own Wrong match, or another answer's) is left as it
-    is, so each Undo takes back only what its own answer did. Returns how many were marked."""
-    reach = _reach_ids(answers)
+def _mark(answers, now: datetime, without=()) -> int:
+    """Reject every match these answers cover that nothing has rejected yet, naming the answer.
+    A match is of a provider channel: an answer for every copy rejects its stream's matches, and
+    a one-copy answer rejects one only when it leaves the stream no visible row (covered()). A
+    match already rejected (a person's own Wrong match, or another answer's) is left as it is,
+    so each Undo takes back only what its own answer did. `without` is rows a delete in progress
+    is taking, which no longer count as a row the stream has. Returns how many were marked."""
+    stream_of = _stream_of(answers)
     marked = 0
     for a in answers:
-        ids = sorted(reach[a.id])
-        for chunk in chunked(ids, 900):
-            q = SportsMatch.query.filter(SportsMatch.channel_id.in_(chunk), SportsMatch.rejected_at.is_(None))
-            cond = _events_filter(a)
-            if cond is not None:
-                q = q.filter(cond)
+        pc = stream_of.get(a.channel_id)
+        if pc is None:
+            continue
+        q = SportsMatch.query.filter(SportsMatch.provider_channel_id == pc, SportsMatch.rejected_at.is_(None))
+        cond = _events_filter(a)
+        if cond is not None:
+            q = q.filter(cond)
+        if a.reach == REACH_STREAM:
             marked += q.update({SportsMatch.rejected_at: now, SportsMatch.avoid_id: a.id},
                                synchronize_session=False)
+        elif a.reach == REACH_ONE:
+            open_matches = q.all()
+            cover = covered({m.event_id for m in open_matches}, without) if open_matches else {}
+            for m in open_matches:
+                by = cover.get(m.event_id, {}).get(pc)
+                if by is not None:
+                    m.rejected_at, m.avoid_id = now, by
+                    marked += 1
+        else:
+            raise ValueError(f'Unknown avoid reach "{a.reach}"')
     return marked
 
 
-def covered(event_ids) -> dict:
-    """{event id: {channel id: answer id}}: every row a standing answer keeps off each of these
-    games, for the matcher, which reads it once per run. A row two answers cover names the older.
-    A query for the games, one for the answers, and the copies' reads; no per-row I/O."""
+def covered(event_ids, without=()) -> Covered:
+    """{event id: {provider channel id: answer id}}: every provider channel a standing answer
+    keeps off each of these games whole, for the matcher, which reads it once per run. That is
+    one an answer for every copy was set on, and one whose every visible row a one-copy answer
+    covers (`without` being rows a delete in progress is taking). A channel two answers cover
+    names the older. A query for the games, one for the answers, and the rows' reads; no
+    per-row I/O."""
+    out = Covered()
     ids = sorted({i for i in event_ids if i is not None})
-    if not ids:
-        return {}
     answers = ChannelAvoid.query.order_by(ChannelAvoid.id).all()
-    if not answers:
-        return {}
+    out.answers = frozenset(a.id for a in answers)
+    if not ids or not answers:
+        return out
     games = []
     for chunk in chunked(ids, 900):
         games += db.session.execute(
             select(SportsEvent.id, SportsEvent.league_id, SportsLeague.sport)
             .outerjoin(SportsLeague, SportsLeague.id == SportsEvent.league_id)
             .where(SportsEvent.id.in_(chunk))).all()
-    reach = _reach_ids(answers)
-    out = {}
+    stream_of = _stream_of(answers)
+    carriers = _visible_carriers((stream_of[a.channel_id] for a in answers
+                                  if a.reach == REACH_ONE and a.channel_id in stream_of), without)
     for event_id, league_id, sport in games:
-        rows = {}
+        whole, rows = {}, {}
         for a in answers:
             if a.scope == AVOID_GAME:
                 hit = a.event_id == event_id
@@ -252,11 +302,21 @@ def covered(event_ids) -> dict:
                 hit = True
             else:
                 raise ValueError(f'Unknown avoid scope "{a.scope}"')
-            if hit:
-                for cid in reach[a.id]:
-                    rows.setdefault(cid, a.id)
-        if rows:
-            out[event_id] = rows
+            pc = stream_of.get(a.channel_id)
+            if not hit or pc is None:
+                continue
+            if a.reach == REACH_STREAM:
+                whole.setdefault(pc, a.id)
+            elif a.reach == REACH_ONE:
+                rows.setdefault(pc, {}).setdefault(a.channel_id, a.id)
+            else:
+                raise ValueError(f'Unknown avoid reach "{a.reach}"')
+        for pc, by_row in rows.items():
+            visible = carriers.get(pc)
+            if visible and visible <= set(by_row):
+                whole.setdefault(pc, min(by_row[i] for i in visible))
+        if whole:
+            out[event_id] = whole
     return out
 
 
@@ -361,21 +421,56 @@ def undo(avoid_id: int, now: datetime = None):
     if a is None:
         return None
     now = now or datetime.utcnow()
+    shared = _one_copy_streams([a])
     _release([a.id])
     _event(a, 'undone', now, _label(a, *_names([a])))
     db.session.delete(a)
+    db.session.flush()
+    _settle_one_copy(shared, now)
     return a
 
 
-def _forget(answers) -> int:
+def _one_copy_streams(answers) -> set:
+    """The provider channels these answers' one-copy answers are set on rows of."""
+    one = [a for a in answers if a.reach == REACH_ONE]
+    return set(_stream_of(one).values()) if one else set()
+
+
+def _settle_one_copy(provider_channel_ids, now: datetime, without=()) -> None:
+    """Judge again what the one-copy answers still standing on rows of these provider channels
+    reject, once an answer on one of them has gone or one of their rows is going. Several
+    one-copy answers reject a match together, under the oldest's id, only while they cover
+    every visible row: with one gone the others may cover less (the match counts again), and
+    with a row gone one may now cover all that is left. What they rejected is put back and
+    marked again from what stands."""
+    pcs = sorted(provider_channel_ids)
+    if not pcs:
+        return
+    others = []
+    for chunk in chunked(pcs, 900):
+        others += (ChannelAvoid.query.join(Channel, Channel.id == ChannelAvoid.channel_id)
+                   .filter(ChannelAvoid.reach == REACH_ONE, Channel.provider_channel_id.in_(chunk))
+                   .order_by(ChannelAvoid.id).all())
+    others = [a for a in others if a.channel_id not in set(without)]
+    if not others:
+        return
+    _release([a.id for a in others])
+    _mark(others, now, without)
+
+
+def _forget(answers, without=()) -> int:
     """Delete these answers and put back what they rejected, with no event: their channel, game or
-    league is going. Returns how many answers went."""
+    league is going. One-copy answers left on other rows of the same streams are judged again
+    (_settle_one_copy()), `without` being the rows a channel delete is taking. Returns how many
+    answers went."""
     answers = list(answers)
     if not answers:
         return 0
+    shared = _one_copy_streams(answers)
     _release([a.id for a in answers])
     for chunk in chunked(sorted(a.id for a in answers), 900):
         ChannelAvoid.query.filter(ChannelAvoid.id.in_(chunk)).delete(synchronize_session=False)
+    _settle_one_copy(shared, datetime.utcnow(), without)
     return len(answers)
 
 
@@ -416,7 +511,7 @@ def forget_channels(channel_ids, now: datetime = None, going=None) -> int:
                                        'scope': a.scope, 'reach': a.reach, 'reason': a.reason, 'note': a.note,
                                        'source': a.source, 'event_id': a.event_id, 'league_id': a.league_id,
                                        'sport': a.sport})))
-    return _forget([a for a in found if a.channel_id in gone])
+    return _forget([a for a in found if a.channel_id in gone], without=gone)
 
 
 def forget_events(event_ids) -> int:

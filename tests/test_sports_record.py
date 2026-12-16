@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry, make_recording  # noqa: E402
 
@@ -91,7 +92,7 @@ class Rig:
         start = start or event.start_at
         entry = make_epg_entry(ch, title=title, sub_title=sub, start_time=start, duration_minutes=hours * 60)
         db.session.add(SportsMatch(
-            event_id=event.id, channel_id=ch.id, kind='guide', program_start_time=start,
+            event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide', program_start_time=start,
             program_stop_time=start + timedelta(hours=hours), title_key=title_key(title),
             episode_key=title_key(sub) if sub else '', program_title=title, program_sub_title=sub,
             strength=strength, airing=airing, reason='Matched on the league named in the listing.'))
@@ -101,7 +102,7 @@ class Rig:
     def name(self, ch, start=None):
         """An event channel naming the game, its clock read from the name when `start` is given."""
         db.session.add(SportsMatch(
-            event_id=self.event.id, channel_id=ch.id, kind='channel_name', program_start_time=start,
+            event_id=self.event.id, provider_channel_id=_pc_of(ch), kind='channel_name', program_start_time=start,
             title_key=ch.name.lower(), episode_key='', program_title=ch.name, strength='strong', airing='unknown',
             reason=f'{sports_match._NAME_PREFIX}: matched on the league and both teams in it.'))
         db.session.flush()

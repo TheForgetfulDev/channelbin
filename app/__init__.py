@@ -301,6 +301,11 @@ def create_app(config_overrides=None, start_scheduler=True):
         # row each names (dev/changelog/2033).
         from . import recording_copies
         recording_copies.backfill_targets(cfg)
+        # Migration 183's: a sports match and a recording's source listing take the provider
+        # channel of the row each named, and one stream's copies of a match fold into one
+        # (dev/changelog/2044).
+        from . import sports_match
+        sports_match.backfill_provider_channels()
         # Migration 180's: each stream's copies of the guide fold into the one its provider
         # channel keeps, by the resolver an import uses (dev/changelog/2039).
         from . import epg_sources

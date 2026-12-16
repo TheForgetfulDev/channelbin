@@ -22,6 +22,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.output_pages import output_items  # noqa: E402
 from tests.support import clips  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
@@ -91,7 +92,7 @@ class _Leagues:
         ch = make_channel(make_account(f'{name} acct', max_connections=1), name=name)
         db.session.flush()
         start = start or event.start_at
-        db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind='guide', strength='strong',
+        db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide', strength='strong',
                                    airing='first', program_start_time=start,
                                    program_stop_time=start + timedelta(hours=3), title_key='g', reason='r'))
         db.session.commit()
@@ -286,7 +287,7 @@ class PagesTests(_Leagues, unittest.TestCase):
         from app import sports_match
         ev = self.game(self.nhl, 3, 1)
         ch = make_channel(make_account('Events', max_connections=1), name='NHL 01: Gulls @ Bears 7:00 PM ET')
-        db.session.add(SportsMatch(event_id=ev.id, channel_id=ch.id, kind='channel_name', strength='strong',
+        db.session.add(SportsMatch(event_id=ev.id, provider_channel_id=_pc_of(ch), kind='channel_name', strength='strong',
                                    airing='unknown', program_start_time=ev.start_at, title_key='n',
                                    reason=f'{sports_match._NAME_PREFIX}: matched.'))
         db.session.commit()

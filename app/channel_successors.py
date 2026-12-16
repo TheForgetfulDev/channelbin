@@ -555,12 +555,15 @@ def _move_scheduled(old, new, cfg, *, plain, moved_groups, result):
             plain_moved.append(rec.id)
     # The listing a scheduled recording was made from names the channel too; a moved group
     # recording's listing comes from the same channel.
-    Recording.query.filter(Recording.source_channel_id == old.id,
-                           Recording.status == REC_STATUS_SCHEDULED,
-                           db.or_(Recording.id.in_(moved) if moved else db.false(),
-                                  Recording.group_id.in_(list(moved_groups))
-                                  if moved_groups else db.false())
-                           ).update({'source_channel_id': new.id}, synchronize_session=False)
+    if (old.provider_channel_id is not None and new.provider_channel_id is not None
+            and old.provider_channel_id != new.provider_channel_id):
+        Recording.query.filter(Recording.source_provider_channel_id == old.provider_channel_id,
+                               Recording.status == REC_STATUS_SCHEDULED,
+                               db.or_(Recording.id.in_(moved) if moved else db.false(),
+                                      Recording.group_id.in_(list(moved_groups))
+                                      if moved_groups else db.false())
+                               ).update({'source_provider_channel_id': new.provider_channel_id},
+                                        synchronize_session=False)
     if moved:
         RuleMatch.query.filter(RuleMatch.channel_id == old.id,
                                RuleMatch.recording_id.in_(moved)).update(
