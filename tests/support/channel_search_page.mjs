@@ -45,6 +45,9 @@ const ROWS_AIRINGS = Object.assign(
   { declined: [], declined_reason: '' });
 const ROWS_ACCTFACETS = JSON.parse(read('rows_acctfacets.json'));
 const ROWS_CATFACETS = JSON.parse(read('rows_catfacets.json'));
+// One ordinary channel and one a lineup names that no account has a row for, from a corpus
+// of its own (a lineup changes what every other fixture's search leaves out).
+const ROWS_UNCARRIED = JSON.parse(read('rows_uncarried.json'));
 // The rail's real answer with One row per channel on: which facets it left out, and why.
 const FACETS_FIRSTONLY = JSON.parse(read('airings_facets_firstonly.json'));
 
@@ -2752,6 +2755,38 @@ async function declinedNumbersScenario() {
   return obs;
 }
 
+/* A channel no account has a row for (dev/changelog/2048): drawn as a row and as a card,
+   never selectable, its name a link to its own page, a reason in each cell it cannot fill. */
+async function uncarriedScenario() {
+  const obs = {};
+  const probe = async (width) => {
+    const c = boot({ rows: ROWS_UNCARRIED, width });
+    await c.settle();
+    const el = c.$('#ch-list [data-uncarried]');
+    const out = { found: !!el, errors: c.errors };
+    if (!el) return out;
+    out.classes = el.className;
+    out.has_checkbox = !!el.querySelector('input[type=checkbox]');
+    out.links = Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href'));
+    out.name = (el.querySelector('.a-name, .cc-name') || {}).textContent || '';
+    out.marks = Array.from(el.querySelectorAll('.cs-mark')).map((m) => m.getAttribute('aria-label'));
+    out.reasons = Array.from(el.querySelectorAll('.acell[data-tip]')).map((d) => d.getAttribute('data-tip'));
+    out.card_reasons = Array.from(el.querySelectorAll('.cr-v[data-tip]')).map((d) => d.getAttribute('data-tip'));
+    // Select all on the page must leave it out: there is no row to act on.
+    const all = c.$('#sel-all-btn');
+    out.select_all_found = !!all;
+    if (all) all.dispatchEvent(new c.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    out.checked_ids = c.$$('#ch-list input[type=checkbox]:checked').map((b) => b.dataset.id);
+    out.ordinary_rows = c.$$('#ch-list .arow[data-id], #ch-list .ccard[data-id]').length;
+    return out;
+  };
+  obs.desktop = await probe(1280);
+  obs.phone = await probe(375);
+  obs.id = (ROWS_UNCARRIED.rows.find((r) => r.kind === 'uncarried') || {}).id;
+  obs.errors = [...obs.desktop.errors, ...obs.phone.errors];
+  return obs;
+}
+
 async function servedNumbersScenario() {
   /* The same observations with nothing declined, so "the note says X" cannot pass by
      virtue of the note always being there. */
@@ -2811,6 +2846,7 @@ const run = async () => {
     ['airing_mobile', airingMobileScenario],
     ['declined_numbers', declinedNumbersScenario],
     ['served_numbers', servedNumbersScenario],
+    ['uncarried', uncarriedScenario],
     ['standing_inversion', standingInversionScenario],
     ['ended_hint', endedHintScenario],
     ['tucked', tuckedScenario],
@@ -2842,8 +2878,9 @@ const run = async () => {
   out.catalog_when_values = CATALOG.when_values;
   out.catalog_dow_values = CATALOG.dow_values;
   out.airing_rows = ROWS_AIRINGS.rows;
-  process.stdout.write(JSON.stringify(out));
-  process.exit(0);
+  // Exit from the write's callback: past one pipe buffer (64 KiB) the write is not finished
+  // when it returns, and exiting at once cut the report short.
+  process.stdout.write(JSON.stringify(out), () => process.exit(0));
 };
 
 run().catch((e) => {

@@ -226,7 +226,7 @@ def keys_read_into(pairs, case_sensitive: bool) -> dict[tuple[int, int | None], 
     sids = {sid for _ch, sid in pairs if sid is not None}
     user = key_answers(sids)
     units = units_of_rows([ch for ch, _sid in pairs])
-    subs = subscriptions_for({c.account_id for u in units.values() for c in u.carriers})
+    subs = subscriptions_for({aid for u in units.values() for aid in u.account_ids})
     possible: dict[int, set] = {}
     for ch, sid in pairs:
         if sid is None:
@@ -406,9 +406,10 @@ class Carrier(NamedTuple):
 class Unit(NamedTuple):
     """A provider channel as this module reads it (dev/changelog/2039). `carriers` are its
     VISIBLE rows, by account then row id: a hidden row brings no source and no id, and a
-    channel whose every row is hidden (or that has no row) is `hidden` and takes nothing
-    from any source. `name` and `lead_channel_id` are the row it shows as, which is also
-    the row a guide event is written on."""
+    channel whose every row is hidden (or that has no row and no lineup naming it) is
+    `hidden` and takes nothing from any source. `name` and `lead_channel_id` are the row
+    it shows as, which is also the row a guide event is written on; a channel with no row
+    that a lineup names has the lineup's name, no row to show as and `owner_account_ids`."""
     id: int
     hidden: bool
     epg_source_id: int | None
@@ -419,9 +420,17 @@ class Unit(NamedTuple):
     # ((source id, guide id), ...): what the enabled lineups call this channel in the guide
     # that goes with each (provider_lineups.guide_keys()), in listing order.
     lineup_keys: tuple = ()
+    # The accounts of its provider, for a channel a lineup names that no account has a row
+    # for (DESIGN-provider-lineups.md 8, dev/changelog/2048): it has no carrier to bring a
+    # source order, so it reads its provider's, which is those accounts' orders merged. It
+    # is keyed only by its lineup's guide id, in the lineup's own guide. Empty for every
+    # channel with a row.
+    owner_account_ids: tuple = ()
 
     @property
     def account_ids(self) -> list[int]:
+        if not self.carriers:
+            return list(self.owner_account_ids)
         return list(dict.fromkeys(c.account_id for c in self.carriers))
 
 
@@ -436,10 +445,15 @@ def load_units(pc_ids) -> list[Unit]:
         if guided is None:
             guided = provider_lineups.any_guided()
         lineup_keys = provider_lineups.guide_keys(chunk) if guided else {}
-        stored = {pid: (src, ovr, lead) for pid, src, ovr, lead in db.session.query(
-            ProviderChannel.id, ProviderChannel.epg_source_id,
-            ProviderChannel.epg_source_override_id, ProviderChannel.lead_channel_id)
-            .filter(ProviderChannel.id.in_(chunk))}
+        stored, named = {}, {}
+        for pid, src, ovr, lead, provider_id, by_lineup, name in db.session.query(
+                ProviderChannel.id, ProviderChannel.epg_source_id,
+                ProviderChannel.epg_source_override_id, ProviderChannel.lead_channel_id,
+                ProviderChannel.provider_id, ProviderChannel.named_by_lineup_id,
+                ProviderChannel.name).filter(ProviderChannel.id.in_(chunk)):
+            stored[pid] = (src, ovr, lead)
+            if by_lineup is not None and provider_id is not None:
+                named[pid] = (provider_id, name)
         rows: dict[int, list] = {}
         for pid, cid, aid, eid, hidden, name in (
                 db.session.query(Channel.provider_channel_id, Channel.id, Channel.account_id,
@@ -448,10 +462,17 @@ def load_units(pc_ids) -> list[Unit]:
                 .order_by(Channel.account_id, Channel.id)):
             rows.setdefault(pid, []).append((cid, aid, eid, hidden, name))
         own = own_guide_ids({r[1] for mine in rows.values() for r in mine})
+        bare = {pid: named[pid] for pid in named if pid not in rows}
+        owners = _provider_account_ids({provider_id for provider_id, _n in bare.values()})
         for pid in chunk:
             if pid not in stored:
                 continue
             src, ovr, lead = stored[pid]
+            if pid in bare:
+                provider_id, name = bare[pid]
+                out.append(Unit(pid, False, src, ovr, name, (), None,
+                                lineup_keys.get(pid, ()), owners.get(provider_id, ())))
+                continue
             mine = rows.get(pid, [])
             visible = tuple(Carrier(aid, eid, cid, own.get(aid))
                             for cid, aid, eid, hidden, _n in mine if not hidden)
@@ -460,6 +481,36 @@ def load_units(pc_ids) -> list[Unit]:
             out.append(Unit(pid, not visible, src, ovr, names.get(shown), visible, shown,
                             lineup_keys.get(pid, ())))
     return out
+
+
+def _provider_account_ids(provider_ids) -> dict[int, tuple]:
+    """{provider id: its accounts' ids, in id order}. One query, none for no ids."""
+    out: dict[int, list] = {}
+    if provider_ids:
+        for aid, provider_id in (db.session.query(Account.id, Account.provider_id)
+                                 .filter(Account.provider_id.in_(sorted(provider_ids)))
+                                 .order_by(Account.id)):
+            out.setdefault(provider_id, []).append(aid)
+    return {provider_id: tuple(ids) for provider_id, ids in out.items()}
+
+
+def lineup_only_pc_ids(account_ids) -> list[int]:
+    """The provider channels a lineup of these accounts' providers names that no account
+    has a row for, sorted: what an import for their subscriptions can also say something
+    about (account_pc_ids() reads rows, and these have none). Two queries, one while no
+    such channel exists."""
+    account_ids = list(account_ids)
+    if not account_ids:
+        return []
+    from .provider_channels import no_row_expr
+    bare = db.session.query(ProviderChannel.id, ProviderChannel.provider_id).filter(
+        ProviderChannel.named_by_lineup_id.isnot(None), ProviderChannel.provider_id.isnot(None),
+        no_row_expr()).all()
+    if not bare:
+        return []
+    theirs = {provider_id for (provider_id,) in db.session.query(Account.provider_id).filter(
+        Account.id.in_(account_ids), Account.provider_id.isnot(None)).distinct()}
+    return sorted(pid for pid, provider_id in bare if provider_id in theirs)
 
 
 def load_unit(pc_id) -> Unit | None:
@@ -689,7 +740,7 @@ def keyed_channel_ids(channels) -> set[int]:
     (dev/changelog/1105). A fixed number of queries whatever the channel count."""
     channels = list(channels)
     units = units_of_rows(channels)
-    subs = subscriptions_for({c.account_id for u in units.values() for c in u.carriers})
+    subs = subscriptions_for({aid for u in units.values() for aid in u.account_ids})
     answers = key_answers({sid for sids in subs.values() for sid in sids},
                           pc_ids={u.id for u in units.values()})
     keyed = {u.id for u in units.values()
@@ -1191,7 +1242,7 @@ def _key_donor(channel: Unit, source: EpgSource, key: str, case_sensitive: bool)
         return None
     user_keys = key_answers([source.id], ids)
     units = load_units(ids)
-    subs = subscriptions_for({c.account_id for u in units for c in u.carriers})
+    subs = subscriptions_for({aid for u in units for aid in u.account_ids})
     covered = {norm_key(x, case_sensitive) for x in variants}
     for u in units:
         if u.hidden or not any(aid in subscribed for aid in u.account_ids):
@@ -1268,7 +1319,8 @@ def _apply_key_now(channel: Unit, source: EpgSource, old_key: str | None,
         _move_rows([channel.id], winner, EpgAlternateEntry, EPGEntry)
     _set_winner(channel, old_winner, winner, why)
     place_unit_now(channel, case_sensitive, coverage)
-    return KEY_COPIED, f'{donor_name} (#{donor_row})'
+    # A donor no account has a row for has no row number to name.
+    return KEY_COPIED, f'{donor_name} (#{donor_row})' if donor_row is not None else donor_name
 
 
 #: How many channels a lineup refresh moves listings for at once when their guide id changed.

@@ -272,6 +272,27 @@ def named(pc_ids) -> dict:
     return out
 
 
+def without_row(pc_ids) -> dict:
+    """{provider channel id: (name, logo_url)} for the channels among `pc_ids` that no
+    account has a row for: what a page draws for a group member, a recording or a rule
+    pick that points at one (DESIGN-provider-lineups.md 4.2). The name and logo are its
+    lineup's; both are None for a channel no enabled lineup names any more, kept only
+    because something points at it. One query per 900 ids, none for no ids."""
+    from .provider_channels import no_row_expr
+    out = {}
+    for chunk in chunked(sorted({p for p in pc_ids if p is not None}), 900):
+        for pc_id, name, logo, by in db.session.execute(
+                select(ProviderChannel.id, ProviderChannel.name, ProviderChannel.logo_url,
+                       ProviderChannel.named_by_lineup_id)
+                .where(ProviderChannel.id.in_(chunk), no_row_expr())):
+            out[pc_id] = (name, logo) if by is not None else (None, None)
+    return out
+
+
+#: What a page calls a channel no account has a row for that no lineup names either.
+UNNAMED_CHANNEL = 'A channel none of your IPTV subscriptions lists'
+
+
 def shown_name(names: dict, channel) -> str:
     """The name a channel row is drawn under, from a named() answer: its lineup's, else
     its own account's."""
@@ -297,6 +318,10 @@ class ListRules(NamedTuple):
     #: One of the owners above is an account's own lineup. A channel such an account shares
     #: with another account on no provider can then be listed through the other's row.
     account_owned: bool = False
+    #: Providers with an enabled lineup that hide channels no subscription lists: what
+    #: `uncarried_account_ids` is built from, for a reader of a channel that has no
+    #: account's row to test.
+    uncarried_provider_ids: frozenset = frozenset()
 
 
 NO_LIST_RULES = ListRules()
@@ -336,7 +361,8 @@ def list_rules(accounts=None) -> ListRules:
             outside.add(account.id)
             account_owned = True
     return ListRules(True, frozenset(outside), frozenset(uncarried), frozenset(with_lineup),
-                     account_owned)
+                     account_owned,
+                     frozenset(pid for pid in provider_ids if hides.get(pid, True)))
 
 
 # ── Events ────────────────────────────────────────────────────────────────────
@@ -588,12 +614,35 @@ def _unplace(lineup_ids) -> None:
     ids = list(lineup_ids)
     pointed = select(ProviderLineupEntry.provider_channel_id).where(
         ProviderLineupEntry.lineup_id.in_(ids), ProviderLineupEntry.provider_channel_id.isnot(None))
+    unnamed = list(db.session.execute(select(ProviderChannel.id).where(
+        ProviderChannel.named_by_lineup_id.in_(ids))).scalars())
     db.session.execute(
         update(ProviderChannel)
         .where(or_(ProviderChannel.named_by_lineup_id.in_(ids), ProviderChannel.id.in_(pointed)))
         .values(name=None, logo_url=None, named_by_lineup_id=None, listed=False),
         execution_options={'synchronize_session': False})
     _copy_place_to_rows()
+    _forget_guides_without_row(unnamed)
+
+
+def _forget_guides_without_row(pc_ids) -> int:
+    """The guide of each of these channels that no account has a row for goes: called with
+    the channels the lineups just stopped naming. A lineup's name is the only thing that
+    gives such a channel a guide (epg_sources.load_units()), so once it is gone nothing
+    would refresh or remove the listings it left (dev/changelog/2048). A person's key and
+    source answers are kept, as for any channel that may be seen again. Returns how many
+    channels gave up a guide. Does not commit."""
+    from . import epg_sources
+    from .provider_channels import no_row_expr
+    bare = []
+    for chunk in chunked(sorted({p for p in pc_ids if p is not None}), 900):
+        bare += list(db.session.execute(
+            select(ProviderChannel.id).where(ProviderChannel.id.in_(chunk), no_row_expr(),
+                                             ProviderChannel.named_by_lineup_id.is_(None))
+        ).scalars())
+    if bare:
+        epg_sources.forget_provider_channels(bare, keep_answers=True)
+    return len(bare)
 
 
 def _delete_rows(owner: Owner, lineups, why: str, owner_goes: bool = False) -> list:
@@ -934,6 +983,8 @@ def _write_channels(owner: Owner, lineup_ids, listed: set, named: dict) -> int:
             .values(listed=bindparam('b_listed'), name=bindparam('b_name'),
                     logo_url=bindparam('b_logo'), named_by_lineup_id=bindparam('b_by')), chunk)
     _copy_place_to_rows()
+    _forget_guides_without_row(c['b_id'] for c in changes
+                               if c['b_by'] is None and current[c['b_id']][3] is not None)
     return len(changes)
 
 

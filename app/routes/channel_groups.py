@@ -1259,6 +1259,20 @@ def _auto_backups(group, channels, latest_any, cfg, streak_threshold):
     return out
 
 
+
+def _uncarried_payload(members) -> list:
+    """[{id, name}] for a group's members no account has a row for, by name: `id` is the
+    provider channel's, whose own page says why nothing opens it. One query, none for no
+    members."""
+    from .. import provider_lineups
+    names = provider_lineups.without_row(m.provider_channel_id for m in members)
+    out = [{'id': m.provider_channel_id,
+            'name': (names.get(m.provider_channel_id) or (None, None))[0]
+            or provider_lineups.UNNAMED_CHANNEL}
+           for m in members if m.provider_channel_id is not None]
+    return sorted(out, key=lambda item: (item['name'].casefold(), item['id']))
+
+
 def group_detail_rows(group, job):
     """Member rows + tallies + duplicate sets for the unified detail page.
 
@@ -1486,6 +1500,7 @@ def group_detail_rows(group, job):
     # same stream now (DESIGN-channel-successors.md section 9). Nothing on the system group,
     # whose members are guide rows rather than memberships a replacement moves.
     stranded = group_stranded_view(group.id) if stored else {}
+    bare = uncarried_members(memberships) if stored else []
     return {
         'rows': rows,
         'dup_groups': dup_groups,
@@ -1500,7 +1515,10 @@ def group_detail_rows(group, job):
         'channel_total': stream_count(channels),
         # Channels of the group that no account carries right now: kept, since the stream
         # can come back, and removable from the page (dev/changelog/2032).
-        'uncarried_count': len(uncarried_members(memberships)) if stored else 0,
+        'uncarried_count': len(bare),
+        # Each by the name its lineup gives it, for the page's notice to list and link
+        # (dev/changelog/2048); a channel no lineup names any more has no name.
+        'uncarried': _uncarried_payload(bare),
         # The auto backup lines by stream, and whether the group brings copies at all.
         'others': others,
         'brings_copies': brings_copies,

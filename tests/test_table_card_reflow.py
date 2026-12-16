@@ -301,6 +301,9 @@ class OptInTests(unittest.TestCase):
                       'templates/ai_mcp.html',
                       'templates/recording_detail.html',
                       'templates/channels/detail.html', 'templates/_account_stats.html',
+                      # Its three tables; every cell's data-label is checked by
+                      # tests/test_provider_channel_page_conformance.py.
+                      'templates/channels/provider_detail.html',
                       'templates/account_detail.html', 'templates/account_form.html',
                       'templates/epg_source_review.html',
                       'templates/channels/guide_compare.html',

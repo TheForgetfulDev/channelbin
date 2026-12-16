@@ -226,8 +226,68 @@ class CuratedPlaylistTests(unittest.TestCase):
         gone = {pc.id for pc in ProviderChannel.query.filter(
             ProviderChannel.stream_key.in_(left), ProviderChannel.carried.is_(False))}
         self.assertEqual(len(found()), len(after) - len(gone))
-        marked = [r for r in found('showuncarried') if not r['stream']['carried']]
+        marked = [r for r in found('showuncarried')
+                  if r['kind'] == 'channel' and not r['stream']['carried']]
         self.assertEqual(len(marked), len(gone))
+
+    def test_a_stream_the_playlist_names_that_the_subscription_never_listed(self):
+        """The playlist's lines for streams no panel carries (dev/changelog/2048): each is
+        a channel with no account row. A search leaves them out and counts them, lists
+        them under the playlist's names when asked, and each has a page of its own that
+        offers nothing to open. The day the subscription lists one, it is an ordinary
+        row."""
+        from app.channel_search import SearchContext, SearchState, search
+        from app.channel_search_rows import UNCARRIED_ROW, build_rows
+        everything = frozenset({'shownoepg', 'showuntested', 'showmembers'})
+        self.refresh()
+        bare = ProviderChannel.query.filter(
+            ProviderChannel.named_by_lineup_id == self.lineup_id,
+            ProviderChannel.lead_channel_id.is_(None)).all()
+        self.assertEqual(len(bare), CURATED_UNCARRIED)
+
+        def run(*more):
+            state = SearchState(standing=everything | set(more), page_size=500)
+            ctx = SearchContext.build()
+            result = search(state, ctx)
+            return result, build_rows(result, state, ctx)
+
+        result, rows = run()
+        self.assertFalse([r for r in rows if r['kind'] == UNCARRIED_ROW])
+        self.assertEqual(result.standing_hidden.get('showuncarried'), CURATED_UNCARRIED)
+        result, rows = run('showuncarried')
+        listed = [r for r in rows if r['kind'] == UNCARRIED_ROW]
+        self.assertEqual(sorted(r['id'] for r in listed), sorted(pc.id for pc in bare))
+        self.assertEqual(sorted(r['name'] for r in listed), sorted(pc.name for pc in bare))
+        self.assertEqual(result.total, len(rows))
+        for r in listed:
+            self.assertEqual(r['stream']['carriers'], [])
+            self.assertTrue(r['stream']['categories'])
+
+        page = self.t.client.get(f'/channels/provider/{bare[0].id}')
+        self.assertEqual(page.status_code, 200)
+        html = page.get_data(as_text=True)
+        self.assertIn('None of your IPTV subscriptions lists this channel right now', html)
+        self.assertNotIn(curated_host(self.world.guide_sites[SITE]), html)
+
+        # The subscription lists the stream: a row of the account now carries it.
+        row = Channel.query.filter_by(account_id=self.account.id).first()
+        came = Channel(account_id=self.account.id, name='Listed at last',
+                       stream_id=int(bare[0].stream_key), stream_url=row.stream_url.rsplit(
+                           '/', 1)[0] + f'/{bare[0].stream_key}.ts',
+                       provider_stream_id=bare[0].stream_key, last_seen_at=row.last_seen_at)
+        came.raw_stream_url = came.stream_url
+        db.session.add(came)
+        db.session.commit()
+        duplicate_streams.recompute()
+        db.session.commit()
+        db.session.expire_all()
+        _result, rows = run('showuncarried')
+        self.assertEqual(len([r for r in rows if r['kind'] == UNCARRIED_ROW]),
+                         CURATED_UNCARRIED - 1)
+        self.assertEqual(db.session.get(ProviderChannel, bare[0].id).lead_channel_id, came.id)
+        moved = self.t.client.get(f'/channels/provider/{bare[0].id}')
+        self.assertEqual(moved.status_code, 302)
+        self.assertTrue(moved.headers['Location'].endswith(f'/channels/{came.id}'))
 
 
 if __name__ == '__main__':

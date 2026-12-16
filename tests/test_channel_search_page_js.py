@@ -150,8 +150,45 @@ def _seed_corpus():
     db.session.commit()
 
 
+def _uncarried_rows():
+    """The real answer of a search that lists a channel no account has a row for
+    (dev/changelog/2048), from a corpus of its own: a provider with a lineup changes what
+    every other fixture's search leaves out, so it is not seeded into the shared one."""
+    from app import account_links, provider_lineups
+    from tests.test_provider_lineups import line
+    t = make_test_app()
+    ctx = t.app.app_context()
+    ctx.push()
+    try:
+        now = datetime.utcnow()
+        acct = seed.make_account(name='Northwind One', last_sync_at=now)
+        db.session.commit()
+        provider = account_links.create_provider('Northwind', [acct.id])[0]
+        ch = seed.make_channel(acct, name='Sports One', last_seen_at=now, provider_channel=False)
+        ch.stream_url = ch.raw_stream_url = 'http://example.test/live/u/p/10.ts'
+        ch.provider_stream_id = '10'
+        db.session.commit()
+        duplicate_streams.recompute()
+        db.session.commit()
+        lineup = provider_lineups.add(provider_lineups.provider_owner(provider.id), 'Curated',
+                                      'https://lists.example/curated/secret-token')
+        db.session.commit()
+        provider_lineups.store_lines(lineup, [
+            line(10, 'Sports One', 'Sports'), line(90, 'Movie Vault', 'Movies'),
+            line(90, 'Film Vault', 'Classics')])
+        db.session.commit()
+        resp = t.client.get('/api/channels/search?facets=&standing=showuncarried&' + SHOW_ALL)
+        if resp.status_code != 200:
+            raise AssertionError(f'the uncarried search returned {resp.status_code}')
+        return resp.get_data(as_text=True)
+    finally:
+        ctx.pop()
+        t.cleanup()
+
+
 def _run_harness():
     """Render the page and the endpoints for real, then hand them to node."""
+    uncarried = _uncarried_rows()
     t = make_test_app()
     ctx = t.app.app_context()
     ctx.push()
@@ -169,6 +206,8 @@ def _run_harness():
                     raise AssertionError(f'{url} returned {resp.status_code}')
                 with open(os.path.join(tmp, name), 'w') as fh:
                     fh.write(resp.get_data(as_text=True))
+            with open(os.path.join(tmp, 'rows_uncarried.json'), 'w') as fh:
+                fh.write(uncarried)
             proc = subprocess.run(['node', HARNESS, tmp, REPO], capture_output=True,
                                   text=True, cwd=REPO, timeout=300)
         if proc.returncode != 0 and not proc.stdout.strip():
@@ -183,9 +222,16 @@ def _run_harness():
 
 
 def _observations():
+    """The harness's report, run once. A run that failed is kept and raised again for every
+    class: running it again each time took half a minute a class to fail the same way."""
     global _RESULT
     if _RESULT is None:
-        _RESULT = _run_harness()
+        try:
+            _RESULT = _run_harness()
+        except Exception as exc:  # kept whatever it is: every class must fail on it, once
+            _RESULT = exc
+    if isinstance(_RESULT, Exception):
+        raise _RESULT
     return _RESULT
 
 
@@ -2612,6 +2658,48 @@ class TuckedColumnsTests(_PageJs, unittest.TestCase):
         self.assertEqual(self.obs['phone_btn']['text'], 'Fields')
         self.assertGreater(self.obs['phone_cards'], 0)
 
+class UncarriedRowTests(_PageJs, unittest.TestCase):
+    """A channel a lineup names that no account has a row for (dev/changelog/2048)."""
+    SCENARIO = 'uncarried'
+
+    def test_it_is_drawn_as_a_row_and_as_a_card(self):
+        for form in ('desktop', 'phone'):
+            self.assertTrue(self.obs[form]['found'], form)
+            self.assertEqual(self.obs[form]['name'].strip(), 'Movie Vault', form)
+        self.assertIn('arow', self.obs['desktop']['classes'].split())
+        self.assertIn('ccard', self.obs['phone']['classes'].split())
+
+    def test_its_name_and_logo_open_its_own_page(self):
+        want = f'/channels/provider/{self.obs["id"]}'
+        for form in ('desktop', 'phone'):
+            self.assertIn(want, self.obs[form]['links'], form)
+            self.assertNotIn(f'/channels/{self.obs["id"]}', self.obs[form]['links'], form)
+
+    def test_it_cannot_be_selected_and_select_all_leaves_it_out(self):
+        for form in ('desktop', 'phone'):
+            self.assertFalse(self.obs[form]['has_checkbox'], form)
+            self.assertTrue(self.obs[form]['select_all_found'], form)
+            self.assertEqual(self.obs[form]['ordinary_rows'], 1, form)
+            # Select all ticked the one ordinary row and nothing else.
+            self.assertEqual(len(self.obs[form]['checked_ids']), 1, form)
+            self.assertNotIn(str(self.obs['id']), self.obs[form]['checked_ids'], form)
+
+    def test_it_says_it_is_on_no_subscription_and_what_else_it_is_called(self):
+        for form in ('desktop', 'phone'):
+            marks = self.obs[form]['marks']
+            self.assertIn('Not on any of your subscriptions', marks, form)
+            self.assertTrue(any('Also listed' in (m or '') for m in marks), form)
+
+    def test_a_cell_it_cannot_fill_gives_the_reason(self):
+        reasons = ' '.join(self.obs['desktop']['reasons'])
+        self.assertIn('no account carries it', reasons)
+        # A phone has no hover: the reason rides on the card's own value.
+        self.assertIn('no account carries it', ' '.join(self.obs['phone']['card_reasons']))
+
+    def test_it_is_not_drawn_as_a_channel_that_was_removed(self):
+        for form in ('desktop', 'phone'):
+            self.assertNotIn('is-removed', self.obs[form]['classes'].split(), form)
+
+
 if __name__ == '__main__':
     unittest.main()
-

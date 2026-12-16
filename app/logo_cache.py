@@ -76,6 +76,16 @@ def resolve_logo_url(channel: Channel, lineup_logo: str | None = None) -> str:
     return f'/api/channels/{channel.id}/logo?v={zlib.crc32(source.encode()):08x}'
 
 
+def provider_channel_logo_url(provider_channel_id: int, lineup_logo: str | None) -> str:
+    """resolve_logo_url() for a channel no account has a row for: the logo its lineup gives
+    it, served by the provider channel's own logo route (serve_lineup_logo()). '' when the
+    lineup gives none."""
+    if not lineup_logo:
+        return ''
+    return (f'/api/channels/provider/{provider_channel_id}/logo'
+            f'?v={zlib.crc32(lineup_logo.encode()):08x}')
+
+
 #: How long a browser or an IPTV player may keep a logo before asking again. A channel's logo
 #: seldom changes, and every ask of an uncached one is a fetch from the provider's logo host.
 LOGO_MAX_AGE = 24 * 3600
@@ -102,18 +112,11 @@ def serve_logo(channel: Channel, cfg: dict, who: str):
     # (DESIGN-provider-lineups.md 7.1). It is fetched for the request and not kept: the
     # cache holds one file per channel row, the account's own. When it cannot be fetched
     # the account's own logo answers, below.
-    lineup_logo = None
     if channel.provider_channel_id is not None:
-        lineup_logo = db.session.query(ProviderChannel.logo_url).filter(
-            ProviderChannel.id == channel.provider_channel_id).scalar()
-    if lineup_logo:
-        db.session.rollback()
-        got = download_logo(lineup_logo, cfg, f'{who} (lineup logo for channel {channel_id})')
-        if got is not None:
-            body, content_type = got
-            return Response(body, mimetype=content_type,
-                            headers={'Cache-Control': f'max-age={LOGO_MAX_AGE}',
-                                     'X-Content-Type-Options': 'nosniff'})
+        got = serve_lineup_logo(channel.provider_channel_id, cfg,
+                                f'{who} (lineup logo for channel {channel_id})')
+        if not isinstance(got, str):
+            return got
     # A sync that changed logo_url leaves the old file until the cache job runs; serving it
     # under the new address would show the old logo for LOGO_MAX_AGE.
     if cache_path and (not logo_url or cached_from == logo_url):
@@ -126,6 +129,26 @@ def serve_logo(channel: Channel, cfg: dict, who: str):
         return NO_LOGO
     db.session.rollback()
     got = download_logo(logo_url, cfg, f'{who} (logo for channel {channel_id})')
+    if got is None:
+        return NOT_FETCHED
+    body, content_type = got
+    return Response(body, mimetype=content_type,
+                    headers={'Cache-Control': f'max-age={LOGO_MAX_AGE}',
+                             'X-Content-Type-Options': 'nosniff'})
+
+
+def serve_lineup_logo(provider_channel_id: int, cfg: dict, who: str):
+    """The logo a lineup gives a provider channel, fetched for this request and not kept, as
+    a response; NO_LOGO when the lineups give it none and NOT_FETCHED when the fetch failed.
+    Ends the request's database transaction before the fetch, as serve_logo() does."""
+    from flask import Response
+
+    lineup_logo = db.session.query(ProviderChannel.logo_url).filter(
+        ProviderChannel.id == provider_channel_id).scalar()
+    if not lineup_logo:
+        return NO_LOGO
+    db.session.rollback()
+    got = download_logo(lineup_logo, cfg, who)
     if got is None:
         return NOT_FETCHED
     body, content_type = got

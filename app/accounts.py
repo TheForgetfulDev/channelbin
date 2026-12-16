@@ -49,7 +49,7 @@ from .db_utils import chunked, current_wal_size_bytes, retry_on_locked
 from .epg_sources import (
     DISTINCT_TITLE_CAP, EXPIRY_PASSED, EXPIRY_SOON, UPCOMING_TITLES, Coverage, DirectoryRow,
     key_answers,
-    IgnoredId, account_pc_ids, apply_winners, lead_row_ids, case_sensitive_matching, demote_others, ignores,
+    IgnoredId, account_pc_ids, lineup_only_pc_ids, apply_winners, lead_row_ids, case_sensitive_matching, demote_others, ignores,
     load_units, settle_owed_guides, unit_candidates, unit_key,
     directory_coverage, drop_alternates, expiry_state, owner_label,
     ensure_provider_source, file_id_for, held_coverage, holding_rows, make_room_for_first,
@@ -3820,7 +3820,10 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
             Channel.account_id.in_(subscribers),
             Channel.provider_channel_id.is_(None)).first() is not None:
         duplicate_streams.recompute_and_commit()
-    channels = load_units(set(account_pc_ids(subscribers)) | {
+    # And the channels a lineup of the subscribers' providers names that no account has a
+    # row for: each has a guide too, keyed by its lineup's id (dev/changelog/2048).
+    channels = load_units(set(account_pc_ids(subscribers))
+                          | set(lineup_only_pc_ids(subscribers)) | {
         pid for (pid,) in db.session.query(ProviderChannel.id).filter(
             ProviderChannel.epg_source_id == source_id)})
     order = subscriptions_for({aid for c in channels for aid in c.account_ids})

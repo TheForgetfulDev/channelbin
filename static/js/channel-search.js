@@ -313,6 +313,7 @@
      `r.id` directly was a channel-id read that silently became an AIRING-id read the
      moment the second grain existed - the exact "one flag, one meaning" defect class
      CLAUDE.md names, and the reason this seam is a function rather than a convention. */
+  // Nor is a channel no subscription has a row for: there is no row to select or act on.
   // A GROUP row is not a channel and has none. Everything that asks "which channels are
   // on this page" - Select All, the selection restamp, the suggestion menu's "this exact
   // channel" rows - reads through here, so answering null once is what keeps a group out
@@ -320,7 +321,7 @@
   const rowChannel = (row) => {
     if (!row) return null;
     if (isAirings()) return row.channel;
-    return row.kind === 'group' ? null : row;
+    return (row.kind === 'group' || row.kind === 'uncarried') ? null : row;
   };
   function pageChannels() {
     const out = new Map();
@@ -1487,7 +1488,7 @@
     const all = names.length ? `Also listed as:\n${names.join('\n')}` : '';
     if (st.matched_as) {
       return { words: `Also listed as ${st.matched_as.name}`, tone: '', ic: 'also-listed',
-               tip: `Your search matched the name ${(st.matched_as.account || {}).name || 'another account'} gives this channel.${all ? `\n\n${all}` : ''}` };
+               tip: `Your search matched the name ${st.matched_as.lineup ? `the lineup ${st.matched_as.lineup}` : ((st.matched_as.account || {}).name || 'another account')} gives this channel.${all ? `\n\n${all}` : ''}` };
     }
     if (!names.length) return null;
     return { words: `Also listed under ${names.length === 1 ? 'another name' : `${names.length} other names`}`,
@@ -1688,6 +1689,9 @@
     if (row.hidden) {
       bits.push({ words: 'Hidden', tone: 'b-abort', ic: 'conceal',
         tip: 'Not offered in any search, picker or count - this row is here because this search has "Show hidden channels" turned on. Its own page still works, and that is where you un-hide it.' });
+    } else if (row.hidden_in_lineups) {
+      bits.push({ words: 'Hidden in its lineups', tone: 'b-abort', ic: 'conceal',
+        tip: 'Every line a lineup lists this channel on is hidden by a hide rule, so it is offered in no search, picker or count - this row is here because this search has "Show hidden channels" turned on. A line is shown again on its lineup, or by changing the rule.' });
     } else if (row.hidden_deferred) {
       bits.push({ words: 'Hidden, deferred', tone: 'b-warn', ic: 'conceal',
         tip: 'Something says hide this channel, and its TV Guide row or channel-group membership is keeping it visible. It drops out on its own once that is no longer true.' });
@@ -1919,6 +1923,60 @@
       </div>
       <button class="cc-kebab" data-groupkebab="${g.id}" type="button"
         aria-label="More for ${esc(g.name)}">${icon('more')}</button>
+    </div>`;
+  }
+
+  /* ══ The row and card of a channel no subscription has a row for ══════
+     A provider's lineup names it and none of the accounts lists its stream, so it has a
+     name, a logo and categories and nothing to open (DESIGN-provider-lineups.md 4.2). It
+     is drawn like a channel row, with the reason in place of each value it cannot have,
+     and it is not selectable: every action on the selection bar opens or changes an
+     account's row. Its name opens its own page. */
+  const uncarriedUrl = (c) => `${CFG.providerChannelUrlBase}${c.id}`;
+  const uncarriedBadges = (c) => [alsoBadge(c), ...statusBadges(c), noteBadge(c)].filter(Boolean);
+  const UNCARRIED_NOSEL = 'Not selectable here. Test, Add to guide, Group and Hide all act on '
+    + 'a stream one of your subscriptions lists, and none lists this one right now.';
+
+  function uncarriedFieldValue(key, c, wide = false) {
+    const reason = (c.no_value || {})[key];
+    if (reason) return { html: '<span class="text-faint">--</span>', tip: reason };
+    return fieldValue(key, c, wide);
+  }
+
+  function uncarriedRowHtml(c) {
+    const cells = [
+      `<div class="a-nosel" data-tip="${tipAttr(UNCARRIED_NOSEL)}">&middot;</div>`,
+      `<div><a class="a-logo" href="${uncarriedUrl(c)}">${rowLogo(c)}</a></div>`,
+      `<div class="acell a-namecell">
+         <a href="${uncarriedUrl(c)}" class="a-name" data-tip="${tipAttr(c.name)}">${highlight(c.name)}</a>
+         ${badgeMarks(uncarriedBadges(c))}
+       </div>`,
+    ];
+    visibleCols().forEach((col) => {
+      const { html, tip } = uncarriedFieldValue(col.key, c);
+      const cls = `acell${col.num ? ' num' : ''}${col.cls ? ` ${col.cls}` : ''}`;
+      cells.push(`<div class="${cls}"${tip ? ` data-tip="${tipAttr(tip)}"` : ''}>${html}</div>`);
+    });
+    return `<div class="arow" data-uncarried="${c.id}">${cells.join('')}</div>`;
+  }
+
+  function uncarriedCardHtml(c) {
+    // A field it cannot have keeps its row and says why: a tap on the value opens the reason.
+    const rows = COLUMNS.filter((col) => cardFields().has(col.key))
+      .map((col) => ({ col, ...uncarriedFieldValue(col.key, c, true) }))
+      .filter((p) => p.html)
+      .map((p) => `<span class="cr-l">${esc(p.col.short)}</span><span class="cr-v"${
+        (c.no_value || {})[p.col.key] ? ` data-tip="${tipAttr(p.tip)}"` : ''}>${p.html}</span>`)
+      .join('');
+    const marks = cardMarks(uncarriedBadges(c));
+    return `<div class="ccard" data-uncarried="${c.id}">
+      <div class="a-nosel" data-tip="${tipAttr(UNCARRIED_NOSEL)}">&middot;</div>
+      <a class="cc-logo" href="${uncarriedUrl(c)}">${rowLogo(c)}</a>
+      <div class="cc-body">
+        <a class="cc-name" href="${uncarriedUrl(c)}">${highlight(c.name)}</a>
+        ${marks ? `<div class="cc-badges">${marks}</div>` : ''}
+        ${rows ? `<div class="cc-rows">${rows}</div>` : ''}
+      </div>
     </div>`;
   }
 
@@ -2366,9 +2424,11 @@
       const phone = isMobile();
       const draw = isAirings()
         ? (phone ? airingCardHtml : airingRowHtml)
-        : (r) => (r.kind === 'group'
-          ? (phone ? groupCardHtml(r) : groupRowHtml(r))
-          : (phone ? cardHtml(r) : rowHtml(r)));
+        : (r) => {
+          if (r.kind === 'group') return phone ? groupCardHtml(r) : groupRowHtml(r);
+          if (r.kind === 'uncarried') return phone ? uncarriedCardHtml(r) : uncarriedRowHtml(r);
+          return phone ? cardHtml(r) : rowHtml(r);
+        };
       list.innerHTML = last.rows.map(draw).join('');
     }
     /* The heading is the COUNT and nothing else - the tab strip above it says which

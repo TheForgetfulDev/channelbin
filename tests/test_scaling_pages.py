@@ -1629,6 +1629,54 @@ def _seed_search_streams(n):
     db.session.commit()
 
 
+def _seed_rowless_channels(n):
+    """n channels a provider's lineup names that no account has a row for, each listed
+    twice, beside one ordinary channel: the search's third row kind is fetched and drawn
+    for the page at once (dev/changelog/2048). The first, 'Scaling Rowless', also has n
+    upcoming listings, n groups and n scheduled recordings pointing at it, for its own
+    page."""
+    from app import account_links, duplicate_streams, provider_lineups
+    from app.database import ChannelGroupMember, EPGEntry, ProviderChannel
+    from tests.test_provider_lineups import line
+    now = datetime.utcnow().replace(microsecond=0)
+    account = seed.make_account(name='Scaling Account', last_sync_at=now)
+    db.session.commit()
+    provider = account_links.create_provider('Scaling Provider', [account.id])[0]
+    ch = seed.make_channel(account, name='Scaling Carried', last_seen_at=now,
+                           provider_channel=False)
+    ch.stream_url = ch.raw_stream_url = 'http://example.test/live/u/p/1.ts'
+    ch.provider_stream_id = '1'
+    db.session.commit()
+    duplicate_streams.recompute()
+    db.session.commit()
+    lineup = provider_lineups.add(provider_lineups.provider_owner(provider.id), 'Scaling Lineup',
+                                  'https://lists.example/scaling/secret-token')
+    db.session.commit()
+    lines = [line(1, 'Scaling Carried', 'Cat')]
+    for i in range(n):
+        name = 'Scaling Rowless' if i == 0 else f'Rowless {i}'
+        lines += [line(1000 + i, name, f'Cat {i % 3}'), line(1000 + i, f'{name} HD', 'HD')]
+    provider_lineups.store_lines(lineup, lines)
+    db.session.commit()
+    pc = ProviderChannel.query.filter_by(name='Scaling Rowless').one()
+    for i in range(n):
+        start = now + timedelta(hours=i + 1)
+        db.session.add(EPGEntry(provider_channel_id=pc.id, title=f'Program {i}',
+                                start_time=start, stop_time=start + timedelta(hours=1)))
+        group = seed.make_group(name=f'Scaling Group {i}')
+        db.session.add(ChannelGroupMember(group_id=group.id, provider_channel_id=pc.id,
+                                          position=0))
+        db.session.add(Recording(name=f'Scheduled {i}', provider_channel_id=pc.id, url='',
+                                 start_time=start, stop_time=start + timedelta(hours=1),
+                                 status=REC_STATUS_SCHEDULED))
+    db.session.commit()
+
+
+def _scaling_rowless_id():
+    from app.database import ProviderChannel
+    return ProviderChannel.query.filter_by(name='Scaling Rowless').one().id
+
+
 def _seed_channel_carriers(n):
     """One provider channel with n + 1 rows: the channel page's "IPTV subscriptions that carry it"
     card lists them, and must read their tests, feed state and accounts in a fixed number of
@@ -2021,6 +2069,19 @@ class PageScalingTests(unittest.TestCase):
         self._assert_row_independent(
             _seed_channel_carriers, lambda: f'/channels/{_scaling_channel_id()}')
 
+    def test_provider_channel_page(self):
+        self._assert_row_independent(
+            _seed_rowless_channels, lambda: f'/channels/provider/{_scaling_rowless_id()}')
+
+    def test_channel_search_api_with_channels_no_account_has_a_row_for(self):
+        self._assert_row_independent(
+            _seed_rowless_channels,
+            '/api/channels/search?standing=showuncarried&standing=showuntested'
+            '&standing=shownoepg&standing=showmembers')
+
+    def test_index_page_with_recordings_of_a_channel_no_account_has_a_row_for(self):
+        self._assert_row_independent(_seed_rowless_channels, '/recordings')
+
     def test_channel_search_api(self):
         self._assert_row_independent(_seed_search_channels, '/api/channels/search')
 
@@ -2171,6 +2232,7 @@ COVERED = {
     'guide.guide': 'test_guide_page',
     'channels.channel_browser': 'test_channels_hub_page',
     'channels.channel_detail': 'test_channel_detail_page',
+    'channels.provider_channel_detail': 'test_provider_channel_page',
     'channels.channel_guide_compare': 'test_channel_guide_compare_page',
     'epg_manager.epg_manager': 'test_epg_manager_page',
     'channel_groups.groups_page': 'test_groups_page',

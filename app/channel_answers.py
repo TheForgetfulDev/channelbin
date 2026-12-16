@@ -111,6 +111,20 @@ def store(channel, **values) -> list:
     return rows
 
 
+def store_without_row(pc: ProviderChannel, **values) -> None:
+    """store() for a channel no account has a row for, asked on the provider channel's own
+    page: the answer is written on the provider channel, where it is the authority, and the
+    fold copies it onto the first row that comes to carry the stream (fold_changed()). A
+    channel that has a row is written through store(), from one of its rows. Does NOT
+    commit."""
+    unknown = sorted(set(values) - set(CHANNEL_ANSWERS))
+    if unknown:
+        raise ValueError(f'not an answer about a channel: {", ".join(unknown)}')
+    for name, value in values.items():
+        if getattr(pc, name) != value:
+            setattr(pc, name, value)
+
+
 def give_guide_row(channel, position, detail=None) -> bool:
     """Make `channel`'s channel its own guide row at `position` (the ordering space channels
     and groups share), whichever account's row it was asked on. THE one spelling of the
