@@ -41,6 +41,22 @@ def group_allows(group):
     return _allows
 
 
+def kept_off_for(rec) -> frozenset:
+    """The channel rows a "this copy only" answer keeps off the game `rec` is a recording of
+    (channel_avoids.kept_off_rows()), as ids: rows every picker here leaves out, the way it
+    leaves out a row that already failed. The game is the one the recording's listing is
+    matched to or its snapshot names, a replay of it included
+    (sports_match.recording_event()): the answer is about that account's copy of the
+    stream, whenever the game is shown. Empty for a recording of no game, which costs no
+    read of the answers. A kept-off row is a last resort and never a refusal: when nothing
+    else can carry the recording it is used, and the recording says so (app/recorder.py,
+    dev/changelog/2045)."""
+    from .channel_avoids import kept_off_rows
+    from .sports_match import recording_event
+    event = recording_event(rec)
+    return frozenset(kept_off_rows(event.id)) if event is not None else frozenset()
+
+
 def target_of(rec):
     """The provider channel a recording (or a rule's ledger row) is of: the one stamped on
     it, followed through any merge, else its row's. None for a typed address."""
@@ -213,19 +229,21 @@ def repoint_from_deleted(channel_ids) -> int:
     return moved
 
 
-def better_carrier(channel, recording_id: int, cfg: dict, blocked=None):
+def better_carrier(channel, recording_id: int, cfg: dict, blocked=None,
+                   kept_off=frozenset()):
     """Another account's row of `channel`'s stream a recording should start on in its place,
     or None: one whose score is higher (the score the badges show), on an account that
     could be used now and has a seat nobody has to give up. The carrier is chosen when the
     stream is opened, and the row a recording was scheduled on is only where the choice
     starts from: it stays unless another is strictly better, so equal rows never trade
-    places (DESIGN-provider-lineups.md 12, stage 3 (c)). usable_copies()' order, no
-    ranking of its own."""
+    places (DESIGN-provider-lineups.md 12, stage 3 (c)). Never a row in `kept_off`
+    (kept_off_for()). usable_copies()' order, no ranking of its own."""
     from .channel_groups import effective_score
     from .duplicate_streams import usable_copies
     own = effective_score(channel)
     copies = [c for c in usable_copies(channel, cfg, blocked=blocked)
-              if c.account_id != channel.account_id and effective_score(c) > own]
+              if c.account_id != channel.account_id and c.id not in kept_off
+              and effective_score(c) > own]
     for cost, copy in _seat_order(copies, recording_id):
         if cost == 0:
             return copy
@@ -246,15 +264,17 @@ def _seat_order(copies, recording_id) -> list:
             if standing.get(c.account_id) in cost]
 
 
-def for_start(channel, recording_id: int, cfg: dict, blocked=None) -> list:
+def for_start(channel, recording_id: int, cfg: dict, blocked=None,
+              kept_off=frozenset()) -> list:
     """The copies a recording that cannot start on `channel`'s account may start on, best
     first: on another account that is not blocked or switched off and has a seat a recording
     could take, a seat nobody gives up before one that pauses a picture-in-picture picture,
     before one that cuts an IPTV player off; the better score inside each. `blocked` is the
-    caller's own read of the blocked accounts, for a start that is not now."""
+    caller's own read of the blocked accounts, for a start that is not now. Never a row in
+    `kept_off` (kept_off_for())."""
     from .duplicate_streams import usable_copies
     copies = [c for c in usable_copies(channel, cfg, blocked=blocked)
-              if c.account_id != channel.account_id]
+              if c.account_id != channel.account_id and c.id not in kept_off]
     ranked = sorted(enumerate(_seat_order(copies, recording_id)),
                     key=lambda r: (r[1][0], r[0]))
     return [c for _order, (_cost, c) in ranked]
@@ -296,27 +316,46 @@ class StartTarget(NamedTuple):
     """The row a recording would start on right now. `own` says it is the row the recording
     names; when it is not, `why` says why not: what keeps the recording off its own
     account, or, with `better`, that its account could carry it and this row is the better
-    carrier (better_carrier())."""
+    carrier (better_carrier()). `kept_off` says the row the recording names is one a "this
+    copy only" answer keeps off its game: with `own` too, no other row could take it and
+    the recording starts on that row as a last resort."""
     channel: object
     own: bool
     why: Optional[str] = None
     better: bool = False
+    kept_off: bool = False
 
 
-def start_target(channel, recording_id: int, cfg: dict, at=None) -> StartTarget:
+def kept_off_why(channel) -> str:
+    """Why a recording of a game leaves `channel` when a "this copy only" answer keeps it
+    off the game, in the words a move's event and the pre-record check both use."""
+    name = channel.account.name if channel.account else f'account {channel.account_id}'
+    return f'you kept this copy on account "{name}" off this game'
+
+
+def start_target(channel, recording_id: int, cfg: dict, at=None,
+                 kept_off=frozenset()) -> StartTarget:
     """Where a recording of `channel` would start: on `channel` while its account can carry
     it and no other row is better (better_carrier()), else on the first of for_start(), else
     on `channel` after all (the start waits there). `at` is when the start happens, for a block that begins or ends before then; the
     seat is read as it stands now. What the pre-record check tests, so it never passes on one
     account for a recording about to start on another. Advisory, as every seat read is: the
-    start's own acquire decides."""
+    start's own acquire decides.
+
+    `kept_off` (kept_off_for()) are rows a "this copy only" answer keeps off the
+    recording's game. None is ever the better carrier or the copy moved to, and `channel`
+    being one is a reason to start elsewhere like an account that cannot carry it: the
+    first of for_start(), else `channel` after all, with `kept_off` set on the answer."""
     from . import connection_limits as connlim
     from .account_blocks import blocked_account_ids
     from .account_links import describe_unusable, unusable_reasons
     name = channel.account.name if channel.account else f'account {channel.account_id}'
     blocked = blocked_account_ids(None, at=at)
     off = unusable_reasons([channel.account_id])
-    if channel.account_id in blocked:
+    own_kept_off = channel.id in kept_off
+    if own_kept_off:
+        why = kept_off_why(channel)
+    elif channel.account_id in blocked:
         why = f'account "{name}" is blocked then'
     elif channel.account_id in off:
         why = describe_unusable(name, off[channel.account_id])
@@ -325,15 +364,16 @@ def start_target(channel, recording_id: int, cfg: dict, at=None) -> StartTarget:
                                ).get(channel.account_id) == connlim.SEAT_NONE:
         why = f'account "{name}" has no connection free'
     else:
-        better = better_carrier(channel, recording_id, cfg, blocked=blocked)
+        better = better_carrier(channel, recording_id, cfg, blocked=blocked,
+                                kept_off=kept_off)
         if better is None:
             return StartTarget(channel, True)
         return StartTarget(better, False, f'its health score is higher than on "{name}"',
                            better=True)
-    copies = for_start(channel, recording_id, cfg, blocked=blocked)
+    copies = for_start(channel, recording_id, cfg, blocked=blocked, kept_off=kept_off)
     if not copies:
-        return StartTarget(channel, True)
-    return StartTarget(copies[0], False, why)
+        return StartTarget(channel, True, kept_off=own_kept_off)
+    return StartTarget(copies[0], False, why, kept_off=own_kept_off)
 
 
 _register_pointer()

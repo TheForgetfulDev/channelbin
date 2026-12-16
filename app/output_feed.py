@@ -1619,6 +1619,12 @@ _DROP_LOGIN = 'login_accounts'  # on an account outside the play's login's own (
 _DROP_FAILED = 'failed'         # already failed this play
 _DROP_GONE = 'gone'             # its channel or group was removed while the play was worked out
 _DROP_OTHER_GAME = 'other_game' # a group whose members with Recording on all show something else
+_DROP_KEPT_OFF = 'kept_off'     # a copy a "this copy only" answer keeps off the game
+#: Said on a play that takes a row a "this copy only" answer keeps off its game, because
+#: nothing else could be used: a last resort, never a refusal, as a recording's is
+#: (recorder.NOTE_KEPT_OFF_LAST_RESORT, dev/changelog/2045).
+PICKED_KEPT_OFF = ('You kept this copy off this game, and no other channel carrying it could be '
+                   'used, so it plays rather than nothing.')
 
 _GROUP_WHY = {
     _DROP_RECORDING: 'no channel in the group has Recording on',
@@ -2562,7 +2568,7 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
     quality, report = choice_for(found.event, SIDE_OUTPUT, cfg), {}
     play.member, why, source = (_sports_member(sources, blocked, allowed, exclude_ids,
                                                live=True, viewer_id=viewer_id, quality=quality, report=report,
-                                               cfg=cfg)
+                                               cfg=cfg, event_id=found.event.id)
                                 if sources else (None, None, None))
     if play.member is None and found.ended:
         # Every channel listing the game now failed or cannot be used: a channel whose listing of
@@ -2570,14 +2576,18 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
         # those listings (dev/changelog/1745).
         later = game_sources(found.event.id, now, cfg, listings=found.ended)
         if later is not None and later.sources:
+            later_report = {}
             member, later_why, later_source = _sports_member(later.sources, blocked, allowed, exclude_ids,
                                                              live=True, viewer_id=viewer_id, quality=quality,
-                                                             cfg=cfg)
+                                                             report=later_report, cfg=cfg,
+                                                             event_id=found.event.id)
             if member is not None:
                 play.member = member
                 play.copy_group_id = later_source.group_id if later_source is not None else None
                 play.picked = (f'No channel whose guide lists {game} now could be used, so this is one '
                                f'whose listing of it has ended: the game may be running long.')
+                if later_report.get('kept_off'):
+                    play.picked += f' {PICKED_KEPT_OFF}'
                 return play
             if not sources:
                 why = later_why
@@ -2591,6 +2601,8 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
     if play.member is None:
         play.why_none = sports_drop_words(why, game, named=found.named is not None)
         play.own_accounts = why == _DROP_LOGIN
+    elif report.get('kept_off'):
+        play.picked = PICKED_KEPT_OFF
     elif report.get('override') or report.get('skipped'):
         play.picked = quality_words(report)
     elif picked.why is not None:
@@ -2665,21 +2677,24 @@ def sports_drop_words(why: str, game: str, named: bool = False) -> str:
         _DROP_OTHER_GAME: (f'every channel group {which} has its channels with Recording on showing '
                            f'something else at that time'),
         _DROP_GONE: f'every channel or group {which} was removed while it was being worked out',
+        _DROP_KEPT_OFF: f'every channel {which} is a copy you kept off it',
     }[why]
 
 
-def sports_member_now(sources, blocked, allowed, quality=None, report=None, cfg=None) -> tuple:
+def sports_member_now(sources, blocked, allowed, quality=None, report=None, cfg=None,
+                      event_id=None) -> tuple:
     """(the channel a sports channel's play would take right now from `sources` - game_sources()'
     order - or None, the _DROP_* that says why none, and the showing it came from - a group's when
     the channel is a group's member). The tune-in's own walk with nothing yet
     failed, so a page can ask "what would play" without a play (dev/changelog/1639). `allowed` None
     leaves the IPTV output's account allowlist out, which is the member a recording of a group
-    would start on. `quality` and `report` are _sports_member()'s. Reads only."""
-    return _sports_member(sources, blocked, allowed, frozenset(), quality=quality, report=report, cfg=cfg)
+    would start on. `quality`, `report` and `event_id` are _sports_member()'s. Reads only."""
+    return _sports_member(sources, blocked, allowed, frozenset(), quality=quality, report=report, cfg=cfg,
+                          event_id=event_id)
 
 
 def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
-                   viewer_id=None, quality=None, report=None, cfg=None) -> tuple:
+                   viewer_id=None, quality=None, report=None, cfg=None, event_id=None) -> tuple:
     """(the first channel down `sources` - auto_rules._Showing in game_sources()' order - that
     this play may use, or None; the _DROP_* that says why none could, else ''; and the showing it
     came from, or None). A group counts once, at its first showing. A fixed handful of queries,
@@ -2704,7 +2719,14 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     channel's play does (_channel_play); a group brings its members' copies through
     channel_groups.stream_candidates(), as its own row's play does (_group_play). Never a copy
     of a channel that already failed this play, which is its failover's to try under the
-    one-copy cap (_copy_after_failure)."""
+    one-copy cap (_copy_after_failure).
+
+    `event_id` is the game: a row a "this copy only" answer keeps off it
+    (channel_avoids.kept_off_rows()) is passed over, its stream's rows on other accounts
+    standing in for it, as a recording of the game leaves it out
+    (recording_copies.kept_off_for()). A last resort, never a refusal: when the walk finds
+    nothing else it goes again with those rows, and `report` says so ('kept_off')."""
+    from .channel_avoids import kept_off_rows
     from .channel_groups import member_eager_options
     from .database import Channel, ChannelGroup
     from .duplicate_streams import narrow_copies, playable_rows_by_stream, row_key
@@ -2738,15 +2760,23 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
         everyone = list(singles.values()) + members_of
         verdict = judge(quality, everyone, latest, frozenset(c.id for c in members_of),
                         load_window([c.id for c in everyone], quality, cfg))
-    walk = _SportsWalk(groups, singles, latest, blocked, allowed, exclude_ids, standing,
-                       copies_of, single_standing, cfg)
-    found = _sports_walk(sources, walk, verdict.passed_ids if verdict is not None else frozenset())
-    if report is not None:
-        report.update(verdict=verdict, skipped=found[3], override=False)
-    if found[0] is None and found[3]:
-        found = _sports_walk(sources, walk, frozenset())
+    kept_off = frozenset(kept_off_rows(event_id))
+    found = None
+    for kept in ((kept_off, frozenset()) if kept_off else (frozenset(),)):
+        walk = _SportsWalk(groups, singles, latest, blocked, allowed, exclude_ids, standing,
+                           copies_of, single_standing, cfg, kept)
+        found = _sports_walk(sources, walk, verdict.passed_ids if verdict is not None else frozenset())
         if report is not None:
-            report['override'] = found[0] is not None
+            report.update(verdict=verdict, skipped=found[3], override=False,
+                          kept_off=bool(kept_off) and not kept)
+        if found[0] is None and found[3]:
+            found = _sports_walk(sources, walk, frozenset())
+            if report is not None:
+                report['override'] = found[0] is not None
+        if found[0] is not None:
+            break
+    if report is not None and found[0] is None:
+        report['kept_off'] = False
     return found[:3]
 
 
@@ -2754,7 +2784,8 @@ class _SportsWalk(NamedTuple):
     """What _sports_member() read once for its walks: the groups and single channels by id, the
     latest tests, the blocked accounts, the account list, the channels already failed, the
     groups' seat callable (None off a play's own pick), each single channel's usable copies
-    {channel id: [rows]}, the singles' seat standing, and the settings."""
+    {channel id: [rows]}, the singles' seat standing, the settings, and the rows a "this copy
+    only" answer keeps off the game."""
     groups: dict
     singles: dict
     latest: dict
@@ -2765,13 +2796,17 @@ class _SportsWalk(NamedTuple):
     copies_of: dict
     single_standing: Optional[dict]
     cfg: dict
+    kept_off: frozenset = frozenset()
 
 
 def _sports_walk(sources, walk: _SportsWalk, passed) -> tuple:
     """_sports_member()'s walk down `sources` once: (member or None, the _DROP_* why, its showing,
     the single channels in `passed` it went past)."""
     from .channel_groups import recording_members, serving_member, stream_candidates
-    blocked, allowed, exclude_ids = walk.blocked, walk.allowed, walk.exclude_ids
+    blocked, allowed = walk.blocked, walk.allowed
+    # A group passes over a kept-off row as it does one that failed this play; the row still
+    # brings its stream's rows on other accounts. A single channel's own copies stand in for it.
+    failed_ids, exclude_ids = walk.exclude_ids, frozenset(walk.exclude_ids) | walk.kept_off
     drops, seen, skipped = set(), set(), []
     for s in sources:
         key = ('group', s.group_id) if s.group_id is not None else ('channel', s.channel_id)
@@ -2829,7 +2864,8 @@ def _sports_walk(sources, walk: _SportsWalk, passed) -> tuple:
             continue
         own_why = (_DROP_BLOCKED if ch.account_id in blocked
                    else _drop_allowed(allowed) if allowed is not None and ch.account_id not in allowed
-                   else _DROP_FAILED if ch.id in exclude_ids
+                   else _DROP_FAILED if ch.id in failed_ids
+                   else _DROP_KEPT_OFF if ch.id in walk.kept_off
                    else '')
         if own_why == _DROP_FAILED:
             drops.add(own_why)
@@ -2850,7 +2886,7 @@ def _sports_walk(sources, walk: _SportsWalk, passed) -> tuple:
     if skipped:
         return None, '', None, skipped
     for why in (_DROP_FAILED, _DROP_LOGIN, _DROP_ALLOWED, _DROP_BLOCKED, _DROP_OTHER_GAME, _DROP_RECORDING,
-                _DROP_GONE):
+                _DROP_GONE, _DROP_KEPT_OFF):
         if why in drops:
             return None, why, None, skipped
     raise ValueError('_sports_member was handed no sources')
@@ -6472,25 +6508,47 @@ def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refuse
     play's account list, never on an account this play already left by a copy move or a row it
     already tried, never one sharing both the login and the stream server, and for a group's
     pick only the rows its group may use (recording_copies.group_allows(), never a row failing
-    its health checks, which a group has better members than). The one sharing least goes
+    its health checks, which a group has better members than), and for a play of a game never
+    a row a "this copy only" answer keeps off it (channel_avoids.kept_off_rows(), as a
+    recording's move leaves it out) while another would start; those rows are asked last
+    (_copy_after_failure_pass()). The one sharing least goes
     first, then one on an account with a connection free, then the better score. One that
     will not start joins `refused` (and `busy`, when only its seat was refused) and the next is
     asked; the first that starts is the play's one move. Needs an app context."""
     from . import db
-    from .channel_groups import blocked_account_ids_now, is_streaking
     from .database import Channel, ChannelGroup
-    from .recording_copies import copies_after_failure, group_allows
+    from .channel_avoids import kept_off_rows
+    from .recording_copies import group_allows
     failed = db.session.get(Channel, failed_id)
     if failed is None:
         return None
     group = (db.session.get(ChannelGroup, session.copy_group_id)
              if session.copy_group_id is not None else None)
     allows = group_allows(group)
+    kept_off = frozenset(kept_off_rows(session.event_id))
+    passes = (False, True) if kept_off else (False,)
+    for kept_only in passes:
+        copy = _copy_after_failure_pass(session, cfg, failed, allows, group, refused, busy,
+                                        kept_off, kept_only)
+        if copy is not None or not session.live:
+            return copy
+    return None
+
+
+def _copy_after_failure_pass(session: RelaySession, cfg: dict, failed, allows, group, refused: set,
+                             busy: set, kept_off: frozenset, kept_only: bool):
+    """One asking of _copy_after_failure(): over the rows no answer keeps off the game, or,
+    with `kept_only`, over the kept-off rows alone, which are tried when nothing else would
+    start (a last resort, as a recording's move has, recorder._move_live_to_stream_copy())."""
+    from .channel_groups import blocked_account_ids_now, is_streaking
+    from .recording_copies import copies_after_failure
     pairs = [(shared, c) for shared, c in copies_after_failure(
         failed, cfg, left_accounts=session.copy_left_accounts | {failed.account_id},
-        tried_ids=frozenset(session.failed_ids | refused), blocked=blocked_account_ids_now(),
+        tried_ids=frozenset(session.failed_ids | refused) | (frozenset() if kept_only else kept_off),
+        blocked=blocked_account_ids_now(),
         allowed=play_accounts(feed_config(cfg), session.login_accounts))
-        if allows(c) and not (group is not None and is_streaking(c))]
+        if allows(c) and not (group is not None and is_streaking(c))
+        and (not kept_only or c.id in kept_off)]
     if not pairs:
         return None
     standing = _viewer_standing({c.account_id for _shared, c in pairs}, session.id,

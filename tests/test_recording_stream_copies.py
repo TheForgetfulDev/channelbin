@@ -20,6 +20,9 @@ What this file pins:
   - PreCheckTests: the pre-record check tests the copy the start would use.
   - FormatTests: a copy that probes at another format says so on the recording and on both
     channels.
+  - KeptOffAnswerTests, KeptOffStartTests, KeptOffMoveTests: a row a "this copy only"
+    answer keeps off the recording's game is left out where the carrier is picked, and
+    used only when nothing else is left (dev/changelog/2045).
 
 No network and no ffmpeg; tests/capture/scenario_stream_copy_move.py drives the move with a
 real capture against the simulator. Throwaway temp SQLite DB.
@@ -38,12 +41,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.game_rig import GameCase as _Game  # noqa: E402
+from tests.support.kept_off import keep_off, league_and_game, of_game  # noqa: E402
 from app import account_links as links  # noqa: E402
-from app import channel_tester, db, duplicate_streams, recorder, recording_copies  # noqa: E402
+from app import channel_avoids, channel_tester, db, duplicate_streams, recorder  # noqa: E402
+from app import recording_copies  # noqa: E402
 from app import connection_limits as connlim  # noqa: E402
 from app.config import load_config  # noqa: E402
 from app.database import (  # noqa: E402
     AccountBlock, Alert, Channel, ChannelEvent, Recording, RecordingEvent, RecordingSegment,
+    RecordingSports,
     CHANNEL_COPY_FORMAT_DIFFERS, CHANNEL_FAILOVER_HEALTH_OBSERVATION, DIAGNOSTICS,
     GROUP_FAILOVER, RECORDING_FORMAT_CHANGED, RECORDING_MOVED_FOR_CONNECTION,
     RECORDING_MOVED_TO_COPY, RECORDING_START_DEFERRED, REC_STATUS_IN_PROGRESS,
@@ -761,6 +767,212 @@ class FormatTests(_LiveCase):
         self.assertNotIn('same provider stream', ev.detail)
         self.assertEqual(ChannelEvent.query.filter_by(
             event_type=CHANNEL_COPY_FORMAT_DIFFERS).count(), 0)
+
+
+# ---------------------------------------------------------------------------
+# A "this copy only" keep-off answer about the recording's game (dev/changelog/2045,
+# dev/docs/BUGS.md 2026-12-16): the row it names is left out like one that failed, and used
+# only when nothing else can carry the recording.
+# ---------------------------------------------------------------------------
+
+class KeptOffAnswerTests(_Case):
+
+    def setUp(self):
+        super().setUp()
+        self.league, self.event = league_and_game()
+        _other_league, self.elsewhere = league_and_game(8802, sport='Darts')
+
+    def test_a_game_answer_covers_its_game_and_no_other(self):
+        keep_off(self.event, self.a)
+        self.assertEqual(set(channel_avoids.kept_off_rows(self.event.id)), {self.a.id})
+        self.assertEqual(channel_avoids.kept_off_rows(self.elsewhere.id), {})
+        self.assertEqual(channel_avoids.kept_off_rows(None), {})
+
+    def test_a_league_a_sport_and_an_every_game_answer_each_cover_the_game(self):
+        keep_off(self.event, self.a, scope=channel_avoids.AVOID_LEAGUE, league_id=self.league.id)
+        keep_off(self.event, self.b, scope=channel_avoids.AVOID_SPORT, sport='Motorsport')
+        keep_off(self.event, self.c, scope=channel_avoids.AVOID_ALL)
+        self.assertEqual(set(channel_avoids.kept_off_rows(self.event.id)),
+                         {self.a.id, self.b.id, self.c.id})
+        self.assertEqual(set(channel_avoids.kept_off_rows(self.elsewhere.id)), {self.c.id})
+
+    def test_an_every_copy_answer_is_not_a_row_to_leave_out(self):
+        channel_avoids.keep([self.a.id], channel_avoids.AVOID_GAME, channel_avoids.REACH_STREAM,
+                            channel_avoids.REASON_PICTURE, '', channel_avoids.SOURCE_REMOVE,
+                            event_id=self.event.id)
+        db.session.commit()
+        self.assertEqual(channel_avoids.kept_off_rows(self.event.id), {})
+
+    def test_the_stand_in_is_the_best_row_that_is_not_kept_off(self):
+        keep_off(self.event, self.a)
+        got = channel_avoids.stand_ins([(self.event.id, self.a.id), (self.event.id, self.b.id),
+                                        (self.elsewhere.id, self.a.id)])
+        self.assertEqual({k: row.id for k, row in got.items()},
+                         {(self.event.id, self.a.id): self.b.id})
+        keep_off(self.event, self.b)
+        got = channel_avoids.stand_ins([(self.event.id, self.a.id)])
+        self.assertEqual(got[(self.event.id, self.a.id)].id, self.c.id)
+
+    def test_a_stream_whose_every_row_is_kept_off_has_no_stand_in(self):
+        keep_off(self.event, self.a, self.b, self.c)
+        self.assertEqual(channel_avoids.stand_ins([(self.event.id, self.a.id)]), {})
+
+    def test_a_recording_of_no_game_reads_no_answers(self):
+        keep_off(self.event, self.a)
+        rec = seed.make_recording(channel_id=self.a.id)
+        db.session.commit()
+        self.assertEqual(recording_copies.kept_off_for(rec), frozenset())
+        of_game(rec.id, self.event)
+        self.assertEqual(recording_copies.kept_off_for(rec), frozenset({self.a.id}))
+
+    def test_a_snapshot_a_person_removed_names_no_game(self):
+        keep_off(self.event, self.a)
+        rec = seed.make_recording(channel_id=self.a.id)
+        db.session.commit()
+        of_game(rec.id, self.event)
+        db.session.get(RecordingSports, rec.id).removed_at = self.now
+        db.session.commit()
+        self.assertEqual(recording_copies.kept_off_for(rec), frozenset())
+
+
+class KeptOffStartTests(_StartCase):
+    """`a` scores 70, `b` 90 and `c` 60, one stream on three accounts."""
+
+    def setUp(self):
+        super().setUp()
+        self.league, self.event = league_and_game()
+
+    def game_recording(self, channel=None):
+        rid = self.scheduled(channel)
+        of_game(rid, self.event)
+        return rid
+
+    def last_resort(self, rid):
+        return [e for e in self.events(rid, DIAGNOSTICS)
+                if json.loads(e.extra_data or '{}').get('kind') == 'kept_off_last_resort']
+
+    def test_it_starts_on_another_accounts_row_and_says_why(self):
+        keep_off(self.event, self.a)
+        # Level scores: nothing but the answer moves it.
+        for ch in (self.a, self.b, self.c):
+            ch.health_score = 70
+        db.session.commit()
+        rid = self.game_recording()
+        rec, rearm = self.start(rid)
+        self.assertNotEqual(rec.channel_id, self.a.id)
+        self.assertEqual(rec.status, REC_STATUS_IN_PROGRESS)
+        self.assertFalse(rearm.called)
+        self.assertNotIn(self.acct_a.id, self.seated_on(rid))
+        [ev] = self.events(rid, RECORDING_MOVED_TO_COPY)
+        self.assertIn('you kept this copy on account "harbor-one" off this game', ev.detail)
+        self.assertEqual(self.last_resort(rid), [])
+
+    def test_a_better_score_never_moves_it_onto_the_kept_off_row(self):
+        keep_off(self.event, self.b)
+        rid = self.game_recording()
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.a.id, 'b scores higher and is the row removed')
+        self.assertEqual(self.events(rid, RECORDING_MOVED_TO_COPY), [])
+
+    def test_without_the_answer_the_better_row_still_takes_it(self):
+        rid = self.game_recording()
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.b.id)
+
+    def test_a_full_account_never_sends_it_to_the_kept_off_row(self):
+        keep_off(self.event, self.b)
+        self.fill(self.acct_a)
+        rid = self.game_recording()
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.c.id)
+
+    def test_with_nothing_else_it_records_on_the_kept_off_row_and_says_so_once(self):
+        keep_off(self.event, self.a)
+        self.fill(self.acct_b)
+        self.fill(self.acct_c, holder=999998)
+        rid = self.game_recording()
+        rec, rearm = self.start(rid)
+        self.assertEqual(rec.channel_id, self.a.id)
+        self.assertEqual(rec.status, REC_STATUS_IN_PROGRESS, 'a last resort, never a refusal')
+        [note] = self.last_resort(rid)
+        self.assertIn('you kept this copy off this game', note.detail)
+        self.assertIn('rather than not recording', note.detail)
+        recorder._note_kept_off_start(rid, self.a.id)
+        self.assertEqual(len(self.last_resort(rid)), 1)
+
+    def test_a_full_account_with_only_kept_off_rows_elsewhere_takes_one_and_says_so(self):
+        keep_off(self.event, self.b, self.c)
+        self.fill(self.acct_a)
+        rid = self.game_recording()
+        rec, rearm = self.start(rid)
+        self.assertEqual(rec.channel_id, self.b.id, 'a last resort, never a wait')
+        self.assertEqual(rec.status, REC_STATUS_IN_PROGRESS)
+        self.assertFalse(rearm.called)
+        [ev] = self.events(rid, RECORDING_MOVED_TO_COPY)
+        self.assertIn('you kept this copy off this game', ev.detail)
+        self.assertTrue(json.loads(ev.extra_data)['kept_off_last_resort'])
+        self.assertEqual(self.last_resort(rid), [], 'the move\'s own event says it')
+
+    def test_a_kept_off_row_that_moved_elsewhere_writes_no_last_resort_note(self):
+        keep_off(self.event, self.a)
+        rid = self.game_recording()
+        self.start(rid)
+        self.assertEqual(self.last_resort(rid), [])
+
+    def test_the_check_before_it_tests_the_row_the_start_would_use(self):
+        keep_off(self.event, self.a)
+        rid = self.game_recording()
+        rec = db.session.get(Recording, rid)
+        kept = recording_copies.kept_off_for(rec)
+        target = recording_copies.start_target(self.a, rid, load_config(), kept_off=kept)
+        self.assertFalse(target.own)
+        self.assertTrue(target.kept_off)
+        self.assertEqual(target.channel.id, self.b.id)
+        self.assertIn('off this game', target.why)
+
+    def test_an_answer_about_another_game_changes_nothing(self):
+        _league, other = league_and_game(8802)
+        keep_off(other, self.b)
+        rid = self.game_recording()
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.b.id)
+
+
+class KeptOffMoveTests(_LiveCase):
+
+    def setUp(self):
+        super().setUp()
+        self.league, self.event = league_and_game()
+
+    def game_recording(self, channel=None):
+        rid = self.recording(channel)
+        of_game(rid, self.event)
+        return rid
+
+    def test_a_dead_feed_passes_the_kept_off_row_over(self):
+        keep_off(self.event, self.b)
+        rid = self.game_recording()
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.c.id, 'b scores higher and is the row removed')
+        [move] = self.moves(rid)
+        self.assertFalse(move['kept_off_last_resort'])
+
+    def test_without_the_answer_it_moves_to_the_better_row(self):
+        rid = self.game_recording()
+        _moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertEqual(rec.channel_id, self.b.id)
+
+    def test_with_nothing_else_left_it_takes_the_kept_off_row_and_says_so(self):
+        keep_off(self.event, self.b, self.c)
+        rid = self.game_recording()
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved, 'a last resort, never a refusal')
+        self.assertIn(rec.channel_id, (self.b.id, self.c.id))
+        [move] = self.moves(rid)
+        self.assertTrue(move['kept_off_last_resort'])
+        self.assertIn('you kept this copy off this game',
+                      self.events(rid, recorder.GROUP_FAILOVER)[0].detail)
 
 
 if __name__ == '__main__':

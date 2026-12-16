@@ -198,8 +198,8 @@ def one_copy_answer(channel_id=Channel.id, event_id=SportsMatch.event_id):
     scalar SQL expression (NULL when none), correlated to the query it is used in. A game's match
     is of the whole provider channel (dev/changelog/2044), so an answer about one account's copy
     is applied where a match is turned into the rows that carry it
-    (sports_match.on_carriers()), never by rejecting the match, unless it leaves the stream no
-    row at all (covered()). Every scope is named; the aliases keep it from correlating to a
+    (sports_match.on_carriers()) and where a carrier is picked (kept_off_rows()), never by
+    rejecting the match, unless it leaves the stream no row at all (covered()). Every scope is named; the aliases keep it from correlating to a
     SportsEvent the outer query joins."""
     from sqlalchemy.orm import aliased
     a, ev, lg = aliased(ChannelAvoid), aliased(SportsEvent), aliased(SportsLeague)
@@ -267,6 +267,102 @@ def _mark(answers, now: datetime, without=()) -> int:
     return marked
 
 
+def _covers_game(a, event_id, league_id, sport) -> bool:
+    """Whether the answer `a` covers the game `event_id`, of league `league_id` and `sport`.
+    Every scope is named."""
+    if a.scope == AVOID_GAME:
+        return a.event_id == event_id
+    if a.scope == AVOID_LEAGUE:
+        return a.league_id == league_id
+    if a.scope == AVOID_SPORT:
+        return sport is not None and a.sport == sport
+    if a.scope == AVOID_ALL:
+        return True
+    raise ValueError(f'Unknown avoid scope "{a.scope}"')
+
+
+def kept_off_rows(event_id) -> dict:
+    """{channel id: answer id} for every row a one-copy answer keeps off the game `event_id`,
+    the oldest answer for a row two cover: one_copy_answer() for a reader that holds a game and
+    chooses among rows in Python. What a recording or a play of the game is handed as rows to
+    leave out where it picks which account carries it (recording_copies.kept_off_for(), the
+    IPTV output's sports play), so the answer holds past the listings: at the start, at a
+    move, and for the row a showing stands on (dev/changelog/2045). A last resort, never a
+    refusal, is the caller's to apply. {} for no game. Two queries, none more per row."""
+    if event_id is None:
+        return {}
+    answers = (ChannelAvoid.query.filter(ChannelAvoid.reach == REACH_ONE)
+               .order_by(ChannelAvoid.id).all())
+    if not answers:
+        return {}
+    game = db.session.execute(
+        select(SportsEvent.league_id, SportsLeague.sport)
+        .outerjoin(SportsLeague, SportsLeague.id == SportsEvent.league_id)
+        .where(SportsEvent.id == event_id)).first()
+    if game is None:
+        return {}
+    out = {}
+    for a in answers:
+        if _covers_game(a, event_id, game[0], game[1]):
+            out.setdefault(a.channel_id, a.id)
+    return out
+
+
+def stand_ins(pairs) -> dict:
+    """{(event id, channel id): the Channel row to use in its place} for each of `pairs`, (event
+    id, channel id), whose row a one-copy answer keeps off that game and whose stream has
+    another row that is not kept off it: the best-scored visible row the provider still lists,
+    the order a recording deleted from under its row is given another by
+    (recording_copies.repoint_from_deleted()). What stands a game's showing on a row a
+    recording may be made from when its stream's lead row is the one the person removed
+    (auto_rules.game_sources(), a rule, a game read from a channel's name). A pair with no other
+    row is left out, and its row is used after all. One query when no one-copy answer stands;
+    a fixed handful otherwise, whatever the number of pairs."""
+    pairs = {(e, c) for e, c in pairs if e is not None and c is not None}
+    if not pairs:
+        return {}
+    by_row = {}
+    for a in (ChannelAvoid.query.filter(ChannelAvoid.reach == REACH_ONE)
+              .order_by(ChannelAvoid.id).all()):
+        by_row.setdefault(a.channel_id, []).append(a)
+    asked = {(e, c) for e, c in pairs if c in by_row}
+    if not asked:
+        return {}
+    games = {}
+    for chunk in chunked(sorted({e for e, _c in asked}), 900):
+        for event_id, league_id, sport in db.session.execute(
+                select(SportsEvent.id, SportsEvent.league_id, SportsLeague.sport)
+                .outerjoin(SportsLeague, SportsLeague.id == SportsEvent.league_id)
+                .where(SportsEvent.id.in_(chunk))).all():
+            games[event_id] = (league_id, sport)
+
+    def _kept_off(event_id, channel_id) -> bool:
+        return any(_covers_game(a, event_id, *games[event_id]) for a in by_row.get(channel_id, ()))
+
+    kept = {(e, c) for e, c in asked if e in games and _kept_off(e, c)}
+    if not kept:
+        return {}
+    from .duplicate_streams import effective_health, missing_expr
+    stream_of, rows = {}, {}
+    for chunk in chunked(sorted({c for _e, c in kept}), 900):
+        stream_of.update(db.session.execute(
+            select(Channel.id, Channel.provider_channel_id)
+            .where(Channel.id.in_(chunk), Channel.provider_channel_id.isnot(None))).all())
+    for chunk in chunked(sorted(set(stream_of.values())), 900):
+        for row in db.session.execute(
+                select(Channel).where(Channel.provider_channel_id.in_(chunk),
+                                      Channel.hidden.is_(False), ~missing_expr())
+                .order_by(effective_health().desc(), Channel.id.asc())).scalars():
+            rows.setdefault(row.provider_channel_id, []).append(row)
+    out = {}
+    for event_id, channel_id in kept:
+        for row in rows.get(stream_of.get(channel_id), ()):
+            if row.id != channel_id and not _kept_off(event_id, row.id):
+                out[(event_id, channel_id)] = row
+                break
+    return out
+
+
 def covered(event_ids, without=()) -> Covered:
     """{event id: {provider channel id: answer id}}: every provider channel a standing answer
     keeps off each of these games whole, for the matcher, which reads it once per run. That is
@@ -292,18 +388,8 @@ def covered(event_ids, without=()) -> Covered:
     for event_id, league_id, sport in games:
         whole, rows = {}, {}
         for a in answers:
-            if a.scope == AVOID_GAME:
-                hit = a.event_id == event_id
-            elif a.scope == AVOID_LEAGUE:
-                hit = a.league_id == league_id
-            elif a.scope == AVOID_SPORT:
-                hit = sport is not None and a.sport == sport
-            elif a.scope == AVOID_ALL:
-                hit = True
-            else:
-                raise ValueError(f'Unknown avoid scope "{a.scope}"')
             pc = stream_of.get(a.channel_id)
-            if not hit or pc is None:
+            if not _covers_game(a, event_id, league_id, sport) or pc is None:
                 continue
             if a.reach == REACH_STREAM:
                 whole.setdefault(pc, a.id)
