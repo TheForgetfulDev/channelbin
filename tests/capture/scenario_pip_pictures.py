@@ -26,8 +26,8 @@ import app.output_feed as feed
 import app.pip_channels as pip
 import app.pip_engine as engine
 from app import db
-from app.database import (FEED_PLAY_PICTURE, PIP_SOURCE_CHANNEL, PIP_SOURCE_GROUP, Alert, Channel,
-                          ChannelGroup, OutputFeedPlay, REC_STATUS_COMPLETED)
+from app.database import (FEED_PLAY_PICTURE, PIP_SOURCE_CHANNEL, PIP_SOURCE_GROUP, Alert, ChannelGroup,
+                          OutputFeedPlay, REC_STATUS_COMPLETED)
 
 from ..support.output_feed import ensure_login
 from ..support.pip_engine import StandIn
@@ -46,10 +46,7 @@ class PipPicturesScenario(CaptureCase):
         self.addCleanup(feed.stop_all)
 
     def guide(self, ch):
-        row = db.session.get(Channel, ch.id)
-        row.in_guide = True
-        db.session.commit()
-        return ch
+        return self.guide_row(ch)
 
     def make(self, main, inset):
         row = pip.create(pip.clean({'name': 'Two games', 'main': main, 'inset': inset, 'layout': 'corner',

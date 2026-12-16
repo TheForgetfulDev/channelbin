@@ -16,8 +16,7 @@ import copy
 import time
 
 import app.output_feed as feed
-from app import db
-from app.database import Channel, FEED_PLAY_ENDED, OutputFeedPlay
+from app.database import FEED_PLAY_ENDED, OutputFeedPlay
 from sim.content import PROFILES
 
 from ..support.output_feed import ensure_login
@@ -42,10 +41,7 @@ class ViewerOpeningBurstScenario(CaptureCase):
         ensure_login(USER, PASS)
 
     def _tune_in(self):
-        ch = self.channel()
-        row = db.session.get(Channel, ch.id)
-        row.in_guide = True
-        db.session.commit()
+        ch = self.guide_row(self.channel())
         resp = self.t.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts')
         self.addCleanup(resp.close)
         self.addCleanup(feed.stop_all)

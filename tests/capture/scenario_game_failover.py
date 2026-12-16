@@ -15,7 +15,6 @@ import datetime as dt
 import json
 import unittest
 
-from tests.support.seed import stream_of as _pc_of
 from app import db
 from app.database import (GROUP_FAILOVER, REC_STATUS_COMPLETED, REC_STATUS_SCHEDULED,
                           Channel, Recording, SportsEvent, SportsFollow, SportsLeague)
@@ -59,7 +58,7 @@ class GameFailoverScenario(CaptureCase):
             rec = Recording(name='race', url=lone.stream_url, start_time=start, stop_time=stop,
                             scheduled_start_time=start, scheduled_stop_time=stop,
                             status=REC_STATUS_SCHEDULED, channel_id=lone.id,
-                            source_provider_channel_id=_pc_of(lone), program_start_time=program_start,
+                            source_provider_channel_id=lone.provider_channel_id, program_start_time=program_start,
                             program_stop_time=program_start + dt.timedelta(hours=1),
                             program_title=TITLE)
             db.session.add(rec)

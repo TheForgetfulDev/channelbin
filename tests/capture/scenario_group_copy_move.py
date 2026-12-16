@@ -79,7 +79,7 @@ class GroupCopyMoveScenario(CaptureCase):
         self.assertIsNotNone(rows[0].duplicate_cluster_id)
         self.assertEqual(rows[0].duplicate_cluster_id, rows[1].duplicate_cluster_id,
                          'the two rows are not one stream, so the scenario proves nothing')
-        return [Chan(r.id, r.stream_id, r.stream_url, r.account_id) for r in rows], h1
+        return [Chan.of(r) for r in rows], h1
 
     def test_a_refused_login_moves_the_group_to_its_members_copy_on_another_account(self):
         (member, copy, other), h1 = self._rows()

@@ -123,6 +123,13 @@ class Chan(NamedTuple):
     stream_id: int
     stream_url: str
     account_id: int
+    # What a feed id, a picture's source and a recording's listing name: the channel, never
+    # one account's row of it (dev/changelog/2036).
+    provider_channel_id: int
+
+    @classmethod
+    def of(cls, row) -> 'Chan':
+        return cls(row.id, row.stream_id, row.stream_url, row.account_id, row.provider_channel_id)
 
 
 class Grp(NamedTuple):
@@ -285,8 +292,14 @@ class CaptureCase(unittest.TestCase):
         live = sorted(c.stream_id for c in self.world.lineups[backend].channels
                       if c.kind == KIND_LIVE)
         sid = live[n]
-        ch = Channel.query.filter_by(account_id=self.accounts[panel], stream_id=sid).one()
-        return Chan(ch.id, ch.stream_id, ch.stream_url, ch.account_id)
+        return Chan.of(Channel.query.filter_by(account_id=self.accounts[panel], stream_id=sid).one())
+
+    def guide_row(self, ch: Chan) -> Chan:
+        """Make `ch`'s channel its own guide row, as the guide's Add does (give_guide_row())."""
+        from app.channel_answers import give_guide_row
+        give_guide_row(db.session.get(Channel, ch.id), ch.stream_id)
+        db.session.commit()
+        return ch
 
     def label(self, channel_id: int) -> str:
         """A ChannelBin channel as the simulator's ledger names it: `backend:stream id`."""
