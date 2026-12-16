@@ -3480,7 +3480,7 @@ def _parse_bulk_schedule(data):
     return items, profile, None
 
 
-def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True):
+def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True, rows=None):
     """One plan per requested showing, in request order - what would be created and what
     each one would be warned about.
 
@@ -3495,7 +3495,12 @@ def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True):
     neighbor on the same channel reads as this program and a race starting inside the
     previous race's post-padding would never be recorded. A rule judges identity and full
     coverage itself, and a partial overlap is a handoff, exactly as for a person's
-    recordings. The person-facing bulk scheduler keeps the skip."""
+    recordings. The person-facing bulk scheduler keeps the skip.
+
+    `rows` ({EPG id: channel id}) plans a showing on another account's row of its provider
+    channel than the one its listings stand on: a game's showing whose lead row a "this
+    copy only" answer keeps off the game (auto_rules._stand_off_kept_rows()). A row of
+    another provider channel is ignored. Never read from a request."""
     from types import SimpleNamespace
     from ..accounts import default_profile_for
     from ..channel_search_rows import (
@@ -3536,6 +3541,10 @@ def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True):
         if entry is None or ch is None:
             plan['reason'] = 'This showing is no longer in the guide data.'
             continue
+        if rows and rows.get(epg_id) not in (None, ch.id):
+            other = db.session.get(Channel, rows[epg_id])
+            if other is not None and other.provider_channel_id == entry.provider_channel_id:
+                ch = other
         plan.update(title=entry.title or ch.name, sub_title=entry.sub_title or '',
                     channel_name=ch.name, program_start=_iso_utc(entry.start_time),
                     program_stop=_iso_utc(entry.stop_time))

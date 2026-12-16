@@ -404,6 +404,9 @@ class _Showing:
     members: frozenset | None = None
     carriers: frozenset | None = None
     other_members: int = 0
+    # `channel_id` is another account's row of the listing's provider channel than the one
+    # its listings stand on (_stand_off_kept_rows()), which the planner is told.
+    stand_in: bool = False
 
 
 @dataclass
@@ -1456,6 +1459,9 @@ class _Judge:
         from .auto_rules_sports import ranked_programs
         for p in programs:
             self.game_of[p.identity] = self.games.program_game(p, self.scope)
+        # Once each showing's game is known, and before anything is judged or planned on it.
+        _stand_off_kept_rows([(s, self.game_of[p.identity][0].id) for p in programs
+                              if self.game_of[p.identity][0] is not None for s in p.showings])
         self.ranked = ranked_programs(programs, self.game_of)
         # keepers(): the first of each game's ranked listings.
         keep = {ranked[0].identity for ranked in self.ranked.values()}
@@ -1880,8 +1886,9 @@ def seat_choice(program, profile_choice, cfg) -> SeatChoice:
     from .seat_moves import move_allowed
 
     def plan_of(s):
-        return rec_routes._plan_bulk_schedule([(s.entry_id, s.group_id)], profile_choice, cfg,
-                                              skip_overlapped=False)[0]
+        return rec_routes._plan_bulk_schedule(
+            [(s.entry_id, s.group_id)], profile_choice, cfg, skip_overlapped=False,
+            rows={s.entry_id: s.channel_id} if s.stand_in else None)[0]
 
     lead = program.lead
     plan = plan_of(lead)
@@ -2038,6 +2045,27 @@ def _held(showings, listings, members) -> list:
     when any member of it is one. `members` is _group_member_ids()."""
     return [s for s in showings if (s.channel_id, s.start) in listings
             or any((cid, s.start) in listings for cid in members.get(s.group_id, ()))]
+
+
+def _stand_off_kept_rows(showings) -> None:
+    """Stand each single-channel showing of a game, `showings` being [(showing, its game's
+    id)], on a row a recording of it may be made from. A showing stands on its stream's lead row, and a "this copy only" answer may
+    keep exactly that row off the game: another account's row of the same stream then takes
+    its place (channel_avoids.stand_ins(), dev/changelog/2045), so Record, a rule and a sports
+    channel's play all start from a row the person did not remove, and the seat is planned on
+    the account that will carry it. With no other row the showing stays where it is. Called
+    once the showings' game is known: a showing is matched to its game by its lead row. A
+    group's showing is its group's to pick from (recorder._pick_group_start()). One read of
+    the answers for all of them."""
+    from .channel_avoids import stand_ins
+    from .channel_groups import effective_score
+    singles = [(s, event_id) for s, event_id in showings if s.group_id is None]
+    swaps = stand_ins((event_id, s.channel_id) for s, event_id in singles) if singles else {}
+    for s, event_id in singles:
+        row = swaps.get((event_id, s.channel_id))
+        if row is not None:
+            s.channel_id, s.channel_name, s.score = row.id, row.name, effective_score(row)
+            s.stand_in = True
 
 
 def _mark_game_members(showings, event_id, members):
@@ -2243,6 +2271,7 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
         if found[0] is not None and found[0].id == game.id:
             games_of[p.identity] = found
             mine.append(p)
+    _stand_off_kept_rows([(s, event.id) for p in mine for s in p.showings])
     for kind, replays in ((PICK_LIVE, False), (PICK_REPLAY, True)):
         if replays and listings is not None:
             break
@@ -2350,7 +2379,10 @@ def _event_drift(row, game, games, judge, revision) -> str:
     if _fate(row, judge.run.lib_by_id)[0] != REC_STATUS_SCHEDULED:
         return ''
     title = row.program_title or game.title
-    names = {n.channel_id for n in games.named_by.get(game.id, ())}
+    # A row standing in for a kept-off lead row names the game for both.
+    names = ({n.channel_id for n in games.named_by.get(game.id, ())}
+             | {n.stands_in_for for n in games.named_by.get(game.id, ())
+                if n.stands_in_for is not None})
     if row.channel_id not in names:
         reason = 'renamed'
         sentence = (f'"{title}", {judge._when(row.start)}: its event channel no longer names the {games.one(game)}, so '
@@ -2501,10 +2533,17 @@ def _retrack(rule_id, revision, rows, programs, ledger, slots, run, now, outcome
         return []
 
     members = _group_members({r.group_id for r in gone if r.group_id is not None})
+    # A pick may sit on another account's row than the one its channel's listings stand on
+    # (a stand-in for a kept-off row, a row moved off a deleted one): the showing to look
+    # for is on that channel's lead row either way.
+    from .provider_channels import lead_rows, of_rows
+    stream_of = of_rows([r.channel_id for r in gone])
+    shown_on = lead_rows(stream_of.values())
+    leads = {cid: shown_on[pc].id for cid, pc in stream_of.items() if pc in shown_on}
     problems, taken, index = [], set(), None
     for row in gone:
         found = _retrack_target(row, by_program.get((row.title_key, row.episode_key), ()),
-                                ledger, taken, members)
+                                ledger, taken, members, leads)
         if found is None:
             continue
         program, showing = found
@@ -2589,7 +2628,7 @@ def _group_members(group_ids) -> dict:
     return out
 
 
-def _retrack_target(row, programs, ledger, taken, members):
+def _retrack_target(row, programs, ledger, taken, members, leads=None):
     """(program, the showing of it on the pick's own channel or group) for the nearest
     target, or None (§5). `programs` already share the row's title and episode."""
     best = None
@@ -2597,7 +2636,7 @@ def _retrack_target(row, programs, ledger, taken, members):
         start = p.identity[2]
         if start == row.start or p.identity in ledger or p.identity in taken:
             continue
-        showing = next((s for s in p.showings if _on_rows_channel(s, row, members)), None)
+        showing = next((s for s in p.showings if _on_rows_channel(s, row, members, leads)), None)
         if showing is None:
             continue
         key = (abs(start - row.start), start)
@@ -2686,10 +2725,13 @@ def _note_held(rule_id, revision, row, showing, holder, run):
     return _write()
 
 
-def _on_rows_channel(showing, row, members) -> bool:
+def _on_rows_channel(showing, row, members, leads=None) -> bool:
     """Is this showing on the channel or the group the pick was made on? A group pick's
-    channel_id is the member it was planned on, and any member of its group is the group."""
-    if row.channel_id is not None and showing.channel_id == row.channel_id:
+    channel_id is the member it was planned on, and any member of its group is the group.
+    `leads` ({row id: the row its channel's listings stand on}) answers for a pick on
+    another account's row of the channel than the one a showing stands on."""
+    if row.channel_id is not None and showing.channel_id in (
+            row.channel_id, (leads or {}).get(row.channel_id)):
         return True
     if row.group_id is None:
         return False

@@ -1621,7 +1621,9 @@ def run_pre_check(app, recording_id: int):
                             # The copy the start would use, so the check never passes on one
                             # account for a recording about to start on another
                             # (DESIGN-provider-streams.md 7.1).
-                            target = start_target(own, recording_id, cfg, at=rec.start_time)
+                            from .recording_copies import kept_off_for
+                            target = start_target(own, recording_id, cfg, at=rec.start_time,
+                                                  kept_off=kept_off_for(rec))
                             if not target.own:
                                 channel_id = target.channel.id
                                 on = target.channel.account

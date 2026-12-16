@@ -2335,7 +2335,7 @@ def channel_now(event_id, cfg=None) -> tuple:
             notes.append(f'Every live listing of this {one} has ended, so it would record a replay.')
         if choice.moved or choice.refused or choice.kept is not None:
             notes.append(choice.sentence())
-        member, why, _from = output_feed.sports_member_now([showing], blocked, None)
+        member, why, _from = output_feed.sports_member_now([showing], blocked, None, event_id=event.id)
         if member is None:
             where = f'the group "{showing.group_name}"' if showing.group_id is not None else f'"{showing.channel_name}"'
             if why == output_feed._DROP_OTHER_GAME:
@@ -2382,8 +2382,10 @@ def channel_now(event_id, cfg=None) -> tuple:
             member, why, source = output_feed.sports_member_now(sources, blocked,
                                                                 output_feed.allowed_account_ids(fcfg),
                                                                 quality=choice_for(event, SIDE_OUTPUT, cfg),
-                                                                report=report, cfg=cfg)
-            if member is not None and (report.get('skipped') or report.get('override')):
+                                                                report=report, cfg=cfg, event_id=event.id)
+            if member is not None and report.get('kept_off'):
+                play['note'] = output_feed.PICKED_KEPT_OFF
+            elif member is not None and (report.get('skipped') or report.get('override')):
                 play['note'] = output_feed.quality_words(report)
             if member is None:
                 play['why'] = ('A sports channel would have nothing to play: '

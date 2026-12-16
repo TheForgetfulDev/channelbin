@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.seed import stream_of as _pc_of
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.kept_off import keep_off  # noqa: E402
 from tests.support.search import shown_on_id  # noqa: E402
 from app import admission, auto_rules, db, sports_data, sports_match, sports_times  # noqa: E402
 from app.alerts import AUTO_RULE_GAME_UNLISTED  # noqa: E402
@@ -1217,3 +1218,40 @@ class SessionRuleTests(_EventCase):
         football_page = self.t.client.get(f'/rules/{self.rule(sports_league_id=self.league.id)}').get_data(as_text=True)
         self.assertIn('Practice and qualifying', series_page)
         self.assertNotIn('Practice and qualifying', football_page)
+
+
+# ---------------------------------------------------------------------------
+# A "this copy only" keep-off answer about the recording's game (dev/changelog/2045,
+# dev/docs/BUGS.md 2026-12-16): the row it names is left out like one that failed, and used
+# only when nothing else can carry the recording.
+# ---------------------------------------------------------------------------
+
+class KeptOffRuleTests(_Case):
+
+    def test_a_rule_schedules_the_game_on_a_row_that_is_not_kept_off(self):
+        g = self.game()
+        lead = self.channel('Sports 1')
+        copy = seed.make_channel(seed.make_account(name='Second login'), stream_id=901,
+                                 name='Sports 1 (other login)')
+        seed.one_stream(lead, copy)
+        self.listing(g, [lead], 'PFL Football: Gulls at Bears', self.kickoff)
+        keep_off(g, lead)
+        rid = self.rule(sports_league_id=self.league.id)
+        self.evaluate(rid)
+        [rec] = self.recordings(rid)
+        self.assertEqual(rec.channel_id, copy.id)
+        self.evaluate(rid)
+        self.assertEqual([r.id for r in self.recordings(rid)], [rec.id],
+                         'a second check finds the game recorded and schedules nothing more')
+
+    def test_without_the_answer_it_schedules_on_the_row_the_channel_shows_as(self):
+        g = self.game()
+        lead = self.channel('Sports 1')
+        copy = seed.make_channel(seed.make_account(name='Second login'), stream_id=901,
+                                 name='Sports 1 (other login)')
+        seed.one_stream(lead, copy)
+        self.listing(g, [lead], 'PFL Football: Gulls at Bears', self.kickoff)
+        rid = self.rule(sports_league_id=self.league.id)
+        self.evaluate(rid)
+        [rec] = self.recordings(rid)
+        self.assertEqual(rec.channel_id, lead.id)

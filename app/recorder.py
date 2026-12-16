@@ -1010,6 +1010,23 @@ def _viewer_account_note(best, took: bool, skipped, viewer_account=frozenset()) 
     return ''
 
 
+#: Said on a recording that uses a row a "this copy only" answer keeps off its game, because
+#: nothing else could carry it: a kept-off row is a last resort, never a refusal
+#: (recording_copies.kept_off_for(), dev/changelog/2045).
+NOTE_KEPT_OFF_LAST_RESORT = ('you kept this copy off this game, and nothing else could carry '
+                             'the recording, so it is used rather than not recording')
+
+
+def _kept_off_note(rows) -> str:
+    """The clause a member-selection or failover event adds for rows passed over because a
+    "this copy only" answer keeps them off the recording's game."""
+    if not rows:
+        return ''
+    return (' - passed over copy(ies) you kept off this game: '
+            + ', '.join(f'"{ch.name}" ({ch.account.name if ch.account else ch.account_id})'
+                        for ch in rows))
+
+
 @dataclass
 class GroupStartPick:
     """_pick_group_start()'s answer: the row a group recording would start on (`best`, None
@@ -1029,6 +1046,19 @@ class GroupStartPick:
     streams: object
     blocked_all: set = field(default_factory=set)
     streak_threshold: int = DEFAULT_FAILING_STREAK_THRESHOLD
+    # Member rows a "this copy only" answer keeps off the recording's game, left out of the
+    # pick; `kept_off_last_resort` when nothing else was left and the pick is one of them.
+    kept_off_rows: list = field(default_factory=list)
+    kept_off_last_resort: bool = False
+
+    def starts_now(self) -> bool:
+        """Whether the pick is a row the start can open right away: not one another
+        recording is on, and not on an account that is full or blocked, where the start
+        waits or hands a live recording off."""
+        best = self.best
+        return (best is not None and best.id not in self.busy
+                and best.id not in self.busy_account
+                and best.account_id not in self.blocked_all)
 
     def copy_note(self) -> str:
         """The clause a member-selection event adds when the row picked is another
@@ -1057,11 +1087,36 @@ class GroupStartPick:
 
 
 def _pick_group_start(rec, recording_id: int, cfg: dict, at=None) -> GroupStartPick:
+    """The row a group recording starts on right now (_group_start_pick()), with the rows a
+    "this copy only" answer keeps off its game left out (recording_copies.kept_off_for()).
+    When that leaves nothing to start on, the pick is made again with them: a kept-off row
+    is a last resort, never a refusal, and the start's event says so."""
+    from . import recording_copies
+    kept_off = recording_copies.kept_off_for(rec)
+    pick = _group_start_pick(rec, recording_id, cfg, at, kept_off)
+    if not kept_off or not pick.kept_off_rows or pick.starts_now():
+        return pick
+    # Nothing, or only a row the start would wait on (busy, its account full or blocked):
+    # a kept-off row that could start now records rather than waiting.
+    again = _group_start_pick(rec, recording_id, cfg, at, frozenset())
+    if again.best is not None and again.best.id in kept_off and (pick.best is None
+                                                                 or again.starts_now()):
+        again.kept_off_last_resort = True
+        return again
+    return pick
+
+
+def _group_start_pick(rec, recording_id: int, cfg: dict, at=None,
+                      kept_off=frozenset()) -> GroupStartPick:
     """The row a group recording starts on right now: the one pick record start and the
     check before it share (channel_tester._group_check_target), so a check never passes on
     one row for a recording about to start on another. `at` is when the start happens, for
     a block that begins or ends before then; seats are read as they stand now. Requires an
     app context. Writes nothing.
+
+    `kept_off` are rows left out like a member that already failed, before the block drop
+    and both format filters; a member row among them still brings its stream's rows on
+    other accounts.
 
     In the order the rules are applied (.claude/rules/channel-groups.md): the members with
     Recording on; for a recording of one game, only those that may carry it
@@ -1084,6 +1139,8 @@ def _pick_group_start(rec, recording_id: int, cfg: dict, at=None) -> GroupStartP
     game_override = bool(members) and not by_game.members
     if not game_override:
         members = by_game.members
+    kept_rows = [ch for ch in members if ch.id in kept_off]
+    members = [ch for ch in members if ch.id not in kept_off]
     blocked_all = blocked_account_ids(None, at=at)
     blocked_ids = {ch.account_id for ch in members} & blocked_all
     unblocked, skipped_blocked = split_blocked(members, blocked_ids)
@@ -1098,13 +1155,14 @@ def _pick_group_start(rec, recording_id: int, cfg: dict, at=None) -> GroupStartP
         members = by_game.preferred(members)
     # A blocked member still brings its copies. For a game, only one whose guide shows it
     # when any member's does: a station with no guide may be showing the other game.
-    lend_pool = [ch for ch in skipped_blocked
+    lend_pool = [ch for ch in skipped_blocked + kept_rows
                  if game_override or not by_game.carry or ch.id in by_game.carry]
     latest_by_channel = latest_tests_by_channel(
         [ch.id for ch in members] + [ch.id for ch in lend_pool])
     streams = stream_candidates(rec.group, [] if all_blocked else members, latest_by_channel,
                                 cfg, streak_threshold,
-                                lend=members if all_blocked else lend_pool, blocked=blocked_all)
+                                lend=(members + lend_pool) if all_blocked else lend_pool,
+                                blocked=blocked_all, exclude_ids=frozenset(kept_off))
     # A member whose measured format differs from the lock is skipped HERE, where the
     # member is chosen - never by unticking its Recording switch, which is user intent and
     # is written by a human alone (DESIGN-channel-groups-model.md 4.1, 5). A copy is judged
@@ -1145,7 +1203,7 @@ def _pick_group_start(rec, recording_id: int, cfg: dict, at=None) -> GroupStartP
         best = _best(frozenset())
     return GroupStartPick(best, members, latest_by_channel, selection, by_game, game_override,
                           skipped_blocked, blocked_ids, busy, busy_account, viewer_account,
-                          streams, blocked_all, streak_threshold)
+                          streams, blocked_all, streak_threshold, kept_off_rows=kept_rows)
 
 
 def start_recording(app, recording_id: int):
@@ -1279,6 +1337,9 @@ def start_recording(app, recording_id: int):
                     busy_note += (f' - every member is on a blocked account, so the start '
                                   f'waits for the block on "{best.account.name}" to end')
                 busy_note += pick.copy_note()
+                busy_note += _kept_off_note(pick.kept_off_rows)
+                if pick.kept_off_last_resort:
+                    busy_note += f' - {NOTE_KEPT_OFF_LAST_RESORT}'
                 from .channel_groups import stands_in_for
                 copy_of = stands_in_for(pick.streams, best)
 
@@ -1410,19 +1471,34 @@ def start_recording(app, recording_id: int):
             db.session.refresh(rec)
         account_id = rec.channel.account_id if (rec.channel_id and rec.channel) else None
         seated = False
+        kept_off, kept_own_id = frozenset(), None
         if account_id is not None and rec.group_id is None:
+            from . import recording_copies
+            kept_off = recording_copies.kept_off_for(rec)
             # The carrier is chosen when the stream is opened: another account's row that
             # is strictly better takes the place of the one the recording was scheduled on.
-            move = _start_on_better_carrier(app, recording_id, account_id)
+            move = _start_on_better_carrier(app, recording_id, account_id, kept_off)
             if move.lost:
                 return
             if move.account_id is not None:
                 account_id, seated = move.account_id, True
+            elif rec.channel_id in kept_off:
+                # A "this copy only" answer keeps this row off the recording's game: any
+                # other account's row with a seat nobody gives up, and this one when none
+                # has. Keeping a copy off a game is never worth a seat somebody holds.
+                kept_own_id = rec.channel_id
+                move = _move_to_stream_copy(app, recording_id, account_id, kept_off=kept_off,
+                                            free_only=True)
+                if move.lost:
+                    return
+                if move.account_id is not None:
+                    account_id, seated = move.account_id, True
         if account_id is not None:
             if not seated and not _try_acquire_slot_with_preemption(app, recording_id, account_id):
                 # Another account's copy of the same stream first, then another channel
                 # showing the same program (DESIGN-provider-streams.md 7.1).
-                move = _move_to_stream_copy(app, recording_id, account_id)
+                move = _move_to_stream_copy(app, recording_id, account_id, kept_off=kept_off,
+                                            last_resort=True)
                 if move.lost:
                     return
                 if move.account_id is None:
@@ -1435,6 +1511,9 @@ def start_recording(app, recording_id: int):
                         _defer_start_for_slot(app, recording_id, account_id, move_note=note)
                         return
                 account_id = move.account_id
+            elif not seated and kept_own_id is not None:
+                # The seat on its own account is held and nothing better could take it.
+                _note_kept_off_start(recording_id, kept_own_id)
             # Fairness, checked only now that a slot is actually held: yielding on the
             # mere existence of an earlier waiter would defer this recording even when
             # the account has slots to spare. at_limit() is advisory and racy by its own
@@ -2088,8 +2167,11 @@ def resume_recording(app, recording_id: int):
             if not _try_acquire_slot_with_preemption(app, recording_id, account_id):
                 # A retry, an unpause or a crash recovery may come back on whichever
                 # account's copy of the stream is usable now (DESIGN-provider-streams.md 7.2).
+                from . import recording_copies
                 move = _move_to_stream_copy(app, recording_id, account_id,
-                                            statuses=WINDOW_OPEN_STATUSES)
+                                            statuses=WINDOW_OPEN_STATUSES,
+                                            kept_off=recording_copies.kept_off_for(rec),
+                                            last_resort=True)
                 if move.lost:
                     return
                 if move.account_id is None:
@@ -3224,11 +3306,12 @@ def _pick_by_tiers(members, latest_by_channel, stay_put, busy, busy_account, dem
 
 def _select_group_move(rec, state, recording_id: int, pool, lend, latest_by_channel, cfg,
                        streak_threshold, blocked_all, old_channel, demote: bool = False,
-                       block_move: bool = False):
+                       block_move: bool = False, kept_off=frozenset()):
     """The best of `pool` for a running group recording to move to, with everything the
     move's event says about the choice. `lend` are members on a blocked account, which
     still bring their copies on other accounts. One selection for the move and for the
-    block preview, so the dialog cannot name a row the move would not take."""
+    block preview, so the dialog cannot name a row the move would not take. `kept_off`
+    are rows no copy is brought from (recording_copies.kept_off_for())."""
     from types import SimpleNamespace
     from .channel_groups import stream_candidates
     # Never onto a member showing another game: that would splice it into the file
@@ -3255,7 +3338,7 @@ def _select_group_move(rec, state, recording_id: int, pool, lend, latest_by_chan
     found = stream_candidates(
         rec.group, pool, latest_by_channel, cfg, streak_threshold, lend=lend,
         blocked=blocked_all, skip_accounts=skip_accounts, dead_keys=state.dead_stream_keys,
-        exclude_ids=frozenset(state.failed_member_ids))
+        exclude_ids=frozenset(state.failed_member_ids) | frozenset(kept_off))
     # Same filter as record start, so a failover cannot land on a format the group would
     # have refused to start on. When the lock leaves nothing, it hands back the unfiltered
     # list rather than an empty one - a live capture is never abandoned to a format rule
@@ -3336,7 +3419,13 @@ def _choose_group_move(rec, state, recording_id: int, cfg, old_channel, demote: 
     nothing, as the members cycled before streams were known - but never a row of the
     stream the recording is on now, which would be walking a dead stream across its
     accounts. The row the recording is on stays in the list on a stall or a block move, so
-    it remains the lock's survivor and the answer is to stay put."""
+    it remains the lock's survivor and the answer is to stay put.
+
+    Rows a "this copy only" answer keeps off the recording's game
+    (recording_copies.kept_off_for()) go the same way as a dead stream's: no candidate
+    while another is left, still lending their stream's rows on other accounts, and one of
+    them tried rather than nothing (`kept_off_rows`, `took_kept_off`)."""
+    from . import recording_copies
     from .account_blocks import blocked_account_ids, split_blocked
     from .duplicate_streams import row_key
     from .test_lookup import latest_tests_by_channel
@@ -3351,9 +3440,16 @@ def _choose_group_move(rec, state, recording_id: int, cfg, old_channel, demote: 
         dead_ids = {ch.id for ch in dead_rows}
         members = [ch for ch in members if ch.id not in dead_ids]
     members, skipped_blocked = split_blocked(members, blocked_all)
-    latest = latest_tests_by_channel([ch.id for ch in members + skipped_blocked + dead_rows])
-    chosen = _select_group_move(rec, state, recording_id, members, skipped_blocked, latest, cfg,
-                                streak_threshold, blocked_all, old_channel, demote, block_move)
+    kept_off = recording_copies.kept_off_for(rec)
+    kept_rows = [ch for ch in members if ch.id in kept_off and ch.id != rec.channel_id]
+    if kept_rows:
+        kept_ids = {ch.id for ch in kept_rows}
+        members = [ch for ch in members if ch.id not in kept_ids]
+    latest = latest_tests_by_channel(
+        [ch.id for ch in members + skipped_blocked + dead_rows + kept_rows])
+    chosen = _select_group_move(rec, state, recording_id, members, skipped_blocked + kept_rows,
+                                latest, cfg, streak_threshold, blocked_all, old_channel, demote,
+                                block_move, kept_off=kept_off)
     took_dead_stream = False
     if chosen.best is None and dead_rows:
         on_now = row_key(old_channel) if old_channel is not None else None
@@ -3365,8 +3461,19 @@ def _choose_group_move(rec, state, recording_id: int, cfg, old_channel, demote: 
                                        block_move)
             if retry.best is not None:
                 chosen, took_dead_stream = retry, True
+    took_kept_off = False
+    if chosen.best is None and kept_rows and not (demote or block_move):
+        # Only a feed that died is worth a copy the person kept off: a stall move and a
+        # block move leave a working feed, and staying put is their answer.
+        here = [ch for ch in members if ch.id == rec.channel_id]
+        retry = _select_group_move(rec, state, recording_id, here + kept_rows, [], latest, cfg,
+                                   streak_threshold, blocked_all, old_channel, demote,
+                                   block_move)
+        if retry.best is not None:
+            chosen, took_kept_off = retry, True
     chosen.skipped_blocked, chosen.dead_rows = skipped_blocked, dead_rows
     chosen.took_dead_stream, chosen.latest = took_dead_stream, latest
+    chosen.kept_off_rows, chosen.took_kept_off = kept_rows, took_kept_off
     return chosen
 
 
@@ -3618,6 +3725,7 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
         # The member health score alone would have picked, when the dead feed's backend
         # moved the choice off it, and what it shares with that feed.
         passed_near, passed_shares = None, ''
+        kept_off_rows, took_kept_off = [], False
         if manual:
             # The user's pick. No ranking and no format filter - but the busy sets are
             # still read, so the event can say what the pick cost, and the pin is read so
@@ -3676,6 +3784,7 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
             passed_near, passed_shares = chosen.passed_near, chosen.passed_shares
             skipped_blocked, dead_rows = chosen.skipped_blocked, chosen.dead_rows
             took_dead_stream, latest_by_channel = chosen.took_dead_stream, chosen.latest
+            kept_off_rows, took_kept_off = chosen.kept_off_rows, chosen.took_kept_off
         took_busy = best is not None and best.id in busy
         took_busy_account = best is not None and best.id in busy_account
         took_viewer_account = best is not None and best.id in viewer_account
@@ -3814,6 +3923,10 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
         elif dead_rows:
             override_note += (f' - passed over {counted(len(dead_rows), "member")} of a '
                               f'stream this recording found down')
+        if took_kept_off:
+            override_note += f' - {NOTE_KEPT_OFF_LAST_RESORT}'
+        else:
+            override_note += _kept_off_note(kept_off_rows)
         if manual:
             if pin_mismatch:
                 override_note += (f' - "{best.name}" records at {format_label(target_key)} and '
@@ -4080,12 +4193,20 @@ def _plain_feed_died(app, rec, state, reason: str, old_channel, cfg,
             return True
     if rec.channel_id is not None:
         state.failed_member_ids.add(rec.channel_id)
-    return _fail_over_to_game_channel(app, rec, state, reason, old_channel, cfg,
-                                      score_departure, scope=game_scope)
+    if _fail_over_to_game_channel(app, rec, state, reason, old_channel, cfg,
+                                  score_departure, scope=game_scope):
+        return True
+    # Nothing else is left: a copy the person kept off this game is tried before the
+    # recording is left with nowhere to go.
+    return (old_channel is not None and row_key(old_channel) not in state.dead_stream_keys
+            and _move_live_to_stream_copy(app, rec, state, reason, old_channel, cfg,
+                                          scope=scope, score_departure=score_departure,
+                                          last_resort=True))
 
 
 def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, scope=None,
-                              score_departure: bool = True, block_move: bool = False) -> bool:
+                              score_departure: bool = True, block_move: bool = False,
+                              last_resort: bool = False) -> bool:
     """Move a capturing recording to another account's copy of the stream it is on
     (recording_copies.after_failure). True when it moved; the caller owns stopping the old
     ffmpeg and launching the next segment, as for every failover.
@@ -4099,7 +4220,12 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     is the watchdog moving it off an account the user just blocked, where nothing failed and
     nothing is scored. The copy is the same stream, so the recording's format pin is not
     asked: a copy that probes differently is evidence the two are not one stream, and the
-    watchdog's own format check says so. The seat moves in one step, as a group's does."""
+    watchdog's own format check says so. The seat moves in one step, as a group's does.
+
+    A row a "this copy only" answer keeps off the recording's game
+    (recording_copies.kept_off_for()) is left out like one that already failed. With
+    `last_resort`, asked once everything else has been tried, only those rows are asked,
+    and the move's event says why one is used after all."""
     from . import connection_limits as connlim
     from . import recording_copies
     from .accounts import normalize_url
@@ -4118,10 +4244,14 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     left = set(state.copy_left_accounts) | {old_account_id}
     streak = cfg.get('channel_testing', {}).get('failing_streak_threshold',
                                                 DEFAULT_FAILING_STREAK_THRESHOLD)
+    kept_off = recording_copies.kept_off_for(rec)
+    if last_resort and not kept_off:
+        return False
+    tried = frozenset(state.failed_member_ids) | (frozenset() if last_resort else kept_off)
     best = None
     for ch in recording_copies.after_failure(old_channel, recording_id, cfg, left_accounts=left,
-                                             tried_ids=frozenset(state.failed_member_ids)):
-        if not allows(ch):
+                                             tried_ids=tried):
+        if not allows(ch) or (last_resort and ch.id not in kept_off):
             continue
         if group is not None and is_streaking(ch, streak):
             # A group has other members to go to, and a row failing its health checks
@@ -4147,6 +4277,8 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     to_member = group is not None and is_member(group, best)
     if group is not None and not to_member:
         where += ', which is not a channel of the group but is the same provider stream'
+    if last_resort:
+        where += f' - {NOTE_KEPT_OFF_LAST_RESORT}'
     lead = f'Group "{group.name}": ' if group is not None else ''
     if block_move:
         detail = f'{lead}{reason} - {where}'
@@ -4180,6 +4312,7 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
                                    # Another account's copy of the same provider stream, not
                                    # another channel: what is recorded did not change.
                                    'stream_copy': True, 'scope': scope,
+                                   'kept_off_last_resort': last_resort,
                                    # False = a row the group brought in for one of its
                                    # members; None for a recording outside a group.
                                    'to_member': to_member if group is not None else None,
@@ -4223,7 +4356,8 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
 
 
 def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
-                               score_departure: bool = True, scope=None) -> bool:
+                               score_departure: bool = True, scope=None,
+                               kept_off_too: bool = False) -> bool:
     """Move a recording of a game whose feed died onto the next channel carrying the game
     (game_failover_channels(), dev/changelog/1793): a recording outside a group, or a group
     recording whose members are used up. True when it moved; the caller relaunches. False when
@@ -4257,6 +4391,12 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     if rec.group is not None:
         # Its own members were the group's to choose, and it chose none of them.
         tried |= {m.channel_id for m in rec.group.memberships if m.channel is not None}
+    from . import recording_copies
+    # A row kept off this game by a "this copy only" answer is no channel to move to while
+    # another is left. `kept_off_too` is the second asking, when none was.
+    kept_off = recording_copies.kept_off_for(rec)
+    if not kept_off_too:
+        tried |= kept_off
     found = game_failover_channels(rec, frozenset(tried), cfg=cfg)
     if found.event is None:
         return False
@@ -4325,6 +4465,9 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
                if no_seat else 'the rest are on blocked accounts' if skipped_blocked
                else 'the rest are the same stream that just failed, on other accounts'
                if dead_copies else 'every channel carrying it was already tried')
+        if kept_off and not kept_off_too:
+            return _fail_over_to_game_channel(app, rec, state, reason, old_channel, cfg,
+                                              score_departure, scope=scope, kept_off_too=True)
         log.warning('Recording %d: no other channel carrying %s to move to from "%s" - %s (%s)',
                     recording_id, found.game, old_name, why, reason)
         return False
@@ -4337,6 +4480,8 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     if took_streaking:
         detail += (' - it is failing its health checks, but no other channel carrying the game '
                    'is left')
+    if best.id in kept_off:
+        detail += f' - {NOTE_KEPT_OFF_LAST_RESORT}'
     if quality.passed:
         detail += (f' - passed over {counted(len(quality.passed), "channel")} measured in another format '
                    f"than {quality.format_words()}, the league's recording quality ({choice.label})")
@@ -4904,7 +5049,8 @@ def _recover_carrier(recording_id: int) -> None:
     log.info('Recording %d: %s', recording_id, detail, extra={'recording_id': recording_id})
 
 
-def _start_on_better_carrier(app, recording_id: int, account_id: int) -> StartMove:
+def _start_on_better_carrier(app, recording_id: int, account_id: int,
+                             kept_off=frozenset()) -> StartMove:
     """Start a single-channel recording on another account's row of its stream when that row
     is strictly better than the one it is on and has a seat nobody gives up, asked only
     while its own account could carry it (recording_copies.start_target(), the answer the
@@ -4920,7 +5066,8 @@ def _start_on_better_carrier(app, recording_id: int, account_id: int) -> StartMo
     cfg = load_config()
     old = rec.channel
     from . import connection_limits as connlim
-    target = recording_copies.start_target(old, recording_id, cfg)
+    # `kept_off` (recording_copies.kept_off_for()) is never the better carrier.
+    target = recording_copies.start_target(old, recording_id, cfg, kept_off=kept_off)
     better = target.channel
     # A plain acquire: a better score is never worth a seat somebody else holds, so a seat
     # taken since start_target() read it leaves the recording on its own row.
@@ -4957,8 +5104,36 @@ NOTE_NO_COPY_FREE = ('No other account that carries the same stream could take i
                      'either.')
 
 
+def _note_kept_off_start(recording_id: int, channel_id: int) -> None:
+    """Say, once, that a recording starts on `channel_id`, a row a "this copy only" answer
+    keeps off its game, because no other account's row could take it. Called with the seat
+    on that row's account held. A start that waits re-enters, so the event is written only
+    when the recording does not already carry it."""
+    rec = db.session.get(Recording, recording_id)
+    if rec is None or rec.channel is None or rec.channel_id != channel_id:
+        return
+    ch = rec.channel
+    account = ch.account.name if ch.account else f'account {ch.account_id}'
+    detail = (f'Recording from "{ch.name}" on account "{account}": {NOTE_KEPT_OFF_LAST_RESORT}. '
+              f'No other account that carries the same stream could take it.')
+    if RecordingEvent.query.filter_by(recording_id=recording_id, event_type=DIAGNOSTICS,
+                                      detail=detail).first() is not None:
+        return
+
+    @retry_on_locked()
+    def _write_and_commit():
+        add_recording_event(recording_id, DIAGNOSTICS, detail=detail,
+                            extra={'kind': 'kept_off_last_resort', 'channel_id': ch.id,
+                                   'account_id': ch.account_id})
+        db.session.commit()
+
+    _write_and_commit()
+    log.warning('Recording %d: %s', recording_id, detail, extra={'recording_id': recording_id})
+
+
 def _move_to_stream_copy(app, recording_id: int, account_id: int,
-                         statuses=(REC_STATUS_SCHEDULED,)) -> StartMove:
+                         statuses=(REC_STATUS_SCHEDULED,), kept_off=frozenset(),
+                         free_only: bool = False, last_resort: bool = False) -> StartMove:
     """Move a recording that is not capturing, and whose account cannot carry
     it (full, blocked, switched off, its logins refused), to another account's copy of the
     same provider stream, holding a seat there (app/recording_copies.py,
@@ -4973,7 +5148,14 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
     a copy is the same stream, where a same-program channel is another feed the guide says
     carries the same thing. Not gated by `move_when_account_full`, which is about ending up
     on a different channel. The seat is taken before the row is rewritten and given back if
-    the write fails, exactly as that move does (_write_start_move)."""
+    the write fails, exactly as that move does (_write_start_move).
+
+    `kept_off` (recording_copies.kept_off_for()) are rows a "this copy only" answer keeps
+    off the recording's game: passed over, and the reason given when the row moved off is
+    one of them. `free_only` takes only a seat nobody gives up, for a recording whose own
+    account could carry it. `last_resort` is for one whose account cannot: when no other
+    row could take it, a kept-off row is tried before the recording waits, and the event
+    says so."""
     from . import recording_copies
     from .accounts import normalize_url
     rec = db.session.get(Recording, recording_id)
@@ -4989,22 +5171,32 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
     if not elsewhere:
         return StartMove()
     allows = recording_copies.group_allows(group)
-    seated = recording_copies.for_start(old, recording_id, cfg)
+    seated = recording_copies.for_start(old, recording_id, cfg, kept_off=kept_off)
     copies = [c for c in seated if allows(c)]
-    if seated and not copies:
+    # Tried after every other row, and only for a recording with nowhere else to start.
+    spare = ([c for c in recording_copies.for_start(old, recording_id, cfg)
+              if c.id in kept_off and allows(c)] if last_resort and kept_off else [])
+    if seated and not copies and not spare:
         # Rows exist and none is this group's to use: the person's own switches, which
         # need no saying.
         return StartMove()
     old_id, old_name = old.id, old.name
     old_account = old.account.name if old.account else f'account {account_id}'
-    why = _cannot_carry_reason(account_id)
-    for ch in copies[:MAX_START_MOVE_TRIES]:
-        if not _try_acquire_slot_with_preemption(app, recording_id, ch.account_id):
+    why = (recording_copies.kept_off_why(old) if old_id in kept_off
+           else _cannot_carry_reason(account_id))
+    from . import connection_limits as connlim
+    for ch in (copies + spare)[:MAX_START_MOVE_TRIES]:
+        if free_only:
+            if not connlim.try_acquire(ch.account_id, 'recording', recording_id):
+                continue
+        elif not _try_acquire_slot_with_preemption(app, recording_id, ch.account_id):
             continue
         new_account = ch.account.name if ch.account else f'account {ch.account_id}'
         detail = (f'Recording the same stream through account "{new_account}" ("{ch.name}") '
                   f'instead of "{old_name}" on "{old_account}": {why}. Both are the same '
                   f'provider stream, so what is recorded does not change.')
+        if ch.id in kept_off:
+            detail += f' About "{ch.name}": {NOTE_KEPT_OFF_LAST_RESORT}.'
         to_member = is_member(group, ch) if group is not None else None
         if to_member is False:
             detail += f' "{ch.name}" is not a channel of the group "{group.name}".'
@@ -5014,6 +5206,7 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
             {'from_channel_id': old_id, 'from_account_id': account_id,
              'to_channel_id': ch.id, 'to_account_id': ch.account_id,
              'stream_key': row_key(old), 'why': why,
+             'kept_off_last_resort': ch.id in kept_off,
              # False = a row of no member of the group; None for a recording outside one.
              'to_member': to_member},
             statuses=statuses)

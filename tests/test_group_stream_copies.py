@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.kept_off import keep_off, league_and_game, of_game  # noqa: E402
 from app import account_links as links  # noqa: E402
 from app import channel_groups as cg  # noqa: E402
 from app import channel_tester, db, duplicate_streams, output_feed, recorder  # noqa: E402
@@ -944,6 +945,98 @@ class GroupsListRowTests(_Case):
         self.group(self.a1, self.a2, self.c)
         html = self.t.client.get('/channel-groups').get_data(as_text=True)
         self.assertRegex(html, r'data-search="[^"]*harbor news hd[^"]*"')
+
+
+# ---------------------------------------------------------------------------
+# A "this copy only" keep-off answer about the recording's game (dev/changelog/2045,
+# dev/docs/BUGS.md 2026-12-16): the row it names is left out like one that failed, and used
+# only when nothing else can carry the recording.
+# ---------------------------------------------------------------------------
+
+class KeptOffGroupTests(_StartCase):
+    """Stream 501 on all three accounts (`a1` 90, `a2` 70, `a3` 60) and `c` (50) alone."""
+
+    def setUp(self):
+        super().setUp()
+        self.league, self.event = league_and_game()
+
+    def test_the_start_takes_the_same_stream_on_another_account(self):
+        keep_off(self.event, self.a1)
+        rid = self.scheduled(self.group(self.a1, self.c))
+        of_game(rid, self.event)
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.a2.id)
+        event, _extra = self.selected(rid)
+        self.assertIn('passed over copy(ies) you kept off this game: "Harbor News"', event.detail)
+
+    def test_without_the_answer_the_start_takes_the_member(self):
+        rid = self.scheduled(self.group(self.a1, self.c))
+        of_game(rid, self.event)
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.a1.id)
+
+    def test_a_group_with_nothing_else_starts_on_the_kept_off_row_and_says_so(self):
+        keep_off(self.event, self.c)
+        rid = self.scheduled(self.group(self.c))
+        of_game(rid, self.event)
+        rec, _ = self.start(rid)
+        self.assertEqual(rec.channel_id, self.c.id)
+        self.assertEqual(rec.status, REC_STATUS_IN_PROGRESS)
+        [event] = self.events(rid, GROUP_MEMBER_SELECTED)
+        self.assertIn('you kept this copy off this game', event.detail)
+        self.assertIn('rather than not recording', event.detail)
+
+    def test_a_kept_off_row_that_can_start_goes_before_a_member_the_start_would_wait_on(self):
+        keep_off(self.event, self.a1, self.a2, self.a3)
+        self.fill(self.three)
+        rid = self.scheduled(self.group(self.c, self.a1))
+        of_game(rid, self.event)
+        rec, rearm = self.start(rid)
+        self.assertEqual(rec.channel_id, self.a1.id, '"Harbor Weather" is on a full account')
+        self.assertEqual(rec.status, REC_STATUS_IN_PROGRESS)
+        self.assertFalse(rearm.called)
+        [event] = self.events(rid, GROUP_MEMBER_SELECTED)
+        self.assertIn('you kept this copy off this game', event.detail)
+
+    def live(self, grp, channel):
+        rec = seed.make_recording(status=REC_STATUS_IN_PROGRESS, name='news', group_id=grp.id,
+                                  channel_id=channel.id,
+                                  start_time=self.now - timedelta(minutes=5),
+                                  stop_time=self.now + timedelta(hours=2))
+        db.session.commit()
+        self.state = recorder.RecordingState(current_segment_num=1)
+        recorder._active[rec.id] = self.state
+        self.addCleanup(recorder._active.pop, rec.id, None)
+        self.assertTrue(connlim.try_acquire(channel.account_id, 'recording', rec.id))
+        of_game(rec.id, self.event)
+        return rec.id
+
+    def feed_dies(self, rid):
+        self.state.last_stderr_tail = REFUSED
+        moved = recorder.failover_group_member(self.t.app, rid, 'dead-stream fast-fail')
+        db.session.expire_all()
+        return moved, db.session.get(Recording, rid)
+
+    def test_a_move_passes_the_kept_off_member_row_over_for_its_stream_elsewhere(self):
+        keep_off(self.event, self.a1)
+        rid = self.live(self.group(self.c, self.a1), self.c)
+        moved, rec = self.feed_dies(rid)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.a2.id)
+
+    def test_without_the_answer_the_move_takes_the_member(self):
+        rid = self.live(self.group(self.c, self.a1), self.c)
+        _moved, rec = self.feed_dies(rid)
+        self.assertEqual(rec.channel_id, self.a1.id)
+
+    def test_a_move_with_nothing_else_left_takes_the_kept_off_row_and_says_so(self):
+        keep_off(self.event, self.a1, self.a2, self.a3)
+        rid = self.live(self.group(self.c, self.a1), self.c)
+        moved, rec = self.feed_dies(rid)
+        self.assertTrue(moved, 'a last resort, never a refusal')
+        self.assertEqual(rec.channel_id, self.a1.id)
+        [event] = self.events(rid, recorder.GROUP_FAILOVER)
+        self.assertIn('you kept this copy off this game', event.detail)
 
 
 if __name__ == '__main__':

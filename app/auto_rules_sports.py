@@ -128,6 +128,9 @@ class Named:
     # this row's own (design 6.8, dev/changelog/1579, 2044). '' when the name read is this
     # channel's own.
     source_name: str = ''
+    # The stream's lead row, when `channel_id` is another row standing in for it because a
+    # "this copy only" answer keeps the lead off the game (channel_avoids.stand_ins()).
+    stands_in_for: int | None = None
 
     @property
     def said_by(self) -> str:
@@ -275,9 +278,31 @@ class GameIndex:
                                           m.program_stop_time - m.program_start_time)
             if m.event_id not in out.reasons:
                 out.reasons[m.event_id] = m.reason
+        out._stand_off_kept_rows()
         if held:
             out._load_held()
         return out
+
+    def _stand_off_kept_rows(self):
+        """A game read from a channel's name is recorded from the row named here. Where a
+        "this copy only" answer keeps that row off the game, another account's row of the
+        same stream stands in for it (channel_avoids.stand_ins(), dev/changelog/2045); with
+        no other row it stays, a last resort the recording's start says. One query when no
+        such answer stands."""
+        if not self.named_by:
+            return
+        from .channel_avoids import stand_ins
+        from .channel_groups import effective_score
+        swaps = stand_ins((eid, n.channel_id) for eid, names in self.named_by.items() for n in names)
+        for eid, names in self.named_by.items():
+            for n in names:
+                row = swaps.get((eid, n.channel_id))
+                if row is None:
+                    continue
+                if not n.source_name and n.channel_name != row.name:
+                    n.source_name = n.channel_name
+                n.stands_in_for, n.channel_id, n.account_id = n.channel_id, row.id, row.account_id
+                n.channel_name, n.category, n.score = row.name, row.category_name or '', effective_score(row)
 
     def _load_held(self):
         by_tsdb = {g.tsdb_id: g.id for g in self.games.values()}

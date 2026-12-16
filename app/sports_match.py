@@ -2255,9 +2255,10 @@ def on_lead(query):
 def on_carriers(query, kept_off: bool = False):
     """`query` over SportsMatch joined to Channel as EVERY account's row of the stream each match
     is of: for a reader that needs the rows a game can be taken from. A row a one-copy answer
-    keeps off the game is left out (channel_avoids.one_copy_answer()), which is the only place
-    such an answer is applied; with `kept_off` those rows stay, for a caller that lists them
-    itself. The one way a match becomes channel rows."""
+    keeps off the game is left out (channel_avoids.one_copy_answer()); with `kept_off` those
+    rows stay, for a caller that lists them itself. The one way a match becomes channel rows.
+    Where a recording or a play of the game picks its carrier, the same answer is read as
+    channel_avoids.kept_off_rows() (dev/changelog/2045)."""
     query = query.join(Channel, Channel.provider_channel_id == SportsMatch.provider_channel_id)
     return query if kept_off else query.filter(channel_avoids.one_copy_answer().is_(None))
 
@@ -2530,6 +2531,23 @@ def recording_game(rec):
         SportsMatch.provider_channel_id == rec.source_provider_channel_id,
         SportsMatch.program_start_time == rec.program_start_time)}
     return db.session.get(SportsEvent, events.pop()) if len(events) == 1 else None
+
+
+def recording_event(rec):
+    """The SportsEvent a recording is of, live or a replay of it, or None: the listing it was
+    made from (recording_game()), else the event its snapshot names (recording_sports), unless
+    a person removed that snapshot. What an answer about one account's copy of a channel is
+    asked with (recording_copies.kept_off_for()): the copy is the same whenever the game is
+    shown, where recording_live_game() is for what else carries the game at this moment. A
+    recording with no listing and no snapshot costs one query."""
+    from .database import RecordingSports
+    event = recording_game(rec)
+    if event is not None:
+        return event
+    snap = db.session.get(RecordingSports, rec.id)
+    if snap is None or snap.removed_at is not None:
+        return None
+    return SportsEvent.query.filter_by(tsdb_id=snap.tsdb_event_id).first()
 
 
 def recording_live_game(rec):
