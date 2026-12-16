@@ -13,7 +13,9 @@ ChannelBin, and ChannelBin has no setting, flag or code path that knows it exist
 
 - **Xtream panels:** `player_api.php` (the login, live categories, live streams; an action it
   does not know answers `[]`, the way real panels do), `get.php` and `xmltv.php`.
-- **Plain M3U and XMLTV URLs**, and a third-party guide site with its own channel ids.
+- **Plain M3U and XMLTV URLs**, and a third-party guide site with its own channel ids, which
+  can also serve a curator's playlist for a backend (`playlist: true`): better names and
+  categories over stream URLs whose host and login serve nothing.
 - **Live streams** in every URL spelling providers use: MPEG-TS, HLS, and MP3 radio mounts,
   served on stream hosts separate from the API hosts, with a per-login connection limit.
 - **Logos**, drawn from a hash.

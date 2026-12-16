@@ -186,6 +186,9 @@ class GuideSiteSpec:
     days_ahead: float
     days_behind: float
     offset: str
+    # Also serves /playlist.m3u: a curator's playlist for its first backend, whose guide
+    # ids are this site's (sim.lineup.build_curated()).
+    playlist: bool = False
 
 
 @dataclass(frozen=True)
@@ -378,7 +381,7 @@ def _site(d, i, cal, backends) -> GuideSiteSpec:
     where = f'guide_sites[{i}]'
     v = _take(d, where, {'name': None, 'backends': None, 'coverage': 0.8,
                          'id_spelling': 'word_dash_number', 'days_ahead': 3.0,
-                         'days_behind': 0.25, 'offset': '+0000'})
+                         'days_behind': 0.25, 'offset': '+0000', 'playlist': False})
     names = v['backends'] or list(backends)
     for b in names:
         if b not in backends:
@@ -390,7 +393,7 @@ def _site(d, i, cal, backends) -> GuideSiteSpec:
         coverage=_share(v['coverage'], f'{where}.coverage'),
         id_spelling=_choice(v['id_spelling'], f'{where}.id_spelling', ID_SPELLINGS),
         days_ahead=float(v['days_ahead']), days_behind=float(v['days_behind']),
-        offset=v['offset'])
+        offset=v['offset'], playlist=_flag(v['playlist'], f'{where}.playlist'))
 
 
 def _invented_credential(seed, *parts) -> str:

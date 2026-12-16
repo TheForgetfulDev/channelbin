@@ -177,7 +177,12 @@ class Provider:
                     endpoint = EP_PLAYLIST if parts[0] == 'playlist' else EP_GUIDE
                     lg = self.world.login_for(host, parts[1], parts[2])
         elif role == ROLE_GUIDE_SITE:
-            endpoint = EP_GUIDE if path in ('/guide.xml', '/guide.xml.gz') else EP_OTHER
+            if path in ('/guide.xml', '/guide.xml.gz'):
+                endpoint = EP_GUIDE
+            elif path == '/playlist.m3u':
+                endpoint = EP_PLAYLIST
+            else:
+                endpoint = EP_OTHER
         elif role == ROLE_LOGOS:
             endpoint = EP_LOGO
         else:
@@ -511,6 +516,9 @@ class Provider:
             return Response(200, self.site_guide(site, view), 'application/xml')
         if path == '/guide.xml.gz':
             return Response(200, gzip_bytes(self.site_guide(site, view)), 'application/gzip')
+        if path == '/playlist.m3u' and site.playlist:
+            return Response(200, m3u(self.world.site_lineups[site.name].playlist),
+                            'audio/x-mpegurl')
         return Response(404)
 
     def _logo(self, path) -> Response:

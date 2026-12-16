@@ -277,6 +277,8 @@ def delete_provider_api(provider_id):
     if busy:
         return busy
     before = _removal_facts(owned) if owns and not keep else None
+    from .. import provider_lineups
+    lineups = provider_lineups.owned_names(provider_lineups.provider_owner(provider_id))
     try:
         name, count, release = delete_provider_full(provider_id, bool(keep) if owns else True)
     except LookupError as exc:
@@ -291,6 +293,9 @@ def delete_provider_api(provider_id):
         message += (f' {plural(len(release.deleted), "EPG source")} deleted'
                     + (f': {_removal_clause(release.removed)}' if release.removed.affected
                        else '.'))
+    if lineups:
+        message += (f' Its {plural(len(lineups), "lineup")} '
+                    f'{join_labels([f"{chr(34)}{n}{chr(34)}" for n in lineups])} went with it.')
     return jsonify({'success': True, 'message': message})
 
 
@@ -711,5 +716,304 @@ def provider_delete_preview_api(provider_id):
     _provider, err = _provider_or_404(provider_id)
     if err:
         return err
+    from .. import provider_lineups
     from ..epg_sources import provider_release_preview
-    return jsonify({'success': True, **provider_release_preview(provider_id)})
+    return jsonify({'success': True, **provider_release_preview(provider_id),
+                    'lineups': provider_lineups.owned_names(
+                        provider_lineups.provider_owner(provider_id))})
+
+
+# ── Lineups (app/provider_lineups.py, DESIGN-provider-lineups.md 3.3, 5) ──────────────────
+#
+# "Lineup" in these paths is the curated list a provider owns, spelled provider-lineups so
+# it is never read as an IPTV output login's channel list.
+
+def _lineup_owner(provider_id=None, account_id=None):
+    """(Owner, None) for an owner that exists, else (None, a 404)."""
+    from .. import provider_lineups
+    if provider_id is not None:
+        if db.session.get(Provider, provider_id) is None:
+            return None, (jsonify({'error': 'Provider not found.'}), 404)
+        return provider_lineups.provider_owner(provider_id), None
+    if db.session.get(Account, account_id) is None:
+        return None, (jsonify({'error': 'Account not found.'}), 404)
+    return provider_lineups.account_owner(account_id), None
+
+
+def _lineup_or_404(lineup_id):
+    from ..database import ProviderLineup
+    lineup = db.session.get(ProviderLineup, lineup_id)
+    if lineup is None:
+        return None, (jsonify({'error': 'Lineup not found.'}), 404)
+    return lineup, None
+
+
+def _owner_lineups(owner):
+    from .. import provider_lineups
+    return jsonify({'success': True, **provider_lineups.owner_view(owner)})
+
+
+def _add_lineup(owner):
+    """Add a lineup to an owner and fetch it once at once."""
+    from .. import provider_lineups
+    from ..scheduler import schedule_provider_lineup_refresh
+    data = request.get_json(silent=True) or {}
+
+    @retry_on_locked()
+    def _add_and_commit():
+        lineup = provider_lineups.add(
+            owner, data.get('name'), data.get('url'),
+            data.get('refresh_interval_hours', 24), data.get('epg_source_id'))
+        db.session.commit()
+        return lineup.id, lineup.name, lineup.refresh_interval_hours
+
+    try:
+        lineup_id, name, interval = _add_and_commit()
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify({'error': str(exc)}), 400
+    app_obj = current_app._get_current_object()
+    started, message = provider_lineups.start_refresh(app_obj, lineup_id)
+    schedule_provider_lineup_refresh(
+        app_obj, lineup_id, first_run=datetime.utcnow() + timedelta(hours=interval))
+    return jsonify({'success': True, 'lineup_id': lineup_id, 'refresh_started': started,
+                    'message': f'Added the lineup "{name}". {message}'})
+
+
+@providers_bp.route('/api/providers/<int:provider_id>/provider-lineups', methods=['GET'])
+def provider_lineups_api(provider_id):
+    """A provider's listing order, its lineups and its two switches."""
+    owner, err = _lineup_owner(provider_id=provider_id)
+    return err or _owner_lineups(owner)
+
+
+@providers_bp.route('/api/providers/<int:provider_id>/provider-lineups', methods=['POST'])
+def add_provider_lineup_api(provider_id):
+    owner, err = _lineup_owner(provider_id=provider_id)
+    return err or _add_lineup(owner)
+
+
+@providers_bp.route('/api/accounts/<int:account_id>/provider-lineups', methods=['GET'])
+def account_lineups_api(account_id):
+    """The same for an account that is on no provider and owns its lineups itself."""
+    owner, err = _lineup_owner(account_id=account_id)
+    return err or _owner_lineups(owner)
+
+
+@providers_bp.route('/api/accounts/<int:account_id>/provider-lineups', methods=['POST'])
+def add_account_lineup_api(account_id):
+    owner, err = _lineup_owner(account_id=account_id)
+    return err or _add_lineup(owner)
+
+
+def _set_listing_switch(owner):
+    from .. import provider_lineups
+    data = request.get_json(silent=True) or {}
+    switch, value = data.get('switch'), data.get('value')
+    if switch not in provider_lineups.SWITCHES or not isinstance(value, bool):
+        return jsonify({'error': 'Name the switch and say on or off (switch, value).'}), 400
+
+    @retry_on_locked()
+    def _set_and_commit():
+        detail = provider_lineups.set_switch(owner, switch, value)
+        db.session.commit()
+        return detail
+
+    try:
+        detail = _set_and_commit()
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify({'error': str(exc)}), 400
+    return jsonify({'success': True, 'message': detail or 'It was already set that way.',
+                    'switches': provider_lineups.switches(owner)})
+
+
+@providers_bp.route('/api/providers/<int:provider_id>/listing-switches', methods=['POST'])
+def provider_listing_switch_api(provider_id):
+    """Turn "Show streams outside the lineups" or "Hide channels my subscriptions don't
+    list" on or off. Body {switch, value}."""
+    owner, err = _lineup_owner(provider_id=provider_id)
+    return err or _set_listing_switch(owner)
+
+
+@providers_bp.route('/api/accounts/<int:account_id>/listing-switches', methods=['POST'])
+def account_listing_switch_api(account_id):
+    owner, err = _lineup_owner(account_id=account_id)
+    return err or _set_listing_switch(owner)
+
+
+def _move_listing(owner, order_id):
+    from .. import provider_lineups
+    direction = (request.get_json(silent=True) or {}).get('direction')
+
+    @retry_on_locked()
+    def _move_and_commit():
+        detail = provider_lineups.move(owner, order_id, direction)
+        db.session.commit()
+        return detail
+
+    try:
+        detail = _move_and_commit()
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify({'error': str(exc)}), 400
+    return jsonify({'success': True, 'message': detail, **provider_lineups.owner_view(owner)})
+
+
+@providers_bp.route('/api/providers/<int:provider_id>/listing-order/<int:order_id>/move',
+                    methods=['POST'])
+def move_provider_listing_api(provider_id, order_id):
+    """Move a lineup, or the slot for the subscriptions' own lists, one place. Body
+    {direction: 'up' | 'down'}."""
+    owner, err = _lineup_owner(provider_id=provider_id)
+    return err or _move_listing(owner, order_id)
+
+
+@providers_bp.route('/api/accounts/<int:account_id>/listing-order/<int:order_id>/move',
+                    methods=['POST'])
+def move_account_listing_api(account_id, order_id):
+    owner, err = _lineup_owner(account_id=account_id)
+    return err or _move_listing(owner, order_id)
+
+
+@providers_bp.route('/api/provider-lineups/<int:lineup_id>', methods=['GET'])
+def provider_lineup_api(lineup_id):
+    """One lineup, its activity and a page of its lines (offset, limit). `full_url` is the
+    address as typed, for the Edit dialog, as an EPG source's is."""
+    from .. import provider_lineups
+    lineup, err = _lineup_or_404(lineup_id)
+    if err:
+        return err
+    try:
+        offset = int(request.args.get('offset', 0))
+        limit = int(request.args.get('limit', 500))
+    except ValueError:
+        return jsonify({'error': 'offset and limit are numbers.'}), 400
+    view = provider_lineups.lineup_view(lineup)
+    if view['epg_source_id']:
+        source = db.session.get(EpgSource, view['epg_source_id'])
+        view['epg_source_name'] = source.name if source else None
+    return jsonify({'success': True, 'lineup': {**view, 'full_url': lineup.url},
+                    'activity': provider_lineups.events_view(lineup.id),
+                    **provider_lineups.entries_view(lineup, offset, limit)})
+
+
+@providers_bp.route('/api/provider-lineups/<int:lineup_id>', methods=['POST'])
+def save_provider_lineup_api(lineup_id):
+    """Edit a lineup: any of name, url, refresh_interval_hours, epg_source_id, enabled. A
+    new address is fetched at once."""
+    from .. import provider_lineups
+    from ..scheduler import schedule_provider_lineup_refresh
+    _lineup, err = _lineup_or_404(lineup_id)
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    if 'enabled' in data and not isinstance(data['enabled'], bool):
+        return jsonify({'error': 'enabled is true or false.'}), 400
+    fields = {k: data[k] for k in ('name', 'url', 'refresh_interval_hours', 'epg_source_id')
+              if k in data}
+
+    @retry_on_locked()
+    def _save_and_commit():
+        lineup = db.session.get(provider_lineups.ProviderLineup, lineup_id)
+        if lineup is None:
+            raise LookupError('Lineup not found.')
+        changed = provider_lineups.edit(lineup, **fields)
+        if 'enabled' in data and provider_lineups.set_enabled(lineup, data['enabled']):
+            changed.append('enabled')
+        elif 'epg_source_id' in changed:
+            provider_lineups.place(provider_lineups.owner_of(lineup))
+        db.session.commit()
+        return changed, lineup.name
+
+    try:
+        changed, name = _save_and_commit()
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify({'error': str(exc)}), 400
+    app_obj = current_app._get_current_object()
+    message = f'Saved "{name}".' if changed else 'Nothing changed.'
+    started = False
+    if 'url' in changed:
+        started, note = provider_lineups.start_refresh(app_obj, lineup_id)
+        message += f' {note}'
+    if {'enabled', 'refresh_interval_hours'} & set(changed):
+        schedule_provider_lineup_refresh(app_obj, lineup_id, force_reschedule=True)
+    if 'enabled' in changed:
+        provider_lineups._update_alert(lineup_id)
+    return jsonify({'success': True, 'changed': changed, 'refresh_started': started,
+                    'message': message})
+
+
+@providers_bp.route('/api/provider-lineups/<int:lineup_id>', methods=['DELETE'])
+def delete_provider_lineup_api(lineup_id):
+    """Delete a lineup. Its owner's channels go back to the next lineup that lists them, or
+    to the names their subscriptions give them."""
+    from .. import provider_lineups
+    _lineup, err = _lineup_or_404(lineup_id)
+    if err:
+        return err
+
+    @retry_on_locked()
+    def _delete_and_commit():
+        lineup = db.session.get(provider_lineups.ProviderLineup, lineup_id)
+        if lineup is None:
+            return None
+        name = provider_lineups.delete_lineup(lineup)
+        db.session.commit()
+        return name
+
+    name = _delete_and_commit()
+    provider_lineups.forget_jobs([lineup_id])
+    if name is None:
+        return jsonify({'error': 'Lineup not found.'}), 404
+    return jsonify({'success': True, 'message': f'Lineup "{name}" deleted.'})
+
+
+@providers_bp.route('/api/provider-lineups/<int:lineup_id>/refresh', methods=['POST'])
+def refresh_provider_lineup_api(lineup_id):
+    """Refresh now. Body {force: true} keeps a file however much smaller it is."""
+    from .. import provider_lineups
+    _lineup, err = _lineup_or_404(lineup_id)
+    if err:
+        return err
+    force = (request.get_json(silent=True) or {}).get('force') is True
+    started, message = provider_lineups.start_refresh(current_app._get_current_object(),
+                                                      lineup_id, force=force)
+    return jsonify({'success': True, 'refresh_started': started, 'message': message})
+
+
+@providers_bp.route('/api/provider-lineups/<int:lineup_id>/entries/<int:entry_id>/hidden',
+                    methods=['POST'])
+def provider_lineup_entry_hidden_api(lineup_id, entry_id):
+    """The one answer a person gives about a line. Body {value: true | false | null}: always
+    hidden, always shown, or back to the hide rules."""
+    from .. import provider_lineups
+    from ..database import ProviderLineupEntry
+    data = request.get_json(silent=True) or {}
+    value = data.get('value')
+    if 'value' not in data or (value is not None and not isinstance(value, bool)):
+        return jsonify({'error': 'value is true, false or null.'}), 400
+
+    @retry_on_locked()
+    def _set_and_commit():
+        entry = db.session.get(ProviderLineupEntry, entry_id)
+        if entry is None or entry.lineup_id != lineup_id:
+            raise LookupError('That line is not in this lineup.')
+        detail = provider_lineups.set_entry_hidden_override(entry, value)
+        db.session.commit()
+        return detail
+
+    try:
+        detail = _set_and_commit()
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    return jsonify({'success': True, 'message': detail or 'It was already set that way.'})

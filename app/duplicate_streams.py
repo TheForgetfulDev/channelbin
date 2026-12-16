@@ -252,7 +252,17 @@ def recompute(cfg=None) -> int:
     # (dev/changelog/2042).
     from . import channel_answers
     channel_answers.fold_changed(stats)
+    # And what the lineups say about each channel, which is decided from the channels and
+    # carriers this just settled (dev/changelog/2046).
+    from . import provider_lineups
+    provider_lineups.fold_changed()
     return len(changed)
+
+
+def is_suspended() -> bool:
+    """Whether recompute() is switched off right now, so a caller that needed it to run
+    knows it did not."""
+    return bool(_suspended.get())
 
 
 def _observed_streams() -> dict:

@@ -1,0 +1,184 @@
+"""A lineup refreshed over real HTTP from a simulated curator's playlist
+(dev/changelog/2046, DESIGN-provider-lineups.md 4 and 12).
+
+The file is shaped like the real ones: its stream URLs name a host and a login that serve
+nothing, some streams are listed twice, a few are on no subscription, one line has no stream
+id, and every line carries the file's own id and tags no column holds. The subscription is a
+simulated Xtream panel on the same backend, synced through the real client.
+
+  python3 -m unittest tests.test_sim_provider_lineups
+"""
+import os
+import sys
+import threading
+import unittest
+from datetime import timedelta
+
+import yaml
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app import db, duplicate_streams  # noqa: E402
+from app import account_links as links  # noqa: E402
+from app import provider_lineups as pl  # noqa: E402
+from app.accounts import _do_sync  # noqa: E402
+from app.database import (AccountSyncLog, Channel, ProviderChannel, ProviderLineup,  # noqa: E402
+                          ProviderLineupEntry, ProviderLineupEvent, XtreamAccount,
+                          LINEUP_REFRESH_OK)
+from sim import load_world, serve_for_test  # noqa: E402
+from sim.lineup import (CURATED_REPEAT_CATEGORY, CURATED_UNCARRIED, TRIPLET_KINDS,  # noqa: E402
+                        curated_host)
+from tests.support import make_test_app  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SMALL = os.path.join(ROOT, 'sim', 'worlds', 'small.yaml')
+SITE = 'harbor-picks'
+
+
+def _world():
+    with open(SMALL, encoding='utf-8') as fh:
+        data = yaml.safe_load(fh)
+    data['guide_sites'].append({'name': SITE, 'backends': ['harbor'], 'coverage': 0.6,
+                                'playlist': True})
+    return load_world(data)
+
+
+class CuratedPlaylistTests(unittest.TestCase):
+
+    def setUp(self):
+        self.t = make_test_app()
+        self.addCleanup(self.t.cleanup)
+        self.world = _world()
+        self.sim = serve_for_test(self, self.world)
+        view = self.sim.account('harbor-tv')
+        self.account = XtreamAccount(name='Harbor TV', base_url=view.base_url,
+                                     username=view.username, password=view.password, status='OK')
+        db.session.add(self.account)
+        db.session.commit()
+        self.provider = links.create_provider('Harbor', [self.account.id])[0]
+        self.owner = pl.provider_owner(self.provider.id)
+        self.sync()
+        lineup = pl.add(self.owner, 'Harbor Picks', self.sim.curated_playlist_url(SITE))
+        db.session.commit()
+        self.lineup_id = lineup.id
+
+    def sync(self):
+        _do_sync(self.account.id, threading.Event())
+        db.session.expire_all()
+        log = (AccountSyncLog.query.filter_by(account_id=self.account.id)
+               .order_by(AccountSyncLog.id.desc()).first())
+        self.assertEqual(log.status, 'SUCCESS', log.error_message)
+
+    def refresh(self):
+        result = pl.refresh(self.lineup_id)
+        db.session.expire_all()
+        self.assertEqual(result.status, LINEUP_REFRESH_OK, result.message)
+        return db.session.get(ProviderLineup, self.lineup_id)
+
+    def entries(self):
+        return (ProviderLineupEntry.query.filter_by(lineup_id=self.lineup_id)
+                .order_by(ProviderLineupEntry.position).all())
+
+    def test_the_file_is_stored_as_it_is_and_matched_by_stream_id_alone(self):
+        served = self.world.site_lineups[SITE].playlist
+        self.assertGreater(len(served), 30)
+        lineup = self.refresh()
+        entries = self.entries()
+        self.assertEqual(lineup.entry_count, len(served))
+        self.assertEqual(len(entries), len(served))
+
+        self.assertEqual(lineup.no_id_count, 1)
+        self.assertEqual(lineup.uncarried_count, CURATED_UNCARRIED)
+        on_panel = {str(r.channel.stream_id) for r in self.world.panel_lineups['harbor-tv'].rows
+                    if r.channel.kind in TRIPLET_KINDS}
+        listed = {e.stream_key for e in entries if e.stream_key}
+        self.assertEqual(lineup.carried_count, len(listed & on_panel))
+        self.assertEqual(lineup.carried_count + lineup.uncarried_count, len(listed))
+
+        by_key = {}
+        for e in entries:
+            if e.stream_key:
+                by_key.setdefault(e.stream_key, []).append(e)
+        twice = [rows for rows in by_key.values() if len(rows) > 1]
+        self.assertTrue(twice, 'the playlist repeats no stream')
+        for rows in twice:
+            self.assertEqual(len({e.provider_channel_id for e in rows}), 1)
+            self.assertIn(CURATED_REPEAT_CATEGORY, {e.category for e in rows})
+            pc = db.session.get(ProviderChannel, rows[0].provider_channel_id)
+            self.assertEqual(pc.name, min(rows, key=lambda e: e.position).name)
+            self.assertTrue(pc.listed)
+
+        for e in entries:
+            row = Channel.query.filter_by(provider_channel_id=e.provider_channel_id).first() \
+                if e.provider_channel_id else None
+            if e.carried:
+                self.assertEqual(row.provider_stream_id, e.stream_key)
+            elif e.stream_key:
+                pc = db.session.get(ProviderChannel, e.provider_channel_id)
+                self.assertEqual((pc.carried, pc.stream_key, pc.name), (False, e.stream_key, e.name))
+                self.assertIsNone(row)
+            else:
+                self.assertIsNone(e.provider_channel_id)
+
+        self.assertTrue(all(e.file_id for e in entries))
+        self.assertEqual(len({e.file_id for e in entries}), len(entries))
+        self.assertTrue(all('tvg-chno' in e.tags and 'curator-kind' in e.tags for e in entries))
+        self.assertTrue(any(e.guide_id for e in entries))
+        everything = ' '.join(str(v) for e in entries for v in vars(e).values())
+        for dropped in (curated_host(self.world.guide_sites[SITE]), 'listuser', 'listpass'):
+            self.assertNotIn(dropped, everything)
+
+    def test_a_second_refresh_of_the_same_file_changes_nothing(self):
+        self.refresh()
+        before = [(e.id, e.position, e.name, e.provider_channel_id) for e in self.entries()]
+        events = ProviderLineupEvent.query.count()
+        self.refresh()
+        self.assertEqual([(e.id, e.position, e.name, e.provider_channel_id)
+                          for e in self.entries()], before)
+        kinds = [e.kind for e in ProviderLineupEvent.query.filter(
+            ProviderLineupEvent.id > 0).order_by(ProviderLineupEvent.id)][events:]
+        self.assertEqual(kinds, [pl.EVENT_REFRESHED])
+
+    def test_a_stream_that_leaves_the_subscription_and_comes_back(self):
+        lineup = self.refresh()
+        carried = lineup.carried_count
+        was = {e.id: e.provider_channel_id for e in self.entries()}
+        fault = self.sim.inject('lineup_change', 'harbor-tv', drop=0.3)
+        still = {str(r.channel.stream_id) for r in self.sim.view('harbor-tv').rows}
+        left = {e.stream_key for e in self.entries() if e.carried and e.stream_key not in still}
+        self.assertTrue(left, 'the fault dropped nothing the playlist lists')
+
+        self.sync()
+        self.assertEqual(db.session.get(ProviderLineup, self.lineup_id).carried_count, carried,
+                         'a row one sync missed is not yet missing from the feed')
+        # A stream is carried until every row of it has been missing from its account's feed
+        # for sync.channel_missing_after_days (provider_channels._write_facts()): the days
+        # pass here.
+        Channel.query.filter(Channel.provider_stream_id.in_(left)).update(
+            {Channel.last_seen_at: Channel.last_seen_at - timedelta(days=30)},
+            synchronize_session=False)
+        duplicate_streams.recompute()
+        db.session.commit()
+        db.session.expire_all()
+        lineup = db.session.get(ProviderLineup, self.lineup_id)
+        self.assertEqual(lineup.carried_count, carried - len(left))
+        self.assertEqual(lineup.uncarried_count, CURATED_UNCARRIED + len(left))
+        for e in self.entries():
+            if e.stream_key in left:
+                self.assertIs(e.carried, False)
+                self.assertEqual(e.provider_channel_id, was[e.id])
+        gone = ProviderLineupEvent.query.filter_by(kind=pl.EVENT_LEFT).one()
+        self.assertIn(f'{len(left):,} channel', gone.detail)
+
+        self.sim.clear(fault)
+        self.sync()
+        lineup = db.session.get(ProviderLineup, self.lineup_id)
+        self.assertEqual(lineup.carried_count, carried)
+        self.assertEqual({e.id: e.provider_channel_id for e in self.entries()}, was,
+                         'a stream came back as a different channel')
+        back = ProviderLineupEvent.query.filter_by(kind=pl.EVENT_CAME_BACK).one()
+        self.assertIn(f'{len(left):,} channel', back.detail)
+
+
+if __name__ == '__main__':
+    unittest.main()

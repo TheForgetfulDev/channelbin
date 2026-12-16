@@ -6080,6 +6080,116 @@ def _m183_sports_match_channels(conn, cur):
              'are folded in once the provider channels exist')
 
 
+def _m184_provider_lineups(conn, cur):
+    """Lineups: a curated channel list a provider owns (DESIGN-provider-lineups.md 3.3, 5,
+    dev/changelog/2046). Four new tables, what the placement writes on provider_channels,
+    and a person's two switches on a provider (one of them on an account that is on none).
+
+    Nothing is backfilled: no lineup exists until a person adds one, the new provider_channels
+    columns mean "no lineup names it" at their defaults, and the switches start at theirs.
+    Guarded throughout, so the step is re-runnable from the top."""
+    cur.executescript("""
+        CREATE TABLE IF NOT EXISTS provider_lineups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            name VARCHAR(255) NOT NULL,
+            owner_provider_id INTEGER,
+            owner_account_id INTEGER,
+            url VARCHAR(2048) NOT NULL,
+            epg_source_id INTEGER,
+            refresh_interval_hours INTEGER NOT NULL DEFAULT 24,
+            enabled BOOLEAN NOT NULL DEFAULT 1,
+            last_refresh_at DATETIME,
+            last_success_at DATETIME,
+            last_status VARCHAR(16),
+            last_error TEXT,
+            entry_count INTEGER NOT NULL DEFAULT 0,
+            carried_count INTEGER NOT NULL DEFAULT 0,
+            uncarried_count INTEGER NOT NULL DEFAULT 0,
+            no_id_count INTEGER NOT NULL DEFAULT 0,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL,
+            CONSTRAINT ck_provider_lineups_one_owner
+                CHECK ((owner_account_id IS NULL) != (owner_provider_id IS NULL))
+        );
+        CREATE INDEX IF NOT EXISTS ix_provider_lineups_owner_provider_id
+            ON provider_lineups (owner_provider_id);
+        CREATE INDEX IF NOT EXISTS ix_provider_lineups_owner_account_id
+            ON provider_lineups (owner_account_id);
+        CREATE TABLE IF NOT EXISTS provider_lineup_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            lineup_id INTEGER NOT NULL,
+            file_id TEXT,
+            from_channel_id INTEGER,
+            position INTEGER NOT NULL,
+            stream_key TEXT,
+            provider_channel_id INTEGER,
+            carried BOOLEAN,
+            name VARCHAR(512) NOT NULL,
+            category VARCHAR(255),
+            logo_url VARCHAR(2048),
+            guide_id VARCHAR(255),
+            tags TEXT,
+            hidden BOOLEAN NOT NULL DEFAULT 0,
+            hidden_reason VARCHAR(32),
+            hidden_override BOOLEAN,
+            first_seen_at DATETIME NOT NULL,
+            last_seen_at DATETIME NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_provider_lineup_entries_lineup
+            ON provider_lineup_entries (lineup_id, position);
+        CREATE INDEX IF NOT EXISTS ix_provider_lineup_entries_channel
+            ON provider_lineup_entries (provider_channel_id);
+        CREATE TABLE IF NOT EXISTS provider_listing_order (
+            id INTEGER NOT NULL PRIMARY KEY,
+            provider_id INTEGER,
+            account_id INTEGER,
+            position INTEGER NOT NULL,
+            entry VARCHAR(16) NOT NULL,
+            lineup_id INTEGER,
+            CONSTRAINT ck_provider_listing_order_one_owner
+                CHECK ((account_id IS NULL) != (provider_id IS NULL))
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_provider_listing_order_lineup
+            ON provider_listing_order (lineup_id) WHERE lineup_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS ix_provider_listing_order_provider
+            ON provider_listing_order (provider_id, position);
+        CREATE INDEX IF NOT EXISTS ix_provider_listing_order_account
+            ON provider_listing_order (account_id, position);
+        CREATE TABLE IF NOT EXISTS provider_lineup_events (
+            id INTEGER NOT NULL PRIMARY KEY,
+            lineup_id INTEGER,
+            provider_id INTEGER,
+            account_id INTEGER,
+            kind VARCHAR(32) NOT NULL,
+            detail TEXT NOT NULL,
+            extra_data TEXT,
+            created_at DATETIME NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_provider_lineup_events_lineup
+            ON provider_lineup_events (lineup_id, created_at);
+    """)
+    conn.commit()
+    have = {r[1] for r in cur.execute('PRAGMA table_info(provider_channels)').fetchall()}
+    for name, ddl in (
+            ('name', 'VARCHAR(512)'),
+            ('logo_url', 'VARCHAR(2048)'),
+            ('named_by_lineup_id', 'INTEGER'),
+            ('listed', 'BOOLEAN NOT NULL DEFAULT 0')):
+        if have and name not in have:
+            cur.execute(f'ALTER TABLE provider_channels ADD COLUMN {name} {ddl}')
+    have = {r[1] for r in cur.execute('PRAGMA table_info(providers)').fetchall()}
+    for name, ddl in (
+            ('show_outside_lineups', 'BOOLEAN NOT NULL DEFAULT 0'),
+            ('hide_uncarried', 'BOOLEAN NOT NULL DEFAULT 1')):
+        if have and name not in have:
+            cur.execute(f'ALTER TABLE providers ADD COLUMN {name} {ddl}')
+    have = {r[1] for r in cur.execute('PRAGMA table_info(accounts)').fetchall()}
+    if have and 'show_outside_lineups' not in have:
+        cur.execute('ALTER TABLE accounts ADD COLUMN show_outside_lineups '
+                    'BOOLEAN NOT NULL DEFAULT 0')
+    conn.commit()
+
+
 SCHEMA_MIGRATIONS = [
     (1,'baseline: pre-versioning additive migrations + backfills', _m001_baseline),
     (2, 'recordings: program_title/program_sub_title snapshot columns + backfill', _m002_program_title),
@@ -6448,6 +6558,9 @@ SCHEMA_MIGRATIONS = [
     (183, 'sports_matches.provider_channel_id + recordings.source_provider_channel_id: a sports '
           'match and a recording\'s source listing are of a provider channel',
      _m183_sports_match_channels),
+    (184, 'provider_lineups, their entries, the listing order and what the placement writes '
+          'on provider_channels: a curated channel list owned by a provider',
+     _m184_provider_lineups),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

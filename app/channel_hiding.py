@@ -501,6 +501,10 @@ def materialize(label: str, channel_ids=None, account_id=None,
         @retry_on_locked()
         def _recompute_and_commit():
             n = recompute(channel_ids=channel_ids, account_id=account_id)
+            if channel_ids is None:
+                # A lineup's entries are hidden by the same rules (dev/changelog/2046).
+                from . import provider_lineups
+                provider_lineups.apply_hide_rules(account_id=account_id)
             db.session.commit()
             return n
 

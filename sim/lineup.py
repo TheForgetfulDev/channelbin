@@ -125,9 +125,10 @@ class PanelLineup:
 
 
 class SiteLineup:
-    def __init__(self, site, guide):
+    def __init__(self, site, guide, playlist=()):
         self.site = site
         self.guide = guide
+        self.playlist = playlist    # (attrs, display name, url) per line, for writers.m3u()
 
 
 def guide_id(spelling: str, seed, station: Station, owner: str) -> str:
@@ -382,4 +383,64 @@ def build_site(world, site) -> SiteLineup:
                 continue
             seen.add(gid)
             guide.append(GuideChannel(gid, st.core, st, True, None))
-    return SiteLineup(site, guide)
+    return SiteLineup(site, guide, build_curated(world, site) if site.playlist else ())
+
+
+#: How a curated playlist differs from what any panel lists, each on purpose
+#: (dev/changelog/2046): the share of channels outside the site's guide it still lists, one
+#: listed channel in this many gets a second line in another category, and this many lines
+#: name a stream id no panel lists.
+CURATED_UNGUIDED_SHARE = 0.2
+CURATED_REPEAT_EVERY = 5
+CURATED_UNCARRIED = 3
+CURATED_REPEAT_CATEGORY = 'Featured'
+
+
+def curated_host(site) -> str:
+    """The host a curated playlist's stream URLs name. It serves nothing: a curator's file
+    points at a host and a login that do not work, and only the stream id in each URL means
+    anything."""
+    return f'list.{site.name}.invalid'
+
+
+def build_curated(world, site) -> tuple:
+    """A curator's playlist for the site's first backend: the channels its guide covers and
+    a share of the rest, under the curator's own names and categories and with the site's
+    guide ids. Every line carries the file's own id for it (CUID) and two tags no importer
+    has a column for. Some streams are listed twice, a few lines name a stream id nobody
+    lists, and one line's URL carries no stream id."""
+    seed = world.seed
+    backend = world.lineups[site.backends[0]]
+    origin = f'http://{curated_host(site)}/listuser/listpass'
+    lines, repeats, listed = [], [], 0
+    numbers = iter(range(1, 10 ** 9))
+
+    def line(name, category, tvg_id, url, kind, logo=''):
+        number = str(next(numbers))
+        attrs = [('tvg-id', tvg_id or ''), ('tvg-name', name), ('tvg-logo', logo or ''),
+                 ('group-title', category), ('CUID', number), ('tvg-chno', number),
+                 ('curator-kind', kind)]
+        return (attrs, name, url)
+
+    for ch in backend.channels:
+        if ch.kind not in TRIPLET_KINDS:
+            continue
+        st = ch.station
+        covered = st is not None and frac(seed, 'site-covers', site.name, st.key) < site.coverage
+        if not covered and frac(seed, 'curated-lists', site.name, ch.stream_id) >= CURATED_UNGUIDED_SHARE:
+            continue
+        gid = guide_id(site.id_spelling, seed, st, site.name) if covered else ''
+        category = f'{(st.genre if st is not None else "Events").title()} Picks'
+        name = f'{ch.name} (curated)'
+        url = f'{origin}/{ch.stream_id}'
+        lines.append(line(name, category, gid, url, ch.kind))
+        listed += 1
+        if listed % CURATED_REPEAT_EVERY == 0:
+            repeats.append(line(f'{ch.name} (Backup)', CURATED_REPEAT_CATEGORY, gid, url, ch.kind))
+    top = max((ch.stream_id for ch in backend.channels), default=0)
+    extra = [line(f'Nobody Carries {i + 1}', 'Missing Package', '',
+                  f'{origin}/{top + 9001 + i}', KIND_LIVE) for i in range(CURATED_UNCARRIED)]
+    lines += repeats + extra
+    lines.append(line('No Stream Id', 'Extras', '', f'http://{curated_host(site)}/feeds/extra.ts',
+                      KIND_NO_ID))
+    return tuple(lines)

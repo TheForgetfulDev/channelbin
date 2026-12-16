@@ -168,7 +168,8 @@ def retry_base_job_id(job_id: str):
     `od_job_retry_3` -> `od_job_3`. None when `job_id` is not a retry."""
     if job_id.endswith('_retry'):
         return job_id[:-len('_retry')]
-    m = re.match(r'^(account_sync|epg_source_refresh|od_job)_retry_(\d+)$', job_id)
+    m = re.match(r'^(account_sync|epg_source_refresh|provider_lineup_refresh|od_job)'
+                 r'_retry_(\d+)$', job_id)
     return f'{m.group(1)}_{m.group(2)}' if m else None
 
 
@@ -524,7 +525,7 @@ def _build_job_list():
     from ..scheduler import get_scheduler
     from .. import db
     from ..database import (
-        Recording, OnDemandTestJob, Account, AccountStreamCheck, EpgSource,
+        Recording, OnDemandTestJob, Account, AccountStreamCheck, EpgSource, ProviderLineup,
         REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED, REC_STATUS_RETRYING,
         OD_JOB_STATUS_SCHEDULED, WINDOW_OPEN_STATUSES,
     )
@@ -590,6 +591,12 @@ def _build_job_list():
                   if m}
     sources = ({src.id: src for src in EpgSource.query.filter(EpgSource.id.in_(source_ids)).all()}
                if source_ids else {})
+    lineup_ids = {int(m.group(1)) for m in
+                  (re.match(r'^provider_lineup_refresh(?:_retry)?_(\d+)$', j.id)
+                   for j in other_jobs) if m}
+    lineups = ({lu.id: lu for lu in
+                ProviderLineup.query.filter(ProviderLineup.id.in_(lineup_ids)).all()}
+               if lineup_ids else {})
     od_ids = {int(m.group(1)) for m in
               (re.match(r'^od_job_(?:retry_)?(\d+)$', j.id) for j in other_jobs) if m}
     od_jobs = ({o.id: o for o in
@@ -907,6 +914,42 @@ def _build_job_list():
             items.append(epg_item)
             continue
 
+        # A lineup's own refresh job, and the retry a refused one queues (app/scheduler.py,
+        # dev/changelog/2046). Its history is the row itself, like an EPG source's.
+        m = re.match(r'^provider_lineup_refresh(_retry)?_(\d+)$', job.id)
+        if m:
+            is_retry, lineup_id = bool(m.group(1)), int(m.group(2))
+            lineup = lineups.get(lineup_id)
+            lineup_name = lineup.name if lineup else f'Lineup {lineup_id}'
+            td = getattr(job.trigger, 'interval', None)
+            hours = int(td.total_seconds() / 3600) if td else '?'
+            lineup_item = {
+                '_start_utc': next_run_utc,
+                '_end_utc': next_run_utc,
+                '_next_run_utc': next_run_utc,
+                'id': job.id,
+                'display_name': (f'Lineup refresh retry: {lineup_name}' if is_retry
+                                 else f'Lineup refresh: {lineup_name}'),
+                'type': 'one_off' if is_retry else 'recurring',
+                'next_run_utc': next_run_utc.isoformat(),
+                'next_run_et': _fmt_et(next_run_utc),
+                'next_run_relative': _relative(next_run_utc),
+                'stop_run_et': None,
+                'schedule_description': ('deferred behind an account sync or a channel test run'
+                                         if is_retry else
+                                         f'every {hours} hour{"s" if hours != 1 else ""}'),
+                'edit_url': None,
+                'run_url': None if is_retry else f'/api/jobs/{job.id}/run-now',
+                'skip_url': None,
+                'overlap': 'green',
+                'last_run_tracked': True,
+            }
+            if lineup is not None and lineup.last_status and lineup.last_refresh_at is not None:
+                _set_last_run(lineup_item, lineup.last_refresh_at, None, lineup.last_status,
+                              lineup.last_error)
+            items.append(lineup_item)
+            continue
+
         # One-shot deferred-sync retries: account_sync_retry_<id>. Own branch because
         # they don't match the account_sync_<id> regex above and would otherwise render
         # as a raw job id, with a Run Now button that run_job_now() answers 400 to.
@@ -1213,6 +1256,12 @@ def run_job_now(job_id):
     if m:
         from ..accounts import start_source_refresh
         started, message = start_source_refresh(app_obj, int(m.group(1)))
+        return jsonify({'success': True, 'refresh_started': started, 'message': message})
+
+    m = re.match(r'^provider_lineup_refresh_(\d+)$', job_id)
+    if m:
+        from ..provider_lineups import start_refresh
+        started, message = start_refresh(app_obj, int(m.group(1)))
         return jsonify({'success': True, 'refresh_started': started, 'message': message})
 
     from ..scheduler import RUN_NOW_SYSTEM_JOBS, run_system_job_now

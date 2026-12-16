@@ -204,7 +204,8 @@ class KeysReadTests(_AppCase):
                 keys_read(chans, case_sensitive=False)
             counts.append(counter.queries)
         self.assertEqual(counts[0], counts[1])
-        self.assertLessEqual(counts[1], 8)
+        # One of them asks whether any lineup names a guide (provider_lineups.any_guided()).
+        self.assertLessEqual(counts[1], 9)
 
 
 # ── member_schedules: the collapse ─────────────────────────────────────────────

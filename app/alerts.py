@@ -262,6 +262,11 @@ ALERT_TYPES = {
     # (DESIGN-epg-sources.md §12.1).
     'EPG_SOURCE_STALE': {
         'label': 'EPG Source Stale', 'severity': 'WARN', 'self_clearing': True},
+    # A lineup's last refresh failed or was refused; its entries are the ones it held. Clears
+    # at its next good refresh, when it is turned off, or when it is deleted
+    # (provider_lineups._update_alert(), dev/changelog/2046).
+    'PROVIDER_LINEUP_REFRESH_FAILED': {
+        'label': 'Lineup Not Refreshed', 'severity': 'WARN', 'self_clearing': True},
     # The expiration date the user gave a source (EpgSource.expires_on) is near, or has come.
     # Both clear when the date is moved later or taken off, the source is turned off or
     # deleted; the heads-up also clears when the expired one takes its place

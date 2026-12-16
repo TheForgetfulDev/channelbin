@@ -357,6 +357,7 @@ def init_scheduler(app):
     recover_stream_checks(app)
     schedule_all_account_syncs(app)
     schedule_all_epg_source_refreshes(app)
+    schedule_all_provider_lineup_refreshes(app)
     schedule_config_backup(app)
     schedule_recording_retention(app)
     schedule_db_maintenance(app)
@@ -2090,7 +2091,7 @@ def schedule_epg_source_refresh(app, source_id: int, *, force_reschedule: bool =
             candidate = now + timedelta(minutes=1)
         others = [to_naive_utc(j.next_run_time) for j in _scheduler.get_jobs()
                   if j.id != job_id and j.next_run_time is not None
-                  and re.match(r'^(account_sync|epg_source_refresh)_\d+$', j.id)]
+                  and re.match(r'^(account_sync|epg_source_refresh|provider_lineup_refresh)_\d+$', j.id)]
         candidate = _find_safe_next_run(candidate, others)
         _add_job(func=_epg_source_refresh_job, trigger='interval', hours=interval, id=job_id,
                  replace_existing=True, next_run_time=candidate,
@@ -2152,6 +2153,120 @@ def defer_source_refresh(source_id: int, reason: str) -> datetime | None:
     log.info('Deferred refresh of EPG source %d - %s; retry at %s', source_id, reason, run_date)
     with _app.app_context():
         update_source_stale_alert(source_id)
+    return run_date
+
+
+# ── Lineup refreshes (app/provider_lineups.py, dev/changelog/2046) ──────────────────────
+#
+# Every enabled lineup has an interval job of its own: a provider's lineup has no account
+# sync to ride.
+
+def provider_lineup_job_id(lineup_id: int) -> str:
+    return f'provider_lineup_refresh_{lineup_id}'
+
+
+def provider_lineup_retry_job_id(lineup_id: int) -> str:
+    """The one-shot retry a refused refresh queues. Public so every teardown path removes
+    it with the interval job."""
+    return f'provider_lineup_refresh_retry_{lineup_id}'
+
+
+def remove_provider_lineup_jobs(lineup_id: int) -> None:
+    remove_job_if_exists(provider_lineup_job_id(lineup_id))
+    remove_job_if_exists(provider_lineup_retry_job_id(lineup_id))
+
+
+def schedule_provider_lineup_refresh(app, lineup_id: int, *, force_reschedule: bool = False,
+                                     first_run: datetime | None = None):
+    """Register, move or remove a lineup's interval job to match the row. The next run is
+    one interval after its last refresh attempt, or `first_run` when the caller has just
+    started a refresh itself, spaced from the account syncs and the other interval jobs
+    the way an EPG source's is."""
+    if _scheduler is None:
+        log.warning('No scheduler running - refresh job for lineup %d was not (re)scheduled.',
+                    lineup_id)
+        return
+    job_id = provider_lineup_job_id(lineup_id)
+    with app.app_context():
+        from . import db
+        from .database import ProviderLineup
+        lineup = db.session.get(ProviderLineup, lineup_id)
+        if lineup is None or not lineup.enabled:
+            remove_provider_lineup_jobs(lineup_id)
+            return
+        interval = lineup.refresh_interval_hours
+        existing = _scheduler.get_job(job_id)
+        if (existing is not None and existing.next_run_time is not None
+                and not force_reschedule and first_run is None):
+            td = getattr(existing.trigger, 'interval', None)
+            if td is not None and int(td.total_seconds() / 3600) == interval:
+                return
+        now = datetime.utcnow()
+        candidate = first_run
+        if candidate is None and lineup.last_refresh_at is not None:
+            candidate = lineup.last_refresh_at + timedelta(hours=interval)
+        if candidate is None or candidate <= now:
+            candidate = now + timedelta(minutes=1)
+        others = [to_naive_utc(j.next_run_time) for j in _scheduler.get_jobs()
+                  if j.id != job_id and j.next_run_time is not None
+                  and re.match(r'^(account_sync|epg_source_refresh|provider_lineup_refresh)_\d+$',
+                               j.id)]
+        candidate = _find_safe_next_run(candidate, others)
+        _add_job(func=_provider_lineup_refresh_job, trigger='interval', hours=interval,
+                 id=job_id, replace_existing=True, next_run_time=candidate,
+                 kwargs={'lineup_id': lineup_id})
+        log.info('Refresh job scheduled for lineup %d (%s) every %dh, next run at %s',
+                 lineup_id, lineup.name, interval, candidate)
+
+
+def schedule_all_provider_lineup_refreshes(app):
+    """Register every lineup's job at startup, and drop jobs whose lineup is gone."""
+    with app.app_context():
+        from . import db
+        from .database import ProviderLineup
+        ids = [lid for (lid,) in db.session.query(ProviderLineup.id)]
+    for job in _scheduler.get_jobs():
+        m = re.match(r'^provider_lineup_refresh(?:_retry)?_(\d+)$', job.id)
+        if m and int(m.group(1)) not in ids:
+            remove_job_if_exists(job.id)
+    for lid in ids:
+        schedule_provider_lineup_refresh(app, lid)
+
+
+def _provider_lineup_refresh_job(lineup_id: int, retry: bool = False):
+    """A lineup's scheduled refresh, or the retry a refused one queued. A retry that runs
+    re-anchors the interval on itself, as an EPG source's does (dev/changelog/1103)."""
+    from .provider_lineups import refresh_standalone
+    with _app.app_context():
+        from . import db
+        from .database import ProviderLineup
+        lineup = db.session.get(ProviderLineup, lineup_id)
+        if lineup is None or not lineup.enabled:
+            return
+    try:
+        outcome = refresh_standalone(_app, lineup_id)
+    except Exception:
+        log.exception('Refresh of lineup %d failed', lineup_id)
+        outcome = None
+    if isinstance(outcome, admission.Refusal):
+        defer_provider_lineup_refresh(lineup_id, outcome.reason)
+    elif retry:
+        schedule_provider_lineup_refresh(_app, lineup_id, force_reschedule=True)
+
+
+def defer_provider_lineup_refresh(lineup_id: int, reason: str) -> datetime | None:
+    """Queue one retry of a refused lineup refresh, `sync.tester_defer_retry_minutes` out:
+    the knob and the one-shot shape a deferred EPG source refresh uses. Returns when it
+    will run, or None with no scheduler. The reason goes to the log."""
+    from .config import load_config
+    run_date = None
+    if _scheduler is not None:
+        minutes = load_config().get('sync', {}).get('tester_defer_retry_minutes', 20) or 20
+        run_date = datetime.utcnow() + timedelta(minutes=minutes)
+        _add_job(func=_provider_lineup_refresh_job, trigger='date', run_date=run_date,
+                 id=provider_lineup_retry_job_id(lineup_id), replace_existing=True,
+                 kwargs={'lineup_id': lineup_id, 'retry': True})
+    log.info('Deferred refresh of lineup %d - %s; retry at %s', lineup_id, reason, run_date)
     return run_date
 
 

@@ -2661,13 +2661,18 @@ def delete_provider_full(provider_id: int, keep_sources: bool,
         accounts = Account.query.filter(Account.provider_id == provider_id).all()
         for account in accounts:
             account.provider_id = None
+        # Its lineups go with it: a lineup with no provider matches nothing.
+        from . import provider_lineups
+        lineups = provider_lineups.forget_provider(provider_id)
         db.session.delete(provider)
-        if accounts:
+        if accounts or lineups:
             _refold_duplicates()
         db.session.commit()
-        return name, len(accounts)
+        return name, len(accounts), lineups
 
-    name, count = _delete_and_commit()
+    name, count, lineups = _delete_and_commit()
+    from . import provider_lineups
+    provider_lineups.forget_jobs([lineup_id for lineup_id, _name in lineups])
     log.info('Provider "%s" deleted; %d accounts unlinked; EPG sources handed over %s, '
              'deleted %s', name, count, release.handed, release.deleted)
     return name, count, release

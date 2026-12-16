@@ -416,6 +416,9 @@ class Unit(NamedTuple):
     name: str | None
     carriers: tuple
     lead_channel_id: int | None
+    # ((source id, guide id), ...): what the enabled lineups call this channel in the guide
+    # that goes with each (provider_lineups.guide_keys()), in listing order.
+    lineup_keys: tuple = ()
 
     @property
     def account_ids(self) -> list[int]:
@@ -424,9 +427,15 @@ class Unit(NamedTuple):
 
 def load_units(pc_ids) -> list[Unit]:
     """The Units of these provider channels, in id order. An id that names no provider
-    channel is left out. Two queries per chunk."""
+    channel is left out. Two queries per chunk, and one more per chunk while a lineup names
+    a guide."""
+    from . import provider_lineups
     out = []
+    guided = None
     for chunk in _chunks(sorted({int(p) for p in pc_ids if p is not None})):
+        if guided is None:
+            guided = provider_lineups.any_guided()
+        lineup_keys = provider_lineups.guide_keys(chunk) if guided else {}
         stored = {pid: (src, ovr, lead) for pid, src, ovr, lead in db.session.query(
             ProviderChannel.id, ProviderChannel.epg_source_id,
             ProviderChannel.epg_source_override_id, ProviderChannel.lead_channel_id)
@@ -448,7 +457,8 @@ def load_units(pc_ids) -> list[Unit]:
                             for cid, aid, eid, hidden, _n in mine if not hidden)
             names = {cid: name for cid, _a, _e, _h, name in mine}
             shown = lead if lead in names else (mine[0][0] if mine else None)
-            out.append(Unit(pid, not visible, src, ovr, names.get(shown), visible, shown))
+            out.append(Unit(pid, not visible, src, ovr, names.get(shown), visible, shown,
+                            lineup_keys.get(pid, ())))
     return out
 
 
@@ -568,6 +578,13 @@ def unit_candidates(u: Unit, source_id: int, subs: dict) -> list[tuple[str, int]
 
     pool = readers or list(u.carriers)
     out, seen = [], set()
+    # A lineup's id for the channel goes first in the lineup's own guide and is read in no
+    # other source: the curator wrote it for that file (DESIGN-provider-lineups.md 8). It
+    # is no account's, so it carries no account id.
+    for sid, eid in u.lineup_keys:
+        if sid == source_id and eid not in seen:
+            seen.add(eid)
+            out.append((eid, None))
     for c in [c for c in pool if written_for(c)] + [c for c in pool if not written_for(c)]:
         if c.epg_channel_id and c.epg_channel_id not in seen:
             seen.add(c.epg_channel_id)
@@ -1655,6 +1672,8 @@ def _delete_source_rows(source_ids) -> None:
     side, findings, game counts. The one list both source deletes share, so a table added to one cannot be missed
     by the other. Does not commit."""
     ids = list(source_ids)
+    from . import provider_lineups
+    provider_lineups.sources_deleted(ids)
     for model in (EPGEntry, EpgAlternateEntry, EpgSourceChannel, EpgChannelKey,
                   EpgSourceSubscription, EpgSourceRefresh, EpgFinding, EpgChannelStretch,
                   EpgSourceGames):
