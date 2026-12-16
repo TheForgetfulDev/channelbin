@@ -1057,6 +1057,113 @@ def _test_carrier_names(tests, channel) -> dict:
     return dict(db.session.query(Account.id, Account.name).filter(Account.id.in_(ids)).all())
 
 
+@channels_bp.route('/api/channels/provider/<int:pc_id>/logo')
+def provider_channel_logo(pc_id):
+    """channel_logo() for a channel no account has a row for: the logo its lineup gives it,
+    fetched for the request (logo_cache.serve_lineup_logo())."""
+    from ..logo_cache import serve_lineup_logo
+    got = serve_lineup_logo(pc_id, load_config(), 'Web page (lineup logo)')
+    if isinstance(got, str):
+        return jsonify({'error': got}), 404, {'Cache-Control': 'max-age=3600'}
+    return got
+
+
+#: The most upcoming listings and scheduled recordings the provider channel's page draws.
+PROVIDER_CHANNEL_PAGE_ROWS = 50
+
+
+def _provider_channel_or_row(provider_channel_id):
+    """(the provider channel, the row it is shown as or None): the stored id followed
+    through a merge, and the lead row of a channel some account has a row for."""
+    from ..database import ProviderChannel
+    from ..provider_channels import resolve
+    pc = db.session.get(ProviderChannel, resolve(provider_channel_id) or 0)
+    if pc is None:
+        return None, None
+    # Its lead carrier, the row every list shows it as; any row of it between a sync's
+    # insert and the fold that names the lead.
+    row = db.session.get(Channel, pc.lead_channel_id) if pc.lead_channel_id else None
+    if row is None:
+        row = (Channel.query.filter(Channel.provider_channel_id == pc.id)
+               .order_by(Channel.is_duplicate_loser, Channel.id).first())
+    return pc, row
+
+
+@channels_bp.route('/channels/provider/<int:pc_id>')
+def provider_channel_detail(pc_id):
+    """The page of a channel no account has a row for (DESIGN-provider-lineups.md 4.2,
+    dev/changelog/2048): what its lineups call it, why nothing opens it, its guide, its
+    note, and what points at it. A channel an account has a row for has the channel page,
+    and this address goes there. A fixed number of queries."""
+    from .. import provider_lineups
+    from ..database import (AutoRule, EpgSource, Provider, RuleMatch, RULE_MATCH_SCHEDULED)
+    from ..logo_cache import provider_channel_logo_url
+    pc, row = _provider_channel_or_row(pc_id)
+    if pc is None:
+        abort(404)
+    if row is not None:
+        return redirect(url_for('channels.channel_detail', channel_id=row.id))
+
+    now = datetime.utcnow()
+    listed = provider_lineups.shown([pc.id]).get(pc.id)
+    named = listed if listed and listed['name'] else None
+    name = named['name'] if named else provider_lineups.UNNAMED_CHANNEL
+    source_names = dict(db.session.query(EpgSource.id, EpgSource.name).all())
+    guide_ids = [{'source': source_names.get(sid) or 'a source that is gone', 'guide_id': gid}
+                 for sid, gid in provider_lineups.guide_keys([pc.id]).get(pc.id, ())]
+    upcoming = (EPGEntry.query.filter(EPGEntry.provider_channel_id == pc.id,
+                                      EPGEntry.stop_time > now)
+                .order_by(EPGEntry.start_time).limit(PROVIDER_CHANNEL_PAGE_ROWS).all())
+    groups = (db.session.query(ChannelGroup.id, ChannelGroup.name)
+              .join(ChannelGroupMember, ChannelGroupMember.group_id == ChannelGroup.id)
+              .filter(ChannelGroupMember.provider_channel_id == pc.id)
+              .order_by(ChannelGroup.name, ChannelGroup.id).all())
+    of_channel = db.and_(Recording.provider_channel_id == pc.id, Recording.group_id.is_(None))
+    scheduled = (db.session.query(Recording.id, Recording.name, Recording.start_time)
+                 .filter(of_channel, Recording.status == REC_STATUS_SCHEDULED)
+                 .order_by(Recording.start_time).limit(PROVIDER_CHANNEL_PAGE_ROWS).all())
+    rules = (db.session.query(AutoRule.id, AutoRule.name)
+             .join(RuleMatch, RuleMatch.rule_id == AutoRule.id)
+             .filter(RuleMatch.provider_channel_id == pc.id, RuleMatch.group_id.is_(None),
+                     RuleMatch.action_taken == RULE_MATCH_SCHEDULED,
+                     RuleMatch.program_start_time > now)
+             .distinct().order_by(AutoRule.name, AutoRule.id).all())
+    return render_template(
+        'channels/provider_detail.html',
+        pc=pc, name=name, named=named,
+        logo_url=provider_channel_logo_url(pc.id, pc.logo_url if named else None),
+        provider=db.session.get(Provider, pc.provider_id) if pc.provider_id else None,
+        listings=(listed or {}).get('listings', []),
+        guide_ids=guide_ids,
+        guide_source=source_names.get(pc.epg_source_id),
+        upcoming=upcoming,
+        upcoming_cap=PROVIDER_CHANNEL_PAGE_ROWS,
+        groups=groups, scheduled=scheduled, rules=rules,
+        past_recordings=(db.session.query(db.func.count(Recording.id))
+                         .filter(of_channel, Recording.status != REC_STATUS_SCHEDULED)
+                         .scalar() or 0),
+        search_url=url_for('channels.channel_browser'),
+    )
+
+
+@channels_bp.route('/channels/provider/<int:pc_id>/notes', methods=['POST'])
+@retry_on_locked()
+def update_provider_channel_notes(pc_id):
+    """The note of a channel no account has a row for, from its own page's form. One that
+    has a row by now is written through that row, so every account's copy holds it."""
+    pc, row = _provider_channel_or_row(pc_id)
+    if pc is None:
+        abort(404)
+    notes = (request.form.get('notes') or '').strip() or None
+    if row is not None:
+        channel_answers.store(row, notes=notes)
+    else:
+        channel_answers.store_without_row(pc, notes=notes)
+    db.session.commit()
+    flash('Note saved.' if notes else 'Note cleared.', 'success')
+    return redirect(url_for('channels.provider_channel_detail', pc_id=pc.id))
+
+
 @channels_bp.route('/channels/<int:channel_id>')
 def channel_detail(channel_id):
     from ..database import UserPref

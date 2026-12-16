@@ -67,14 +67,14 @@ from sqlalchemy.orm import selectinload
 
 from . import db, duplicate_streams, health_bands
 from .channel_search import (FIELDS, GRAIN_AIRINGS, GRAIN_CHANNELS,
-                             HEALTH_UNTESTED, SearchStateError,
+                             HEALTH_UNTESTED, SearchStateError, UncarriedChannel,
                              field_hit_predicate, include_terms,
                              lists_provider_channels, mark_labels, matching_programs,
                              tag_hit_predicate)
-from .logo_cache import resolve_logo_url
+from .logo_cache import provider_channel_logo_url, resolve_logo_url
 from .provider_channels import lead_rows
 from .database import (Channel, ChannelGroup, ChannelGroupMember, EPGEntry,
-                       ProviderChannel, Recording,
+                       ProviderChannel, Recording, LINEUP_PLACE_HIDDEN,
                        REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED, REC_STATUS_RETRYING,
                        REC_STATUS_CONCATENATING, REC_STATUS_ANALYZING, REC_STATUS_CONVERTING,
                        REC_STATUS_COMPLETED,
@@ -91,6 +91,8 @@ log = logging.getLogger(__name__)
 #: change away from drawing a group as a channel.
 CHANNEL_ROW = 'channel'
 GROUP_ROW = 'group'
+#: A channel a lineup names that no account has a row for. Its `id` is a provider channel's.
+UNCARRIED_ROW = 'uncarried'
 
 
 
@@ -111,16 +113,20 @@ def _channel_rows(result, state, ctx) -> list:
     # a group has no account, no stream and no duplicate cluster, and asking the channel
     # questions about one would answer them with `--` at best - and re-interleaved at the
     # end in the order the engine merged them.
-    groups = [r for r in rows if isinstance(r, ChannelGroup)]
-    if groups:
-        group_payloads = build_group_rows(groups, ctx)
-        channel_payloads = _plain_channel_rows(
-            [r for r in rows if not isinstance(r, ChannelGroup)], result, state, ctx)
-        by_id = {(GROUP_ROW, p['id']): p for p in group_payloads}
-        by_id.update({(CHANNEL_ROW, p['id']): p for p in channel_payloads})
-        return [by_id[(GROUP_ROW if isinstance(r, ChannelGroup) else CHANNEL_ROW, r.id)]
-                for r in rows]
-    return _plain_channel_rows(rows, result, state, ctx)
+    def kind(row):
+        if isinstance(row, ChannelGroup):
+            return GROUP_ROW
+        return UNCARRIED_ROW if isinstance(row, UncarriedChannel) else CHANNEL_ROW
+
+    kinds = [kind(r) for r in rows]
+    if all(k == CHANNEL_ROW for k in kinds):
+        return _plain_channel_rows(rows, result, state, ctx)
+    of = lambda wanted: [r for r, k in zip(rows, kinds) if k == wanted]  # noqa: E731
+    payloads = (build_group_rows(of(GROUP_ROW), ctx)
+                + build_uncarried_rows(of(UNCARRIED_ROW), state, ctx)
+                + _plain_channel_rows(of(CHANNEL_ROW), result, state, ctx))
+    by_id = {(p['kind'], p['id']): p for p in payloads}
+    return [by_id[(k, r.id)] for r, k in zip(rows, kinds)]
 
 
 def _plain_channel_rows(rows, result, state, ctx) -> list:
@@ -165,6 +171,10 @@ def _plain_channel_rows(rows, result, state, ctx) -> list:
             # what is still keeping it here.
             'hidden': bool(ch.hidden),
             'hidden_deferred': bool(ch.hidden_deferred),
+            # The lineups list its channel only through entries a hide rule hides, which
+            # hides it from every list though the row's own `hidden` is not set
+            # (DESIGN-provider-lineups.md 3.3).
+            'hidden_in_lineups': ch.lineup_place == LINEUP_PLACE_HIDDEN,
             'category': _shown_category(streams, ch) or '',
             'stream_id': ch.stream_id,
             'epg_channel_id': ch.epg_channel_id or '',
@@ -255,10 +265,12 @@ def _streams(rows, state, ctx) -> dict:
         matched = {row[0] for row in db.session.execute(
             select(Channel.id).where(and_(Channel.provider_channel_id.in_(stream_ids), by_name)))}
 
-    listed = {}
+    listed, listing_hits = {}, None
     if ctx.list_rules.any_lineup:
         from . import provider_lineups
         listed = provider_lineups.shown(stream_ids)
+        if matched is not None:
+            listing_hits = _listing_names_matched(stream_ids, state)
 
     by_row = {}
     for member in members:
@@ -303,9 +315,20 @@ def _streams(rows, state, ctx) -> dict:
                     lineup_categories.setdefault(listing['category'], listing['lineup'])
             categories = list(lineup_categories)
         matched_as = None
-        if matched is not None and (named or row.id not in matched):
-            hit = next((c for c in (carriers if named else carriers[1:])
-                        if c['id'] in matched), None)
+        if matched is not None and named:
+            # The name the row is shown under is the lineup's. When the typed text matched
+            # it there is nothing to explain; another listing's name comes before an
+            # account's own.
+            if shown_name.casefold() not in (listing_hits or {}).get(
+                    row.provider_channel_id, ()):
+                matched_as = _matched_listing(listing_hits, row.provider_channel_id,
+                                              shown_name, place['listings'])
+                if matched_as is None:
+                    hit = next((c for c in carriers if c['id'] in matched), None)
+                    if hit is not None:
+                        matched_as = {'name': hit['name'], 'account': hit['account']}
+        elif matched is not None and row.id not in matched:
+            hit = next((c for c in carriers[1:] if c['id'] in matched), None)
             if hit is not None:
                 matched_as = {'name': hit['name'], 'account': hit['account']}
         in_lineup = None
@@ -430,6 +453,120 @@ def build_group_rows(groups, ctx) -> list:
             'no_value': GROUP_NO_VALUE,
         })
     return out
+
+
+# ---------------------------------------------------------------------------
+# The row of a channel no account has a row for
+# ---------------------------------------------------------------------------
+
+#: Why each column a channel with no row cannot answer is empty. Sent with the row, like a
+#: group's, so the page never has to guess whether `--` is a missing value or a reason.
+UNCARRIED_NO_VALUE = {
+    'account': 'None of your IPTV subscriptions lists this channel, so no account carries it.',
+    'sid': 'A lineup names this channel. None of your IPTV subscriptions lists a stream for '
+           'it right now.',
+    'tvg': 'Its guide id is the lineup\'s own, shown on the channel\'s page.',
+    'url': 'None of your IPTV subscriptions lists this channel, so there is no stream '
+           'address to open.',
+    'health': 'Never tested: nothing opens a channel none of your IPTV subscriptions lists.',
+    'tags': 'Tags are matched against a channel one of your IPTV subscriptions lists.',
+}
+
+
+def build_uncarried_rows(channels, state, ctx) -> list:
+    """The payloads of the channels no account has a row for (channel_search.
+    uncarried_channels()): the name, logo and categories its lineups give it, its other
+    listed names, and the groups it is a member of. Four queries for the page, none for no
+    channels."""
+    if not channels:
+        return []
+    from . import provider_lineups
+    from .database import Provider
+    ids = [c.id for c in channels]
+    listed = provider_lineups.shown(ids)
+    providers = dict(db.session.query(Provider.id, Provider.name).filter(
+        Provider.id.in_(sorted({c.provider_id for c in channels if c.provider_id}))).all())
+    groups = {}
+    for pc_id, gid, name in (
+            db.session.query(ChannelGroupMember.provider_channel_id, ChannelGroup.id,
+                             ChannelGroup.name)
+            .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
+            .filter(ChannelGroupMember.provider_channel_id.in_(ids))
+            .order_by(ChannelGroup.name, ChannelGroup.id)):
+        groups.setdefault(pc_id, []).append({'id': gid, 'name': name})
+    matched = _listing_names_matched(ids, state)
+    out = []
+    for c in channels:
+        place = listed.get(c.id) or {'listings': [], 'lineup': None}
+        name = c.name or ''
+        also, seen = [], {name.casefold()}
+        categories = {}
+        for listing in place['listings']:
+            if listing['category']:
+                categories.setdefault(listing['category'], listing['lineup'])
+            if listing['name'] and listing['name'].casefold() not in seen:
+                seen.add(listing['name'].casefold())
+                also.append({'name': listing['name'], 'account': None,
+                             'lineup': listing['lineup']})
+        out.append({
+            'kind': UNCARRIED_ROW,
+            'id': c.id,
+            'name': name,
+            'logo_url': provider_channel_logo_url(c.id, c.logo_url),
+            'initials': initials(name),
+            'notes': c.notes or '',
+            'category': next(iter(categories), ''),
+            'provider': ({'id': c.provider_id, 'name': providers.get(c.provider_id) or ''}
+                         if c.provider_id else None),
+            'groups': groups.get(c.id, []),
+            'stream': {
+                'carriers': [],
+                'also': also,
+                'categories': list(categories),
+                'carried': False,
+                'matched_as': _matched_listing(matched, c.id, name, place['listings']),
+                'lineup': {'name': name, 'logo_url': c.logo_url, 'lineup': place['lineup']},
+                'lineup_categories': categories,
+                'in_lineup': True,
+            },
+            'no_value': UNCARRIED_NO_VALUE,
+        })
+    return out
+
+
+def _listing_names_matched(pc_ids, state):
+    """{provider channel id: {listing name, casefolded}} for the listings of `pc_ids` whose
+    NAME the typed text matched; None when nothing was typed or the name is not searched.
+    One query."""
+    from .channel_search import listing_name_hit
+    from .database import ProviderLineupEntry
+    from .provider_lineups import listings
+    if 'name' not in state.fields or not pc_ids:
+        return None
+    hit = listing_name_hit(state)
+    if hit is None:
+        return None
+    out = {}
+    for pc_id, name in db.session.execute(
+            listings(ProviderLineupEntry.provider_channel_id, ProviderLineupEntry.name)
+            .where(ProviderLineupEntry.provider_channel_id.in_(list(pc_ids)), hit).distinct()):
+        out.setdefault(pc_id, set()).add((name or '').casefold())
+    return out
+
+
+def _matched_listing(matched, pc_id, shown_name: str, listings):
+    """The "also listed as" a row leads with: the first of its other listed names the typed
+    text matched when the name it is shown under did not, as {name, account, lineup}; None
+    when the shown name matched, nothing was typed, or no listing's name did."""
+    if matched is None:
+        return None
+    names = matched.get(pc_id, ())
+    if shown_name.casefold() in names:
+        return None
+    for listing in listings:
+        if (listing['name'] or '').casefold() in names:
+            return {'name': listing['name'], 'account': None, 'lineup': listing['lineup']}
+    return None
 
 
 # ---------------------------------------------------------------------------

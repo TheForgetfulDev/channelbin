@@ -1,0 +1,173 @@
+{% extends "base.html" %}
+{% from '_macros.html' import csrf_field %}
+{% block title %}{{ name }} - ChannelBin{% endblock %}
+
+{#  The page of a channel no IPTV subscription has a row for (dev/changelog/2048,
+    DESIGN-provider-lineups.md 4.2). A provider's lineup names it and no account's sync
+    lists its stream, so it has a name, a guide and a note, and nothing to open.
+
+    A cut-down channel page on the channel page's own shell (.gd-head, .card, .tbl-cards):
+    it offers no Test, Preview or Record, because nothing opens a stream no IPTV
+    subscription lists. The day a sync lists the stream this address goes to the channel page. #}
+
+{% block content %}
+<a class="back" href="{{ search_url }}">{{ icon('back') }} Search</a>
+
+<div class="gd-head">
+  <div class="gd-head-main">
+    <div class="gd-title">
+      {% if logo_url %}
+      <img src="{{ logo_url }}" class="ch-logo-lg" alt=""
+           onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
+      {% endif %}
+      <div class="ch-logo-lg-fallback" {% if logo_url %}style="display:none"{% endif %}>{{ name[0] | upper }}</div>
+      <div>
+        <h1 class="cd-name">{{ name }}</h1>
+        <div class="cd-meta">
+          <span class="badge b-warn tip-plain"
+                data-tip="Not on any of your subscriptions.&#10;None of your IPTV subscriptions lists this channel right now, so nothing opens it. It starts working by itself when one of them lists it.">Not on any of your subscriptions</span>
+          {% if named %}
+          <span class="badge b-neutral tip-plain"
+                data-tip="Named by a lineup.&#10;The lineup &quot;{{ named.lineup }}&quot; lists this channel as &quot;{{ named.name }}&quot;.">Lineup: {{ named.lineup }}</span>
+          {% endif %}
+          {% if provider %}
+          <span class="text-faint">&middot;</span>
+          <span>{{ provider.name }}</span>
+          {% endif %}
+          {% if pc.notes %}
+          <span class="note-indicator tip-plain" data-tip="This channel has a note.&#10;{{ pc.notes }}">{{ icon('note') }}</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+  {% if pc.last_carried_at %}
+  <div class="gd-dates">Last on an IPTV subscription {{ pc.last_carried_at | local_date }}</div>
+  {% endif %}
+</div>
+
+<div class="notice-banner notice-banner-warn">
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">{{ icon('warning') }} None of your IPTV subscriptions lists this channel right now</div>
+    <div class="notice-banner-sub">
+      {% if named %}The lineup "{{ named.lineup }}" names it, and no account{% if provider %} on {{ provider.name }}{% endif %} lists its stream.{% else %}No enabled lineup names it any more. It is kept because something below still points at it.{% endif %}
+      Nothing opens a stream none of them lists, so there is no Test, Preview or Record here: a recording of it waits, and a health check or an IPTV output play is skipped and says so.
+      Everything set up on it is kept, and it works again by itself when a sync lists it.
+    </div>
+  </div>
+</div>
+
+<div class="card" id="pcd-listed">
+  <div class="card-head"><h2>Where it is listed</h2></div>
+  <div class="card-body">
+    {% if listings %}
+    <div class="table-scroll">
+      <table class="tbl tbl-cards">
+        <thead><tr><th>Lineup</th><th>Listed as</th><th>Category</th></tr></thead>
+        <tbody>
+          {% for item in listings %}
+          <tr>
+            <td data-label="Lineup">{{ item.lineup }}</td>
+            <td data-label="Listed as">{{ item.name }}</td>
+            <td data-label="Category">{{ item.category or '--' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="card-note">Searching any of these names or categories finds this channel while a search shows channels your subscriptions don't list.</p>
+    {% else %}
+    <p class="card-note">No enabled lineup lists this channel on a line that is shown.</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card" id="pcd-guide">
+  <div class="card-head"><h2>What's On</h2></div>
+  <div class="card-body">
+    <p class="card-note">
+      {% if guide_ids %}
+      Its guide is read from {% for g in guide_ids %}{{ g.source }} under the id <code>{{ g.guide_id }}</code>{{ ', ' if not loop.last else '' }}{% endfor %}, which its lineup gives it.
+      {% else %}
+      Its lineup gives it no guide id, so no guide is read for it.
+      {% endif %}
+      {% if upcoming and guide_source %}These listings came from {{ guide_source }}.{% endif %}
+      This is what the channel would be showing. None of it can be recorded until one of your IPTV subscriptions lists the channel.
+    </p>
+    {% if upcoming %}
+    <div class="table-scroll">
+      <table class="tbl tbl-cards">
+        <thead><tr><th>Starts</th><th>Ends</th><th>Program</th></tr></thead>
+        <tbody>
+          {% for e in upcoming %}
+          <tr>
+            <td data-label="Starts">{{ e.start_time | local_time }}</td>
+            <td data-label="Ends">{{ e.stop_time | local_time }}</td>
+            <td data-label="Program">{{ e.title }}{% if e.sub_title %} <span class="text-faint">{{ e.sub_title }}</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if upcoming | length == upcoming_cap %}
+    <p class="card-note">The next {{ upcoming_cap }} listings are shown.</p>
+    {% endif %}
+    {% elif guide_ids %}
+    <p class="card-note">No listing is held for it yet. They arrive at the guide's next refresh, if the guide lists that id.</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card" id="pcd-pointers">
+  <div class="card-head"><h2>What points at it</h2></div>
+  <div class="card-body">
+    {% if not groups and not scheduled and not rules and not past_recordings %}
+    <p class="card-note">No channel group, scheduled recording or auto-record rule uses this channel.</p>
+    {% else %}
+    <p class="card-note">Each of these is kept and says why it cannot use the channel. Nothing is removed because a provider dropped a stream.</p>
+    {% if groups %}
+    <p class="card-note">Channel groups:
+      {% for g in groups %}<a href="{{ url_for('channel_groups.group_detail', group_id=g.id) }}" class="mem-chip grp"><span class="mc-glyph">{{ icon('group') }}</span> {{ g.name }}</a> {% endfor %}
+    </p>
+    {% endif %}
+    {% if rules %}
+    <p class="card-note">Auto-record rules with a pick on it:
+      {% for r in rules %}<a href="{{ url_for('auto_rules.rule_page', rule_id=r.id) }}">{{ r.name }}</a>{{ ', ' if not loop.last else '' }}{% endfor %}
+    </p>
+    {% endif %}
+    {% if scheduled %}
+    <div class="table-scroll">
+      <table class="tbl tbl-cards">
+        <thead><tr><th>Scheduled recording</th><th>Starts</th></tr></thead>
+        <tbody>
+          {% for r in scheduled %}
+          <tr>
+            <td data-label="Scheduled recording"><a href="{{ url_for('recordings.recording_detail', recording_id=r.id) }}">{{ r.name }}</a></td>
+            <td data-label="Starts">{{ r.start_time | local_time }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="card-note">A scheduled recording waits at its start time and records what is left once a sync lists the channel. If none does before its window ends, it fails and says so.</p>
+    {% endif %}
+    {% if past_recordings %}
+    <p class="card-note">{{ past_recordings }} earlier recording{{ '' if past_recordings == 1 else 's' }} of this channel {{ 'is' if past_recordings == 1 else 'are' }} on the Recordings page.</p>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+
+<div class="card" id="pcd-notes">
+  <div class="card-head"><h2>Note</h2></div>
+  <div class="card-body">
+    <form method="post" action="{{ url_for('channels.update_provider_channel_notes', pc_id=pc.id) }}">
+      {{ csrf_field() }}
+      <textarea name="notes" class="form-control" rows="3"
+                aria-label="Note about this channel">{{ pc.notes or '' }}</textarea>
+      <p class="card-note">The note belongs to the channel. It is on the channel's page for every account once one of your IPTV subscriptions lists it.</p>
+      <button type="submit" class="btn">Save</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

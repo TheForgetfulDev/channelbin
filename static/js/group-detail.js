@@ -37,6 +37,7 @@
   let DUP_GROUPS = G.dupGroups.slice();
   let MISSING_CHANNELS = G.missingChannels.slice();
   let UNCARRIED = G.uncarriedCount || 0;
+  let UNCARRIED_LIST = G.uncarried || [];
   // {channel id: its account, last sync, last listing and replacements} for each member its
   // account's last sync did not list (channel_successors.group_stranded_view).
   let STRANDED = G.stranded || {};
@@ -2518,9 +2519,21 @@
       `<div class="notice-banner-title">${icon('warning')} ${counted(UNCARRIED, 'channel')} in this group ` +
       `${UNCARRIED === 1 ? 'is' : 'are'} on no IPTV subscription right now</div>` +
       `<div class="notice-banner-sub">No account carries ${UNCARRIED === 1 ? 'it' : 'them'}, so nothing records or checks ` +
-      `${UNCARRIED === 1 ? 'it' : 'them'}. ${UNCARRIED === 1 ? 'It starts' : 'They start'} working again if a sync lists the stream.</div></div>` +
+      `${UNCARRIED === 1 ? 'it' : 'them'}. ${UNCARRIED === 1 ? 'It starts' : 'They start'} working again if a sync lists the stream.` +
+      `${uncarriedNames()}</div></div>` +
       `<button type="button" class="btn btn-sm btn-danger-outline" data-act="remove-uncarried">Remove ${UNCARRIED === 1 ? 'it' : 'them'}</button>`;
     el.style.display = '';
+  }
+
+  // Each by the name its lineup gives it, linked to its own page. A long list names the
+  // first few and counts the rest; the page they open lists nothing else about the group.
+  const UNCARRIED_NAMED = 6;
+  function uncarriedNames() {
+    if (!UNCARRIED_LIST.length) return '';
+    const links = UNCARRIED_LIST.slice(0, UNCARRIED_NAMED).map((c) =>
+      `<a href="${G.providerChannelUrlBase}${Number(c.id)}">${escHtml(c.name)}</a>`);
+    const more = UNCARRIED_LIST.length - links.length;
+    return `<br>${links.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
   }
 
   function removeUncarried() {
@@ -3844,6 +3857,7 @@
         BRINGS = !!data.brings_copies;
         MISSING_CHANNELS = data.missing_channels;
         UNCARRIED = data.uncarried_count || 0;
+        UNCARRIED_LIST = data.uncarried || [];
         STRANDED = data.stranded || {};
         COUNTS = data.counts;
         ROW_TOTAL = data.total;

@@ -360,6 +360,7 @@ window.CHANNEL_SEARCH_CONFIG = {
   facetsUrl: {{ url_for('channel_search.channel_search_facets_api') | tojson }},
   catalogUrl: {{ url_for('channel_search.channel_search_catalog_api') | tojson }},
   channelUrlBase: '/channels/',
+  providerChannelUrlBase: '/channels/provider/',
   groupDetailUrlBase: '/channel-groups/',
   {# The Account column's name is a link to the account, the same way the Groups pill links
      to its group - a provider name on a row is an address, not a label (dev/changelog/860). #}

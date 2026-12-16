@@ -1401,9 +1401,21 @@ def _quick_view(rec, section):
     return 'other'
 
 
+def _without_row(recordings) -> dict:
+    """provider_lineups.without_row() for the single-channel recordings whose channel no
+    account has a row for: what _index_row() names such a recording's channel from. One
+    query for the list, none when every recording has its row."""
+    from .. import provider_lineups
+    return provider_lineups.without_row(
+        r.provider_channel_id for r in recordings
+        if r.channel is None and r.group_id is None and r.provider_channel_id is not None)
+
+
 def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
-               thumb_enabled=True):
-    """file_formats is channel_groups.file_format_stretches() over the recording's format
+               thumb_enabled=True, without_row=None):
+    """`without_row` is _without_row() over the page's recordings.
+
+    file_formats is channel_groups.file_format_stretches() over the recording's format
     survey, when the caller has it in hand - the detail page does, from events it loaded
     anyway. Without it the format clause falls back on what each segment opened at, which
     is all a list row can read without a query per row."""
@@ -1569,6 +1581,19 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
                 'logo_url': resolve_logo_url(rec.channel),
                 'initials': fmt_utils.initials(rec.channel.name),
                 'acct_color': rec.channel.account.color if rec.channel.account else None}
+    elif rec.provider_channel_id in (without_row or {}):
+        # Its channel is one no account has a row for: named as its lineup names it, and
+        # linked to the page that says why nothing opens it (dev/changelog/2048).
+        from .. import provider_lineups
+        from ..logo_cache import provider_channel_logo_url
+        label, logo = without_row[rec.provider_channel_id]
+        label = label or provider_lineups.UNNAMED_CHANNEL
+        pill = {'label': label,
+                'url': url_for('channels.provider_channel_detail',
+                               pc_id=rec.provider_channel_id),
+                'logo_url': provider_channel_logo_url(rec.provider_channel_id, logo) or None,
+                'initials': fmt_utils.initials(label),
+                'acct_color': None}
 
     acct = rec.channel.account if rec.channel else None
     # A SCHEDULED recording has never captured a frame, so a file at its thumbnail
@@ -1731,7 +1756,8 @@ def index():
 
     now = datetime.utcnow()
     tz = get_display_tz()
-    rows = [_index_row(r, now, tz, thumb_ids, thumb_enabled=thumb_enabled,
+    bare = _without_row(recordings)
+    rows = [_index_row(r, now, tz, thumb_ids, thumb_enabled=thumb_enabled, without_row=bare,
                        live_seg_bytes=(_open_segment_bytes(r.active_segment)
                                        if r.status == REC_STATUS_IN_PROGRESS else 0))
             for r in recordings]
@@ -2097,7 +2123,7 @@ def recording_detail(recording_id):
                                           retry_alert_clears_after=retry_alert_clears_after)
     row = _index_row(rec, now, get_display_tz(), {rec.id} if has_shot else set(),
                      live_seg_bytes=live_seg_bytes, file_formats=file_formats,
-                     thumb_enabled=thumb_enabled)
+                     thumb_enabled=thumb_enabled, without_row=_without_row([rec]))
     live_capture = (_live_capture(rec, live_seg, live_seg_bytes, now)
                     if rec.status == REC_STATUS_IN_PROGRESS else None)
     concat_prog, joinable_count = _join_strip_context(rec)

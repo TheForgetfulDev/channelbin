@@ -372,6 +372,8 @@ window.GROUP_DETAIL = {
   dupGroups: {{ payload.dup_groups | tojson }},
   missingChannels: {{ payload.missing_channels | tojson }},
   uncarriedCount: {{ payload.uncarried_count | tojson }},
+  uncarried: {{ payload.uncarried | tojson }},
+  providerChannelUrlBase: '/channels/provider/',
   stranded: {{ payload.stranded | tojson }},
   others: {{ payload.others | tojson }},
   bringsCopies: {{ 'true' if payload.brings_copies else 'false' }},

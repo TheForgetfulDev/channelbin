@@ -218,6 +218,9 @@ def ledger_entry(m, rec, names, *, now, tz, h24) -> dict:
 
     group = names['groups'].get(m.group_id) if m.group_id is not None else None
     channel = names['channels'].get(m.channel_id) if m.channel_id is not None else None
+    if channel is None and m.group_id is None:
+        # A pick on a channel no account has a row for is named as its lineup names it.
+        channel = names.get('without_row', {}).get(m.provider_channel_id)
     return {
         'id': m.id,
         'action': action,
@@ -241,6 +244,18 @@ def ledger_entry(m, rec, names, *, now, tz, h24) -> dict:
     }
 
 
+def _names_without_row(picks, channel_names: dict) -> dict:
+    """{provider channel id: name} for the picks whose channel row is gone and whose
+    channel no account has a row for: the name its lineup gives it
+    (provider_lineups.without_row()). One query, none when every pick has its row."""
+    from . import provider_lineups
+    found = provider_lineups.without_row(
+        p.provider_channel_id for p in picks
+        if p.group_id is None and p.channel_id not in channel_names)
+    return {pc_id: name or provider_lineups.UNNAMED_CHANNEL
+            for pc_id, (name, _logo) in found.items()}
+
+
 def _ledger_rows(rule_ids):
     """Every ledger row of these rules (columns only), with the recordings and names they
     point at, in four queries however many rows there are."""
@@ -248,6 +263,7 @@ def _ledger_rows(rule_ids):
         return [], {}, {'channels': {}, 'groups': {}}
     rows = db.session.query(
         RuleMatch.id, RuleMatch.rule_id, RuleMatch.channel_id, RuleMatch.group_id,
+        RuleMatch.provider_channel_id,
         RuleMatch.program_title, RuleMatch.program_sub_title, RuleMatch.program_start_time,
         RuleMatch.action_taken, RuleMatch.recording_id, RuleMatch.removed_status,
         RuleMatch.removed_cancel_reason, RuleMatch.detail, RuleMatch.title_key,
@@ -266,6 +282,7 @@ def _ledger_rows(rule_ids):
         'groups': dict(db.session.query(ChannelGroup.id, ChannelGroup.name).filter(
             ChannelGroup.id.in_(group_ids))) if group_ids else {},
     }
+    names['without_row'] = _names_without_row(rows, names['channels'])
     return rows, recs, names
 
 
@@ -469,6 +486,7 @@ def list_context(now=None) -> dict:
     # SCHEDULED. Only the picks are read - a rule holds at most its cap of them.
     picks = db.session.query(
         RuleMatch.id, RuleMatch.rule_id, RuleMatch.channel_id, RuleMatch.group_id,
+        RuleMatch.provider_channel_id,
         RuleMatch.program_title, RuleMatch.program_sub_title, RuleMatch.program_start_time,
         RuleMatch.detail,
     ).join(Recording, Recording.id == RuleMatch.recording_id).filter(
@@ -485,6 +503,8 @@ def list_context(now=None) -> dict:
     group_names = dict(db.session.query(ChannelGroup.id, ChannelGroup.name).filter(
         ChannelGroup.id.in_(group_ids))) if group_ids else {}
 
+    bare_names = _names_without_row(list(nxt.values()), chan_names)
+
     out = []
     for r in rules:
         n = scheduled.get(r.id, 0)
@@ -497,7 +517,8 @@ def list_context(now=None) -> dict:
             next_cell = {'head': 'Waiting for its first check',
                          'sub': wait or 'It runs within the hour'}
         elif p is not None:
-            where = group_names.get(p.group_id) or chan_names.get(p.channel_id) or ''
+            where = (group_names.get(p.group_id) or chan_names.get(p.channel_id)
+                     or bare_names.get(p.provider_channel_id) or '')
             what = p.program_sub_title or p.program_title or ''
             next_cell = {'day': day_label(p.program_start_time, now, tz),
                          'time': format_local(p.program_start_time, 'clock', tz=tz, h24=h24),

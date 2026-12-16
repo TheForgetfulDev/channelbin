@@ -2672,7 +2672,11 @@ def _value_predicate(dim_key: str, value: str, ctx: 'SearchContext', grain: str 
         # A channel a lineup lists is in the categories its listings put it in and in no
         # other: the subscriptions' own lists never add one, or every curated channel would
         # also sit in its provider's category (DESIGN-provider-lineups.md 5.2).
-        return or_(_own_category(ctx) == value,
+        # The own-category half is forced to FALSE where the row has none (every channel a
+        # lineup lists): NULL here made "is not <category>" drop every such channel
+        # (dev/docs/BUGS.md 2026-12-16).
+        own = _own_category(ctx)
+        return or_(and_(own.isnot(None), own == value),
                    Channel.provider_channel_id.in_(
                        _lineup_listings(ProviderLineupEntry.provider_channel_id)
                        .where(ProviderLineupEntry.category == value)))
@@ -3466,6 +3470,7 @@ def _null_key(value):
 #: the seam between two pages is served twice or not at all.
 _TIE_GROUP = 0
 _TIE_CHANNEL = 1
+_TIE_UNCARRIED = 2
 
 
 def group_sort_key(group, sort: str):
@@ -3599,6 +3604,8 @@ class SearchContext:
     #: row's account against it and may not run a query of their own.
     list_rules: object = _NO_LIST_RULES
     _lineup_categories: dict | None = None
+    #: uncarried_channels()' answers for this request, by what was asked.
+    uncarried_memo: dict = field(default_factory=dict)
     #: ONE clock for the whole request. Every `when` value, the `past` option and the Record
     #: button's five states are answered against this, so a search cannot report a showing as
     #: "on now" in one predicate and "ended" in the next because the second ran a second later.
@@ -4059,6 +4066,10 @@ def search_counts(state: SearchState, ctx: SearchContext) -> tuple:
     text_preds = text_predicates(state, ctx)
     narrowing = text_preds + dimension_predicates(state, ctx)
     hidden, total, pages, matched = _breakdown_and_pages(state, ctx, narrowing)
+    if state.grain == GRAIN_CHANNELS:
+        uncarried, uncarried_hidden = uncarried_channels(state, ctx)
+        hidden, total = _count_uncarried(hidden, total, len(uncarried), uncarried_hidden)
+        pages = (total + state.page_size - 1) // state.page_size
     # The group rows are part of what the pager pages, so a counts-only request has to
     # include them or the page's own count line disagrees with the pager beside it. Adding
     # the group query here rather than teaching the caller to add it is what keeps the two
@@ -4194,6 +4205,184 @@ def search_facets(state: SearchState, ctx: SearchContext) -> dict:
     return compute_facets(state, ctx)
 
 
+# ---------------------------------------------------------------------------
+# Channels no account has a row for
+# ---------------------------------------------------------------------------
+#
+# A provider's lineup can name a stream no account's sync lists
+# (DESIGN-provider-lineups.md 4.2). Its provider channel exists and is named, and it has no
+# row in `channels`, which every predicate above reads. They are a third row kind, fetched
+# whole like the groups and placed among the channels by the same merge, so the channel
+# query does not change (dev/changelog/2048).
+
+#: The filters a channel with no row can answer: its listings give it categories. Every
+#: other dimension reads an account's row, so a search filtered on one lists none of them.
+_UNCARRIED_DIMENSIONS = frozenset({'cat'})
+
+
+@dataclass(frozen=True)
+class UncarriedChannel:
+    """A provider channel a lineup names that no account has a row for. `id` is the
+    provider channel's; there is no `channels` row to name."""
+    id: int
+    name: str
+    logo_url: str | None
+    notes: str | None
+    provider_id: int | None
+
+
+def _uncarried_text(state: SearchState) -> list | None:
+    """What was typed, as predicates on ProviderChannel over its listings, or None when
+    the typed text can match no channel with no row (a field is searched that only a row
+    or a showing has, and no listing field is)."""
+    terms = parse_terms(state.q)
+    if not terms:
+        return []
+    fields = tuple(FIELD_BY_KEY[k] for k in state.fields if k in FIELD_BY_KEY)
+    columns = [replace(f, column=_LINEUP_COLUMNS[f.key], cast_text=False)
+               for f in fields if f.key in _LINEUP_COLUMNS]
+
+    def one(term):
+        if not columns:
+            return db.false()
+        likes = [_column_like(f, term) for f in columns]
+        return ProviderChannel.id.in_(
+            _lineup_listings(ProviderLineupEntry.provider_channel_id).where(or_(*likes)))
+
+    include = [t for t in terms if not t.exclude]
+    out = []
+    if include:
+        if not columns:
+            return None
+        parts = [one(t) for t in include]
+        out.extend(parts if state.match_all else [or_(*parts)])
+    out.extend(not_(one(t)) for t in terms if t.exclude)
+    return out
+
+
+def listing_name_hit(state: SearchState):
+    """"Did the typed text match THIS listing's name", as a predicate on
+    ProviderLineupEntry: field_hit_predicate('name') for a lineup's listing, which has no
+    index and reads no row. None for no typed text."""
+    terms = include_terms(state)
+    if not terms:
+        return None
+    name = replace(FIELD_BY_KEY['name'], column=ProviderLineupEntry.name, cast_text=False)
+    parts = [_column_like(name, t) for t in terms]
+    if len(parts) == 1:
+        return parts[0]
+    return and_(*parts) if state.match_all else or_(*parts)
+
+
+def uncarried_channels(state: SearchState, ctx: 'SearchContext',
+                       skip_dimension: str = '') -> tuple:
+    """(the channels with no row this search lists, {standing option key: how many more it
+    leaves out}).
+
+    Found: a channel an enabled lineup names, with no row, that the typed text finds by a
+    listing's name or category and the category filter passes. A filter on anything else
+    reads a row, so such a search finds none. `skip_dimension` leaves one filter out, for
+    that dimension's facet.
+
+    Of the ones found, a standing option takes out what it would take out of rows, and each
+    is counted under the FIRST option in registry order that takes it out, the breakdown's
+    own rule (`_standing_breakdown_compute`): its provider's "Hide channels my
+    subscriptions don't list" unless the search ticked the option that looks past it, then
+    "no EPG data" for one with no listing still to air, then "never tested", which is all
+    of them.
+
+    One query, none while no lineup is enabled; memoized on the context, since the rows,
+    the counts and the category facet of one request all ask.
+    """
+    if state.grain != GRAIN_CHANNELS or not ctx.list_rules.any_lineup:
+        return [], {}
+    for f in state.filters:
+        if f.key != skip_dimension and f.key not in _UNCARRIED_DIMENSIONS and (f.values or f.ex):
+            return [], {}
+    memo_key = (state.q, state.match_all, state.fields, state.filters, state.standing,
+                skip_dimension)
+    if memo_key not in ctx.uncarried_memo:
+        ctx.uncarried_memo[memo_key] = _uncarried_channels(state, ctx, skip_dimension)
+    return ctx.uncarried_memo[memo_key]
+
+
+def _uncarried_channels(state: SearchState, ctx: 'SearchContext', skip_dimension: str) -> tuple:
+    from .provider_channels import no_row_expr
+    text = _uncarried_text(state)
+    if text is None:
+        return [], {}
+    pc = ProviderChannel
+    where = [no_row_expr(), pc.named_by_lineup_id.isnot(None), *text]
+    cats = state.filter_for('cat') if skip_dimension != 'cat' else None
+    if cats is not None:
+        in_category = lambda names: pc.id.in_(  # noqa: E731
+            _lineup_listings(ProviderLineupEntry.provider_channel_id)
+            .where(ProviderLineupEntry.category.in_(list(names))))
+        if cats.values:
+            where.append(in_category(cats.values))
+        if cats.ex:
+            where.append(not_(in_category(cats.ex)))
+    no_epg = standing_applied(state.standing, 'shownoepg')
+    airs = (select(EPGEntry.id)
+            .where(EPGEntry.provider_channel_id == pc.id, EPGEntry.stop_time > ctx.now)
+            .correlate(pc).exists() if no_epg else literal(True))
+    rows = db.session.execute(
+        select(pc.id, pc.name, pc.logo_url, pc.notes, pc.provider_id, airs.label('airs'))
+        .where(*where)).all()
+    hiding = (ctx.list_rules.uncarried_provider_ids
+              if standing_applied(state.standing, 'showuncarried') else frozenset())
+    untested = standing_applied(state.standing, 'showuntested')
+    shown, left_out = [], {}
+    for row in rows:
+        if row.provider_id in hiding:
+            key = 'showuncarried'
+        elif no_epg and not row.airs:
+            key = 'shownoepg'
+        elif untested:
+            key = 'showuntested'
+        else:
+            shown.append(UncarriedChannel(*row[:5]))
+            continue
+        left_out[key] = left_out.get(key, 0) + 1
+    return shown, left_out
+
+
+def uncarried_sort_key(channel: UncarriedChannel, sort: str):
+    """Where a channel with no row falls under `sort`, comparable with `group_sort_key()`
+    and `channel_sort_key()`. It has a name and no other value a sort reads: under `name`
+    it interleaves, under `health` it sorts as a channel with no score, and under a sort
+    only a row can answer it lands ahead of the rows, after the groups (the tie rung is
+    ahead of the name there, so every group comes first)."""
+    name = _sqlite_lower(channel.name or '')
+    if sort not in GROUP_SORTS:
+        return (0, _TIE_UNCARRIED, name, channel.id)
+    if sort == 'health':
+        return (1, _null_key(None), _TIE_UNCARRIED, channel.id)
+    return (1, name, _TIE_UNCARRIED, channel.id)
+
+
+def _extra_sort_key(row, sort: str):
+    """The merge's key for a row that is not from the channel query. Under a sort neither
+    kind can answer the kind leads the key, so the groups come first and then the channels
+    with no row, each in name order."""
+    if isinstance(row, UncarriedChannel):
+        return uncarried_sort_key(row, sort)
+    key = group_sort_key(row, sort)
+    return key if sort in GROUP_SORTS else (0, _TIE_GROUP, key[1], row.id)
+
+
+def _count_uncarried(hidden: dict, total: int, shown: int, left_out: dict) -> tuple:
+    """The count line's numbers with the channels no account has a row for added: the ones
+    listed are channels like any other, and the ones a standing option leaves out are
+    counted under it with the rows it leaves out."""
+    if left_out:
+        hidden = dict(hidden)
+        for key, n in left_out.items():
+            if STANDING_BY_KEY[key].reported:
+                hidden[key] = hidden.get(key, 0) + n
+    return hidden, total + shown
+
+
 def _breakdown_and_pages(state: SearchState, ctx: SearchContext, narrowing: list) -> tuple:
     """(standing_hidden, total, pages, channels_matched) - the one place all three callers
     (both grains' full search, and the counts-only endpoint) turn a breakdown into the page
@@ -4208,7 +4397,8 @@ def _merge_group_page(page, state: SearchState, groups: list) -> list:
     """One page of the merged channel + group list, in `state.sort` order.
 
     THE WHOLE POINT IS THAT THE CHANNEL QUERY IS UNCHANGED. Groups arrive as a separate,
-    already-fetched list of at most tens of rows (§5.2's first rule); this places them among
+    already-fetched list of at most tens of rows (§5.2's first rule), and the channels no
+    account has a row for as another of up to a thousand or so; this places them among
     the channels the paging subquery returned and never widens that subquery. `page(offset,
     limit)` fetches a window of channels in SQL order.
 
@@ -4227,7 +4417,7 @@ def _merge_group_page(page, state: SearchState, groups: list) -> list:
         # Groups first, in NAME order, whichever direction the sort runs: the direction
         # applies to a value a group does not have, so reversing it would move rows for a
         # reason the UI cannot explain. The channels keep their own direction.
-        ranked = sorted(groups, key=lambda g: (_sqlite_lower(g.name or ''), g.id))
+        ranked = sorted(groups, key=lambda g: _extra_sort_key(g, state.sort))
         items = [(index, g) for index, g in enumerate(ranked)
                  if offset <= index < offset + size]
         lo = max(0, offset - count)
@@ -4240,9 +4430,9 @@ def _merge_group_page(page, state: SearchState, groups: list) -> list:
 
     from bisect import bisect_left
 
-    ranked = sorted(groups, key=lambda g: group_sort_key(g, state.sort),
+    ranked = sorted(groups, key=lambda g: _extra_sort_key(g, state.sort),
                     reverse=state.sort_desc)
-    keys = [group_sort_key(g, state.sort) for g in ranked]
+    keys = [_extra_sort_key(g, state.sort) for g in ranked]
     # bisect needs an ascending list. A descending order is the same order read backwards, so
     # the reversed keys are it, and the index mirrors back. No key can tie a channel's - the
     # kind rung inside both keys sees to that - so bisect_left and bisect_right agree here.
@@ -4262,9 +4452,16 @@ def _merge_group_page(page, state: SearchState, groups: list) -> list:
     # it. Inside the window that is exact. Outside it the count is wrong by however many
     # channels the window skipped - and the result still lands off the page in the same
     # direction, so the row is dropped either way and no page can gain or lose one.
+    # The window arrived in SQL order, which channel_sort_key() spells exactly, so its keys
+    # are sorted and the channels before a row are found by bisection: a thousand rows with
+    # no account row against a window of a thousand is a million comparisons otherwise.
+    from bisect import bisect_right
+    window_asc = channel_keys[::-1] if state.sort_desc else channel_keys
     for index, group in enumerate(ranked):
-        before = sum(1 for key in channel_keys
-                     if (key > keys[index] if state.sort_desc else key < keys[index]))
+        if state.sort_desc:
+            before = len(window_asc) - bisect_right(window_asc, keys[index])
+        else:
+            before = bisect_left(window_asc, keys[index])
         items.append((index + lo + before, group))
 
     items.sort(key=lambda pair: pair[0])
@@ -4281,9 +4478,13 @@ def _search_channels(state: SearchState, ctx: SearchContext,
     # ONE query for every group this search returns, whatever the page (§5.2 rule 1). It runs
     # before the counts because the total the pager needs is the merged one.
     groups = matching_groups(state, ctx, group_member_preds(state, ctx, narrowing))
+    # The channels no account has a row for, the same way: fetched whole, merged below.
+    uncarried, uncarried_hidden = uncarried_channels(state, ctx)
 
     if want_counts:
         hidden, channel_total, _pages, _matched = _breakdown_and_pages(state, ctx, narrowing)
+        hidden, channel_total = _count_uncarried(hidden, channel_total,
+                                                 len(uncarried), uncarried_hidden)
         total = channel_total + len(groups)
         pages = (total + state.page_size - 1) // state.page_size
     else:
@@ -4302,7 +4503,8 @@ def _search_channels(state: SearchState, ctx: SearchContext,
         return _page_rows(query, Channel.query, Channel.id, tiebroken, state,
                           offset=offset, limit=limit)
 
-    rows = _merge_group_page(page, state, groups) if groups else page(None, None)
+    extras = list(groups) + list(uncarried)
+    rows = _merge_group_page(page, state, extras) if extras else page(None, None)
 
     return SearchResult(
         rows=rows,
@@ -5279,6 +5481,12 @@ def _facet_counts(dim: Dimension, state: SearchState, ctx: SearchContext,
                             .join(listed, listed.c.pc == Channel.provider_channel_id)
                             .filter(*preds).group_by(listed.c.category)):
                 counts[name] = counts.get(name, 0) + n
+            # And the channels no account has a row for, which the scans above cannot see.
+            bare, _left_out = uncarried_channels(state, ctx, skip_dimension='cat')
+            listed_in = ctx.lineup_categories() if bare else {}
+            for channel in bare:
+                for name in listed_in.get(channel.id, ()):
+                    counts[name] = counts.get(name, 0) + 1
         return counts
 
     if dim.key == 'acct':

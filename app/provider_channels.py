@@ -127,6 +127,17 @@ def lead_rows(provider_channel_ids) -> dict:
     return out
 
 
+def no_row_expr():
+    """A provider channel no account has a row for, as a WHERE over ProviderChannel: it has
+    no lead and no row names it. The one spelling, for every reader that lists or names
+    such channels (dev/changelog/2048). The lead alone would do once the fold has run; the
+    row test is what makes it true between a delete and the fold that follows it."""
+    pc = ProviderChannel
+    return and_(pc.lead_channel_id.is_(None), pc.merged_into_id.is_(None),
+                ~select(Channel.id).where(Channel.provider_channel_id == pc.id)
+                .correlate(pc).exists())
+
+
 def with_other_carriers(channel_ids) -> list:
     """These channel rows and every other row of the provider channels they carry, sorted:
     what an answer a person gives about a channel is written to, while it is still stored on
