@@ -162,6 +162,23 @@ class CategoryPageTests(_Base, unittest.TestCase):
         self.assertEqual(self.obs['after']['columns'], 3)
 
 
+class CategoryPhoneTests(_Base, unittest.TestCase):
+    """Below the card breakpoint a channel's menu is the bottom sheet; its menu cell was
+    hidden there and nothing set a channel's answer on a phone (dev/changelog/2052)."""
+    SCENARIO = 'category_phone'
+
+    def test_the_menu_opens_as_a_sheet_with_the_same_actions(self):
+        self.assertTrue(self.obs['sheet'])
+        self.assertEqual(self.obs['acts'], ['Open channel', 'Always show this channel',
+                                            'Always hide this channel'])
+
+    def test_a_pick_in_the_sheet_sets_the_answer(self):
+        hide = self.obs['hide']
+        self.assertEqual(hide['path'],
+                         f'/api/provider-lineups/{self.lid}/entries/{hide["entry"]}/hidden')
+        self.assertEqual(hide['body'], {'value': True})
+
+
 class LineupPageTests(_Base, unittest.TestCase):
     SCENARIO = 'lineup'
 

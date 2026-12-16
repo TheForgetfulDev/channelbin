@@ -40,7 +40,7 @@
 <span class="stackbar sm tip-plain" data-tip="{{ words }}
 {%- if c.carried %}&#10;On {{ who }}: {{ '{:,}'.format(c.carried) }}. {{ (who ~ ' lists it, so it plays.') if acct else 'An account of yours carries it, so it plays.' }}{% endif %}
 {%- if c.uncarried %}&#10;Not on {{ who }}: {{ '{:,}'.format(c.uncarried) }}. {{ (who ~ ' does not list it, so nothing plays it. It plays by itself once ' ~ who ~ ' lists it.') if acct else 'None of your accounts carries it, so nothing plays it. It plays by itself once an account carries it.' }}{% endif %}
-{%- if c.dividers %}&#10;Dividers: {{ '{:,}'.format(c.dividers) }}. Labels in the lineup that are not channels, like "### SPORTS ###".{% endif %}">
+{%- if c.dividers %}&#10;Dividers: {{ '{:,}'.format(c.dividers) }}. Labels in the lineup that are not channels, like &quot;### SPORTS ###&quot;.{% endif %}">
 {%- if c.carried %}<span class="stackbar-seg pass" style="flex: {{ c.carried }}"></span>{% endif -%}
 {%- if c.uncarried %}<span class="stackbar-seg warn" style="flex: {{ c.uncarried }}"></span>{% endif -%}
 {%- if c.dividers %}<span class="stackbar-seg untested" style="flex: {{ c.dividers }}"></span>{% endif -%}

@@ -71,6 +71,25 @@ class LineupPageTests(_Pages):
             self.assertNotIn('secret-token', html)
 
 
+class WellFormedAttributeTests(_Pages):
+    """A literal quote inside a tooltip ended its attribute early: the bar's tip on a lineup
+    row stopped at "like " and the rest became attributes named ### and the like
+    (dev/changelog/2052)."""
+
+    def test_every_attribute_name_is_a_name(self):
+        from html.parser import HTMLParser
+        bad = []
+
+        class Scan(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                bad.extend((tag, k) for k, _v in attrs
+                           if not re.fullmatch(r'[a-z][a-z0-9_.:-]*', k))
+        accounts = self.client.get('/accounts').get_data(as_text=True)
+        for html in (self.page, self.cat, accounts):
+            Scan().feed(html)
+        self.assertEqual(bad, [])
+
+
 class CategoryPageTests(_Pages):
 
     def test_the_channels_are_a_table_that_turns_into_cards(self):
