@@ -540,7 +540,7 @@
       `<td class="pc-lead num">${place || '-'}</td>` +
       `<td class="pc-main row-main"><div class="lu-chname">${logoTile(e.logo, initials(e.name), 'sm')}<div><div class="row-name">${name} ${hideChip}${setChip}</div>${sub}</div></div></td>` +
       picker.shown().map((k) => cells[k]).join('') +
-      `<td class="row-menu">${items ? `<span class="menu-wrap"><button type="button" class="btn btn-sm btn-icon" data-menu aria-label="More for ${escHtml(e.name)}">${icon('more')}</button><div class="menu pop-left">${items}</div></span>` : ''}</td></tr>`;
+      `<td class="row-menu pc-menu">${items ? `<span class="menu-wrap"><button type="button" class="btn btn-sm btn-icon" data-menu aria-label="More for ${escHtml(e.name)}">${icon('more')}</button><div class="menu pop-left">${items}</div></span>` : ''}</td></tr>`;
   }
 
   function drawChannels() {
@@ -577,6 +577,21 @@
         ? `<select class="form-control gd-pg-size" data-lu-pg-size aria-label="Channels per page">${PAGE_SIZES.map((s) =>
           `<option value="${s}"${s === chView.size ? ' selected' : ''}>${s === 'all' ? 'All' : `${s} per page`}</option>`).join('')}</select>` : '');
   }
+
+  // A channel's menu is the bottom sheet on a phone (design/standard.md 4.26), copied from the
+  // .menu beside the button; a pick runs on the original item, which is still in its row.
+  // Capture phase, so util.js does not open the dropdown as well.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('#lu-chbody td.pc-menu [data-menu]');
+    if (!btn || !isPhone()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeMenus();
+    openMenuSheet(btn.parentElement.querySelector('.menu'), {
+      title: btn.getAttribute('aria-label') || '',
+      onAct: (act, copy, original) => { if (act && act.startsWith('lu-')) run(act, original || copy); },
+    });
+  }, true);
 
   function setOverride(owner, lu, el) {
     const tr = el.closest('[data-entry-id]');

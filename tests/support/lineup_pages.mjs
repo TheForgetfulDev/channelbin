@@ -19,7 +19,7 @@ const FIND = JSON.parse(read('find.json'));
 const JS = ['util.js', 'column-picker.js', 'provider-lineups.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
-function boot(page) {
+function boot(page, { phone = false } = {}) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on('jsdomError', (e) => { if (!/navigation/i.test(e.message)) errors.push(`jsdomError: ${e.message}`); });
@@ -42,7 +42,7 @@ function boot(page) {
     url: 'http://localhost:5000/accounts/lineups/1',
     beforeParse(w) {
       w.fetch = fetchStub;
-      w.matchMedia = (query) => ({ media: query, matches: false, onchange: null,
+      w.matchMedia = (query) => ({ media: query, matches: phone && /max-width/.test(query), onchange: null,
         addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
         dispatchEvent() { return false; } });
     },
@@ -64,10 +64,10 @@ function boot(page) {
 }
 
 const out = {};
-const record = async (name, page, fn) => {
+const record = async (name, page, fn, opts = {}) => {
   let c = null;
   try {
-    c = boot(page);
+    c = boot(page, opts);
     out[name] = await fn(c);
     out[name].errors = c.errors;
   } catch (e) {
@@ -107,6 +107,23 @@ await record('category', 'category', async (c) => {
   o.after = { rows: rows().length, columns: c.$$('#lu-col-menu .col-item').length };
   return o;
 });
+
+/* ── A category's channel menu on a phone: the bottom sheet ──────────────── */
+await record('category_phone', 'category', async (c) => {
+  await c.settle();
+  const tr = c.$('#lu-chbody tr.lu-ch');
+  c.click(tr.querySelector('td.pc-menu [data-menu]'));
+  await c.settle();
+  const sheet = c.$('.acct-sheet');
+  const o = { sheet: Boolean(sheet), dropdownOpen: Boolean(c.$('.menu.open')),
+    acts: sheet ? c.$$('.acct-sheet .sheet-act').map((b) => b.textContent.trim()) : [] };
+  const hide = sheet && Array.from(sheet.querySelectorAll('button.sheet-act')).find((b) => b.textContent.includes('Always hide'));
+  if (hide) c.click(hide);
+  await c.settle();
+  const post = c.sent.find((s) => s.method === 'POST');
+  o.hide = post ? { path: post.path, body: JSON.parse(post.body), entry: tr.dataset.entryId } : null;
+  return o;
+}, { phone: true });
 
 /* ── A lineup's page: its tabs, its settings and the category search ──────── */
 await record('lineup', 'lineup', async (c) => {
