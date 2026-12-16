@@ -1930,8 +1930,8 @@ def _event_detail(event, when, one) -> str:
     head = (f'Read from the channel name "{event.named.said_by}", not a guide listing: the guide '
             f'has no listing of this {one}.')
     if event.named.source_name:
-        head += (f' Recorded from "{event.named.channel_name}", the copy of that stream ChannelBin keeps, '
-                 f'whose own name does not name the {one}.')
+        head += (f' Recorded from "{event.named.channel_name}", which is the same channel under another '
+                 f'name that does not name the {one}.')
     if event.source == START_FROM_NAME:
         return f'{head} Start: {when}, the time its name gives.'
     if event.source == START_FROM_TSDB:
@@ -2771,7 +2771,8 @@ def _move_recording(m, rec, showing, rule_name, run, now) -> dict:
     rec.start_time = rec.scheduled_start_time = start
     rec.stop_time = rec.scheduled_stop_time = stop
     rec.program_start_time, rec.program_stop_time = showing.start, showing.stop
-    rec.source_channel_id = showing.channel_id
+    from .provider_channels import of_rows
+    rec.source_provider_channel_id = of_rows([showing.channel_id]).get(showing.channel_id)
 
     renamed = ''
     if m.rec_name is not None and rec.name == m.rec_name:

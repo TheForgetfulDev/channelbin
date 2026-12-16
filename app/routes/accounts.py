@@ -37,7 +37,7 @@ from ..alerts import mark_cleared
 from ..database import (Account, AccountBlock, Alert, AccountLogin, AccountStatDay,
                         AccountStatLoginDay, Channel, Login,
                         AccountSyncLog, ChannelGroupMember, ChannelTest, EpgSource,
-                        EpgSourceSubscription, SportsMatch,
+                        EpgSourceSubscription,
                         EPG_FINDING_ADDS_NOTHING, EPG_FINDING_BETTER_SOURCE, EPG_FINDING_NAME_MATCHES,
                         EPG_FINDING_SHARED_ID, EPG_SOURCE_PROVIDER, EPG_SOURCE_URL, ACCOUNT_STATUS_SYNCING,
                         ACCOUNT_STATUS_UNSYNCED, SYNC_LOG_SUCCESS, SYNC_LOG_CANCELLED,
@@ -1177,14 +1177,14 @@ def _delete_account_and_jobs(account_id):
         # A group pinned to one of these channels goes back to automatic, and says why.
         clear_guide_listings_pins_on(channel_ids)
         # Not cascaded either, and channel ids are re-issued (DESIGN-sports-data.md 9): a
-        # match goes, and a finished recording, its segments and a group's events lose the id.
+        # finished recording, its segments and a group's events lose the id, and a sports match
+        # goes with the last row of its stream (detach_channel_references()).
         # An answer keeping a channel off games goes with it, first, so one reaching other
         # copies of the stream puts back what it kept there (dev/changelog/1889). Handed every
         # id at once: the rows stay until the cascade below, so a chunk at a time would move
         # an answer onto another row this delete takes.
         channel_avoids.forget_channels(channel_ids)
         for chunk in chunked(channel_ids, _DELETE_CHUNK_SIZE):
-            SportsMatch.query.filter(SportsMatch.channel_id.in_(chunk)).delete(synchronize_session=False)
             # Every id at once as `going`: the rows stay until the cascade below, so a chunk
             # alone cannot tell that a stream's rows in another chunk go too.
             detach_channel_references(chunk, pip_rows=pip_rows, going=channel_ids)

@@ -40,6 +40,7 @@ from app.epg_scorecard import (SourceGamesScore, check_source_games, games_text,
                                stored_source_games)
 from app.epg_sources import delete_sources_for_account, delete_url_source, stop_using_source  # noqa: E402
 from app.sports_match import Listed, SourceGames, name_games, source_games  # noqa: E402
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry, make_epg_source  # noqa: E402
 from tests.support.guide import pc  # noqa: E402
@@ -163,7 +164,7 @@ class DryRunTests(GamesCase):
     def test_a_listing_marked_a_wrong_match_does_not_count(self):
         event = self.game(1, 2)
         ch = self.listing(event, self.first)
-        db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind=SPORTS_MATCH_KIND_GUIDE,
+        db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(ch), kind=SPORTS_MATCH_KIND_GUIDE,
                                    program_start_time=event.start_at, title_key='pfl football',
                                    strength=SPORTS_MATCH_STRONG, airing=SPORTS_AIRING_FIRST, reason='x',
                                    rejected_at=NOW))
@@ -312,7 +313,7 @@ class TeardownTests(GamesCase):
 
 class NameTests(GamesCase):
     def name_match(self, event, channel, **kw):
-        db.session.add(SportsMatch(event_id=event.id, channel_id=channel.id, kind=SPORTS_MATCH_KIND_CHANNEL_NAME,
+        db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(channel), kind=SPORTS_MATCH_KIND_CHANNEL_NAME,
                                    strength=SPORTS_MATCH_STRONG, airing=SPORTS_AIRING_FIRST, reason='x', **kw))
         db.session.commit()
 
@@ -338,7 +339,7 @@ class PageTests(GamesCase):
         event, named = self.game(1, 2), self.game(3, 4)
         self.listing(event, self.first)
         ch = self.channel()
-        db.session.add(SportsMatch(event_id=named.id, channel_id=ch.id, kind=SPORTS_MATCH_KIND_CHANNEL_NAME,
+        db.session.add(SportsMatch(event_id=named.id, provider_channel_id=_pc_of(ch), kind=SPORTS_MATCH_KIND_CHANNEL_NAME,
                                    strength=SPORTS_MATCH_STRONG, airing=SPORTS_AIRING_FIRST, reason='x'))
         db.session.commit()
         check_source_games({self.account.id: [self.first.id, self.second.id]}, NOW)
@@ -352,7 +353,7 @@ class PageTests(GamesCase):
     def test_the_scorecard_api_carries_the_numbers(self):
         event, named = self.game(1, 2), self.game(3, 4)
         self.listing(event, self.first)
-        db.session.add(SportsMatch(event_id=named.id, channel_id=self.channel().id,
+        db.session.add(SportsMatch(event_id=named.id, provider_channel_id=_pc_of(self.channel()),
                                    kind=SPORTS_MATCH_KIND_CHANNEL_NAME, strength=SPORTS_MATCH_STRONG,
                                    airing=SPORTS_AIRING_FIRST, reason='x'))
         db.session.commit()

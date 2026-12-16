@@ -21,6 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_channel_test,  # noqa: E402
                                 make_group, make_guide_match, make_recording)
@@ -107,7 +108,7 @@ class _Game(unittest.TestCase):
                              start_time=start, stop_time=self.race + timedelta(hours=3),
                              program_start_time=self.race,
                              program_stop_time=self.race + timedelta(hours=1),
-                             program_title=TITLE, source_channel_id=channel.id)
+                             program_title=TITLE, source_provider_channel_id=_pc_of(channel))
         db.session.commit()
         return rec.id
 

@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_group, make_guide_match,  # noqa: E402
                                 make_recording)
@@ -234,7 +235,7 @@ class ChannelNowTests(_GameCase):
         ch = make_channel(make_account('Events'), stream_id=900, name='PFL 05: Gulls @ Bears 7:00 PM ET')
         start = self.now + timedelta(hours=2)
         db.session.add(SportsMatch(
-            event_id=self.event_id, channel_id=ch.id, kind='channel_name', program_start_time=start,
+            event_id=self.event_id, provider_channel_id=_pc_of(ch), kind='channel_name', program_start_time=start,
             title_key=title_key(ch.name), episode_key='', program_title=ch.name, strength='strong',
             airing='unknown', reason=f'{sports_match._NAME_PREFIX}: matched on the league and both teams in it.'))
         self.event.start_at = self.event.guide_start = start

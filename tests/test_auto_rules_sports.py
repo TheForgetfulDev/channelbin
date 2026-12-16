@@ -28,6 +28,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.search import shown_on_id  # noqa: E402
@@ -91,7 +92,7 @@ class _Case(unittest.TestCase):
         for ch in channels:
             seed.make_epg_entry(ch, title=title, sub_title=sub, start_time=start, duration_minutes=minutes)
             db.session.add(SportsMatch(
-                event_id=event.id, channel_id=ch.id, kind=SPORTS_MATCH_KIND_GUIDE,
+                event_id=event.id, provider_channel_id=_pc_of(ch), kind=SPORTS_MATCH_KIND_GUIDE,
                 program_start_time=start, program_stop_time=start + timedelta(minutes=minutes),
                 title_key=title_key(title), episode_key=title_key(sub), program_title=title,
                 strength=strength, airing=airing,
@@ -455,7 +456,7 @@ class GameAlertTests(_Case):
         """A rule that does not record from event channels will still miss a game only an event
         channel names, and the alert says why rather than implying the channel helps."""
         soon = self.game(start=_at(3), tsdb_id=7103)
-        db.session.add(SportsMatch(event_id=soon.id, channel_id=self.channel('Event 1').id,
+        db.session.add(SportsMatch(event_id=soon.id, provider_channel_id=_pc_of(self.channel('Event 1')),
                                    kind=SPORTS_MATCH_KIND_CHANNEL_NAME, title_key='pfl 1',
                                    strength=SPORTS_MATCH_STRONG, airing=SPORTS_AIRING_UNKNOWN,
                                    reason="Read from the channel's name."))
@@ -553,7 +554,7 @@ class _EventCase(_Case):
         """A channel whose name names the game; `start` is the clock its name gives with a time
         zone, None for a bare clock."""
         db.session.add(SportsMatch(
-            event_id=event.id, channel_id=channel.id, kind=SPORTS_MATCH_KIND_CHANNEL_NAME,
+            event_id=event.id, provider_channel_id=_pc_of(channel), kind=SPORTS_MATCH_KIND_CHANNEL_NAME,
             program_start_time=start, title_key=title_key(name or channel.name),
             program_title=name or channel.name, strength=strength, airing=SPORTS_AIRING_UNKNOWN,
             reason="Read from the channel's name, not a guide listing: the league named in it and both teams."))
@@ -663,56 +664,54 @@ class EventChannelTests(_EventCase):
         row = RuleMatch.query.filter_by(rule_id=rid).one()
         self.assertIn('Start not confirmed', row.detail)
 
-    def test_a_weak_name_or_a_duplicate_copy_is_never_recorded_from(self):
+    def test_a_weak_name_is_never_recorded_from(self):
         g = self.game()
         self.named(g, self.channel('PFL maybe Gulls'), start=self.kickoff, strength=SPORTS_MATCH_WEAK)
-        loser = self.channel('PFL | 01 copy')
-        loser.is_duplicate_loser = True
-        db.session.commit()
-        self.named(g, loser, start=self.kickoff)
         rid = self.event_rule()
         self.evaluate(rid)
         self.assertEqual(self.recordings(rid), [])
 
     def duplicate_pair(self, kept_name, copy_name):
-        kept, copy_ = self.channel(kept_name), self.channel(copy_name)
-        kept.duplicate_cluster_id = copy_.duplicate_cluster_id = kept.id
-        copy_.is_duplicate_loser = True
+        """Two accounts' rows of one provider channel, the first the row it shows as."""
+        kept = self.channel(kept_name)
+        copy_ = seed.make_channel(seed.make_account(name='Second login'), name=copy_name)
+        seed.one_stream(kept, copy_)
         db.session.commit()
+        self.assertEqual(seed.stream_of(kept), seed.stream_of(copy_))
         return kept, copy_
 
-    def test_a_name_on_a_duplicate_copy_records_from_the_kept_copy_and_says_whose_name_it_read(self):
+    def test_a_name_on_another_accounts_row_records_the_channel_and_says_whose_name_it_read(self):
         """dev/docs/BUGS.md 2026-11-16: 16 of prod's 43 strong name matches were on duplicate copies
-        whose kept copy had no match, so those games had nothing to record from."""
+        whose kept copy had no match, so those games had nothing to record from. A name match is
+        the provider channel's now (dev/changelog/2044), whichever account's row named the game."""
         g = self.game()
         kept, copy_ = self.duplicate_pair('Gulls @ Bears', 'PFL | 01 - Gulls at Bears 8:15pm ET')
         self.named(g, copy_, start=self.kickoff)
         rid = self.event_rule()
         self.evaluate(rid)
         (rec,) = self.recordings(rid)
-        self.assertEqual(rec.channel_id, kept.id)
+        self.assertEqual(rec.provider_channel_id, seed.stream_of(kept))
         row = RuleMatch.query.filter_by(rule_id=rid, recording_id=rec.id).one()
         self.assertIn('Read from the channel name "PFL | 01 - Gulls at Bears 8:15pm ET"', row.detail)
-        self.assertIn('Recorded from "Gulls @ Bears", the copy of that stream ChannelBin keeps', row.detail)
+        self.assertIn('Recorded from "Gulls @ Bears"', row.detail)
         link = db.session.get(RecordingSports, rec.id)
-        self.assertIsNotNone(link, 'linked to its game through the copy that names it')
+        self.assertIsNotNone(link, 'linked to its game through the name that was read')
         self.assertEqual(link.tsdb_event_id, g.tsdb_id)
 
-    def test_a_kept_copy_marked_a_wrong_match_is_not_brought_back_by_its_copys_name(self):
+    def test_a_name_marked_a_wrong_match_names_nothing_on_any_row(self):
         from app.auto_rules_sports import GameIndex
         g = self.game()
         kept, copy_ = self.duplicate_pair('PFL | 01 - Gulls at Bears 8:15pm ET', 'PFL 01 Gulls at Bears')
-        self.named(g, kept, start=self.kickoff)
         self.named(g, copy_, start=self.kickoff)
-        SportsMatch.query.filter_by(channel_id=kept.id).update({'rejected_at': datetime.utcnow()})
+        SportsMatch.query.filter_by(provider_channel_id=seed.stream_of(kept)).update(
+            {'rejected_at': datetime.utcnow()})
         db.session.commit()
         self.assertEqual(GameIndex.load([self.league.id], datetime.utcnow()).named_by.get(g.id, []), [])
 
-    def test_a_kept_copy_that_names_the_game_itself_is_listed_once(self):
+    def test_a_channel_named_by_its_own_row_is_listed_once_with_no_other_name(self):
         g = self.game()
-        kept, copy_ = self.duplicate_pair('PFL | 01 - Gulls at Bears 8:15pm ET', 'PFL 01 Gulls at Bears')
+        kept, _copy = self.duplicate_pair('PFL | 01 - Gulls at Bears 8:15pm ET', 'PFL 01 Gulls at Bears')
         self.named(g, kept, start=self.kickoff)
-        self.named(g, copy_, start=self.kickoff)
         from app.auto_rules_sports import GameIndex
         games = GameIndex.load([self.league.id], datetime.utcnow())
         self.assertEqual([(n.channel_id, n.source_name) for n in games.named_by[g.id]], [(kept.id, '')])

@@ -30,6 +30,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.output_pages import output_items  # noqa: E402
 from tests.support import clips  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
@@ -3243,7 +3244,7 @@ class HandMoveTests(_Relay):
         db.session.add(event)
         a = self._clip_channel('Feed a', clip='a.ts')
         db.session.flush()
-        db.session.add(SportsMatch(event_id=event.id, channel_id=a.id, kind='guide', strength='strong',
+        db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(a), kind='guide', strength='strong',
                                    airing='first', reason='x', program_start_time=event.start_at, title_key='a'))
         db.session.commit()
         with mock.patch('app.scheduler.queue_sports_match') as queued:

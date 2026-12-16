@@ -1266,13 +1266,17 @@ class Recording(db.Model):
     # recording, so ChannelBin records the other start too, in case it is the right one. Written only
     # by app/sports_follow.py, which removes this recording when it is no longer needed.
     sports_cover_for_id = db.Column(db.Integer, index=True)
-    # The channel whose guide listing this recording was made from, beside program_start_time:
-    # for a group recording it is the member the listing came from, not the member it records
-    # from (channel_id), which is how the recorder knows which game a group of local stations is
-    # recording when the stations show different ones (recorder.game_members(),
-    # dev/changelog/1690). Written by the create path and moved by retrack with program_*; NULL
-    # for a recording made without a listing and for every one made before migration 144.
-    source_channel_id = db.Column(db.Integer)
+    # The provider channel whose guide listing this recording was made from, beside
+    # program_start_time: for a group recording it is the member the listing came from, not the
+    # member it records from (channel_id), which is how the recorder knows which game a group of
+    # local stations is recording when the stations show different ones (recorder.game_members(),
+    # dev/changelog/1690). A listing is its provider channel's and that id is never reused, so
+    # this survives every row of the stream (dev/changelog/2044). Written by the create path and
+    # moved by retrack with program_*; NULL for a recording made without a listing and for every
+    # one made before migration 144.
+    source_provider_channel_id = db.Column(db.Integer)
+    # The row it named until migration 183: read by that migration's backfill and nothing else.
+    legacy_source_channel_id = db.Column('source_channel_id', db.Integer)
 
     # ── Describing the recording to something outside this app ────────────────
     # The program's synopsis, genre and content rating, copied off its epg_entries row.
@@ -1930,7 +1934,7 @@ CHANNEL_NEEDING_STATUSES = (REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS, REC_ST
 def detach_channel_references(channel_ids, pip_rows: set = None, going=None) -> int:
     """Unlink the history rows that name a channels.id and outlive the channel: a recording
     whose capture is over, that recording's segments, a group's event, an auto-record rule's
-    ledger row, a Recent plays line and any recording's source listing. The EPG similarity
+    ledger row and a Recent plays line. The EPG similarity
     scan's per-channel rows are deleted, having nothing of their own to keep. Returns how many
     recordings were unlinked.
 
@@ -1982,6 +1986,10 @@ def detach_channel_references(channel_ids, pip_rows: set = None, going=None) -> 
     # (dynamic_categories.forget_channels(), DESIGN-output-feed.md 17.12).
     from .dynamic_categories import forget_channels
     forget_channels(ids, last_rows_of=last_rows_of)
+    # A sports match is of the provider channel too: a game keeps its matches while another
+    # account carries the stream (dev/changelog/2044).
+    from .sports_match import forget_provider_channels as forget_matches
+    forget_matches(last_rows_of)
     from .pip_channels import detach_refs
     touched = detach_refs(PIP_SOURCE_CHANNEL, sorted(last_rows_of))
     if pip_rows is not None:
@@ -1996,14 +2004,6 @@ def detach_channel_references(channel_ids, pip_rows: set = None, going=None) -> 
         Recording.channel_id.in_(ids),
         Recording.status.notin_(CHANNEL_NEEDING_STATUSES),
     ).update({'channel_id': None}, synchronize_session=False)
-    # The listing a recording was made from, whatever the recording's status: it is read only
-    # to ask which game a group recording is of (sports_match.recording_game,
-    # sports_data.recording_matches), and a re-issued id would answer with a stranger's
-    # listing at the same start time. NULL
-    # is "no source", which records from every member as before migration 144
-    # (dev/docs/BUGS.md 2026-11-23).
-    Recording.query.filter(Recording.source_channel_id.in_(ids)).update(
-        {'source_channel_id': None}, synchronize_session=False)
     RecordingSegment.query.filter(
         RecordingSegment.channel_id.in_(ids), RecordingSegment.recording_id.notin_(live),
     ).update({'channel_id': None}, synchronize_session=False)
@@ -5048,26 +5048,35 @@ SPORTS_AIRING_UNKNOWN = 'unknown'
 
 
 class SportsMatch(db.Model):
-    """One guide row, or one channel's name, that the provider's text says is this event
+    """One guide listing, or one channel's name, that the provider's text says is this event
     (app/sports_match.py, DESIGN-sports-data.md 9). What the text claims, not what the stream carries.
 
+    A match is of a provider channel, never of one account's row of it (`provider_channel_id`,
+    DESIGN-provider-lineups.md 3.2, dev/changelog/2044): one game on one stream is one match
+    however many accounts carry it, and a provider channel's id is never reused, so a match
+    outlives any one row and goes only with the last row of its stream
+    (sports_match.forget_provider_channels()). `channel_id` and `channel` are read-only views of
+    the provider channel's lead carrier, for a page that names the channel; a reader that needs the
+    rows carrying a game asks sports_match.on_carriers().
+
     Never anchored on an EPGEntry id, since an import deletes and rewrites listings: a guide match is
-    the event, the channel, the program's start and its title_key; a channel-name match is the event
-    and the channel, since a name changes on every sync. Both are partial unique indexes (migration
-    115). A row the matcher stops finding is marked gone, not deleted; a person's rejection stays
-    until the event is pruned. Deleted with its channel on every path that deletes one."""
+    the event, the provider channel, the program's start and its title_key; a channel-name match is
+    the event and the provider channel, since a name changes on every sync, read from whichever of
+    the stream's rows names the game best. Both are partial unique indexes (migration 183). A row
+    the matcher stops finding is marked gone, not deleted; a person's rejection stays until the
+    event is pruned."""
     __tablename__ = 'sports_matches'
     __table_args__ = (
-        db.Index('uq_sports_matches_guide', 'event_id', 'channel_id', 'program_start_time', 'title_key',
+        db.Index('uq_sports_matches_guide', 'event_id', 'provider_channel_id', 'program_start_time', 'title_key',
                  unique=True, sqlite_where=db.text("kind = 'guide'")),
-        db.Index('uq_sports_matches_channel', 'event_id', 'channel_id',
+        db.Index('uq_sports_matches_channel', 'event_id', 'provider_channel_id',
                  unique=True, sqlite_where=db.text("kind = 'channel_name'")),
-        db.Index('ix_sports_matches_channel', 'channel_id'),
+        db.Index('ix_sports_matches_provider_channel', 'provider_channel_id'),
         db.Index('ix_sports_matches_avoid', 'avoid_id', sqlite_where=db.text('avoid_id IS NOT NULL')),
     )
     id                 = db.Column(db.Integer, primary_key=True)
     event_id           = db.Column(db.Integer, db.ForeignKey('sports_events.id'), nullable=False)
-    channel_id         = db.Column(db.Integer, nullable=False)
+    provider_channel_id = db.Column(db.Integer, nullable=False)
     kind               = db.Column(db.String(16), nullable=False)
     program_start_time = db.Column(db.DateTime)
     program_stop_time  = db.Column(db.DateTime)
@@ -5088,6 +5097,24 @@ class SportsMatch(db.Model):
     # app/channel_avoids.py and by the matcher applying a standing answer
     # (sports_match._apply_answer, dev/changelog/1889).
     avoid_id           = db.Column(db.Integer)
+
+    def __init__(self, **kwargs):
+        # `channel_id` is a read-only view of the provider channel's lead carrier; SQLAlchemy
+        # would accept it here and store nothing.
+        if 'channel_id' in kwargs:
+            raise TypeError('SportsMatch takes provider_channel_id: a match is of a provider '
+                            'channel, not of one account\'s row of it')
+        super().__init__(**kwargs)
+
+
+# The id of the row a match's provider channel shows as: its lead carrier, NULL while no account
+# carries the stream. A read-only SQL expression for a page that names the channel. It is NOT how
+# "which rows carry this game" is asked: that is sports_match.on_carriers(), which compares
+# `provider_channel_id` and is true of every account's row.
+SportsMatch.channel_id = db.column_property(
+    db.select(ProviderChannel.lead_channel_id)
+    .where(ProviderChannel.id == SportsMatch.provider_channel_id)
+    .correlate_except(ProviderChannel).scalar_subquery())
 
 
 class ChannelAvoid(db.Model):

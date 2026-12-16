@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.output_pages import output_items  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import ensure_login
@@ -355,7 +356,7 @@ class PlayTests(_Case):
         self.listing(e, self.channel('Later', score=99.0), start=self.now + timedelta(hours=1))
         self.listing(e, self.channel('Over', score=99.0), start=self.now - timedelta(hours=5), hours=3)
         named = self.channel('LIVE | Gulls @ Bears', score=99.0)
-        db.session.add(SportsMatch(event_id=e.id, channel_id=named.id, kind='channel_name', strength='strong',
+        db.session.add(SportsMatch(event_id=e.id, provider_channel_id=_pc_of(named), kind='channel_name', strength='strong',
                                    airing='first', program_start_time=e.start_at, title_key='x', reason='name'))
         good = self.channel('Unknown airing', score=10.0)
         self.listing(e, good, airing='unknown')
@@ -1511,7 +1512,7 @@ class NameTests(_Case):
 
     def named(self, event, name, start, score=50.0, account=None):
         ch = self.channel(name, score=score, account=account)
-        db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind='channel_name', strength='strong',
+        db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(ch), kind='channel_name', strength='strong',
                                    airing='unknown', program_start_time=start, title_key=name.lower(),
                                    reason=f'{sports_match._NAME_PREFIX}: matched on the league and both teams.'))
         db.session.commit()

@@ -244,6 +244,10 @@ def recompute(cfg=None) -> int:
     from . import epg_sources
     epg_sources.provider_channels_changed(stats.get('merges') or {},
                                           stats.get('removed_ids') or ())
+    # And the sports matches, which are of a provider channel (dev/changelog/2044).
+    if stats.get('merges') or stats.get('removed_ids'):
+        from . import sports_match
+        sports_match.provider_channels_changed(stats.get('merges') or {}, stats.get('removed_ids') or ())
     # And a person's answers about a channel, which every row of it holds a copy of
     # (dev/changelog/2042).
     from . import channel_answers

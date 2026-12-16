@@ -398,12 +398,19 @@ def make_guide_match(event, channel, start=None, hours=3.0, title='PFL Football'
     leaves them. A sports channel's play takes its channel from the Programs search over the
     listings (auto_rules.game_sources(), dev/changelog/1637), so a match with no listing behind it
     is one nothing plays. The listing is made once per channel and start. `fields` override the
-    match's own columns."""
+    match's own columns. One match per provider channel: a row of a stream that already has this
+    match is given that one back, unchanged."""
     start = start or event.start_at
     row = dict(kind='guide', strength='strong', airing='first', title_key=title.lower(), program_title=title,
                reason='Matched on the league and both teams.')
     row.update(fields)
-    match = SportsMatch(event_id=event.id, channel_id=channel.id, program_start_time=start,
+    # A match is its provider channel's: a second row of one stream gets the match there is.
+    have = SportsMatch.query.filter_by(event_id=event.id, provider_channel_id=stream_of(channel), kind=row['kind'])
+    if row['kind'] == 'guide':
+        have = have.filter_by(program_start_time=start, title_key=row['title_key'])
+    if have.first() is not None:
+        return have.first()
+    match = SportsMatch(event_id=event.id, provider_channel_id=stream_of(channel), program_start_time=start,
                         program_stop_time=start + timedelta(hours=hours), **row)
     db.session.add(match)
     if row['kind'] == 'guide' and EPGEntry.query.filter_by(provider_channel_id=stream_of(channel), start_time=start).first() is None:

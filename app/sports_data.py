@@ -1515,19 +1515,20 @@ _STRENGTH_RANK = {SPORTS_MATCH_STRONG: 0, SPORTS_MATCH_WEAK: 1}
 _UNFINISHED_LOOKBACK = timedelta(hours=24)
 
 
-def recording_channel_ids(rec) -> list:
-    """The channels a recording's listing can be on: its own, and every member of its group, since
-    a group's guide row comes from one member and the recording may be on another. Every account's
-    row of each: a listing is its provider channel's, and its guide match is stored on one row of
-    the stream, whichever was its lead when the matcher ran (dev/changelog/2039)."""
-    from .provider_channels import with_other_carriers
-    ids = {rec.channel_id} if rec.channel_id else set()
-    if rec.source_channel_id:
-        ids.add(rec.source_channel_id)
+def recording_provider_channel_ids(rec) -> list:
+    """The provider channels a recording's listing can be of: its own, the one its listing was
+    made from, and every member of its group, since a group's guide row comes from one member
+    and the recording may be on another. A listing and its match are both the provider
+    channel's (dev/changelog/2044). Two queries at most."""
+    ids = {rec.provider_channel_id, rec.source_provider_channel_id}
     if rec.group_id:
-        ids |= {i for (i,) in db.session.query(ChannelGroupMember.channel_id).filter(
-            ChannelGroupMember.group_id == rec.group_id, ChannelGroupMember.channel_id.isnot(None))}
-    return with_other_carriers(ids)
+        ids |= {i for (i,) in db.session.query(ChannelGroupMember.provider_channel_id).filter(
+            ChannelGroupMember.group_id == rec.group_id)}
+    ids.discard(None)
+    if rec.channel_id and rec.provider_channel_id is None:
+        from .provider_channels import of_rows
+        ids |= set(of_rows([rec.channel_id]).values())
+    return sorted(ids)
 
 
 def recording_matches(rec, rejected: bool = False) -> list:
@@ -1536,21 +1537,20 @@ def recording_matches(rec, rejected: bool = False) -> list:
     reword a title after the recording was set up; a channel lists one program at a time."""
     if rec.program_start_time is None:
         return []
-    from .provider_channels import with_other_carriers
-    ids = recording_channel_ids(rec)
+    ids = recording_provider_channel_ids(rec)
     if not ids:
         return []
     q = SportsMatch.query.filter(SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
                                  SportsMatch.program_start_time == rec.program_start_time)
     if not rejected:
         q = q.filter(SportsMatch.rejected_at.is_(None))
-    if rec.source_channel_id is not None and rec.source_channel_id in ids:
+    if rec.source_provider_channel_id is not None:
         # The listing it was made from first: a group of local stations lists one game on some
         # members and another on the rest at the same time (dev/changelog/1690).
-        own = q.filter(SportsMatch.channel_id.in_(with_other_carriers([rec.source_channel_id]))).all()
+        own = q.filter(SportsMatch.provider_channel_id == rec.source_provider_channel_id).all()
         if own:
             return own
-    return q.filter(SportsMatch.channel_id.in_(ids)).all()
+    return q.filter(SportsMatch.provider_channel_id.in_(ids)).all()
 
 
 #: How near a channel-name match's game must start to a recording's program start to be the game
@@ -1560,24 +1560,17 @@ NAME_LINK_WINDOW = timedelta(hours=3)
 
 def recording_name_matches(rec) -> list:
     """For a recording with no guide listing - one an auto-record rule made from an event channel
-    (dev/changelog/1491), or one a person made on it - the strong channel-name matches on its
-    channels whose game starts near its program start. Not rejected. A duplicate copy of one of its
-    channels counts as that channel: a game can be named only by a copy's name and recorded from the
-    kept copy of the stream (dev/changelog/1579)."""
+    (dev/changelog/1491), or one a person made on it - the strong channel-name matches of its
+    channels whose game starts near its program start. Not rejected. A name match is the provider
+    channel's, whichever account's row named the game (dev/changelog/1579, 2044)."""
     if rec.program_start_time is None:
         return []
-    ids = recording_channel_ids(rec)
+    ids = recording_provider_channel_ids(rec)
     if not ids:
         return []
-    from .database import Channel
-    clusters = [c for (c,) in db.session.query(Channel.duplicate_cluster_id).filter(
-        Channel.id.in_(ids), Channel.duplicate_cluster_id.isnot(None)).distinct()]
-    if clusters:
-        ids = sorted(set(ids) | {i for (i,) in db.session.query(Channel.id).filter(
-            Channel.duplicate_cluster_id.in_(clusters))})
     rows = db.session.query(SportsMatch, SportsEvent.start_at).join(
         SportsEvent, SportsEvent.id == SportsMatch.event_id).filter(
-        SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME, SportsMatch.channel_id.in_(ids),
+        SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME, SportsMatch.provider_channel_id.in_(ids),
         SportsMatch.strength == SPORTS_MATCH_STRONG, SportsMatch.rejected_at.is_(None)).all()
     out = []
     for m, event_start in rows:

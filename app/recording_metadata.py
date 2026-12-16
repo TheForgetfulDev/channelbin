@@ -55,12 +55,12 @@ def _candidate_provider_channel_ids(rec):
     and reading it is not re-deriving guide scope.
     """
     from .provider_channels import of_rows
-    rows = of_rows([rec.channel_id, rec.source_channel_id])
+    rows = of_rows([rec.channel_id])
     # The serving channel first, then the one this was scheduled against, then the stream
     # the recording is of (its rows may be gone), so a program carried identically by
     # several members resolves the same way on every run.
     head = list(dict.fromkeys(p for p in (rows.get(rec.channel_id),
-                                          rows.get(rec.source_channel_id),
+                                          rec.source_provider_channel_id,
                                           rec.provider_channel_id) if p is not None))
     if rec.group_id is not None and rec.group is not None:
         ids = [m.provider_channel_id for m in rec.group.memberships

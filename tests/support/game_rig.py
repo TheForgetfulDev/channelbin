@@ -13,6 +13,7 @@ from app import db, recorder
 from app import connection_limits as connlim
 from app.database import (GROUP_FAILOVER, REC_STATUS_IN_PROGRESS, Recording, RecordingEvent,
                           SportsEvent, SportsFollow, SportsLeague)
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app
 from tests.support.seed import make_account, make_channel, make_guide_match, make_recording
 
@@ -67,7 +68,7 @@ class GameCase(unittest.TestCase):
                              stop_time=self.now + timedelta(hours=2, minutes=40),
                              program_start_time=self.lead_start,
                              program_stop_time=self.lead_start + timedelta(hours=1),
-                             program_title=TITLE, source_channel_id=channel.id)
+                             program_title=TITLE, source_provider_channel_id=_pc_of(channel))
         db.session.commit()
         recorder._active[rec.id] = recorder.RecordingState(current_segment_num=1)
         self.addCleanup(recorder._active.pop, rec.id, None)

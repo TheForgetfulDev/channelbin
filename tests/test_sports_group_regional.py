@@ -23,6 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_epg_entry, make_group,  # noqa: E402
                                 make_guide_match, make_recording)
@@ -167,7 +168,7 @@ class GroupRecordingTests(_Regional):
         rec = make_recording(status=status, name='game', group_id=group.id, channel_id=channel_id,
                              start_time=self.now - timedelta(seconds=30), stop_time=self.now + timedelta(hours=3),
                              program_start_time=self.start, program_stop_time=self.start + timedelta(hours=3),
-                             program_title=TITLE, source_channel_id=source.id if source else None)
+                             program_title=TITLE, source_provider_channel_id=_pc_of(source) if source else None)
         db.session.commit()
         return rec.id
 
@@ -263,7 +264,7 @@ class GroupRecordingTests(_Regional):
                 load_config(), name='game', url='http://example.test/live/1', start_utc=self.now + timedelta(hours=1),
                 stop_utc=self.now + timedelta(hours=4), channel_id=elsewhere.id, group_id=group.id, profile_id=None,
                 entry=entry)
-        self.assertEqual(rec.source_channel_id, here.id)
+        self.assertEqual(rec.source_provider_channel_id, _pc_of(here))
 
 
 class ScheduledStampTests(_Regional):
@@ -344,7 +345,7 @@ class ScheduledStampTests(_Regional):
         rec = make_recording(status=REC_STATUS_SCHEDULED, name='game', group_id=group.id,
                              channel_id=elsewhere.id, start_time=self.now + timedelta(hours=1),
                              stop_time=self.now + timedelta(hours=4), program_start_time=self.start,
-                             program_title=TITLE, source_channel_id=here.id)
+                             program_title=TITLE, source_provider_channel_id=_pc_of(here))
         db.session.commit()
         resolved, _reason = rec_routes._resolve_group_member(
             group, rec.channel_id, rec.start_time, rec.stop_time, 3, exclude_recording_id=rec.id,

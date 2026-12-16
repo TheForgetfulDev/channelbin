@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import app.config as config_mod  # noqa: E402
 import app.channel_search_rows as rows_mod  # noqa: E402
 import app.scheduler as scheduler_mod  # noqa: E402
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import ensure_login
 from tests.support.iocount import IOCounter, all_engines  # noqa: E402
@@ -604,7 +605,7 @@ def _seed_sports_feed(n):
                             start_at=start, local_date=start.date(), feed_number=i + 1, **opened)
         db.session.add(event)
         db.session.flush()
-        matches += [dict(event_id=event.id, channel_id=ch.id, kind='guide', strength='strong',
+        matches += [dict(event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide', strength='strong',
                          airing='first', program_start_time=start,
                          program_stop_time=start + timedelta(hours=3), title_key='game',
                          reason='seeded') for ch in channels]
@@ -894,12 +895,12 @@ def _seed_sports_leagues(n):
         db.session.flush()
         if i % 5 == 0:
             for slot in slots:
-                db.session.add(SportsMatch(event_id=event.id, channel_id=slot.id, kind='channel_name',
+                db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(slot), kind='channel_name',
                                            program_start_time=start, title_key=slot.name.lower(), episode_key='',
                                            program_title=slot.name, strength='strong', airing='unknown', reason='Read.'))
         else:
             for ch in channels:
-                db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind='guide', program_start_time=start,
+                db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide', program_start_time=start,
                                            program_stop_time=start + timedelta(hours=3), title_key='game',
                                            program_title='Game', strength='strong', airing='first', reason='Matched.'))
         if i % 3 == 0:
@@ -999,12 +1000,12 @@ def _seed_sports_league_page(n):
                                            linked_at=now, updated_at=now))
     for i, event in enumerate(events):
         for ch in channels if i % 3 else ():
-            db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind='guide',
+            db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide',
                                        program_start_time=event.start_at, program_stop_time=event.start_at + timedelta(hours=3),
                                        title_key='scaling league', program_title='Scaling league', strength='strong',
                                        airing='first', reason='Matched.'))
         for slot in slots:
-            db.session.add(SportsMatch(event_id=event.id, channel_id=slot.id, kind='channel_name',
+            db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(slot), kind='channel_name',
                                        program_start_time=event.start_at, title_key=slot.name.lower(), episode_key='',
                                        program_title=slot.name, strength='strong', airing='unknown', reason='Read.'))
     # Every channel carrying a game has a health check and a score, so each row's summary of its
@@ -1130,11 +1131,11 @@ def _seed_sports_rule(n):
         chans = [seed.make_channel(acc, name=f'Sports channel {i} {k}') for k in range(3)]
         title = f'Pretend Ball: Visitors {i} at Gulls'
         for ch in chans[:2]:
-            db.session.add(SportsMatch(event_id=event.id, channel_id=ch.id, kind='guide',
+            db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide',
                                        program_start_time=start, program_stop_time=start + timedelta(hours=3),
                                        title_key=title.lower(), episode_key='', program_title=title,
                                        strength='strong', airing='first', reason='Both teams by name.'))
-        db.session.add(SportsMatch(event_id=event.id, channel_id=chans[2].id, kind='channel_name',
+        db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(chans[2]), kind='channel_name',
                                    title_key=f'event {i}', strength='strong', airing='unknown',
                                    reason="Read from the channel's name."))
         rec = seed.make_recording(status=REC_STATUS_SCHEDULED, name=f'sports_{i}', rule_id=rule.id,

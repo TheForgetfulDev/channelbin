@@ -13,7 +13,7 @@ from .. import db
 from ..database import (
     Account, Channel, ChannelGroup, ChannelGroupMember, EPGEntry, Recording,
     ChannelTest, ChannelEvent, ChannelHealthExclusion, OnDemandTestJob, Tag,
-    RecordingProfile, HealthCheckProfile, SportsMatch, detach_channel_references,
+    RecordingProfile, HealthCheckProfile, detach_channel_references,
     
     CHANNEL_NEEDING_STATUSES, REC_STATUS_SCHEDULED,
 )
@@ -1863,10 +1863,7 @@ def _delete_channel_rows(ids, pip_rows) -> int:
     forget_provider_channels(provider_channels.losing_last_carrier(ids))
     for model in (ChannelTest, ChannelEvent,
                   # A query-level delete skips Channel.health_exclusions' ORM cascade.
-                  ChannelHealthExclusion,
-                  # Channel ids are re-issued, so a match left behind would be inherited by the
-                  # next channel to get this id (DESIGN-sports-data.md 9, dev/changelog/1889).
-                  SportsMatch):
+                  ChannelHealthExclusion):
         db.session.query(model).filter(model.channel_id.in_(ids)).delete(
             synchronize_session=False)
     db.session.query(Channel).filter(Channel.id.in_(ids)).delete(synchronize_session=False)

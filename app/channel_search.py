@@ -71,7 +71,6 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import (Integer, String, and_, case, cast, func, literal, literal_column, not_, or_,
                         select, type_coerce, union)
-from sqlalchemy.orm import aliased
 
 from . import db, health_bands
 from .channel_groups import guide_scope_channel_ids, guide_scope_group_member_ids
@@ -2463,12 +2462,9 @@ def _event_predicate(value: str):
     tsdb = _optional_int(value)
     if tsdb is None:
         return db.false()
-    # A match names the channel ROW it was matched on; its listing is that row's provider
-    # channel's (dev/changelog/2039).
-    matched_on = aliased(Channel)
-    keys = (select(matched_on.provider_channel_id, SportsMatch.program_start_time)
+    # A match and its listing are both the provider channel's (dev/changelog/2044).
+    keys = (select(SportsMatch.provider_channel_id, SportsMatch.program_start_time)
             .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
-            .join(matched_on, matched_on.id == SportsMatch.channel_id)
             .where(SportsEvent.tsdb_id == tsdb, SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
                    SportsMatch.rejected_at.is_(None), SportsMatch.gone_since.is_(None)))
     return tuple_(EPGEntry.provider_channel_id, EPGEntry.start_time).in_(keys)

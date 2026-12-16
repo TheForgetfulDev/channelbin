@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry  # noqa: E402
 
@@ -53,7 +54,7 @@ def seed_league(tsdb_id=9001, terms=('Pretend Football League', 'PFL'), trust=(0
 
 
 def add_match(event, channel, start, title='PFL Football', sub='Harborview Gulls at Ironvale Bears', airing='first', **kw):
-    m = SportsMatch(event_id=event.id, channel_id=channel.id, kind='guide', program_start_time=start,
+    m = SportsMatch(event_id=event.id, provider_channel_id=_pc_of(channel), kind='guide', program_start_time=start,
                     program_stop_time=start + timedelta(hours=3), title_key=title.lower(), program_title=title,
                     program_sub_title=sub, strength='strong', airing=airing, reason='Matched on the league named in the listing.',
                     **kw)
@@ -63,7 +64,7 @@ def add_match(event, channel, start, title='PFL Football', sub='Harborview Gulls
 
 def add_name(event, channel, airing='first', strength='strong', **kw):
     """A channel-name match as the matcher stores one (dev/changelog/1467): the channel's name as the text."""
-    m = SportsMatch(event_id=event.id, channel_id=channel.id, kind='channel_name', program_start_time=event.start_at,
+    m = SportsMatch(event_id=event.id, provider_channel_id=_pc_of(channel), kind='channel_name', program_start_time=event.start_at,
                     title_key=channel.name.lower(), episode_key='', program_title=channel.name, strength=strength,
                     airing=airing, reason=f"{sports_match._NAME_PREFIX}: matched on the league and both teams in it.",
                     **kw)

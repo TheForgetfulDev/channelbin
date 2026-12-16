@@ -667,8 +667,10 @@ class DuplicateCopyNameTests(_GuideCase):
         # The slot's clock has no time zone, so the start to stand behind is TheSportsDB's.
         league.trust_sample, league.trust_agreed = 30, 30
         db.session.commit()
-        named = {x.channel_id for x in SportsMatch.query.filter_by(event_id=event.id, kind=SPORTS_MATCH_KIND_CHANNEL_NAME)}
-        self.assertEqual(named, {copy_.id}, 'only the copy whose name names the game is read by it')
+        (match,) = SportsMatch.query.filter_by(event_id=event.id, kind=SPORTS_MATCH_KIND_CHANNEL_NAME)
+        self.assertEqual(match.provider_channel_id, pc(kept), 'one name match, the provider channel\'s')
+        self.assertEqual(match.program_title, copy_.name, 'read from the one row whose name names the game')
+        self.assertIn(f'Read from "{copy_.name}"', match.reason)
         games = GameIndex.load([league.id], datetime.utcnow())
         (one,) = games.named_by.get(event.id, [])
         self.assertEqual((one.channel_id, one.source_name), (kept.id, copy_.name))
