@@ -176,8 +176,10 @@ class AssignTests(_Base):
         self.assertNotIn('INSERT', joined)
         self.assertNotIn('channels.stream_url,', joined)
         # The eighth asks which streams an enabled lineup names that have no channel
-        # (_name_lineup_streams(), dev/changelog/2046).
-        self.assertLessEqual(len(counter.statements), 8, joined)
+        # (_name_lineup_streams(), dev/changelog/2046). Two more keep every row's copy of
+        # `carried` in step (_copy_carried_to_rows(), dev/changelog/2047), each starting
+        # from the few channels or rows that are not carried.
+        self.assertLessEqual(len(counter.statements), 10, joined)
 
     def test_the_quick_form_and_the_form_that_assumes_nothing_agree(self):
         """recompute() hands assign() the rows whose fold columns moved; settling every row

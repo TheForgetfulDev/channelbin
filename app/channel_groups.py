@@ -924,7 +924,8 @@ def recording_rows(memberships) -> dict:
     """{membership: the row a recording of it starts from}, for the recording-enabled
     members, in membership order: the member's lead carrier, or, when the person turned
     that carrier's account off for this channel (set_account_off()), its best other
-    carrier. A member with no usable carrier is left out. The other accounts' rows of each
+    carrier. A member with no usable carrier, or one none of the subscriptions lists right
+    now, is left out. The other accounts' rows of each
     are brought where a member is CHOSEN (stream_candidates()).
 
     No query unless a member's lead carrier is on an account turned off for it."""
@@ -934,7 +935,9 @@ def recording_rows(memberships) -> dict:
     from .duplicate_streams import effective_health
     out, off_lead = {}, []
     for m in memberships:
-        if not m.recording_enabled or m.channel is None:
+        # Nothing opens a channel none of the subscriptions lists (Channel.stream_carried,
+        # DESIGN-provider-lineups.md 4.2): the member is kept and is not a row to start on.
+        if not m.recording_enabled or m.channel is None or m.channel.stream_carried is False:
             continue
         out[m] = m.channel
         offs = getattr(m, 'off_account_ids', None)

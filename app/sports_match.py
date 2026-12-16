@@ -1292,17 +1292,19 @@ _OTHER_ROW = "'s name for this channel."
 
 @dataclass
 class NamedChannel:
-    """One channel row read by its name. `channel_id` is the row; `stream` is the provider
-    channel it is of, which a name match stores, `lead` whether it is the row that channel shows
-    as, and `account` its account's name, for a match read from another row's name."""
+    """One name a channel has, read for a game. `channel_id` is the row the match stands on;
+    `stream` is the provider channel it is of, which a name match stores; `shown` is whether
+    this name is the one the channel is listed under (its lead row's own, or the name a lineup
+    gave it), and `source` says whose name it is when it is not: an account's name, or "the
+    lineup X"."""
     channel_id: int
     category: str | None
     name: str
     text: str
     read: event_names.ReadName
     stream: int | None = None
-    lead: bool = True
-    account: str = ''
+    shown: bool = True
+    source: str = ''
 
     @property
     def voter(self) -> int:
@@ -1343,9 +1345,36 @@ def _candidate_names(lt: LeagueText, now: datetime) -> list:
     accounts = {r[1] for r in rows}
     latest = dict(db.session.query(Channel.account_id, db.func.max(Channel.last_seen_at))
                   .filter(Channel.account_id.in_(accounts)).group_by(Channel.account_id).all()) if accounts else {}
-    return [NamedChannel(cid, cat, name, normalize(name), event_names.read(name, now), pc, cid == lead, account or '')
-            for cid, account_id, cat, name, seen, pc, lead, account in rows
-            if seen is None or latest.get(account_id) is None or seen >= latest[account_id]]
+    out = [NamedChannel(cid, cat, name, normalize(name), event_names.read(name, now), pc, cid == lead, account or '')
+           for cid, account_id, cat, name, seen, pc, lead, account in rows
+           if seen is None or latest.get(account_id) is None or seen >= latest[account_id]]
+    return out + _lineup_names(lt, now)
+
+
+def _lineup_names(lt: LeagueText, now: datetime) -> list:
+    """The same candidates read from what the lineups call a channel (DESIGN-provider-lineups.md
+    5.2: sports matching reads every name a channel has): each listing of an enabled lineup that
+    is not hidden, on a channel with a visible row to stand on. A curated list is where an event
+    channel's name is kept current, so it names games the accounts' own names do not. The row
+    is the channel's lead; a name that is not the one the channel is shown under says which
+    lineup it was read from. One query, none of it per channel."""
+    from . import provider_lineups
+    from .database import ProviderLineup, ProviderLineupEntry
+    entry = ProviderLineupEntry
+    conds = [entry.name.ilike(f'%{needle}%') for needle in sorted(set(lt.needles) | lt.sport_words())]
+    if lt.categories:
+        conds.append(entry.category.in_(list(lt.categories)))
+    if not conds:
+        return []
+    rows = db.session.execute(
+        provider_lineups.listings(Channel.id, entry.category, entry.name, ProviderChannel.id,
+                                  ProviderChannel.name, ProviderLineup.name)
+        .join(ProviderChannel, ProviderChannel.id == entry.provider_channel_id)
+        .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
+        .where(or_(*conds), _offered())).all()
+    return [NamedChannel(cid, cat, name, normalize(name), event_names.read(name, now), pc,
+                         name == shown, f'the lineup {lineup}')
+            for cid, cat, name, pc, shown, lineup in rows]
 
 
 def _one_per_stream(named: dict) -> dict:
@@ -1356,12 +1385,12 @@ def _one_per_stream(named: dict) -> dict:
     out = {}
     for event_id, items in named.items():
         best = {}
-        for f in sorted(items, key=lambda f: (f.strength != SPORTS_MATCH_STRONG, not f.channel.lead,
+        for f in sorted(items, key=lambda f: (f.strength != SPORTS_MATCH_STRONG, not f.channel.shown,
                                               f.channel.channel_id)):
             best.setdefault(f.channel.voter, f)
         for f in best.values():
-            if not f.channel.lead and f.channel.account and not f.reason.endswith(_OTHER_ROW):
-                f.reason = f'{f.reason} Read from "{f.channel.name}", {f.channel.account}{_OTHER_ROW}'
+            if not f.channel.shown and f.channel.source and not f.reason.endswith(_OTHER_ROW):
+                f.reason = f'{f.reason} Read from "{f.channel.name}", {f.channel.source}{_OTHER_ROW}'
         out[event_id] = list(best.values())
     return out
 
@@ -2254,12 +2283,16 @@ def on_lead(query):
 
 def on_carriers(query, kept_off: bool = False):
     """`query` over SportsMatch joined to Channel as EVERY account's row of the stream each match
-    is of: for a reader that needs the rows a game can be taken from. A row a one-copy answer
-    keeps off the game is left out (channel_avoids.one_copy_answer()); with `kept_off` those
+    is of: for a reader that needs the rows a game can be taken from. A row of a stream that
+    is on none of the subscriptions is left out, and so is a row a one-copy answer keeps off
+    the game (channel_avoids.one_copy_answer()); with `kept_off` those
     rows stay, for a caller that lists them itself. The one way a match becomes channel rows.
     Where a recording or a play of the game picks its carrier, the same answer is read as
     channel_avoids.kept_off_rows() (dev/changelog/2045)."""
     query = query.join(Channel, Channel.provider_channel_id == SportsMatch.provider_channel_id)
+    # A stream none of the subscriptions lists is never opened, so no row of it is one a
+    # game can be taken from (DESIGN-provider-lineups.md 4.2, dev/changelog/2047).
+    query = query.filter(Channel.stream_carried.is_(True))
     return query if kept_off else query.filter(channel_avoids.one_copy_answer().is_(None))
 
 

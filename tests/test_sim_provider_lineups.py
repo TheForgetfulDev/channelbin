@@ -179,6 +179,56 @@ class CuratedPlaylistTests(unittest.TestCase):
         back = ProviderLineupEvent.query.filter_by(kind=pl.EVENT_CAME_BACK).one()
         self.assertIn(f'{len(left):,} channel', back.detail)
 
+    def test_a_search_reads_the_lineup_and_a_stream_that_leaves_drops_out(self):
+        """What a person sees (dev/changelog/2047): before the refresh a search lists every
+        stream the subscription has; after it, the streams the playlist lists under the
+        playlist's names, the rest behind "Show streams outside the lineups"; and a stream
+        the subscription stops listing leaves the search while it is not carried."""
+        from app.channel_search import SearchContext, SearchState, search
+        from app.channel_search_rows import build_rows
+        everything = frozenset({'shownoepg', 'showuntested', 'showmembers'})
+
+        def found(*more):
+            state = SearchState(standing=everything | set(more), page_size=500)
+            ctx = SearchContext.build()
+            return build_rows(search(state, ctx), state, ctx)
+
+        before = found()
+        self.refresh()
+        after = found()
+        # A stream whose own row a hide rule hides (a divider) stays hidden, whatever the
+        # playlist calls it.
+        visible = {pc for (pc,) in db.session.query(Channel.provider_channel_id)
+                   .filter(Channel.hidden.is_(False))}
+        named = {pc.id: pc.name for pc in ProviderChannel.query.filter(
+            ProviderChannel.named_by_lineup_id == self.lineup_id, ProviderChannel.carried)
+            if pc.id in visible}
+        self.assertTrue(named)
+        self.assertLess(len(after), len(before), 'the playlist lists every stream of the panel')
+        self.assertEqual(sorted(r['name'] for r in after), sorted(named.values()))
+        self.assertTrue(all(r['stream']['in_lineup'] for r in after))
+        with_outside = found('showoutside')
+        self.assertEqual(len(with_outside), len(before))
+        self.assertEqual(sum(1 for r in with_outside if r['stream']['in_lineup'] is False),
+                         len(before) - len(after))
+
+        self.sim.inject('lineup_change', 'harbor-tv', drop=0.3)
+        still = {str(r.channel.stream_id) for r in self.sim.view('harbor-tv').rows}
+        left = {e.stream_key for e in self.entries() if e.carried and e.stream_key not in still}
+        self.assertTrue(left, 'the fault dropped nothing the playlist lists')
+        self.sync()
+        self.assertEqual(len(found()), len(after), 'one missed sync took a channel off the list')
+        for row in Channel.query.filter(Channel.provider_stream_id.in_(left)):
+            row.last_seen_at = row.last_seen_at - timedelta(days=30)
+        duplicate_streams.recompute()
+        db.session.commit()
+        db.session.expire_all()
+        gone = {pc.id for pc in ProviderChannel.query.filter(
+            ProviderChannel.stream_key.in_(left), ProviderChannel.carried.is_(False))}
+        self.assertEqual(len(found()), len(after) - len(gone))
+        marked = [r for r in found('showuncarried') if not r['stream']['carried']]
+        self.assertEqual(len(marked), len(gone))
+
 
 if __name__ == '__main__':
     unittest.main()

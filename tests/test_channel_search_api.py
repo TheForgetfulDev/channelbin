@@ -793,8 +793,11 @@ class CatalogTests(_ApiTestCase):
         self.assertEqual([f['key'] for f in payload['fields']], [f.key for f in FIELDS])
         self.assertEqual([d['key'] for d in payload['dimensions']],
                          [d.key for d in DIMENSIONS])
+        # Less the two a provider's lineups bring, which are offered only once a lineup
+        # holds lines (dev/changelog/2047, tests/test_lineup_readers.py).
         self.assertEqual([s['key'] for s in payload['standing_options']],
-                         [s.key for s in STANDING_OPTIONS])
+                         [s.key for s in STANDING_OPTIONS
+                          if s.key not in ('showoutside', 'showuncarried')])
         self.assertEqual(payload['sorts'], sorted(SORTS))
         self.assertEqual(payload['default_fields'], list(DEFAULT_FIELDS))
 

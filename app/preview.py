@@ -506,6 +506,12 @@ def _launch(channel_id: int, purpose: str, reencode: bool = False) -> PreviewSes
     channel = db.session.get(Channel, channel_id)
     if channel is None:
         raise PreviewRefused('Channel not found', 404)
+    if channel.stream_carried is False:
+        # Nothing opens a channel none of the subscriptions lists
+        # (DESIGN-provider-lineups.md 4.2); a screenshot is a preview and is refused too.
+        from .provider_channels import NOT_CARRIED_WORDS
+        raise PreviewRefused(f'Not opened: {NOT_CARRIED_WORDS}. It can be played again as '
+                             f'soon as a sync lists it.', 409)
     account = channel.account
     device = ''
     if reencode:

@@ -728,7 +728,9 @@ class FloatingFormatRenderingTests(unittest.TestCase):
         self.assertIn("pill: 'different format'", warn)
         self.assertIn('note: true', warn)
         # The loud pill stays a b-warn badge and the quiet one never becomes one.
-        self.assertEqual(warn.count("cls: 'b-warn'"), 3)
+        # Three of the format and monitoring pills, one for a channel no subscription lists
+        # (dev/changelog/2047).
+        self.assertEqual(warn.count("cls: 'b-warn'"), 4)
 
     def test_the_quiet_pill_renders_as_a_note_not_a_badge(self):
         js = _read('static/js/group-detail.js')

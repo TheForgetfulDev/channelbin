@@ -1186,7 +1186,9 @@ class StandingOptionTests(_EngineTestCase):
         self.assertEqual(
             {s.key for s in STANDING_OPTIONS if standing_applied(DEFAULT_STANDING, s.key)
              and not s.grain},
-            {'showhidden', 'shownotnorm'})
+            # The last two are the lineups' (dev/changelog/2047): applied by default like
+            # the first two, and taking nothing out until an owner has an enabled lineup.
+            {'showhidden', 'shownotnorm', 'showoutside', 'showuncarried'})
         self.assertEqual(DEFAULT_STANDING,
                          frozenset({'shownoepg', 'showuntested', 'showmembers'}))
 

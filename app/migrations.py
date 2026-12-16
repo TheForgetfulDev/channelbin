@@ -6190,6 +6190,43 @@ def _m184_provider_lineups(conn, cur):
     conn.commit()
 
 
+def _m185_channel_list_copies(conn, cur):
+    """channels.lineup_place and channels.stream_carried: a copy, on every account's row, of
+    what the placement says of its provider channel and of that channel's `carried` (DESIGN-provider-lineups.md 5.3, 4.2,
+    dev/changelog/2047), so a search leaves a row out on either without reading
+    provider_channels per row.
+
+    Both copies are derived from provider_channels in the two statements below, which change
+    only a row whose copy is wrong, so the step is re-runnable from the top and needs no
+    obligation of its own. Their writers afterward are provider_lineups.place() and
+    provider_channels._write_facts()."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(channels)').fetchall()}
+    if not have:
+        return
+    for name, ddl in (('lineup_place', 'INTEGER NOT NULL DEFAULT 0'),
+                      ('stream_carried', 'BOOLEAN NOT NULL DEFAULT 1')):
+        if name not in have:
+            cur.execute(f'ALTER TABLE channels ADD COLUMN {name} {ddl}')
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_channels_lineup_place '
+                'ON channels (id) WHERE lineup_place != 0')
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_channels_stream_not_carried '
+                'ON channels (id) WHERE stream_carried = 0')
+    pc_cols = {r[1] for r in cur.execute('PRAGMA table_info(provider_channels)').fetchall()}
+    if 'provider_channel_id' in have and 'carried' in pc_cols:
+        cur.execute('UPDATE channels SET stream_carried = 0 WHERE stream_carried = 1 AND '
+                    'provider_channel_id IN (SELECT id FROM provider_channels WHERE carried = 0)')
+        if 'listed' in pc_cols:
+            # 1 and 2 are LINEUP_PLACE_NAMED and LINEUP_PLACE_HIDDEN as they were at this
+            # version; the placement rewrites any copy that is wrong at its next run.
+            cur.execute('UPDATE channels SET lineup_place = 1 WHERE lineup_place != 1 AND '
+                        'provider_channel_id IN (SELECT id FROM provider_channels '
+                        'WHERE listed AND named_by_lineup_id IS NOT NULL)')
+            cur.execute('UPDATE channels SET lineup_place = 2 WHERE lineup_place != 2 AND '
+                        'provider_channel_id IN (SELECT id FROM provider_channels '
+                        'WHERE listed AND named_by_lineup_id IS NULL)')
+    conn.commit()
+
+
 SCHEMA_MIGRATIONS = [
     (1,'baseline: pre-versioning additive migrations + backfills', _m001_baseline),
     (2, 'recordings: program_title/program_sub_title snapshot columns + backfill', _m002_program_title),
@@ -6561,6 +6598,8 @@ SCHEMA_MIGRATIONS = [
     (184, 'provider_lineups, their entries, the listing order and what the placement writes '
           'on provider_channels: a curated channel list owned by a provider',
      _m184_provider_lineups),
+    (185, 'channels.lineup_place + stream_carried: each row holds a copy of what a list '
+          'leaves it out on', _m185_channel_list_copies),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

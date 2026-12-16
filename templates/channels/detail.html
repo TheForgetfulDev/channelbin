@@ -207,12 +207,21 @@ tr.cd-inherited td { background: var(--bg2); }
            onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
       {% endif %}
       <div class="ch-logo-lg-fallback" {% if logo_url %}style="display:none"{% endif %}>
-        {{ channel.name[0] | upper }}
+        {{ (carriers.lineup.name if carriers.lineup else channel.name)[0] | upper }}
       </div>
       <div class="acct-bar" style="background: {{ channel.account.color }}"></div>
       <div>
-        <h1 class="cd-name">{{ channel.name }}</h1>
+        {# A channel a lineup names is shown under that name everywhere; this account's own
+           name for it is said beside it (DESIGN-provider-lineups.md 7.1). #}
+        <h1 class="cd-name">{{ carriers.lineup.name if carriers.lineup else channel.name }}</h1>
         <div class="cd-meta">
+          {% if carriers.lineup %}
+          <span class="badge b-neutral tip-plain"
+                data-tip="Named by a lineup.&#10;The lineup &quot;{{ carriers.lineup.lineup }}&quot; lists this channel as &quot;{{ carriers.lineup.name }}&quot;{% for item in carriers.lineup.listings if item.category %}{% if loop.first %}, in:&#10;{% endif %}{{ item.category }}{% if item.name != carriers.lineup.name %} (as &quot;{{ item.name }}&quot;){% endif %}&#10;{% endfor %}&#10;{{ channel.account.name }} calls it &quot;{{ channel.name }}&quot;.">Lineup: {{ carriers.lineup.lineup }}</span>
+          {% elif carriers.in_lineup is sameas false %}
+          <span class="badge b-neutral tip-plain"
+                data-tip="Not in a lineup.&#10;None of this provider's lineups lists this stream. It plays and records like any other. Searches and pickers leave it out unless they show streams outside the lineups.">Not in a lineup</span>
+          {% endif %}
           {# The owning account is a link, not text - same macro and same cross-entity
              pattern the recording detail header uses (dev/changelog/1046). Unguarded on
              purpose: account_id is NOT NULL and deleting an account cascades its channels
@@ -243,14 +252,14 @@ tr.cd-inherited td { background: var(--bg2); }
              by none (dev/changelog/2030). #}
           {% if not carriers.carried %}
           <span class="badge b-warn tip-plain"
-                data-tip="No subscription lists it.&#10;None of your accounts' last syncs listed this stream. The stored address may still play, and a test says whether it does. It is back by itself when a sync lists it.">No subscription lists it</span>
+                data-tip="Not on any of your subscriptions.&#10;None of your IPTV subscriptions lists this stream right now, so nothing opens it: a recording waits, and a health check, a preview or an IPTV output play is skipped and says so. It works again by itself when a sync lists it.">Not on any of your subscriptions</span>
           {% elif carriers.total > 1 %}
           <a class="badge b-neutral tip-plain" href="#cd-carriers"
              data-tip="One stream, {{ carriers.total }} ways to reach it.&#10;{{ carriers.accounts }} of your accounts list{{ 's' if carriers.accounts == 1 else '' }} this stream. See Subscriptions that carry it.">On {{ carriers.accounts }} account{{ '' if carriers.accounts == 1 else 's' }}</a>
           {% endif %}
           {% if lifecycle_state == 'missing' %}
           <span class="badge b-warn tip-plain"
-                data-tip="Missing from the feed.&#10;{{ channel.account.name }} stopped listing this channel on {{ lifecycle_since | local_date }}. The stored URL may still play, but the provider no longer advertises it.">Missing since {{ lifecycle_since | local_date }}</span>
+                data-tip="Missing from the feed.&#10;{{ channel.account.name }} stopped listing this channel on {{ lifecycle_since | local_date }}. {% if channel.stream_carried %}Another of your IPTV subscriptions still lists the stream, so it is opened there.{% else %}Nothing opens it until a sync lists it again.{% endif %}">Missing since {{ lifecycle_since | local_date }}</span>
           {% endif %}
           {% if lifecycle_state == 'new' %}
           <span class="badge b-auto tip-plain"
@@ -323,7 +332,7 @@ tr.cd-inherited td { background: var(--bg2); }
   <span class="gd-ab-msg">
     {{ channel.account.name }} stopped listing this channel on {{ lifecycle_since | local_date }}.
     {% if offer and offer.matches %}The same stream is listed again - see Replacement available below.
-    {% else %}The stored URL may still play, but it will not come back on its own.{% endif %}
+    {% elif channel.stream_carried %}Another of your IPTV subscriptions still lists the stream, so it is opened there.{% else %}Nothing opens it until a sync lists it again.{% endif %}
   </span>
   {% elif offer is not none %}
   <span class="badge b-warn">Not in last sync</span>
@@ -1178,7 +1187,7 @@ tr.cd-inherited td { background: var(--bg2); }
     <div class="card-body">
       <p class="card-note">
         {% if not carriers.carried %}
-        None of your accounts' last syncs listed this stream. The stored address may still play, and a test says whether it does. Everything you set up on it is kept, and it is back by itself when a sync lists it.
+        None of your IPTV subscriptions lists this stream right now, so nothing opens it: a recording of it waits, and a health check, a preview or an IPTV output play is skipped and says so. Everything you set up on it is kept, and it works again by itself when a sync lists it.
         {% elif carriers.total == 1 %}
         One of your accounts lists this stream. If another account on the same provider lists it too, it joins this channel.
         {% elif carriers.key and carriers.key.kind == 'provider' %}

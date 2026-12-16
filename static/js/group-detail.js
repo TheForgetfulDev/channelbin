@@ -920,8 +920,23 @@
   // A member with Recording OFF carries no pill at all: the switch one column over says
   // exactly that, and no format warning applies to a member that is not going to record.
   function rowWarnings(r) {
-    if (!G.hasChannel || !r.recording_enabled) return [];
     const out = [];
+    // What a provider's lineups say of the channel. Said whatever the switches are: a
+    // channel no subscription lists is kept in the group and cannot be used by anything.
+    if (r.not_carried) {
+      out.push({ cls: 'b-warn', pill: 'Not on any of your subscriptions',
+        title: 'Not on any of your subscriptions.',
+        detail: 'None of your IPTV subscriptions lists this channel right now, so nothing opens ' +
+          'it: this group does not record from it, check it or play it. It stays in the group ' +
+          'and is used again by itself as soon as a subscription lists it.' });
+    }
+    if (r.not_in_lineup) {
+      out.push({ note: true, pill: 'not in a lineup', title: 'Not in a lineup.',
+        detail: 'None of its provider\'s lineups lists this stream. It plays and records like ' +
+          'any other. It is left out of searches and pickers unless they show streams outside ' +
+          'the lineups, and stays here because the group uses it.' });
+    }
+    if (!G.hasChannel || !r.recording_enabled) return out;
     if (r.format_blocked && WARN && WARN.format_warns) {
       out.push({ cls: 'b-warn', pill: 'Format mismatch', title: 'Format mismatch.',
         detail: `Recording is on, but this member is ${memberFormatLabel(r)} and the group is ` +

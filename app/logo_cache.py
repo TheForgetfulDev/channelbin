@@ -24,7 +24,7 @@ import requests
 
 from . import db
 from .config import load_config
-from .database import Channel, ChannelGroupMember
+from .database import Channel, ChannelGroupMember, ProviderChannel
 from .db_utils import retry_on_locked
 from .storage_dirs import LOGOS, image_dir
 from .url_utils import mask_creds
@@ -57,7 +57,7 @@ def get_logo_cache_dir(cfg: dict | None = None) -> str:
     return image_dir(cfg, LOGOS)
 
 
-def resolve_logo_url(channel: Channel) -> str:
+def resolve_logo_url(channel: Channel, lineup_logo: str | None = None) -> str:
     """The URL a page should put in an <img src> for this channel: always ChannelBin's own
     logo route, which serves the cached copy or fetches the provider's for the request
     (serve_logo()), never the provider's address. Most providers' logos are plain http, which an
@@ -65,8 +65,12 @@ def resolve_logo_url(channel: Channel) -> str:
     browser complains about (dev/changelog/1901). The `v` parameter changes with the logo's
     address, so a browser keeping the route's answer for a day never shows a replaced logo.
     Pure function of already-loaded columns - no I/O - so it is safe to call from a per-row loop
-    building a search/guide/group row."""
-    source = channel.logo_url or channel.logo_cache_path
+    building a search/guide/group row.
+
+    `lineup_logo` is the logo a lineup gives the row's channel (ProviderChannel.logo_url),
+    handed in by a caller that has it: the route serves that one first, so the address
+    changes with it and a channel whose own account gives it no logo still has one."""
+    source = lineup_logo or channel.logo_url or channel.logo_cache_path
     if not source:
         return ''
     return f'/api/channels/{channel.id}/logo?v={zlib.crc32(source.encode()):08x}'
@@ -94,6 +98,22 @@ def serve_logo(channel: Channel, cfg: dict, who: str):
 
     channel_id, logo_url = channel.id, channel.logo_url
     cache_path, cached_from = channel.logo_cache_path, channel.logo_cache_source_url
+    # The logo a lineup gives the channel is the channel's logo wherever it is drawn
+    # (DESIGN-provider-lineups.md 7.1). It is fetched for the request and not kept: the
+    # cache holds one file per channel row, the account's own. When it cannot be fetched
+    # the account's own logo answers, below.
+    lineup_logo = None
+    if channel.provider_channel_id is not None:
+        lineup_logo = db.session.query(ProviderChannel.logo_url).filter(
+            ProviderChannel.id == channel.provider_channel_id).scalar()
+    if lineup_logo:
+        db.session.rollback()
+        got = download_logo(lineup_logo, cfg, f'{who} (lineup logo for channel {channel_id})')
+        if got is not None:
+            body, content_type = got
+            return Response(body, mimetype=content_type,
+                            headers={'Cache-Control': f'max-age={LOGO_MAX_AGE}',
+                                     'X-Content-Type-Options': 'nosniff'})
     # A sync that changed logo_url leaves the old file until the cache job runs; serving it
     # under the new address would show the old logo for LOGO_MAX_AGE.
     if cache_path and (not logo_url or cached_from == logo_url):

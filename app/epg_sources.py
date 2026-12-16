@@ -1271,6 +1271,47 @@ def _apply_key_now(channel: Unit, source: EpgSource, old_key: str | None,
     return KEY_COPIED, f'{donor_name} (#{donor_row})'
 
 
+#: How many channels a lineup refresh moves listings for at once when their guide id changed.
+#: Each is the per-channel move a person's key change makes (a dozen statements), inside the
+#: refresh's own commit; past this the rest follow at the guide's next refresh, and the
+#: lineup's activity says how many.
+LINEUP_KEY_MOVES_AT_ONCE = 500
+
+
+def lineup_keys_changed(source_id: int, changes: dict, case_sensitive: bool) -> dict:
+    """A lineup's refresh changed the guide id it gives some channels in the guide that goes
+    with it. `changes` is {provider channel id: (old id, new id)}. Brings each channel's
+    listings from that source in line now where the database already holds the new id's
+    (`_apply_key_now()`, the move a person's key change makes): copied from a channel that
+    reads the same id, never fetched. A channel a person gave a key of their own in this
+    source is left alone, since their key wins (DESIGN-provider-lineups.md 8). Called after
+    the placement, inside the refresh's unit. Does not commit.
+
+    Returns {'moved', 'waiting', 'left'}: channels whose listings moved, channels whose new
+    id nobody holds listings for yet (they follow at the source's next refresh), and channels
+    past LINEUP_KEY_MOVES_AT_ONCE that were not looked at."""
+    out = {'moved': 0, 'waiting': 0, 'left': 0}
+    source = db.session.get(EpgSource, source_id)
+    if source is None or not changes:
+        return out
+    pc_ids = sorted(changes)
+    out['left'] = max(0, len(pc_ids) - LINEUP_KEY_MOVES_AT_ONCE)
+    pc_ids = pc_ids[:LINEUP_KEY_MOVES_AT_ONCE]
+    answered = {pc for pc, _src in key_answers([source_id], pc_ids)}
+    units = load_units([pc for pc in pc_ids if pc not in answered])
+    subs = subscriptions_for(sorted({a for u in units for a in u.account_ids}))
+    for unit in units:
+        old, new = changes[unit.id]
+        outcome, _donor = _apply_key_now(unit, source, old, new, case_sensitive, subs)
+        if outcome == KEY_COPIED:
+            out['moved'] += 1
+        elif outcome in KEY_PENDING_OUTCOMES:
+            out['waiting'] += 1
+        elif outcome not in (KEY_SAME_LISTINGS, KEY_HIDDEN):
+            raise ValueError(f'unknown key outcome {outcome!r}')
+    return out
+
+
 def _set_winner(channel: Unit, old_winner: int | None, winner: int | None,
                 why: str) -> None:
     """Store a single provider channel's new first source and log a move between two

@@ -180,9 +180,12 @@ class GrainScopingTests(_AiringTestCase):
         # expresses the collapse through `grpdedup`, which does still hide by default.
         # Duplicates show by default since dev/changelog/1458, on the airing grain alone
         # since dev/changelog/2030: a channel-grain row is a provider channel.
-        for grain, expect in ((GRAIN_CHANNELS, {'showhidden', 'shownotnorm'}),
+        # The two a provider's lineups bring hide by default on both grains and take
+        # nothing out until an owner has a lineup (dev/changelog/2047).
+        lineups = {'showoutside', 'showuncarried'}
+        for grain, expect in ((GRAIN_CHANNELS, {'showhidden', 'shownotnorm'} | lineups),
                               (GRAIN_AIRINGS, {'showhidden', 'shownotnorm',
-                                               'showpast', 'grpdedup'})):
+                                               'showpast', 'grpdedup'} | lineups)):
             hiding = {s.key for s in standing_options_for(grain)
                       if standing_applied(default_standing_for(grain), s.key)}
             self.assertEqual(hiding, expect, grain)

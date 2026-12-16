@@ -194,6 +194,10 @@ class Ticket:
     seq: int
     started_at: datetime
     granted: bool = True
+    #: What this run is, when its kind's own label would name it wrong to whoever it
+    #: blocks: a lineup refresh holds the sync ticket and is no account sync. A lowercase
+    #: noun phrase, composed into "<what> is already running" like KIND_LABELS.
+    what: str = ''
 
 
 @dataclass(frozen=True)
@@ -217,12 +221,16 @@ def _age_phrase(started_at, now):
     return f'{seconds // 60}m'
 
 
-def try_start(kind: str, label: str = '', force: bool = False, ignoring: tuple = ()):
+def try_start(kind: str, label: str = '', force: bool = False, ignoring: tuple = (),
+              what: str = ''):
     """Ask permission to start `kind`, and register it in the same breath.
 
     Returns a `Ticket` (`.granted` True) or a `Refusal` (`.granted` False). Check
     `.granted` - never `active_kinds()` followed by a start, which is the race this module
     exists to close.
+
+    `what` says what the run is where the kind's label would misname it to a caller it
+    refuses (Ticket.what).
 
     `label` names this particular run for the log line and for a refusal message someone
     else reads ('Account 3', 'daily maintenance'). `force=True` registers unconditionally
@@ -252,11 +260,12 @@ def try_start(kind: str, label: str = '', force: bool = False, ignoring: tuple =
         if blocker is None:
             seq = _next_seq
             _next_seq += 1
-            ticket = Ticket(kind=kind, label=label, seq=seq, started_at=now)
+            ticket = Ticket(kind=kind, label=label, seq=seq, started_at=now, what=what)
             _active[seq] = ticket
         else:
             ticket = None
             blocker_kind = blocker.kind
+            blocker_what = blocker.what
             blocker_label = blocker.label
             blocker_age = _age_phrase(blocker.started_at, now)
 
@@ -267,7 +276,7 @@ def try_start(kind: str, label: str = '', force: bool = False, ignoring: tuple =
                  ' [forced]' if force else '')
         return ticket
 
-    detail = f'{KIND_LABELS[blocker_kind]} is already running'
+    detail = f'{blocker_what or KIND_LABELS[blocker_kind]} is already running'
     if blocker_label:
         detail += f' ({blocker_label})'
     detail += f', started {blocker_age} ago'
