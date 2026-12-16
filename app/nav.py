@@ -88,6 +88,7 @@ GROUPS = (
     Group('admin', 'Admin', (
         Fold('setup', 'Setup', 'nav-setup', (
             Link('accounts', 'Accounts', 'accounts.accounts_list', 'nav-accounts',
+                 lights=('providers.lineup_page', 'providers.lineup_category_page'),
                  prefixes=('accounts.',)),
             Link('rules', 'Auto-record', 'auto_rules.rules_page', 'nav-auto-record',
                  prefixes=('auto_rules.',)),

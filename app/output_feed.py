@@ -1642,7 +1642,7 @@ def _group_why(group, why: str) -> str:
     if why == _DROP_RECORDING and any(
             m.recording_enabled and m.channel is not None and m.channel.stream_carried is False
             for m in group.memberships):
-        return ('none of your IPTV subscriptions lists a channel in the group that has '
+        return ('none of your accounts lists a channel in the group that has '
                 'Recording on right now')
     return _GROUP_WHY[why]
 

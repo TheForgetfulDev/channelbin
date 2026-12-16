@@ -196,6 +196,16 @@
     });
   }
 
+  // Its lineups are deleted with it, and its channels go back to their accounts' names
+  // (dev/changelog/2051).
+  function lineupsGoing(names) {
+    if (!names || !names.length) return '';
+    return '<p class="text-muted small" style="margin-top:8px">' +
+      `Its ${names.length === 1 ? 'lineup' : 'lineups'} ${names.map((x) => `<strong>${escHtml(x)}</strong>`).join(', ')} ` +
+      `${names.length === 1 ? 'is' : 'are'} deleted with it: its channels go back to the names their accounts ` +
+      'give them, and every channel shows in search again.</p>';
+  }
+
   // A provider that owns EPG sources asks what becomes of them, on by default and never
   // assumed (DESIGN-epg-sources.md §15.5): kept, each goes to the lowest-numbered account
   // reading it and no guide changes; turned off, they are deleted with the provider.
@@ -210,6 +220,7 @@
           '<p class="text-muted small" style="margin-top:8px">Their channels will stop folding ' +
           'together. Their hosts and logins stay as they are, and a login two of them share ' +
           'stays shared until you change it.</p>' +
+          lineupsGoing(pre.lineups) +
           (n ? '<label class="check-row" style="margin-top:10px"><input type="checkbox" id="prov-keep" checked> ' +
             `Keep its ${n} EPG source${n === 1 ? '' : 's'} for the accounts that use them</label>` +
             '<p class="text-muted small" id="prov-keep-note"></p>' : '');
@@ -377,6 +388,9 @@
   }
 
   function run(act, el) {
+    // A lineup's controls on the card are provider-lineups.js's (dev/changelog/2051); the
+    // phone's sheet hands them on from here.
+    if (act.startsWith('lu-')) { window.lineupAct(act, el); return; }
     const card = el.closest('[data-provider-id]');
     switch (act) {
       case 'prov-add': openAddProvider(); return;
@@ -401,7 +415,7 @@
 
   document.addEventListener('click', (e) => {
     const el = e.target.closest('#acct-providers [data-act]');
-    if (!el || el.disabled) return;
+    if (!el || el.disabled || el.dataset.act.startsWith('lu-')) return;
     e.preventDefault();
     closeMenus();
     run(el.dataset.act, el);

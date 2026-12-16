@@ -9,7 +9,8 @@ say what happened.
 """
 from datetime import datetime, timedelta
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import (Blueprint, abort, current_app, flash, jsonify, redirect, render_template,
+                   request, url_for)
 
 from .. import admission, db
 from ..long_jobs import long_job
@@ -39,13 +40,13 @@ def _holders_by_login(logins_by_account: dict) -> dict:
 
 def providers_section(accounts) -> dict | None:
     """The Accounts page's Providers section, or None when there are fewer than two
-    accounts - decided from the list the page already loaded, so a one-account user costs
-    no query at all (§6.2). Otherwise one query each for providers, logins and hosts,
-    however many accounts and providers there are."""
+    accounts and no provider (§6.2): a provider left with one account still has its card,
+    which is the only place its lineups and settings are (dev/changelog/2051). One query each
+    for providers, logins and hosts, however many accounts and providers there are."""
     from .. import connection_limits as connlim
-    if len(accounts) < 2:
-        return None
     providers = Provider.query.order_by(db.func.lower(Provider.name), Provider.id).all()
+    if len(accounts) < 2 and not providers:
+        return None
     names = {a.id: a.name for a in accounts}
     choices = [{'id': a.id, 'name': a.name,
                 'provider': next((p.name for p in providers if p.id == a.provider_id), None)}
@@ -73,6 +74,10 @@ def providers_section(accounts) -> dict | None:
         for e in entries:
             if e.get('last_success_at'):
                 e['last_success_at'] = format_local(e['last_success_at'], tz=tz, h24=h24)
+    from .. import provider_lineups, provider_lineups_view
+    owners = {p.id: provider_lineups.provider_owner(p.id) for p in providers}
+    lineup_cards = provider_lineups_view.owner_cards(
+        owners.values(), {owners[p.id]: p.name for p in providers})
     cards = []
     for p in providers:
         members = sorted((a for a in on_provider if a.provider_id == p.id),
@@ -119,6 +124,8 @@ def providers_section(accounts) -> dict | None:
             # Its EPG list (DESIGN-epg-sources.md §15.4): the slot and its own sources.
             'epg': lists.get(p.id, []),
             'members': [{'id': a.id, 'name': a.name} for a in members],
+            # Its lineups and their listing order (dev/changelog/2051).
+            'lineups': lineup_cards[owners[p.id]],
         })
     return {'providers': cards, 'choices': choices, 'source_hours': list(REFRESH_HOURS_CHOICES)}
 
@@ -834,8 +841,8 @@ def _set_listing_switch(owner):
 
 @providers_bp.route('/api/providers/<int:provider_id>/listing-switches', methods=['POST'])
 def provider_listing_switch_api(provider_id):
-    """Turn "Show streams outside the lineups" or "Hide channels my subscriptions don't
-    list" on or off. Body {switch, value}."""
+    """Turn "Show channels outside your lineups" (show_outside_lineups) or "Show channels
+    not on your accounts" (show_uncarried) on or off. Body {switch, value}."""
     owner, err = _lineup_owner(provider_id=provider_id)
     return err or _set_listing_switch(owner)
 
@@ -869,7 +876,7 @@ def _move_listing(owner, order_id):
 @providers_bp.route('/api/providers/<int:provider_id>/listing-order/<int:order_id>/move',
                     methods=['POST'])
 def move_provider_listing_api(provider_id, order_id):
-    """Move a lineup, or the slot for the subscriptions' own lists, one place. Body
+    """Move a lineup, or the slot for the accounts' own lists, one place. Body
     {direction: 'up' | 'down'}."""
     owner, err = _lineup_owner(provider_id=provider_id)
     return err or _move_listing(owner, order_id)
@@ -956,7 +963,7 @@ def save_provider_lineup_api(lineup_id):
 @providers_bp.route('/api/provider-lineups/<int:lineup_id>', methods=['DELETE'])
 def delete_provider_lineup_api(lineup_id):
     """Delete a lineup. Its owner's channels go back to the next lineup that lists them, or
-    to the names their subscriptions give them."""
+    to the names their accounts give them."""
     from .. import provider_lineups
     _lineup, err = _lineup_or_404(lineup_id)
     if err:
@@ -1017,3 +1024,69 @@ def provider_lineup_entry_hidden_api(lineup_id, entry_id):
     except LookupError as exc:
         return jsonify({'error': str(exc)}), 404
     return jsonify({'success': True, 'message': detail or 'It was already set that way.'})
+
+
+# ── A lineup's page and a category's page (mockup 101, dev/changelog/2051) ──────────────
+
+_LINEUP_TABS = ('channels', 'activity', 'settings')
+
+
+def _lineup_page_or_404(lineup_id):
+    from ..database import ProviderLineup
+    lineup = db.session.get(ProviderLineup, lineup_id)
+    if lineup is None:
+        abort(404, description='That lineup no longer exists.')
+    return lineup
+
+
+@providers_bp.route('/accounts/lineups/<int:lineup_id>')
+def lineup_page(lineup_id):
+    """A lineup's page: its Channels (the big numbers and its categories in its order), its
+    Activity and its Settings, one tab at a time with an address each. A fixed number of
+    queries however many lines the lineup holds."""
+    from .. import provider_lineups_view as view
+    lineup = _lineup_page_or_404(lineup_id)
+    tab = request.args.get('tab', 'channels')
+    if tab not in _LINEUP_TABS:
+        tab = 'channels'
+    ctx = view.lineup_page(lineup)
+    return render_template(
+        'provider_lineup.html', tab=tab, categories=view.categories(lineup.id),
+        activity=view.activity(lineup.id), activity_chips=view.ACTIVITY_CHIPS,
+        activity_limit=view.ACTIVITY_LIMIT, hours=list(REFRESH_HOURS_CHOICES), **ctx)
+
+
+@providers_bp.route('/accounts/lineups/<int:lineup_id>/category')
+def lineup_category_page(lineup_id):
+    """One category of a lineup (?name=, by name so a refresh that reorders the categories
+    keeps the address): its channels in the lineup's order, paged in the page."""
+    from .. import provider_lineups_view as view
+    lineup = _lineup_page_or_404(lineup_id)
+    name = request.args.get('name', '')
+    cat = view.category_page(lineup, name)
+    if cat is None:
+        flash(f'"{lineup.name}" has no category called "{name or "No category"}" any more.',
+              'error')
+        return redirect(url_for('providers.lineup_page', lineup_id=lineup.id))
+    from .recordings import read_section_pref
+    ctx = view.lineup_page(lineup)
+    return render_template('provider_lineup_category.html', category=cat,
+                           accounts=view.accounts_for_pills(view.pl.owner_of(lineup)),
+                           col_prefs=read_section_pref(view.CATEGORY_COLUMNS_PREF),
+                           hours=list(REFRESH_HOURS_CHOICES), **ctx)
+
+
+@providers_bp.route('/api/provider-lineups/<int:lineup_id>/find', methods=['GET'])
+def provider_lineup_find_api(lineup_id):
+    """What a search or a chip on a lineup's Channels tab finds, by category (?q=, ?chip=all
+    | uncarried | hidden): at most ten channels a category, with how many it found there."""
+    from .. import provider_lineups_view as view
+    lineup, err = _lineup_or_404(lineup_id)
+    if err:
+        return err
+    try:
+        found = view.find(lineup.id, request.args.get('q', ''), request.args.get('chip', 'all'))
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    return jsonify({'success': True, 'categories': found, 'per': view.FIND_PER_CATEGORY,
+                    'accounts': view.accounts_for_pills(view.pl.owner_of(lineup))})

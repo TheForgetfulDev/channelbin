@@ -243,6 +243,7 @@ Sync cancelled before it finished.
 <script src="{{ url_for('static', filename='js/sync-queue.js') }}"></script>
 <script src="{{ url_for('static', filename='js/accounts.js') }}"></script>
 {% if accounts | selectattr('is_example') | list %}<script src="{{ url_for('static', filename='js/examples.js') }}"></script>{% endif %}
+<script src="{{ url_for('static', filename='js/provider-lineups.js') }}"></script>
 <script src="{{ url_for('static', filename='js/account-providers.js') }}"></script>
 <script src="{{ url_for('static', filename='js/account-stats.js') }}"></script>
 {% endblock %}

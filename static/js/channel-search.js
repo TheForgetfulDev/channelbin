@@ -1672,11 +1672,11 @@
        switch on the provider or on this search shows it. */
     if (row.stream && row.stream.in_lineup === false) {
       bits.push({ words: 'Not in a lineup', tone: 'b-neutral', ic: 'not-in-lineup',
-        tip: 'None of this provider\'s lineups lists this stream. It plays and records like any other. It is on this page because the provider, or this search, shows streams outside the lineups.' });
+        tip: 'None of this provider\'s lineups lists this stream. It plays and records like any other. It is on this page because the provider, or this search, shows channels outside your lineups.' });
     }
     if (row.stream && !row.stream.carried) {
-      bits.push({ words: 'Not on any of your subscriptions', tone: 'b-warn', ic: 'not-carried',
-        tip: 'None of your IPTV subscriptions lists this channel right now, so nothing opens it: a recording, a health check or a play of it is skipped and says so. It starts working by itself when a subscription lists it again.' });
+      bits.push({ words: 'Not on your accounts', tone: 'b-warn', ic: 'not-carried',
+        tip: 'None of your accounts lists this channel right now, so nothing opens it: a recording, a health check or a play of it is skipped and says so. It starts working by itself when one of your accounts lists it again.' });
     }
     if (row.not_normalized) {
       bits.push({ words: 'Not normalized', tone: 'b-warn', ic: 'warning',
@@ -1935,7 +1935,7 @@
   const uncarriedUrl = (c) => `${CFG.providerChannelUrlBase}${c.id}`;
   const uncarriedBadges = (c) => [alsoBadge(c), ...statusBadges(c), noteBadge(c)].filter(Boolean);
   const UNCARRIED_NOSEL = 'Not selectable here. Test, Add to guide, Group and Hide all act on '
-    + 'a stream one of your subscriptions lists, and none lists this one right now.';
+    + 'a stream one of your accounts lists, and none lists this one right now.';
 
   function uncarriedFieldValue(key, c, wide = false) {
     const reason = (c.no_value || {})[key];

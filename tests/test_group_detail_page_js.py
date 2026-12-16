@@ -375,7 +375,7 @@ class OneRowPerChannelTests(unittest.TestCase):
         o = _observe()['obs']['fold_uncarried']['banner']
         self.assertIs(self.obs['list']['uncarried_banner'], False, 'drawn with nothing to count')
         self.assertIs(o['shown'], True)
-        self.assertEqual(o['title'], '2 channels in this group are on no IPTV subscription right now')
+        self.assertEqual(o['title'], '2 channels in this group are on none of your accounts right now')
         self.assertIn('2 channels will be taken out of Fold feeds', o['dialog']['body'])
         self.assertEqual(o['posts'][-1]['url'], f'{self.api}/members/remove-uncarried')
 

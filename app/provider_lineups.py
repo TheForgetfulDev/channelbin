@@ -80,10 +80,12 @@ EVENT_KINDS = (EVENT_ADDED, EVENT_EDITED, EVENT_ENABLED, EVENT_DISABLED, EVENT_M
                EVENT_GUIDE_IDS)
 
 SWITCH_SHOW_OUTSIDE = 'show_outside_lineups'
-SWITCH_HIDE_UNCARRIED = 'hide_uncarried'
-SWITCHES = (SWITCH_SHOW_OUTSIDE, SWITCH_HIDE_UNCARRIED)
-_SWITCH_LABELS = {SWITCH_SHOW_OUTSIDE: 'Show streams outside the lineups',
-                  SWITCH_HIDE_UNCARRIED: "Hide channels my subscriptions don't list"}
+SWITCH_SHOW_UNCARRIED = 'show_uncarried'
+SWITCHES = (SWITCH_SHOW_OUTSIDE, SWITCH_SHOW_UNCARRIED)
+#: The two settings' names on screen, shared by the search's standing options
+#: (channel_search.STANDING_OPTIONS) so a setting and the option that looks past it read alike.
+SWITCH_LABELS = {SWITCH_SHOW_OUTSIDE: 'Show channels outside your lineups',
+                 SWITCH_SHOW_UNCARRIED: 'Show channels not on your accounts'}
 
 #: What a line of a lineup is to a person (entries_view()): its stream is on a subscription,
 #: on none, its URL has no stream id, or it has not been placed yet.
@@ -91,6 +93,10 @@ ENTRY_CARRIED = 'carried'
 ENTRY_UNCARRIED = 'uncarried'
 ENTRY_NO_ID = 'no_id'
 ENTRY_UNPLACED = 'unplaced'
+#: Every entry state by its name, for the screens: the LINEUP_ENTRY Jinja global and the
+#: lineup pages' scripts read these, never a spelling of their own.
+ENTRY_STATES = {'CARRIED': ENTRY_CARRIED, 'UNCARRIED': ENTRY_UNCARRIED, 'NO_ID': ENTRY_NO_ID,
+                'UNPLACED': ENTRY_UNPLACED}
 
 MOVE_UP = 'up'
 MOVE_DOWN = 'down'
@@ -106,6 +112,9 @@ _COLUMN_ATTRS = ('tvg-name', 'tvg-logo', 'tvg-id', 'group-title', 'CUID')
 _REFRESH_WHAT = 'a lineup refresh'
 #: How many dropped entries an event names before it counts the rest.
 _NAMED_IN_EVENT = 10
+#: The lineups refresh_standalone() is running, so a page can say "Refreshing".
+_refreshing: set = set()
+_refreshing_lock = threading.Lock()
 
 
 class Owner(NamedTuple):
@@ -174,12 +183,12 @@ def owned_names(owner: Owner) -> list:
 
 
 def switches(owner: Owner) -> dict:
-    """{switch: value} for an owner. An account has no "hide channels my subscriptions don't
-    list": its lineup makes no channel nobody lists."""
+    """{switch: value} for an owner. An account has no "Show channels not on your accounts":
+    its lineup makes no channel nobody lists."""
     if owner.provider_id is not None:
         row = db.session.get(Provider, owner.provider_id)
         return {SWITCH_SHOW_OUTSIDE: bool(row.show_outside_lineups),
-                SWITCH_HIDE_UNCARRIED: bool(row.hide_uncarried)} if row is not None else {}
+                SWITCH_SHOW_UNCARRIED: bool(row.show_uncarried)} if row is not None else {}
     row = db.session.get(Account, owner.account_id)
     return {SWITCH_SHOW_OUTSIDE: bool(row.show_outside_lineups)} if row is not None else {}
 
@@ -290,7 +299,7 @@ def without_row(pc_ids) -> dict:
 
 
 #: What a page calls a channel no account has a row for that no lineup names either.
-UNNAMED_CHANNEL = 'A channel none of your IPTV subscriptions lists'
+UNNAMED_CHANNEL = 'A channel none of your accounts lists'
 
 
 def shown_name(names: dict, channel) -> str:
@@ -343,10 +352,10 @@ def list_rules(accounts=None) -> ListRules:
     own_ids = {a for _p, a in owners if a is not None}
     shows, hides = {}, {}
     if provider_ids:
-        for pid, show, hide in db.session.execute(
-                select(Provider.id, Provider.show_outside_lineups, Provider.hide_uncarried)
+        for pid, show, show_unc in db.session.execute(
+                select(Provider.id, Provider.show_outside_lineups, Provider.show_uncarried)
                 .where(Provider.id.in_(sorted(provider_ids)))):
-            shows[pid], hides[pid] = bool(show), bool(hide)
+            shows[pid], hides[pid] = bool(show), not show_unc
     outside, uncarried, account_owned, with_lineup = set(), set(), False, set()
     for account in accounts:
         if account.provider_id in provider_ids or (
@@ -441,7 +450,7 @@ def move(owner: Owner, order_id: int, direction: str) -> str:
     if row.entry == LISTING_ORDER_LINEUP:
         what = f'"{db.session.get(ProviderLineup, row.lineup_id).name}"'
     else:
-        what = "The subscriptions' own lists"
+        what = "Your accounts' own channel lists"
     detail = f'{what} moved {direction} to place {to + 1} of {len(rows)} in the listing order.'
     add_event(owner, EVENT_MOVED, detail, lineup_id=row.lineup_id)
     db.session.flush()
@@ -457,7 +466,7 @@ def set_switch(owner: Owner, switch: str, value: bool) -> Optional[str]:
         raise ValueError(f'Unknown switch {switch!r}.')
     if owner.provider_id is not None:
         row = db.session.get(Provider, owner.provider_id)
-    elif switch == SWITCH_HIDE_UNCARRIED:
+    elif switch == SWITCH_SHOW_UNCARRIED:
         raise ValueError('That switch is a provider\'s.')
     else:
         row = db.session.get(Account, owner.account_id)
@@ -467,7 +476,7 @@ def set_switch(owner: Owner, switch: str, value: bool) -> Optional[str]:
     if bool(getattr(row, switch)) == value:
         return None
     setattr(row, switch, value)
-    detail = f'"{_SWITCH_LABELS[switch]}" turned {"on" if value else "off"} for {row.name}.'
+    detail = f'"{SWITCH_LABELS[switch]}" turned {"on" if value else "off"} for {row.name}.'
     add_event(owner, EVENT_SWITCH, detail, extra={'switch': switch, 'value': value})
     return detail
 
@@ -939,12 +948,12 @@ def place(owner: Owner, in_fold: bool = False) -> dict:
             n = len(t['came_back'])
             add_event(owner, EVENT_CAME_BACK,
                       f'{counted(n, "channel")} from "{lineup.name}" {plural(n, "is", "are")} '
-                      f'now on your subscriptions.', lineup_id=lid, extra={'streams': n})
+                      f'now on your accounts.', lineup_id=lid, extra={'streams': n})
         if t['left']:
             n = len(t['left'])
             add_event(owner, EVENT_LEFT,
                       f'{counted(n, "channel")} from "{lineup.name}" {plural(n, "is", "are")} '
-                      'no longer on any of your subscriptions.', lineup_id=lid,
+                      'no longer on any of your accounts.', lineup_id=lid,
                       extra={'streams': n})
 
     written = _write_channels(owner, list(by_id), listed, named)
@@ -1179,12 +1188,11 @@ def store_lines(lineup: ProviderLineup, lines: list, force: bool = False) -> Ref
         .where(ProviderLineupEntry.lineup_id == lineup.id)).scalar() or 0
     lineup.last_refresh_at = max(lineup.last_refresh_at or now, now)
     if not lines or (not force and held and len(lines) < held * COLLAPSE_SHARE):
-        what = ('came back with no line' if not lines else
-                f'came back with {len(lines):,} {plural(len(lines), "line")} where it held '
-                f'{held:,}')
-        message = (f'The file {what}, which reads as a broken download and not as the list '
-                   f'changing. The {counted(held, "line")} it held {plural(held, "is", "are")} '
-                   'kept.')
+        what = ('came back empty' if not lines else
+                f'came back with {len(lines):,} channels and dividers, under half the '
+                f'{held:,} it had')
+        message = (f'The lineup {what}, which reads as a broken download and not as the '
+                   'lineup changing. The channels from the refresh before are still in use.')
         lineup.last_status, lineup.last_error = LINEUP_REFRESH_REFUSED, message
         add_event(owner, EVENT_REFRESH_FAILED, f'Lineup "{lineup.name}" was not refreshed. '
                   f'{message}', lineup_id=lineup.id)
@@ -1229,7 +1237,7 @@ def store_lines(lineup: ProviderLineup, lines: list, force: bool = False) -> Ref
         shown = join_labels([f'"{n}"' for n in lost[:_NAMED_IN_EVENT]])
         more = len(lost) - _NAMED_IN_EVENT
         add_event(owner, EVENT_OVERRIDE_LOST,
-                  f'"{lineup.name}" no longer lists {counted(len(lost), "line")} you had '
+                  f'"{lineup.name}" no longer lists {counted(len(lost), "channel")} you had '
                   f'set to always show or always hide: {shown}'
                   + (f' and {more:,} more' if more > 0 else '') + '. That answer went with '
                   + plural(len(lost), 'it', 'them') + '.',
@@ -1241,10 +1249,11 @@ def store_lines(lineup: ProviderLineup, lines: list, force: bool = False) -> Ref
     db.session.flush()
     if guide_moved and lineup.epg_source_id:
         _move_rekeyed_listings(owner, lineup, rekeyed, guide_moved)
-    message = (f'{counted(len(lines), "line")}: {lineup.carried_count:,} '
-               f'{plural(lineup.carried_count, "stream")} on your subscriptions, '
-               f'{lineup.uncarried_count:,} on none of them, {lineup.no_id_count:,} '
-               f'{plural(lineup.no_id_count, "line")} with no stream id.')
+    channels = lineup.carried_count + lineup.uncarried_count
+    message = (f'{counted(channels, "channel")}: {lineup.carried_count:,} on your accounts, '
+               f'{lineup.uncarried_count:,} not'
+               + (f', and {counted(lineup.no_id_count, "divider")}' if lineup.no_id_count else '')
+               + '.')
     if lineup.entry_count and not lineup.carried_count:
         message += ' This list may be for a different provider.'
     add_event(owner, EVENT_REFRESHED, f'Lineup "{lineup.name}" refreshed. {message}',
@@ -1271,8 +1280,8 @@ def _update_alert(lineup_id: int) -> None:
         last = (f'Its last good refresh was {format_local(lineup.last_success_at)}.'
                 if lineup.last_success_at else 'It has not had a good refresh yet.')
         body = (f'Lineup "{lineup.name}" ({owner_name(owner_of(lineup))}) could not be '
-                f'refreshed: {lineup.last_error} {last} The lines it already held are still '
-                'in use. This alert clears itself at its next good refresh.')
+                f'refreshed: {lineup.last_error} {last} The channels from the refresh before are '
+                'still in use. This alert clears itself at its next good refresh.')
     _raise_or_resolve_standing_alert(
         'PROVIDER_LINEUP_REFRESH_FAILED', source=_alert_source(lineup_id), active=failed,
         title=f'Lineup "{lineup.name}" was not refreshed' if failed else '', body=body)
@@ -1313,7 +1322,7 @@ def _move_rekeyed_listings(owner: Owner, lineup: ProviderLineup, rekeyed: dict,
         source.id, changes, epg_sources.case_sensitive_matching(load_config()))
         if changes else {'moved': 0, 'waiting': 0, 'left': 0})
     later = done['waiting'] + done['left']
-    detail = f'"{lineup.name}" changed the guide id of {counted(lines, "line")}.'
+    detail = f'"{lineup.name}" changed the guide id of {counted(lines, "channel")}.'
     if done['moved']:
         detail += (f' The listings of {counted(done["moved"], "channel")} moved to the new '
                    f'id at once.')
@@ -1377,8 +1386,8 @@ def _record_failure(lineup_id: int, error: str) -> Optional[RefreshResult]:
         current.last_refresh_at = max(current.last_refresh_at or now, now)
         current.last_status, current.last_error = LINEUP_REFRESH_FAILED, error
         add_event(owner_of(current), EVENT_REFRESH_FAILED,
-                  f'Lineup "{current.name}" was not refreshed: {error} The lines it held '
-                  'are kept.', lineup_id=lineup_id)
+                  f'Lineup "{current.name}" was not refreshed: {error} The channels from '
+                  'the refresh before are still in use.', lineup_id=lineup_id)
         db.session.commit()
         return RefreshResult(LINEUP_REFRESH_FAILED, message=error)
 
@@ -1401,6 +1410,8 @@ def refresh_standalone(app, lineup_id: int, ticket=None, force: bool = False):
         ticket = admission.try_start(admission.KIND_SYNC, label, what=_REFRESH_WHAT)
         if not ticket.granted:
             return ticket
+    with _refreshing_lock:
+        _refreshing.add(lineup_id)
     try:
         with app.app_context():
             try:
@@ -1414,8 +1425,16 @@ def refresh_standalone(app, lineup_id: int, ticket=None, force: bool = False):
                 _record_failure(lineup_id, 'ChannelBin could not store what the file held '
                                            f'({type(exc).__name__}). The log has the detail.')
     finally:
+        with _refreshing_lock:
+            _refreshing.discard(lineup_id)
         admission.release(ticket)
     return None
+
+
+def refreshing_ids() -> frozenset:
+    """The lineups this process is refreshing right now, for the pages' Refreshing chip."""
+    with _refreshing_lock:
+        return frozenset(_refreshing)
 
 
 def start_refresh(app, lineup_id: int, force: bool = False) -> tuple:
@@ -1439,9 +1458,19 @@ def start_refresh(app, lineup_id: int, force: bool = False) -> tuple:
         later = (f'It will start at {format_local(when)}.' if when
                  else 'Use Refresh now again once that has finished.')
         return False, f'{reason}, so the refresh of "{name}" waits. {later}'
-    threading.Thread(target=refresh_standalone, args=(app, lineup_id),
-                     kwargs={'ticket': ticket, 'force': force}, daemon=True,
-                     name=f'provider-lineup-refresh-{lineup_id}').start()
+    # Marked before the thread starts, so the page the request redraws says it is running;
+    # refresh_standalone() marks it again and clears it when it ends.
+    with _refreshing_lock:
+        _refreshing.add(lineup_id)
+    try:
+        threading.Thread(target=refresh_standalone, args=(app, lineup_id),
+                         kwargs={'ticket': ticket, 'force': force}, daemon=True,
+                         name=f'provider-lineup-refresh-{lineup_id}').start()
+    except RuntimeError:
+        with _refreshing_lock:
+            _refreshing.discard(lineup_id)
+        admission.release(ticket)
+        raise
     if force:
         return True, f'Refreshing "{name}" now, keeping what it sends however much smaller it is.'
     return True, f'Refreshing "{name}" now.'

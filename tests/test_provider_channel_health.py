@@ -547,7 +547,7 @@ class StreamScoreTests(_Case):
         db.session.remove()
         self.a = db.session.get(Channel, self.a_id)
         html = self.t.client.get(f'/channels/{self.a_id}').get_data(as_text=True)
-        self.assertIn('IPTV subscriptions that carry it', html)
+        self.assertIn('Accounts that carry it', html)
         stream = int(round(self.pc(self.a).health_score))
         self.assertIn(f'The stream itself scores <strong>{stream}</strong>', html)
         self.assertIn('data-label="Health score"', html)

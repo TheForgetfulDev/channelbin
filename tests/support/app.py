@@ -464,6 +464,11 @@ def reset_module_globals():
     # the cooldown, so its resolution failure rolls nothing.
     account_links._last_roll_attempt.clear()
     account_links._last_login_roll_attempt.clear()
+    # A lineup a module's refresh left marked as running would read "Refreshing" on the
+    # next module's pages, whose ids start from 1 again.
+    import app.provider_lineups as provider_lineups
+    with provider_lineups._refreshing_lock:
+        provider_lineups._refreshing.clear()
     # The host-check line and its pacing: a module that queued checks would hand the next
     # one a busy line and a gap still to wait out.
     import app.host_checks as host_checks

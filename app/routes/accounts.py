@@ -35,7 +35,7 @@ from ..channel_search import GROUP_ANY, OTHER_NEW, OTHER_REMOVED
 from ..config import load_config, config_default
 from ..alerts import mark_cleared
 from ..database import (Account, AccountBlock, Alert, AccountLogin, AccountStatDay,
-                        AccountStatLoginDay, Channel, Login,
+                        AccountStatLoginDay, Channel, Login, Provider,
                         AccountSyncLog, ChannelGroupMember, ChannelTest, EpgSource,
                         EpgSourceSubscription,
                         EPG_FINDING_ADDS_NOTHING, EPG_FINDING_BETTER_SOURCE, EPG_FINDING_NAME_MATCHES,
@@ -87,8 +87,8 @@ accounts_bp = Blueprint('accounts', __name__)
 # user's own order/hidden picks ride on the same server-side user-prefs store the group
 # detail page uses, so a saved layout follows them across browsers - and a layout saved
 # before a section existed shows it at its default place (util.js initSectionLayout).
-ACCOUNT_SECTIONS = ['details', 'hosts', 'logins', 'content', 'sources', 'usage', 'history',
-                    'activity']
+ACCOUNT_SECTIONS = ['details', 'hosts', 'logins', 'content', 'lineups', 'sources', 'usage',
+                    'history', 'activity']
 
 # How many sync runs the Sync history section shows before its "All N syncs" control.
 # Expanding loads the rest in place - there is no separate history page any more
@@ -742,6 +742,22 @@ def _epg_source_schedule() -> dict:
     return epg_source_schedule()
 
 
+def _account_lineups(account) -> dict:
+    """The account page's Lineups card (mockup 101, dev/changelog/2051): an account on no
+    provider owns its lineups, so the card holds them (provider_lineups_view.owner_card());
+    one on a provider names its provider's, which are on the provider's card."""
+    from .. import provider_lineups, provider_lineups_view
+    if account.provider_id is None:
+        return {'own': provider_lineups_view.owner_card(
+            provider_lineups.account_owner(account.id), account.name)}
+    provider = db.session.get(Provider, account.provider_id)
+    names = [lu.name for lu in provider_lineups.lineups_of(
+        provider_lineups.provider_owner(account.provider_id))]
+    return {'own': None, 'provider': {'id': account.provider_id,
+                                      'name': provider.name if provider else ''},
+            'names': names}
+
+
 @accounts_bp.route('/accounts/<int:account_id>')
 def account_detail(account_id):
     """The per-account page (DESIGN.md §17.3). Its anatomy is the group detail page's -
@@ -801,6 +817,7 @@ def account_detail(account_id):
         blocks=block_views([account.id]).get(account.id, []),
         sibling_blocks=sibling_blocks(account.id),
         provider=account_provider(account),
+        lineups=_account_lineups(account),
         sync_sig=sync_sig,
         stream_check=stream_check.view(stream_check.latest(account.id)),
         **payload,
@@ -2688,9 +2705,9 @@ def subscribe_epg_source_api(account_id):
 @accounts_bp.route('/api/accounts/<int:account_id>/epg-readers', methods=['GET'])
 def epg_readers_api(account_id):
     """Other accounts reading this account's EPG sources, for the delete confirm's second
-    sentence (DESIGN-epg-sources.md §9.5), and what the delete does to channel groups: how
+    sentence (DESIGN-epg-sources.md §9.5), what the delete does to channel groups: how
     many group channels go because this is the last account carrying them, and how many
-    stay on another account (channel_groups.member_fate())."""
+    stay on another account (channel_groups.member_fate()), and the lineups it owns."""
     _account, err = _json_account(account_id)
     if err:
         return err
@@ -2709,9 +2726,12 @@ def epg_readers_api(account_id):
     for fr in foreign_readers(owned, account_id):
         key = (fr.account_name, fr.account_id)
         totals[key] = totals.get(key, 0) + fr.guided
+    from ..provider_lineups import account_owner, owned_names
     return jsonify({'success': True, 'group_channels_removed': gone,
                     'group_channels_kept': kept, 'readers': [
-        {'id': aid, 'name': n, 'guided': g} for (n, aid), g in sorted(totals.items())]})
+        {'id': aid, 'name': n, 'guided': g} for (n, aid), g in sorted(totals.items())],
+        # The lineups that go with it (dev/changelog/2051).
+        'lineups': owned_names(account_owner(account_id))})
 
 
 # ── Name matching review (DESIGN-epg-sources.md §7.5, dev/changelog/1105) ─────────

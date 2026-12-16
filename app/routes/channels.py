@@ -851,7 +851,7 @@ CARRIERS_SHOWN = 50
 
 
 def _carriers_view(channel, cfg) -> dict:
-    """The channel page's "IPTV subscriptions that carry it" card: the provider channel this row
+    """The channel page's "Accounts that carry it" card: the provider channel this row
     is, and every account's row of it (DESIGN-provider-lineups.md 7.1, dev/changelog/2030).
 
     * `carried`: the stored answer to "does any subscription list this stream now"

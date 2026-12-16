@@ -80,8 +80,8 @@ class ProviderChannelPageConformanceTests(_Rowless):
         self.assertRegex(self.html, r'<button type="submit" class="btn">Save</button>')
 
     def test_the_not_carried_fact_is_said_in_the_app_s_own_words(self):
-        self.assertIn('None of your IPTV subscriptions lists this channel right now', self.html)
-        self.assertIn('Not on any of your subscriptions', self.html)
+        self.assertIn('None of your accounts lists this channel right now', self.html)
+        self.assertIn('Not on your accounts', self.html)
         # Never a bare "a subscription", which reads as paying for ChannelBin.
         self.assertIsNone(re.search(r'\b(a|no|the) subscription\b', self.source))
 

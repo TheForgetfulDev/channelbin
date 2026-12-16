@@ -1649,16 +1649,15 @@ def search_directory(source_id: int, q: str, limit: int = 20) -> list[dict]:
     if not q:
         return []
 
-    def _like(text):
-        return '%' + re.sub(r'([\\%_])', r'\\\1', text) + '%'
+    from .db_utils import LIKE_ESCAPE, contains_pattern as _like
     # display_names is stored as json.dumps() output, so the needle is escaped the same way
     # to find a non-ASCII name.
     json_needle = json.dumps(q)[1:-1]
     rows = (EpgSourceChannel.query
             .filter(EpgSourceChannel.source_id == source_id,
-                    db.or_(EpgSourceChannel.xml_id.ilike(_like(q), escape='\\'),
+                    db.or_(EpgSourceChannel.xml_id.ilike(_like(q), escape=LIKE_ESCAPE),
                            EpgSourceChannel.display_names.ilike(_like(json_needle),
-                                                                escape='\\')))
+                                                                escape=LIKE_ESCAPE)))
             .order_by(EpgSourceChannel.entry_count.desc(), EpgSourceChannel.xml_id)
             .limit(limit).all())
     return [{'xml_id': r.xml_id,

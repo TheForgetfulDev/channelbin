@@ -447,6 +447,11 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
   background: var(--warn-soft);
   box-shadow: inset 3px 0 0 var(--warn);
 }
+.notice-banner-bad {
+  border-color: rgba(var(--bad-rgb), .45);
+  background: var(--bad-soft);
+  box-shadow: inset 3px 0 0 var(--bad);
+}
 .notice-banner-info {
   border-color: rgba(var(--info-rgb), .45);
   background: var(--info-soft);
@@ -3943,9 +3948,23 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .prov-logins { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 .prov-pool { font-size: var(--fs-md); color: var(--text-muted); margin-top: 6px; }
 .prov-add-acct { margin-top: 10px; }
-/* The provider's EPG list (DESIGN-epg-sources.md §15.4, dev/changelog/1721). */
-.prov-epg { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
-.prov-epg h3 { font-size: var(--fs-md); font-weight: 700; margin: 0 0 2px; }
+/* The provider's EPG list (DESIGN-epg-sources.md §15.4, dev/changelog/1721), and its lineups
+   (mockup 101, dev/changelog/2051), each a section of the card under a line. */
+.prov-epg, .prov-lineups { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
+.prov-epg h3, .prov-lineups h3 { font-size: var(--fs-md); font-weight: 700; margin: 0 0 2px; }
+/* A lineup's row is the band row (design/standard.md 4.9). Inside a card's body (a provider's
+   card, an account's Lineups card) the body's own padding is its gutter. */
+.prov-lineups .lu-row, .card-body > .lu-row { padding-left: 0; padding-right: 0; }
+.prov-lineups .empty-state { padding: 18px 0; }
+.lu-num { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 999px;
+  background: var(--bg2); border: 1px solid var(--border); color: var(--text-muted);
+  font-size: var(--fs-sm); font-weight: 700; font-variant-numeric: tabular-nums; }
+.lu-row .row-note.bad, .lu-row .row-note.warn { display: block; }
+.lu-catrow .row-chips .stackbar.sm { width: 140px; }
+.lu-chname { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.lu-ch.lu-off > td:not(.row-menu) { opacity: .55; }
+.lu-addr { display: flex; gap: 8px; align-items: center; }
+.lu-addr .form-control { flex: 1; min-width: 0; }
 .prov-end { margin-left: auto; }
 @media (max-width: 960px) {
   .prov-logins { margin-left: 0; flex-basis: 100%; }

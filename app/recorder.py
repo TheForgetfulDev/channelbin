@@ -5026,7 +5026,7 @@ def _recover_carrier(recording_id: int) -> None:
         extra = {'to_channel_id': row.id, 'to_account_id': row.account_id,
                  'reason': 'row_deleted'}
     else:
-        detail = ('No subscription lists this channel right now, so no account\'s row of it '
+        detail = ('None of your accounts lists this channel right now, so no account\'s row of it '
                   'is left and there is nothing to open.')
         extra = {'kind': 'no_carrier', 'provider_channel_id': stream}
 
@@ -5455,7 +5455,7 @@ def _defer_start_not_carried(rec, now: datetime) -> None:
             add_recording_event(
                 recording_id, RECORDING_FAILED,
                 detail=(f'Never started: {NOT_CARRIED_WORDS}, and none listed it before the '
-                        f'recording\'s window ended. A stream no subscription lists is '
+                        f'recording\'s window ended. A stream none of your accounts lists is '
                         f'never opened. Nothing was captured.'))
             db.session.commit()
             return True
@@ -5484,7 +5484,7 @@ def _defer_start_not_carried(rec, now: datetime) -> None:
             db.session.commit()
 
         _mark_not_carried_and_commit()
-    _note_start_deferred(recording_id, 'one of your IPTV subscriptions to list its channel')
+    _note_start_deferred(recording_id, 'one of your accounts to list its channel')
     log.info('Recording %d: deferring start - %s', recording_id, NOT_CARRIED_WORDS)
     from .scheduler import reschedule_recording_start
     reschedule_recording_start(recording_id, now + timedelta(seconds=SLOT_WAIT_POLL_SECONDS))

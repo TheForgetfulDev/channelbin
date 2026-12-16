@@ -3,6 +3,7 @@
    fewer than two accounts, so a one-account user sees nothing at all. The writes are
    account-providers.js -> /api/providers*, through app/account_links.py. #}
 {% import '_macros.html' as m %}
+{% import '_provider_lineups.html' as lu %}
 {% macro section(providers) -%}
 {% if providers %}
 <section class="prov" id="acct-providers" data-choices="{{ providers.choices | tojson | forceescape }}"
@@ -18,9 +19,11 @@
   <div class="prov-cards">
     {% for p in providers.providers %}
     <div class="card" id="provider-{{ p.id }}" data-provider-id="{{ p.id }}" data-name="{{ p.name }}"
-         data-addable="{{ p.addable | tojson | forceescape }}">
+         data-addable="{{ p.addable | tojson | forceescape }}" {{ lu.owner_attrs(p.lineups, '#acct-providers') }}>
       <div class="card-head"><h2>{{ p.name }}</h2>
         <div class="card-head-actions">
+          <button type="button" class="btn btn-sm" data-act="lu-settings"
+                  data-tip="{{ p.name }}'s settings.&#10;Which channels search and the channel pickers show once {{ p.name }} has a lineup.">{{ icon('nav-settings') }} Settings</button>
           <span class="menu-wrap">
             <button class="btn btn-sm btn-icon" data-menu data-sheet aria-label="Actions for provider {{ p.name }}">{{ icon('more') }}</button>
             <div class="menu">
@@ -71,6 +74,14 @@
         {% if p.addable %}
         <button class="btn btn-sm prov-add-acct" data-act="prov-add-account">+ Add account to this provider</button>
         {% endif %}
+        {# Its lineups (DESIGN-provider-lineups.md 7.3, mockup 101, dev/changelog/2051): the
+           listing order, each lineup's Use switch and arrows, the accounts' own lists among
+           them. Written by provider-lineups.js. #}
+        <div class="prov-lineups" id="provider-{{ p.id }}-lineups">
+          <h3>Lineups</h3>
+          {{ lu.rows(p.lineups, sheet=true) }}
+          {% if p.lineups.lineups %}<button class="btn btn-sm prov-add-acct" data-act="lu-add">+ Add lineup</button>{% endif %}
+        </div>
         {# Its EPG list (DESIGN-epg-sources.md §15.3, §15.4): the "Provider's EPG" place each
            account's own guide fills, and the guides added once for every account on it. An
            account following it reads these first, in this order. #}

@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% import "_provider_lineups.html" as lu %}
+{% block title %}{{ category.name or 'No category' }} - {{ lineup.name }} - ChannelBin{% endblock %}
+{% block trail_name %}{{ category.name or 'No category' }}{% endblock %}
+
+{#  One category of a lineup (mockup 101, design/standard.md, dev/changelog/2051): the lineup's
+    header and tab strip with Channels chosen, as IPTV Output's category page draws them, then
+    the category's own head and its channels in the lineup's order. The page holds the whole
+    category (provider_lineups_view.category_page(), a fixed number of queries per 900
+    channels) and provider-lineups.js draws it a page at a time with the group page's pager:
+    Prev, Page x of y, Next, and 50/100/250/500/All a page (design/standard.md 4.8). Hidden
+    channels are left out unless Hidden is picked. A channel's menu sets it to always show
+    or always hide; a write swaps #lu-page for the server's render. #}
+
+{% block content %}
+{% set r = row %}
+{% set card = owner %}
+{% set c = category %}
+{% set who = lu.on_who(card) %}
+{% set cname = c.name or 'No category' %}
+<div id="lu-page" {{ lu.owner_attrs(card, '#lu-page') }} {{ lu.lineup_attrs(lineup, r, card, guides, last_one_outside, set_by_hand, others, hours, masked_url) }}>
+{{ lu.head(lineup, r, card, owner_name) }}
+{{ lu.banners(lineup, r, card) }}
+{{ lu.tabs(lineup, r, 'channels', true) }}
+
+<div class="oc-head" id="lu-cat-head">
+  <a class="ph-back" href="{{ url_for('providers.lineup_page', lineup_id=lineup.id) }}">{{ icon('back') }}All categories</a>
+  <div class="oc-row">
+    <div class="oc-main"><h2 class="oc-title">{{ cname }}</h2></div>
+    <div class="oc-acts">
+      {%- if c.name %}
+      <a class="btn btn-sm" href="{{ url_for('channels.channel_browser', **{'f.cat': c.name}) }}">{{ icon('search') }} Open in search</a>
+      {%- endif %}
+      <span class="menu-wrap"><button type="button" class="btn btn-sm btn-icon" data-menu aria-label="More for {{ cname }}">{{ icon('more') }}</button>
+        <div class="menu pop-left">
+          {#- The hide rules page cannot be opened with a rule filled in, so this is a link to it. #}
+          <a class="menu-item" href="{{ url_for('channel_hide_rules.hide_rules_page') }}">Hide rules {{ icon('forward') }}</a>
+        </div></span>
+    </div>
+  </div>
+  <p class="oc-lede">{{ '{:,}'.format(c.channels) }} {{ 'channel' if c.channels == 1 else 'channels' }}.
+    {%- if c.not_carried %} {{ '{:,}'.format(c.not_carried) }} {{ 'is' if c.not_carried == 1 else 'are' }} not on {{ who }}, so nothing plays {{ 'it' if c.not_carried == 1 else 'them' }}.{% elif c.channels %} All of them are on {{ who }}.{% endif %}
+    {%- if c.hidden %} {{ '{:,}'.format(c.hidden) }} {{ 'is' if c.hidden == 1 else 'are' }} hidden, so {{ 'it is' if c.hidden == 1 else 'they are' }} left out below unless you pick Hidden.{% endif %}
+    {%- if c.dividers %} The lineup also has {{ c.dividers }} {{ 'divider' if c.dividers == 1 else 'dividers' }} here.{% endif %}</p>
+</div>
+
+<section class="card band-list" id="lu-chans" data-who="{{ who }}" data-kind="{{ card.kind }}" data-cat="{{ c.name }}">
+  <div class="card-head">
+    <h2>{{ m.icon_tile('channel', 'blue') }}Channels <span class="cnt">{{ '{:,}'.format(c.channels) }}</span></h2>
+    <div class="card-head-actions">
+      <span class="menu-wrap"><button type="button" class="btn btn-sm" data-menu>{{ icon('layout') }} Columns</button>
+        <div class="menu pop-left" id="lu-col-menu">
+          <div class="pop-title">Columns - drag {{ icon('drag') }} to reorder</div>
+          <div class="pop-note">Saved to the server, for every lineup's categories.</div>
+        </div></span>
+    </div>
+    <p class="card-note">In the lineup's order.</p>
+  </div>
+  <div class="toolbar list-bar">
+    <span class="search-wrap"><input class="search" id="lu-q" type="search" placeholder="Find a channel" aria-label="Find a channel by name"></span>
+    <div class="chips" id="lu-chips"></div>
+  </div>
+  <div class="table-scroll"><table class="tbl pcard cards-under-900" id="lu-chtable">
+    <thead><tr id="lu-chhead"></tr></thead>
+    <tbody id="lu-chbody"></tbody>
+  </table></div>
+  <div class="card-foot" id="lu-chfoot"><span id="lu-chcount"></span><span class="gd-pager" id="lu-pager"></span></div>
+</section>
+{#- Inside #lu-page, so a swap after a write brings the category as it now is. #}
+<script type="application/json" id="lu-cat-boot">{{ {'entries': category.entries, 'accounts': accounts, 'owner_accounts': accounts | length if card.kind == 'provider' else 0} | tojson }}</script>
+</div>
+<script type="application/json" id="lu-col-prefs">{{ col_prefs | tojson }}</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/column-picker.js') }}"></script>
+<script src="{{ url_for('static', filename='js/provider-lineups.js') }}"></script>
+{% endblock %}

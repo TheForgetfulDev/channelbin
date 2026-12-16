@@ -61,7 +61,7 @@ _pointers = []
 #: What every surface that will not open a channel says of it (DESIGN-provider-lineups.md
 #: 4.2): the recorder's wait and failure, a health check's skip, an IPTV output play's end,
 #: a preview's refusal. One spelling, so a person meets the same words everywhere.
-NOT_CARRIED_WORDS = 'none of your IPTV subscriptions lists this channel right now'
+NOT_CARRIED_WORDS = 'none of your accounts lists this channel right now'
 
 
 def register_pointer(select_ids) -> None:

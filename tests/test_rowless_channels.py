@@ -38,7 +38,7 @@ from tests.test_lineup_readers import (  # noqa: E402 - the lineup tests' own ri
 from tests.support.iocount import IOCounter  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
 from tests.test_epg_sources import BANNER, CFG, REAL, _schedule, _xmltv  # noqa: E402
-from tests.test_provider_lineups import line  # noqa: E402
+from tests.support.lineups import line  # noqa: E402
 
 SHOWN = SHOW_ALL | {'showuncarried'}
 
@@ -89,7 +89,7 @@ class SearchRowTests(_Rowless):
         self.assertIn('account', kids['no_value'])
 
     def test_the_provider_s_switch_lists_them_for_every_search(self):
-        pl.set_switch(self.owner, pl.SWITCH_HIDE_UNCARRIED, False)
+        pl.set_switch(self.owner, pl.SWITCH_SHOW_UNCARRIED, True)
         db.session.commit()
         rows = self.rows(standing=SHOW_ALL)
         self.assertEqual(len([r for r in rows if r['kind'] == UNCARRIED_ROW]), 2)
@@ -307,7 +307,7 @@ class PageTests(_Rowless):
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
         self.assertIn('<h1 class="cd-name">Movie Vault</h1>', html)
-        self.assertIn('None of your IPTV subscriptions lists this channel right now', html)
+        self.assertIn('None of your accounts lists this channel right now', html)
         self.assertIn('Film Vault', html)
         self.assertIn('Classics', html)
         self.assertIn('Lineup: Curated', html)

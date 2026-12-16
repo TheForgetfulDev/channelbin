@@ -410,7 +410,7 @@ FAILURE_LIST_WORDS = {
     _db.FAILURE_START_ERROR: 'Never started: every try to start it hit an error.',
     _db.FAILURE_ACCOUNT_BLOCKED: 'Never started: every account it could use was blocked.',
     _db.FAILURE_SWITCHED_OFF: "Never started: its account's hosts or logins were turned off.",
-    _db.FAILURE_NOT_CARRIED: 'Never started: its channel was not on any of your subscriptions.',
+    _db.FAILURE_NOT_CARRIED: 'Never started: its channel was not on any of your accounts.',
     _db.FAILURE_ALL_SEGMENTS_PLACEHOLDER: "Every part was the provider's offline clip, not the program.",
     _db.FAILURE_SEGMENT_FILES_MISSING: 'Its recorded parts went missing before they could be joined.',
     _db.FAILURE_NO_VALID_SEGMENTS: 'The stream never sent any data.',

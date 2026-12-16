@@ -1,0 +1,244 @@
+{#  A provider's or an account's lineups, as rows (mockup 101, dev/changelog/2051,
+    DESIGN-provider-lineups.md 7.3). `card` is provider_lineups_view.owner_card(): its listing
+    order as rows (each lineup, and the slot for its accounts' own lists), its two settings and
+    how many of its channels no lineup lists. Drawn on a provider's card on the Accounts page
+    and on the account page of an account on no provider; the writes are
+    static/js/provider-lineups.js, which then swaps `swap` (the region these rows are in) for
+    the server's render. #}
+{% from '_macros.html' import icon_tile %}
+{% import '_macros.html' as m %}
+
+{#- The words that name who carries a lineup's channels: "your accounts" for a provider's
+    lineup, the account's own name for an account's. #}
+{% macro on_who(card) -%}{{ 'your accounts' if card.kind == 'provider' else card.name }}{%- endmacro %}
+
+{#- What a lineup is doing, one chip (provider_lineups_view.lineup_state()). Every state
+    named; an unknown one is not drawn as any of them. #}
+{% macro state_chip(r) -%}
+{%- if r.state == LINEUP_STATE.OK -%}
+<span class="badge b-done tip-plain" data-tip="OK.&#10;Refreshed {{ r.refreshed_at | time_ago if r.refreshed_at else 'never' }}.">OK</span>
+{%- elif r.state == LINEUP_STATE.OFF -%}
+<span class="badge b-neutral tip-plain" data-tip="Off.&#10;ChannelBin ignores it: its channels take their names from the next lineup, or their accounts. It keeps refreshing.">Off</span>
+{%- elif r.state == LINEUP_STATE.NEW -%}
+<span class="badge b-running"><span class="pulse"></span>Fetching</span>
+{%- elif r.state == LINEUP_STATE.WAITING -%}
+<span class="badge b-neutral tip-plain" data-tip="Not fetched yet.&#10;Its first refresh is not running: it may be waiting behind an account sync or a health check run, or ChannelBin restarted first. Refresh now fetches it.">Not fetched yet</span>
+{%- elif r.state == LINEUP_STATE.REFRESHING -%}
+<span class="badge b-running"><span class="pulse"></span>Refreshing</span>
+{%- elif r.state == LINEUP_STATE.FAILED -%}
+<span class="badge b-fail tip-plain" data-tip="Refresh failed.&#10;{{ r.last_error or 'The last refresh failed.' }} The channels from the refresh before it are still in use.">Refresh failed</span>
+{%- elif r.state == LINEUP_STATE.REFUSED -%}
+<span class="badge b-warn tip-plain" data-tip="Refresh refused.&#10;{{ r.last_error or 'The last refresh came back too small.' }}">Refresh refused</span>
+{%- endif -%}
+{%- endmacro %}
+
+{#- The bar: of a lineup's (or a category's) channels, the ones on the accounts, the ones not,
+    and its dividers. `c` has carried, uncarried and dividers. #}
+{% macro bar(c, card, words) -%}
+{%- set who = on_who(card) -%}
+{%- set acct = card.kind != 'provider' -%}
+<span class="stackbar sm tip-plain" data-tip="{{ words }}
+{%- if c.carried %}&#10;On {{ who }}: {{ '{:,}'.format(c.carried) }}. {{ (who ~ ' lists it, so it plays.') if acct else 'An account of yours carries it, so it plays.' }}{% endif %}
+{%- if c.uncarried %}&#10;Not on {{ who }}: {{ '{:,}'.format(c.uncarried) }}. {{ (who ~ ' does not list it, so nothing plays it. It plays by itself once ' ~ who ~ ' lists it.') if acct else 'None of your accounts carries it, so nothing plays it. It plays by itself once an account carries it.' }}{% endif %}
+{%- if c.dividers %}&#10;Dividers: {{ '{:,}'.format(c.dividers) }}. Labels in the lineup that are not channels, like "### SPORTS ###".{% endif %}">
+{%- if c.carried %}<span class="stackbar-seg pass" style="flex: {{ c.carried }}"></span>{% endif -%}
+{%- if c.uncarried %}<span class="stackbar-seg warn" style="flex: {{ c.uncarried }}"></span>{% endif -%}
+{%- if c.dividers %}<span class="stackbar-seg untested" style="flex: {{ c.dividers }}"></span>{% endif -%}
+</span>
+{%- endmacro %}
+
+{#- How many the bar counts, in words. #}
+{% macro bar_words(c, card) -%}
+{%- if c.uncarried %}{{ '{:,}'.format(c.carried) }} on {{ on_who(card) }} · <b class="text-warning">{{ '{:,}'.format(c.uncarried) }} not</b>
+{%- else %}all {{ '{:,}'.format(c.carried) }} on {{ on_who(card) }}{% endif -%}
+{%- endmacro %}
+
+{% macro arrows(card, r, name) -%}
+<button type="button" class="btn btn-sm btn-icon pc-desk" data-act="lu-move" data-direction="up" data-order-id="{{ r.order_id }}" aria-label="Move {{ name }} up"{{ ' disabled' if r.first else '' }}>{{ icon('move-up') }}</button>
+<button type="button" class="btn btn-sm btn-icon pc-desk" data-act="lu-move" data-direction="down" data-order-id="{{ r.order_id }}" aria-label="Move {{ name }} down"{{ ' disabled' if r.last else '' }}>{{ icon('move-down') }}</button>
+{%- endmacro %}
+
+{% macro lineup_row(card, r, sheet) -%}
+{%- set href = url_for('providers.lineup_page', lineup_id=r.id) -%}
+<div class="band-row lu-row{{ ' of-off' if r.state == LINEUP_STATE.OFF else '' }}" data-href="{{ href }}" data-lineup-id="{{ r.id }}" data-name="{{ r.name }}" data-enabled="{{ 1 if r.enabled else 0 }}" data-channels="{{ r.channels }}" data-set-by-hand="{{ r.set_by_hand }}" data-guide="{{ r.guide or '' }}"{{ ' data-lu-busy' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING) else '' }}>
+  <div class="row-lead"><span class="lu-num">{{ r.place }}</span></div>
+  <div class="row-main">
+    <div class="row-name">{{ r.name }}</div>
+    <div class="row-sub">
+      {%- if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.WAITING) %}<span class="text-faint">not fetched yet</span>{% else %}<span>{{ r.categories }} {{ 'category' if r.categories == 1 else 'categories' }}</span>{% endif -%}
+      {%- if r.state == LINEUP_STATE.NEW %} · <span>fetching it for the first time</span>
+      {%- elif r.state == LINEUP_STATE.WAITING %} · <span>waiting for its first refresh</span>
+      {%- elif r.state == LINEUP_STATE.REFRESHING %} · <span>refreshing now</span>
+      {%- elif r.state in (LINEUP_STATE.OK, LINEUP_STATE.OFF) and r.refreshed_at %} · <span>refreshed {{ r.refreshed_at | time_ago }}</span>{% endif -%}
+      {%- if r.guide %} · <span>guide from {{ r.guide }}</span>{% else %} · <span class="text-faint">no guide of its own</span>{% endif -%}
+    </div>
+    {%- if r.no_match and r.state not in (LINEUP_STATE.NEW, LINEUP_STATE.WAITING) %}
+    <div class="row-note warn"><span>None of its {{ '{:,}'.format(r.channels) }} channels is on {{ on_who(card) }}. It may be a lineup for another provider.</span></div>
+    {%- endif %}
+    {%- if r.state == LINEUP_STATE.FAILED %}
+    <div class="row-note bad"><span>The last refresh failed{% if r.tried_at %} {{ r.tried_at | time_ago }}{% endif %}.</span> The channels from the refresh before it are still in use.{% if r.next_at %} It tries again {{ r.next_at | time_until }}.{% endif %}</div>
+    {%- elif r.state == LINEUP_STATE.REFUSED %}
+    <div class="row-note warn"><span>The last refresh came back too small, so it was not used.</span> <a href="{{ href }}">Open the lineup</a> to use it anyway.</div>
+    {%- endif %}
+  </div>
+  <div class="row-check pc-desk">
+    {%- if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.WAITING) and not r.channels %}<span class="text-faint">Counts once it is fetched</span>
+    {%- else %}
+    <div class="row-check-line">{{ bar(r, card, '{:,}'.format(r.channels) ~ (' channel' if r.channels == 1 else ' channels') ~ ' in ' ~ r.categories ~ (' category.' if r.categories == 1 else ' categories.')) }}</div>
+    <div class="row-check-when"><span class="row-check-n">{{ bar_words(r, card) }}</span></div>
+    {%- endif %}
+  </div>
+  <div class="row-chips pc-only">{% if r.channels %}<span class="row-chip-n">{{ bar_words(r, card) }}</span>{% endif %}</div>
+  <div class="row-acts">
+    {{ state_chip(r) }}
+    <label class="switch tip-plain" data-tip="Use {{ r.name }}.&#10;{{ 'Turn on to use its names, logos and categories again.' if not r.enabled else 'Turn off and its channels take their names from the next lineup that lists them, or their accounts. It keeps refreshing.' }}"><input type="checkbox" data-act="lu-use" aria-label="Use {{ r.name }}"{{ ' checked' if r.enabled else '' }}><span class="knob"></span></label>
+    {{ arrows(card, r, r.name) }}
+    <span class="row-menu menu-wrap"><button type="button" class="btn btn-sm btn-icon" data-menu{{ ' data-sheet' if sheet else '' }} aria-label="Actions for {{ r.name }}">{{ icon('more') }}</button>
+      <div class="menu pop-left">
+        <a class="menu-item" href="{{ href }}">Open</a>
+        <button class="menu-item" data-act="lu-refresh"{{ ' disabled' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING) else '' }}>Refresh now</button>
+        <button class="menu-item" data-act="lu-edit">Edit&hellip;</button>
+        <button class="menu-item pc-only" data-act="lu-move" data-direction="up" data-order-id="{{ r.order_id }}"{{ ' disabled' if r.first else '' }}>Move up</button>
+        <button class="menu-item pc-only" data-act="lu-move" data-direction="down" data-order-id="{{ r.order_id }}"{{ ' disabled' if r.last else '' }}>Move down</button>
+        <div class="sep"></div>
+        <button class="menu-item danger" data-act="lu-delete">Delete lineup</button>
+      </div></span>
+  </div>
+</div>
+{%- endmacro %}
+
+{#- The slot for what each account lists itself (provider_listing_order's own_lists), with the
+    fact the owner's first setting decides: how many channels no lineup lists. #}
+{% macro own_row(card, r, sheet) -%}
+{%- set name = "Your accounts' own channel lists" if card.kind == 'provider' else card.name ~ "'s own channel list" -%}
+{%- set shown = card.switches.get('show_outside_lineups') -%}
+<div class="band-row lu-row" data-own="1">
+  <div class="row-lead"><span class="lu-num">{{ r.place }}</span></div>
+  <div class="row-main">
+    <div class="row-name">{{ name }}</div>
+    <div class="row-sub"><span>Names {{ 'your accounts give' if card.kind == 'provider' else card.name ~ ' gives' }} the channels no lineup above lists</span></div>
+    {%- if card.in_force and card.outside %}
+    <div class="row-note"><span>{{ '{:,}'.format(card.outside) }} {{ 'channel is' if card.outside == 1 else 'channels are' }} in no lineup.</span> {{ 'They show in search and the channel pickers.' if shown else 'They are left out of search and the channel pickers.' }} <a href="#" data-act="lu-settings">{{ 'Hide them' if shown else 'Show them' }}</a></div>
+    {%- endif %}
+  </div>
+  <div class="row-check pc-desk"></div>
+  <div class="row-acts">
+    {{ arrows(card, r, name) }}
+    <span class="row-menu menu-wrap pc-only"><button type="button" class="btn btn-sm btn-icon" data-menu{{ ' data-sheet' if sheet else '' }} aria-label="Actions for {{ name }}">{{ icon('more') }}</button>
+      <div class="menu pop-left">
+        <button class="menu-item" data-act="lu-move" data-direction="up" data-order-id="{{ r.order_id }}"{{ ' disabled' if r.first else '' }}>Move up</button>
+        <button class="menu-item" data-act="lu-move" data-direction="down" data-order-id="{{ r.order_id }}"{{ ' disabled' if r.last else '' }}>Move down</button>
+      </div></span>
+  </div>
+</div>
+{%- endmacro %}
+
+{#- What the owner container carries for the script: its address, its name and its settings
+    with the counts their dialog says. #}
+{% macro owner_attrs(card, swap) -%}
+data-lu-owner="{{ card.key }}" data-lu-api="{{ card.api }}" data-lu-kind="{{ card.kind }}" data-lu-name="{{ card.name }}" data-lu-swap="{{ swap }}" data-lu-state="{{ {'switches': card.switches, 'outside': card.outside, 'uncarried': card.uncarried, 'lineups': card.lineups | length, 'in_force': card.in_force, 'sources': card.sources} | tojson | forceescape }}"
+{%- endmacro %}
+
+{#- The rows, or the empty state when the owner has no lineup. #}
+{% macro rows(card, sheet=false) -%}
+{%- if not card.lineups -%}
+<div class="empty-state">{{ icon_tile('lineup', 'violet') }}<b>No lineups</b>
+  <span>A lineup is a channel list someone made for {{ card.name }}'s channels: better names, categories in a sensible order, often a guide. Its channels show under its names everywhere, and channels it does not list are left out of search and the channel pickers unless {{ card.name }}'s settings show them.</span>
+  <button type="button" class="btn btn-sm" data-act="lu-add">{{ icon('add') }} Add lineup</button></div>
+{%- else -%}
+<p class="card-note">A channel's name and logo come from the first lineup here that lists it. It shows in the categories of every lineup that lists it.</p>
+{%- for r in card.rows %}{% if r.own %}{{ own_row(card, r, sheet) }}{% else %}{{ lineup_row(card, r, sheet) }}{% endif %}{% endfor -%}
+{%- endif -%}
+{%- endmacro %}
+
+{# ── A lineup's page and its category pages share their head (mockup 101) ───────────── #}
+
+{#- Where a lineup's back link goes: its provider's card, or its account's Lineups card. #}
+{% macro back_of(card) -%}
+{%- if card.kind == 'provider' %}{{ url_for('accounts.accounts_list') }}#provider-{{ card.id }}{% else %}{{ url_for('accounts.account_detail', account_id=card.id) }}#acct-lineups{% endif -%}
+{%- endmacro %}
+
+{% macro head(lineup, r, card, owner_name) -%}
+{%- set m_owner = owner_name -%}
+{%- set marks %}{{ state_chip(r) }} <span class="badge b-neutral">{{ ('Lineup on ' ~ m_owner) if card.kind == 'provider' else (m_owner ~ "'s own lineup") }}</span>{% endset -%}
+{%- set lede -%}
+{%- if r.state == LINEUP_STATE.NEW %}A channel list for {{ m_owner }}. Fetching it for the first time.
+{%- elif r.state == LINEUP_STATE.WAITING %}A channel list for {{ m_owner }}. Not fetched yet.
+{%- else %}A channel list for {{ m_owner }}{% if r.guide %}, with its guide from {{ r.guide }}{% endif %}. Refreshed every {{ r.interval }} hours{% if r.refreshed_at %}, last {{ r.refreshed_at | time_ago }}{% endif %}.{% endif -%}
+{%- endset -%}
+{%- call m.page_head(lineup.name, extra=marks, lede=lede, id='lu-head',
+                      back=(back_of(card), 'Accounts' if card.kind == 'provider' else m_owner)) %}
+    {%- call m.page_about('lineups') %}
+      <p>A lineup is a channel list someone made for {{ m_owner }}'s channels: better names, categories in a sensible order, often a guide. {{ ('It belongs to ' ~ m_owner ~ ', so every account on it shows the same names.') if card.kind == 'provider' else ('It belongs to the account ' ~ m_owner ~ '.') }}</p>
+      <p>ChannelBin uses it only for names, logos and categories. A channel always plays through your own accounts, never through the host or login in the lineup.</p>
+      <p>The Channels tab lists its categories in the lineup's order. Open one to see its channels, and to set a channel to always show or always hide whatever your hide rules say.</p>
+    {%- endcall %}
+    <button type="button" class="btn btn-primary" data-act="lu-refresh"{{ ' disabled' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING) else '' }}>{{ icon('refresh') }} Refresh now</button>
+    <span class="menu-wrap"><button type="button" class="btn btn-icon" data-menu aria-label="More for {{ lineup.name }}">{{ icon('more') }}</button>
+      <div class="menu pop-left">
+        <button class="menu-item" data-act="lu-use-toggle" data-to="{{ 0 if r.enabled else 1 }}">{{ 'Turn off' if r.enabled else 'Turn on' }}</button>
+        <button class="menu-item" data-act="lu-edit">Edit&hellip;</button>
+        <div class="sep"></div>
+        <button class="menu-item danger" data-act="lu-delete">Delete lineup</button>
+      </div></span>
+{%- endcall %}
+{%- endmacro %}
+
+{% macro banners(lineup, r, card) -%}
+<div id="lu-banners">
+{%- if r.state == LINEUP_STATE.FAILED %}
+<div class="notice-banner notice-banner-bad"><div class="notice-banner-body">
+  <div class="notice-banner-title">{{ icon('warning') }} The last refresh failed{% if r.tried_at %} {{ r.tried_at | time_ago }}{% endif %}</div>
+  <div class="notice-banner-sub">{{ r.last_error }} The channels from the refresh before it are still in use{% if r.next_at %}, and it tries again {{ r.next_at | time_until }}{% endif %}.</div></div>
+  <button type="button" class="btn btn-sm" data-act="lu-refresh">Refresh now</button></div>
+{%- elif r.state == LINEUP_STATE.REFUSED %}
+<div class="notice-banner notice-banner-warn"><div class="notice-banner-body">
+  <div class="notice-banner-title">{{ icon('warning') }} The last refresh was refused</div>
+  <div class="notice-banner-sub">{{ r.last_error }} A lineup emptied by mistake looks like this.</div></div>
+  <button type="button" class="btn btn-sm" data-act="lu-force">Use the smaller lineup</button></div>
+{%- elif r.state == LINEUP_STATE.REFRESHING %}
+<div class="notice-banner notice-banner-info"><div class="notice-banner-body">
+  <div class="notice-banner-title">Refreshing now</div>
+  <div class="notice-banner-sub">Its counts and names update when it is in.</div></div></div>
+{%- elif r.state == LINEUP_STATE.NEW %}
+<div class="notice-banner notice-banner-info"><div class="notice-banner-body">
+  <div class="notice-banner-title">Fetching it for the first time</div>
+  <div class="notice-banner-sub">Its categories and counts show here once it is in. Until then nothing about its channels changes.</div></div></div>
+{%- elif r.state == LINEUP_STATE.WAITING %}
+<div class="notice-banner notice-banner-warn"><div class="notice-banner-body">
+  <div class="notice-banner-title">{{ icon('warning') }} Not fetched yet</div>
+  <div class="notice-banner-sub">Its first refresh is not running. It may be waiting behind an account sync or a health check run{% if r.next_at %}, and it is due {{ r.next_at | time_until }}{% endif %}, or ChannelBin restarted before it ran. Until it is in, nothing about its channels changes.</div></div>
+  <button type="button" class="btn btn-sm" data-act="lu-refresh">Refresh now</button></div>
+{%- elif r.state == LINEUP_STATE.OFF %}
+<div class="notice-banner notice-banner-info"><div class="notice-banner-body">
+  <div class="notice-banner-title">This lineup is turned off</div>
+  <div class="notice-banner-sub">ChannelBin ignores it: its channels take their names from the next lineup, or their accounts. It keeps refreshing, so it is ready when you turn it on.</div></div>
+  <button type="button" class="btn btn-sm" data-act="lu-use-toggle" data-to="1">Turn on</button></div>
+{%- endif %}
+{%- if r.no_match and r.state not in (LINEUP_STATE.NEW, LINEUP_STATE.WAITING) %}
+<div class="notice-banner notice-banner-warn"><div class="notice-banner-body">
+  <div class="notice-banner-title">{{ icon('warning') }} None of its {{ '{:,}'.format(r.channels) }} channels is on {{ on_who(card) }}</div>
+  <div class="notice-banner-sub">It may be a lineup for another provider: none of its channels is one an account {{ ('on ' ~ card.name) if card.kind == 'provider' else ('called ' ~ card.name) }} carries.</div></div></div>
+{%- endif %}
+</div>
+{%- endmacro %}
+
+{#- The tab strip: on the lineup's page the tabs switch in place; on a category's page each is a
+    link back to the lineup's page, as IPTV Output's category page draws them. #}
+{% macro tabs(lineup, r, tab, links) -%}
+<nav class="tabs" id="lu-tabs" role="tablist">
+  {%- for key, label in (('channels', 'Channels'), ('activity', 'Activity'), ('settings', 'Settings')) %}
+  {%- set words %}{{ label }}{% if key == 'channels' %} <span class="count">{{ '{:,}'.format(r.channels) }}</span>{% endif %}{% endset %}
+  {%- if links %}
+  <a class="tab{{ ' active' if tab == key }}" href="{{ url_for('providers.lineup_page', lineup_id=lineup.id, tab=key if key != 'channels' else none) }}"{% if tab == key %} aria-current="page"{% endif %}>{{ words }}</a>
+  {%- else %}
+  <button type="button" class="tab{{ ' active' if tab == key }}" data-tab="{{ key }}" role="tab">{{ words }}</button>
+  {%- endif %}
+  {%- endfor %}
+</nav>
+{%- endmacro %}
+
+{#- What the page's script needs about the lineup itself. #}
+{% macro lineup_attrs(lineup, r, card, guides, last_one_outside, set_by_hand, others, hours, masked_url) -%}
+data-lineup-id="{{ lineup.id }}"{{ ' data-lu-busy' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING) else '' }} data-lu-entry-states="{{ {'CARRIED': LINEUP_ENTRY.CARRIED, 'UNCARRIED': LINEUP_ENTRY.UNCARRIED, 'NO_ID': LINEUP_ENTRY.NO_ID, 'UNPLACED': LINEUP_ENTRY.UNPLACED} | tojson | forceescape }}" data-name="{{ lineup.name }}" data-enabled="{{ 1 if r.enabled else 0 }}" data-channels="{{ r.channels }}" data-set-by-hand="{{ set_by_hand }}" data-guide="{{ r.guide or '' }}" data-lu-page="{{ {'interval': r.interval, 'guide_id': lineup.epg_source_id, 'guides': guides, 'hours': hours, 'last_one_outside': last_one_outside, 'set_by_hand': set_by_hand, 'others': others | map(attribute='name') | list, 'guide_name': r.guide, 'url': masked_url} | tojson | forceescape }}"
+{%- endmacro %}
