@@ -1482,7 +1482,8 @@
   function alsoBadge(row) {
     const st = row.stream;
     if (!st) return null;
-    const names = (st.also || []).map((o) => `  ${o.name}   (${(o.account || {}).name || 'no account'})`);
+    const whose = (o) => (o.lineup ? `lineup ${o.lineup}` : (o.account || {}).name || 'no account');
+    const names = (st.also || []).map((o) => `  ${o.name}   (${whose(o)})`);
     const all = names.length ? `Also listed as:\n${names.join('\n')}` : '';
     if (st.matched_as) {
       return { words: `Also listed as ${st.matched_as.name}`, tone: '', ic: 'also-listed',
@@ -1491,7 +1492,7 @@
     if (!names.length) return null;
     return { words: `Also listed under ${names.length === 1 ? 'another name' : `${names.length} other names`}`,
              tone: 'cs-mark-quiet', ic: 'also-listed',
-             tip: `${all}\n\nOne stream your accounts name differently. Searching any of these names finds this channel.` };
+             tip: `${all}\n\nOne stream listed under more than one name. Searching any of these names finds this channel.` };
   }
 
   /* ONE renderer per field, for BOTH surfaces: a table cell wraps it in .acell and
@@ -1507,12 +1508,17 @@
         // One category, and it is another account's (the row's own has none): still shown,
         // since the Category filter and its count find the channel under it.
         const cats = row.stream ? row.stream.categories : [];
-        if (cats.length === 1 && !row.category) {
+        // A lineup's category says which lineup lists the channel there, an account's which
+        // accounts file it there.
+        const fromLineup = (row.stream || {}).lineup_categories || {};
+        const filedBy = (c) => (c in fromLineup ? `lineup ${fromLineup[c]}`
+          : joinLabels(carrierAccounts(row, (k) => k.category === c)));
+        if (cats.length === 1 && (!row.category || cats[0] in fromLineup)) {
           return { html: highlight(cats[0]),
-                   tip: `${cats[0]}\n${joinLabels(carrierAccounts(row, (k) => k.category === cats[0]))} files it here.` };
+                   tip: `${cats[0]}\n${filedBy(cats[0])} ${cats[0] in fromLineup ? 'lists' : 'files'} it here.` };
         }
         if (cats.length > 1) {
-          const whose = cats.map((c) => `${c}: ${joinLabels(carrierAccounts(row, (k) => k.category === c))}`);
+          const whose = cats.map((c) => `${c}: ${filedBy(c)}`);
           return { html: cats.map((c) => `<span class="badge b-neutral">${highlight(c)}</span>`).join(' '),
                    tip: `Listed in ${cats.length} categories.\n${whose.join('\n')}` };
         }
@@ -1653,13 +1659,23 @@
       // A provider channel is missing only when no account lists it: the fold leads with a
       // copy still in a feed while there is one.
       const gone = row.stream && !row.stream.carried && row.stream.carriers.length > 1
-        ? `None of your accounts has listed this stream since ${day}. Its stored address may still play.`
+        ? `None of your accounts has listed this stream since ${day}, so nothing opens it until one does.`
         : `No longer seen in ${acct}'s synced feed since ${day}.`;
       bits.push({ words: `Missing ${day}`, tone: 'b-warn', ic: 'missing',
         tip: `${gone}\nStill visible in the TV Guide, groups and scheduled recordings that reference it - only this search hides it.` });
     }
     if (row.lifecycle === 'new') {
       bits.push({ words: `New ${day}`, tone: 'b-auto', ic: 'new-channel', tip: `First appeared in ${acct}'s synced feed on ${day}.` });
+    }
+    /* Two facts a provider's lineups bring. A row that says either is on screen because a
+       switch on the provider or on this search shows it. */
+    if (row.stream && row.stream.in_lineup === false) {
+      bits.push({ words: 'Not in a lineup', tone: 'b-neutral', ic: 'not-in-lineup',
+        tip: 'None of this provider\'s lineups lists this stream. It plays and records like any other. It is on this page because the provider, or this search, shows streams outside the lineups.' });
+    }
+    if (row.stream && !row.stream.carried) {
+      bits.push({ words: 'Not on any of your subscriptions', tone: 'b-warn', ic: 'not-carried',
+        tip: 'None of your IPTV subscriptions lists this channel right now, so nothing opens it: a recording, a health check or a play of it is skipped and says so. It starts working by itself when a subscription lists it again.' });
     }
     if (row.not_normalized) {
       bits.push({ words: 'Not normalized', tone: 'b-warn', ic: 'warning',

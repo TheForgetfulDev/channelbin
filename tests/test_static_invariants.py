@@ -5708,8 +5708,11 @@ def _standing_scan_columns():
     # Enough of a context for every channel-side predicate to take its populated branch: an
     # empty one short-circuits `shownotnorm` and `showmembers` to db.false(), which reads no
     # column at all and would let the guard pass on a predicate it never built.
+    from app.provider_lineups import ListRules
     ctx = cs.SearchContext(normalizing_account_ids=frozenset({1}),
-                           group_member_channel_ids=(1, 2))
+                           group_member_channel_ids=(1, 2),
+                           list_rules=ListRules(True, frozenset({1}), frozenset({1}),
+                                                frozenset({1}), False))
     found = {}
     for key, side in cs._STANDING_SIDE.items():
         if side != cs._SIDE_CHANNEL:
@@ -5738,6 +5741,13 @@ class StandingIndexCoverageTests(unittest.TestCase):
     `app/database.py`'s comment and in migration 48 are what this index is justified by.
     """
 
+    #: Columns left out of the index on a measurement. The lineup options, and "hidden"
+    #: once a lineup exists, read these three, and only when some owner has a lineup that
+    #: holds lines. With two lineups on a copy of the production database, holding them in
+    #: the index did not make the breakdown faster (764 ms without them, 828 ms with,
+    #: medians of 5), so the index stays as narrow as it was (dev/changelog/2047).
+    MEASURED_UNCOVERED = frozenset({'lineup_place', 'stream_carried', 'provider_channel_id'})
+
     def _index_columns(self):
         indexes = dict((name, terms) for name, terms in _model_indexes()['channels'])
         self.assertIn('ix_channels_standing', indexes,
@@ -5748,6 +5758,7 @@ class StandingIndexCoverageTests(unittest.TestCase):
 
     def test_every_channel_side_standing_predicate_is_covered(self):
         covered = self._index_columns()
+        covered = self._index_columns() | self.MEASURED_UNCOVERED
         uncovered = {key: sorted(cols - covered)
                      for key, cols in _standing_scan_columns().items()
                      if cols - covered}
@@ -5763,6 +5774,8 @@ class StandingIndexCoverageTests(unittest.TestCase):
         self.assertIn('hidden', found['showhidden'])
         self.assertIn('in_guide', found['showmembers'])
         self.assertEqual(found['shownotnorm'], {'url_normalizable', 'account_id'})
+        self.assertIn('lineup_place', found['showoutside'])
+        self.assertIn('stream_carried', found['showuncarried'])
 
 
 class CiWorkflowToolingTests(unittest.TestCase):

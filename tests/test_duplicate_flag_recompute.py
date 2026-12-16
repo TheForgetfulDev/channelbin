@@ -222,8 +222,8 @@ class RecomputeStatementShapeTests(_Base):
         with IOCounter(all_engines()) as again:
             _recompute_duplicate_stream_urls()
         # Eleven of the fold and the provider channels, two of the guide's hook, one of the
-        # lineups'.
-        self.assertLessEqual(again.queries, 14, again.statements)
+        # lineups', two that keep every row's copy of `carried` (dev/changelog/2047).
+        self.assertLessEqual(again.queries, 16, again.statements)
         self.assertLess(again.queries, first)
 
     def test_recompute_leaves_nothing_dirty_in_the_session(self):

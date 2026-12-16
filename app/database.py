@@ -891,6 +891,10 @@ FAILURE_ACCOUNT_BLOCKED          = 'ACCOUNT_BLOCKED'
 # window (app/account_links.py). A state the user chose, so it raises no alert, like a block
 # (dev/changelog/1670).
 FAILURE_SWITCHED_OFF             = 'SWITCHED_OFF'
+# None of the person's IPTV subscriptions listed its channel for the whole of its window, so
+# there was nothing to open: a stream no account's sync lists is never tried
+# (DESIGN-provider-lineups.md 4.2, dev/changelog/2047). It raises no alert of its own.
+FAILURE_NOT_CARRIED              = 'NOT_CARRIED'
 # The join. ALL_SEGMENTS_PLACEHOLDER leaves its files on disk, and a Retry join would refuse
 # them again for the same reason, so it offers no recovery.
 FAILURE_ALL_SEGMENTS_PLACEHOLDER = 'ALL_SEGMENTS_PLACEHOLDER'
@@ -934,7 +938,7 @@ FAILURE_REASONS = (
     FAILURE_FAST_DELIVERY_DETECTED, FAILURE_LAUNCH_FAILED,
     FAILURE_CONVERSION_COLLISION, FAILURE_CONNECTION_SLOT_TIMEOUT, FAILURE_DVR_DIR_UNUSABLE,
     FAILURE_MISSED_AT_STARTUP, FAILURE_START_ERROR, FAILURE_ACCOUNT_BLOCKED, FAILURE_SWITCHED_OFF,
-    FAILURE_ALL_SEGMENTS_PLACEHOLDER, FAILURE_SEGMENT_FILES_MISSING, FAILURE_NO_VALID_SEGMENTS,
+    FAILURE_NOT_CARRIED, FAILURE_ALL_SEGMENTS_PLACEHOLDER, FAILURE_SEGMENT_FILES_MISSING, FAILURE_NO_VALID_SEGMENTS,
     FAILURE_PAUSED_NOTHING_CAPTURED, FAILURE_INSUFFICIENT_DISK_SPACE, FAILURE_CONCAT_ERROR,
     FAILURE_SOURCE_MISSING, FAILURE_CONVERSION_FAILED,
 )
@@ -2525,6 +2529,12 @@ class ProviderChannel(db.Model):
                                    server_default=db.text('0'))
 
 
+# Channel.lineup_place: where the enabled lineups of a channel's owner put it. A branch on
+# it names all three.
+LINEUP_PLACE_NONE   = 0   # no enabled lineup lists it: "outside the lineups" where one exists
+LINEUP_PLACE_NAMED  = 1   # a lineup lists it with an entry that is not hidden, and names it
+LINEUP_PLACE_HIDDEN = 2   # lineups list it only through entries a hide rule or a person hid
+
 LINEUP_REFRESH_OK      = 'OK'
 LINEUP_REFRESH_FAILED  = 'FAILED'    # the fetch or the parse raised; old entries kept
 LINEUP_REFRESH_REFUSED = 'REFUSED'   # empty, or under half of what it held; old entries kept
@@ -3131,6 +3141,17 @@ class Channel(db.Model):
     # app/provider_channels.py in the fold's recompute; NULL only on a row a sync inserted
     # and the recompute has not reached yet (dev/changelog/2029).
     provider_channel_id  = db.Column(db.Integer)
+    # Two facts about the row's provider channel, copied here so a list can leave rows out
+    # on them without reading provider_channels per row (dev/changelog/2047). The provider
+    # channel's own column is the authority; every row of a stream holds the same copy.
+    # `lineup_place` is a LINEUP_PLACE_* word for what the placement wrote on the channel
+    # (`listed`, and whether a lineup names it), written only by provider_lineups.place().
+    # `stream_carried` is ProviderChannel.carried, written only by
+    # provider_channels._write_facts(). Neither is Channel.hidden and neither is read as it.
+    lineup_place         = db.Column(db.Integer, nullable=False, default=0,
+                                     server_default=db.text('0'))
+    stream_carried       = db.Column(db.Boolean, nullable=False, default=True,
+                                     server_default=db.text('1'))
 
     @hybrid_property
     def is_duplicate_stream(self):
@@ -3328,6 +3349,11 @@ class Channel(db.Model):
         # copy of prod's channels against 274 ms (dev/changelog/2039).
         db.Index('ix_channels_provider_channel_lead', 'provider_channel_id',
                  'is_duplicate_loser', 'hidden'),
+        # Partial, over the rare value of each: what the writers of the two copies read to
+        # find a row whose copy is stale (dev/changelog/2047).
+        db.Index('ix_channels_lineup_place', 'id', sqlite_where=db.text('lineup_place != 0')),
+        db.Index('ix_channels_stream_not_carried', 'id',
+                 sqlite_where=db.text('stream_carried = 0')),
         # Partial, over the rare value only: the few hundred rows of streams somebody has
         # observed, which duplicate_streams.recompute() reads around its whole-table write.
         db.Index('ix_channels_stream_observed', 'id', sqlite_where=db.text('stream_observed')),

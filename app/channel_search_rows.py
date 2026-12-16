@@ -143,14 +143,19 @@ def _plain_channel_rows(rows, result, state, ctx) -> list:
         account = ctx.accounts_by_id.get(ch.account_id)
         state_name, since = lifecycle.get(ch.id, (None, None))
         why = _why(ch.id, hits, programs, state)
+        stream = streams.get(ch.id)
+        # A channel a lineup names is shown under that name and logo; its accounts' own
+        # names for it are on `stream.also` (DESIGN-provider-lineups.md 7.1).
+        named = _lineup_of(streams, ch)
+        name = named.get('name') or ch.name
         out.append({
             'kind': CHANNEL_ROW,
             'id': ch.id,
-            'name': ch.name,
+            'name': name,
             # The row leads with the channel's logo on its light tile, its initials when it
             # has none (design/standard.md 4.22, dev/changelog/2003).
-            'logo_url': resolve_logo_url(ch),
-            'initials': initials(ch.name),
+            'logo_url': resolve_logo_url(ch, named.get('logo_url')),
+            'initials': initials(name),
             'notes': ch.notes or '',
             'in_guide': bool(ch.in_guide),
             # Only ever true on a search that ticked "Show hidden channels", so the row
@@ -160,7 +165,7 @@ def _plain_channel_rows(rows, result, state, ctx) -> list:
             # what is still keeping it here.
             'hidden': bool(ch.hidden),
             'hidden_deferred': bool(ch.hidden_deferred),
-            'category': ch.category_name or '',
+            'category': _shown_category(streams, ch) or '',
             'stream_id': ch.stream_id,
             'epg_channel_id': ch.epg_channel_id or '',
             # Masked, always. A stream URL is an unknown-provenance URL that routinely
@@ -186,10 +191,23 @@ def _plain_channel_rows(rows, result, state, ctx) -> list:
             # The provider channel this row is: its carriers, its other names and categories
             # and whether any subscription lists it now. None where the search lists every
             # account's row for itself (channel_search.lists_provider_channels()).
-            'stream': streams.get(ch.id),
+            'stream': stream,
             'why': why,
         })
     return out
+
+
+def _lineup_of(streams: dict, ch) -> dict:
+    """What a lineup names this row's channel ({name, logo_url, lineup}), {} when none does."""
+    return (streams.get(ch.id) or {}).get('lineup') or {}
+
+
+def _shown_category(streams: dict, ch):
+    """The one category a row leads with: the first its lineup lists it in when a lineup
+    names it, else its own account's."""
+    if _lineup_of(streams, ch):
+        return next(iter((streams.get(ch.id) or {}).get('categories') or ()), '')
+    return ch.category_name
 
 
 def _streams(rows, state, ctx) -> dict:
@@ -205,7 +223,15 @@ def _streams(rows, state, ctx) -> dict:
     carrier whose NAME matched the typed text when the row's own name did not, so a row
     found under another account's name says so.
 
-    Two queries for the page, and a third when something was typed.
+    While a lineup is enabled (DESIGN-provider-lineups.md 7.1, 7.2) the payload also says
+    what the lineups call the channel: `lineup` ({name, logo_url, lineup}, the name and logo
+    the row is shown under, None when no lineup names it), `categories` as the categories
+    its listings put it in when one does (`lineup_categories` says which lineup each is),
+    the listings' other names and the lead's own name on `also`, and `in_lineup`: False for
+    a channel no lineup lists on an owner that has one, the row's "not in a lineup".
+
+    Two queries for the page, a third when something was typed, and two more while a lineup
+    is enabled.
     """
     if not (lists_provider_channels(state, ctx) or state.grain == GRAIN_AIRINGS):
         return {}
@@ -229,6 +255,11 @@ def _streams(rows, state, ctx) -> dict:
         matched = {row[0] for row in db.session.execute(
             select(Channel.id).where(and_(Channel.provider_channel_id.in_(stream_ids), by_name)))}
 
+    listed = {}
+    if ctx.list_rules.any_lineup:
+        from . import provider_lineups
+        listed = provider_lineups.shown(stream_ids)
+
     by_row = {}
     for member in members:
         by_row.setdefault(by_stream[member.provider_channel_id].id, []).append(member)
@@ -249,26 +280,50 @@ def _streams(rows, state, ctx) -> dict:
             lead = carrier(row.id, row.account_id, row.name, row.category_name, row.hidden, False)
         carriers = [lead] + [carrier(m.id, m.account_id, m.name, m.category_name, m.hidden,
                                      m.missing) for m in others]
-        seen_names = {(row.name or '').casefold()}
+        place = listed.get(row.provider_channel_id)
+        named = place if place and place['name'] else None
+        shown_name = named['name'] if named else (row.name or '')
+        seen_names = {shown_name.casefold()}
         also = []
-        for c in carriers[1:]:
+        for listing in (place or {}).get('listings', ()):
+            if listing['name'] and listing['name'].casefold() not in seen_names:
+                seen_names.add(listing['name'].casefold())
+                also.append({'name': listing['name'], 'account': None,
+                             'lineup': listing['lineup']})
+        # The lead's own name is one of the other names once a lineup names the channel.
+        for c in (carriers if named else carriers[1:]):
             if c['name'] and c['name'].casefold() not in seen_names:
                 seen_names.add(c['name'].casefold())
                 also.append({'name': c['name'], 'account': c['account']})
         categories = list(dict.fromkeys(c['category'] for c in carriers if c['category']))
+        lineup_categories = {}
+        if named:
+            for listing in place['listings']:
+                if listing['category']:
+                    lineup_categories.setdefault(listing['category'], listing['lineup'])
+            categories = list(lineup_categories)
         matched_as = None
-        if matched is not None and row.id not in matched:
-            hit = next((c for c in carriers[1:] if c['id'] in matched), None)
+        if matched is not None and (named or row.id not in matched):
+            hit = next((c for c in (carriers if named else carriers[1:])
+                        if c['id'] in matched), None)
             if hit is not None:
                 matched_as = {'name': hit['name'], 'account': hit['account']}
+        in_lineup = None
+        if row.account_id in ctx.list_rules.lineup_account_ids:
+            in_lineup = place is not None
         out[row.id] = {
             'carriers': carriers,
             'also': also,
             'categories': categories,
             'carried': bool(carried.get(row.provider_channel_id, True)),
             'matched_as': matched_as,
+            'lineup': ({'name': named['name'], 'logo_url': named['logo_url'],
+                        'lineup': named['lineup']} if named else None),
+            'lineup_categories': lineup_categories,
+            'in_lineup': in_lineup,
         }
     return out
+
 
 
 # ---------------------------------------------------------------------------
@@ -496,11 +551,13 @@ def _airing_rows(result, state, ctx) -> list:
             'group': stands_for.get(entry.id),
             'channel': {
                 'id': ch.id,
-                'name': ch.name,
+                # Under the name, logo and first category a lineup gives the channel, as on
+                # a channel row.
+                'name': _lineup_of(streams, ch).get('name') or ch.name,
                 'in_guide': bool(ch.in_guide),
                 'hidden': bool(ch.hidden),
                 'hidden_deferred': bool(ch.hidden_deferred),
-                'category': ch.category_name or '',
+                'category': (_shown_category(streams, ch) or ''),
                 'stream_id': ch.stream_id,
                 'epg_channel_id': ch.epg_channel_id or '',
                 # Masked for the same reason it is on the channel grain: a stream URL
@@ -520,8 +577,8 @@ def _airing_rows(result, state, ctx) -> list:
                 # other names and categories, as on a channel row (`_streams()`).
                 'stream': streams.get(ch.id),
                 'default_profile_id': ch.default_profile_id,
-                'logo_url': resolve_logo_url(ch),
-                'initials': initials(ch.name),
+                'logo_url': resolve_logo_url(ch, _lineup_of(streams, ch).get('logo_url')),
+                'initials': initials(_lineup_of(streams, ch).get('name') or ch.name),
                 'notes': ch.notes or '',
             },
             'why': _airing_why(ch.id, hits),

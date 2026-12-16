@@ -1634,6 +1634,19 @@ _GROUP_WHY = {
 }
 
 
+def _group_why(group, why: str) -> str:
+    """_GROUP_WHY's words for a group with nothing to play. A group whose channels with
+    Recording on are all on none of the subscriptions says that, since "no channel has
+    Recording on" would send a person to a switch that is already on
+    (DESIGN-provider-lineups.md 4.2)."""
+    if why == _DROP_RECORDING and any(
+            m.recording_enabled and m.channel is not None and m.channel.stream_carried is False
+            for m in group.memberships):
+        return ('none of your IPTV subscriptions lists a channel in the group that has '
+                'Recording on right now')
+    return _GROUP_WHY[why]
+
+
 def _drop_allowed(allowed) -> str:
     """The _DROP_* for a channel the account list `allowed` leaves out: the login's own when it
     is one (LoginAccounts), so the refusal names whose list it was, else the output's."""
@@ -1665,8 +1678,11 @@ def _members_for_feed(group, blocked, allowed, game=None):
     return kept, ''
 
 
-def _logo_channel_id(channel) -> Optional[int]:
-    if channel is None or not (channel.logo_url or channel.logo_cache_path):
+def _logo_channel_id(channel, lineup_logo=None) -> Optional[int]:
+    """The channel row whose logo route a feed row lists, None for one with no logo. A logo
+    a lineup gives the row's channel (`lineup_logo`) is a logo: the route serves it first
+    (logo_cache.serve_logo())."""
+    if channel is None or not (lineup_logo or channel.logo_url or channel.logo_cache_path):
         return None
     return channel.id
 
@@ -1865,6 +1881,10 @@ def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None, plays: bool 
     allowed = play_accounts(fcfg, accounts)
     carried_by = carrier_accounts(
         db.session.query(OutputDynamicMember.provider_channel_id).filter(sent_filter())) if found else {}
+    # A channel member is listed under the name and logo a lineup gives it; the order its
+    # category sorts by stays the lead row's own name.
+    from . import provider_lineups
+    lineup_names = provider_lineups.named(ch.provider_channel_id for _member, ch in found)
     groups, latest, blocked = {}, {}, frozenset()
     if group_members:
         from .channel_groups import (blocked_account_ids_now, guide_listings_member, member_eager_options,
@@ -1925,13 +1945,15 @@ def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None, plays: bool 
                     feed_id=feed_id_for_dynamic(member.id, group=True), kind=KIND_DYNAMIC_GROUP, num=0,
                     name=group.name, category=name, logo_channel_id=_logo_channel_id(lead), row=group,
                     listings_provider_channel_id=listings.provider_channel_id if listings else None, members=members,
-                    why_none=_GROUP_WHY[why] if why else '', plays=playing, dynamic_category=cat.id))
+                    why_none=_group_why(group, why) if why else '', plays=playing, dynamic_category=cat.id))
                 continue
             carriers = carried_by.get(member.provider_channel_id, frozenset()) | {ch.account_id}
             left_out = _left_out_by_accounts(carriers, allowed)
+            lineup_name, lineup_logo = lineup_names.get(ch.provider_channel_id) or (None, None)
             out.append(FeedRow(
-                feed_id=feed_id_for_dynamic(member.id), kind=KIND_DYNAMIC, num=0, name=ch.name,
-                category=name, logo_channel_id=_logo_channel_id(ch), row=ch, listings_provider_channel_id=ch.provider_channel_id,
+                feed_id=feed_id_for_dynamic(member.id), kind=KIND_DYNAMIC, num=0,
+                name=lineup_name or ch.name,
+                category=name, logo_channel_id=_logo_channel_id(ch, lineup_logo), row=ch, listings_provider_channel_id=ch.provider_channel_id,
                 left_out=left_out, plays=None if left_out else ch, dynamic_category=cat.id,
                 accounts=carriers))
     return out
@@ -1989,13 +2011,22 @@ def guide_rows(fcfg: dict, plays: bool = False, accounts: Optional[frozenset] = 
     latest = latest_tests_by_channel(list(member_ids)) if member_ids else {}
 
     entries = []
+    # A channel a lineup names is listed under the lineup's name, logo and first category
+    # (DESIGN-provider-lineups.md 7.1); the output's own arrangement renames over that.
+    from . import provider_lineups
+    listed = provider_lineups.shown(channels) if channels else {}
     for pc, ch in channels.items():
         carriers = carried_by.get(pc, frozenset()) | {ch.account_id}
         left_out = _left_out_by_accounts(carriers, allowed)
+        place = listed.get(pc) or {}
+        named = bool(place.get('name'))
+        category = (next((item['category'] for item in place.get('listings', ())
+                          if item['category']), '') if named else ch.category_name)
         entries.append((guide_row_sort_key(ch), FeedRow(
-            feed_id=feed_id_for_channel(pc), kind=KIND_CHANNEL, num=0, name=ch.name,
-            category=(ch.category_name or '').strip() or UNCATEGORIZED,
-            logo_channel_id=_logo_channel_id(ch), row=ch, listings_provider_channel_id=ch.provider_channel_id,
+            feed_id=feed_id_for_channel(pc), kind=KIND_CHANNEL, num=0,
+            name=place.get('name') or ch.name,
+            category=(category or '').strip() or UNCATEGORIZED,
+            logo_channel_id=_logo_channel_id(ch, place.get('logo_url')), row=ch, listings_provider_channel_id=ch.provider_channel_id,
             on_output=pc not in switched_off, left_out=left_out,
             plays=None if left_out else ch, accounts=carriers)))
     for g in groups:
@@ -2010,7 +2041,7 @@ def guide_rows(fcfg: dict, plays: bool = False, accounts: Optional[frozenset] = 
             category=((lead.category_name or '').strip() if lead else '') or UNCATEGORIZED,
             logo_channel_id=_logo_channel_id(lead), row=g,
             listings_provider_channel_id=listings.provider_channel_id if listings else None, members=members,
-            on_output=bool(g.on_output), why_none=_GROUP_WHY[why] if why else '', plays=plays)))
+            on_output=bool(g.on_output), why_none=_group_why(g, why) if why else '', plays=plays)))
     entries.sort(key=lambda e: e[0])
     return [e[1] for e in entries]
 
@@ -3006,6 +3037,12 @@ def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Pl
     cluster costs no query here (dev/changelog/1876)."""
     from .channel_groups import blocked_account_ids_now
     from .duplicate_streams import narrow_copies, playable_copies
+    if ch.stream_carried is False:
+        # Nothing opens a channel none of the subscriptions lists (DESIGN-provider-lineups.md
+        # 4.2). Not a fault of the play's: the channel says the same wherever it is listed.
+        from .provider_channels import NOT_CARRIED_WORDS
+        play.why_none, play.fault = NOT_CARRIED_WORDS, False
+        return play
     own_allowed = allowed is None or ch.account_id in allowed
     copies = playable_copies(ch, cfg)
     if not own_allowed and not any(c.account_id in allowed for c in copies):
@@ -3071,7 +3108,7 @@ def _group_play(play: 'Play', group, allowed, exclude_ids, viewer_id, cfg=None) 
         members = [m for m in recording_members(group.memberships)
                    if allowed is None or m.account_id in allowed]
     if not members:
-        play.why_none, play.own_accounts = _GROUP_WHY[why], why == _DROP_LOGIN
+        play.why_none, play.own_accounts = _group_why(group, why), why == _DROP_LOGIN
         return play
     # A member on a blocked account is not played, and still brings its copies, which the
     # group's lock then judges like any candidate.

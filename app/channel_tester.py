@@ -1649,6 +1649,13 @@ def run_pre_check(app, recording_id: int):
                                or describe(target.account.name, None, capital=True))
                         skip_reason = why + ' when this recording starts'
                         channel_id = None
+                    elif target is not None and target.stream_carried is False:
+                        # The start waits for a sync to list the channel
+                        # (recorder._defer_start_not_carried()); a check would open nothing.
+                        from .provider_channels import NOT_CARRIED_WORDS
+                        skip_reason = (NOT_CARRIED_WORDS[0].upper() + NOT_CARRIED_WORDS[1:]
+                                       + ', so there is nothing to check')
+                        channel_id = None
                 if channel_id is None:
                     if skip_reason is None:
                         skip_reason = 'No selectable channel to pre-check (direct or via group)'
@@ -2552,6 +2559,15 @@ def run_channel_test(app, channel_id: int, job_id: Optional[int] = None,
             _append_log('ERROR', f'Channel {channel_id} not found in database')
             return None
         account_id = ch.account_id
+
+        if ch.stream_carried is False:
+            # Nothing opens a channel none of the subscriptions lists
+            # (DESIGN-provider-lineups.md 4.2). Not a health observation: nothing was read.
+            from .provider_channels import NOT_CARRIED_WORDS
+            log.info('Channel %d: skipping test - %s', channel_id, NOT_CARRIED_WORDS)
+            _append_log('INFO', f'Skipped test - {NOT_CARRIED_WORDS}, so there is nothing '
+                                f'to open')
+            return None
 
         if not connlim.try_acquire(account_id, 'test', channel_id):
             # A block is not a limit being hit and must not read as one: the user asked for

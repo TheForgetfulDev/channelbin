@@ -37,7 +37,7 @@ Design: dev/docs/DESIGN-provider-lineups.md 3.2 and 12, dev/changelog/2029.
 import logging
 from datetime import datetime
 
-from sqlalchemy import and_, bindparam, case, delete, func, or_, select, update
+from sqlalchemy import and_, bindparam, case, delete, func, or_, select, text, update
 from sqlalchemy.orm import aliased
 
 from . import db
@@ -56,6 +56,12 @@ _FULL_READ_AT = 5000
 #: Callables returning a SELECT of provider channel ids that something points at. A channel
 #: named by one is never removed. Each area that stores a provider channel id registers here.
 _pointers = []
+
+
+#: What every surface that will not open a channel says of it (DESIGN-provider-lineups.md
+#: 4.2): the recorder's wait and failure, a health check's skip, an IPTV output play's end,
+#: a preview's refusal. One spelling, so a person meets the same words everywhere.
+NOT_CARRIED_WORDS = 'none of your IPTV subscriptions lists this channel right now'
 
 
 def register_pointer(select_ids) -> None:
@@ -468,7 +474,31 @@ def _write_facts(cfg, now, row_ids) -> int:
         db.session.execute(
             table.update().where(table.c.id == bindparam('b_id'))
             .values(carried=bindparam('b_carried'), last_carried_at=now), chunk)
-    return wrote + len(flips)
+    return wrote + len(flips) + _copy_carried_to_rows()
+
+
+def _copy_carried_to_rows() -> int:
+    """Channel.stream_carried, the copy of `carried` every row of a channel holds so a list
+    can leave a row out on it (dev/changelog/2047). Only a row whose copy is wrong is
+    written: one whose channel stopped being carried, and one holding "not carried" whose
+    channel is carried again or that names no channel. Two statements, each starting from
+    the few channels or rows that are not carried."""
+    pc = ProviderChannel
+    options = {'synchronize_session': False}
+    gone = select(pc.id).where(pc.carried.is_(False), pc.lead_channel_id.isnot(None))
+    wrote = db.session.execute(
+        update(Channel)
+        .where(Channel.stream_carried.is_(True), Channel.provider_channel_id.in_(gone))
+        .values(stream_carried=False), execution_options=options).rowcount
+    wrote += db.session.execute(
+        update(Channel)
+        # Spelled as the partial index ix_channels_stream_not_carried is, so SQLite reads
+        # the few rows that hold "not carried" and not the table.
+        .where(text('channels.stream_carried = 0'),
+               or_(Channel.provider_channel_id.is_(None),
+                   Channel.provider_channel_id.in_(select(pc.id).where(pc.carried))))
+        .values(stream_carried=True), execution_options=options).rowcount
+    return wrote
 
 
 def relead(clusters) -> int:

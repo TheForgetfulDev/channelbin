@@ -1,0 +1,568 @@
+"""What reads a provider's lineups (dev/changelog/2047, DESIGN-provider-lineups.md 4.2, 5.2,
+5.3, 7.1, 7.2, 8).
+
+  - RowCopyTests: every account's row holds a copy of where the lineups put its channel and
+    of whether any subscription lists it, kept by the placement and the fold.
+  - OutsideTests: a stream no lineup lists is left out of a search unless the provider's
+    switch or the search's own option shows it, and only where an owner has a lineup.
+  - NamedRowTests: a row is found and drawn under what the lineups call its channel.
+  - CategoryTests: a channel a lineup lists is in the lineup's categories and no other.
+  - NotCarriedListTests: a channel no subscription lists, in a search.
+  - NotCarriedOpenerTests: nothing opens one, and each surface says so.
+  - SportsNameTests: a lineup's name for a channel is a name sports matching reads.
+  - GuideIdTests: a refresh that changes a guide id moves the listings at once.
+  - AdmissionWordsTests: a job a lineup refresh blocks is told what blocks it.
+
+Runs against a throwaway app - never the live dvr.db. No network.
+  python3 -m unittest tests.test_lineup_readers
+"""
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app import admission, db, duplicate_streams, recorder  # noqa: E402
+from app import account_links as links  # noqa: E402
+from app import connection_limits as connlim  # noqa: E402
+from app import epg_sources as es  # noqa: E402
+from app import provider_lineups as pl  # noqa: E402
+from app.channel_search import (  # noqa: E402
+    DimensionFilter, SearchContext, SearchState, active_standing, compute_facets, search)
+from app.channel_search_rows import build_rows  # noqa: E402
+from app.database import (  # noqa: E402
+    Channel, ProviderLineup, ProviderLineupEvent, Recording, RecordingEvent,
+    FAILURE_NOT_CARRIED, LINEUP_PLACE_HIDDEN, LINEUP_PLACE_NAMED, LINEUP_PLACE_NONE,
+    RECORDING_FAILED, RECORDING_START_DEFERRED, REC_STATUS_FAILED, REC_STATUS_IN_PROGRESS,
+    REC_STATUS_SCHEDULED)
+from app.provider_channels import NOT_CARRIED_WORDS  # noqa: E402
+from tests.support import make_test_app  # noqa: E402
+from tests.support import seed  # noqa: E402
+from tests.support.seed import make_epg_source  # noqa: E402
+from tests.test_provider_lineups import line  # noqa: E402 - the lineup tests' own line builder
+
+SHOW_ALL = frozenset({'shownoepg', 'showuntested', 'showmembers'})
+
+
+class _Case(unittest.TestCase):
+    """alpha and bravo are two subscriptions on the provider Northwind, which has the lineup
+    Curated; solo is on no provider."""
+
+    def setUp(self):
+        self.t = make_test_app(csrf=False)
+        self.addCleanup(self.t.cleanup)
+        self.addCleanup(connlim._seat_of.clear)
+        self.addCleanup(connlim._holders.clear)
+        self.client = self.t.app.test_client()
+        self.now = datetime.utcnow().replace(microsecond=0)
+        self.alpha = seed.make_account(name='northwind-alpha', last_sync_at=self.now)
+        self.bravo = seed.make_account(name='northwind-bravo', last_sync_at=self.now)
+        self.solo = seed.make_account(name='solo', last_sync_at=self.now)
+        db.session.commit()
+        self.northwind = links.create_provider('Northwind', [self.alpha.id, self.bravo.id])[0]
+        db.session.expire_all()
+        self.owner = pl.provider_owner(self.northwind.id)
+
+    def channel(self, account, sid, name=None, category='Own', seen=None):
+        ch = seed.make_channel(account, name=name or f'{account.name} {sid}',
+                               last_seen_at=seen or self.now, provider_channel=False)
+        ch.stream_url = ch.raw_stream_url = f'http://{account.name}.example/live/u/p/{sid}.ts'
+        ch.provider_stream_id = str(sid)
+        ch.category_name = category
+        return ch
+
+    def gone(self, account, sid, name=None):
+        """A row its account stopped listing a month ago: missing from the feed."""
+        return self.channel(account, sid, name, seen=self.now - timedelta(days=30))
+
+    def fold(self):
+        duplicate_streams.recompute()
+        db.session.commit()
+        db.session.expire_all()
+
+    def lineup(self, lines, name='Curated', owner=None, **kw):
+        lu = pl.add(owner or self.owner, name, f'https://lists.example/{name}/secret-token', **kw)
+        db.session.commit()
+        pl.store_lines(lu, lines)
+        db.session.commit()
+        db.session.expire_all()
+        return db.session.get(ProviderLineup, lu.id)
+
+    def row(self, ch):
+        return db.session.get(Channel, ch.id)
+
+    def names(self, **kw):
+        kw.setdefault('standing', SHOW_ALL)
+        state = SearchState(**kw)
+        ctx = SearchContext.build()
+        return sorted(r['name'] for r in build_rows(search(state, ctx), state, ctx))
+
+    def payload(self, ch, **kw):
+        kw.setdefault('standing', SHOW_ALL)
+        state = SearchState(**kw)
+        ctx = SearchContext.build()
+        rows = {r['id']: r for r in build_rows(search(state, ctx), state, ctx)}
+        return rows[ch.id]
+
+
+class RowCopyTests(_Case):
+
+    def test_every_row_of_a_channel_holds_where_the_lineups_put_it(self):
+        a, b = self.channel(self.alpha, 10), self.channel(self.bravo, 10)
+        other, divider = self.channel(self.alpha, 11), self.channel(self.alpha, 12)
+        self.fold()
+        lu = self.lineup([line(10, 'Sports One'), line(12, '##### DIVIDER #####')])
+        pl.set_entry_hidden_override(lu_entries(lu)[1], True)
+        pl.place(self.owner)
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual([self.row(c).lineup_place for c in (a, b, other, divider)],
+                         [LINEUP_PLACE_NAMED, LINEUP_PLACE_NAMED, LINEUP_PLACE_NONE,
+                          LINEUP_PLACE_HIDDEN])
+
+    def test_a_row_that_joins_a_listed_channel_takes_its_place_and_a_delete_clears_it(self):
+        a = self.channel(self.alpha, 10)
+        self.fold()
+        lu = self.lineup([line(10, 'Sports One')])
+        late = self.channel(self.bravo, 10)
+        self.assertEqual(late.lineup_place, LINEUP_PLACE_NONE)
+        self.fold()
+        self.assertEqual(self.row(late).lineup_place, LINEUP_PLACE_NAMED)
+        pl.delete_lineup(db.session.get(ProviderLineup, lu.id))
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual([self.row(c).lineup_place for c in (a, late)],
+                         [LINEUP_PLACE_NONE, LINEUP_PLACE_NONE])
+
+    def test_every_row_holds_whether_any_subscription_lists_the_stream(self):
+        dead = self.gone(self.alpha, 10)
+        half_a, half_b = self.gone(self.alpha, 11), self.channel(self.bravo, 11)
+        self.fold()
+        self.assertIs(self.row(dead).stream_carried, False)
+        self.assertEqual([self.row(c).stream_carried for c in (half_a, half_b)], [True, True])
+        self.row(dead).last_seen_at = self.now
+        db.session.commit()
+        self.fold()
+        self.assertIs(self.row(dead).stream_carried, True)
+
+
+def lu_entries(lineup):
+    from app.database import ProviderLineupEntry
+    return (ProviderLineupEntry.query.filter_by(lineup_id=lineup.id)
+            .order_by(ProviderLineupEntry.position).all())
+
+
+class OutsideTests(_Case):
+
+    def setUp(self):
+        super().setUp()
+        self.inside = self.channel(self.alpha, 10, 'Alpha Ten')
+        self.outside = self.channel(self.alpha, 11, 'Alpha Eleven')
+        self.elsewhere = self.channel(self.solo, 11, 'Solo Eleven')
+        self.fold()
+
+    def test_with_no_lineup_nothing_is_left_out_and_the_options_are_not_active(self):
+        ctx = SearchContext.build()
+        self.assertFalse(ctx.list_rules.any_lineup)
+        self.assertEqual([s.key for s in active_standing(SearchState(standing=SHOW_ALL), ctx)
+                          if s.key in ('showoutside', 'showuncarried')], [])
+        self.assertEqual(self.names(), ['Alpha Eleven', 'Alpha Ten', 'Solo Eleven'])
+
+    def test_a_stream_no_lineup_lists_is_left_out_and_counted(self):
+        self.lineup([line(10, 'Sports One')])
+        self.assertEqual(self.names(), ['Solo Eleven', 'Sports One'])
+        state = SearchState(standing=SHOW_ALL)
+        result = search(state, SearchContext.build())
+        self.assertEqual(result.standing_hidden.get('showoutside'), 1)
+        self.assertEqual(result.total, 2)
+
+    def test_the_search_s_own_option_looks_outside_without_changing_the_provider(self):
+        self.lineup([line(10, 'Sports One')])
+        self.assertEqual(self.names(standing=SHOW_ALL | {'showoutside'}),
+                         ['Alpha Eleven', 'Solo Eleven', 'Sports One'])
+        self.assertFalse(pl.switches(self.owner)[pl.SWITCH_SHOW_OUTSIDE])
+        mark = self.payload(self.outside, standing=SHOW_ALL | {'showoutside'})['stream']
+        self.assertIs(mark['in_lineup'], False)
+        self.assertIsNone(self.payload(self.elsewhere)['stream']['in_lineup'],
+                          'an account with no lineup has nothing to be outside of')
+
+    def test_the_provider_s_switch_shows_them_everywhere(self):
+        self.lineup([line(10, 'Sports One')])
+        pl.set_switch(self.owner, pl.SWITCH_SHOW_OUTSIDE, True)
+        db.session.commit()
+        self.assertEqual(self.names(), ['Alpha Eleven', 'Solo Eleven', 'Sports One'])
+
+    def test_a_lineup_that_holds_no_line_yet_leaves_nothing_out(self):
+        self.lineup([])
+        self.assertFalse(SearchContext.build().list_rules.any_lineup)
+        self.assertEqual(self.names(), ['Alpha Eleven', 'Alpha Ten', 'Solo Eleven'])
+
+    def test_a_lineup_that_is_switched_off_leaves_nothing_out(self):
+        lu = self.lineup([line(10, 'Sports One')])
+        pl.set_enabled(db.session.get(ProviderLineup, lu.id), False)
+        pl.place(self.owner)
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual(self.names(), ['Alpha Eleven', 'Alpha Ten', 'Solo Eleven'])
+
+    def test_a_channel_listed_only_through_a_hidden_entry_is_hidden_not_outside(self):
+        lu = self.lineup([line(10, 'Sports One'), line(11, '##### DIVIDER #####')])
+        pl.set_entry_hidden_override(lu_entries(lu)[1], True)
+        pl.place(self.owner)
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual(self.names(standing=SHOW_ALL | {'showoutside'}),
+                         ['Solo Eleven', 'Sports One'])
+        self.assertEqual(self.names(standing=SHOW_ALL | {'showhidden'}),
+                         ['Alpha Eleven', 'Solo Eleven', 'Sports One'])
+
+    def test_the_catalog_offers_the_options_only_once_a_lineup_exists(self):
+        def offered():
+            body = self.client.get('/api/channels/search/catalog').get_json()
+            return {s['key'] for s in body['standing_options']}
+        self.assertFalse({'showoutside', 'showuncarried'} & offered())
+        self.lineup([line(10, 'Sports One')])
+        self.assertTrue({'showoutside', 'showuncarried'} <= offered())
+
+
+class NamedRowTests(_Case):
+
+    def setUp(self):
+        super().setUp()
+        self.a = self.channel(self.alpha, 10, 'US| ALPHA 10 HD', category='Alpha Sports')
+        self.b = self.channel(self.bravo, 10, 'Bravo Ten', category='Bravo Sports')
+        self.fold()
+        self.lu = self.lineup([
+            line(10, 'Sports One', 'Sports', logo='http://l.example/1.png'),
+            line(10, 'Sports One (Backup)', 'Backups')])
+
+    def lead(self):
+        return next(c for c in (self.row(self.a), self.row(self.b)) if not c.is_duplicate_loser)
+
+    def test_the_row_is_drawn_under_the_lineup_s_name_logo_and_categories(self):
+        row = self.payload(self.lead())
+        self.assertEqual((row['name'], row['category']), ('Sports One', 'Sports'))
+        self.assertIn('/logo?v=', row['logo_url'])
+        stream = row['stream']
+        self.assertEqual(stream['lineup'], {'name': 'Sports One',
+                                            'logo_url': 'http://l.example/1.png',
+                                            'lineup': 'Curated'})
+        self.assertEqual(stream['categories'], ['Sports', 'Backups'])
+        self.assertEqual(stream['lineup_categories'], {'Sports': 'Curated', 'Backups': 'Curated'})
+        self.assertIs(stream['in_lineup'], True)
+        also = {(o['name'], o.get('lineup') or (o['account'] or {}).get('name'))
+                for o in stream['also']}
+        self.assertEqual(also, {('Sports One (Backup)', 'Curated'),
+                                ('US| ALPHA 10 HD', 'northwind-alpha'),
+                                ('Bravo Ten', 'northwind-bravo')})
+
+    def test_a_search_finds_the_channel_by_a_lineup_s_name_and_by_its_own(self):
+        self.assertEqual(self.names(q='sports one'), ['Sports One'])
+        self.assertEqual(self.names(q='backup'), ['Sports One'])
+        self.assertEqual(self.names(q='bravo ten'), ['Sports One'])
+        self.assertEqual(self.names(q='nothing like it'), [])
+        self.assertEqual(self.names(q='-backup'), [])
+
+    def test_a_hidden_entry_names_nothing_and_is_not_searched(self):
+        pl.set_entry_hidden_override(lu_entries(self.lu)[1], True)
+        pl.place(self.owner)
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual(self.names(q='backup'), [])
+        self.assertEqual(self.payload(self.lead())['stream']['categories'], ['Sports'])
+
+    def test_the_guide_row_the_output_and_the_channel_page_use_the_name(self):
+        from app import channel_answers, output_feed
+        lead = self.lead()
+        channel_answers.give_guide_row(lead, 1)
+        db.session.commit()
+        body = self.client.get('/guide').get_data(as_text=True)
+        self.assertIn('Sports One', body)
+        rows = [r for r in output_feed.guide_rows(output_feed.feed_config({}))
+                if r.kind == output_feed.KIND_CHANNEL]
+        self.assertEqual([(r.name, r.category) for r in rows], [('Sports One', 'Sports')])
+        page = self.client.get(f'/channels/{lead.id}').get_data(as_text=True)
+        self.assertIn('<h1 class="cd-name">Sports One</h1>', page)
+        self.assertIn('Lineup: Curated', page)
+
+
+class CategoryTests(_Case):
+
+    def setUp(self):
+        super().setUp()
+        self.listed = self.channel(self.alpha, 10, 'Alpha Ten', category='Alpha Sports')
+        self.plain = self.channel(self.solo, 11, 'Solo Eleven', category='Alpha Sports')
+        self.fold()
+        self.lineup([line(10, 'Sports One', 'Sports'), line(10, 'Sports One', 'Sports'),
+                     line(10, 'Sports One (Backup)', 'Backups')])
+
+    def cat(self, value):
+        return self.names(filters=(DimensionFilter('cat', (value,), ()),))
+
+    def test_a_listed_channel_is_in_the_lineup_s_categories_and_not_its_account_s(self):
+        self.assertEqual(self.cat('Sports'), ['Sports One'])
+        self.assertEqual(self.cat('Backups'), ['Sports One'])
+        self.assertEqual(self.cat('Alpha Sports'), ['Solo Eleven'])
+
+    def test_the_facet_counts_what_picking_a_category_lists(self):
+        state = SearchState(standing=SHOW_ALL, facets=('cat',))
+        counts = compute_facets(state, SearchContext.build())['cat']
+        self.assertEqual(counts, {'Sports': 1, 'Backups': 1, 'Alpha Sports': 1})
+
+    def test_the_facet_s_vocabulary_holds_the_lineup_s_categories(self):
+        body = self.client.get('/api/channels/search/catalog').get_json()
+        self.assertTrue({'Sports', 'Backups', 'Alpha Sports'} <= set(body['categories']))
+
+
+class NotCarriedListTests(_Case):
+
+    def setUp(self):
+        super().setUp()
+        self.live = self.channel(self.alpha, 10, 'Alpha Ten')
+        self.dead = self.gone(self.alpha, 11, 'Alpha Eleven')
+        self.fold()
+        self.lineup([line(10, 'Sports One'), line(11, 'Kids Central', 'Kids')])
+
+    def test_hidden_by_default_and_counted(self):
+        self.assertEqual(self.names(), ['Sports One'])
+        result = search(SearchState(standing=SHOW_ALL), SearchContext.build())
+        self.assertEqual(result.standing_hidden.get('showuncarried'), 1)
+
+    def test_listed_and_marked_when_the_search_or_the_provider_shows_them(self):
+        shown = SHOW_ALL | {'showuncarried'}
+        self.assertEqual(self.names(standing=shown), ['Kids Central', 'Sports One'])
+        self.assertIs(self.payload(self.dead, standing=shown)['stream']['carried'], False)
+        pl.set_switch(self.owner, pl.SWITCH_HIDE_UNCARRIED, False)
+        db.session.commit()
+        self.assertEqual(self.names(), ['Kids Central', 'Sports One'])
+
+
+class NotCarriedOpenerTests(_Case):
+
+    def setUp(self):
+        super().setUp()
+        self.live = self.channel(self.alpha, 10, 'Alpha Ten')
+        self.dead = self.gone(self.alpha, 11, 'Alpha Eleven')
+        self.fold()
+        self.live, self.dead = self.row(self.live), self.row(self.dead)
+
+    def scheduled(self, channel, stop=None):
+        rec = seed.make_recording(
+            status=REC_STATUS_SCHEDULED, name='show', channel_id=channel.id,
+            start_time=self.now - timedelta(seconds=30),
+            stop_time=stop or self.now + timedelta(hours=1))
+        db.session.commit()
+        return rec.id
+
+    def start(self, rid):
+        with mock.patch('app.scheduler.reschedule_recording_start') as again, \
+                mock.patch.object(recorder, '_launch_segment') as launch:
+            recorder.start_recording(self.t.app, rid)
+        self.addCleanup(recorder._active.pop, rid, None)
+        db.session.expire_all()
+        return db.session.get(Recording, rid), again, launch
+
+    def events(self, rid, event_type):
+        return [e.detail for e in RecordingEvent.query.filter_by(
+            recording_id=rid, event_type=event_type).order_by(RecordingEvent.id)]
+
+    def test_a_recording_waits_says_why_once_and_opens_nothing(self):
+        rid = self.scheduled(self.dead)
+        rec, again, launch = self.start(rid)
+        self.assertEqual(rec.status, REC_STATUS_SCHEDULED)
+        launch.assert_not_called()
+        again.assert_called_once()
+        rec, _again, launch = self.start(rid)
+        launch.assert_not_called()
+        waits = self.events(rid, RECORDING_START_DEFERRED)
+        self.assertEqual(len(waits), 1)
+        self.assertIn(NOT_CARRIED_WORDS, waits[0])
+        self.assertIsNotNone(rec.start_deferred_since)
+
+    def test_it_records_what_is_left_once_a_sync_lists_the_channel(self):
+        rid = self.scheduled(self.dead)
+        self.start(rid)
+        self.row(self.dead).last_seen_at = self.now
+        db.session.commit()
+        self.fold()
+        rec, _again, launch = self.start(rid)
+        launch.assert_called_once()
+        self.assertEqual(rec.status, REC_STATUS_IN_PROGRESS)
+
+    def test_it_fails_with_its_own_reason_when_its_window_ends(self):
+        rid = self.scheduled(self.dead, stop=self.now - timedelta(seconds=1))
+        rec, _again, launch = self.start(rid)
+        launch.assert_not_called()
+        self.assertEqual((rec.status, rec.failure_reason),
+                         (REC_STATUS_FAILED, FAILURE_NOT_CARRIED))
+        self.assertIn(NOT_CARRIED_WORDS, self.events(rid, RECORDING_FAILED)[0])
+
+    def test_a_carried_channel_starts_as_it_always_has(self):
+        rec, _again, launch = self.start(self.scheduled(self.live))
+        launch.assert_called_once()
+        self.assertEqual(rec.status, REC_STATUS_IN_PROGRESS)
+
+    def test_a_group_does_not_start_on_a_member_nobody_lists(self):
+        from app.channel_groups import recording_rows
+        group = seed.make_group(name='Feeds', members=[self.dead, self.live])
+        db.session.commit()
+        rows = recording_rows(group.memberships)
+        self.assertEqual([ch.id for ch in rows.values()], [self.live.id])
+
+    def test_a_group_with_no_other_row_waits_like_a_single_channel(self):
+        group = seed.make_group(name='Feeds', members=[self.dead])
+        rec = seed.make_recording(
+            status=REC_STATUS_SCHEDULED, name='show', channel_id=self.dead.id,
+            group_id=group.id, start_time=self.now - timedelta(seconds=30),
+            stop_time=self.now + timedelta(hours=1))
+        db.session.commit()
+        rec, again, launch = self.start(rec.id)
+        launch.assert_not_called()
+        again.assert_called_once()
+        self.assertEqual(rec.status, REC_STATUS_SCHEDULED)
+        self.assertIn(NOT_CARRIED_WORDS, self.events(rec.id, RECORDING_START_DEFERRED)[0])
+
+    def test_the_pre_record_check_is_skipped_in_those_words(self):
+        from app import channel_tester
+        from app.config import load_config
+        cfg = load_config()
+        cfg['channel_testing']['pre_check']['enabled'] = True
+        rec = seed.make_recording(
+            status=REC_STATUS_SCHEDULED, name='show', channel_id=self.dead.id,
+            start_time=datetime.utcnow() + timedelta(hours=1),
+            stop_time=datetime.utcnow() + timedelta(hours=2))
+        db.session.commit()
+        rid = rec.id
+        with mock.patch('app.config.load_config', return_value=cfg), \
+                mock.patch.object(channel_tester, '_pre_check_skip') as skip, \
+                mock.patch.object(channel_tester, 'run_channel_test') as run:
+            channel_tester.run_pre_check(self.t.app, rid)
+        run.assert_not_called()
+        self.assertIn(NOT_CARRIED_WORDS[1:], skip.call_args[0][3])
+
+    def test_a_health_check_skips_it_without_taking_a_seat(self):
+        from app import channel_tester
+        with mock.patch.object(channel_tester, '_run_channel_test_inner') as inner, \
+                mock.patch.object(connlim, 'try_acquire') as acquire:
+            self.assertIsNone(channel_tester.run_channel_test(self.t.app, self.dead.id))
+        inner.assert_not_called()
+        acquire.assert_not_called()
+
+    def test_a_preview_is_refused_in_those_words(self):
+        from app import preview
+        with self.assertRaises(preview.PreviewRefused) as caught:
+            preview.start_preview(self.dead.id)
+        self.assertIn(NOT_CARRIED_WORDS, str(caught.exception.message))
+
+    def test_an_iptv_output_play_has_nothing_to_play_and_says_so(self):
+        from app import output_feed
+        play = output_feed._channel_play(output_feed.Play(1, 'x'), self.dead, None, frozenset(), None, {})
+        self.assertIsNone(play.member)
+        self.assertEqual(play.why_none, NOT_CARRIED_WORDS)
+        play = output_feed._channel_play(output_feed.Play(1, 'x'), self.live, None, frozenset(), None, {})
+        self.assertEqual(play.member.id, self.live.id)
+
+
+class SportsNameTests(_Case):
+
+    def test_a_lineup_s_name_for_a_channel_is_read_and_says_whose_it_is(self):
+        from app import sports_match
+        lead = self.channel(self.alpha, 10, 'EVENT 04')
+        self.fold()
+        self.lineup([line(10, 'NHL | Toronto - Montreal', 'Hockey'),
+                     line(10, 'NHL extra feed', 'Backups')])
+        lt = mock.Mock(needles={'nhl'}, categories=set())
+        lt.sport_words.return_value = set()
+        found = sports_match._lineup_names(lt, self.now)
+        self.assertEqual({(n.channel_id, n.name, n.shown, n.source) for n in found},
+                         {(lead.id, 'NHL | Toronto - Montreal', True, 'the lineup Curated'),
+                          (lead.id, 'NHL extra feed', False, 'the lineup Curated')})
+        self.assertEqual({n.stream for n in found}, {self.row(lead).provider_channel_id})
+
+
+class GuideIdTests(_Case):
+
+    def test_a_changed_guide_id_moves_what_is_held_at_once_and_says_so(self):
+        self.channel(self.alpha, 10, 'Alpha Ten')
+        self.fold()
+        source = make_epg_source(self.alpha, kind='url', url='http://g.example/x.xml')
+        source.owner_account_id, source.owner_provider_id = None, self.northwind.id
+        db.session.commit()
+        lu = self.lineup([line(10, 'Sports One', guide_id='one.us')], epg_source_id=source.id)
+        moved = {'moved': 1, 'waiting': 0, 'left': 0}
+        with mock.patch.object(es, 'lineup_keys_changed', return_value=moved) as mover:
+            pl.store_lines(db.session.get(ProviderLineup, lu.id),
+                           [line(10, 'Sports One', guide_id='sports.one.us')])
+            db.session.commit()
+        pc_id = lu_entries(lu)[0].provider_channel_id
+        self.assertEqual(mover.call_args.args[:2], (source.id, {pc_id: ('one.us', 'sports.one.us')}))
+        said = [e.detail for e in ProviderLineupEvent.query.filter_by(kind=pl.EVENT_GUIDE_IDS)]
+        self.assertEqual(len(said), 1)
+        self.assertIn('The listings of 1 channel moved to the new id at once.', said[0])
+        self.assertNotIn('follow at the next refresh', said[0])
+
+    def test_a_line_whose_id_the_channel_does_not_read_moves_nothing(self):
+        self.channel(self.alpha, 10, 'Alpha Ten')
+        self.fold()
+        source = make_epg_source(self.alpha, kind='url', url='http://g.example/x.xml')
+        source.owner_account_id, source.owner_provider_id = None, self.northwind.id
+        db.session.commit()
+        lu = self.lineup([line(10, 'Sports One', guide_id='one.us'),
+                          line(10, 'Sports One HD', guide_id='hd.us')], epg_source_id=source.id)
+        with mock.patch.object(es, 'lineup_keys_changed') as mover:
+            pl.store_lines(db.session.get(ProviderLineup, lu.id),
+                           [line(10, 'Sports One', guide_id='one.us'),
+                            line(10, 'Sports One HD', guide_id='hd2.us')])
+            db.session.commit()
+        mover.assert_not_called()
+        said = [e.detail for e in ProviderLineupEvent.query.filter_by(kind=pl.EVENT_GUIDE_IDS)]
+        self.assertEqual(len(said), 1)
+        self.assertNotIn('moved', said[0])
+
+    def test_past_the_cap_the_rest_are_counted_as_left(self):
+        for sid in (10, 11, 12):
+            self.channel(self.alpha, sid, f'Alpha {sid}')
+        self.fold()
+        source = make_epg_source(self.alpha, kind='url', url='http://g.example/x.xml')
+        db.session.commit()
+        pcs = sorted(r.provider_channel_id for r in Channel.query.all())
+        outcomes = iter([(es.KEY_COPIED, None), (sorted(es.KEY_PENDING_OUTCOMES)[0], None)])
+        with mock.patch.object(es, 'LINEUP_KEY_MOVES_AT_ONCE', 2), \
+                mock.patch.object(es, '_apply_key_now', side_effect=lambda *a, **k: next(outcomes)):
+            done = es.lineup_keys_changed(source.id, {pc: ('a', 'b') for pc in pcs}, False)
+        self.assertEqual(done, {'moved': 1, 'waiting': 1, 'left': 1})
+
+    def test_a_person_s_own_key_is_left_alone(self):
+        ch = self.channel(self.alpha, 10, 'Alpha Ten')
+        self.fold()
+        source = make_epg_source(self.alpha, kind='url', url='http://g.example/x.xml')
+        source.owner_account_id, source.owner_provider_id = None, self.northwind.id
+        db.session.commit()
+        pc_id = self.row(ch).provider_channel_id
+        with mock.patch.object(es, 'key_answers', return_value={(pc_id, source.id): 'mine'}), \
+                mock.patch.object(es, '_apply_key_now') as mover:
+            done = es.lineup_keys_changed(source.id, {pc_id: ('one.us', 'two.us')}, False)
+        mover.assert_not_called()
+        self.assertEqual(done, {'moved': 0, 'waiting': 0, 'left': 0})
+
+
+class AdmissionWordsTests(unittest.TestCase):
+
+    def test_a_job_a_lineup_refresh_blocks_is_told_a_lineup_refresh_is_running(self):
+        ticket = admission.try_start(admission.KIND_SYNC, '"Curated"', what='a lineup refresh')
+        self.addCleanup(admission.release, ticket)
+        refused = admission.try_start(admission.KIND_SYNC, 'account 3')
+        self.assertFalse(refused.granted)
+        self.assertTrue(refused.reason.startswith('a lineup refresh is already running ("Curated")'),
+                        refused.reason)
+        admission.release(ticket)
+        plain = admission.try_start(admission.KIND_SYNC, 'account 3')
+        self.addCleanup(admission.release, plain)
+        again = admission.try_start(admission.KIND_SYNC, 'account 4')
+        self.assertTrue(again.reason.startswith('an account sync is already running'), again.reason)
+
+
+if __name__ == '__main__':
+    unittest.main()

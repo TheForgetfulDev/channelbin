@@ -45,12 +45,13 @@ from datetime import datetime, timedelta
 from typing import NamedTuple, Optional
 from urllib.parse import urlsplit
 
-from sqlalchemy import and_, bindparam, case, delete, func, null, or_, select, update
+from sqlalchemy import and_, bindparam, case, delete, func, null, or_, select, text, update
 
 from . import admission, db
 from .database import (Account, Channel, EpgSource, Provider, ProviderChannel, ProviderLineup,
                        ProviderLineupEntry, ProviderLineupEvent, ProviderListingOrder,
                        LINEUP_REFRESH_FAILED, LINEUP_REFRESH_OK, LINEUP_REFRESH_REFUSED,
+                       LINEUP_PLACE_HIDDEN, LINEUP_PLACE_NAMED, LINEUP_PLACE_NONE,
                        LISTING_ORDER_LINEUP, LISTING_ORDER_OWN_LISTS)
 from .db_utils import chunked, retry_on_locked
 from .fmt_utils import counted, join_labels, plural
@@ -101,6 +102,8 @@ ALERT_REFRESH_FAILED = 'PROVIDER_LINEUP_REFRESH_FAILED'
 COLLAPSE_SHARE = 0.5
 #: The attributes of a line that have a column of their own; every other one goes in `tags`.
 _COLUMN_ATTRS = ('tvg-name', 'tvg-logo', 'tvg-id', 'group-title', 'CUID')
+#: What a refresh is to a job its sync ticket refuses (admission.Ticket.what).
+_REFRESH_WHAT = 'a lineup refresh'
 #: How many dropped entries an event names before it counts the rest.
 _NAMED_IN_EVENT = 10
 
@@ -179,6 +182,161 @@ def switches(owner: Owner) -> dict:
                 SWITCH_HIDE_UNCARRIED: bool(row.hide_uncarried)} if row is not None else {}
     row = db.session.get(Account, owner.account_id)
     return {SWITCH_SHOW_OUTSIDE: bool(row.show_outside_lineups)} if row is not None else {}
+
+
+def listings(*columns):
+    """A SELECT of `columns` over what the lineups list: the entries of enabled lineups that
+    are not hidden and name a channel. The one spelling of "a lineup lists this channel
+    here", for every reader that matches a name or a category or draws one."""
+    return (select(*columns).select_from(ProviderLineupEntry)
+            .join(ProviderLineup, ProviderLineup.id == ProviderLineupEntry.lineup_id)
+            .where(ProviderLineup.enabled, ProviderLineupEntry.hidden.is_(False),
+                   ProviderLineupEntry.provider_channel_id.isnot(None)))
+
+
+def categories_by_channel() -> dict:
+    """{provider channel id: (category, ...)} for every channel a lineup lists, in listing
+    order then file order, each category once. One query over every listing: for a reader
+    that counts over many channels at once."""
+    out = {}
+    for pc_id, category in db.session.execute(
+            listings(ProviderLineupEntry.provider_channel_id, ProviderLineupEntry.category)
+            .outerjoin(ProviderListingOrder, ProviderListingOrder.lineup_id == ProviderLineup.id)
+            .where(ProviderLineupEntry.category.isnot(None), ProviderLineupEntry.category != '')
+            .order_by(ProviderListingOrder.position, ProviderLineupEntry.position,
+                      ProviderLineupEntry.id)):
+        have = out.setdefault(pc_id, [])
+        if category not in have:
+            have.append(category)
+    return {pc_id: tuple(have) for pc_id, have in out.items()}
+
+
+def category_names() -> list:
+    """Every category a lineup lists a channel in, sorted: a category facet's vocabulary."""
+    return sorted(db.session.execute(
+        listings(ProviderLineupEntry.category)
+        .where(ProviderLineupEntry.category.isnot(None), ProviderLineupEntry.category != '')
+        .distinct()).scalars())
+
+
+def shown(pc_ids) -> dict:
+    """{provider channel id: {...}} for the channels among `pc_ids` a lineup lists, for a
+    page that draws them (DESIGN-provider-lineups.md 7.1, 7.2):
+
+    - `name`, `logo_url`, `lineup_id`, `lineup`: what the placement resolved and the lineup
+      that named it; all None for a channel listed only through hidden entries.
+    - `listings`: [{name, category, lineup_id, lineup}] for every listing of it, in listing order
+      then file order, a repeated (name, category) once.
+
+    Two queries per chunk, none for no ids."""
+    out = {}
+    lineup_names = None
+    for chunk in chunked(sorted({p for p in pc_ids if p is not None}), 900):
+        if lineup_names is None:
+            lineup_names = dict(db.session.execute(
+                select(ProviderLineup.id, ProviderLineup.name)).all())
+        for pc_id, name, logo, by in db.session.execute(
+                select(ProviderChannel.id, ProviderChannel.name, ProviderChannel.logo_url,
+                       ProviderChannel.named_by_lineup_id)
+                .where(ProviderChannel.id.in_(chunk), ProviderChannel.listed)):
+            out[pc_id] = {'name': name, 'logo_url': logo, 'lineup_id': by,
+                          'lineup': lineup_names.get(by), 'listings': []}
+        seen = set()
+        for pc_id, name, category, lineup_id in db.session.execute(
+                listings(ProviderLineupEntry.provider_channel_id, ProviderLineupEntry.name,
+                         ProviderLineupEntry.category, ProviderLineupEntry.lineup_id)
+                .outerjoin(ProviderListingOrder,
+                           ProviderListingOrder.lineup_id == ProviderLineup.id)
+                .where(ProviderLineupEntry.provider_channel_id.in_(chunk))
+                .order_by(ProviderListingOrder.position, ProviderLineupEntry.position,
+                          ProviderLineupEntry.id)):
+            if pc_id in out and (pc_id, name, category) not in seen:
+                seen.add((pc_id, name, category))
+                out[pc_id]['listings'].append(
+                    {'name': name, 'category': category or '', 'lineup_id': lineup_id,
+                     'lineup': lineup_names.get(lineup_id) or ''})
+    return out
+
+
+def named(pc_ids) -> dict:
+    """{provider channel id: (name, logo_url)} for the channels among `pc_ids` a lineup
+    names: what a page draws in place of the lead carrier's own name and logo
+    (DESIGN-provider-lineups.md 7.1). One query per 900 ids, none for no ids."""
+    out = {}
+    for chunk in chunked(sorted({p for p in pc_ids if p is not None}), 900):
+        for pc_id, name, logo in db.session.execute(
+                select(ProviderChannel.id, ProviderChannel.name, ProviderChannel.logo_url)
+                .where(ProviderChannel.id.in_(chunk),
+                       ProviderChannel.named_by_lineup_id.isnot(None))):
+            out[pc_id] = (name, logo)
+    return out
+
+
+def shown_name(names: dict, channel) -> str:
+    """The name a channel row is drawn under, from a named() answer: its lineup's, else
+    its own account's."""
+    return (names.get(channel.provider_channel_id) or (None,))[0] or channel.name
+
+
+class ListRules(NamedTuple):
+    """What the owners' switches take out of a list (DESIGN-provider-lineups.md 5.3, 4.2),
+    as account ids a list can test a row's account against. Nothing is left out for an
+    owner with no enabled lineup that holds a line: it shows everything, as it did before
+    lineups."""
+    #: Some owner has an enabled lineup, so the two lists below can ever be non-empty.
+    any_lineup: bool = False
+    #: Accounts whose owner has an enabled lineup and does not show streams outside its
+    #: lineups: their rows of a channel no lineup lists are left out.
+    outside_account_ids: frozenset = frozenset()
+    #: Accounts on a provider with an enabled lineup that hides channels no subscription
+    #: lists: their rows of a channel that is not carried are left out.
+    uncarried_account_ids: frozenset = frozenset()
+    #: Accounts whose owner has an enabled lineup, whatever its switches say: where a
+    #: channel no lineup lists is "not in a lineup".
+    lineup_account_ids: frozenset = frozenset()
+    #: One of the owners above is an account's own lineup. A channel such an account shares
+    #: with another account on no provider can then be listed through the other's row.
+    account_owned: bool = False
+
+
+NO_LIST_RULES = ListRules()
+
+
+def list_rules(accounts=None) -> ListRules:
+    """The ListRules in force. One query when nobody has an enabled lineup, three otherwise
+    (two when the caller hands over the accounts it already loaded)."""
+    owners = db.session.execute(
+        select(ProviderLineup.owner_provider_id, ProviderLineup.owner_account_id)
+        # A lineup that holds no line yet (just added, or never refreshed successfully)
+        # lists nothing, so it cannot put every stream of its owner "outside".
+        .where(ProviderLineup.enabled, ProviderLineup.entry_count > 0).distinct()).all()
+    if not owners:
+        return NO_LIST_RULES
+    if accounts is None:
+        accounts = Account.query.all()
+    provider_ids = {p for p, _a in owners if p is not None}
+    own_ids = {a for _p, a in owners if a is not None}
+    shows, hides = {}, {}
+    if provider_ids:
+        for pid, show, hide in db.session.execute(
+                select(Provider.id, Provider.show_outside_lineups, Provider.hide_uncarried)
+                .where(Provider.id.in_(sorted(provider_ids)))):
+            shows[pid], hides[pid] = bool(show), bool(hide)
+    outside, uncarried, account_owned, with_lineup = set(), set(), False, set()
+    for account in accounts:
+        if account.provider_id in provider_ids or (
+                account.provider_id is None and account.id in own_ids):
+            with_lineup.add(account.id)
+        if account.provider_id in provider_ids:
+            if not shows.get(account.provider_id, False):
+                outside.add(account.id)
+            if hides.get(account.provider_id, True):
+                uncarried.add(account.id)
+        elif account.id in own_ids and not account.show_outside_lineups:
+            outside.add(account.id)
+            account_owned = True
+    return ListRules(True, frozenset(outside), frozenset(uncarried), frozenset(with_lineup),
+                     account_owned)
 
 
 # ── Events ────────────────────────────────────────────────────────────────────
@@ -435,6 +593,7 @@ def _unplace(lineup_ids) -> None:
         .where(or_(ProviderChannel.named_by_lineup_id.in_(ids), ProviderChannel.id.in_(pointed)))
         .values(name=None, logo_url=None, named_by_lineup_id=None, listed=False),
         execution_options={'synchronize_session': False})
+    _copy_place_to_rows()
 
 
 def _delete_rows(owner: Owner, lineups, why: str, owner_goes: bool = False) -> list:
@@ -495,6 +654,7 @@ def forget_provider(provider_id: int) -> list:
                or_(ProviderChannel.listed, ProviderChannel.named_by_lineup_id.isnot(None)))
         .values(name=None, logo_url=None, named_by_lineup_id=None, listed=False),
         execution_options={'synchronize_session': False})
+    _copy_place_to_rows()
     return gone
 
 
@@ -773,7 +933,35 @@ def _write_channels(owner: Owner, lineup_ids, listed: set, named: dict) -> int:
             table.update().where(table.c.id == bindparam('b_id'))
             .values(listed=bindparam('b_listed'), name=bindparam('b_name'),
                     logo_url=bindparam('b_logo'), named_by_lineup_id=bindparam('b_by')), chunk)
+    _copy_place_to_rows()
     return len(changes)
+
+
+def _copy_place_to_rows() -> int:
+    """Channel.lineup_place, the copy every row of a channel holds of what the placement
+    wrote on it, so a list can leave a row out on it (dev/changelog/2047). Whole table,
+    whoever's placement this is: a row that left its owner (an account that left a provider)
+    is no longer among the owner's. Only a row whose copy is wrong is written, found from
+    the listed channels and from the rows holding a place."""
+    pc = ProviderChannel
+    options = {'synchronize_session': False}
+    named = select(pc.id).where(pc.listed, pc.named_by_lineup_id.isnot(None))
+    only_hidden = select(pc.id).where(pc.listed, pc.named_by_lineup_id.is_(None))
+    wrote = 0
+    for place_word, channels in ((LINEUP_PLACE_NAMED, named), (LINEUP_PLACE_HIDDEN, only_hidden)):
+        wrote += db.session.execute(
+            update(Channel)
+            .where(Channel.lineup_place != place_word, Channel.provider_channel_id.in_(channels))
+            .values(lineup_place=place_word), execution_options=options).rowcount
+    wrote += db.session.execute(
+        update(Channel)
+        # Spelled as the partial index ix_channels_lineup_place is (a bound value would
+        # not match it), so SQLite reads the rows that hold a place and not the table.
+        .where(text(f'channels.lineup_place != {LINEUP_PLACE_NONE}'),
+               or_(Channel.provider_channel_id.is_(None),
+                   Channel.provider_channel_id.notin_(select(pc.id).where(pc.listed))))
+        .values(lineup_place=LINEUP_PLACE_NONE), execution_options=options).rowcount
+    return wrote
 
 
 def fold_changed() -> None:
@@ -957,7 +1145,7 @@ def store_lines(lineup: ProviderLineup, lines: list, force: bool = False) -> Ref
                *[getattr(entry, f) for f in _ENTRY_FIELDS])
         .where(entry.lineup_id == lineup.id).order_by(entry.position, entry.id)).all()
     have = dict(zip(_identities(existing, lambda r: _line_key(r._mapping)), existing))
-    fresh, changed, guide_moved = [], [], 0
+    fresh, changed, guide_moved, rekeyed = [], [], 0, {}
     for position, (identity, line) in enumerate(zip(_identities(lines, _line_key), lines)):
         row = have.pop(identity, None)
         if row is None:
@@ -967,6 +1155,7 @@ def store_lines(lineup: ProviderLineup, lines: list, force: bool = False) -> Ref
         if row.position != position or any(getattr(row, f) != line[f] for f in _ENTRY_FIELDS):
             if row.guide_id != line['guide_id']:
                 guide_moved += 1
+                rekeyed[row.id] = (row.guide_id, line['guide_id'])
             changed.append({'b_id': row.id, 'b_position': position,
                             **{f'b_{f}': line[f] for f in _ENTRY_FIELDS}})
     table = entry.__table__
@@ -994,18 +1183,13 @@ def store_lines(lineup: ProviderLineup, lines: list, force: bool = False) -> Ref
                   + (f' and {more:,} more' if more > 0 else '') + '. That answer went with '
                   + plural(len(lost), 'it', 'them') + '.',
                   lineup_id=lineup.id, extra={'names': lost})
-    if guide_moved and lineup.epg_source_id:
-        source = db.session.get(EpgSource, lineup.epg_source_id)
-        add_event(owner, EVENT_GUIDE_IDS,
-                  f'"{lineup.name}" changed the guide id of {counted(guide_moved, "line")}. '
-                  f'Their listings follow at the next refresh of '
-                  f'{"EPG source " + chr(34) + source.name + chr(34) if source else "its guide"}.',
-                  lineup_id=lineup.id, extra={'lines': guide_moved})
     lineup.last_status, lineup.last_error, lineup.last_success_at = LINEUP_REFRESH_OK, None, now
     db.session.flush()
     _hide_entries(lineup)
     place(owner)
     db.session.flush()
+    if guide_moved and lineup.epg_source_id:
+        _move_rekeyed_listings(owner, lineup, rekeyed, guide_moved)
     message = (f'{counted(len(lines), "line")}: {lineup.carried_count:,} '
                f'{plural(lineup.carried_count, "stream")} on your subscriptions, '
                f'{lineup.uncarried_count:,} on none of them, {lineup.no_id_count:,} '
@@ -1041,6 +1225,56 @@ def _update_alert(lineup_id: int) -> None:
     _raise_or_resolve_standing_alert(
         'PROVIDER_LINEUP_REFRESH_FAILED', source=_alert_source(lineup_id), active=failed,
         title=f'Lineup "{lineup.name}" was not refreshed' if failed else '', body=body)
+
+
+def _move_rekeyed_listings(owner: Owner, lineup: ProviderLineup, rekeyed: dict,
+                           lines: int) -> None:
+    """A refresh changed the guide id of `rekeyed` ({entry id: (old id, new id)}): move the
+    listings of the channels those entries name now, through the guide's own mover
+    (epg_sources.lineup_keys_changed()), and say in the lineup's activity what moved and
+    what follows at the guide's next refresh. Only an entry that gives its channel the id it
+    reads (the first not hidden, guide_keys()) changes anything; a lineup that is switched
+    off names no guide id at all. After the placement, which says which channel each entry
+    names. Does not commit."""
+    from . import epg_sources
+    from .config import load_config
+    source = db.session.get(EpgSource, lineup.epg_source_id)
+    guide = f'EPG source "{source.name}"' if source is not None else 'its guide'
+    changes = {}
+    if lineup.enabled and source is not None:
+        entry = ProviderLineupEntry
+        for chunk in chunked(sorted(rekeyed), 900):
+            for entry_id, pc_id, hidden in db.session.execute(
+                    select(entry.id, entry.provider_channel_id, entry.hidden)
+                    .where(entry.id.in_(chunk), entry.provider_channel_id.isnot(None))
+                    .order_by(entry.position, entry.id)):
+                if not hidden:
+                    changes.setdefault(pc_id, rekeyed[entry_id])
+        # Only the id a channel reads in this guide moves its listings: an earlier line, or
+        # a lineup ahead of this one in the listing order, may name it something else.
+        reads = {}
+        for chunk in chunked(sorted(changes), 900):
+            reads.update(guide_keys(chunk))
+        changes = {pc_id: pair for pc_id, pair in changes.items()
+                   if next((key for src, key in reads.get(pc_id, ()) if src == source.id),
+                           None) == pair[1]}
+    done = (epg_sources.lineup_keys_changed(
+        source.id, changes, epg_sources.case_sensitive_matching(load_config()))
+        if changes else {'moved': 0, 'waiting': 0, 'left': 0})
+    later = done['waiting'] + done['left']
+    detail = f'"{lineup.name}" changed the guide id of {counted(lines, "line")}.'
+    if done['moved']:
+        detail += (f' The listings of {counted(done["moved"], "channel")} moved to the new '
+                   f'id at once.')
+    if not lineup.enabled:
+        detail += ' The lineup is switched off, so it names no guide id and no listings move.'
+    elif later:
+        detail += f' The listings of {counted(later, "channel")} follow at the next refresh of {guide}.'
+    elif not done['moved']:
+        detail += (f' No channel reads its guide id from those lines, or {guide} holds nothing '
+                   f'for the new ids yet; its next refresh brings what there is.')
+    add_event(owner, EVENT_GUIDE_IDS, detail, lineup_id=lineup.id,
+              extra={'lines': lines, **done})
 
 
 def refresh(lineup_id: int, force: bool = False) -> Optional[RefreshResult]:
@@ -1112,8 +1346,8 @@ def refresh_standalone(app, lineup_id: int, ticket=None, force: bool = False):
             lineup = db.session.get(ProviderLineup, lineup_id)
             if lineup is None:
                 return None
-            label = f'lineup {lineup.name}'
-        ticket = admission.try_start(admission.KIND_SYNC, label)
+            label = f'"{lineup.name}"'
+        ticket = admission.try_start(admission.KIND_SYNC, label, what=_REFRESH_WHAT)
         if not ticket.granted:
             return ticket
     try:
@@ -1142,7 +1376,7 @@ def start_refresh(app, lineup_id: int, force: bool = False) -> tuple:
     if lineup is None:
         return False, 'That lineup no longer exists.'
     name = lineup.name
-    ticket = admission.try_start(admission.KIND_SYNC, f'lineup {name}')
+    ticket = admission.try_start(admission.KIND_SYNC, f'"{name}"', what=_REFRESH_WHAT)
     if not ticket.granted:
         reason = f'{ticket.reason[0].upper()}{ticket.reason[1:]}'
         if force:

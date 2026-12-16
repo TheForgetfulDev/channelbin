@@ -76,9 +76,11 @@ from . import db, health_bands
 from .channel_groups import guide_scope_channel_ids, guide_scope_group_member_ids
 from .duplicate_streams import effective_health, in_any_group_expr, stream_key  # noqa: F401 - re-exported: the search's callers read them here
 from .database import (Account, AccountSyncLog, Channel, ChannelGroup,
-                       ChannelGroupMember, ChannelReplacement, EPGEntry, ProviderChannel, Tag,
-                       SYNC_LOG_IMPORTED, SYNC_LOG_SKIPPED)
+                       ChannelGroupMember, ChannelReplacement, EPGEntry, ProviderChannel,
+                       ProviderLineupEntry, Tag,
+                       LINEUP_PLACE_HIDDEN, LINEUP_PLACE_NONE, SYNC_LOG_IMPORTED, SYNC_LOG_SKIPPED)
 from .fmt_utils import lower_first
+from .provider_lineups import NO_LIST_RULES as _NO_LIST_RULES, listings as _lineup_listings
 from .search_index import (AIRING_PROBE_MAX_ROWS, SEARCH_INDEX_CHANNELS, SEARCH_INDEX_NAMES,
                            SEARCH_INDEX_PROGRAMS, TRIGRAM_MIN_CHARS,
                            airing_narrowing_provider_channel_ids, airing_probe_count, fts_match_term,
@@ -823,6 +825,15 @@ STANDING_OPTIONS = (
                    noun='hidden', hides_when_on=False),
     StandingOption('shownotnorm', 'Show "not normalized" URLs', False,
                    noun='not normalized', hides_when_on=False),
+    # The two a provider's lineups bring (DESIGN-provider-lineups.md 5.3, 4.2,
+    # dev/changelog/2047). Left off, a search follows each owner's own switch; ticked, it
+    # looks past them for this one search without changing the provider. They take nothing
+    # out while no owner has an enabled lineup, and `active_standing()` then leaves them out
+    # of the search altogether.
+    StandingOption('showoutside', 'Show streams outside the lineups', False,
+                   noun='outside the lineups', hides_when_on=False),
+    StandingOption('showuncarried', "Show channels my subscriptions don't list", False,
+                   noun='not on any subscription', hides_when_on=False),
     StandingOption('shownoepg', 'Show channels with no EPG data', True,
                    noun='no EPG', hides_when_on=False),
     StandingOption('showuntested', 'Show never-tested channels', True,
@@ -1493,11 +1504,33 @@ def _prefilter_ids(fts_table: str, columns: tuple, term: Term):
     return _fts_rowid_select(fts_table, expr)
 
 
-def _channel_side(term: Term, fields: tuple, indexed: bool):
-    """Predicate on Channel for the channel-side fields, or None when none are active."""
+#: The channel fields a lineup's listing has a value of its own for.
+_LINEUP_COLUMNS = {'name': ProviderLineupEntry.name, 'cat': ProviderLineupEntry.category}
+
+
+def _lineup_side(term: Term, fields: tuple):
+    """Predicate on Channel: a lineup lists this row's channel under a name or in a category
+    that matches, or None when no active field has a listing's value. A plain LIKE over the
+    listings, tens of thousands of rows at most, so the search index holds nothing of them
+    (dev/changelog/2047)."""
+    likes = [_column_like(replace(f, column=_LINEUP_COLUMNS[f.key], cast_text=False), term)
+             for f in fields if f.key in _LINEUP_COLUMNS]
+    if not likes:
+        return None
+    return Channel.provider_channel_id.in_(
+        _lineup_listings(ProviderLineupEntry.provider_channel_id).where(or_(*likes)))
+
+
+def _channel_side(term: Term, fields: tuple, indexed: bool, lineups: bool = False):
+    """Predicate on Channel for the channel-side fields, or None when none are active.
+    `lineups`: some lineup is enabled, so what the lineups call the row's channel matches
+    too (`_lineup_side()`); every caller building one predicate two ways passes the same."""
     if not fields:
         return None
     clauses = []
+    listed = _lineup_side(term, fields) if lineups else None
+    if listed is not None:
+        clauses.append(listed)
     fts_fields = [f for f in fields if f.fts_column] if indexed else []
     plain_fields = [f for f in fields if f not in fts_fields]
 
@@ -1643,7 +1676,7 @@ def _carrier_conditions(state: 'SearchState', ctx: 'SearchContext', skip: str = 
                                                         on_carrier=True)
              if _DIMENSION_SIDE.get(key) == _SIDE_CHANNEL]
     if standing_applied(state.standing, 'showhidden'):
-        preds.append(Channel.hidden.is_(False))
+        preds.append(not_(_hidden(ctx)))
     return preds
 
 
@@ -1687,7 +1720,8 @@ def _term_predicate(term: Term, fields: tuple, indexed: bool,
         program = _now_program_side(
             term, tuple(f for f in fields if f.source == SOURCE_PROGRAM),
             ctx if ctx is not None else SearchContext())
-    channel = _channel_side(term, tuple(f for f in fields if f.source == SOURCE_CHANNEL), indexed)
+    channel = _channel_side(term, tuple(f for f in fields if f.source == SOURCE_CHANNEL), indexed,
+                            lineups=ctx is not None and ctx.list_rules.any_lineup)
     if channel is not None and grain == GRAIN_AIRINGS and not on_carrier:
         channel = _on_any_carrier(channel, *carrier)
     sides = [s for s in (channel, program) if s is not None]
@@ -1699,7 +1733,7 @@ def _term_predicate(term: Term, fields: tuple, indexed: bool,
 
 
 def _airing_narrowing_conjuncts(include: list, fields: tuple, indexed: bool,
-                                match_all: bool) -> list:
+                                match_all: bool, lineups: bool = False) -> list:
     """The drivable half of the airing narrowing: `provider_channel_id IN (...)` as a top-level
     AND.
 
@@ -1731,7 +1765,7 @@ def _airing_narrowing_conjuncts(include: list, fields: tuple, indexed: bool,
 
     def ids_for(term):
         out = []
-        side = _channel_side(term, chan_fields, indexed)
+        side = _channel_side(term, chan_fields, indexed, lineups=lineups)
         if side is not None:
             out.append(select(Channel.provider_channel_id).where(
                 Channel.provider_channel_id.isnot(None), side))
@@ -1860,7 +1894,8 @@ def text_predicates(state: SearchState, ctx: 'SearchContext', skip: str = '',
             # The narrowing inside `one()` cannot drive an index from inside an OR; this is
             # the same narrowing restated as a top-level conjunct, which can.
             out.extend(_airing_narrowing_conjuncts(
-                include, fields, indexed, state.match_all))
+                include, fields, indexed, state.match_all,
+                lineups=ctx is not None and ctx.list_rules.any_lineup))
     # An EXCLUDED term is never narrowed: `AND NOT (narrowing AND like)` is not the same
     # question as `AND NOT like`, and getting it wrong keeps rows the user asked to remove.
     out.extend(not_(_term_predicate(t, fields, indexed, state.grain, False, ctx, carrier,
@@ -2632,7 +2667,15 @@ def _value_predicate(dim_key: str, value: str, ctx: 'SearchContext', grain: str 
             ).where(ChannelGroup.name == value)
         return members.exists()
     if dim_key == 'cat':
-        return Channel.category_name == value
+        if not ctx.list_rules.any_lineup:
+            return Channel.category_name == value
+        # A channel a lineup lists is in the categories its listings put it in and in no
+        # other: the subscriptions' own lists never add one, or every curated channel would
+        # also sit in its provider's category (DESIGN-provider-lineups.md 5.2).
+        return or_(_own_category(ctx) == value,
+                   Channel.provider_channel_id.in_(
+                       _lineup_listings(ProviderLineupEntry.provider_channel_id)
+                       .where(ProviderLineupEntry.category == value)))
     if dim_key == 'other':
         if value == OTHER_REMOVED:
             return _missing_predicate(ctx)
@@ -2745,11 +2788,11 @@ def dimension_predicates(state: SearchState, ctx: 'SearchContext', skip: str = '
             out.append((f.key, _any_value_predicate(f.key, f.values, ctx, state.grain,
                                                     tag_narrow, tag_hides_past)))
     if state.grain == GRAIN_AIRINGS and not on_carrier:
-        out = _any_carrier_passes(out, state)
+        out = _any_carrier_passes(out, state, ctx)
     return out if by_key else [pred for _key, pred in out]
 
 
-def _any_carrier_passes(keyed: list, state: SearchState) -> list:
+def _any_carrier_passes(keyed: list, state: SearchState, ctx: 'SearchContext') -> list:
     """`keyed` [(dimension key, predicate)] with the channel-side ones folded into one "some
     carrier of this showing's provider channel passes all of them", in the first one's place.
     A hidden row is not a carrier that passes while hidden channels are out of the search:
@@ -2760,7 +2803,7 @@ def _any_carrier_passes(keyed: list, state: SearchState) -> list:
         return keyed
     preds = [pred for _key, pred in carrier]
     if standing_applied(state.standing, 'showhidden'):
-        preds.append(Channel.hidden.is_(False))  # the same test _carrier_conditions() adds
+        preds.append(not_(_hidden(ctx)))  # the same test _carrier_conditions() adds
     first = carrier[0][0]
     out, placed = [], False
     for key, pred in keyed:
@@ -2784,6 +2827,25 @@ def _any_value_predicate(dim_key: str, values, ctx: 'SearchContext', grain: str,
 # ---------------------------------------------------------------------------
 # Standing options -> SQL
 # ---------------------------------------------------------------------------
+
+def _own_category(ctx: 'SearchContext'):
+    """The category a row's own account files it under, where that is a category its channel
+    is listed in: always, until a lineup exists, and then only for a channel no lineup lists
+    (NULL otherwise, which no facet counts and no filter matches)."""
+    if not ctx.list_rules.any_lineup:
+        return Channel.category_name
+    return case((Channel.lineup_place == LINEUP_PLACE_NONE, Channel.category_name), else_=None)
+
+
+def _hidden(ctx: 'SearchContext'):
+    """Hidden, in the hide rules' own meaning: the row is, or the lineups list its channel
+    only through entries that are hidden (DESIGN-provider-lineups.md 3.3). The second half
+    is asked only while a lineup exists, so the bare column and the index that covers it
+    answer every search before that."""
+    if not ctx.list_rules.any_lineup:
+        return Channel.hidden.is_(True)
+    return or_(Channel.hidden.is_(True), Channel.lineup_place == LINEUP_PLACE_HIDDEN)
+
 
 def lists_provider_channels(state, ctx: 'SearchContext') -> bool:
     """Is a row of this search a provider channel: one row per stream, however many accounts
@@ -2813,9 +2875,14 @@ def _lead_answers(state, ctx: 'SearchContext', narrowing) -> bool:
     if narrowing:
         return False
     exact = set(_LEAD_EXACT_STANDING)
+    # Every row of a channel holds the same copy of these two facts. What differs per row is
+    # only whose switch applies, and only an account's own lineup can make that differ
+    # between two rows of one channel.
+    if not ctx.list_rules.account_owned:
+        exact.update(LINEUP_STANDING)
     if not 0 < len(ctx.normalizing_account_ids) < len(ctx.accounts_by_id):
         exact.add('shownotnorm')
-    return all(s.key in exact for s in active_standing(state))
+    return all(s.key in exact for s in active_standing(state, ctx))
 
 
 def _is_lead():
@@ -2890,7 +2957,7 @@ def _standing_reject(key: str, ctx: 'SearchContext', row_preds=(), state=None):
         # already resolved into this one indexed boolean by channel_hiding.recompute(), so
         # neither this predicate nor the six facet aggregates that also carry it ever has to
         # re-derive any of them. Measured at +2ms on a 100ms channel-grain scan.
-        return Channel.hidden.is_(True)
+        return _hidden(ctx)
     if key == 'shownotnorm':
         # Only meaningful for an account that actually normalizes: with the mode disabled
         # the provider's URL is what it is, and "normalization left it alone" describes
@@ -2899,6 +2966,21 @@ def _standing_reject(key: str, ctx: 'SearchContext', row_preds=(), state=None):
             return db.false()
         return and_(Channel.url_normalizable.is_(False),
                     Channel.account_id.in_(sorted(ctx.normalizing_account_ids)))
+    if key == 'showoutside':
+        # "Outside the lineups" is never Channel.hidden: the stream is good, it is only left
+        # out of lists (DESIGN-provider-lineups.md 5.3). A row the fold has not reached yet
+        # names no channel and is not judged.
+        hiding = ctx.list_rules.outside_account_ids
+        if not hiding:
+            return db.false()
+        return and_(Channel.lineup_place == LINEUP_PLACE_NONE,
+                    Channel.provider_channel_id.isnot(None),
+                    Channel.account_id.in_(sorted(hiding)))
+    if key == 'showuncarried':
+        hiding = ctx.list_rules.uncarried_account_ids
+        if not hiding:
+            return db.false()
+        return and_(Channel.stream_carried.is_(False), Channel.account_id.in_(sorted(hiding)))
     if key == 'shownoepg':
         # Straight off epg_entries, not chan_prog: chan_prog is a derived cache that a
         # rebuild empties, and this option HIDES rows, so trusting a half-built cache here
@@ -3422,8 +3504,16 @@ def channel_sort_key(channel, sort: str):
     return (1, _sqlite_lower(channel.name or ''), _TIE_CHANNEL, channel.id)
 
 
-def active_standing(state: SearchState) -> list:
+#: The standing options a provider's lineups bring, and the ListRules field each reads.
+LINEUP_STANDING = {'showoutside': 'outside_account_ids', 'showuncarried': 'uncarried_account_ids'}
+
+
+def active_standing(state: SearchState, ctx: 'SearchContext | None' = None) -> list:
     """The standing options this search actually applies, in registry order.
+
+    With `ctx`, an option the lineups bring is left out while it can take nothing out (no
+    owner's switch hides anything): an option that is active forces the slower query shapes
+    whatever its predicate says, and a count of 0 under it would be reported for nothing.
 
     "Applies" means "removes rows", which for a `show*` key means it is ABSENT - see
     `standing_applied()`. So this list is what `standing_hidden` reports counts for, and a
@@ -3433,7 +3523,9 @@ def active_standing(state: SearchState) -> list:
     `dimension_predicates`): flipping grain must not silently discard the set.
     """
     return [s for s in STANDING_OPTIONS
-            if standing_applied(state.standing, s.key) and _in_grain(s, state.grain)]
+            if standing_applied(state.standing, s.key) and _in_grain(s, state.grain)
+            and not (ctx is not None and s.key in LINEUP_STANDING
+                     and not getattr(ctx.list_rules, LINEUP_STANDING[s.key]))]
 
 
 def _cluster_scope(state: SearchState, ctx: 'SearchContext', narrowing: list) -> list:
@@ -3446,7 +3538,7 @@ def _cluster_scope(state: SearchState, ctx: 'SearchContext', narrowing: list) ->
     if state.grain != GRAIN_AIRINGS:
         return []
     return list(narrowing) + [not_(_standing_reject(s.key, ctx, state=state))
-                              for s in active_standing(state) if not s.cluster]
+                              for s in active_standing(state, ctx) if not s.cluster]
 
 
 def standing_predicates(state: SearchState, ctx: 'SearchContext', narrowing=(),
@@ -3461,7 +3553,7 @@ def standing_predicates(state: SearchState, ctx: 'SearchContext', narrowing=(),
     """
     scope = _cluster_scope(state, ctx, list(narrowing))
     out = [(s.key, not_(_standing_reject(s.key, ctx, scope, state)))
-           for s in active_standing(state)]
+           for s in active_standing(state, ctx)]
     return out if by_key else [pred for _key, pred in out]
 
 
@@ -3502,6 +3594,11 @@ class SearchContext:
     #: the duplicate fold rather than by URL - read here so the two places that treat those
     #: copies differently need no subquery.
     provider_account_ids: frozenset = frozenset()
+    #: What the owners' lineup switches take out of a list
+    #: (provider_lineups.list_rules()), read once: `showoutside` and `showuncarried` test a
+    #: row's account against it and may not run a query of their own.
+    list_rules: object = _NO_LIST_RULES
+    _lineup_categories: dict | None = None
     #: ONE clock for the whole request. Every `when` value, the `past` option and the Record
     #: button's five states are answered against this, so a search cannot report a showing as
     #: "on now" in one predicate and "ended" in the next because the second ran a second later.
@@ -3607,7 +3704,9 @@ class SearchContext:
                     select(ChannelGroupMember.provider_channel_id)))).all()
         member_ids = tuple(row[0] for row in member_rows)
 
+        from .provider_lineups import list_rules
         return cls(cfg=cfg, tags=tags, normalizing_account_ids=normalizing,
+                   list_rules=list_rules(accounts),
                    group_member_channel_ids=member_ids,
                    group_member_provider_channel_ids=frozenset(row[1] for row in member_rows),
                    account_last_sync={a.id: a.last_sync_at for a in accounts},
@@ -3620,6 +3719,16 @@ class SearchContext:
                    now=now, display_tz=tz,
                    day_bounds={WHEN_TODAY: (days[0], days[1]),
                                WHEN_TOMORROW: (days[1], days[2])})
+
+    def lineup_categories(self) -> dict:
+        """{provider channel id: (category, ...)} for every channel a lineup lists
+        (provider_lineups.categories_by_channel()), memoized for the request; {} and no
+        query while no lineup is enabled."""
+        if self._lineup_categories is None:
+            from .provider_lineups import categories_by_channel
+            self._lineup_categories = (categories_by_channel()
+                                       if self.list_rules.any_lineup else {})
+        return self._lineup_categories
 
     def monitored_channel_ids(self) -> tuple:
         """Channel ids a health check re-checks on a schedule, memoized for the request.
@@ -3838,6 +3947,7 @@ _SIDE_CHANNEL = 'channel'
 _SIDE_EPG = 'epg'
 _STANDING_SIDE = {
     'showhidden': _SIDE_CHANNEL,
+    'showoutside': _SIDE_CHANNEL, 'showuncarried': _SIDE_CHANNEL,
     'shownotnorm': _SIDE_CHANNEL, 'shownoepg': _SIDE_CHANNEL,
     'showuntested': _SIDE_CHANNEL, 'showmembers': _SIDE_CHANNEL,
     'showpast': _SIDE_EPG, 'firstonly': _SIDE_EPG, 'grpdedup': _SIDE_EPG,
@@ -4408,7 +4518,9 @@ def _cached_standing_breakdown(state: SearchState, ctx: SearchContext, narrowing
     if narrowing or state.grain != GRAIN_AIRINGS:
         return None
 
-    key = (tuple(s.key for s in active_standing(state)),
+    key = (tuple(s.key for s in active_standing(state, ctx)),
+          tuple(sorted(ctx.list_rules.outside_account_ids)),
+          tuple(sorted(ctx.list_rules.uncarried_account_ids)),
           tuple(sorted(ctx.normalizing_account_ids)),
           tuple(sorted(ctx.provider_account_ids)))
     watermark = (source_watermark(SEARCH_INDEX_CHANNELS),
@@ -4481,7 +4593,7 @@ def _standing_breakdown_compute(state: SearchState, ctx: SearchContext, narrowin
         return _provider_channel_breakdown(state, ctx, narrowing)
     counted = EPGEntry.id if airings else Channel.id
     channels = func.count(func.distinct(EPGEntry.provider_channel_id))
-    active = active_standing(state)
+    active = active_standing(state, ctx)
     scope = _cluster_scope(state, ctx, narrowing)
     if not active:
         query = db.session.query(func.count(counted), *([channels] if airings else []))
@@ -4522,7 +4634,7 @@ def _provider_channel_breakdown(state: SearchState, ctx: SearchContext, narrowin
     Grouped by stream in a subquery, then by bucket. With nothing narrowing and only options a
     lead carrier answers for, the leads are counted directly (`_lead_answers`).
     """
-    active = active_standing(state)
+    active = active_standing(state, ctx)
     key = stream_key()
     if not active:
         total = (db.session.query(func.count(func.distinct(key)))
@@ -4798,7 +4910,7 @@ def _carrier_facet_scan(dim_keys: tuple, state: SearchState, ctx: SearchContext,
     # while Show untested is off, whatever another account's row of it was.
     showing_side = [p for key, p in standing if _STANDING_SIDE.get(key) == _SIDE_EPG]
     lead_side = [p for key, p in standing if _STANDING_SIDE.get(key) != _SIDE_EPG]
-    visible = ([Channel.hidden.is_(False)]
+    visible = ([not_(_hidden(ctx))]
                if standing_applied(state.standing, 'showhidden') else [])
 
     def lead_passes(column):
@@ -4810,13 +4922,14 @@ def _carrier_facet_scan(dim_keys: tuple, state: SearchState, ctx: SearchContext,
     if 'acct' in dim_keys:
         columns.append(('acct', None, Channel.account_id))
     if 'cat' in dim_keys:
-        columns.append(('cat', None, Channel.category_name))
+        columns.append(('cat', None, _own_category(ctx)))
     if 'health' in dim_keys:
         columns.append(('health', None, health_band_expr(ctx.cfg)))
     if 'other' in dim_keys:
         columns += [('other', value, case((_value_predicate('other', value, ctx), 1), else_=0))
                     for value in OTHER_VALUES]
     exprs = [c for _key, _value, c in columns]
+    listed_in = ctx.lineup_categories() if 'cat' in dim_keys else {}
     carrier_dims = dimension_predicates(state, ctx, skip=skip, by_key=True, on_carrier=True)
     splittable = (not text_preds
                   and all(_DIMENSION_SIDE.get(key) == _SIDE_EPG for key, _p in carrier_dims)
@@ -4843,6 +4956,12 @@ def _carrier_facet_scan(dim_keys: tuple, state: SearchState, ctx: SearchContext,
     tallies = {key: {} for key in dim_keys}
     seen = set()
     for pc_id, n, *got in rows:
+        # A lineup's categories for the channel, under each of which its showings count
+        # once however many accounts' rows of it pass.
+        for category in listed_in.get(pc_id, ()):
+            if (pc_id, 'cat', category) not in seen:
+                seen.add((pc_id, 'cat', category))
+                tallies['cat'][category] = tallies['cat'].get(category, 0) + (n or 0)
         for (key, value, _column), answer in zip(columns, got):
             if value is None:
                 if answer is None or answer == '':
@@ -5144,9 +5263,23 @@ def _facet_counts(dim: Dimension, state: SearchState, ctx: SearchContext,
         return dict(zip(values, [n or 0 for n in row]))
 
     if dim.key == 'cat':
-        rows = (over(Channel.category_name, func.count(counted))
-                .filter(*preds).group_by(Channel.category_name).all())
-        return {name: n for name, n in rows if name}
+        own = _own_category(ctx).label('facet_cat')
+        rows = over(own, func.count(counted)).filter(*preds).group_by('facet_cat').all()
+        counts = {name: n for name, n in rows if name}
+        if ctx.list_rules.any_lineup:
+            # What picking a lineup's category lists: the channels with a row that passes
+            # and a listing in it. One row per (channel, category), so a stream a file
+            # names 256 times in one category is counted once.
+            listed = (_lineup_listings(ProviderLineupEntry.provider_channel_id.label('pc'),
+                                       ProviderLineupEntry.category.label('category'))
+                      .where(ProviderLineupEntry.category.isnot(None),
+                             ProviderLineupEntry.category != '')
+                      .distinct().subquery())
+            for name, n in (over(listed.c.category, func.count(counted))
+                            .join(listed, listed.c.pc == Channel.provider_channel_id)
+                            .filter(*preds).group_by(listed.c.category)):
+                counts[name] = counts.get(name, 0) + n
+        return counts
 
     if dim.key == 'acct':
         rows = (over(Channel.account_id, func.count(counted))
@@ -5316,7 +5449,7 @@ def _collapsed_scan(dim_keys: tuple, state: SearchState, ctx: SearchContext, tex
     if 'acct' in dim_keys:
         channel_columns.append(('acct', None, Channel.account_id))
     if 'cat' in dim_keys:
-        channel_columns.append(('cat', None, Channel.category_name))
+        channel_columns.append(('cat', None, _own_category(ctx)))
     if 'health' in dim_keys:
         channel_columns.append(('health', None, health_band_expr(ctx.cfg)))
     if 'other' in dim_keys:
@@ -5333,6 +5466,11 @@ def _collapsed_scan(dim_keys: tuple, state: SearchState, ctx: SearchContext, tex
                     values.add((key, str(answer)))
                 elif value is not None and answer:
                     values.add((key, value))
+    if 'cat' in dim_keys:
+        listed_in = ctx.lineup_categories()
+        for cid in cids:
+            for category in listed_in.get(cid, ()):
+                by_channel.setdefault(cid, set()).add(('cat', category))
     if 'group' in dim_keys:
         for cid, name in (db.session.query(ChannelGroupMember.provider_channel_id,
                                            ChannelGroup.name)

@@ -52,7 +52,7 @@ from ..channel_search import (DEFAULT_FIELDS, DEFAULT_PAGE_SIZE, DEFAULT_SORT,
                               HEALTH_UNTESTED_LABEL, IMPLEMENTED_GRAINS, LISTINGS_PHRASES,
                               MAX_PAGE_SIZE,
                               OTHER_LABELS, OTHER_NEW, OTHER_VALUES, SORTS, SORTS_BY_GRAIN,
-                              STANDING_OPTIONS, WHEN_STATIC_LABELS, WHEN_STATIC_VALUES,
+                              LINEUP_STANDING, STANDING_OPTIONS, WHEN_STATIC_LABELS, WHEN_STATIC_VALUES,
                               SearchContext, SearchState, SearchStateError,
                               default_fields_for, default_standing_for,
                               dimensions_for, field_examples, full_scan_reason,
@@ -812,6 +812,14 @@ def channel_search_catalog_api():
     categories = sorted(
         name for (name,) in db.session.query(Channel.category_name).distinct().all() if name)
     examples = field_examples()
+    # A lineup's categories are values of the same facet: a channel a lineup lists is in
+    # the categories its listings put it in (DESIGN-provider-lineups.md 5.2).
+    from ..provider_lineups import category_names
+    categories = sorted(set(categories) | set(category_names()))
+    # A control that can do nothing is not offered: the two options a provider's lineups
+    # bring appear with the first enabled lineup.
+    from ..provider_lineups import list_rules
+    not_offered = () if list_rules(accounts).any_lineup else tuple(LINEUP_STANDING)
 
     return jsonify({
         'success': True,
@@ -835,7 +843,7 @@ def channel_search_catalog_api():
         'standing_options': [{'key': s.key, 'label': s.label, 'default': s.default,
                               'grain': s.grain, 'noun': s.noun,
                               'hides_when_on': s.hides_when_on}
-                             for s in STANDING_OPTIONS],
+                             for s in STANDING_OPTIONS if s.key not in not_offered],
         'default_standing': sorted(DEFAULT_STANDING),
         'sorts': sorted(SORTS),
         'default_sort': DEFAULT_SORT,
@@ -849,7 +857,8 @@ def channel_search_catalog_api():
                 # exists only on the grain you switched into leads, because it is the reason
                 # you switched (mockup 25, P9).
                 'dimensions': [d.key for d in dimensions_for(grain)],
-                'standing_options': [s.key for s in standing_options_for(grain)],
+                'standing_options': [s.key for s in standing_options_for(grain)
+                                     if s.key not in not_offered],
                 'default_standing': sorted(default_standing_for(grain)),
                 'sorts': sorted(SORTS_BY_GRAIN[grain]),
                 'default_sort': DEFAULT_SORT_BY_GRAIN[grain],

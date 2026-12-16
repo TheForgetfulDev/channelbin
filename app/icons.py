@@ -142,6 +142,9 @@ ICONS = {
     'missing': 'close-octagon-outline',
     # A channel the stop-using dialog keeps off games, tried last or hid (dev/changelog/2021).
     'kept-off': 'cancel',
+    # What a provider's lineups say of a channel on a list (dev/changelog/2047).
+    'not-in-lineup': 'playlist-minus',
+    'not-carried': 'access-point-off',
 }
 
 

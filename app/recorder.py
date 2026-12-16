@@ -24,7 +24,7 @@ from .config import load_config
 from .version import __version__
 from .database import (
     RECORDING_JOB_ERROR,
-    Channel, Recording, RecordingSegment, RecordingEvent, add_recording_event,
+    Channel, ProviderChannel, Recording, RecordingSegment, RecordingEvent, add_recording_event,
     SEGMENT_STARTED, SEGMENT_ENDED, RECORDING_HANDOFF, DIAGNOSTICS, RESTART_ATTEMPTED,
     GROUP_MEMBER_SELECTED, GROUP_FAILOVER, RECORDING_FORMAT_OVERRIDE,
     RECORDING_MOVED_FOR_CONNECTION, RECORDING_MOVED_TO_COPY,
@@ -33,7 +33,7 @@ from .database import (
     REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED, REC_STATUS_RETRYING,
     REC_STATUS_FAILED, REC_STATUS_ABORTED, WINDOW_OPEN_STATUSES, REC_ENDED_STATUSES,
     FAILURE_CONVERSION_COLLISION, FAILURE_CONNECTION_SLOT_TIMEOUT, FAILURE_DVR_DIR_UNUSABLE,
-    FAILURE_LAUNCH_FAILED, FAILURE_ACCOUNT_BLOCKED, FAILURE_SWITCHED_OFF,
+    FAILURE_LAUNCH_FAILED, FAILURE_ACCOUNT_BLOCKED, FAILURE_NOT_CARRIED, FAILURE_SWITCHED_OFF,
     CANCEL_DURING_CAPTURE,
 )
 from .channel_groups import (effective_score, is_member, is_streaking, pick_best_member,
@@ -48,6 +48,7 @@ from .join_layout import LAYOUT_REMUX_SUFFIX
 from .proc_utils import (SCRATCH_PREFIXES, build_capture_cmd, count_stderr_matches,
                          is_hls_url, pick_hls_variant, read_reconnect_jumps, read_stderr_tail,
                          REPEAT_CLOSURES_STUCK, scratch_file_paths, terminate_or_kill)
+from .provider_channels import NOT_CARRIED_WORDS
 from .url_utils import mask_creds, mask_creds_in_text
 from . import events as ev
 
@@ -1469,6 +1470,13 @@ def start_recording(app, recording_id: int):
             # one exists now (dev/changelog/2033).
             _recover_carrier(recording_id)
             db.session.refresh(rec)
+        if _not_carried(rec):
+            # Nothing opens a channel none of the subscriptions lists
+            # (DESIGN-provider-lineups.md 4.2): it waits for a sync to list it and records
+            # what is left, and says why either way. A group's recording gets here only when
+            # the group had no row to start on and the row it was scheduled on is such a one.
+            _defer_start_not_carried(rec, datetime.utcnow())
+            return
         account_id = rec.channel.account_id if (rec.channel_id and rec.channel) else None
         seated = False
         kept_off, kept_own_id = frozenset(), None
@@ -4991,9 +4999,8 @@ def _write_start_move(recording_id: int, old_id: int, ch, new_url: str, event_ty
 def _recover_carrier(recording_id: int) -> None:
     """Give a scheduled single-channel recording whose channel row is gone a row again: the
     best-scored row of its provider channel that a provider still lists
-    (recording_copies.target_of()). With none, the recording is left as it is and starts
-    from the address it holds, as a recording naming a deleted channel always has, and its
-    timeline says no account lists the channel, once. Takes no seat and asks about none: the
+    (recording_copies.target_of()). With none, the recording is left as it is, its timeline
+    says no account lists the channel, once, and the start waits (_defer_start_not_carried()). Takes no seat and asks about none: the
     start's own acquire follows, and an account that cannot carry the row is the copy
     move's to answer, as for any recording."""
     from . import recording_copies
@@ -5020,7 +5027,7 @@ def _recover_carrier(recording_id: int) -> None:
                  'reason': 'row_deleted'}
     else:
         detail = ('No subscription lists this channel right now, so no account\'s row of it '
-                  'is left. Trying the stream address the recording already holds.')
+                  'is left and there is nothing to open.')
         extra = {'kind': 'no_carrier', 'provider_channel_id': stream}
 
     @retry_on_locked()
@@ -5403,6 +5410,84 @@ def _note_switched_off_once(recording_id: int, account_id: int, why: str, move_n
         db.session.commit()
 
     _mark_switched_off_and_commit()
+
+
+def _not_carried(rec) -> bool:
+    """Whether the channel a recording is about to start on is on none of the subscriptions:
+    its row holds the stored answer (Channel.stream_carried), and a recording whose row is
+    gone asks its provider channel, which is carried by nobody when it is gone too. A
+    recording of no provider channel (made on a typed address, or before channels were
+    stored) is not judged. At most one query."""
+    if rec.channel_id and rec.channel is not None:
+        return rec.channel.stream_carried is False
+    from . import recording_copies
+    stream = recording_copies.target_of(rec)
+    if stream is None:
+        return False
+    carried = db.session.query(ProviderChannel.carried).filter(
+        ProviderChannel.id == stream).scalar()
+    return carried is not True
+
+
+def _defer_start_not_carried(rec, now: datetime) -> None:
+    """A scheduled recording whose channel none of the subscriptions lists. It waits,
+    re-asking every poll, and records what is left of its window from the first sync that
+    lists the stream again; when none does before its window ends it ends FAILED with its
+    own reason. The stream is never opened meanwhile: a login is taken to play what its
+    account's sync lists, and a refusal of anything else can read as a refused login
+    (DESIGN-provider-lineups.md 4.2, dev/changelog/2047). No alert: the wait is on the
+    recording, and the channel says the same wherever it is listed."""
+    recording_id = rec.id
+    if rec.stop_time <= now:
+        log.warning('Recording "%s" (#%d): never started - %s, for the whole of its window',
+                    rec.name, recording_id, NOT_CARRIED_WORDS,
+                    extra={'recording_id': recording_id})
+
+        @retry_on_locked()
+        def _fail_not_carried_and_commit():
+            r = db.session.get(Recording, recording_id, populate_existing=True)
+            if r is None or r.status != REC_STATUS_SCHEDULED:
+                db.session.rollback()
+                return False
+            r.status = REC_STATUS_FAILED
+            r.completed_at = now
+            r.failure_reason = FAILURE_NOT_CARRIED
+            add_recording_event(
+                recording_id, RECORDING_FAILED,
+                detail=(f'Never started: {NOT_CARRIED_WORDS}, and none listed it before the '
+                        f'recording\'s window ended. A stream no subscription lists is '
+                        f'never opened. Nothing was captured.'))
+            db.session.commit()
+            return True
+
+        if not _fail_not_carried_and_commit():
+            log.info('Recording %d: not failed for its wait - another start or a cancel '
+                     'changed it first', recording_id, extra={'recording_id': recording_id})
+            return
+        from .health_score import dismiss_recording_failing_alerts
+        dismiss_recording_failing_alerts(recording_id)
+        end_capture_wait(recording_id)
+        return
+
+    already = any((e.extra_data or '') and json.loads(e.extra_data).get('kind') == 'not_carried'
+                  for e in RecordingEvent.query.filter_by(
+                      recording_id=recording_id, event_type=RECORDING_START_DEFERRED).all())
+    if not already:
+        @retry_on_locked()
+        def _mark_not_carried_and_commit():
+            add_recording_event(
+                recording_id, RECORDING_START_DEFERRED,
+                detail=(f'Waiting: {NOT_CARRIED_WORDS}, so there is nothing to open. It '
+                        f'starts as soon as a sync lists the channel again and records '
+                        f'what is left of its window.'),
+                extra={'kind': 'not_carried'})
+            db.session.commit()
+
+        _mark_not_carried_and_commit()
+    _note_start_deferred(recording_id, 'one of your IPTV subscriptions to list its channel')
+    log.info('Recording %d: deferring start - %s', recording_id, NOT_CARRIED_WORDS)
+    from .scheduler import reschedule_recording_start
+    reschedule_recording_start(recording_id, now + timedelta(seconds=SLOT_WAIT_POLL_SECONDS))
 
 
 def _defer_start_switched_off(rec, account_id: int, why: str, now: datetime, move_note=None):

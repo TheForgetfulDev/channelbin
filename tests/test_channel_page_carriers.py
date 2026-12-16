@@ -121,7 +121,7 @@ class CarriersCardTests(_Case):
         card = self.card(self.lead)
         self.assertIn('Missing since', card)
         self.assertIn('class="row-dim"', card)
-        self.assertNotIn('No subscription lists it', self.page(self.lead))
+        self.assertNotIn('Not on any of your subscriptions', self.page(self.lead))
 
     def test_a_stream_no_account_lists_says_not_carried(self):
         """The other state, named on the page: every row dropped out of its feed."""
@@ -131,9 +131,10 @@ class CarriersCardTests(_Case):
         stream = db.session.get(ProviderChannel, self.lead.provider_channel_id)
         self.assertFalse(stream.carried)
         html = self.page(self.lead)
-        self.assertIn('No subscription lists it', html)
-        self.assertIn("None of your accounts' last syncs listed this stream", self.card(self.lead))
-        self.assertNotIn('No subscription lists it', self.page(self.lone))
+        self.assertIn('Not on any of your subscriptions', html)
+        self.assertIn('None of your IPTV subscriptions lists this stream right now',
+                      self.card(self.lead))
+        self.assertNotIn('Not on any of your subscriptions', self.page(self.lone))
 
     def test_a_test_still_running_is_not_drawn_as_failed(self):
         """A test row is stored as FAILED until it finishes, and the tester says which one is
@@ -154,7 +155,7 @@ class CarriersCardTests(_Case):
         self.assertIsNone(fresh.provider_channel_id)
         card = self.card(fresh)
         self.assertIn('One of your accounts lists this stream', card)
-        self.assertNotIn('No subscription lists it', self.page(fresh))
+        self.assertNotIn('Not on any of your subscriptions', self.page(fresh))
 
 
 class LongListTests(_Case):

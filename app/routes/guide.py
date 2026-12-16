@@ -25,7 +25,7 @@ from ..channel_groups import (effective_score, rank_members, member_channels,
 from ..epg_sources import (Listing, listing_agreement, keys_read, case_sensitive_matching,
                            placeholder_names,
                            AGREE_DOUBLED, AGREE_PAST, AGREE_REFERENCE, COMPARE_VERDICTS)
-from .. import channel_answers, channel_hiding
+from .. import channel_answers, channel_hiding, provider_lineups
 from ..channel_search import mark_labels
 from ..channel_successors import guide_rows_view
 from ..fmt_utils import iso_seconds_or_none
@@ -482,10 +482,15 @@ def guide():
     entries = _guide_row_entries(streak_threshold)
     # A group's badge counts channels: a provider stream once (dev/changelog/1893).
     counts = channel_counts(obj.id for kind, obj, _active in entries if kind == 'group')
+    # A channel's own row is drawn under the name and logo a lineup gives it.
+    lineup_names = provider_lineups.named(
+        obj.provider_channel_id for kind, obj, _active in entries if kind == 'channel')
     for kind, obj, active in entries:
         if kind == 'channel':
+            lineup_logo = (lineup_names.get(obj.provider_channel_id) or (None, None))[1]
             rows.append({
-                'dom_id': obj.id, 'name': obj.name, 'logo_url': resolve_logo_url(obj),
+                'dom_id': obj.id, 'name': provider_lineups.shown_name(lineup_names, obj),
+                'logo_url': resolve_logo_url(obj, lineup_logo),
                 'account_color': obj.account.color, 'notes': obj.notes,
                 'is_group': False, 'member_count': 0,
             })
@@ -848,10 +853,15 @@ def epg_api():
     result_channels = []
     schedules_payload = None
     group_counts = channel_counts(obj.id for kind, obj, _active in row_entries if kind == 'group')
+    # A channel's own row is drawn under the name and logo a lineup gives it.
+    lineup_names = provider_lineups.named(
+        obj.provider_channel_id for kind, obj, _active in row_entries if kind == 'channel')
     for kind, obj, active in row_entries:
         group = obj if kind == 'group' else None
         ch = active if group is not None else obj
-        display_name = group.name if group is not None else None
+        lineup_name, lineup_logo = ((None, None) if group is not None
+                                    else lineup_names.get(ch.provider_channel_id) or (None, None))
+        display_name = group.name if group is not None else lineup_name
 
         template, tag_cleanup = _effective_filename_naming(cfg, ch, group)
         default_profile = default_profile_for(ch, group)
@@ -941,7 +951,7 @@ def epg_api():
             # between refreshes. Programs carry the real channel_id for recording.
             'id': f'g{group.id}' if group is not None else ch.id,
             'name': display_name or ch.name,
-            'logo_url': resolve_logo_url(ch),
+            'logo_url': resolve_logo_url(ch, lineup_logo),
             'account_color': ch.account.color,
             # The mobile channel sheet names the owning account (13.10) - the account edge
             # colour alone is only readable against the status-bar legend, which a sheet

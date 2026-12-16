@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 from .. import (db, health_bands, channel_hiding, check_line, duplicate_streams, dynamic_categories, history_filter,
                 output_feed, pip_channels)
 from ..database import (
-    Channel, ChannelGroup, ChannelGroupMember, ChannelEvent, ChannelTest, Tag,
+    Channel, ChannelGroup, ChannelGroupMember, ChannelEvent, ChannelTest, Tag, LINEUP_PLACE_NONE,
     Recording, RecordingEvent, RecordingProfile, HealthCheckProfile, OnDemandTestJob,
     CHANNEL_GROUPED, CHANNEL_UNGROUPED, GROUP_MEMBER_SELECTED, GROUP_FAILOVER,
     CHANNEL_FAILOVER_HEALTH_OBSERVATION, CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION,
@@ -58,7 +58,7 @@ from ..channel_groups import (
     is_member, member_of, members_by_channel_id, new_members, remove_uncarried_members,
     set_account_off, shown_as, uncarried_members,
 )
-from .. import provider_channels
+from .. import provider_channels, provider_lineups
 from ..alerts import GROUP_DELETE_HELD, dismiss_open_alerts
 from ..channel_successors import group_stranded_view, stranded_match_counts
 from ..config import load_config
@@ -1418,9 +1418,19 @@ def group_detail_rows(group, job):
     others = (_auto_backups(group, channels, latest_any, cfg, streak_threshold)
               if brings_copies else {})
 
+    # A channel a lineup names is drawn under that name and logo, and says what the lineups
+    # and the subscriptions say of it (DESIGN-provider-lineups.md 4.2, 5.3, 7.1).
+    lineup_names = provider_lineups.named(ch.provider_channel_id for ch in channels)
+    list_rules = provider_lineups.list_rules()
     rows = [
         _channel_result_row(
             ch, latest.get(ch.id), test_duration, covered,
+            channel_name=provider_lineups.shown_name(lineup_names, ch),
+            logo_url=resolve_logo_url(
+                ch, (lineup_names.get(ch.provider_channel_id) or (None, None))[1]),
+            not_carried=ch.stream_carried is False,
+            not_in_lineup=(ch.account_id in list_rules.lineup_account_ids
+                           and ch.lineup_place == LINEUP_PLACE_NONE),
             in_guide=ch.in_guide,
             disabled=ch.id in disabled_ids,
             disabled_tip=(_TEST_DISABLED_TOOLTIP if ch.id in disabled_ids else None),

@@ -867,8 +867,13 @@ def _carriers_view(channel, cfg) -> dict:
       itself (ProviderChannel.health_score, dev/changelog/2042); None when nobody has.
     * `also`, `categories`: the other names and every category the carriers give it.
 
+    * `lineup`: what a lineup names the channel ({name, logo_url, lineup, listings}), None
+      when none does, and `in_lineup`: False for a channel no lineup lists on an owner that
+      has an enabled one (DESIGN-provider-lineups.md 5.3), None where no lineup applies.
+
     A fixed number of queries plus one next-stream read per account, never one per row.
     """
+    from .. import provider_lineups
     from ..account_links import next_stream
     from ..database import ProviderChannel
     from ..test_lookup import latest_tests_by_channel
@@ -902,10 +907,20 @@ def _carriers_view(channel, cfg) -> dict:
             'score': (None if c.health_score is None else int(round(
                 max(0, min(100, c.health_score + (c.manual_health_adjustment or 0)))))),
         })
-    own_name = (channel.name or '').casefold()
-    also = list(dict.fromkeys(c.name for c in every
-                              if c.name and c.name.casefold() != own_name))
+    place = (provider_lineups.shown([channel.provider_channel_id])
+             .get(channel.provider_channel_id))
+    lineup = place if place and place['name'] else None
+    own_name = ((lineup['name'] if lineup else channel.name) or '').casefold()
+    also = list(dict.fromkeys(
+        name for name in ([item['name'] for item in (place or {}).get('listings', ())]
+                          + [c.name for c in every])
+        if name and name.casefold() != own_name))
+    in_lineup = (place is not None
+                 if channel.account_id in provider_lineups.list_rules().lineup_account_ids
+                 else None)
     return {
+        'lineup': lineup,
+        'in_lineup': in_lineup,
         'carried': bool(stream.carried) if stream is not None else True,
         'key': duplicate_streams.describe_key(channel) if len(every) > 1 else None,
         'rows': rows,
@@ -1281,11 +1296,12 @@ def channel_detail(channel_id):
         channel, in_group=bool(channel_kind_groups),
         epg_gap=(not channel.hidden and guide_source['keyed'] and total_epg_count == 0))
 
+    carriers = _carriers_view(channel, cfg)
     return render_template('channels/detail.html',
         channel=channel,
         next_sync_at=(next_sync_map([channel.account])[channel.account_id]
                       if channel.account is not None else None),
-        logo_url=resolve_logo_url(channel),
+        logo_url=resolve_logo_url(channel, (carriers['lineup'] or {}).get('logo_url')),
         window_label=window_label,
         channel_kind_groups=channel_kind_groups,
         guide_via_groups=guide_via_groups,
@@ -1299,7 +1315,7 @@ def channel_detail(channel_id):
         succession=succession,
         inherited_names=inherited_names,
         replace_payload=_replace_payload(channel, succession),
-        carriers=_carriers_view(channel, cfg),
+        carriers=carriers,
         guide_conflicts=guide_conflicts,
         stream_view=_stream_url_view(channel, cfg),
         kept_off=kept_off,
