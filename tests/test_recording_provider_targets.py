@@ -291,7 +291,7 @@ class RecoverTests(_Case):
         self.assertEqual(db.session.get(Recording, rid).channel_id, 999999)
         [note] = [e for e in self.events(rid, DIAGNOSTICS)
                   if json.loads(e.extra_data or '{}').get('kind') == 'no_carrier']
-        self.assertIn('No subscription lists this channel right now', note.detail)
+        self.assertIn('None of your accounts lists this channel right now', note.detail)
 
 
 class PointerTests(_Case):

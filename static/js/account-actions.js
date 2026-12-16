@@ -205,6 +205,13 @@ function groupsSaid(facts) {
   return `<p class="text-muted small" style="margin-top:8px">${escHtml(said.join('; '))}.</p>`;
 }
 
+/* The lineups the account owns go with it (dev/changelog/2051). */
+function lineupsSaid(names) {
+  if (!names || !names.length) return '';
+  return `<p class="text-muted small" style="margin-top:8px">Its ${names.length === 1 ? 'lineup' : 'lineups'} ` +
+    `${names.map((x) => `<strong>${escHtml(x)}</strong>`).join(', ')} ${names.length === 1 ? 'goes' : 'go'} with it.</p>`;
+}
+
 function buildDeleteAccountModal(opts, readers, facts = {}) {
   const n = (v) => Number(v || 0).toLocaleString('en-US');
   const parts = [`${n(opts.channels)} channels`, `${n(opts.epg)} program entries`];
@@ -220,7 +227,7 @@ function buildDeleteAccountModal(opts, readers, facts = {}) {
     body: `<p>Delete <strong>${escHtml(opts.name || '')}</strong>?</p>` +
       '<p class="text-muted small" style="margin-top:8px">This removes its ' +
       `${parts.join(', ')}. Recordings already on disk are not deleted, but they lose the ` +
-      `channel they came from.</p>${groupsSaid(facts)}${epg}`,
+      `channel they came from.</p>${groupsSaid(facts)}${epg}${lineupsSaid(facts.lineups)}`,
     footer: [
       { label: 'Cancel', class: 'btn', onClick: (c) => c() },
       {

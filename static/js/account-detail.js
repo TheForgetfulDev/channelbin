@@ -187,7 +187,7 @@
   renderHistory();
 
   // ── Section layout (order + hidden), persisted server-side ───────────────
-  const SEC_NAMES = { details: 'Details', hosts: 'Hosts', logins: 'Logins', content: 'Content', sources: 'EPG sources',
+  const SEC_NAMES = { details: 'Details', hosts: 'Hosts', logins: 'Logins', content: 'Content', lineups: 'Lineups', sources: 'EPG sources',
                       usage: 'Usage', history: 'Sync history', activity: 'Activity' };
   const sectionLayout = initSectionLayout({
     config: A,

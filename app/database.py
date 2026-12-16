@@ -2413,8 +2413,8 @@ class Provider(db.Model):
     # logs each change; no sync, sweep or migration moves either.
     show_outside_lineups = db.Column(db.Boolean, nullable=False, default=False,
                                      server_default=db.text('0'))
-    hide_uncarried       = db.Column(db.Boolean, nullable=False, default=True,
-                                     server_default=db.text('1'))
+    show_uncarried       = db.Column(db.Boolean, nullable=False, default=False,
+                                     server_default=db.text('0'))
 
 
 class ProviderChannel(db.Model):

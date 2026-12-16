@@ -938,7 +938,9 @@ def _build_job_list():
                 'schedule_description': ('deferred behind an account sync or a channel test run'
                                          if is_retry else
                                          f'every {hours} hour{"s" if hours != 1 else ""}'),
-                'edit_url': None,
+                # Its lineup's page (dev/changelog/2051), while the lineup is there.
+                'edit_url': f'/accounts/lineups/{lineup_id}' if lineup is not None else None,
+                'edit_label': 'Open the lineup',
                 'run_url': None if is_retry else f'/api/jobs/{job.id}/run-now',
                 'skip_url': None,
                 'overlap': 'green',

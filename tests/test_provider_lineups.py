@@ -35,12 +35,7 @@ from app.database import (  # noqa: E402
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
-
-
-def line(sid, name, category='News', file_id=None, guide_id=None, logo=None, tags=None):
-    return {'file_id': file_id, 'stream_key': None if sid is None else str(sid), 'name': name,
-            'category': category, 'logo_url': logo, 'guide_id': guide_id,
-            'tags': json.dumps(tags, sort_keys=True) if tags else None}
+from tests.support.lineups import line  # noqa: E402
 
 
 class _Case(unittest.TestCase):
@@ -167,7 +162,7 @@ class PlacementTests(_Case):
         self.assertIs(self.entries(lu)[1].carried, True)
         self.assertEqual(db.session.get(ProviderLineup, lu.id).uncarried_count, 0)
         self.assertEqual(self.events(pl.EVENT_CAME_BACK),
-                         ['1 channel from "Curated" is now on your subscriptions.'])
+                         ['1 channel from "Curated" is now on your accounts.'])
 
         db.session.delete(db.session.get(Channel, row.id))
         self.fold()
@@ -315,7 +310,7 @@ class RefreshTests(_Case):
             self.assertEqual(len(self.entries(self.lu)), 10)
             lu = db.session.get(ProviderLineup, self.lu.id)
             self.assertEqual(lu.last_status, LINEUP_REFRESH_REFUSED)
-            self.assertIn('kept', lu.last_error)
+            self.assertIn('still in use', lu.last_error)
         self.assertEqual(self.store(self.lu, full[:5]).status, LINEUP_REFRESH_OK)
         self.assertEqual(self.store(self.lu, full[:1], force=True).status, LINEUP_REFRESH_OK)
         self.assertEqual(len(self.entries(self.lu)), 1)
@@ -662,7 +657,7 @@ class RouteTests(_Case):
         self.assertEqual(listed['order'][0]['lineup']['url'], 'https://lists.example/***')
         self.assertNotIn('secret-token', json.dumps(listed))
         self.assertEqual(listed['switches'], {'show_outside_lineups': False,
-                                              'hide_uncarried': True})
+                                              'show_uncarried': False})
 
         one = self.client.get(f'/api/provider-lineups/{lineup_id}').get_json()
         self.assertTrue(one['lineup']['full_url'].endswith('secret-token'))
@@ -709,7 +704,7 @@ class RouteTests(_Case):
                          400)
         self.assertEqual(self.client.post(
             f'/api/accounts/{self.solo.id}/listing-switches',
-            json={'switch': 'hide_uncarried', 'value': False}).status_code, 400)
+            json={'switch': 'show_uncarried', 'value': True}).status_code, 400)
         self.assertEqual(len(self.events(pl.EVENT_SWITCH)), 1)
 
         row = ProviderListingOrder.query.filter_by(lineup_id=second).one()

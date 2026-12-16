@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import '_macros.html' as m %}
 {% import '_account_stats.html' as acst %}
+{% import '_provider_lineups.html' as lu %}
 {% block title %}{{ account.name }} - Account - ChannelBin{% endblock %}
 {% block trail_name %}{{ account.name }}{% endblock %}
 
@@ -718,6 +719,36 @@
     </div>
   </div>
 
+  {# Lineups (mockup 101, DESIGN-provider-lineups.md 7.3, dev/changelog/2051): an account on
+     no provider owns its lineups and keeps them here, with its one setting behind Settings;
+     one on a provider is named by its provider's, which live on the provider's card. #}
+  {% if lineups.own %}
+  {% set lc = lineups.own %}
+  <div class="card" data-section="lineups" id="acct-lineups" {{ lu.owner_attrs(lc, '#acct-lineups') }}>
+    <div class="card-head" id="acct-lineups-head"><h2>{{ m.icon_tile('lineup', 'violet') }}Lineups{% if lc.lineups %} <span class="cnt">{{ lc.lineups | length }}</span>{% endif %}</h2>
+      <div class="card-head-actions">
+        <button type="button" class="btn btn-sm" data-act="lu-settings"
+                data-tip="{{ account.name }}'s lineup setting.&#10;Whether search and the channel pickers show the channels its lineups do not list.">{{ icon('nav-settings') }} Settings</button>
+        <button type="button" class="btn btn-sm" data-act="lu-add">{{ icon('add') }} Add lineup</button>
+      </div>
+    </div>
+    <div class="card-body" id="acct-lineups-body">{{ lu.rows(lc) }}</div>
+  </div>
+  {% else %}
+  <div class="card" data-section="lineups" id="acct-lineups">
+    <div class="card-head"><h2>{{ m.icon_tile('lineup', 'violet') }}Lineups</h2>
+      <div class="card-head-actions"><a class="btn btn-sm" href="{{ url_for('accounts.accounts_list') }}#provider-{{ lineups.provider.id }}">{{ lineups.provider.name }}'s lineups {{ icon('forward') }}</a></div>
+    </div>
+    <div class="card-body" id="acct-lineups-body">
+      {% if lineups.names %}
+      <p class="card-note">{{ lineups.provider.name }}'s {{ 'lineup' if lineups.names | length == 1 else 'lineups' }} {{ lineups.names | join(', ') }} {{ 'names' if lineups.names | length == 1 else 'name' }} this account's channels. Channels no lineup lists are left out of search and the channel pickers, unless {{ lineups.provider.name }}'s settings show them.</p>
+      {% else %}
+      <p class="card-note">{{ lineups.provider.name }} has no lineup, so this account's channels keep the names it gives them.</p>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+
   {# EPG sources (DESIGN-epg-sources.md §9.2): every source this account reads, in the
      priority order that decides which one a channel's guide comes from. A url source's
      address is account-owned and masked in full, like every other account URL (§17.4). #}
@@ -1078,5 +1109,6 @@ window.ACCOUNT_DETAIL = {
 <script src="{{ url_for('static', filename='js/account-actions.js') }}"></script>
 <script src="{{ url_for('static', filename='js/account-detail.js') }}"></script>
 <script src="{{ url_for('static', filename='js/account-stats.js') }}"></script>
+<script src="{{ url_for('static', filename='js/provider-lineups.js') }}"></script>
 {% if account.is_example %}<script src="{{ url_for('static', filename='js/examples.js') }}"></script>{% endif %}
 {% endblock %}

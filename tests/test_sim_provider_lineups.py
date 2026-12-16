@@ -266,7 +266,7 @@ class CuratedPlaylistTests(unittest.TestCase):
         page = self.t.client.get(f'/channels/provider/{bare[0].id}')
         self.assertEqual(page.status_code, 200)
         html = page.get_data(as_text=True)
-        self.assertIn('None of your IPTV subscriptions lists this channel right now', html)
+        self.assertIn('None of your accounts lists this channel right now', html)
         self.assertNotIn(curated_host(self.world.guide_sites[SITE]), html)
 
         # The subscription lists the stream: a row of the account now carries it.

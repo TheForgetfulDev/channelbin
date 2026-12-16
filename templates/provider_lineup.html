@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% import "_provider_lineups.html" as lu %}
+{% block title %}{{ lineup.name }} - Lineup - ChannelBin{% endblock %}
+{% block trail_name %}{{ lineup.name }}{% endblock %}
+
+{#  A lineup's page (mockup 101, design/standard.md, DESIGN-provider-lineups.md 7.3, 7.4,
+    dev/changelog/2051): its header, the banner for what it is doing, then three tabs with an
+    address each. Channels is the big numbers and its categories in the lineup's order, as
+    IPTV Output's Channels tab lists its own; a search or a chip lists what it finds under
+    each category's row, asked of the server (/api/provider-lineups/<id>/find), since a
+    lineup runs to tens of thousands of channels. Activity is its event log, Settings its
+    own settings, drawn by provider-lineups.js. Every value comes from
+    provider_lineups_view.lineup_page(), categories() and activity(): a fixed number of
+    queries. A write swaps #lu-page for the server's render. #}
+
+{% block content %}
+{% set r = row %}
+{% set card = owner %}
+<div id="lu-page" {{ lu.owner_attrs(card, '#lu-page') }} {{ lu.lineup_attrs(lineup, r, card, guides, last_one_outside, set_by_hand, others, hours, masked_url) }}>
+{{ lu.head(lineup, r, card, owner_name) }}
+{{ lu.banners(lineup, r, card) }}
+{{ lu.tabs(lineup, r, tab, false) }}
+
+<div data-tab-panel="channels"{{ ' hidden' if tab != 'channels' }}>
+  {% if r.state not in (LINEUP_STATE.NEW, LINEUP_STATE.WAITING) or r.channels %}
+  {% set who = lu.on_who(card) %}
+  <div class="stat-row" id="lu-stats">
+    <div class="mtile tip-plain" data-tip="{{ '{:,}'.format(r.channels) }} {{ 'channel' if r.channels == 1 else 'channels' }}.&#10;{{ '{:,}'.format(multi) }} of them {{ 'is' if multi == 1 else 'are' }} in more than one category, so the categories add up to more.{% if r.dividers %} Its {{ '{:,}'.format(r.dividers) }} {{ 'divider is' if r.dividers == 1 else 'dividers are' }} not counted.{% endif %}">{{ m.icon_tile('channel', 'blue') }}<div class="m-k">Channels</div><div class="m-v">{{ '{:,}'.format(r.channels) }}</div><div class="m-s">in {{ r.categories }} {{ 'category' if r.categories == 1 else 'categories' }}</div></div>
+    <div class="mtile tip-plain" data-tip="On {{ who }}.&#10;{{ (who ~ ' lists it, so it plays.') if card.kind != 'provider' else 'An account of yours carries it, so it plays.' }}">{{ m.icon_tile('ok', 'green') }}<div class="m-k">On {{ who }}</div><div class="m-v">{{ '{:,}'.format(r.carried) }}</div><div class="m-s">they play</div></div>
+    <div class="mtile tip-plain{{ ' warn' if r.no_match else '' }}" data-tip="Not on {{ who }}.&#10;{{ (who ~ ' does not list it, so nothing plays it.') if card.kind != 'provider' else 'None of your accounts carries it, so nothing plays it. It stays out of search and the channel pickers unless the provider\'s settings show it, and plays by itself once an account carries it.' }}">{{ m.icon_tile('warning', 'amber') }}<div class="m-k">Not on {{ who }}</div><div class="m-v">{{ '{:,}'.format(r.uncarried) }}</div><div class="m-s">nothing plays them</div></div>
+  </div>
+  {% endif %}
+
+  <section class="card band-list" id="lu-cats">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('category', 'blue') }}Categories{% if categories %} <span class="cnt">{{ categories | length }}</span>{% endif %}</h2>
+      <p class="card-note">In the lineup's order. Open one for its channels.</p>
+    </div>
+    {% if not categories %}
+    <div class="empty-state">{{ m.icon_tile('category', 'blue') }}<b>{{ 'Fetching it now' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING) else ('Not fetched yet' if r.state == LINEUP_STATE.WAITING else 'No categories yet') }}</b><span>Its categories show here once it is in, in the lineup's order.</span></div>
+    {% else %}
+    <div class="toolbar list-bar" id="lu-cat-tools">
+      <span class="search-wrap"><input class="search" id="lu-catq" type="search" placeholder="Find a category or channel" aria-label="Find a category, or a category by a channel in it"></span>
+      <div class="chips" id="lu-cat-chips">
+        {%- for key, label, n, tip in (('all', 'Shown', r.channels - r.hidden, 'Every channel but the hidden ones.'),
+                                       ('uncarried', 'Not on ' ~ who, uncarried_shown, 'Not on ' ~ who ~ ': nothing plays it.'),
+                                       ('hidden', 'Hidden', r.hidden, 'Channels your hide rules hide, or you hid by hand. They are left out of the other chips and the search.')) %}
+        <button type="button" class="chip tip-plain{{ ' active' if key == 'all' else '' }}" data-lu-chip="{{ key }}" data-tip="{{ label }}.&#10;{{ tip }}"{{ ' disabled' if key != 'all' and not n else '' }}>{{ label }} <span class="chip-n">{{ '{:,}'.format(n) }}</span></button>
+        {%- endfor %}
+      </div>
+    </div>
+    <div id="lu-catlist" data-find-url="{{ url_for('providers.provider_lineup_find_api', lineup_id=lineup.id) }}">
+      {% for c in categories %}
+      {% set href = url_for('providers.lineup_category_page', lineup_id=lineup.id, name=c.name) %}
+      <div class="oa-catrow lu-catrow" data-cat="{{ c.name }}" data-hay="{{ (c.name or 'No category') | lower }}">
+        <div class="band-row" data-href="{{ href }}">
+          <div class="row-lead">{{ m.icon_tile('category', 'blue') }}</div>
+          <div class="row-main">
+            <div class="row-name">{{ c.name or 'No category' }}</div>
+            <div class="row-sub"><span>{{ '{:,}'.format(c.channels) }} {{ 'channel' if c.channels == 1 else 'channels' }}</span>{% if c.dividers %} · <span>{{ c.dividers }} {{ 'divider' if c.dividers == 1 else 'dividers' }}</span>{% endif %}{% if c.hidden %} · <span>{{ '{:,}'.format(c.hidden) }} hidden</span>{% endif %}</div>
+            {%- if c.uncarried_shown %}
+            <div class="row-note warn"><span>{{ '{:,}'.format(c.uncarried_shown) }} not on {{ who }}</span></div>
+            {%- endif %}
+          </div>
+          <div class="row-chips">{{ lu.bar(c, card, '{:,}'.format(c.channels) ~ (' channel' if c.channels == 1 else ' channels') ~ ' in ' ~ (c.name or 'No category') ~ '.') }}</div>
+          <div class="row-acts">
+            <span class="row-menu menu-wrap"><button type="button" class="btn btn-sm btn-icon" data-menu aria-label="More for {{ c.name or 'No category' }}">{{ icon('more') }}</button>
+              <div class="menu pop-left">
+                <a class="menu-item" href="{{ href }}">Open</a>
+                {%- if c.name %}
+                <a class="menu-item" href="{{ url_for('channels.channel_browser', **{'f.cat': c.name}) }}">Open in search</a>
+                {%- endif %}
+              </div></span>
+          </div>
+        </div>
+        <div class="oa-hits" hidden></div>
+      </div>
+      {% endfor %}
+      <div class="empty-state" id="lu-cat-none" hidden>{{ m.icon_tile('category', 'blue') }}<b>Nothing matches</b><span>Clear the search or pick Shown.</span></div>
+    </div>
+    {% endif %}
+  </section>
+</div>
+
+<div data-tab-panel="activity"{{ ' hidden' if tab != 'activity' }}>
+  <section class="card band-list" id="lu-activity">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('timeline', 'violet') }}Activity{% if activity %} <span class="cnt">{{ activity | length }}</span>{% endif %}</h2>
+      <p class="card-note">Every refresh, its channels coming onto and leaving your accounts, and each change you made.{% if activity | length >= activity_limit %} The latest {{ activity_limit }} are listed.{% endif %}</p>
+    </div>
+    {% if not activity %}
+    <div class="empty-state">{{ m.icon_tile('timeline', 'violet') }}<b>Nothing yet</b><span>Its refreshes and your changes are listed here.</span></div>
+    {% else %}
+    <div class="toolbar list-bar"><div class="chips" id="lu-act-chips">
+      <button type="button" class="chip active" data-lu-act-chip="">All <span class="chip-n">{{ activity | length }}</span></button>
+      {%- for key, label, tip in activity_chips %}
+      {%- set n = activity | selectattr('group', 'equalto', key) | list | length %}
+      <button type="button" class="chip tip-plain" data-lu-act-chip="{{ key }}" data-tip="{{ label }}.&#10;{{ tip }}"{{ ' disabled' if not n else '' }}>{{ label }} <span class="chip-n">{{ n }}</span></button>
+      {%- endfor %}
+    </div></div>
+    <ul class="act-list" id="lu-act-list">
+      {%- set chip_of = {'refresh': ('Refresh', 'b-done'), 'channels': ('Channels', 'b-running'), 'hiding': ('Hiding', 'b-warn'), 'change': ('Change', 'b-neutral')} %}
+      {%- for e in activity %}
+      <li class="act-row" data-group="{{ e.group }}">
+        <div class="act-lead">{% if e.problem %}<span class="badge b-fail">Problem</span>{% else %}<span class="badge {{ chip_of[e.group][1] }}">{{ chip_of[e.group][0] }}</span>{% endif %}</div>
+        <div class="row-main"><div class="row-sub">{{ e.detail }}</div></div>
+        <div class="act-when">{{ e.at | local_time }}</div>
+      </li>
+      {%- endfor %}
+    </ul>
+    {% endif %}
+  </section>
+</div>
+
+<div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
+  <section class="card setlist" id="lu-settings" data-view="basic"></section>
+  <p class="text-faint small">Added {{ lineup.created_at | local_date if lineup.created_at else '-' }}.</p>
+</div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/provider-lineups.js') }}"></script>
+{% endblock %}

@@ -1637,7 +1637,7 @@ def _seed_rowless_channels(n):
     page."""
     from app import account_links, duplicate_streams, provider_lineups
     from app.database import ChannelGroupMember, EPGEntry, ProviderChannel
-    from tests.test_provider_lineups import line
+    from tests.support.lineups import line
     now = datetime.utcnow().replace(microsecond=0)
     account = seed.make_account(name='Scaling Account', last_sync_at=now)
     db.session.commit()
@@ -1670,6 +1670,60 @@ def _seed_rowless_channels(n):
                                  start_time=start, stop_time=start + timedelta(hours=1),
                                  status=REC_STATUS_SCHEDULED))
     db.session.commit()
+
+
+def _seed_lineup_pages(n):
+    """The lineup screens (dev/changelog/2051): a provider and an account on no provider,
+    each with n // 8 lineups, the first of each holding n carried channels (each listed in
+    its own category and in 'Cat') and n no account carries, n dividers and n entries hidden
+    by hand, with a refresh's events on the Activity tab."""
+    from app import account_links, duplicate_streams, provider_lineups as pl
+    from app.database import ProviderLineupEntry
+    from tests.support.lineups import line
+    now = datetime.utcnow().replace(microsecond=0)
+    account = seed.make_account(name='Scaling Account', last_sync_at=now)
+    solo = seed.make_account(name='Scaling Solo', last_sync_at=now)
+    db.session.commit()
+    provider = account_links.create_provider('Scaling Provider', [account.id])[0]
+    for acc in (account, solo):
+        for i in range(n):
+            ch = seed.make_channel(acc, name=f'Lineup Channel {i}', last_seen_at=now,
+                                   provider_channel=False)
+            ch.stream_url = ch.raw_stream_url = f'http://example.test/live/u/p/{i}.ts'
+            ch.provider_stream_id = str(i)
+    db.session.commit()
+    duplicate_streams.recompute()
+    db.session.commit()
+    for owner in (pl.provider_owner(provider.id), pl.account_owner(solo.id)):
+        for k in range(max(1, n // 8)):
+            lineup = pl.add(owner, f'Scaling Lineup {k}', f'https://lists.example/{k}/secret')
+            db.session.commit()
+            if k:
+                pl.store_lines(lineup, [line(0, 'Lineup Channel 0', 'Cat')])
+                db.session.commit()
+                continue
+            lines = []
+            for i in range(n):
+                lines += [line(i, f'Lineup Channel {i}', 'Cat'),
+                          line(i, f'Lineup Channel {i}', f'Cat {i}'),
+                          line(5000 + i, f'Elsewhere {i}', 'Cat'),
+                          line(None, f'--- {i} ---', 'Cat')]
+            pl.store_lines(lineup, lines)
+            db.session.commit()
+            for entry in ProviderLineupEntry.query.filter_by(lineup_id=lineup.id) \
+                    .filter(ProviderLineupEntry.name.like('Elsewhere %')).all():
+                pl.set_entry_hidden_override(entry, True)
+            db.session.commit()
+
+
+def _scaling_lineup_id():
+    from app.database import ProviderLineup
+    return ProviderLineup.query.filter(ProviderLineup.owner_provider_id.isnot(None),
+                                       ProviderLineup.name == 'Scaling Lineup 0').one().id
+
+
+def _scaling_solo_id():
+    return Account.query.filter_by(name='Scaling Solo').one().id
 
 
 def _scaling_rowless_id():
@@ -2069,6 +2123,30 @@ class PageScalingTests(unittest.TestCase):
         self._assert_row_independent(
             _seed_channel_carriers, lambda: f'/channels/{_scaling_channel_id()}')
 
+    def test_lineup_page(self):
+        for tab in ('channels', 'activity', 'settings'):
+            with self.subTest(tab=tab):
+                self._assert_row_independent(
+                    _seed_lineup_pages,
+                    lambda: f'/accounts/lineups/{_scaling_lineup_id()}?tab={tab}')
+
+    def test_lineup_category_page(self):
+        self._assert_row_independent(
+            _seed_lineup_pages,
+            lambda: f'/accounts/lineups/{_scaling_lineup_id()}/category?name=Cat')
+
+    def test_lineup_find_api(self):
+        for q in ('', 'Lineup'):
+            with self.subTest(q=q):
+                self._assert_row_independent(
+                    _seed_lineup_pages,
+                    lambda: f'/api/provider-lineups/{_scaling_lineup_id()}/find?q={q}&chip=all')
+
+    def test_accounts_and_account_pages_with_lineups(self):
+        for url in ('/accounts', lambda: f'/accounts/{_scaling_solo_id()}'):
+            with self.subTest(url=url):
+                self._assert_row_independent(_seed_lineup_pages, url)
+
     def test_provider_channel_page(self):
         self._assert_row_independent(
             _seed_rowless_channels, lambda: f'/channels/provider/{_scaling_rowless_id()}')
@@ -2233,6 +2311,8 @@ COVERED = {
     'channels.channel_browser': 'test_channels_hub_page',
     'channels.channel_detail': 'test_channel_detail_page',
     'channels.provider_channel_detail': 'test_provider_channel_page',
+    'providers.lineup_page': 'test_lineup_page',
+    'providers.lineup_category_page': 'test_lineup_category_page',
     'channels.channel_guide_compare': 'test_channel_guide_compare_page',
     'epg_manager.epg_manager': 'test_epg_manager_page',
     'channel_groups.groups_page': 'test_groups_page',

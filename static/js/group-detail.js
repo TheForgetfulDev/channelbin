@@ -925,16 +925,16 @@
     // What a provider's lineups say of the channel. Said whatever the switches are: a
     // channel no subscription lists is kept in the group and cannot be used by anything.
     if (r.not_carried) {
-      out.push({ cls: 'b-warn', pill: 'Not on any of your subscriptions',
-        title: 'Not on any of your subscriptions.',
-        detail: 'None of your IPTV subscriptions lists this channel right now, so nothing opens ' +
+      out.push({ cls: 'b-warn', pill: 'Not on your accounts',
+        title: 'Not on your accounts.',
+        detail: 'None of your accounts lists this channel right now, so nothing opens ' +
           'it: this group does not record from it, check it or play it. It stays in the group ' +
-          'and is used again by itself as soon as a subscription lists it.' });
+          'and is used again by itself as soon as one of your accounts lists it.' });
     }
     if (r.not_in_lineup) {
       out.push({ note: true, pill: 'not in a lineup', title: 'Not in a lineup.',
         detail: 'None of its provider\'s lineups lists this stream. It plays and records like ' +
-          'any other. It is left out of searches and pickers unless they show streams outside ' +
+          'any other. It is left out of searches and pickers unless they show channels outside ' +
           'the lineups, and stays here because the group uses it.' });
     }
     if (!G.hasChannel || !r.recording_enabled) return out;
@@ -2517,7 +2517,7 @@
     el.innerHTML =
       `<div class="notice-banner-body">` +
       `<div class="notice-banner-title">${icon('warning')} ${counted(UNCARRIED, 'channel')} in this group ` +
-      `${UNCARRIED === 1 ? 'is' : 'are'} on no IPTV subscription right now</div>` +
+      `${UNCARRIED === 1 ? 'is' : 'are'} on none of your accounts right now</div>` +
       `<div class="notice-banner-sub">No account carries ${UNCARRIED === 1 ? 'it' : 'them'}, so nothing records or checks ` +
       `${UNCARRIED === 1 ? 'it' : 'them'}. ${UNCARRIED === 1 ? 'It starts' : 'They start'} working again if a sync lists the stream.` +
       `${uncarriedNames()}</div></div>` +
@@ -2538,7 +2538,7 @@
 
   function removeUncarried() {
     confirmModal({
-      title: 'Remove channels no subscription carries',
+      title: 'Remove channels none of your accounts carries',
       message: `${counted(UNCARRIED, 'channel')} will be taken out of ${G.groupName}. Nothing else is deleted.`,
       confirmLabel: 'Remove',
     }).then((ok) => {

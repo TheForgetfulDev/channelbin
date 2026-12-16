@@ -512,7 +512,7 @@
     {%- elif rec.failure_reason == 'START_ERROR' %}it <b>never started</b>: every try to start it hit an error inside ChannelBin, and its window ended before one worked - the activity log below names the error
     {%- elif rec.failure_reason == 'ACCOUNT_BLOCKED' %}it <b>never started</b>: every account it could record from was <b>blocked</b> for the rest of its window, as you asked
     {%- elif rec.failure_reason == 'SWITCHED_OFF' %}it <b>never started</b>: every host or every login on its account was <b>turned off</b> for the rest of its window, as you set it on the account page
-    {%- elif rec.failure_reason == 'NOT_CARRIED' %}it <b>never started</b>: its channel was <b>not on any of your IPTV subscriptions</b> for the whole of its window, and a stream no subscription lists is never opened
+    {%- elif rec.failure_reason == 'NOT_CARRIED' %}it <b>never started</b>: its channel was <b>not on any of your accounts</b> for the whole of its window, and a channel none of your accounts lists is never opened
     {%- elif rec.failure_reason == 'ALL_SEGMENTS_PLACEHOLDER' %}every captured segment was the <b>provider's placeholder clip</b> rather than the channel, so there was nothing to join - the channel was down for the whole window
     {%- elif rec.failure_reason == 'SEGMENT_FILES_MISSING' %}the capture recorded data, but its segment files <b>went missing</b> before they could be joined, which is not a stream fault
     {%- elif rec.failure_reason == 'NO_VALID_SEGMENTS' %}the capture ran but the stream <b>never delivered any data</b>

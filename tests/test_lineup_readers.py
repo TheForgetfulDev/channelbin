@@ -41,7 +41,7 @@ from app.provider_channels import NOT_CARRIED_WORDS  # noqa: E402
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.seed import make_epg_source  # noqa: E402
-from tests.test_provider_lineups import line  # noqa: E402 - the lineup tests' own line builder
+from tests.support.lineups import line  # noqa: E402
 
 SHOW_ALL = frozenset({'shownoepg', 'showuntested', 'showmembers'})
 
@@ -334,7 +334,7 @@ class NotCarriedListTests(_Case):
         shown = SHOW_ALL | {'showuncarried'}
         self.assertEqual(self.names(standing=shown), ['Kids Central', 'Sports One'])
         self.assertIs(self.payload(self.dead, standing=shown)['stream']['carried'], False)
-        pl.set_switch(self.owner, pl.SWITCH_HIDE_UNCARRIED, False)
+        pl.set_switch(self.owner, pl.SWITCH_SHOW_UNCARRIED, True)
         db.session.commit()
         self.assertEqual(self.names(), ['Kids Central', 'Sports One'])
 

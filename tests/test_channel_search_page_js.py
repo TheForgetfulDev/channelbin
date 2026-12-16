@@ -155,7 +155,7 @@ def _uncarried_rows():
     (dev/changelog/2048), from a corpus of its own: a provider with a lineup changes what
     every other fixture's search leaves out, so it is not seeded into the shared one."""
     from app import account_links, provider_lineups
-    from tests.test_provider_lineups import line
+    from tests.support.lineups import line
     t = make_test_app()
     ctx = t.app.app_context()
     ctx.push()
@@ -2687,14 +2687,15 @@ class UncarriedRowTests(_PageJs, unittest.TestCase):
     def test_it_says_it_is_on_no_subscription_and_what_else_it_is_called(self):
         for form in ('desktop', 'phone'):
             marks = self.obs[form]['marks']
-            self.assertIn('Not on any of your subscriptions', marks, form)
+            self.assertIn('Not on your accounts', marks, form)
             self.assertTrue(any('Also listed' in (m or '') for m in marks), form)
 
     def test_a_cell_it_cannot_fill_gives_the_reason(self):
         reasons = ' '.join(self.obs['desktop']['reasons'])
-        self.assertIn('no account carries it', reasons)
+        self.assertIn('None of your accounts lists this channel', reasons)
         # A phone has no hover: the reason rides on the card's own value.
-        self.assertIn('no account carries it', ' '.join(self.obs['phone']['card_reasons']))
+        self.assertIn('None of your accounts lists this channel',
+                      ' '.join(self.obs['phone']['card_reasons']))
 
     def test_it_is_not_drawn_as_a_channel_that_was_removed(self):
         for form in ('desktop', 'phone'):

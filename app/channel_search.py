@@ -80,7 +80,10 @@ from .database import (Account, AccountSyncLog, Channel, ChannelGroup,
                        ProviderLineupEntry, Tag,
                        LINEUP_PLACE_HIDDEN, LINEUP_PLACE_NONE, SYNC_LOG_IMPORTED, SYNC_LOG_SKIPPED)
 from .fmt_utils import lower_first
-from .provider_lineups import NO_LIST_RULES as _NO_LIST_RULES, listings as _lineup_listings
+from .provider_lineups import (NO_LIST_RULES as _NO_LIST_RULES, SWITCH_LABELS as _SWITCH_LABELS,
+                              SWITCH_SHOW_OUTSIDE as _SHOW_OUTSIDE,
+                              SWITCH_SHOW_UNCARRIED as _SHOW_UNCARRIED,
+                              listings as _lineup_listings)
 from .search_index import (AIRING_PROBE_MAX_ROWS, SEARCH_INDEX_CHANNELS, SEARCH_INDEX_NAMES,
                            SEARCH_INDEX_PROGRAMS, TRIGRAM_MIN_CHARS,
                            airing_narrowing_provider_channel_ids, airing_probe_count, fts_match_term,
@@ -829,11 +832,11 @@ STANDING_OPTIONS = (
     # dev/changelog/2047). Left off, a search follows each owner's own switch; ticked, it
     # looks past them for this one search without changing the provider. They take nothing
     # out while no owner has an enabled lineup, and `active_standing()` then leaves them out
-    # of the search altogether.
-    StandingOption('showoutside', 'Show streams outside the lineups', False,
-                   noun='outside the lineups', hides_when_on=False),
-    StandingOption('showuncarried', "Show channels my subscriptions don't list", False,
-                   noun='not on any subscription', hides_when_on=False),
+    # of the search altogether. Their labels are the provider's settings' own.
+    StandingOption('showoutside', _SWITCH_LABELS[_SHOW_OUTSIDE], False,
+                   noun='outside your lineups', hides_when_on=False),
+    StandingOption('showuncarried', _SWITCH_LABELS[_SHOW_UNCARRIED], False,
+                   noun='not on your accounts', hides_when_on=False),
     StandingOption('shownoepg', 'Show channels with no EPG data', True,
                    noun='no EPG', hides_when_on=False),
     StandingOption('showuntested', 'Show never-tested channels', True,
@@ -4286,8 +4289,8 @@ def uncarried_channels(state: SearchState, ctx: 'SearchContext',
 
     Of the ones found, a standing option takes out what it would take out of rows, and each
     is counted under the FIRST option in registry order that takes it out, the breakdown's
-    own rule (`_standing_breakdown_compute`): its provider's "Hide channels my
-    subscriptions don't list" unless the search ticked the option that looks past it, then
+    own rule (`_standing_breakdown_compute`): its provider's "Show channels not on your
+    accounts" left off unless the search ticked the option that looks past it, then
     "no EPG data" for one with no listing still to air, then "never tested", which is all
     of them.
 

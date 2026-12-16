@@ -442,6 +442,11 @@ def create_app(config_overrides=None, start_scheduler=True):
     app.jinja_env.globals['UNUSABLE'] = SimpleNamespace(
         HOSTS=_links.UNUSABLE_HOSTS, LOGINS=_links.UNUSABLE_LOGINS,
         LOGIN_HOSTS=_links.UNUSABLE_LOGIN_HOSTS)
+    # A lineup's states and an entry's, for the lineup screens to compare against the
+    # declared spellings (dev/changelog/2051).
+    from . import provider_lineups as _pl, provider_lineups_view as _plv
+    app.jinja_env.globals['LINEUP_STATE'] = SimpleNamespace(**_plv.STATES)
+    app.jinja_env.globals['LINEUP_ENTRY'] = SimpleNamespace(**_pl.ENTRY_STATES)
     # The one way a template draws an icon (app/icons.py). Pure: a dict lookup and
     # url_for, so it is safe inside a `{% for %}`.
     from .icons import ICONS as _ICONS, SPRITE as _ICON_SPRITE, make_jinja_icon

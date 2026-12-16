@@ -462,14 +462,14 @@ def build_group_rows(groups, ctx) -> list:
 #: Why each column a channel with no row cannot answer is empty. Sent with the row, like a
 #: group's, so the page never has to guess whether `--` is a missing value or a reason.
 UNCARRIED_NO_VALUE = {
-    'account': 'None of your IPTV subscriptions lists this channel, so no account carries it.',
-    'sid': 'A lineup names this channel. None of your IPTV subscriptions lists a stream for '
+    'account': 'None of your accounts lists this channel.',
+    'sid': 'A lineup names this channel. None of your accounts lists a stream for '
            'it right now.',
     'tvg': 'Its guide id is the lineup\'s own, shown on the channel\'s page.',
-    'url': 'None of your IPTV subscriptions lists this channel, so there is no stream '
+    'url': 'None of your accounts lists this channel, so there is no stream '
            'address to open.',
-    'health': 'Never tested: nothing opens a channel none of your IPTV subscriptions lists.',
-    'tags': 'Tags are matched against a channel one of your IPTV subscriptions lists.',
+    'health': 'Never tested: nothing opens a channel none of your accounts lists.',
+    'tags': 'Tags are matched against a channel one of your accounts lists.',
 }
 
 

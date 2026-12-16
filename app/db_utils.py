@@ -364,6 +364,18 @@ def chunked(items, size):
         yield items[i:i + size]
 
 
+#: The escape character contains_pattern() uses: pass it as `.like(pattern, escape=LIKE_ESCAPE)`.
+LIKE_ESCAPE = '\\'
+
+
+def contains_pattern(text: str) -> str:
+    """A LIKE pattern that finds `text` anywhere, with its own %, _ and \\ taken as text
+    rather than wildcards. Used with `escape=LIKE_ESCAPE`."""
+    for ch in ('\\', '%', '_'):
+        text = text.replace(ch, '\\' + ch)
+    return f'%{text}%'
+
+
 def _is_locked_error(exc: OperationalError) -> bool:
     msg = str(exc).lower()
     return 'database is locked' in msg or 'database table is locked' in msg

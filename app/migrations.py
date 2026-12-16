@@ -6227,6 +6227,26 @@ def _m185_channel_list_copies(conn, cur):
     conn.commit()
 
 
+def _m186_show_uncarried(conn, cur):
+    """providers.hide_uncarried becomes providers.show_uncarried, each value turned around, so
+    the column reads the way its setting does on screen ("Show channels not on your
+    accounts", off by default; dev/changelog/2051). The step is gated on the old column, its
+    source, which goes last: while hide_uncarried is there the new column is recomputed from
+    it whole, so a run stopped after the new column went in (an ADD COLUMN commits on its own)
+    is finished from the top by the next."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(providers)').fetchall()}
+    if 'hide_uncarried' not in have:
+        return
+    if 'show_uncarried' in have:
+        log.warning('Migration 186 resumed: providers.show_uncarried is there beside '
+                    'hide_uncarried, so it is recomputed from hide_uncarried again')
+    else:
+        cur.execute('ALTER TABLE providers ADD COLUMN show_uncarried BOOLEAN NOT NULL DEFAULT 0')
+    cur.execute('UPDATE providers SET show_uncarried = CASE WHEN hide_uncarried THEN 0 ELSE 1 END')
+    cur.execute('ALTER TABLE providers DROP COLUMN hide_uncarried')
+    conn.commit()
+
+
 SCHEMA_MIGRATIONS = [
     (1,'baseline: pre-versioning additive migrations + backfills', _m001_baseline),
     (2, 'recordings: program_title/program_sub_title snapshot columns + backfill', _m002_program_title),
@@ -6600,6 +6620,8 @@ SCHEMA_MIGRATIONS = [
      _m184_provider_lineups),
     (185, 'channels.lineup_place + stream_carried: each row holds a copy of what a list '
           'leaves it out on', _m185_channel_list_copies),
+    (186, 'providers.hide_uncarried -> show_uncarried, each value turned around: the column '
+          'reads as its setting does', _m186_show_uncarried),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
