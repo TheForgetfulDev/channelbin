@@ -5056,7 +5056,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .ac-facts-in > span { position: relative; padding-left: 16px; white-space: normal; }
 .ac-facts-in > span::before { content: "\00B7"; position: absolute; left: 5px; color: var(--text-faint); }
 .ac-facts-in > .stackbar { margin-left: 16px; padding-left: 0; }
-.ac-facts-in > .stackbar::before { content: none; }
+.ac-facts-in > .stackbar::before, .ac-facts-in > .stackbar + span::before { content: none; }
 #acct-live > .ac-note { margin: 0 18px 12px; display: flex; align-items: center; gap: 12px; }
 #acct-live > .ac-note > div { flex: 1; min-width: 0; }
 .band-row.prov-epg-row > .row-lead { display: grid; place-items: center; }
