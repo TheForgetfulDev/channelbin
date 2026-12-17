@@ -12,13 +12,17 @@
    What is real here and what is not: every page, nav-status payload and syncs-API answer
    is what the Flask app really answered at three database states (never synced; a sync
    running; that sync finished), base.html's own inline poll is what calls the hook, and
-   util.js + the four account scripts are the shipped files evaluated the way their
-   <script src> would have been. Faked: the network, which answers from whichever state the
-   scenario says the server is in, and IntersectionObserver, which jsdom lacks - the stub
-   only records what it was asked to watch.
+   util.js + the account scripts are the shipped files evaluated the way their <script src>
+   would have been. Faked: the network, which answers from whichever state the scenario says
+   the server is in.
+
+   Since dev/changelog/2075 it also drives the page's tabs and its Settings tab: a tab has an
+   address, Customize shows on Overview alone, and the Settings tab saves the whole tab at once,
+   sends the stored address back for one left masked, and asks before a change is left unsaved.
 
    argv: <fixture dir> <repo root>. The fixture dir holds meta.json and, for each state,
-   <state>.fresh.html, <state>.busy.html, <state>.nav.json and <state>.syncs.json. */
+   <state>.fresh.html, <state>.busy.html, <state>.nav.json, <state>.syncs.json and
+   <state>.account.json (what GET /api/accounts/<id> answers for Busy). */
 import fs from 'fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
@@ -36,6 +40,7 @@ for (const s of ['never', 'syncing', 'done']) {
     ordered: read(`${s}.ordered.html`),
     preview: JSON.parse(read(`${s}.preview.json`)),
     settings: JSON.parse(read(`${s}.settings.json`)),
+    account: JSON.parse(read(`${s}.account.json`)),
   };
 }
 const JS = ['util.js', 'account-modal.js', 'account-actions.js', 'account-detail.js', 'account-stats.js']
@@ -86,6 +91,7 @@ function boot(which, start, { serve = start, scoresStatus = 200 } = {}) {
     }
     if (url.pathname === `/api/accounts/${id}/epg-sources/${META.second}`) return respond(200, st.settings);
     if (url.pathname === '/api/nav-status') return respond(200, st.nav);
+    if (url.pathname === `/api/accounts/${id}`) return respond(200, st.account);
     if (url.pathname === `/api/accounts/${id}/syncs`) return respond(200, st.syncs);
     if (url.pathname === `/api/accounts/${id}/epg-scorecard`) {
       if (server.scoresStatus !== 200) return respond(server.scoresStatus, { error: 'Failed.' });
@@ -94,7 +100,6 @@ function boot(which, start, { serve = start, scoresStatus = 200 } = {}) {
     return respond(200, { success: true });
   };
 
-  const observers = [];
   const dom = new JSDOM(STATES[start][which], {
     runScripts: 'dangerously',
     pretendToBeVisual: true,
@@ -107,11 +112,6 @@ function boot(which, start, { serve = start, scoresStatus = 200 } = {}) {
         addEventListener() {}, removeEventListener() {},
         addListener() {}, removeListener() {}, dispatchEvent() { return false; },
       });
-      w.IntersectionObserver = class {
-        constructor(cb) { this.cb = cb; this.targets = []; observers.push(this); }
-        observe(el) { this.targets.push(el); }
-        disconnect() { this.targets = []; }
-      };
     },
   });
   const { window } = dom;
@@ -122,7 +122,7 @@ function boot(which, start, { serve = start, scoresStatus = 200 } = {}) {
   const $ = (s) => document.querySelector(s);
   const text = (s) => ($(s) ? $(s).textContent.replace(/\s+/g, ' ').trim() : null);
   const c = {
-    window, document, server, sent, posts, previews, errors, navigations, warnings, observers, $,
+    window, document, server, sent, posts, previews, errors, navigations, warnings, $,
     settle: () => new Promise((r) => setTimeout(r, 60)),
     poll: async () => { window.fetchNavStatus(); await c.settle(); },
     click: (el) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true })),
@@ -130,12 +130,13 @@ function boot(which, start, { serve = start, scoresStatus = 200 } = {}) {
     syncsFetches: () => sent.filter((p) => p === `/api/accounts/${id}/syncs`).length,
     scoreFetches: () => sent.filter((p) => p === `/api/accounts/${id}/epg-scorecard`).length,
     snap: () => ({
-      barMsg: text('#acct-actionbar .gd-ab-msg'),
-      barActs: Array.from(document.querySelectorAll('#acct-actionbar .gd-ab-actions > [data-act]'))
+      lede: text('#acct-head .page-lede'),
+      syncingBanner: text('#acct-syncing'),
+      channels: text('#acct-stats .mtile'),
+      barActs: Array.from(document.querySelectorAll('#acct-head .ph-acts > [data-act]'))
         .map((b) => b.dataset.act),
-      stickyActs: Array.from(document.querySelectorAll('#acct-stickybar [data-act]'))
-        .map((b) => b.dataset.act),
-      headBadge: text('#acct-head .gd-title .badge'),
+      headBadge: text('#acct-head h1 .badge'),
+      forceEpgDisabled: $('#acct-kebab [data-act="force-epg"]') ? $('#acct-kebab [data-act="force-epg"]').disabled : null,
       stateStatus: window.ACCOUNT_DETAIL.status,
       stateSig: window.ACCOUNT_DETAIL.syncSig,
       histRows: document.querySelectorAll('#acct-hist .hist-row').length,
@@ -186,30 +187,20 @@ await record('finished', async (start) => {
   const c = start('busy', 'syncing');
   await c.settle();
   const before = c.snap();
-  const sticky = c.$('#acct-stickybar');
-  const oldBar = c.$('#acct-actionbar');
   const histBox = c.$('#acct-hist');
   c.server.state = 'done';
   await c.poll();
-  const io = c.observers[0];
   const after = {
     errors: c.errors,
     before,
     after: c.snap(),
     pageFetches: c.pageFetches(),
     navSig: STATES.done.nav.account_sync,
-    sameStickyBar: c.$('#acct-stickybar') === sticky,
-    barReplaced: c.$('#acct-actionbar') !== oldBar,
     histBoxKept: c.$('#acct-hist') === histBox,
-    observed: io ? io.targets.map((t) => (t === c.$('#acct-actionbar') ? 'current' : 'stale')) : null,
   };
   // Converged: the next poll carries the signature the page was rendered at.
   await c.poll();
   after.pageFetchesAfterNextPoll = c.pageFetches();
-  // The phone's action sheet reads the status from the refreshed state, not the load-time one.
-  c.click(c.$('#acct-stickybar [data-act="page-actions"]'));
-  const force = c.$('.acct-sheet [data-act="force-epg"]');
-  after.sheetForceEpgDisabled = force ? force.disabled : null;
   return after;
 });
 
@@ -230,7 +221,7 @@ await record('first_sync', async (start) => {
 await record('menu_open', async (start) => {
   const c = start('busy', 'syncing');
   await c.settle();
-  c.click(c.$('#acct-actionbar [data-menu]'));
+  c.click(c.$('#acct-head [data-menu]'));
   const menuOpen = c.$('#acct-kebab').classList.contains('open');
   c.server.state = 'done';
   await c.poll();
@@ -306,7 +297,7 @@ await record('action', async (start) => {
   const c = start('busy', 'syncing');
   await c.settle();
   c.server.state = 'done';
-  c.click(c.$('#acct-actionbar [data-act="cancel-sync"]'));
+  c.click(c.$('#acct-head [data-act="cancel-sync"]'));
   await c.settle();
   return {
     errors: c.errors,
@@ -446,6 +437,97 @@ await record('source_expiry', async (start) => {
     bodies: c.posts.map((x) => ({ path: x.path, body: JSON.parse(x.body || '{}') })),
     second: META.second,
   };
+});
+
+/* ── The tabs: each its own address, Customize on Overview alone ─────── */
+await record('tabs', async (start) => {
+  const c = start('busy', 'done');
+  await c.settle();
+  const shown = () => Array.from(c.document.querySelectorAll('[data-tab-panel]'))
+    .filter((p) => !p.hidden).map((p) => p.dataset.tabPanel);
+  const look = () => ({ shown: shown(), search: c.window.location.search,
+    customizeHidden: c.$('#acct-customize').hidden });
+  const atLoad = look();
+  c.click(c.$('#acct-tabs [data-tab="history"]'));
+  await c.settle();
+  const history = look();
+  // A live refresh swaps the header Customize sits in, drawn for the tab the page loaded on.
+  const realNow = c.window.Date.now.bind(c.window.Date);
+  c.window.Date.now = () => realNow() + 61 * 1000;
+  await c.poll();
+  c.window.Date.now = realNow;
+  const afterSwap = { pageFetches: c.pageFetches(), ...look() };
+  c.click(c.$('#acct-tabs [data-tab="overview"]'));
+  await c.settle();
+  const overview = look();
+  // A big number that points at another tab goes there in place.
+  c.click(c.$('#acct-stats [data-tab-go="guide"]'));
+  await c.settle();
+  return { errors: c.errors, atLoad, history, afterSwap, overview, jumped: look() };
+});
+
+/* ── The Settings tab: one Save, the stored address sent back, a question before leaving ── */
+await record('settings', async (start) => {
+  const c = start('busy', 'done');
+  await c.settle();
+  const tab = (id) => c.click(c.$(`#acct-tabs [data-tab="${id}"]`));
+  const shown = () => Array.from(c.document.querySelectorAll('[data-tab-panel]'))
+    .filter((p) => !p.hidden).map((p) => p.dataset.tabPanel);
+  const type = (id, v) => {
+    const el = c.$(`#${id}`);
+    el.value = v;
+    el.dispatchEvent(new c.window.Event('input', { bubbles: true }));
+  };
+  const dialog = () => {
+    const open = Array.from(c.document.querySelectorAll('.modal')).filter((m) => m.isConnected && !m.hidden
+      && !m.classList.contains('closing'));
+    const p = open.length ? open[open.length - 1].querySelector('.modal-panel') : null;
+    return p ? { title: p.querySelector('.modal-head').textContent.trim(),
+      buttons: Array.from(p.querySelectorAll('.modal-foot .btn')) } : null;
+  };
+  tab('settings');
+  await c.settle();
+  const drawn = {
+    shown: shown(),
+    rows: Array.from(c.document.querySelectorAll('#acct-settings-body .frow'))
+      .filter((r) => !r.hidden).map((r) => r.dataset.frow),
+    saveDisabled: c.$('#acct-set-save').disabled,
+    m3u: c.$('#as-m3u') ? c.$('#as-m3u').value : null,
+    m3uReadOnly: c.$('#as-m3u') ? c.$('#as-m3u').readOnly : null,
+  };
+  const name = c.$('#as-name').value;
+  type('as-name', 'Renamed');
+  const edited = { saveDisabled: c.$('#acct-set-save').disabled };
+  // Leaving with the change unsaved asks; Don't save goes on and puts the tab back.
+  tab('history');
+  await c.settle();
+  const asked = dialog();
+  const question = asked ? { title: asked.title, buttons: asked.buttons.map((b) => b.textContent.trim()),
+    shown: shown() } : null;
+  if (asked) asked.buttons[0].click();
+  await c.settle();
+  const discarded = { shown: shown(), posts: c.posts.length, search: c.window.location.search };
+  tab('settings');
+  await c.settle();
+  discarded.name = c.$('#as-name').value;
+  // Leaving again, and this time closing the question: the tab stays.
+  type('as-name', 'Renamed');
+  tab('guide');
+  await c.settle();
+  const again = dialog();
+  const asked2 = Boolean(again);
+  if (again) c.click(again.buttons[0].closest('.modal-panel').querySelector('.modal-close'));
+  await c.settle();
+  const stayed = { asked: asked2, open: Boolean(dialog()), shown: shown(), search: c.window.location.search,
+    posts: c.posts.length };
+  // Save sends the whole tab, with the stored address for the one left masked.
+  c.click(c.$('#acct-set-save'));
+  await c.settle();
+  await c.settle();
+  const saved = c.posts.map((x) => ({ path: x.path, body: JSON.parse(x.body || '{}') }));
+  return { errors: c.errors, drawn, name, edited, question, discarded, stayed, saved,
+    storedM3u: STATES.done.account.account.m3u_url, id: META.busy,
+    afterSave: { saveDisabled: c.$('#acct-set-save').disabled } };
 });
 
 process.stdout.write(JSON.stringify(out), () => process.exit(0));

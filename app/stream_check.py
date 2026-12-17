@@ -233,8 +233,8 @@ _VERDICT_HEADLINES = {
 def verdict_explanation(verdict: str, constructed: bool) -> str:
     """What the verdict means and what to do about it, in a sentence or three."""
     fix_urls = ('ChannelBin built these stream URLs itself, so the URL Normalization mode and '
-                'the stream server the provider declares are the first two things to check, in '
-                'Edit settings. ') if constructed else ''
+                'the stream server the provider declares are the first two things to check, on '
+                'the account\'s Settings tab. ') if constructed else ''
     if verdict == VERDICT_WORKS:
         return 'A channel played, so this account\'s stream URLs and login work.'
     if verdict == VERDICT_LOGIN_OK:
@@ -243,7 +243,8 @@ def verdict_explanation(verdict: str, constructed: bool) -> str:
                 'try others.')
     if verdict == VERDICT_LOGIN_REFUSED:
         return ('More than one channel was refused with an authorization error, which is the '
-                'login, not the channels. Check the username and password in Edit settings, and '
+                'login, not the channels. Check the username and password on the account\'s '
+                'Settings tab, and '
                 'that the IPTV subscription is still active.')
     if verdict == VERDICT_SERVER_UNREACHABLE:
         return ('The stream server\'s address did not resolve or did not answer. ' + fix_urls

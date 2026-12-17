@@ -149,41 +149,10 @@ def _carried_layout():
 
 
 def home_layout(sections) -> dict:
-    """Everything Customize this page and the first paint need: each device's stored layout
-    (or the carried one), the column each card sits in on a desktop, and each device's order
-    and hidden cards settled the way util.js::initSectionLayout settles them, so the page is
-    drawn as it will stay and no card moves or vanishes once the script runs."""
-    from .recordings import read_section_pref
-    from ..sports_view import layout_columns
-    carried = None
-    prefs = {}
-    for device, key in (('desk', HOME_LAYOUT_PREF), ('phone', HOME_LAYOUT_PREF + '_phone')):
-        pref = read_section_pref(key)
-        if pref is None:
-            if carried is None:
-                carried = _carried_layout() or {}
-            pref = carried or None
-        prefs[device] = pref
-
-    def settle(pref):
-        # duplicated from static/js/util.js::initSectionLayout's settle() - the server draws
-        # the first paint the script would otherwise rearrange.
-        order = [s for s in (pref or {}).get('order') or [] if s in sections]
-        for i, s in enumerate(sections):
-            if s not in order:
-                order.insert(i, s)
-        hidden = [s for s in (pref or {}).get('hidden') or [] if s in sections]
-        return {'order': order, 'hidden': hidden}
-
-    cols = {k: HOME_COLS[k] for k in sections}
-    return {
-        'sections': list(sections), 'cols': cols,
-        'names': {k: HOME_NAMES[k] for k in sections},
-        'key': HOME_LAYOUT_PREF,
-        'pref': prefs['desk'], 'pref_phone': prefs['phone'],
-        'at': layout_columns(prefs['desk'], cols),
-        'desk': settle(prefs['desk']), 'phone': settle(prefs['phone']),
-    }
+    """Home's layout for Customize this page and the first paint (app/section_layout.py),
+    starting a person who never arranged Home on the cards they had hidden on the Dashboard."""
+    from ..section_layout import page_layout
+    return page_layout(HOME_LAYOUT_PREF, sections, HOME_COLS, HOME_NAMES, _carried_layout)
 
 
 def _converting_detail(r):
@@ -530,7 +499,7 @@ def _epg_finding_lines(accounts) -> list[dict]:
         text = dashboard_text([f for f, _at in found[a.id]], names)
         if text:
             lines.append({'account': a.name, 'text': text,
-                          'url': url_for('accounts.account_detail', account_id=a.id,
+                          'url': url_for('accounts.account_detail', account_id=a.id, tab='guide',
                                          _anchor='acct-sources-head')})
     return lines
 
@@ -1005,7 +974,7 @@ def _activity_status_dict():
             continue
         bg_tasks.append({'kind': BG_KIND_EPG_SOURCE_REFRESH,
                          'label': 'EPG source refresh', 'detail': f'Refreshing {src.name}',
-                         'href': (url_for('accounts.account_detail',
+                         'href': (url_for('accounts.account_detail', tab='guide',
                                           account_id=src.owner_account_id)
                                   if src.owner_account_id is not None
                                   else url_for('accounts.accounts_list')

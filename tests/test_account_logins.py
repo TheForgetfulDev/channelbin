@@ -23,6 +23,7 @@ Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_account_logins
 """
 import os
+import json
 import re
 import sys
 import unittest
@@ -526,7 +527,7 @@ class RouteAndPageTests(_Case):
 
     def test_the_page_shows_the_hint_with_no_list_and_the_rows_and_the_sum_with_one(self):
         html = self.client.get(f'/accounts/{self.acc_id}').get_data(as_text=True)
-        self.assertIn('data-section="logins"', html)
+        self.assertIn('id="acct-logins"', html)
         self.assertIn('Add another login to run more streams at once', html)
         self.assertEqual(html.count('data-act="login-add"'), 1)
         main, spare = self._list(('main', 'main', 'harbor-secret-one', 1),
@@ -541,9 +542,11 @@ class RouteAndPageTests(_Case):
         self.assertIn('Skipped while another login has a free seat.', html)
         # The playlist's own login (main/pw1, the URLs' pair) is listed first when the first
         # login is added, so it is one of the logins the limit is read from
-        # (dev/changelog/1670).
-        self.assertIn('(logins: main, main, spare)', html)
-        self.assertNotIn('(global)', html.split('Max connections')[1][:400])
+        # (dev/changelog/1670). The Settings tab names them beside Max simultaneous
+        # connections (dev/changelog/2075).
+        boot = re.search(r'<script type="application/json" id="acct-settings-data">(.*?)</script>',
+                         html, re.S)
+        self.assertEqual(json.loads(boot.group(1))['login_names'], ['main', 'main', 'spare'])
         self.assertNotIn('harbor-secret-one', html)
         self.assertNotIn('harbor-secret-two', html)
 
@@ -576,7 +579,7 @@ class RouteAndPageTests(_Case):
 
     def _card(self):
         html = self.client.get(f'/accounts/{self.acc_id}').get_data(as_text=True)
-        return html.split('data-section="logins"')[1].split('data-section="content"')[0]
+        return html.split('id="acct-logins"')[1].split('</section>')[0]
 
     def _own_row(self, card):
         return card.split('data-login-row="own"')[1].split('</tr>')[0]
@@ -606,7 +609,8 @@ class RouteAndPageTests(_Case):
     def test_the_own_row_carries_no_login_id_and_its_menu_edits_the_account(self):
         row = self._own_row(self._card())
         self.assertNotIn('data-login-id', row)
-        self.assertIn('data-act="settings"', row)
+        # The account's own login is edited on the Settings tab (dev/changelog/2075).
+        self.assertIn('data-tab-go="settings"', row)
         self.assertNotIn('data-act="login-', row)
 
     def test_an_account_with_no_username_says_the_login_comes_from_the_playlist(self):

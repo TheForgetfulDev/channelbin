@@ -89,7 +89,7 @@ class _Case(unittest.TestCase):
 
     @staticmethod
     def _row(html, attr, value):
-        m = re.search(rf'<tr {attr}="{value}">(.*?)</tr>', html, re.S)
+        m = re.search(rf'<tr {attr}="{value}"[^>]*>(.*?)</tr>', html, re.S)
         assert m, f'no row {attr}={value}'
         return m.group(1)
 

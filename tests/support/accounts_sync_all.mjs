@@ -17,7 +17,7 @@ const STATES = {};
 for (const s of ['two', 'one', 'held', 'running']) {
   STATES[s] = { html: read(`${s}.html`), info: JSON.parse(read(`${s}.json`)) };
 }
-const JS = ['util.js', 'sort-menu.js', 'account-modal.js', 'account-actions.js', 'sync-queue.js',
+const JS = ['util.js', 'sort-menu.js', 'account-actions.js', 'sync-queue.js',
   'accounts.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const QUEUE = '/api/accounts/sync-queue';

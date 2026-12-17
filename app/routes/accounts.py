@@ -83,12 +83,28 @@ from .providers import account_provider, login_shares, providers_section, siblin
 
 accounts_bp = Blueprint('accounts', __name__)
 
-# The five sections of the account page, in their default order (DESIGN.md §17.3). The
-# user's own order/hidden picks ride on the same server-side user-prefs store the group
-# detail page uses, so a saved layout follows them across browsers - and a layout saved
-# before a section existed shows it at its default place (util.js initSectionLayout).
-ACCOUNT_SECTIONS = ['details', 'hosts', 'logins', 'content', 'lineups', 'sources', 'usage',
-                    'history', 'activity']
+# An account's page in five tabs (mockup 100, dev/changelog/2075), each its own address
+# (?tab=); an unknown one opens Overview.
+ACCOUNT_TABS = ('overview', 'access', 'guide', 'history', 'settings')
+
+# The Overview's cards a person arranges with Customize this page (design/standard.md 4.4), a
+# layout per device, and the column each starts in.
+OVERVIEW_LAYOUT_PREF = 'account_overview_layout'
+OVERVIEW_SECTIONS = ('stats', 'content', 'usage', 'health', 'provider')
+OVERVIEW_COLS = {'stats': 'top', 'content': 'main', 'usage': 'main', 'health': 'side',
+                 'provider': 'side'}
+OVERVIEW_NAMES = {'stats': 'Big numbers', 'content': 'Content', 'usage': 'Usage',
+                  'health': 'Health', 'provider': 'From the provider'}
+
+# The one-page layout before the tabs ({order, hidden}, every section on one long page), read
+# only to carry the cards a person had hidden to the Overview until they arrange it themselves:
+# Content and Usage as they were, Details as From the provider, which holds what Details said
+# about the provider. Its other sections moved to tabs of their own, which always show.
+_OLD_SECTIONS_PREF_KEY = 'account_detail_sections'
+_CARRIED_SECTIONS = {'content': 'content', 'usage': 'usage', 'details': 'provider'}
+
+# Basic or Advanced on the Settings tab, kept for this page alone (design/standard.md 4.14).
+SETTINGS_VIEW_PREF = 'account_settings_view'
 
 # How many sync runs the Sync history section shows before its "All N syncs" control.
 # Expanding loads the rest in place - there is no separate history page any more
@@ -106,16 +122,13 @@ _SYNC_HOURS_CHOICES = [1, 2, 4, 6, 12, 24]
 # every checkpointed case with room to spare, and the refusal names the rest.
 _SYNC_STOP_TIMEOUT_SECONDS = 5.0
 
-# One row in the generic user-prefs store holds this page's section order and hidden set,
-# so the layout follows the user across browsers (DESIGN.md §3.11).
-_SECTIONS_PREF_KEY = 'account_detail_sections'
 
 def _norm_options(cfg: dict) -> list[tuple[str, str, str]]:
     """('' = defer to the global default, labeled with the mode that default is now) + the
     four modes. The example strings are rendered under the dropdown so the mode names are
     unambiguous - see changelog/258 Spec §1."""
-    current = norm_mode_label(global_normalization_mode(cfg))
-    return [('', f'Use global default ({current})', '')] + [
+    mode = global_normalization_mode(cfg)
+    return [('', f'Use global default ({norm_mode_label(mode)})', norm_mode_example(mode))] + [
         (value, label, example) for value, label, example in NORM_MODES
     ]
 
@@ -333,10 +346,68 @@ def _sync_log_json(log):
     }
 
 
-def _section_pref():
-    """The stored {order, hidden} for the account page's sections, or None."""
+def _carried_overview():
+    """The Overview layout a person starts on before they arrange it: mockup 100's order, with
+    the cards they had hidden on the one-page layout hidden (_CARRIED_SECTIONS), or None when
+    they never arranged that page either."""
     from .recordings import read_section_pref
-    return read_section_pref(_SECTIONS_PREF_KEY)
+    old = read_section_pref(_OLD_SECTIONS_PREF_KEY)
+    if old is None:
+        return None
+    hidden = old.get('hidden') if isinstance(old.get('hidden'), list) else []
+    return {'order': list(OVERVIEW_SECTIONS),
+            'hidden': [new for was, new in _CARRIED_SECTIONS.items() if was in hidden]}
+
+
+def overview_layout() -> dict:
+    """The Overview's layout for Customize this page and its first paint."""
+    from ..section_layout import page_layout
+    return page_layout(OVERVIEW_LAYOUT_PREF, OVERVIEW_SECTIONS, OVERVIEW_COLS, OVERVIEW_NAMES,
+                       _carried_overview)
+
+
+def _settings_view() -> str:
+    from ..database import UserPref
+    pref = db.session.get(UserPref, SETTINGS_VIEW_PREF)
+    return 'advanced' if pref is not None and pref.value == '"advanced"' else 'basic'
+
+
+def account_form_values(account, cfg, *, mask_urls: bool) -> dict:
+    """The account's own settings as a form reads them, with what each inherits. The password
+    is never among them, in any form: only whether one is stored (DESIGN.md §17.4). With
+    `mask_urls` the account's URLs are masked in full, for a page; the raw ones are served only
+    by GET /api/accounts/<id>, for a person who asked to change one."""
+    url = mask_url_path if mask_urls else (lambda u: u)
+    return {
+        'id': account.id,
+        'name': account.name,
+        'account_type': account.account_type or 'm3u',
+        'm3u_url': url(account.m3u_url or ''),
+        'base_url': url(account.base_url or ''),
+        'username': account.username or '',
+        'has_password': bool(account.password),
+        'color': account.color,
+        'url_normalization': coerce_normalization_mode(account.url_normalization) or '',
+        'sync_interval_hours': account.sync_interval_hours or '',
+        'sync_enabled': bool(account.sync_enabled),
+        'max_connections': account.max_connections or '',
+        'xtream_debug_override': bool(account.xtream_debug_override),
+    }
+
+
+def account_form_choices(cfg) -> dict:
+    """What the account's settings offer, and the defaults Settings gives them."""
+    return {
+        'norm_options': [{'value': v, 'label': label, 'example': example}
+                         for v, label, example in _norm_options(cfg)],
+        'sync_hours_choices': _SYNC_HOURS_CHOICES,
+        'preset_colors': [{'hex': hexval, 'label': label} for hexval, label in PRESET_COLORS],
+        'default_color': DEFAULT_COLOR,
+        'global_sync_hours': cfg.get('sync', {}).get('sync_interval_hours',
+                                                     config_default('sync.sync_interval_hours')),
+        'global_max_connections': cfg.get('accounts', {}).get('default_max_connections', 1),
+        'global_xtream_debug': cfg.get('debug', {}).get('xtream_debug_mode', False),
+    }
 
 
 def host_views(account_id):
@@ -602,27 +673,18 @@ def login_views(account_id, cfg):
 
 
 def _effective_settings(account, cfg, logins=()):
-    """Each per-account setting, its effective value, and whether it was inherited.
-
-    An inherited value is labelled `(global)` on the page (DESIGN.md §17.3), so "6h because
-    this account says 6h" and "6h because Settings says 6h" are distinguishable at a glance -
-    they behave differently the moment the global changes. While the account holds logins
-    (`logins`, the card's rows) its connection limit is the sum of their seats and the page
-    says `(logins: main, spare)` instead - Account.max_connections is not read for it."""
+    """The effective sync interval and connection limit the page states (the header's line,
+    the own login's seats, the provider's cap). While the account holds logins (`logins`, the
+    card's rows) its connection limit is the sum of their seats - Account.max_connections is
+    not read for it. What each setting is set to, and what it inherits, is the Settings tab's
+    (account_form_values())."""
     global_hours = cfg.get('sync', {}).get('sync_interval_hours', config_default('sync.sync_interval_hours'))
     global_conn = cfg.get('accounts', {}).get('default_max_connections', 1)
-    mode = resolve_normalization_mode(account, cfg)
     return {
         'interval_hours': account.sync_interval_hours or global_hours,
-        'interval_inherited': account.sync_interval_hours is None,
         'max_connections': (sum(lg['max_connections'] for lg in logins if lg['enabled'])
                             if logins else account.max_connections or global_conn),
         'max_connections_inherited': account.max_connections is None and not logins,
-        'max_connections_logins': ', '.join(lg['name'] for lg in logins if lg['enabled']),
-        'norm_mode': mode,
-        'norm_label': norm_mode_label(mode) or 'Disabled',
-        'norm_example': norm_mode_example(mode),
-        'norm_inherited': coerce_normalization_mode(account.url_normalization) is None,
     }
 
 
@@ -652,7 +714,8 @@ def _account_detail_payload(account, cfg, stats):
     act_filter = history_filter.pick(request.args.get('hist'), account_activity.ACTIVITY_FILTERS)
 
     def _activity_url(key, shown=None):
-        return url_for('accounts.account_detail', account_id=account.id,
+        # On the History tab, which the address names so a reload or a shared link opens it.
+        return url_for('accounts.account_detail', account_id=account.id, tab='history',
                        hist=(key if key != history_filter.ALL else None), shown=shown,
                        w=request.args.get('w'))
     act_chips, act_entries = history_filter.apply(
@@ -710,14 +773,12 @@ def _account_detail_payload(account, cfg, stats):
         # the first thing to check - it used to be named in the SYNC_STREAM_URLS_CONSTRUCTED
         # alert body, and moved here when that was retired (dev/changelog/928).
         'constructed_mode_label': norm_mode_label(resolve_normalization_mode(account, cfg)),
-        # An account's own URL is secret in FULL - for a path-token provider the path IS
-        # the credential, and no heuristic can tell (DESIGN-secrets.md §4.2, DESIGN.md §17.4).
-        'endpoint': mask_url_path(account.base_url if (account.account_type or 'm3u') == 'xtream'
-                                  else account.m3u_url),
         'stream_host_differs': _stream_host_differs(account),
         'epg_sources': sources,
         'epg_order': account_order_view(account),
         'guide_reach': reach_words(span, now, tz),
+        # The Guide reaches big number: the last day, short ("Fri Dec 19", "Tomorrow").
+        'reach_day': date_label(span[1], now, tz) if span else None,
         'source_hours_choices': REFRESH_HOURS_CHOICES,
         # The filtered channel-browser links the new/missing counts point at. These were also
         # the deep-link targets of the SYNC_CHANNELS_NEW/SYNC_CHANNELS_MISSING alerts until
@@ -807,6 +868,27 @@ def _account_lineups(account) -> dict:
             'names': names}
 
 
+def _settings_form(account, cfg, logins, lineups) -> dict:
+    """The Settings tab's boot data (account-detail.js draws the list): the account's values
+    with its URLs masked, what each setting offers and inherits, the logins whose seats make its
+    connection limit while it holds any, and, on an account on no provider, its one lineup
+    setting (mockup 101)."""
+    from ..provider_lineups import SWITCH_SHOW_OUTSIDE
+    tz = get_display_tz()
+    own = lineups.get('own')
+    return {
+        'account': account_form_values(account, cfg, mask_urls=True),
+        **account_form_choices(cfg),
+        'login_names': [lg['name'] for lg in logins if lg['enabled']],
+        'lineups': ({'api': own['api'], 'on': bool(own['switches'].get(SWITCH_SHOW_OUTSIDE)),
+                     'count': len(own['lineups']),
+                     'outside': own['outside'] if own['in_force'] else 0}
+                    if own else None),
+        'added': format_local(account.created_at, 'date', '', tz=tz),
+        'updated': format_local(account.updated_at, 'date', '', tz=tz),
+    }
+
+
 @accounts_bp.route('/accounts/<int:account_id>')
 def account_detail(account_id):
     """The per-account page (DESIGN.md §17.3). Its anatomy is the group detail page's -
@@ -837,22 +919,22 @@ def account_detail(account_id):
     playlist_host = next((h for h in hosts if h['from_playlist']), None)
     playlist_login = next((lg for lg in payload['logins'] if lg['from_playlist']), None)
     conversion = lineup_conversion.open_for(account.id)
+    lineups = _account_lineups(account)
+    tab = request.args.get('tab')
     return render_template(
         'account_detail.html',
+        tab=tab if tab in ACCOUNT_TABS else ACCOUNT_TABS[0],
+        layout=overview_layout(),
+        settings_view=_settings_view(),
+        settings_form=_settings_form(account, cfg, payload['logins'], lineups),
         becoming_lineup=lineup_conversion.words(conversion) if conversion is not None else None,
         could_be_lineup=conversion is None and lineup_conversion.offered(account) is not None,
         account=account,
         next_sync_at=next_sync[account.id],
         sync_prompt=_sync_prompts([account], next_sync, cfg)[account.id],
         account_type=(account.account_type or 'm3u'),
-        preset_colors=PRESET_COLORS,
-        default_color=DEFAULT_COLOR,
-        norm_options=_norm_options(cfg),
-        sync_hours_choices=_SYNC_HOURS_CHOICES,
-        sections=ACCOUNT_SECTIONS,
-        section_pref=_section_pref(),
-        # Effective for THIS account - global flag OR its own override - so the kebab
-        # menu and the mobile action sheet both light up correctly either way.
+        # Effective for THIS account - global flag OR its own override - so the header's
+        # menu offers the dump either way.
         xtream_debug=_xtream_debug_enabled(account),
         stats=stats,
         hosts=hosts,
@@ -869,7 +951,7 @@ def account_detail(account_id):
         blocks=block_views([account.id]).get(account.id, []),
         sibling_blocks=sibling_blocks(account.id),
         provider=account_provider(account),
-        lineups=_account_lineups(account),
+        lineups=lineups,
         sync_sig=sync_sig,
         stream_check=stream_check.view(stream_check.latest(account.id)),
         **payload,
@@ -1436,43 +1518,19 @@ def _json_account(account_id):
 
 @accounts_bp.route('/api/accounts/<int:account_id>', methods=['GET'])
 def account_settings_api(account_id):
-    """The edit modal's field values.
+    """The account's settings with its URLs unmasked, for the Settings tab's Change on a
+    masked address and for a save that leaves one as it is.
 
     The password is deliberately absent: it is never served back out, in any form. The
-    modal shows a blank field with "leave blank to keep existing" and an eyeball that only
-    reveals what is being typed right now (DESIGN.md §17.4) - this is narrower than
-    §3.16's config-secret reveal on purpose, because a provider's password is not ours to
-    hand out again."""
+    field is blank with "leave blank to keep it" and an eyeball that only reveals what is
+    being typed right now (DESIGN.md §17.4) - this is narrower than §3.16's config-secret
+    reveal on purpose, because a provider's password is not ours to hand out again."""
     account, err = _json_account(account_id)
     if err:
         return err
     cfg = load_config()
-    return jsonify({
-        'success': True,
-        'account': {
-            'id': account.id,
-            'name': account.name,
-            'account_type': account.account_type or 'm3u',
-            'm3u_url': account.m3u_url or '',
-            'base_url': account.base_url or '',
-            'username': account.username or '',
-            'has_password': bool(account.password),
-            'color': account.color,
-            'url_normalization': coerce_normalization_mode(account.url_normalization) or '',
-            'sync_interval_hours': account.sync_interval_hours or '',
-            'sync_enabled': bool(account.sync_enabled),
-            'max_connections': account.max_connections or '',
-            'xtream_debug_override': bool(account.xtream_debug_override),
-        },
-        'norm_options': [{'value': v, 'label': label, 'example': example}
-                         for v, label, example in _norm_options(cfg)],
-        'sync_hours_choices': _SYNC_HOURS_CHOICES,
-        'preset_colors': [{'hex': hexval, 'label': label} for hexval, label in PRESET_COLORS],
-        'default_color': DEFAULT_COLOR,
-        'global_sync_hours': cfg.get('sync', {}).get('sync_interval_hours', config_default('sync.sync_interval_hours')),
-        'global_max_connections': cfg.get('accounts', {}).get('default_max_connections', 1),
-        'global_xtream_debug': cfg.get('debug', {}).get('xtream_debug_mode', False),
-    })
+    return jsonify({'success': True, 'account': account_form_values(account, cfg, mask_urls=False),
+                    **account_form_choices(cfg)})
 
 
 @accounts_bp.route('/api/accounts/<int:account_id>', methods=['POST'])
@@ -1537,8 +1595,8 @@ def _renormalize_chunk(chunk_ids, mode, listed_hosts=frozenset(), active_host=No
 def renormalize_urls_api(account_id):
     """Rewrite every existing channel's stream_url from its stored raw_stream_url under
     this account's CURRENT (already-saved) URL Normalization mode - no provider connection.
-    Paired with the URL Normalization field in the edit-account modal (pair it with the
-    action that creates the need for it, 2026-08-04) - account-modal.js saves the mode
+    Paired with the URL Normalization field on the account page's Settings tab (pair it with
+    the action that creates the need for it, 2026-08-04) - account-detail.js saves the mode
     first, then calls this, so "current mode" here is always the mode just chosen."""
     account, err = _json_account(account_id)
     if err:

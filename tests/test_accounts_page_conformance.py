@@ -5,11 +5,9 @@ that did not exist before - and the JSON API behind it; part 2 (dev/changelog/45
 `/accounts` to list rows and deleted what the account page replaced. Each case here is a
 decision from section 17 that a careless edit would quietly undo:
 
-  * **The status-dependent primary action is rendered EXACTLY TWICE** (17.5 item 3, 17.6):
-    once in the inline action bar you land on, once in the phone's sticky bottom bar. One
-    copy means half of "both" went missing; three means something is keeping markup it
-    should have dropped. It is one Jinja macro, so the two can never offer different
-    things - which is the property these cases actually protect.
+  * **The status-dependent primary action is rendered ONCE**, in the page header
+    (design/standard.md 4.1, dev/changelog/2075). The phone's sticky bottom bar that carried a
+    second copy is gone: the header is at the top of every tab.
   * **The primary is enumerated per status** (17.3) - Sync now / Retry sync / Cancel sync /
     Sync for the first time - never a generic "Sync", and an unhandled status is loud
     rather than silently rendering the OK branch.
@@ -20,10 +18,9 @@ decision from section 17 that a careless edit would quietly undo:
     may BE the credential - and the stored password is never served back out, by any
     surface, in any form.
   * **An empty section still renders inside its own card, head and all** (17.3). A bare
-    empty state where a card should be leaves the section unlabelled, which is unusable on
-    a page whose sections the user reorders.
-  * **An inherited setting says so** with `(global)` (17.3), so a per-account override is
-    distinguishable from the app default at a glance.
+    empty state where a card should be leaves the section unlabelled.
+  * **An inherited setting is sent as no value**, so the Settings tab can tell a per-account
+    override from the app default and mark the one that differs (dev/changelog/2075).
   * **No action is silently dropped by the redesign** (17.6). This replaces the check
     dev/mockups/build31.py ran while the design was being drawn.
   * **The list row's subtractions stay subtracted** (17.1, 17.5): no provider error text
@@ -111,6 +108,13 @@ class AccountPageTests(unittest.TestCase):
         return res.get_data(as_text=True)
 
     @staticmethod
+    def _card(html, card_id):
+        """One card of the page, from its id to the end of its section (dev/changelog/2075:
+        the page's cards are on five tabs, and only Overview's carry data-section)."""
+        start = html.index(f'id="{card_id}"')
+        return html[start:html.index('</section>', start)]
+
+    @staticmethod
     def _srow(details_html, label):
         """The single .srow div for a given label. A plain string split on the label is
         unreliable here - several rows' data-tip text starts by repeating its own label."""
@@ -127,23 +131,27 @@ class AccountPageTests(unittest.TestCase):
         make_epg_source(acc)
         db.session.commit()
         html = self._get(acc)
-        table = re.search(r'<div class="card-body" id="acct-sources-body">.*?<table class="([^"]*)"',
+        table = re.search(r'id="acct-sources-body">.*?<table class="([^"]*)"',
                           html, re.S)
         self.assertIsNotNone(table)
         self.assertIn('cards-under-900', table.group(1).split())
 
-    # ── The primary action: exactly two copies, and named per status ─────────
+    # ── The primary action: one copy, in the header, named per status ────────
 
-    def test_status_action_is_rendered_exactly_twice(self):
-        """17.6: the inline bar and the sticky bar, no more and no fewer."""
+    def test_status_action_is_rendered_once_in_the_header(self):
+        """dev/changelog/2075: the header carries the primary, and the phone's sticky bar
+        that repeated it is gone."""
         for status, label in (('OK', 'Sync now'), ('ERROR', 'Retry sync'),
                               ('SYNCING', 'Cancel sync'), ('UNSYNCED', 'Sync for the first time')):
             with self.subTest(status=status):
                 acc = _account(f'Acct {status}', status)
                 db.session.commit()
                 html = self._get(acc)
-                self.assertEqual(html.count(f'{label}</button>'), 2,
-                                 f'{status}: the primary action must appear exactly twice')
+                self.assertEqual(html.count(f'{label}</button>'), 1,
+                                 f'{status}: the primary action must appear exactly once')
+                head = html[html.index('class="page-head'):html.index('id="acct-tabs"')]
+                self.assertIn(f'{label}</button>', head)
+                self.assertNotIn('acct-stickybar', html)
 
     def test_primary_action_is_enumerated_never_generic(self):
         """17.3: each status names its own action, and no other status's."""
@@ -210,13 +218,43 @@ class AccountPageTests(unittest.TestCase):
 
     # ── Sections ────────────────────────────────────────────────────────────
 
-    def test_every_section_renders_and_is_reorderable(self):
+    def test_every_card_renders_on_its_tab_and_only_overview_is_arranged(self):
+        """dev/changelog/2075: five tabs, each a panel; Customize arranges Overview alone,
+        so only Overview's cards carry data-section and a card that moved to its own tab
+        always shows there."""
+        from app.routes.accounts import ACCOUNT_TABS, OVERVIEW_SECTIONS
         acc = _account('Sections', 'OK')
         db.session.commit()
         html = self._get(acc)
-        for section in ('details', 'hosts', 'logins', 'content', 'lineups', 'sources', 'usage',
-                        'history', 'activity'):
-            self.assertIn(f'data-section="{section}"', html)
+        panels = {}
+        for tab in ACCOUNT_TABS:
+            self.assertIn(f'data-tab-panel="{tab}"', html)
+            start = html.index(f'data-tab-panel="{tab}"')
+            ends = [html.find('data-tab-panel=', start + 1), html.find('<script', start)]
+            panels[tab] = html[start:min(e for e in ends if e > 0)]
+        homes = {'acct-stats': 'overview', 'acct-content': 'overview', 'usage-card': 'overview',
+                 'acct-health': 'overview', 'acct-provider': 'overview',
+                 'acct-logins': 'access', 'acct-hosts': 'access',
+                 'acct-lineups': 'guide', 'acct-sources': 'guide',
+                 'acct-sync-history': 'history', 'acct-activity': 'history',
+                 'acct-settings': 'settings'}
+        for card_id, tab in homes.items():
+            with self.subTest(card=card_id):
+                self.assertIn(f'id="{card_id}"', panels[tab])
+        self.assertEqual(set(re.findall(r'data-section="([\w-]+)"', html)), set(OVERVIEW_SECTIONS))
+        for tab in ACCOUNT_TABS:
+            if tab != 'overview':
+                self.assertNotIn('data-section=', panels[tab], tab)
+
+    def test_a_tab_has_an_address_and_a_wrong_one_opens_overview(self):
+        acc = _account('Tabbed', 'OK')
+        db.session.commit()
+        html = self.client.get(f'/accounts/{acc.id}?tab=history').get_data(as_text=True)
+        self.assertRegex(html, r'data-tab-panel="history"\s*>')
+        self.assertRegex(html, r'data-tab-panel="overview" hidden')
+        self.assertRegex(html, r'id="acct-customize"[^>]*hidden', 'Customize is for Overview alone')
+        html = self.client.get(f'/accounts/{acc.id}?tab=nonsense').get_data(as_text=True)
+        self.assertRegex(html, r'data-tab-panel="overview"\s*>')
 
     def test_an_empty_section_still_renders_its_card_head(self):
         """17.3: a bare empty state where a card should be leaves the section
@@ -224,30 +262,57 @@ class AccountPageTests(unittest.TestCase):
         acc = _account('NoSyncs', 'UNSYNCED')
         db.session.commit()
         html = self._get(acc)
-        history = html.split('data-section="history"')[1].split('data-section=')[0]
-        self.assertIn('<h2>Sync history', history)
+        history = self._card(html, 'acct-sync-history')
+        self.assertRegex(history, r'<h2>.*Sync history')
         self.assertIn('No syncs yet', history)
-        activity = html.split('data-section="activity"')[1].split('</div>\n\n</div>')[0]
-        self.assertIn('<h2>Activity', activity)
+        activity = self._card(html, 'acct-activity')
+        self.assertRegex(activity, r'<h2>.*Activity')
         self.assertIn('Nothing has happened yet', activity)
 
-    def test_inherited_settings_are_marked_global_and_overrides_are_not(self):
+    def _settings_data(self, account):
+        html = self._get(account)
+        blob = re.search(r'<script type="application/json" id="acct-settings-data">(.*?)</script>',
+                         html, re.S)
+        self.assertIsNotNone(blob, 'the Settings tab is drawn from this blob')
+        return json.loads(blob.group(1))
+
+    def test_inherited_settings_are_sent_as_no_value_and_overrides_as_theirs(self):
         """17.3: "6h because this account says 6h" and "6h because Settings says 6h"
-        behave differently the moment the global changes, so they must not look the same."""
+        behave differently the moment the global changes, so the Settings tab must be able to
+        tell them apart: an inherited setting is sent empty, beside the global it follows."""
         inherited = _account('Inherits', 'OK',
                                       sync_interval_hours=None, max_connections=None)
         db.session.commit()
-        details = self._get(inherited).split('data-section="details"')[1].split('data-section=')[0]
-        self.assertEqual(details.count('sv-inherit'), 3,
-                         'normalization, interval and max connections all inherit here')
+        data = self._settings_data(inherited)
+        for key in ('url_normalization', 'sync_interval_hours', 'max_connections'):
+            self.assertEqual(data['account'][key], '', key)
+        self.assertIn('global_sync_hours', data)
+        self.assertIn('global_max_connections', data)
 
         override = _account('Overrides', 'OK',
                                      sync_interval_hours=2, max_connections=5,
                                      url_normalization='hls')
         db.session.commit()
-        details = self._get(override).split('data-section="details"')[1].split('data-section=')[0]
-        self.assertNotIn('sv-inherit', details)
-        self.assertIn('every 2h', details)
+        data = self._settings_data(override)
+        self.assertEqual(str(data['account']['sync_interval_hours']), '2')
+        self.assertEqual(str(data['account']['max_connections']), '5')
+        self.assertEqual(data['account']['url_normalization'], 'hls')
+
+    def test_the_settings_tab_masks_the_account_urls_and_holds_no_password(self):
+        """DESIGN-secrets.md 4.2: the page carries an account's addresses masked in full,
+        and Change asks the API for the stored one. The password is in neither."""
+        acc = XtreamAccount(name='Xt Settings', account_type='xtream',
+                            base_url='http://x.test/abc123secret', username='u',
+                            password=SECRET_PASSWORD, status='OK')
+        db.session.add(acc)
+        db.session.commit()
+        data = self._settings_data(acc)
+        self.assertNotIn('abc123secret', json.dumps(data))
+        self.assertNotIn(SECRET_PASSWORD, json.dumps(data))
+        self.assertTrue(data['account']['has_password'])
+        api = self.client.get(f'/api/accounts/{acc.id}').get_json()
+        self.assertEqual(api['account']['base_url'], 'http://x.test/abc123secret')
+        self.assertNotIn(SECRET_PASSWORD, json.dumps(api))
 
     def test_provider_account_info_renders_for_xtream_only(self):
         """dev/changelog/534: the Xtream auth response's user_info fields (status, trial,
@@ -261,7 +326,7 @@ class AccountPageTests(unittest.TestCase):
                            provider_stream_origin='http://cdn.x.test:80')
         db.session.add(xt)
         db.session.commit()
-        details = self._get(xt).split('data-section="details"')[1].split('data-section=')[0]
+        details = self._get(xt).split('id="acct-provider"')[1].split('</section>')[0]
         self.assertIn('Provider status', details)
         self.assertIn('Active', details)
         self.assertIn('Trial account', details)
@@ -274,7 +339,7 @@ class AccountPageTests(unittest.TestCase):
 
         m3u = _account('M3u No Provider Info')
         db.session.commit()
-        details = self._get(m3u).split('data-section="details"')[1].split('data-section=')[0]
+        details = self._get(m3u).split('id="acct-provider"')[1].split('</section>')[0]
         self.assertNotIn('Provider status', details)
         self.assertNotIn('Streams served from', details)
 
@@ -285,7 +350,7 @@ class AccountPageTests(unittest.TestCase):
                            base_url='http://x.test', username='u', password='p', status='OK')
         db.session.add(xt)
         db.session.commit()
-        details = self._get(xt).split('data-section="details"')[1].split('data-section=')[0]
+        details = self._get(xt).split('id="acct-provider"')[1].split('</section>')[0]
         self.assertIn('not reported', details)
 
     def _pmax_row(self, name, configured, reported):
@@ -294,7 +359,7 @@ class AccountPageTests(unittest.TestCase):
                             max_connections=configured, provider_max_connections=reported)
         db.session.add(acc)
         db.session.commit()
-        details = self._get(acc).split('data-section="details"')[1].split('data-section=')[0]
+        details = self._get(acc).split('id="acct-provider"')[1].split('</section>')[0]
         return self._srow(details, 'Provider max connections')
 
     def test_provider_max_connections_warns_only_when_channelbin_may_open_more(self):
@@ -309,7 +374,7 @@ class AccountPageTests(unittest.TestCase):
         over = self._pmax_row('Over', configured=3, reported=1)
         self.assertIn('sv warn', over)
         self.assertIn('(ChannelBin may open 3)', over)
-        self.assertIn('Lower Max connections to 1', over)
+        self.assertIn('Lower Max simultaneous connections to 1 on the Settings tab', over)
 
         matched = self._pmax_row('Matched', configured=5, reported=5)
         self.assertNotIn('warn', matched)
@@ -326,7 +391,7 @@ class AccountPageTests(unittest.TestCase):
                                 provider_stream_origin=origin)
             db.session.add(acc)
             db.session.commit()
-            return self._get(acc).split('data-section="details"')[1].split('data-section=')[0]
+            return self._get(acc).split('id="acct-provider"')[1].split('</section>')[0]
 
         other = self._srow(details_for('Two hosts', 'http://cdn.other.test:80'), 'Streams served from')
         self.assertIn('http://cdn.other.test:80', other)
@@ -341,7 +406,7 @@ class AccountPageTests(unittest.TestCase):
         acc = _account('Empty', 'UNSYNCED', channel_count=0,
                                 epg_entry_count=0)
         db.session.commit()
-        content = self._get(acc).split('data-section="content"')[1].split('data-section=')[0]
+        content = self._get(acc).split('id="acct-content"')[1].split('</section>')[0]
         self.assertNotIn('sv-link', content)
 
     def test_content_channels_row_names_how_many_are_hidden(self):
@@ -350,14 +415,14 @@ class AccountPageTests(unittest.TestCase):
         Channels row - and only when there is anything to name."""
         acc = _account('SomeHidden', 'OK', channel_count=100, hidden_channel_count=40)
         db.session.commit()
-        content = self._get(acc).split('data-section="content"')[1].split('data-section=')[0]
+        content = self._get(acc).split('id="acct-content"')[1].split('</section>')[0]
         row = self._srow(content, 'Channels')
         self.assertIn('40', row)
         self.assertIn('hidden', row)
 
         none_hidden = _account('NoneHidden', 'OK', channel_count=100, hidden_channel_count=0)
         db.session.commit()
-        content = self._get(none_hidden).split('data-section="content"')[1].split('data-section=')[0]
+        content = self._get(none_hidden).split('id="acct-content"')[1].split('</section>')[0]
         row = self._srow(content, 'Channels')
         self.assertNotIn('hidden', row)
 
@@ -369,7 +434,7 @@ class AccountPageTests(unittest.TestCase):
         _sync_log(acc, added=3, removed=2)
         db.session.commit()
         html = self._get(acc)
-        activity = html.split('data-section="activity"')[1].split('</div>\n\n</div>')[0]
+        activity = html.split('id="acct-activity"')[1].split('</section>')[0]
         self.assertIn('3 added', activity)
         self.assertIn('2 removed', activity)
         self.assertIn("f.other=new", activity)
@@ -381,7 +446,7 @@ class AccountPageTests(unittest.TestCase):
         acc = _account('BreakdownZero', 'OK')
         _sync_log(acc, added=0, removed=0)
         db.session.commit()
-        activity = self._get(acc).split('data-section="activity"')[1].split('</div>\n\n</div>')[0]
+        activity = self._get(acc).split('id="acct-activity"')[1].split('</section>')[0]
         self.assertIn('0 added', activity)
         self.assertIn('0 removed', activity)
         self.assertNotIn('f.other=new', activity)
@@ -393,7 +458,7 @@ class AccountPageTests(unittest.TestCase):
         acc = _account('BreakdownUntracked', 'OK')
         _sync_log(acc)  # added/removed default to None - the pre-migration shape
         db.session.commit()
-        activity = self._get(acc).split('data-section="activity"')[1].split('</div>\n\n</div>')[0]
+        activity = self._get(acc).split('id="acct-activity"')[1].split('</section>')[0]
         self.assertNotIn('added', activity)
         self.assertNotIn('removed', activity)
 
@@ -446,14 +511,14 @@ class AccountPageTests(unittest.TestCase):
         db.session.commit()
         activity = self._activity(acc)
         self.assertIn('Sync started.', activity)
-        self.assertIn('acct-act-dot live', activity)
+        self.assertIn('b-running', activity)
         self.assertNotIn('IN_PROGRESS', activity)
 
     def _content(self, account):
-        return self._get(account).split('data-section="content"')[1].split('data-section=')[0]
+        return self._get(account).split('id="acct-content"')[1].split('</section>')[0]
 
     def _activity(self, account):
-        return self._get(account).split('data-section="activity"')[1].split('</div>\n\n</div>')[0]
+        return self._get(account).split('id="acct-activity"')[1].split('</section>')[0]
 
     def test_content_shows_the_last_finished_syncs_skip_counts(self):
         """dev/changelog/926: the counts come from the newest SUCCESS or PARTIAL sync. A newer
@@ -559,17 +624,17 @@ class AccountPageTests(unittest.TestCase):
         second copy quietly gaining a path: `data-secret-path` is the ONE thing that makes
         util.js fetch a stored value, and there is no endpoint that would answer for an
         account."""
-        modal = open(os.path.join(REPO, 'static', 'js', 'account-modal.js')).read()
+        tab = open(os.path.join(REPO, 'static', 'js', 'account-detail.js')).read()
         # The Add form's eyeball is rendered by the shared macro, so the check has to be on
         # what the macro actually emits - the macro's OTHER mode does add a path.
         form_html = self.client.get('/accounts/new').get_data(as_text=True)
-        for name, src in (('account-modal.js', modal), ('/accounts/new', form_html)):
+        for name, src in (('account-detail.js', tab), ('/accounts/new', form_html)):
             with self.subTest(source=name):
                 self.assertNotIn('data-secret-path=', src)
                 self.assertNotIn('/api/settings/reveal', src)
         self.assertIn('secret-reveal-btn', form_html, 'the Add form still offers the eyeball')
         # Both go through the one shared local wirer rather than a hand-rolled copy each.
-        self.assertIn('initLocalReveal', modal)
+        self.assertIn('initLocalReveal', tab)
         util = open(os.path.join(REPO, 'static', 'js', 'util.js')).read()
         self.assertIn("input.type = revealed ? 'password' : 'text'", util)
 
@@ -852,8 +917,10 @@ class AccountsListRowTests(unittest.TestCase):
         _, rows = self._rows()
         row = rows[0]
         self.assertEqual(set(re.findall(r'data-act="([\w-]+)"', row)),
-                         {'sync', 'force-epg', 'block', 'settings', 'delete'})
+                         {'sync', 'force-epg', 'block', 'delete'})
         self.assertIn('>Browse channels<', row)
+        # Settings is the account page's tab now (dev/changelog/2075), not a dialog.
+        self.assertRegex(row, r'href="/accounts/\d+\?tab=settings">Settings<')
         self.assertNotIn('Re-normalize', row)
 
     def test_a_syncing_row_offers_cancel_instead_of_sync_never_both(self):
@@ -1320,8 +1387,10 @@ class AddFirstAccountTests(unittest.TestCase):
 
     def test_the_global_default_label_follows_the_setting(self):
         from app.routes.accounts import _norm_options
+        # The default carries its mode's example, which the Settings tab shows under the
+        # choice (dev/changelog/2075).
         self.assertEqual(_norm_options({'sync': {'url_normalization': 'hls'}})[0],
-                         ('', 'Use global default (HLS)', ''))
+                         ('', 'Use global default (HLS)', 'http://example.com/live/AAA/BBB/1.m3u8'))
         self.assertEqual(_norm_options({})[0][1], 'Use global default (Disabled)')
 
     def test_settings_links_open_in_a_new_tab(self):
@@ -1402,13 +1471,13 @@ class KebabMenuFontTests(unittest.TestCase):
         self.assertIn('font-family: var(--font)', base.group(1))
         self.assertIn('font-variant-numeric: normal', base.group(1))
 
-    def test_the_cell_it_sits_in_is_still_monospace(self):
-        # The premise: if `.tbl .num` stops being monospace this guard can go with it.
-        num = re.search(r'^\.tbl \.num \{(.*?)\}', self.css, re.S | re.M)
-        self.assertIn('var(--font-mono)', num.group(1))
+    def test_the_account_pages_kebabs_sit_in_the_row_menu_cell(self):
+        # A table's kebab is in its .pc-menu cell (design/standard.md 4.10, dev/changelog/2075),
+        # never a .num one; the font rule above holds wherever a menu lands.
         with open(os.path.join(REPO, 'templates', 'account_detail.html')) as fh:
             html = fh.read()
-        self.assertRegex(html, r'<td class="num">\s*<span class="menu-wrap">')
+        self.assertNotRegex(html, r'<td class="num">\s*<span class="menu-wrap">')
+        self.assertRegex(html, r'<td class="pc-menu row-menu">\s*<span class="menu-wrap">')
 
 
 if __name__ == '__main__':
@@ -1429,7 +1498,7 @@ class LiveRegionCountTests(unittest.TestCase):
         block = re.search(r'const LIVE_REGIONS = \[(.*?)\];', script, re.S).group(1)
         live = set(re.findall(r"'#([\w-]+)'", block))
         cards = re.findall(r'<div class="card-head"( id="[\w-]+")?><h2>(.*?)</h2>.*?'
-                           r'<div class="card-body" id="([\w-]+)"', template, re.S)
+                           r'<div (?:class="card-body" )?id="([\w-]+-body)"', template, re.S)
         self.assertGreaterEqual(len(cards), 6, 'the card pattern no longer matches the page')
         checked = 0
         for head_id, heading, body_id in cards:

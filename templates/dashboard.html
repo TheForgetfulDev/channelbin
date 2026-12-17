@@ -151,16 +151,8 @@
 <script type="application/json" id="dash-layout">{{ {'sections': layout.sections, 'cols': layout.cols, 'names': layout.names, 'key': layout.key, 'pref': layout.pref, 'pref_phone': layout.pref_phone} | tojson }}</script>
 
 {#- The person's arrangement before any script runs, each device its own (design/standard.md
-    4.4): the same rules util.js::initSectionLayout writes, which dashboard.js takes over
-    from, so no card moves or vanishes once it does. -#}
-<style id="h-layout-first">
-@media (min-width: 961px) {
-{%- for s in layout.desk.order %} [data-section="{{ s }}"] { order: {{ loop.index }};{% if s in layout.desk.hidden %} display: none;{% endif %} }{% endfor %}
-}
-@media (max-width: 960px) {
-{%- for s in layout.phone.order %} [data-section="{{ s }}"] { order: {{ loop.index }};{% if s in layout.phone.hidden %} display: none;{% endif %} }{% endfor %}
-}
-</style>
+    4.4), which dashboard.js takes over from. -#}
+{{ m.layout_first(layout, 'h-layout-first') }}
 
 <div class="empty-state" id="h-allhidden" hidden>{{ icon_tile('layout', 'blue') }}<p><strong>Every card is hidden</strong></p><p class="text-muted small">Customize this page brings them back, one at a time.</p></div>
 

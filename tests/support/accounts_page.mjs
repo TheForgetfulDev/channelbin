@@ -27,7 +27,7 @@ const STATES = {};
 for (const s of ['empty', 'syncing', 'done']) {
   STATES[s] = { html: read(`${s}.html`), nav: JSON.parse(read(`${s}.json`)) };
 }
-const JS = ['util.js', 'sort-menu.js', 'account-modal.js', 'account-actions.js', 'accounts.js',
+const JS = ['util.js', 'sort-menu.js', 'account-actions.js', 'accounts.js',
   'account-stats.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 

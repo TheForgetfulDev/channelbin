@@ -1,7 +1,7 @@
 """Tier 0 - the account page keeping itself current through a sync, driven in a real DOM.
 
 The page was load-once: it said "Syncing now" until reloaded, never moved "Next sync in",
-and its sticky bottom bar kept offering Sync now after a sync had started. It now swaps its
+and kept offering Sync now after a sync had started. It now swaps its
 live regions for a fresh server render when base.html's /api/nav-status poll reports a sync
 signature it was not rendered at, or the render is a minute old - and every part of that
 happens in the browser, so none of it is visible from a response body.
@@ -11,8 +11,11 @@ the pages, nav-status payloads and syncs-API answers the Flask app really gave a
 database states (never synced, a sync running, that sync finished) and reports; every
 assertion lives here, so a failure reads as a sentence about the page.
 
-What it cannot cover: jsdom computes no layout and has no IntersectionObserver, so whether
-the sticky bar really shows and hides is browser work. dev/changelog/1152.
+Since dev/changelog/2075 it also drives the page's five tabs and its Settings tab, which saves
+the whole tab at once and asks before a change is left unsaved.
+
+What it cannot cover: jsdom computes no layout, so how the tabs and the Settings list look at
+each width is browser work. dev/changelog/1152.
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_account_detail_page_js
@@ -54,10 +57,12 @@ def _observe():
     try:
         client = t.app.test_client()
         # Fresh has never synced. Busy has more past runs than the page shows, so it has an
-        # "All N syncs" control to expand.
+        # "All N syncs" control to expand, and an address with a token in its path, which the
+        # page masks and its Settings tab sends back as stored.
         fresh = seed.make_account(name='Fresh', channel_count=0)
         fresh.status = 'UNSYNCED'
         busy = seed.make_account(name='Busy', channel_count=100)
+        busy.m3u_url = 'http://busy.test/tok3n/get.php'
         now = datetime.utcnow()
         busy.last_sync_at = now - timedelta(hours=1)
         for i in range(HISTORY_SHOWN + 1):
@@ -101,7 +106,8 @@ def _observe():
                     'ordered.html': f'/accounts/{ordered.id}',
                     'preview.json': (f'/api/accounts/{ordered.id}/epg-sources/{second.id}/'
                                      'move-preview?direction=up'),
-                    'settings.json': f'/api/accounts/{ordered.id}/epg-sources/{second.id}'}
+                    'settings.json': f'/api/accounts/{ordered.id}/epg-sources/{second.id}',
+                    'account.json': f'/api/accounts/{ids["busy"]}'}
             for suffix, url in urls.items():
                 resp = client.get(url)
                 if resp.status_code != 200:
@@ -190,44 +196,35 @@ class SyncFinishesTests(_Base, unittest.TestCase):
     """The reported defect itself: "Syncing now" and Cancel sync outlived the sync."""
     SCENARIO = 'finished'
 
-    def test_the_status_bar_follows_the_sync(self):
-        self.assertIn('Syncing now', self.obs['before']['barMsg'])
-        self.assertIn('Synced', self.obs['after']['barMsg'])
-        self.assertIn('120 channels', self.obs['after']['barMsg'])
+    def test_the_header_line_and_the_banner_follow_the_sync(self):
+        self.assertIn('syncing now', self.obs['before']['lede'])
+        self.assertIn('Syncing now', self.obs['before']['syncingBanner'])
+        self.assertIn('synced', self.obs['after']['lede'])
+        self.assertIsNone(self.obs['after']['syncingBanner'])
+        self.assertIn('120', self.obs['after']['channels'])
         self.assertEqual(self.obs['pageFetches'], 1)
 
-    def test_both_bars_offer_sync_again_rather_than_cancel(self):
-        """The inline and sticky bars render the one primary from one macro, so both are
-        in the swapped set or they disagree."""
-        for bar in ('barActs', 'stickyActs'):
-            with self.subTest(bar=bar):
-                self.assertIn('cancel-sync', self.obs['before'][bar])
-                self.assertIn('sync', self.obs['after'][bar])
-                self.assertNotIn('cancel-sync', self.obs['after'][bar])
+    def test_the_header_offers_sync_again_rather_than_cancel(self):
+        self.assertIn('cancel-sync', self.obs['before']['barActs'])
+        self.assertIn('sync', self.obs['after']['barActs'])
+        self.assertNotIn('cancel-sync', self.obs['after']['barActs'])
 
     def test_the_header_badge_and_the_state_follow_too(self):
         self.assertEqual(self.obs['before']['headBadge'], 'Syncing')
         self.assertEqual(self.obs['after']['headBadge'], 'OK')
         self.assertEqual(self.obs['after']['stateStatus'], 'OK')
 
-    def test_the_phone_sheet_reads_the_refreshed_status(self):
+    def test_the_menu_reads_the_refreshed_status(self):
         """Force EPG resync is disabled while syncing. Read from the load-time status, it
         would stay disabled after the sync ended."""
-        self.assertIs(self.obs['sheetForceEpgDisabled'], False)
+        self.assertIs(self.obs['before']['forceEpgDisabled'], True)
+        self.assertIs(self.obs['after']['forceEpgDisabled'], False)
 
     def test_the_history_is_redrawn_by_its_own_renderer_not_swapped(self):
         self.assertTrue(self.obs['histBoxKept'], 'the history region must never be swapped')
         self.assertEqual(self.obs['before']['histBadges'][0], 'Running')
         self.assertEqual(self.obs['after']['histBadges'][0], 'Success')
         self.assertEqual(self.obs['after']['histRows'], 10)
-
-    def test_the_sticky_bar_keeps_its_node_and_the_observer_follows_the_new_inline_bar(self):
-        """The sticky bar carries whether it is showing, so only its contents are swapped.
-        The inline bar IS replaced, and an observer left on the detached one would pin the
-        sticky bar on for good."""
-        self.assertTrue(self.obs['sameStickyBar'])
-        self.assertTrue(self.obs['barReplaced'])
-        self.assertEqual(self.obs['observed'], ['current'])
 
     def test_the_page_takes_the_new_signature_and_then_settles(self):
         self.assertEqual(self.obs['after']['stateSig'], self.obs['navSig'])
@@ -268,11 +265,11 @@ class OpenMenuTests(_Base, unittest.TestCase):
         """Replacing the action bar under its open kebab would close it mid-choice."""
         self.assertTrue(self.obs['menuOpen'])
         self.assertEqual(self.obs['whileOpen']['pageFetches'], 0)
-        self.assertIn('Syncing now', self.obs['whileOpen']['barMsg'])
+        self.assertIn('syncing now', self.obs['whileOpen']['lede'])
 
     def test_the_refresh_lands_once_the_menu_closes(self):
         self.assertEqual(self.obs['afterClose']['pageFetches'], 1)
-        self.assertIn('Synced', self.obs['afterClose']['barMsg'])
+        self.assertIn('synced', self.obs['afterClose']['lede'])
 
 
 class AgedRenderTests(_Base, unittest.TestCase):
@@ -299,14 +296,14 @@ class FailedRefreshTests(_Base, unittest.TestCase):
     def test_a_failed_refresh_leaves_the_page_as_it_was_and_says_so(self):
         failed = self.obs['failed']
         self.assertEqual(failed['pageFetches'], 1)
-        self.assertIn('Syncing now', failed['barMsg'])
+        self.assertIn('syncing now', failed['lede'])
         self.assertEqual(failed['stateSig'], self.obs['syncingSig'],
                          'a 500 page must not be read as if it were the account page')
         self.assertTrue(any('refresh failed' in w for w in failed['warnings']), failed['warnings'])
 
     def test_the_next_poll_retries(self):
         self.assertEqual(self.obs['retried']['pageFetches'], 2)
-        self.assertIn('Synced', self.obs['retried']['barMsg'])
+        self.assertIn('synced', self.obs['retried']['lede'])
 
 
 class ExpandedHistoryTests(_Base, unittest.TestCase):
@@ -341,7 +338,7 @@ class ActionRefreshTests(_Base, unittest.TestCase):
         self.assertEqual(len([p for p in self.obs['posts'] if p.endswith('/sync/cancel')]), 1)
         self.assertEqual(self.obs['navigations'], 0, 'a reload is reported as a navigation')
         self.assertEqual(self.obs['pageFetches'], 1)
-        self.assertIn('Synced', self.obs['barMsg'])
+        self.assertIn('synced', self.obs['lede'])
 
 
 
@@ -443,6 +440,76 @@ class MovePreviewTests(_Base, unittest.TestCase):
         self.assertEqual(len(self.obs['brokenPosts']), 1)
         self.assertEqual(self.obs['brokenPosts'][0]['body'], {'direction': 'up'},
                          'no confirm: the server still asks about an own order it was not shown')
+
+
+class TabTests(_Base, unittest.TestCase):
+    """dev/changelog/2075: five tabs, each its own address; Customize arranges Overview's
+    cards, so it shows there alone, a live refresh of the header included."""
+    SCENARIO = 'tabs'
+
+    def test_a_tab_is_chosen_in_place_and_named_in_the_address(self):
+        self.assertEqual(self.obs['atLoad']['shown'], ['overview'])
+        self.assertEqual(self.obs['history']['shown'], ['history'])
+        self.assertIn('tab=history', self.obs['history']['search'])
+        self.assertEqual(self.obs['overview']['shown'], ['overview'])
+
+    def test_customize_shows_on_overview_alone_even_after_a_refresh(self):
+        self.assertFalse(self.obs['atLoad']['customizeHidden'])
+        self.assertTrue(self.obs['history']['customizeHidden'])
+        self.assertEqual(self.obs['afterSwap']['pageFetches'], 1, 'the header was swapped')
+        self.assertTrue(self.obs['afterSwap']['customizeHidden'])
+        self.assertFalse(self.obs['overview']['customizeHidden'])
+
+    def test_a_big_number_goes_to_its_tab(self):
+        self.assertEqual(self.obs['jumped']['shown'], ['guide'])
+        self.assertIn('tab=guide', self.obs['jumped']['search'])
+
+
+class SettingsTabTests(_Base, unittest.TestCase):
+    """dev/changelog/2075: the Settings tab in place of the edit dialog. One Save for the whole
+    tab; leaving it with a change unsaved asks Save or Don't save, and closing the question
+    stays; an address left masked is sent back as stored, never as its mask."""
+    SCENARIO = 'settings'
+
+    def test_the_tab_draws_its_rows_with_the_address_masked_and_save_off(self):
+        drawn = self.obs['drawn']
+        self.assertEqual(drawn['shown'], ['settings'])
+        for row in ('name', 'color', 'm3u', 'auto', 'conn'):
+            self.assertIn(row, drawn['rows'])
+        self.assertNotIn('base', drawn['rows'], 'an M3U account shows no Xtream fields')
+        self.assertTrue(drawn['saveDisabled'])
+        self.assertNotIn('tok3n', drawn['m3u'])
+        self.assertTrue(drawn['m3uReadOnly'])
+        self.assertFalse(self.obs['edited']['saveDisabled'])
+
+    def test_leaving_with_a_change_asks_and_dont_save_puts_the_tab_back(self):
+        q = self.obs['question']
+        self.assertIsNotNone(q, 'leaving with a change unsaved must ask')
+        self.assertEqual(q['title'], 'Save your changes?')
+        self.assertEqual(q['buttons'], ["Don't save", 'Save'])
+        self.assertEqual(q['shown'], ['settings'], 'the tab stays until the question is answered')
+        d = self.obs['discarded']
+        self.assertEqual(d['shown'], ['history'])
+        self.assertIn('tab=history', d['search'])
+        self.assertEqual(d['posts'], 0)
+        self.assertEqual(d['name'], self.obs['name'])
+
+    def test_closing_the_question_stays_on_the_tab(self):
+        st = self.obs['stayed']
+        self.assertTrue(st['asked'])
+        self.assertFalse(st['open'])
+        self.assertEqual(st['shown'], ['settings'])
+        self.assertIn('tab=settings', st['search'])
+        self.assertEqual(st['posts'], 0)
+
+    def test_save_sends_the_whole_tab_with_the_stored_address(self):
+        saved = [p for p in self.obs['saved'] if p['path'] == f'/api/accounts/{self.obs["id"]}']
+        self.assertEqual(len(saved), 1, self.obs['saved'])
+        body = saved[0]['body']
+        self.assertEqual(body['name'], 'Renamed')
+        self.assertEqual(body['m3u_url'], self.obs['storedM3u'])
+        self.assertIn('tok3n', body['m3u_url'])
+        self.assertEqual(body['password'], '', 'a blank password keeps the stored one')
 
 
 class SourceExpiryDialogTests(_Base, unittest.TestCase):

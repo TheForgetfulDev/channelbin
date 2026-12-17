@@ -1629,9 +1629,9 @@ class SettingsTabAndCustomizeTests(unittest.TestCase):
             self.assertIn(words, fn)
 
     def test_the_other_pages_keep_their_one_layout_and_dialog(self):
-        # A league's page moved onto the per-device layout with its rebuild (dev/changelog/1971).
-        for page in ('static/js/channel-detail.js', 'static/js/account-detail.js',
-                     'static/js/rule-detail.js'):
+        # A league's page moved onto the per-device layout with its rebuild (dev/changelog/1971),
+        # an account's Overview with its own (dev/changelog/2075).
+        for page in ('static/js/channel-detail.js', 'static/js/rule-detail.js'):
             self.assertNotIn('perDevice', _read(page), page)
 
     def test_the_route_stamps_the_view_and_the_phone_layout(self):
