@@ -101,7 +101,7 @@ def providers_section(accounts) -> dict | None:
                     shared[lg.id] = lg
             hosts = hosts_by_account.get(a.id, [])
             rows.append({
-                'id': a.id, 'name': a.name, 'type': a.account_type or 'm3u',
+                'id': a.id, 'name': a.name, 'type': a.account_type or 'm3u', 'color': a.color,
                 'channels': a.channel_count or 0, 'logins': chips,
                 'hosts': len(hosts),
                 'active_host': next((h.host for h in hosts if h.is_active), None),

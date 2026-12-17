@@ -1070,8 +1070,6 @@ html.wide { --page-max: none; }
 .toolbar .search,
 .toolbar .chip { height: var(--ctl-h); padding-top: 0; padding-bottom: 0; }
 .toolbar .chip { display: inline-flex; align-items: center; }
-/* Mobile-only sort chip (DESIGN.md 9.4) - desktop sorts via column headers instead. */
-.sort-chip-wrap { display: none; }
 
 /* ── Popover menu (kebab row actions + toolbar popovers; DESIGN.md 3.6) ── */
 .menu-wrap { position: relative; }
@@ -1345,7 +1343,6 @@ html.wide { --page-max: none; }
    list has its own threshold (the rows have different minimum content widths) and
    .list-scroll is shared markup. The Recordings list was the first of these; it is a
    table now (dev/changelog/1966). */
-.acct-list { container-type: inline-size; container-name: acct-list; }
 .list-head {
   display: grid; grid-template-columns: minmax(240px,2.2fr) 150px 90px 90px 62px 44px;
   gap: var(--cell-gap); padding: 4px 18px 8px; font-size: var(--fs-xs); font-weight: 600;
@@ -2634,7 +2631,6 @@ body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
      is affected, not just one page (dev/changelog/755). */
   .toolbar .search-wrap { flex: 1 1 100%; }
   .toolbar .search-wrap .search { width: 100%; }
-  .sort-chip-wrap { display: inline-flex; }
 
   /* ── The filename designer on a phone (DESIGN.md 15.5 item 3) ──────────
      The bottom sheet is free - .modal-panel above already becomes one. What is
@@ -3510,8 +3506,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 }
 .mtile:has(> .icon-tile) { grid-template-columns: auto minmax(0, 1fr); }
 .mtile > .icon-tile { grid-row: span 3; align-self: start; }
-.mtile[data-href], .mtile[data-scroll] { cursor: pointer; }
-.mtile[data-href]:hover, .mtile[data-scroll]:hover { background: var(--bg2); }
+.mtile[data-href], .mtile[data-scroll], .mtile[data-quick] { cursor: pointer; }
+.mtile[data-href]:hover, .mtile[data-scroll]:hover, .mtile[data-quick]:hover { background: var(--bg2); }
 .mtile.warn { border-color: rgba(var(--warn-rgb), .45); background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg1); }
 .mtile.bad { border-color: rgba(var(--bad-rgb), .45); background: linear-gradient(var(--bad-soft), var(--bad-soft)), var(--bg1); }
 .mtile .m-v {
@@ -3527,7 +3523,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .mtile.bad  .m-v { color: var(--bad); }
 .mtile .m-s {
   order: 3; font-size: var(--fs-sm); color: var(--text-muted); margin-top: 2px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* ── The timeline (16.3) ─────────────────────────────────────────────
@@ -3678,121 +3674,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .tl-wlane { height: 26px; }
 }
 
-/* ══ Accounts list (DESIGN.md §17.1/§17.2/§17.5) ══════════════════════════════
-   templates/accounts.html + static/js/accounts.js.
-
-   Built on the hybrid list's anatomy but under its OWN class names: .list-head /
-   .rows .row above IS that page's six-track grid, and its ≤960px block assigns
-   grid-template-areas to .c-title / .c-actions globally - borrowing the names would
-   silently import both.
-
-   ONE markup, both breakpoints: the seven-track row reflows to §17.5 item 1's card at
-   ≤960px. Per CLAUDE.md's CSS rule the head and each row are SEPARATE grid containers,
-   so the tracks are fixed lengths, fr, and minmax() of those only - a content-sized track
-   (auto, max-content, fit-content) sizes itself per row and slides every header label off
-   its column, and jsdom cannot see it happen.
-
-   The name takes a 3fr SHARE of the slack rather than all of it, so on a wide screen the
-   status sits beside the names instead of a screen-width away, and the four numbers spread
-   out evenly. Each number's minmax floor is its old fixed width, so the narrowest desktop
-   layout - and the container query's threshold below, measured against it - is unchanged. */
-.acct-head, .acct-rows .arow {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) 8.5rem minmax(6.5rem, 1fr) minmax(6rem, 1fr) minmax(7rem, 1fr) minmax(7rem, 1fr) 3rem;
-  gap: 0 var(--cell-gap); align-items: center;
-}
-.acct-head {
-  padding: 0 18px 7px; font-size: var(--fs-xs); font-weight: 600; letter-spacing: .07em;
-  text-transform: uppercase; color: var(--text-faint);
-}
-.acct-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.acct-head .num, .acct-rows .arow .a-num { text-align: right; }
-/* The four numbers are dissolved into the row's own grid at this width, so each one lands
-   in its own header column. The wrapper exists for the phone layout below, where it
-   becomes a real 2x2 grid - see the note there for why it has to be an element. */
-.acct-rows .arow .a-nums { display: contents; }
-.acct-rows { display: flex; flex-direction: column; gap: var(--row-gap); }
-.acct-rows .arow {
-  background: var(--bg1); border: 1px solid var(--border-soft); border-left: none; border-radius: var(--radius);
-  overflow: hidden;
-  padding: var(--row-pad); box-shadow: var(--shadow-row); position: relative; cursor: pointer;
-  /* The left edge means SYNC STATUS AND NOTHING ELSE (§17.2) - not the account color,
-     which is not on the row at all. It is a 3px inset bar (::before below), clipped by
-     this row's own overflow:hidden so the color follows the rounded corner instead of
-     fading out partway around it like a real border-left of mismatched width does
-     (measured, dev/changelog/878); padding-left reserves the bar's width so the tracks
-     do not move between the head and the rows; the bar's width is --edge-w. */
-  padding-left: calc(16px + var(--edge-w));
-}
-.acct-rows .arow::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--edge-w); background: var(--border-soft); }
-/* Must not repaint the left border - that edge carries the status color, and repainting it
-   makes the status vanish on mouseover. */
-.acct-rows .arow:hover {
-  background: var(--bg2); border-top-color: var(--border);
-  border-right-color: var(--border); border-bottom-color: var(--border);
-}
-/* Every status is an explicit class - no fallthrough (§17.2). */
-.arow.st-ok::before   { background: var(--ok); }
-.arow.st-sync::before { background: var(--accent); }
-.arow.st-bad::before  { background: var(--bad); }
-.arow.st-none::before { background: var(--text-faint); }
-.arow .a-title { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; }
-.arow .a-name {
-  font-size: var(--fs-base); font-weight: 600; color: var(--text); min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.arow .a-name:hover { color: var(--accent-text); text-decoration: none; }
-.arow .a-badges { display: flex; align-items: center; gap: 6px; min-width: 0; }
-/* flex-basis 100% puts the meta line under the name+badges line without a wrapper. */
-.arow .a-meta {
-  flex: 0 0 100%; font-size: var(--fs-sm); color: var(--text-muted); display: flex;
-  align-items: center; gap: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* An account becoming a lineup says what it waits for here, whole (app/lineup_conversion.py). */
-.arow .a-meta-wrap { flex-wrap: wrap; white-space: normal; overflow: visible; }
-.arow .a-num {
-  font-size: var(--fs-md); font-family: var(--font-mono); font-variant-numeric: tabular-nums;
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-/* The cell's own label is the card layout's (both blocks below turn it on). Wherever the
-   row is a list row, .acct-head already names the column above it, and the label printed
-   every heading twice (dev/changelog/1272). */
-.arow .a-num .a-k {
-  display: none; font-family: var(--font); font-size: var(--fs-xs); text-transform: uppercase;
-  letter-spacing: .06em; color: var(--text-faint); margin-bottom: 1px; text-align: right;
-}
-/* A qualifier on its own line under the number (the Channels cell's hidden count) rather
-   than a parenthetical beside it, which the column clipped mid-number. A row carrying one
-   top-aligns its numbers, so the four labels stay on one line instead of each cell
-   centering on its own height. */
-.arow .a-num .a-note {
-  display: block; font-family: var(--font); font-size: var(--fs-xs); color: var(--text-faint);
-  margin-top: 1px; overflow: hidden; text-overflow: ellipsis;
-}
-.acct-rows .arow:has(.a-note) .a-num { align-self: start; }
-/* An account's hidden count (macro hidden_channels_link): a link to Hide Channels that keeps
-   the color of the text around it, underlined so it reads as one. */
-.hidden-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
-.hidden-link:hover { color: var(--accent-text); }
-/* The trailing cell keeps its own class even though it holds one button: an unclassed cell
-   takes the default grid order and shifts every header label off its column (§17.6). */
-.arow .a-actions { display: flex; justify-content: flex-end; }
-/* An IPTV subscription ending within the week, or ended (app/account_expiry.py): the
-   card's other three sides and a banner across its top, in the warning color or, once it
-   has ended, the bad one. Never the left edge, which is the sync status's (§17.2), and the
-   hover keeps the color. */
-.acct-rows .arow.arow-expiry-warn, .acct-rows .arow.arow-expiry-warn:hover { border-color: var(--warn); }
-.acct-rows .arow.arow-expiry-bad, .acct-rows .arow.arow-expiry-bad:hover { border-color: var(--bad); }
-.arow .a-expiry {
-  grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px;
-  padding: 6px 10px; border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: 600;
-}
-.arow .a-expiry-warn { background: var(--warn-soft); color: var(--warn-text); }
-.arow .a-expiry-bad { background: var(--bad-soft); color: var(--bad-text); }
-.arow .a-expiry .icon { flex: 0 0 auto; margin-top: 1px; }
-.arow .a-expiry-lines { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-
 /* The last-5-syncs sparkline. Bars are a FIXED HEIGHT PER STATUS, never a scaled duration:
    the question a list row answers is "have the last few syncs been fine", and scaling one
    bar against another invites reading a length that means nothing (§17.6). */
@@ -3802,115 +3683,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .spark i.part { background: var(--warn); height: 64%; }
 .spark i.none { background: var(--bg3); height: 36%; }
 
-@media (max-width: 960px) {
-  /* §17.5 item 1: seven tracks in 347px is under 50px a column and the name alone needs
-     more, so the row becomes a card (§9.4's approved arrangement). The name gets its own
-     full-width line and WRAPS rather than truncating - a provider name is one long
-     hyphenless token as often as not. */
-  .acct-head { display: none; }
-  .acct-rows .arow {
-    /* left pad keeps the status bar's --edge-w reservation (see .acct-rows .arow) */
-    gap: 7px 8px; padding: 11px 12px 11px calc(13px + var(--edge-w));
-    /* max-content is deliberate and is confined to the status badge's own column: the
-       header is hidden at this width, so there is nothing for a content-sized track to
-       slide out of alignment, and it is what lets the status badge sit flush against the
-       type badges on one line rather than half a card away. The four NUMBERS are the thing
-       that must not move per row (§17.5 item 1), and they are protected by their own
-       nested grid below rather than by this track list. */
-    grid-template-columns: max-content 1fr;
-    grid-template-areas:
-      "name   name"
-      "status badges"
-      "meta   meta"
-      "nums   nums";
-  }
-  /* display:contents dissolves the title cell so its three children can be placed
-     independently - the status badge joins the type badges on one line, which is the
-     arrangement the phone round approved. */
-  .arow .a-title { display: contents; }
-  .arow .a-name {
-    grid-area: name; white-space: normal; overflow: visible; text-overflow: clip;
-    overflow-wrap: anywhere; line-height: 1.35;
-    /* clears the absolutely-placed action button, which is out of flow */
-    padding-right: 42px;
-  }
-  /* The banner is a named area on top, clear of the action button, which is out of flow. */
-  .acct-rows .arow.arow-expiry {
-    grid-template-areas:
-      "expiry expiry"
-      "name   name"
-      "status badges"
-      "meta   meta"
-      "nums   nums";
-  }
-  .arow .a-expiry { grid-area: expiry; margin: 0 38px 2px 0; }
-  .arow .a-status { grid-area: status; }
-  .arow .a-badges { grid-area: badges; flex-wrap: wrap; }
-  .arow .a-meta { grid-area: meta; flex: 0 0 auto; flex-wrap: wrap; white-space: normal; }
-  /* Out of flow so the name can span the full width and the numbers below can be two equal
-     halves - a third track for a 30px button would make them unequal. */
-  .arow .a-actions { position: absolute; top: 9px; right: 10px; }
-  /* Fixed halves, not auto: a stats grid whose columns move per row reads as several
-     different layouts down the list (§17.5 item 1). */
-  .acct-rows .arow .a-nums {
-    display: grid; grid-area: nums; grid-template-columns: 1fr 1fr; gap: 8px 12px;
-    margin-top: 2px; padding-top: 9px; border-top: 1px solid var(--border-soft);
-  }
-  .arow .a-num { text-align: left; }
-  .arow .a-num .a-k { display: block; text-align: left; font-size: var(--fs-2xs); }
-  /* Taller than desktop's 14px so it does not read as a hairline beside 16px text. It is
-     not a tap target - nothing inside a row is (§17.5 item 6). */
-  .spark { height: 16px; gap: 3px; }
-  .spark i { width: 5px; }
-}
-/* Same reflow-off-available-space idea as .acct-list above (dev/changelog/561), on
-   .acct-list's own measured minimum (~706px with the default columns). Deliberately
-   duplicates the ≤960px block above rather than replacing it, and every selector
-   here is .acct-list-prefixed: .arow/.a-name/etc. are ALSO Channels (Browse)'s class
-   names (static/css/channel-search.css) - harmless there today only because that
-   page swaps to an entirely different .acard DOM below 960px, so a bare selector
-   never actually matches a live .arow at that width. Scoping removes the need to
-   reason about that coincidence holding forever. */
-@container acct-list (max-width: 715px) {
-  .acct-list .acct-head { display: none; }
-  .acct-list .acct-rows .arow {
-    gap: 7px 8px; padding: 11px 12px 11px calc(13px + var(--edge-w));
-    grid-template-columns: max-content 1fr;
-    grid-template-areas:
-      "name   name"
-      "status badges"
-      "meta   meta"
-      "nums   nums";
-  }
-  .acct-list .arow .a-title { display: contents; }
-  .acct-list .arow .a-name {
-    grid-area: name; white-space: normal; overflow: visible; text-overflow: clip;
-    overflow-wrap: anywhere; line-height: 1.35;
-    padding-right: 42px;
-  }
-  .acct-list .acct-rows .arow.arow-expiry {
-    grid-template-areas:
-      "expiry expiry"
-      "name   name"
-      "status badges"
-      "meta   meta"
-      "nums   nums";
-  }
-  .acct-list .arow .a-expiry { grid-area: expiry; margin: 0 38px 2px 0; }
-  .acct-list .arow .a-status { grid-area: status; }
-  .acct-list .arow .a-badges { grid-area: badges; flex-wrap: wrap; }
-  .acct-list .arow .a-meta { grid-area: meta; flex: 0 0 auto; flex-wrap: wrap; white-space: normal; }
-  .acct-list .arow .a-actions { position: absolute; top: 9px; right: 10px; }
-  .acct-list .acct-rows .arow .a-nums {
-    display: grid; grid-area: nums; grid-template-columns: 1fr 1fr; gap: 8px 12px;
-    margin-top: 2px; padding-top: 9px; border-top: 1px solid var(--border-soft);
-  }
-  .acct-list .arow .a-num { text-align: left; }
-  .acct-list .arow .a-num .a-k { display: block; text-align: left; font-size: var(--fs-2xs); }
-  .acct-list .spark { height: 16px; gap: 3px; }
-  .acct-list .spark i { width: 5px; }
-}
-
 /* ══ Account stats (DESIGN.md §17.7, templates/_account_stats.html) ═══════════
    The list row's second line (what an account is right now), and the stats section under
    the list / the account page's Usage card (what the accounts did over a window). Ported
@@ -3918,53 +3690,19 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    the bands are .stackbar, the tooltip is .dot-tooltip, the chips are .chip - only what
    none of those already do lives here (dev/changelog/1029). */
 
-/* The row's second line. Fixed fr tracks only: every row is its own grid container, so a
-   content-sized track would walk these out of line from row to row (CLAUDE.md list-grid
-   rule). Both span the row's full width under its own cells.
-
-   Home's account rows draw the compact form of the same numbers instead
-   (_account_stats.html::row_compact, dev/changelog/1992). */
-.a-more {
-  grid-column: 1 / -1; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px var(--cell-gap);
-  margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border-soft);
-}
-.a-bands {
-  grid-column: 1 / -1; display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 12px;
-  align-items: start; margin-top: 8px;
-}
-.a-x {
-  font-size: var(--fs-md); font-family: var(--font-mono); font-variant-numeric: tabular-nums;
-  min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.a-more .a-k, .a-bands .a-k {
-  display: block; font-family: var(--font); font-size: var(--fs-xs); text-transform: uppercase;
-  letter-spacing: .06em; color: var(--text-faint); margin-bottom: 1px; cursor: help;
-}
-
 /* The section. One filter row at the top scopes everything under it. */
 /* Accounts page: the Providers section (DESIGN-account-providers.md §6.2,
    dev/changelog/1170). Under the list, before the stats; one .card per provider. */
-.prov { margin-top: 30px; }
-.prov-top { display: flex; align-items: center; gap: 10px 18px; flex-wrap: wrap; margin-bottom: 12px; }
-.prov-top h2 { font-size: var(--fs-xl); font-weight: 700; margin: 0; }
-.prov-top .btn { margin-left: auto; }
-.prov-cards { display: grid; gap: 14px; }
-.prov-acct { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap;
-  padding: 8px 0; border-top: 1px solid var(--border-soft); }
-.prov-acct:first-of-type { border-top: 0; }
-.prov-name { font-weight: 600; }
-.prov-meta { color: var(--text-muted); font-size: var(--fs-md); }
-.prov-logins { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
-.prov-pool { font-size: var(--fs-md); color: var(--text-muted); margin-top: 6px; }
-.prov-add-acct { margin-top: 10px; }
-/* The provider's EPG list (DESIGN-epg-sources.md §15.4, dev/changelog/1721), and its lineups
-   (mockup 101, dev/changelog/2051), each a section of the card under a line. */
-.prov-epg, .prov-lineups { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
-.prov-epg h3, .prov-lineups h3 { font-size: var(--fs-md); font-weight: 700; margin: 0 0 2px; }
+.prov-top { display: flex; align-items: center; gap: 10px 18px; margin-bottom: 14px; }
+.prov-top .card-note { margin: 0; flex: 1; min-width: 0; }
+.prov-card + .prov-card { margin-top: 16px; }
+.prov-logins { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.prov-logins .chip .icon { width: 14px; height: 14px; }
+.prov-card > .prov-pool, .prov-card > .prov-none { padding: 4px 18px 10px; margin: 0; }
 /* A lineup's row is the band row (design/standard.md 4.9). Inside a card's body (a provider's
    card, an account's Lineups card) the body's own padding is its gutter. */
-.prov-lineups .lu-row, .card-body > .lu-row { padding-left: 0; padding-right: 0; }
-.prov-lineups .empty-state { padding: 18px 0; }
+.card-body > .lu-row { padding-left: 0; padding-right: 0; }
+.prov-lineups > .card-note { padding: 8px 18px 2px; margin: 0; }
 .lu-num { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 999px;
   background: var(--bg2); border: 1px solid var(--border); color: var(--text-muted);
   font-size: var(--fs-sm); font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -3974,29 +3712,26 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .lu-ch.lu-off > td:not(.row-menu) { opacity: .55; }
 .lu-addr { display: flex; gap: 8px; align-items: center; }
 .lu-addr .form-control { flex: 1; min-width: 0; }
-.prov-end { margin-left: auto; }
-@media (max-width: 960px) {
-  .prov-logins { margin-left: 0; flex-basis: 100%; }
-}
-.acst { margin-top: 30px; }
-.acst-top { display: flex; align-items: center; gap: 10px 18px; flex-wrap: wrap; }
-.acst-top h2 { font-size: var(--fs-xl); font-weight: 700; margin: 0; }
+/* The Usage tab's section (dev/changelog/2073): its first card sits right under the tabs. */
+.acst > .card:first-child { margin-top: 0; }
 .acst-scope { font-size: var(--fs-md); color: var(--text-muted); line-height: 1.5; margin: 6px 0 0; }
 .acst-body .acst-scope { margin: 0 0 8px; }
 .acst-notice { font-size: var(--fs-sm); margin: 4px 0 0; }
 .acst-cardscope { font-size: var(--fs-sm); color: var(--text-faint); }
 
-/* The window chips: links styled as the shared .chip, one active. At the section's top
-   they sit on a bar, so they take the bar height (DESIGN.md 3.5). */
+/* The window chips: links styled as the shared .chip, one active. */
 .acst-win { display: flex; gap: 6px; flex-wrap: wrap; }
 .acst-win .chip { text-decoration: none; }
-.acst-top .acst-win .chip { height: var(--ctl-h); padding-top: 0; padding-bottom: 0; display: inline-flex; align-items: center; }
 
 /* The table: every column sorts; the totals row is its footing and never moves. */
 .acst-table-card { margin-top: 16px; }
 .acst-acct { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; color: var(--text); }
 .acst-acct:hover { color: var(--accent-text); text-decoration: none; }
 .acst-acct .nm { overflow-wrap: anywhere; }
+/* An account's hidden count (macro hidden_channels_link): a link to Hide Channels that keeps
+   the color of the text around it, underlined so it reads as one. */
+.hidden-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
+.hidden-link:hover { color: var(--accent-text); }
 .tbl tr.acst-total td { font-weight: 600; border-top: 1px solid var(--border); }
 /* Nine sortable columns of short numbers under long names: held to one line, the headers alone
    pushed the table past a 1280px window's card and into a sideways scroll (dev/changelog/1676). */
@@ -4068,17 +3803,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .acst-box-h h2 { font-size: var(--fs-sm); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); margin: 0; }
 
 @media (max-width: 960px) {
-  .a-more { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 2px; }
-  .a-bands { grid-template-columns: minmax(0, 1fr); gap: 4px; margin-top: 4px; }
   .acst-pie svg { width: 88px; height: 88px; }
 }
-/* The same reflow at the list's own container width, where the stylesheet's .acct-list
-   container query above restacks the row too. */
-@container acct-list (max-width: 715px) {
-  .acct-list .acct-rows .arow .a-more { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 2px; }
-  .acct-list .acct-rows .arow .a-bands { grid-template-columns: minmax(0, 1fr); gap: 4px; margin-top: 4px; }
-}
-
 /* ══ Profiles lists (DESIGN.md §3.1/§9.4) ════════════════════════════════════
    templates/profiles.html + templates/health_check_profiles.html, ONE set of classes
    because the two pages are the same list of the same shape (dev/changelog/864).
@@ -5140,6 +4866,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    (design/standard.md 4.11, dev/changelog/1958). */
 .tbl td.row-menu { width: 1%; padding-left: 20px; text-align: right; white-space: nowrap; }
 .pc-only { display: none; }
+/* A plain table's Sort is a phone's alone: a desktop sorts by its headings (4.12). */
+.pc-sortbar { display: none; }
 /* The list row of a list that is not a table (4.9, first built by the Groups list,
    dev/changelog/1967): one grid per row, its tracks fixed lengths and fr so every row's
    columns line up (ui.md, the hybrid list's rule). Its cells are the table row's
@@ -5312,6 +5040,19 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .band-row.h-row > .row-acts { grid-column: 3; }
 .h-acct .row-lead { display: grid; place-items: center; height: 20px; }
 .h-acct .stackbar.sm { width: 90px; }
+/* The Accounts list's row (4.9, mockup 100, dev/changelog/2073): Home's account row with the
+   chips beside the name, channels in your groups on the health line, and the fact column (the
+   last five syncs and how far the guide reaches) where the groups list has its check. */
+.ac-row > .row-lead, .prov-acct-row > .row-lead { display: grid; place-items: center; height: 20px; }
+.ac-row .row-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.ac-row .row-name-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-name-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; font-weight: 400; }
+.ac-row .row-note .stackbar.sm { width: 90px; }
+.ac-row .row-note > span:not(.stackbar) + span::before, .h-acct .row-note > span:not(.stackbar) + span::before { content: "\00B7"; margin-right: 8px; color: var(--text-faint); }
+.ac-row .row-note, .h-acct .row-note { gap: 4px 8px; align-items: center; }
+#acct-live > .ac-note { margin: 0 18px 12px; display: flex; align-items: center; gap: 12px; }
+#acct-live > .ac-note > div { flex: 1; min-width: 0; }
+.band-row.prov-epg-row > .row-lead { display: grid; place-items: center; }
 .band-list > .h-repl { margin: 0 18px 12px; }
 .band + .card-note.side-empty { padding-top: 11px; }
 /* A big number's links (4.6, Home's Needs attention): under the number, each thing it counts
@@ -5324,8 +5065,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 }
 .mtile .m-s a.h-mlink:hover { text-decoration: underline; }
 .side-row .row-sub { white-space: normal; }
-.side-row .row-open { color: inherit; text-decoration: none; }
-.side-row .row-open:hover { text-decoration: underline; }
+.side-row .row-open, .ac-row .row-open { color: inherit; text-decoration: none; }
+.side-row .row-open:hover, .ac-row .row-open:hover { text-decoration: underline; }
 .card > .side-note { padding: 0 18px 10px; }
 .card > .side-empty { padding: 0 18px 14px; }
 /* A small card's row that states a count and opens nothing (Matches by provider): no pointer, no
@@ -5487,6 +5228,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   table.pcard .rl-prog .s.pc-only { display: block; }
   table.pcard .pc-chips .pc-only { display: inline-flex; }
   table.pcard .pc-desk { display: none; }
+  .toolbar.pc-sortbar { display: flex; }
   table.pcard .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   table.pcard .row-sub { white-space: normal; }
   .band { padding: 10px 14px 8px; }
@@ -5518,6 +5260,21 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .act-row .row-name { white-space: normal; overflow-wrap: anywhere; }
   /* A big number's label and line wrap rather than end in "..." two to a row (mockup 88). */
   .mtile .m-k, .mtile .m-s { white-space: normal; overflow-wrap: anywhere; }
+}
+/* Big numbers one across on an upright phone, on every page (design/standard.md 4.6,
+   dev/changelog/2068): each number one short row, its icon, its label over its
+   line, and the number on the right. Named .row-4 so it outweighs the two by two, and after
+   Home's phone rules so its links take the line's place too. */
+@media (max-width: 480px) {
+  .stat-row, .stat-row.row-4 { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .stat-row .mtile {
+    grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "ic k v" "ic s v";
+    align-items: center; column-gap: 12px; padding: 10px 14px;
+  }
+  .stat-row .mtile > .icon-tile, .stat-row .mtile:has(a.h-mlink) > .icon-tile { grid-area: ic; align-self: center; width: 32px; height: 32px; }
+  .stat-row .mtile .m-k { grid-area: k; margin: 0; }
+  .stat-row .mtile .m-s, .stat-row .mtile .m-s:has(> a.h-mlink) { grid-area: s; margin: 0; }
+  .stat-row .mtile .m-v { grid-area: v; font-size: var(--fs-2xl); text-align: right; max-width: 45vw; }
 }
 /* The phone card in a narrow desktop column too: a table carrying .cards-under-900 takes it
    off the room its .table-scroll actually has, as the .tbl-cards tables do (dev/changelog/1345)

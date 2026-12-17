@@ -125,8 +125,9 @@ class StatusEdgeTokenTests(unittest.TestCase):
         # Seven until dev/changelog/1963, when a big number (.mtile) took the redesign's
         # attention tint and border in place of its edge (design/standard.md 4.6); six until
         # dev/changelog/1982 deleted the last phone card that had one (.gm-card); five until
-        # dev/changelog/1992 rebuilt Home on band rows (.dash-rows .drow).
-        self.assertGreaterEqual(len(widths), 4, 'the four status-edge hosts should still be here')
+        # dev/changelog/1992 rebuilt Home on band rows (.dash-rows .drow); four until
+        # dev/changelog/2073 rebuilt the Accounts list on them (.acct-rows .arow).
+        self.assertGreaterEqual(len(widths), 3, 'the three status-edge hosts should still be here')
         self.assertEqual(set(widths), {'var(--edge-w)'}, widths)
 
     def test_no_reservation_hand_sums_the_edge_back_in(self):
@@ -134,7 +135,7 @@ class StatusEdgeTokenTests(unittest.TestCase):
         calc(<room> + var(--edge-w)). A bare left pad on one of these hosts is a copy that
         will stop matching the bar the moment the token moves."""
         text = re.sub(r'/\*.*?\*/', '', _read(STYLE), flags=re.S)
-        hosts = ('.rows .row', '.acct-rows .arow', '.grp-item',
+        hosts = ('.rows .row', '.grp-item',
                  '.live-strip')
         offenders = []
         for m in re.finditer(r'([^{}]+)\{([^{}]*)\}', text):

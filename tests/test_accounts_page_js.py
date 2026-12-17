@@ -140,18 +140,17 @@ class SyncFinishesTests(_Base, unittest.TestCase):
     def test_the_finished_sync_replaces_the_syncing_row(self):
         self.assertEqual(self.obs['pageFetches'], 1)
         self.assertEqual(self.obs['alpha']['status'], 'OK')
-        self.assertIn('st-ok', self.obs['alpha']['cls'])
-        self.assertNotIn('st-sync', self.obs['alpha']['cls'])
+        self.assertEqual(self.obs['alpha']['rowStatus'], 'OK')
 
     def test_the_kebab_offers_sync_again_rather_than_cancel(self):
         self.assertIn('sync', self.obs['alpha']['acts'])
         self.assertNotIn('cancel-sync', self.obs['alpha']['acts'])
 
-    def test_the_header_total_moves_with_the_rows(self):
-        """The header total is the sum of the column beneath it - a swap that refreshed the
-        rows and not the total would make the page disagree with itself."""
-        self.assertIn('150 channels', self.obs['totalBefore'])
-        self.assertIn('170 channels', self.obs['totalAfter'])
+    def test_the_big_numbers_move_with_the_rows(self):
+        """The Channels number is the sum of the rows beneath it - a swap that refreshed the
+        rows and not the number would make the page disagree with itself."""
+        self.assertEqual(self.obs['totalBefore'][:2], ['2', '150'])
+        self.assertEqual(self.obs['totalAfter'][:2], ['2', '170'])
 
     def test_the_region_takes_the_new_signature_and_then_settles(self):
         """The swapped-in region carries the signature it was rendered at, so the very next
@@ -219,11 +218,13 @@ class FailedRefreshTests(_Base, unittest.TestCase):
 class FromEmptyTests(_Base, unittest.TestCase):
     SCENARIO = 'from_empty'
 
-    def test_the_first_accounts_replace_the_empty_state_without_a_reload(self):
+    def test_the_first_accounts_reload_the_page_once(self):
+        """With no accounts the page has no tabs, list bar or Usage, so a swap of the list
+        alone would leave the first rows with no search, sort or tabs (dev/changelog/2073).
+        The page notices on its own poll and reloads, once."""
         self.assertEqual(self.obs['before'], {'rows': 0, 'empty': True})
-        self.assertEqual(self.obs['after']['rows'], 2)
-        self.assertFalse(self.obs['after']['empty'])
-        self.assertIn('2 accounts', self.obs['after']['total'])
+        self.assertEqual(self.obs['pageFetches'], 1)
+        self.assertEqual(self.obs['navigations'], 1)
 
 
 if __name__ == '__main__':
@@ -257,7 +258,8 @@ class TableSortTests(_Base, unittest.TestCase):
     SCENARIO = 'sort'
 
     def test_names_sort_both_ways_and_the_totals_row_stays_last(self):
-        self.assertEqual(self.obs['initial'], ['alpha', 'beta', 'total'])
+        # Most recorded first, as the Usage tab opens (dev/changelog/2073).
+        self.assertEqual(self.obs['initial'], ['beta', 'alpha', 'total'])
         self.assertEqual(self.obs['nameAsc'], ['alpha', 'beta', 'total'])
         self.assertEqual(self.obs['nameDesc'], ['beta', 'alpha', 'total'])
 

@@ -24,6 +24,7 @@ Runs against a throwaway temp SQLite DB - never the live dvr.db.
 """
 import json
 import os
+import re
 import sys
 import unittest
 from datetime import datetime, timedelta
@@ -55,6 +56,12 @@ def _events(recording_id, event_type):
 def _block_deferrals(recording_id):
     return [e for e in _events(recording_id, RECORDING_START_DEFERRED)
             if json.loads(e.extra_data or '{}').get('kind') == 'account_block']
+
+
+def _desktop_chips(html):
+    """The Accounts list's chips beside each name (templates/_account_row.html). A phone draws
+    the same chips again under the row, so a count of the whole page counts each twice."""
+    return ''.join(re.findall(r'class="row-name-chips pc-desk">(.*?)</div>', html, re.S))
 
 
 class _Case(unittest.TestCase):
@@ -192,7 +199,7 @@ class NoEndBlockTests(_Case):
         self.assertIsNone(row.stop_time)
         self.assertIsNone(row.recording_id)
 
-        listing = self.t.client.get('/accounts').get_data(as_text=True)
+        listing = _desktop_chips(self.t.client.get('/accounts').get_data(as_text=True))
         self.assertEqual(listing.count('Blocked until you unblock it'), 1)
         page = self.t.client.get(f'/accounts/{self.tv_id}').get_data(as_text=True)
         self.assertIn('Until you unblock it', page)
@@ -502,7 +509,7 @@ class PageTests(_Case):
     def test_the_accounts_list_badges_only_the_blocked_account(self):
         self._block(self.tv_id)
         html = self.t.client.get('/accounts').get_data(as_text=True)
-        self.assertEqual(html.count('Blocked until'), 1)
+        self.assertEqual(_desktop_chips(html).count('Blocked until'), 1)
         self.assertIn('data-act="block"', html)
 
     def test_the_recording_page_names_the_accounts_it_blocks(self):

@@ -1,4 +1,4 @@
-"""Tier 0 - the Accounts list's Sync All button, driven in a real DOM.
+"""Tier 0 - the Accounts list's Sync all button, driven in a real DOM.
 
 dev/changelog/1443. The button is the sync queue's second way in, after the Readiness check's
 "Sync N accounts now", and shares that button's confirm (static/js/sync-queue.js). Invariants:
@@ -13,7 +13,7 @@ dev/changelog/1443. The button is the sync queue's second way in, after the Read
       offers to stop it, and starts nothing.
   (f) A queue that ends on its own puts the label back and says so once. A stopped one says only
       that it stopped.
-  (g) No accounts, no button; a first account appearing brings it without a reload.
+  (g) No accounts, the button is off; a first account reloads the page, once.
 
 tests/support/accounts_sync_all.mjs drives the shipped scripts against the markup /accounts
 rendered and the status read the app answered at each state; every assertion is here.
@@ -123,7 +123,7 @@ class SyncAllTests(unittest.TestCase):
     def test_cancel_starts_nothing(self):
         result = self._clean('cancelled')
         self.assertEqual(result['posts'], [])
-        self.assertEqual(result['label'], 'Sync All')
+        self.assertEqual(result['label'], 'Sync all')
 
     def test_a_single_account_still_asks_first(self):
         result = self._clean('oneAccount')
@@ -156,21 +156,21 @@ class SyncAllTests(unittest.TestCase):
     def test_stopping_says_it_stopped_and_not_that_it_finished(self):
         result = self._clean('runningStop')
         self.assertEqual([p['path'] for p in result['posts']], ['/api/accounts/sync-queue/stop'])
-        self.assertEqual(result['label'], 'Sync All')
+        self.assertEqual(result['label'], 'Sync all')
         self.assertEqual(result['toasts'], ['Server message.'])
 
     def test_a_queue_ending_on_its_own_says_so_once(self):
         result = self._clean('endedOnItsOwn')
-        self.assertEqual(result['first']['label'], 'Sync All')
+        self.assertEqual(result['first']['label'], 'Sync all')
         self.assertEqual(len(result['first']['toasts']), 1)
         self.assertIn('have finished', result['first']['toasts'][0])
         self.assertEqual(result['pageReads'], 2)
         self.assertEqual(len(result['toasts']), 1)
 
-    def test_no_accounts_no_button_and_a_first_account_brings_it(self):
+    def test_no_accounts_the_button_is_off_and_a_first_account_reloads_once(self):
         result = self._clean('firstAccountAppears')
-        self.assertIsNone(result['before'])
-        self.assertEqual(result['label'], 'Sync All')
+        self.assertEqual(result['before'], {'label': 'Sync all', 'disabled': True})
+        self.assertEqual(result['navigations'], 1)
 
 
 class SyncAllMarkupTests(unittest.TestCase):
@@ -179,12 +179,16 @@ class SyncAllMarkupTests(unittest.TestCase):
         self.t = make_test_app()
         self.addCleanup(self.t.cleanup)
 
-    def test_it_sits_in_the_page_head_beside_add_account_and_loads_its_script(self):
+    def test_it_sits_in_the_page_head_menu_after_add_account_and_loads_its_script(self):
+        """Mockup 100: Add account is the page's one primary; Sync all is in the menu beside
+        it (dev/changelog/2073)."""
         seed.make_account(name='Feed')
         db.session.commit()
         html = self.t.client.get('/accounts').get_data(as_text=True)
         head = html[html.index('class="page-head"'):html.index('data-about-open')]
-        self.assertLess(head.index('Sync All'), head.index('+ Add Account'))
+        menu = head[head.index('<div class="menu'):]
+        self.assertIn('>Sync all<', menu)
+        self.assertLess(head.index('Add account'), head.index('>Sync all<'))
         self.assertIn('data-url="/api/accounts/sync-queue"', head)
         self.assertLess(html.index('js/sync-queue.js'), html.index('js/accounts.js'))
 

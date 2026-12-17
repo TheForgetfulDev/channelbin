@@ -470,30 +470,33 @@ class PageTests(_Fixture):
         self.lid = self.login(self.reader, 'mike', playlist_of=self.src, name='spare-1')
 
     def _row(self, html, name):
+        """One row of the Accounts list (templates/_account_row.html, dev/changelog/2073)."""
         start = html.index(f'data-name="{name}"')
-        row_start = html.rfind('<div class="arow', 0, start)
-        return html[row_start:html.index('data-href', start)], html[start:start + 2000]
+        row_start = html.rfind('<div class="band-row ac-row"', 0, start)
+        end = html.find('<div class="band-row ac-row"', start)
+        return html[row_start:end if end != -1 else html.index('id="acct-no-results"')]
 
-    def test_accounts_list_marks_the_card_and_draws_the_banner(self):
+    def test_accounts_list_says_it_on_the_row_and_draws_the_banner(self):
         html = self.client.get('/accounts').get_data(as_text=True)
-        head, body = self._row(html, 'Gold Mike')
-        self.assertIn('arow-expiry arow-expiry-warn', head)
-        self.assertIn('a-expiry a-expiry-warn', body)
-        self.assertIn('IPTV subscription expires', body)
-        head, body = self._row(html, 'Guide service')
-        self.assertIn('arow-expiry-warn', head)
-        self.assertIn('Login &#34;spare-1&#34;, from Gold Mike, expires', body)
-        head, body = self._row(html, 'Calm one')
-        self.assertNotIn('arow-expiry', head)
-        self.assertNotIn('a-expiry', body.split('</span>\n    <span class="a-status">')[0])
+        row = self._row(html, 'Gold Mike')
+        self.assertIn('data-attn="1"', row)
+        self.assertIn('<span class="text-warning">IPTV subscription expires', row)
+        row = self._row(html, 'Guide service')
+        self.assertIn('data-attn="1"', row)
+        self.assertIn('Login &#34;spare-1&#34;, from Gold Mike, expires', row)
+        row = self._row(html, 'Calm one')
+        self.assertIn('data-attn="0"', row)
+        self.assertNotIn('expires', row)
+        banner = html[html.index('id="acct-banners"'):html.index('id="acct-tabs"')]
+        self.assertIn('Gold Mike</a>: expires', banner)
+        self.assertNotIn('Guide service', banner, 'the banner is for own subscriptions')
 
     def test_an_ended_subscription_is_drawn_bad(self):
         db.session.get(Account, self.src).provider_exp_date = datetime.utcnow() - timedelta(hours=1)
         db.session.commit()
         html = self.client.get('/accounts').get_data(as_text=True)
-        head, body = self._row(html, 'Gold Mike')
-        self.assertIn('arow-expiry-bad', head)
-        self.assertIn('IPTV subscription expired', body)
+        row = self._row(html, 'Gold Mike')
+        self.assertIn('<span class="text-danger">IPTV subscription expired', row)
 
     def test_the_account_page_says_it(self):
         html = self.client.get(f'/accounts/{self.src}').get_data(as_text=True)

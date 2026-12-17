@@ -42,9 +42,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Server-rendered pages: endpoint -> how many .tbl-cards tables it must draw.
 REFLOWING_PAGES = {
     '/tags': 1,
-    # The account stats comparison (dev/changelog/1029); drawn only with two or more
-    # accounts, so the fixture below seeds a second one.
-    '/accounts': 1,
+    # /accounts left in dev/changelog/2073: its comparison table is a phone card
+    # (design/standard.md 4.10, `.pcard`), held by test_accounts_stats_conformance.
     # Add Account's table of what each URL normalization mode does (dev/changelog/1392).
     '/accounts/new': 1,
 }

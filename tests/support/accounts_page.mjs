@@ -27,7 +27,8 @@ const STATES = {};
 for (const s of ['empty', 'syncing', 'done']) {
   STATES[s] = { html: read(`${s}.html`), nav: JSON.parse(read(`${s}.json`)) };
 }
-const JS = ['util.js', 'account-modal.js', 'account-actions.js', 'accounts.js', 'account-stats.js']
+const JS = ['util.js', 'sort-menu.js', 'account-modal.js', 'account-actions.js', 'accounts.js',
+  'account-stats.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
 function boot(start, { serve = start, width = 1280 } = {}) {
@@ -96,7 +97,7 @@ function boot(start, { serve = start, width = 1280 } = {}) {
   JS.forEach((src) => window.eval(src));
 
   const $ = (s) => document.querySelector(s);
-  const row = (name) => $(`.acct-rows .arow[data-name="${name}"]`);
+  const row = (name) => $(`#acct-live .ac-row[data-name="${name}"]`);
   const c = {
     window, document, server, sent, posts, errors, navigations, warnings, $, row,
     // base.html's poll is a fetch -> json -> hook chain, and the hook's swap is another
@@ -110,15 +111,17 @@ function boot(start, { serve = start, width = 1280 } = {}) {
       const r = row(name);
       if (!r) return null;
       return {
-        cls: r.className.trim().split(/\s+/),
-        // Upper-cased here because CSS does it on screen: the badge text is "Syncing".
-        status: r.querySelector('.a-status').textContent.trim().toUpperCase(),
+        rowStatus: r.dataset.status,
+        // Upper-cased so it reads as the stored status: the badge text is "Syncing".
+        status: r.querySelector('.row-acts .badge').textContent.trim().toUpperCase(),
         acts: Array.from(r.querySelectorAll('[data-act]')).map((b) => b.dataset.act),
       };
     },
     liveSig: () => ($('#acct-live') || { dataset: {} }).dataset.syncSig,
-    total: () => ($('#acct-total') || { textContent: '' }).textContent.replace(/\s+/g, ' ').trim(),
-    rowCount: () => document.querySelectorAll('.acct-rows .arow').length,
+    // The big numbers over the list: [accounts, channels, needs attention, programs].
+    total: () => Array.from(document.querySelectorAll('#acct-stats-row .m-v'))
+      .map((el) => el.textContent.trim()),
+    rowCount: () => document.querySelectorAll('#acct-live .ac-row').length,
   };
   return c;
 }
@@ -177,10 +180,10 @@ await record('finished', async (start) => {
   // Handlers are delegated, so the rows that arrived with the swap still navigate - and
   // the row's dead zones still do not.
   const alpha = c.row('Alpha');
-  c.click(alpha.querySelector('.a-status'));
+  c.click(alpha.querySelector('.row-acts .badge'));
   after.navAfterRowClick = c.navigations.length;
   c.click(alpha.querySelector('.spark i[data-tip]'));
-  c.click(alpha.querySelector('.a-actions [data-menu]'));
+  c.click(alpha.querySelector('.row-acts [data-menu]'));
   after.navAfterDeadZoneClicks = c.navigations.length;
   after.menuOpensOnSwappedRow = alpha.querySelector('.menu').classList.contains('open');
   return after;
@@ -190,7 +193,7 @@ await record('finished', async (start) => {
 await record('menu_open', async (start) => {
   const c = start('syncing');
   await c.settle();
-  c.click(c.row('Alpha').querySelector('.a-actions [data-menu]'));
+  c.click(c.row('Alpha').querySelector('.row-acts [data-menu]'));
   const menuOpen = c.row('Alpha').querySelector('.menu').classList.contains('open');
   c.server.state = 'done';
   await c.poll();
@@ -248,12 +251,15 @@ await record('from_empty', async (start) => {
   // Opened on the empty state; the server has since gained two accounts, and base.html's
   // own first poll is the one that notices.
   const c = start('empty', { serve: 'syncing' });
-  const before = { rows: c.rowCount(), empty: Boolean(c.$('.empty-state')) };
+  const before = { rows: c.rowCount(), empty: Boolean(c.$('#acct-live .empty-state')) };
   await c.settle();
   return {
     errors: c.errors,
     before,
-    after: { rows: c.rowCount(), empty: Boolean(c.$('.empty-state')), total: c.total() },
+    pageFetches: c.pageFetches(),
+    // The whole page changes shape (tabs, the list bar, Usage), so it reloads once: jsdom
+    // reports that as one navigation.
+    navigations: c.navigations.length,
   };
 });
 
@@ -300,11 +306,11 @@ await record('sort', async (start) => {
   c.click(th('capture'));
   const captureDesc = order();
   const ariaCapture = th('capture').getAttribute('aria-sort');
-  c.click(c.$('#acst-sort-chip + .menu [data-sort="rate"]'));
+  c.click(c.$('#acst-sort-menu [data-sort-key="rate"]'));
   const rateDesc = order();
   return {
     errors: c.errors, initial, nameAsc, nameDesc, captureDesc, ariaCapture, rateDesc,
-    chipLabel: c.$('#acst-sort-chip').textContent.replace(/\s+/g, ' ').trim(),
+    chipLabel: c.$('#acst-sort-btn').textContent.replace(/\s+/g, ' ').trim(),
   };
 });
 

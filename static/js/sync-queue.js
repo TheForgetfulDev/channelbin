@@ -1,5 +1,5 @@
 /* Starting the sync queue (app/sync_queue.py), for every button that syncs several accounts:
-   the Readiness check's "Sync N accounts now" and the Accounts list's Sync All.
+   the Readiness check's "Sync N accounts now" and the Accounts list's Sync all.
 
    The server takes the whole list in one request and works through it, so the page can be left.
    One request per account cannot work: a sync refuses to overlap another, so the first account

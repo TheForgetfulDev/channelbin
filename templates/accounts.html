@@ -1,247 +1,177 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_about %}
+{% from "_macros.html" import page_about, icon_tile %}
 {% import '_macros.html' as m %}
 {% import '_account_stats.html' as st %}
 {% import '_account_providers.html' as pv %}
+{% import '_account_row.html' as ar %}
 {% block title %}Accounts - ChannelBin{% endblock %}
 
-{#  The Accounts list (standard: DESIGN.md §17.1/§17.2/§17.5).
-
-    "Mostly just a list of accounts." Everything a row used to carry and cannot now has
-    somewhere else to live: the seven loose buttons are a kebab, the red error line and the
-    inline Recent-syncs table are sections on the account page (part 1, dev/changelog/455),
-    and account_logs.html is gone. What is left is which account this is, whether it is
-    healthy, how big it is, and - on its second line - what it is right now. How the
-    accounts were USED over a window is the stats section under the list (§17.7).
-
-    Rows are server-rendered here and driven by static/js/accounts.js, the same split
-    tags.html uses. Three things about the row are load-bearing:
-
-    1. **The left edge means sync status and NOTHING else** (§17.2) - not the account color,
-       which is not on the row at all. It is the card's own border-left so the color wraps
-       the rounded corners, and :hover must never repaint it.
-    2. **Badges stay tip=false; the sparkline carries the row's one tooltip.** The row is the
-       tap/click target, so a badge's full 40px can't also be a tooltip trigger without the two
-       fighting over the same touch. The sparkline's `<i>` bars are ~5px and paired with
-       `[data-tip]`, which `accounts.js`'s `NO_NAV` excludes from row navigation the same way
-       `index.html`'s recordings list does (§17.5 item 6, corrected 2026-08-13) - hover/tap the
-       bar for detail, click/tap anywhere else in the row still opens the account.
-    3. **The badges come from _macros.html**, shared with the account page, so the two
-       surfaces cannot end up saying different things about the same status. #}
-
-{# The row's edge is `m.account_edge_class` (_macros.html). #}
-
-{# The last five syncs, oldest to newest so it reads left to right like time. Two rules:
-
-   1. Bars are a FIXED height per status, never a scaled duration (§17.6). The question a
-      row answers is "have the last few syncs been fine", and a scaled bar invites reading
-      a length that means nothing.
-   2. ALWAYS five bars. A shorter history pads on the left - the old end - with the
-      "nothing" bar rather than drawing a shorter line. Two sparklines of different lengths
-      side by side read as a measurement of something, and length is not a measurement of
-      anything here. #}
-{# One bar's detail, in the same counts/wording shape account_detail.html's activity feed
-   uses for the same statuses (so the two surfaces never say different things about one
-   sync's numbers) - without its <a> links, since a tooltip is plain text, and deliberately
-   WITHOUT the provider's raw error text. §17.1/17.6: why a sync failed stays reachable only
-   on the account page this row opens - the list row's job is "which account, healthy or
-   not, how big", never the provider's own error string. #}
-{% macro skipped_text(log) -%}
-{%- if log.skipped_malformed_urls %}, {{ '{:,}'.format(log.skipped_malformed_urls) }} skipped as malformed URLs{% endif -%}
-{%- if log.skipped_duplicate_stream_ids %}, {{ '{:,}'.format(log.skipped_duplicate_stream_ids) }} skipped as duplicate stream IDs{% endif -%}
-{%- endmacro %}
-
-{# The account page lists these by name; a tooltip carries the counts only. #}
-{% macro category_text(log) -%}
-{%- set cats = log.category_changes() -%}
-{%- if cats and cats.added %}, {{ '{:,}'.format(cats.added | length) }} new categor{{ 'ies' if cats.added | length != 1 else 'y' }}{% endif -%}
-{%- if cats and cats.removed %}, {{ '{:,}'.format(cats.removed | length) }} categor{{ 'ies' if cats.removed | length != 1 else 'y' }} gone{% endif -%}
-{%- endmacro %}
-
-{% macro sync_detail(log) -%}
-{%- if not log.status -%}Sync started.
-{%- elif log.status == SYNC_LOG.SUCCESS -%}
-Sync finished: {{ '{:,}'.format(log.channels_synced or 0) }} channels{% if log.channels_added is not none and log.channels_removed is not none %} ({{ '{:,}'.format(log.channels_added) }} added, {{ '{:,}'.format(log.channels_removed) }} removed){% endif %}{{ skipped_text(log) }}{{ category_text(log) }}, {{ '{:,}'.format(log.epg_entries_synced or 0) }} program entries{% if log.completed_at and log.started_at %} in {{ (log.completed_at - log.started_at).total_seconds() | duration }}{% endif %}.
-{%- elif log.status == SYNC_LOG.PARTIAL -%}
-Sync finished with gaps: {{ '{:,}'.format(log.channels_synced or 0) }} channels{% if log.channels_added is not none and log.channels_removed is not none %} ({{ '{:,}'.format(log.channels_added) }} added, {{ '{:,}'.format(log.channels_removed) }} removed){% endif %}{{ skipped_text(log) }}{{ category_text(log) }}, {{ '{:,}'.format(log.epg_entries_synced or 0) }} program entries. See the account page for why.
-{%- elif log.status == SYNC_LOG.ERROR -%}
-Sync failed. See the account page for why.
-{%- elif log.status == SYNC_LOG.CANCELLED -%}
-Sync cancelled before it finished.
-{%- else -%}
-{{ log.status }}
-{%- endif -%}
-{%- endmacro %}
-
-{% macro sparkline(logs) -%}
-{% set spark_class = {SYNC_LOG.SUCCESS: '', SYNC_LOG.ERROR: 'err', SYNC_LOG.PARTIAL: 'part', SYNC_LOG.CANCELLED: 'none'} -%}
-{% set recent = (logs | list)[:5] | reverse | list -%}
-<span class="spark" aria-hidden="true">
-{%- for _ in range(5 - recent | length) %}<i class="none"></i>{% endfor -%}
-{%- for log in recent %}<i class="{{ spark_class.get(log.status, 'none') }} tip-plain" data-tip="{{ log.started_at | local_time }}&#10;{{ sync_detail(log) }}"></i>{% endfor -%}
-</span>
-{%- endmacro %}
+{#  The Accounts list (design/standard.md, mockup 100, dev/changelog/2073): three tabs,
+    Accounts, Providers and Usage, each a panel of this one render that static/js/accounts.js
+    switches in place (?tab=). The Accounts tab is one card, a band a provider, a row an
+    account (templates/_account_row.html, the row Home draws too). Rows are server-rendered
+    and kept current by swapping in a fresh render, never by patching rows from JSON, so the
+    template is the only thing that knows how a row looks. #}
 
 {% block content %}
-{% set head_extra %}<span class="sub" id="acct-total">{{ accounts | length }} account{{ 's' if accounts | length != 1 else '' }}{% if total_channels %} &middot; {{ '{:,}'.format(total_channels) }} channels{% if total_hidden_channels %} ({{ '{:,}'.format(total_hidden_channels) }} hidden){% endif %}{% endif %}</span>{% endset %}
-{% call m.page_head('Accounts', extra=head_extra) %}
-    {# A live region (accounts.js), so a first account brings the button with it and the label
-       follows a running queue. It is always a button: while a queue runs, the click is where
-       to see it and stop it. #}
-    <span id="acct-sync-all">
-      {% if accounts %}
-      <button type="button" class="btn" data-sync-all data-url="{{ url_for('accounts.sync_queue_api') }}"{% if sync_queue %} data-queue-running{% endif %}>
-        {%- if sync_queue %}Syncing: {{ sync_queue.done }} of {{ sync_queue.total }} done{% else %}Sync All{% endif -%}
+{% set _ = row.update({'bands': health_bands}) %}
+{% call m.page_head('Accounts', lede='Your IPTV providers: what each brings in, and how each is doing.') %}
+  <a href="{{ url_for('accounts.new_account') }}" class="btn btn-primary">{{ icon('add') }}Add account</a>
+  <span class="menu-wrap">
+    <button type="button" class="btn btn-icon" data-menu aria-label="More for accounts">{{ icon('more') }}</button>
+    <div class="menu pop-left">
+      {# Live regions (accounts.js): the label follows a running queue and the one host-check
+         line. Sync all is always a button: while a queue runs, the click is where to see it
+         and stop it. #}
+      <button type="button" class="menu-item" id="acct-sync-all" data-sync-all data-url="{{ url_for('accounts.sync_queue_api') }}"{% if sync_queue %} data-queue-running{% endif %}{% if not accounts %} disabled{% endif %}>
+        {%- if sync_queue %}Syncing: {{ sync_queue.done }} of {{ sync_queue.total }} done{% else %}Sync all{% endif -%}
       </button>
-      {% endif %}
-    </span>
-    {# A live region too: the label follows the one host-check line (app/host_checks.py). #}
-    <span id="acct-host-check">
-      {% set host_total = host_summaries.values() | sum(attribute='hosts') %}
-      {% if host_total %}
-      <button type="button" class="btn" data-hosts-check-all{% if host_progress %} disabled{% endif %}
+      {% set host_total = row.hosts.values() | sum(attribute='hosts') %}
+      <button type="button" class="menu-item" id="acct-host-check" data-hosts-check-all{% if host_progress or not host_total %} disabled{% endif %}
               data-tip="Check all hosts.&#10;Tests every host on every account, one at a time about {{ host_spacing }} seconds apart. A host listed on two accounts is checked once. No login is sent and no stream is opened.">{{ 'Checking hosts...' if host_progress else 'Check all hosts' }}</button>
-      {% endif %}
-    </span>
-    <a href="{{ url_for('accounts.new_account') }}" class="btn btn-primary">+ Add Account</a>
+    </div>
+  </span>
   {% call page_about('Accounts') %}
     An account is one IPTV provider connection. ChannelBin syncs its channel list and guide data
     on a schedule, and every channel, recording and guide row in the app traces back to one.
+    Accounts that reach the same backend go on a provider, so they share their logins and their
+    guides.
   {% endcall %}
 {% endcall %}
 
-{# The live region. accounts.js swaps it, and #acct-total above, for a fresh render once
-   /api/nav-status's account_sync signature stops matching the one these rows were read at,
-   or the render is a minute old (dev/changelog/921). It wraps the empty state too, so a
-   first account appearing - or the last one going - needs no reload. #}
-<div id="acct-live" data-sync-sig="{{ sync_sig }}">
-{% if not accounts %}
-<div class="empty-state">
-  <p><strong>No accounts yet</strong></p>
-  <p class="page-intro">
-    Add one to start browsing channels and importing guide data.
-  </p>
-  <a href="{{ url_for('accounts.new_account') }}" class="btn btn-primary">+ Add Account</a>
+{# An IPTV subscription ending this week, over the whole page (mockup 100); each row carries
+   its chip too. A live region, so a renewal at the next sync takes it away. #}
+<div id="acct-banners">
+{%- set ending = [] %}
+{%- for a in accounts %}{% for n in row.expiry.get(a.id, []) if n.kind == 'own' %}{% set _ = ending.append((a, n)) %}{% endfor %}{% endfor %}
+{%- if ending %}
+<div class="notice {{ 'notice-error' if ending | selectattr('1.tone', 'equalto', 'bad') | list else 'notice-warn' }}">
+  {{ icon('warning') }}<div><strong>{{ ending | length }} IPTV subscription{{ 's' if ending | length != 1 }} {{ 'end' if ending | length != 1 else 'ends' }} this week or already ended.</strong>
+  {% for a, n in ending %}<a href="{{ url_for('accounts.account_detail', account_id=a.id) }}">{{ a.name }}</a>: {{ n.rest }}{{ '; ' if not loop.last else '.' }}{% endfor %} A renewal shows at the next sync.</div>
 </div>
-{% else %}
-{% if host_progress %}
-<div class="notice notice-info" data-host-progress>
-  <strong>{{ host_progress.title }}</strong><br>
-  {{ host_progress.body }}
-  <div class="acct-block-line"><button type="button" class="btn btn-sm" data-hosts-check-stop>Stop checking</button></div>
+{%- endif %}
 </div>
-{% endif %}
 
-{# Sidebar-width overflow (dev/docs/BUGS.md): same fixed-track grid shape as the
-   Recordings list, same .list-scroll fix - header and rows scroll together. #}
-<div class="list-scroll acct-list">
-<div class="acct-head">
-  <span>Account</span>
-  <span>Status</span>
-  <span class="num">Channels</span>
-  <span class="num">In guide</span>
-  {# "EPG" beside a number did not say what it counted (dev/changelog/1272). #}
-  <span class="num tip-plain" data-tip="Programs.&#10;Every listing of the channels this account carries: one per showing, every day the guide covers, the ones that already aired included. A channel's guide is shared by every account that carries it, so a channel on two accounts counts for both. Search Programs counts only the showings still to come.">Programs</span>
-  <span class="num">Next sync</span>
-  <span></span>
+<nav class="tabs" id="acct-tabs" role="tablist">
+  <button type="button" class="tab{{ ' active' if tab == 'list' }}" data-tab="list" role="tab">Accounts <span class="count">{{ accounts | length }}</span></button>
+  {%- if providers %}
+  <button type="button" class="tab{{ ' active' if tab == 'providers' }}" data-tab="providers" role="tab">Providers <span class="count">{{ providers.providers | length }}</span></button>
+  {%- endif %}
+  {%- if accounts %}
+  <button type="button" class="tab{{ ' active' if tab == 'usage' }}" data-tab="usage" role="tab">Usage</button>
+  {%- endif %}
+</nav>
+
+<div data-tab-panel="list"{{ ' hidden' if tab != 'list' }}>
+{# The big numbers: a live region beside the list, so a sync that finishes moves both. #}
+<div id="acct-stats-row">
+{%- if accounts %}
+{%- set att = attention %}
+<div class="stat-row row-4">
+  <div class="mtile">{{ icon_tile('nav-accounts', 'amber') }}<div class="m-k">Accounts</div><div class="m-v">{{ accounts | length }}</div><div class="m-s">{% if syncs_failed %}{{ syncs_failed }} sync{{ 's' if syncs_failed != 1 }} failing{% else %}Every last sync worked{% endif %}</div></div>
+  <div class="mtile">{{ icon_tile('channel', 'blue') }}<div class="m-k">Channels</div><div class="m-v">{{ '{:,}'.format(total_channels) }}</div><div class="m-s">{% if total_hidden_channels %}{{ m.hidden_channels_link(total_hidden_channels) }} by your hide rules{% else %}None hidden{% endif %}</div></div>
+  <div class="mtile{{ ' warn' if att.total }}"{% if att.total %} data-quick="attn" role="button" tabindex="0" aria-label="Needs attention: show the accounts these are about"{% endif %}>{{ icon_tile('warning', 'rose') }}<div class="m-k">Needs attention</div><div class="m-v">{{ att.total if att.total else 'All clear' }}</div>
+    <div class="m-s">{% set parts = [] %}
+      {%- if att.ending %}{% set _ = parts.append(att.ending ~ ' IPTV subscription' ~ ('s' if att.ending != 1 else '') ~ ' ending') %}{% endif %}
+      {%- if att.refused %}{% set _ = parts.append(att.refused ~ ' guide' ~ ('s' if att.refused != 1 else '') ~ ' refused') %}{% endif %}
+      {%- if att.failed_guides %}{% set _ = parts.append(att.failed_guides ~ ' guide' ~ ('s' if att.failed_guides != 1 else '') ~ ' not fetched') %}{% endif %}
+      {%- if syncs_failed %}{% set _ = parts.append(syncs_failed ~ ' sync' ~ ('s' if syncs_failed != 1 else '') ~ ' failed') %}{% endif %}
+      {{- parts | join(' · ') if parts else 'Every account is fine' }}</div></div>
+  <div class="mtile tip-plain" data-tip="Programs.&#10;Every listing of the channels your accounts carry: one per showing, every day the guide covers, the ones that already aired included. A channel's guide is shared by every account that carries it, so a channel on two accounts counts for both.">{{ icon_tile('nav-guide', 'violet') }}<div class="m-k">Programs</div><div class="m-v">{{ '{:,}'.format(programs) }}</div><div class="m-s">guide for {{ '{:,}'.format(guide_channels) }} channel{{ 's' if guide_channels != 1 }} in the TV Guide</div></div>
 </div>
-<div class="acct-rows">
-  {% for account in accounts %}
-  {% set acct_type = account.account_type or 'm3u' %}
-  {% set syncing = account.status == ACCOUNT_STATUS.SYNCING %}
-  {# An IPTV subscription ending within the week, the account's own or a login's
-     (app/account_expiry.py): the other three sides of the card and a banner across its top.
-     The left edge stays the sync status's. #}
-  {% set ex = expiry.get(account.id) %}
-  {% set ex_tone = 'bad' if ex and ex | selectattr('tone', 'equalto', 'bad') | list else 'warn' %}
-  <div class="arow {{ m.account_edge_class(account.status) }}{% if ex %} arow-expiry {{ 'arow-expiry-bad' if ex_tone == 'bad' else 'arow-expiry-warn' }}{% endif %}"
-       data-id="{{ account.id }}"
-       data-name="{{ account.name }}"
-       data-channels="{{ account.channel_count or 0 }}"
-       data-epg="{{ account.epg_entry_count or 0 }}"
-       data-sync-prompt="{{ sync_prompts[account.id] | tojson | forceescape }}"
-       data-limit="{{ conn_limits.get(account.id, 1) }}"
-       data-href="{{ url_for('accounts.account_detail', account_id=account.id) }}">
-    {% if ex %}
-    <span class="a-expiry {{ 'a-expiry-bad' if ex_tone == 'bad' else 'a-expiry-warn' }}">{{ icon('warning') }}<span class="a-expiry-lines">{% for n in ex %}<span>{{ n.line }}</span>{% endfor %}</span></span>
-    {% endif %}
-    <span class="a-title">
-      <a class="a-name" href="{{ url_for('accounts.account_detail', account_id=account.id) }}">{{ account.name }}</a>
-      <span class="a-badges">{{ m.account_type_badge(acct_type, tip=false) }}{{ m.account_extra_badges(account, tip=false) }}{% if becoming_lineup.get(account.id) %}<span class="badge b-running">Becoming a lineup</span>{% endif %}{{ m.account_block_badge(blocks.get(account.id, []), tip=false) }}{% set po = playlist_off.get(account.id) %}{% if po %}{{ m.account_playlist_badge(po.host, po.login, tip=false) }}{% endif %}{% set hs = host_summaries.get(account.id) %}{% if hs and hs.active_not_answering %}<span class="badge b-warn">Active host not answering</span>{% endif %}{% if login_hosts_not_answering.get(account.id) %}<span class="badge b-warn">Login host not answering</span>{% endif %}</span>
-      <span class="a-meta{% if becoming_lineup.get(account.id) %} a-meta-wrap{% endif %}">
-        {% if account.last_sync_at %}Synced {{ account.last_sync_at | time_ago }}{% else %}Never synced{% endif %}{% if hs and hs.tested %} &middot; hosts: {{ hs.answering }} of {{ hs.tested }} answer{{ 's' if hs.answering == 1 }}{% endif %}
-        {{ sparkline(logs_by_account.get(account.id, [])) }}
-        {% if becoming_lineup.get(account.id) %}<span data-becoming-lineup>{{ becoming_lineup[account.id] }}</span>{% endif %}
-      </span>
+{%- endif %}
+</div>
+
+<section class="card band-list" id="ac-list">
+  <div class="card-head"><h2>{{ icon_tile('nav-accounts', 'amber') }}Accounts{% if accounts %} <span class="cnt" id="acct-count">{{ accounts | length }}</span>{% endif %}</h2></div>
+  {%- if accounts %}
+  <div class="toolbar list-bar">
+    <span class="search-wrap" id="acct-search-wrap">
+      <input class="search" id="acct-search" placeholder="Find an account" aria-label="Find an account by name">
+      <button class="search-clear" id="acct-search-clear" type="button" aria-label="Clear search">{{ icon('close') }}</button>
     </span>
-    <span class="a-status">{{ m.account_status_badge(account.status, tip=false) }}</span>
-    {# One wrapper, dissolved with display:contents on desktop so each number lands in its
-       own header column, and a real 2x2 grid of fixed halves on a phone (§17.5 item 1). #}
-    <span class="a-nums">
-      <span class="a-num"><span class="a-k">Channels</span>{{ '{:,}'.format(account.channel_count or 0) }}{% if account.hidden_channel_count %}<span class="a-note">{{ m.hidden_channels_link(account.hidden_channel_count) }}</span>{% endif %}</span>
-      <span class="a-num"><span class="a-k">In guide</span>{{ '{:,}'.format(guide_counts.get(account.id, 0)) }}</span>
-      {# The one date the column has room for; the whole span is in the tooltip
-         (dev/changelog/1714). #}
-      {% set gr = guide_reach.get(account.id) %}
-      <span class="a-num"><span class="a-k">Programs</span>{{ '{:,}'.format(account.epg_entry_count or 0) }}{% if gr %}<span class="a-note tip-plain" data-tip="Guide reaches.&#10;{% if gr.most.ran_out %}The guide most of this account's channels read ran out {{ gr.most.inline }}.{% else %}Most of this account's channels have listings through {{ gr.most.inline }}.{% endif %}{% if gr.span.text != gr.most.text %} Its channels take their guide from sources that run out on different days: {{ gr.span.inline }}. The account's EPG sources card has each one.{% endif %}">{{ 'ran out' if gr.date.ran_out else 'to' }} {{ gr.date.inline }}</span>{% endif %}</span>
-      <span class="a-num"><span class="a-k">Next sync</span>{{ m.account_next_sync(account, next_sync[account.id]) }}</span>
-    </span>
-    {# The trailing cell keeps its own class even though it holds one button, or it takes
-       the default grid order and shifts every header label off its column (§17.6). #}
-    <span class="a-actions">
-      <span class="menu-wrap">
-        <button class="btn btn-sm btn-icon" data-menu data-sheet
-                aria-label="Actions for {{ account.name }}">{{ icon('more') }}</button>
-        {# The desktop kebab's list IS the phone sheet's list: accounts.js builds the sheet
-           by reading these items, so the two surfaces cannot offer different actions or a
-           different order (§17.5 item 2). Destructive last and red. #}
-        <div class="menu pop-left">
-          {% if syncing %}
-          <button class="menu-item danger" data-act="cancel-sync">Cancel sync</button>
-          {% else %}
-          <button class="menu-item" data-act="sync">Sync now</button>
-          {% endif %}
-          <button class="menu-item" data-act="force-epg"{% if syncing %} disabled{% endif %}>Force EPG resync</button>
-          <div class="sep"></div>
-          <button class="menu-item" data-act="block">Block account use&hellip;</button>
-          {% if hs and hs.hosts %}<button class="menu-item" data-act="hosts-check">Check hosts</button>{% endif %}
-          <button class="menu-item" data-act="settings">Edit settings</button>
-          <a class="menu-item" href="{{ url_for('channels.channel_browser', **{'f.acct': account.id}) }}">Browse channels</a>
-          <div class="sep"></div>
-          {# The example account's way out is the examples' own delete, which also takes the
-             example group a bare account delete would leave empty (dev/changelog/1288). #}
-          {% if account.is_example %}
-          <button class="menu-item danger" data-act="examples-remove">Delete the examples</button>
-          {% else %}
-          <button class="menu-item danger" data-act="delete">Delete account</button>
-          {% endif %}
-        </div>
-      </span>
-    </span>
-    {# What the account is right now, under the row's own numbers (§17.7). Inside
-       #acct-live, so the minute/sync-signature swap redraws it with the rest of the row. #}
-    {{ st.row_more(stats.current[account.id], stats, health_bands) }}
+    {# A live region: the counts follow the rows. #}
+    <div class="chips" id="acct-quick">
+      {%- set attn_n = row.attention | length %}
+      {%- set off_n = accounts | rejectattr('sync_enabled') | list | length %}
+      {%- for key, label, n in (('all', 'All', accounts | length), ('attn', 'Needs attention', attn_n), ('syncoff', 'Auto-sync off', off_n)) %}
+      <button type="button" class="chip{% if key == 'all' %} active{% endif %}" data-quick="{{ key }}" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">{{ label }} <span class="chip-n">{{ n }}</span></button>
+      {%- endfor %}
+    </div>
+    <div class="list-bar-r">
+      <div class="menu-wrap">
+        <button type="button" class="btn btn-sm sort-btn" id="acct-sort-btn" data-menu>Sort</button>
+        <div class="menu" id="acct-sort-menu"></div>
+      </div>
+    </div>
   </div>
-  {% endfor %}
-</div>
-</div>
-{% endif %}
+  {%- endif %}
+
+  {# The live region. accounts.js swaps it for a fresh render once /api/nav-status's
+     account_sync signature stops matching the one these rows were read at, or the render is a
+     minute old (dev/changelog/921). It wraps the empty state too. #}
+  <div id="acct-live" data-sync-sig="{{ sync_sig }}">
+  {%- if not accounts %}
+  <div class="empty-state">
+    {{ icon_tile('nav-accounts', 'amber') }}
+    <b>No accounts yet</b>
+    <span>Add one to start browsing channels and importing guide data.</span>
+    <a href="{{ url_for('accounts.new_account') }}" class="btn btn-primary">{{ icon('add') }}Add account</a>
+  </div>
+  {%- else %}
+  {%- if host_progress %}
+  <div class="notice notice-info ac-note" data-host-progress>
+    <div><strong>{{ host_progress.title }}</strong><br>{{ host_progress.body }}</div>
+    <button type="button" class="btn btn-sm" data-hosts-check-stop>Stop checking</button>
+  </div>
+  {%- endif %}
+  {# A band a provider, then the accounts on none (standard 3.3: a list of rows with no
+     column headings keeps its bands). With no provider at all there is nothing to band by. #}
+  {%- set on_none = accounts | rejectattr('provider_id') | list %}
+  {%- set banded = on_none | length != accounts | length %}
+  {%- for pid, pname in provider_names | dictsort(by='value') %}
+  {%- set here = accounts | selectattr('provider_id', 'equalto', pid) | list %}
+  {%- if here %}
+  <div data-section="p{{ pid }}">
+    <div class="band"><b class="band-name">{{ pname }}</b><span class="band-note">one backend: shares its logins and its guides</span><span class="band-n">{{ here | length }} account{{ 's' if here | length != 1 }}</span></div>
+    {%- for a in here %}{{ ar.account_row(a, row, full=true) }}{% endfor %}
+  </div>
+  {%- endif %}
+  {%- endfor %}
+  {%- if on_none %}
+  <div data-section="none">
+    {%- if banded %}<div class="band"><b class="band-name">On no provider</b><span class="band-n">{{ on_none | length }} account{{ 's' if on_none | length != 1 }}</span></div>{% endif %}
+    {%- for a in on_none %}{{ ar.account_row(a, row, full=true) }}{% endfor %}
+  </div>
+  {%- endif %}
+  {%- endif %}
+  </div>
+  <div class="empty-state" id="acct-no-results" hidden>
+    {{ icon_tile('search', 'blue') }}
+    <b>No accounts match</b>
+    <span>Clear the search or pick All to see every account.</span>
+  </div>
+</section>
 </div>
 
-{# The account stats (§17.7): below the list and OUTSIDE #acct-live, so the list's minute
-   swap never recomputes or redraws them. Nothing on it moves with a sync anyway - syncs
-   are not in the ledger - and what a sync does move is on the rows above. #}
-{# Providers (DESIGN-account-providers.md §6.2): under the list, outside #acct-live - a
-   provider changes only when the user acts here, and that action reloads the page. #}
+{%- if providers %}
+<div data-tab-panel="providers"{{ ' hidden' if tab != 'providers' }}>
 {{ pv.section(providers) }}
+</div>
+{%- endif %}
 
-{{ st.section(stats) }}
+{%- if accounts %}
+<div data-tab-panel="usage"{{ ' hidden' if tab != 'usage' }}>
+{{ st.section(stats, tab='usage') }}
+</div>
+{%- endif %}
 {% endblock %}
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/account-modal.js') }}"></script>
 <script src="{{ url_for('static', filename='js/account-actions.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sync-queue.js') }}"></script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/accounts.js') }}"></script>
 {% if accounts | selectattr('is_example') | list %}<script src="{{ url_for('static', filename='js/examples.js') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='js/provider-lineups.js') }}"></script>

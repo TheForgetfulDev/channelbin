@@ -1,4 +1,4 @@
-/* Drives the REAL Accounts list's Sync All button in jsdom and prints what it observed as JSON.
+/* Drives the REAL Accounts list's Sync all button in jsdom and prints what it observed as JSON.
    Called by tests/test_accounts_sync_all_js.py, which owns every assertion - this file only
    reports.
 
@@ -17,7 +17,8 @@ const STATES = {};
 for (const s of ['two', 'one', 'held', 'running']) {
   STATES[s] = { html: read(`${s}.html`), info: JSON.parse(read(`${s}.json`)) };
 }
-const JS = ['util.js', 'account-modal.js', 'account-actions.js', 'sync-queue.js', 'accounts.js']
+const JS = ['util.js', 'sort-menu.js', 'account-modal.js', 'account-actions.js', 'sync-queue.js',
+  'accounts.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const QUEUE = '/api/accounts/sync-queue';
 
@@ -27,8 +28,12 @@ function boot(start) {
   const errors = [];
   const requests = [];
   const server = { state: start, afterPost: null };
+  const navigations = [];
   const vc = new VirtualConsole();
-  vc.on('jsdomError', (e) => errors.push(`jsdomError: ${e.message}`));
+  vc.on('jsdomError', (e) => {
+    if (/navigation/i.test(e.message)) navigations.push(e.message);
+    else errors.push(`jsdomError: ${e.message}`);
+  });
   vc.on('error', (...a) => errors.push(`console.error: ${a.join(' ')}`));
   const respond = (body) => Promise.resolve({
     ok: true,
@@ -67,15 +72,17 @@ function boot(start) {
   const $$ = (s) => Array.from(document.querySelectorAll(s));
   return {
     errors,
+    navigations,
     requests,
     server,
     window,
     clickSyncAll: () => document.querySelector('[data-sync-all]')
       .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true })),
     label: () => {
-      const b = document.querySelector('#acct-sync-all button');
+      const b = document.querySelector('#acct-sync-all');
       return b ? b.textContent.trim() : null;
     },
+    disabled: () => Boolean(document.querySelector('#acct-sync-all[disabled]')),
     modalText: () => {
       const panels = $$('.modal-panel');
       return panels.length ? panels[panels.length - 1].textContent.replace(/\s+/g, ' ').trim() : '';
@@ -181,16 +188,17 @@ await record('endedOnItsOwn', async () => {
   return { errors: c.errors, first, toasts: c.toasts(), pageReads: c.pageReads() };
 });
 
-/* The button follows the list: a first account appearing brings it with no reload. */
+/* With no accounts the button is there and off; a first account reloads the page, whose
+   shape changes (accounts.js), once. */
 await record('firstAccountAppears', async () => {
   STATES.empty = { html: read('empty.html'), info: STATES.two.info };
   const c = boot('empty');
   await wait(20);
-  const before = c.label();
+  const before = { label: c.label(), disabled: c.disabled() };
   c.server.state = 'two';
   c.window.__applyAccountSync('a different signature');
   await wait(50);
-  return { errors: c.errors, before, label: c.label() };
+  return { errors: c.errors, before, navigations: c.navigations.length };
 });
 
 process.stdout.write(JSON.stringify(out));

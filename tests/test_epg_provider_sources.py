@@ -499,7 +499,7 @@ class ProviderSourceTests(_Fixture):
         es.move_source_to_provider(self.ids['full'], self.pid, 24, False)
         page = self.client.get('/accounts').get_data(as_text=True)
         start = page.index(f'id="provider-{self.pid}-epg"')
-        epg = page[start:page.index('prov-epg-add', start)]
+        epg = page[start:page.index('</section>', start)]
         self.assertIn("Provider&#39;s EPG", epg)
         self.assertIn(f'data-source-id="{self.ids["full"]}" data-source-name="Full"', epg)
         detail = self.client.get(f'/accounts/{self.ids["beta"]}').get_data(as_text=True)
