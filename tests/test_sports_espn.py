@@ -1,0 +1,689 @@
+"""ESPN's copy of a followed league's games, beside TheSportsDB's (app/sports_espn.py), per
+dev/docs/DESIGN-sports-data.md 19 and dev/changelog/2066.
+
+The client runs over real HTTP against tests/support/fake_espn.py (ESPN's shapes, made-up data) and
+tests/support/fake_sportsdb.py. Throwaway temp SQLite DB - never the live dvr.db.
+  python3 -m unittest tests.test_sports_espn
+"""
+import html
+import json
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.support.app import make_test_app  # noqa: E402
+from tests.support.fake_espn import SCORE_WORDS, FakeEspn, matchup, network, race_weekend, team  # noqa: E402
+from tests.support.fake_sportsdb import FIELD_LEAGUE_ID, LEAGUE_ID, FakeSportsDB, game  # noqa: E402
+
+from app import db  # noqa: E402
+from app import sports_data, sports_espn  # noqa: E402
+from app.database import (  # noqa: E402
+    SOURCE_FETCH_DAY, SOURCE_FETCH_SEASON, SOURCE_GAME_CANCELED, SOURCE_GAME_DELAYED, SOURCE_GAME_FINAL,
+    SOURCE_GAME_IN_PROGRESS, SOURCE_GAME_POSTPONED, SOURCE_GAME_SCHEDULED, SOURCE_GAME_UNKNOWN,
+    SOURCE_TIE_ONE_TEAM, SOURCE_TIE_SESSION, SOURCE_TIE_TEAMS, SPORTS_FETCH_CHANGED, SPORTS_FETCH_EMPTY,
+    SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_REFUSED, SportsEvent, SportsLeague,
+    SportsSourceFetch, SportsSourceGame, SportsSourceState, SportsSourceTeam, SportsTeam,
+)
+
+PATH = 'pretend/ball'
+RACING = 'racing/pretend'
+LEAGUES = {LEAGUE_ID: sports_espn.EspnLeague(PATH, SOURCE_FETCH_DAY, (('groups', '90'),)),
+           FIELD_LEAGUE_ID: sports_espn.EspnLeague(RACING, SOURCE_FETCH_SEASON)}
+
+KINGS = team(10, 'Los Angeles Kings', 'Kings')
+CLIPPERS = team(11, 'Los Angeles Clippers', 'Clippers')
+JETS = team(12, 'Winnipeg Jets', 'Jets')
+SHARKS = team(13, 'San Jose Sharks', 'Sharks')
+
+
+def espn_when(dt):
+    return dt.strftime('%Y-%m-%dT%H:%MZ')
+
+
+class EspnCase(unittest.TestCase):
+    def setUp(self):
+        self.t = make_test_app(csrf=False)
+        self.addCleanup(self.t.cleanup)
+        self.t.sandbox_config({'display': {'timezone': 'America/New_York', 'time_format': '12h'},
+                               'sync': {'epg_days_ahead': 3}})
+        self.tsdb = FakeSportsDB()
+        self.addCleanup(self.tsdb.stop)
+        self.espn = FakeEspn()
+        self.addCleanup(self.espn.stop)
+        for target, value in ((sports_data, {'BASE_URL': self.tsdb.base_url}),
+                              (sports_espn, {'BASE_URL': self.espn.base_url, 'LEAGUES': LEAGUES})):
+            for name, v in value.items():
+                p = patch.object(target, name, v)
+                p.start()
+                self.addCleanup(p.stop)
+        self.client = self.t.client
+        # 7 AM Eastern on Mar 2 2099: ESPN's day is the 2nd.
+        self.now = datetime(2099, 3, 2, 12, 0)
+
+    def follow(self, tsdb_id=LEAGUE_ID, name='Pretend League'):
+        with patch('app.sports_data.datetime') as dt:
+            dt.utcnow.return_value = self.now
+            dt.combine = datetime.combine
+            league_id = sports_data.follow_league({'tsdb_id': tsdb_id, 'name': name, 'sport': 'Pretend Ball',
+                                                   'season': '2099', 'terms': [name]})
+        return league_id
+
+    def rows(self):
+        db.session.expire_all()
+        return {r.target: r for r in SportsSourceFetch.query.all()}
+
+    def espn_turns(self, now=None, limit=20):
+        """Run the worker until ESPN has nothing due, moving the clock past its spacing."""
+        now = now or self.now
+        state = SportsSourceState.query.filter_by(source='espn').first()
+        if state is not None:
+            state.next_call_at = None
+            db.session.commit()
+        for _ in range(limit):
+            db.session.expire_all()
+            if sports_espn.tick(now, sports_data.load_config()) is None:
+                return now
+            now += timedelta(seconds=10)
+        self.fail('ESPN never ran out of due rows')
+
+    def tsdb_event(self, tsdb_id, home_id, home, away_id, away, start, league_id):
+        db.session.add(SportsEvent(tsdb_id=tsdb_id, league_id=league_id, name=f'{home} vs {away}',
+                                   home_team_id=home_id, away_team_id=away_id, home_name=home, away_name=away,
+                                   start_at=start, local_date=start.date()))
+        if not SportsTeam.query.filter_by(tsdb_id=home_id).first():
+            db.session.add(SportsTeam(tsdb_id=home_id, full_name=home, names=json.dumps([home])))
+        if not SportsTeam.query.filter_by(tsdb_id=away_id).first():
+            db.session.add(SportsTeam(tsdb_id=away_id, full_name=away, names=json.dumps([away])))
+        db.session.commit()
+
+    def page(self, url):
+        db.session.remove()
+        return html.unescape(self.client.get(url).get_data(as_text=True))
+
+    def answer(self, day, events, path=PATH):
+        self.espn.answers[(path, day)] = events
+
+    def game(self, source_id, session=''):
+        db.session.expire_all()
+        return SportsSourceGame.query.filter_by(source_id=str(source_id), session=session).first()
+
+
+class ReadStateTests(unittest.TestCase):
+    """19.6: the not-played names first, then `state` and `completed`; a name never seen lands by its
+    state, and a `post` that is not completed is unknown, never final."""
+
+    def state(self, name, state, completed):
+        return sports_espn.read_state({'type': {'name': name, 'state': state, 'completed': completed}})
+
+    def test_every_row_of_the_table(self):
+        cases = [
+            (('STATUS_POSTPONED', 'post', False), (SOURCE_GAME_POSTPONED, None)),
+            (('STATUS_POSTPONED', 'pre', False), (SOURCE_GAME_POSTPONED, None)),
+            (('STATUS_CANCELED', 'post', False), (SOURCE_GAME_CANCELED, None)),
+            (('STATUS_ABANDONED', 'in', False), (SOURCE_GAME_CANCELED, None)),
+            (('STATUS_DELAYED', 'in', False), (SOURCE_GAME_DELAYED, None)),
+            (('STATUS_SCHEDULED', 'pre', False), (SOURCE_GAME_SCHEDULED, None)),
+            (('STATUS_FIRST_HALF', 'in', False), (SOURCE_GAME_IN_PROGRESS, None)),
+            (('STATUS_HALFTIME', 'in', False), (SOURCE_GAME_IN_PROGRESS, None)),
+            (('STATUS_SOMETHING_NEW', 'in', False), (SOURCE_GAME_IN_PROGRESS, None)),
+            (('STATUS_FINAL', 'post', True), (SOURCE_GAME_FINAL, None)),
+            (('STATUS_FINAL_OT', 'post', True), (SOURCE_GAME_FINAL, None)),
+            (('STATUS_SUSPENDED', 'post', False), (SOURCE_GAME_UNKNOWN, 'STATUS_SUSPENDED')),
+            (('STATUS_WHO_KNOWS', 'mid', False), (SOURCE_GAME_UNKNOWN, 'STATUS_WHO_KNOWS')),
+        ]
+        for args, want in cases:
+            self.assertEqual(self.state(*args), want, args)
+
+    def test_no_status_is_unknown(self):
+        self.assertEqual(sports_espn.read_state(None), (SOURCE_GAME_UNKNOWN, 'no status'))
+
+
+class ParseTests(unittest.TestCase):
+    def test_a_game_that_does_not_read_is_dropped_and_counted(self):
+        when = '2099-03-02T00:00Z'
+        good = matchup(1, KINGS, JETS, when)
+        no_id = matchup(2, KINGS, JETS, when)
+        no_id.pop('id')
+        bad_date = matchup(3, KINGS, JETS, 'Tuesday night')
+        bad_date['date'] = 'soon'
+        one_team = matchup(4, KINGS, JETS, when)
+        one_team['competitions'][0]['competitors'].pop()
+        parsed = sports_espn.parse({'events': [good, no_id, bad_date, one_team]}, racing=False)
+        self.assertEqual([g['source_id'] for g in parsed.games], ['1'])
+        self.assertEqual(parsed.dropped, {'with no game id': 1, 'with no date': 1, 'without two teams': 1})
+        self.assertEqual(sports_espn.dropped_words(parsed.dropped),
+                         'Left out 3 games that did not read: 1 with no date, 1 with no game id and 1 without two teams.')
+
+    def test_an_answer_with_no_list_of_games_is_unreadable(self):
+        self.assertTrue(sports_espn.parse({'leagues': []}, racing=False).unreadable)
+        self.assertTrue(sports_espn.parse([1, 2], racing=False).unreadable)
+
+    def test_a_field_gone_from_every_game_is_unreadable(self):
+        events = [matchup(i, KINGS, JETS, '2099-03-02T00:00Z') for i in range(3)]
+        for e in events:
+            e.pop('date')
+        self.assertIn('`date`', sports_espn.parse({'events': events}, racing=False).unreadable)
+
+    def test_networks_gone_from_every_game_is_a_note_and_the_games_still_read(self):
+        events = [matchup(i, KINGS, JETS, '2099-03-02T00:00Z') for i in range(3)]
+        for e in events:
+            e['competitions'][0].pop('geoBroadcasts')
+        parsed = sports_espn.parse({'events': events}, racing=False)
+        self.assertEqual(len(parsed.games), 3)
+        self.assertIn('networks', parsed.note)
+
+    def test_racing_sessions_are_rows_of_their_own(self):
+        weekend = race_weekend(500, 'Pretend Grand Prix', [
+            ('FP1', '2099-03-06T01:30Z', ('STATUS_FINAL', 'post', True)),
+            ('Qual', '2099-03-07T05:00Z', ('STATUS_SCHEDULED', 'pre', False)),
+            ('SS', '2099-03-07T01:00Z', ('STATUS_SCHEDULED', 'pre', False)),
+            ('SR', '2099-03-07T03:00Z', ('STATUS_SCHEDULED', 'pre', False)),
+            ('Race', '2099-03-08T04:00Z', ('STATUS_SCHEDULED', 'pre', False)),
+            ('XYZ', '2099-03-08T06:00Z', ('STATUS_SCHEDULED', 'pre', False))])
+        nascar = race_weekend(600, 'Pretend 500', [(None, '2099-03-08T19:00Z', ('STATUS_SCHEDULED', 'pre', False))])
+        parsed = sports_espn.parse({'events': [weekend, nascar]}, racing=True)
+        self.assertEqual([(g['source_id'], g['session']) for g in parsed.games],
+                         [('500', 'practice 1'), ('500', 'qualifying'), ('500', 'sprint_qualifying'),
+                          ('500', 'sprint'), ('500', 'race'), ('600', 'race')])
+        self.assertEqual(parsed.dropped, {'of a session type it does not read': 1})
+
+
+class NoScoreTests(EspnCase):
+    """19.7: the parser keeps a list of what it reads; a stored row holds no score, no `detail`, no
+    notes, odds or leaders, whatever the answer carried."""
+
+    STORED = {'id', 'source', 'source_id', 'league_id', 'session', 'start_at', 'name', 'home_team_id',
+              'away_team_id', 'home_name', 'away_name', 'venue', 'city', 'state', 'state_seen_at', 'raw_status',
+              'networks', 'season_kind', 'first_seen', 'last_seen', 'listed_by', 'missing_since', 'tsdb_event_id', 'tie_kind',
+              'tie_reason'}
+
+    def test_the_stored_row_is_the_list_and_carries_no_score(self):
+        self.assertEqual({c.name for c in SportsSourceGame.__table__.columns}, self.STORED)
+        self.follow()
+        self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z',
+                                         status=('STATUS_FINAL_OT', 'post', True), networks=[network('TSN')])])
+        self.espn_turns()
+        game = self.game(1)
+        self.assertEqual(game.state, SOURCE_GAME_FINAL)
+        self.assertIsNone(game.raw_status)
+        row = json.dumps({c: str(getattr(game, c)) for c in self.STORED})
+        for word in SCORE_WORDS:
+            self.assertNotIn(word, row)
+        self.assertEqual(json.loads(game.networks), [{'name': 'TSN', 'kind': 'TV', 'market': 'National'}])
+
+
+class QueueTests(EspnCase):
+    def test_following_registers_every_day_of_the_guide_in_its_own_commit(self):
+        """Days 0 to the guide's last (epg_days_ahead), due now, before any call (19.4, data-model rule)."""
+        self.follow()
+        self.assertEqual(sorted(self.rows()), [f'espn:1:2099030{d}' for d in range(2, 6)])
+        self.assertTrue(all(r.next_due_at == self.now for r in self.rows().values()))
+        self.assertEqual(self.espn.calls, [])
+
+    def test_a_racing_series_asks_its_season(self):
+        self.follow(FIELD_LEAGUE_ID, 'Pretend Racing')
+        self.assertEqual(list(self.rows()), ['espn:1:2099'])
+
+    def test_a_league_espn_does_not_have_is_never_asked(self):
+        with patch.object(sports_espn, 'LEAGUES', {}):
+            self.follow()
+        self.assertEqual(self.rows(), {})
+
+    def test_the_call_names_itself_and_sends_the_league_group_and_limit(self):
+        self.follow()
+        self.espn_turns()
+        path, query, agent = self.espn.calls[0]
+        self.assertEqual((path, agent), (PATH, 'ChannelBin'))
+        self.assertEqual(query, {'dates': '20990302', 'groups': '90', 'limit': str(sports_espn.LIMIT)})
+        self.assertEqual(len(self.espn.calls), 4)
+
+    def test_days_0_to_2_daily_later_days_every_other_day_and_an_empty_day_in_3(self):
+        self.follow()
+        self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z')])
+        self.answer('20990303', [matchup(2, KINGS, JETS, '2099-03-04T00:00Z')])
+        self.answer('20990304', [matchup(3, KINGS, JETS, '2099-03-05T00:00Z')])
+        self.answer('20990305', [matchup(4, KINGS, JETS, '2099-03-06T00:00Z')])
+        self.espn_turns()
+        rows = self.rows()
+        gap = {t: (r.next_due_at - r.last_at).days for t, r in rows.items()}
+        self.assertEqual(gap, {'espn:1:20990302': 1, 'espn:1:20990303': 1, 'espn:1:20990304': 1,
+                               'espn:1:20990305': 2})
+        self.espn.answers.clear()
+        for r in rows.values():
+            r.next_due_at = self.now
+        db.session.commit()
+        self.espn_turns(self.now + timedelta(hours=1))
+        self.assertEqual({r.outcome for r in self.rows().values()}, {SPORTS_FETCH_EMPTY})
+        self.assertTrue(all((r.next_due_at - r.last_at).days == 3 for r in self.rows().values()))
+
+    def test_a_day_that_passes_is_asked_no_more_and_the_next_one_is_added(self):
+        self.follow()
+        self.espn_turns()
+        tomorrow = self.now + timedelta(days=1)
+        state = SportsSourceState.query.filter_by(source='espn').first()
+        state.planned_at = None
+        db.session.commit()
+        self.espn_turns(tomorrow)
+        rows = self.rows()
+        self.assertIsNone(rows['espn:1:20990302'].next_due_at)
+        self.assertIn('espn:1:20990306', rows)
+
+    def test_off_for_every_league_makes_no_call(self):
+        self.follow()
+        self.t.sandbox_config({'sports_data': {'espn_enabled': False}, 'sync': {'epg_days_ahead': 3}})
+        self.assertIsNone(sports_espn.tick(self.now, sports_data.load_config()))
+        self.assertEqual(self.espn.calls, [])
+
+    def test_off_for_one_league_drops_its_queue_and_on_brings_it_back(self):
+        league_id = self.follow()
+        resp = self.client.put(f'/api/sports/leagues/{league_id}/espn', json={'enabled': False})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self.rows(), {})
+        self.assertFalse(db.session.get(SportsLeague, league_id).espn_enabled)
+        self.espn_turns()
+        self.assertEqual(self.espn.calls, [])
+        self.client.put(f'/api/sports/leagues/{league_id}/espn', json={'enabled': True})
+        self.assertEqual(len(self.rows()), 4)
+
+    def test_the_switch_route_refuses_a_league_espn_does_not_have(self):
+        with patch.object(sports_espn, 'LEAGUES', {}):
+            league_id = self.follow()
+            resp = self.client.put(f'/api/sports/leagues/{league_id}/espn', json={'enabled': False})
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(self.client.put(f'/api/sports/leagues/{league_id}/espn', json={'enabled': 'no'}).status_code, 400)
+
+    def test_a_rule_follow_going_drops_the_queue(self):
+        league_id = self.follow()
+        from app.database import SportsFollow
+        SportsFollow.query.filter_by(league_id=league_id).delete()
+        sports_data._drop_queue_if_unfollowed([league_id])
+        db.session.commit()
+        self.assertEqual(self.rows(), {})
+
+    def test_retention_prunes_old_and_long_missing_games_and_spent_rows(self):
+        self.follow()
+        self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z'),
+                                 matchup(2, SHARKS, CLIPPERS, '2099-03-03T01:00Z'),
+                                 matchup(3, SHARKS, JETS, '2099-03-03T02:00Z')])
+        self.espn_turns()
+        spent, missing = self.rows()['espn:1:20990302'], SportsSourceGame.query.filter_by(source_id='2').first()
+        spent.next_due_at = None
+        missing.missing_since = self.now - timedelta(days=8)
+        db.session.commit()
+        later = self.now + timedelta(days=31)
+        sports_espn.prune(self.now + timedelta(days=1), 30)
+        db.session.commit()
+        self.assertIsNotNone(self.game(1))
+        self.assertIsNone(self.game(2))
+        sports_espn.prune(later, 30)
+        db.session.commit()
+        self.assertIsNone(self.game(1))
+        self.assertNotIn('espn:1:20990302', self.rows())
+
+    def test_stop_following_and_removing_the_league_take_espn_with_them(self):
+        league_id = self.follow()
+        self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z')])
+        self.espn_turns()
+        sports_data.stop_following(league_id)
+        self.assertEqual(self.rows(), {})
+        self.assertIsNotNone(self.game(1))
+        sports_data.delete_league(league_id)
+        db.session.expire_all()
+        for model in (SportsSourceGame, SportsSourceTeam, SportsSourceFetch):
+            self.assertEqual(model.query.count(), 0, model.__name__)
+
+
+class StoreTests(EspnCase):
+    def test_a_game_left_out_of_a_good_answer_of_its_day_is_marked_missing(self):
+        self.follow()
+        self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z'),
+                                 matchup(2, SHARKS, CLIPPERS, '2099-03-03T01:00Z')])
+        self.espn_turns()
+        self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z')])
+        for r in self.rows().values():
+            r.next_due_at = self.now
+        db.session.commit()
+        self.espn_turns(self.now + timedelta(hours=1))
+        self.assertIsNone(self.game(1).missing_since)
+        self.assertIsNotNone(self.game(2).missing_since)
+
+    def test_an_empty_answer_marks_nothing_missing(self):
+        self.follow()
+        self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z')])
+        self.espn_turns()
+        self.espn.answers.clear()
+        for r in self.rows().values():
+            r.next_due_at = self.now
+        db.session.commit()
+        self.espn_turns(self.now + timedelta(hours=1))
+        self.assertIsNone(self.game(1).missing_since)
+
+    def test_a_game_listed_under_another_day_is_not_missing_from_its_start_day(self):
+        """A 1 AM Eastern start ESPN files under the evening before: only the row that listed it can
+        mark it missing, so reading the day its start falls in leaves it alone."""
+        self.follow()
+        late = '2099-03-03T06:00Z'   # 1 AM Eastern on the 3rd
+        self.answer('20990302', [matchup(1, KINGS, JETS, late)])
+        self.answer('20990303', [matchup(2, SHARKS, CLIPPERS, '2099-03-04T00:00Z')])
+        self.espn_turns()
+        self.assertEqual(self.game(1).listed_by, 'espn:1:20990302')
+        self.assertIsNone(self.game(1).missing_since)
+        self.answer('20990302', [])
+        self.answer('20990302', [matchup(3, SHARKS, JETS, '2099-03-03T00:00Z')])
+        for r in self.rows().values():
+            r.next_due_at = self.now
+        db.session.commit()
+        self.espn_turns(self.now + timedelta(hours=1))
+        self.assertIsNotNone(self.game(1).missing_since)
+        self.assertIsNone(self.game(2).missing_since)
+
+    def test_an_answer_whose_every_game_fails_to_read_is_changed_and_marks_nothing(self):
+        """ESPN renaming a field every game needs (here `homeAway`) is a changed answer, never a day
+        whose games all went missing (19.8: what was stored before stands)."""
+        self.follow()
+        self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z')])
+        self.espn_turns()
+        broken = matchup(1, KINGS, JETS, '2099-03-03T00:00Z')
+        for c in broken['competitions'][0]['competitors']:
+            c['side'] = c.pop('homeAway')
+        self.answer('20990302', [broken])
+        for r in self.rows().values():
+            r.next_due_at = self.now
+        db.session.commit()
+        self.espn_turns(self.now + timedelta(hours=1))
+        row = self.rows()['espn:1:20990302']
+        self.assertEqual(row.outcome, SPORTS_FETCH_CHANGED)
+        self.assertIn('Every game in the answer failed to read', row.reason)
+        self.assertIsNone(self.game(1).missing_since)
+
+    def test_a_changed_answer_stores_nothing_and_says_so(self):
+        self.follow()
+        self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z', status=('STATUS_SCHEDULED', 'pre', False))])
+        self.espn_turns()
+        self.espn.fault = 'no_events'
+        for r in self.rows().values():
+            r.next_due_at = self.now
+        db.session.commit()
+        self.espn_turns(self.now + timedelta(hours=1))
+        self.assertEqual({r.outcome for r in self.rows().values()}, {SPORTS_FETCH_CHANGED})
+        self.assertEqual(self.game(1).state, SOURCE_GAME_SCHEDULED)
+        page = self.page('/sports')
+        self.assertIn("ESPN's answers changed", page)
+        self.assertIn('no list of games', page)
+
+    def test_networks_gone_are_stored_without_them_and_named(self):
+        self.follow()
+        self.answer('20990302', [matchup(i, KINGS, JETS, f'2099-03-03T0{i}:00Z', networks=[network('TSN')])
+                                 for i in range(3)])
+        self.espn.fault = 'no_networks'
+        self.espn_turns()
+        self.assertEqual(json.loads(self.game(0).networks), [])
+        self.assertIn('networks', self.rows()['espn:1:20990302'].reason)
+        self.assertIn('networks', SportsSourceState.query.first().changed_note)
+
+
+class PaceTests(EspnCase):
+    def test_five_refusals_in_a_row_pause_espn_and_the_banner_says_so(self):
+        self.follow()
+        self.espn.fault = 'forbidden'
+        now = self.now
+        for _ in range(5):
+            for r in self.rows().values():
+                r.next_due_at = now
+            db.session.commit()
+            self.assertEqual(sports_espn.tick(now, sports_data.load_config()), f'espn {SPORTS_FETCH_REFUSED}')
+            now += timedelta(seconds=10)
+        state = SportsSourceState.query.filter_by(source='espn').first()
+        db.session.refresh(state)
+        self.assertEqual(state.pause_seconds, sports_espn.FIRST_PAUSE_SECONDS)
+        self.assertIsNone(sports_espn.tick(now, sports_data.load_config()))
+        self.assertEqual(len(self.espn.calls), 5)
+        row = next(iter(r for r in self.rows().values() if r.outcome == SPORTS_FETCH_REFUSED))
+        self.assertIn('HTTP 403', row.reason)
+        self.assertEqual((row.next_due_at - row.last_at), sports_espn.REFUSED_RETRY)
+        paused_until = state.paused_until
+        page = self.page('/sports')
+        self.assertIn("ESPN has refused ChannelBin's calls since", page)
+        self.assertIn('HTTP 403', page)
+        # The pause's one call at its end, answered: everything clears.
+        self.espn.fault = None
+        later = paused_until + timedelta(seconds=1)
+        for r in self.rows().values():
+            r.next_due_at = later
+        db.session.commit()
+        self.assertEqual(sports_espn.tick(later, sports_data.load_config()), f'espn {SPORTS_FETCH_EMPTY}')
+        state = SportsSourceState.query.filter_by(source='espn').first()
+        self.assertEqual((state.refusals, state.paused_until, state.pause_seconds), (0, None, 0))
+
+    def test_a_429_waits_and_doubles_the_spacing(self):
+        self.follow()
+        self.espn.fault = 'rate_limited'
+        self.assertEqual(sports_espn.tick(self.now, sports_data.load_config()), f'espn {SPORTS_FETCH_RATE_LIMITED}')
+        state = SportsSourceState.query.filter_by(source='espn').first()
+        self.assertGreaterEqual((state.next_call_at - self.now).total_seconds(), sports_espn.RATE_LIMIT_WAIT_SECONDS - 1)
+        self.assertEqual(state.backoff_seconds, 2 * sports_espn.DEFAULT_SPACING_SECONDS)
+        # The row is not pushed back: it goes again once the wait is over.
+        self.assertEqual(self.rows()['espn:1:20990302'].next_due_at, self.now)
+
+
+class EspnNeverHurtsTheSportsDBTests(EspnCase):
+    def test_a_failing_espn_turn_leaves_thesportsdb_its_turn(self):
+        self.follow()
+        with patch.object(sports_espn, 'tick', side_effect=RuntimeError('boom')):
+            result = sports_data.tick(now=self.now)
+        self.assertNotIn('espn', result)
+        self.assertTrue(self.tsdb.calls)
+
+    def test_espn_goes_first_at_its_own_pace(self):
+        self.follow()
+        self.assertEqual(sports_data.tick(now=self.now), f'espn {SPORTS_FETCH_EMPTY}')
+        self.assertEqual(self.tsdb.calls, [])
+        # Inside ESPN's spacing, TheSportsDB's turn.
+        result = sports_data.tick(now=self.now + timedelta(seconds=1))
+        self.assertNotIn('espn', result)
+        self.assertTrue(self.tsdb.calls)
+
+    def test_a_failing_tie_leaves_thesportsdb_answer_stored(self):
+        """The tie after a TheSportsDB answer runs after that answer's commit: a fault in it is logged
+        and the answer's games stay stored (DESIGN-sports-data.md 19.3 as built)."""
+        self.follow()
+        self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z')])
+        self.espn_turns()
+        self.tsdb.next_event[LEAGUE_ID] = [game(7001, 'Los Angeles Kings', 'Winnipeg Jets', '2099-03-03T00:00:00')]
+        SportsSourceState.query.filter_by(source='espn').first().next_call_at = self.now + timedelta(days=9)
+        db.session.commit()
+        now = self.now
+        with patch.object(sports_espn, 'tie_league', side_effect=RuntimeError('boom')) as tie:
+            for _ in range(4):
+                db.session.expire_all()
+                sports_data.tick(now=now)
+                now += timedelta(minutes=5)
+        self.assertTrue(tie.called)
+        db.session.expire_all()
+        self.assertIsNotNone(SportsEvent.query.filter_by(tsdb_id=7001).first())
+        self.assertIsNone(self.game(1).tsdb_event_id)
+
+    def test_the_worker_wakes_for_espn_when_it_is_sooner(self):
+        self.follow()
+        state = sports_data._state()
+        state.next_call_at = self.now + timedelta(hours=1)
+        db.session.commit()
+        with patch('app.sports_data.datetime') as dt:
+            dt.utcnow.return_value = self.now
+            self.assertEqual(sports_data.next_call_at(), self.now)
+        self.t.sandbox_config({'sports_data': {'espn_enabled': False}, 'sync': {'epg_days_ahead': 3}})
+        with patch('app.sports_data.datetime') as dt:
+            dt.utcnow.return_value = self.now
+            self.assertEqual(sports_data.next_call_at(), self.now + timedelta(hours=1))
+
+
+class TieTests(EspnCase):
+    def setUp(self):
+        super().setUp()
+        self.league_id = self.follow()
+
+    def run_day(self, day, events):
+        self.answer(day, events)
+        target = f'espn:{self.league_id}:{day}'
+        row = self.rows().get(target)
+        if row is None:
+            db.session.add(SportsSourceFetch(source='espn', target=target, kind=SOURCE_FETCH_DAY,
+                                             league_id=self.league_id, next_due_at=self.now))
+        else:
+            row.next_due_at = self.now
+        db.session.commit()
+        for r in self.rows().values():
+            if r.target != target:
+                r.next_due_at = None
+        db.session.commit()
+        self.espn_turns()
+
+    def test_both_teams_by_name_ties_and_says_so(self):
+        start = datetime(2099, 3, 3, 0, 0)
+        self.tsdb_event(7001, 101, 'Los Angeles Kings', 102, 'Winnipeg Jets', start, self.league_id)
+        self.run_day('20990302', [matchup(1, KINGS, JETS, espn_when(start))])
+        game = self.game(1)
+        self.assertEqual((game.tsdb_event_id, game.tie_kind), (7001, SOURCE_TIE_TEAMS))
+        self.assertEqual(game.tie_reason, "Tied to TheSportsDB's game 7001: both teams, same start.")
+
+    def test_home_and_away_the_other_way_round_still_ties_and_is_named(self):
+        start = datetime(2099, 3, 3, 0, 0)
+        self.tsdb_event(7001, 102, 'Winnipeg Jets', 101, 'Los Angeles Kings', start, self.league_id)
+        self.run_day('20990302', [matchup(1, KINGS, JETS, espn_when(start))])
+        self.assertIn('other way round', self.game(1).tie_reason)
+
+    def test_the_placeholder_18_hours_off_ties_and_names_the_gap(self):
+        """TheSportsDB's Saturday 7 PM ET placeholder against ESPN's 1 PM Sunday (19.1)."""
+        placeholder = datetime(2099, 3, 3, 0, 0)
+        espn = placeholder + timedelta(hours=18)
+        self.tsdb_event(7001, 101, 'Los Angeles Kings', 102, 'Winnipeg Jets', placeholder, self.league_id)
+        self.run_day('20990303', [matchup(1, KINGS, JETS, espn_when(espn))])
+        self.assertEqual(self.game(1).tsdb_event_id, 7001)
+        self.assertIn("ESPN's start 18 hours later", self.game(1).tie_reason)
+
+    def test_a_home_and_home_pair_ties_each_to_its_own_day(self):
+        first, second = datetime(2099, 3, 3, 0, 0), datetime(2099, 3, 4, 0, 0)
+        self.tsdb_event(7001, 101, 'Los Angeles Kings', 102, 'Winnipeg Jets', first, self.league_id)
+        self.tsdb_event(7002, 102, 'Winnipeg Jets', 101, 'Los Angeles Kings', second, self.league_id)
+        self.run_day('20990302', [matchup(1, KINGS, JETS, espn_when(first))])
+        self.run_day('20990303', [matchup(2, JETS, KINGS, espn_when(second))])
+        self.assertEqual((self.game(1).tsdb_event_id, self.game(2).tsdb_event_id), (7001, 7002))
+
+    def test_a_name_two_teams_share_never_counts(self):
+        """`Los Angeles` is the Kings' and the Clippers' location alike: it reads as neither, so a
+        TheSportsDB team called only `Los Angeles` ties to nothing."""
+        start = datetime(2099, 3, 3, 0, 0)
+        self.tsdb_event(7001, 101, 'Los Angeles', 102, 'Manitoba Moose', start, self.league_id)
+        self.run_day('20990302', [matchup(1, KINGS, JETS, espn_when(start)),
+                                  matchup(2, CLIPPERS, SHARKS, espn_when(start + timedelta(hours=3)))])
+        self.assertIsNone(self.game(1).tsdb_event_id)
+        self.assertIn('Neither team', self.game(1).tie_reason)
+
+    def test_one_team_at_the_same_start_ties_and_teaches_the_other(self):
+        """`LA Clippers` against ESPN's `Los Angeles Clippers` (19.1): the Jets match by name at the
+        same minute, so the game ties and the Clippers are learned, and their next game ties by both."""
+        start = datetime(2099, 3, 3, 0, 0)
+        self.tsdb_event(7001, 103, 'LA Clippers Pretend', 102, 'Winnipeg Jets', start, self.league_id)
+        self.tsdb_event(7002, 103, 'LA Clippers Pretend', 104, 'San Jose Sharks', start + timedelta(days=1), self.league_id)
+        self.run_day('20990302', [matchup(1, CLIPPERS, JETS, espn_when(start))])
+        game = self.game(1)
+        self.assertEqual((game.tsdb_event_id, game.tie_kind), (7001, SOURCE_TIE_ONE_TEAM))
+        learned = SportsSourceTeam.query.filter_by(source_team_id='11').first()
+        self.assertEqual(learned.tsdb_team_id, 103)
+        self.assertIn('Learned from', learned.learned_from)
+        self.run_day('20990303', [matchup(2, CLIPPERS, SHARKS, espn_when(start + timedelta(days=1)))])
+        self.assertEqual((self.game(2).tsdb_event_id, self.game(2).tie_kind), (7002, SOURCE_TIE_TEAMS))
+
+    def test_a_team_espn_sends_without_names_is_learned_by_its_id(self):
+        start = datetime(2099, 3, 3, 0, 0)
+        self.tsdb_event(7001, 103, 'Nameless Pretend', 102, 'Winnipeg Jets', start, self.league_id)
+        bare = {'id': '77'}
+        self.run_day('20990302', [matchup(1, bare, JETS, espn_when(start))])
+        self.assertEqual(self.game(1).tsdb_event_id, 7001)
+        learned = SportsSourceTeam.query.filter_by(source_team_id='77').first()
+        self.assertEqual(learned.tsdb_team_id, 103)
+        self.assertIn("ESPN's 77 is TheSportsDB's Nameless Pretend", learned.learned_from)
+
+    def test_one_team_an_hour_off_does_not_tie(self):
+        start = datetime(2099, 3, 3, 0, 0)
+        self.tsdb_event(7001, 103, 'LA Clippers Pretend', 102, 'Winnipeg Jets', start, self.league_id)
+        self.run_day('20990302', [matchup(1, CLIPPERS, JETS, espn_when(start + timedelta(hours=1)))])
+        self.assertIsNone(self.game(1).tsdb_event_id)
+        self.assertIn('within 5 minutes', self.game(1).tie_reason)
+
+    def test_a_thesportsdb_answer_ties_games_espn_sent_first(self):
+        start = datetime(2099, 3, 3, 0, 0)
+        self.run_day('20990302', [matchup(1, KINGS, JETS, espn_when(start))])
+        self.assertIsNone(self.game(1).tsdb_event_id)
+        self.tsdb_event(7001, 101, 'Los Angeles Kings', 102, 'Winnipeg Jets', start, self.league_id)
+        sports_espn.tie_after_tsdb(self.league_id, self.now)
+        self.assertEqual(self.game(1).tsdb_event_id, 7001)
+
+    def test_a_pruned_thesportsdb_game_leaves_its_espn_game_untied(self):
+        start = datetime(2099, 3, 3, 0, 0)
+        self.tsdb_event(7001, 101, 'Los Angeles Kings', 102, 'Winnipeg Jets', start, self.league_id)
+        self.run_day('20990302', [matchup(1, KINGS, JETS, espn_when(start))])
+        SportsEvent.query.filter_by(tsdb_id=7001).delete()
+        db.session.commit()
+        sports_espn.prune(self.now, 30)
+        db.session.commit()
+        self.assertIsNone(self.game(1).tsdb_event_id)
+        self.assertIn('was removed', self.game(1).tie_reason)
+
+    def test_racing_sessions_tie_by_kind(self):
+        racing = self.follow(FIELD_LEAGUE_ID, 'Pretend Racing')
+        quali, race = datetime(2099, 3, 7, 5, 0), datetime(2099, 3, 8, 4, 0)
+        for tsdb_id, name, start in ((8001, 'Pretend Grand Prix Qualifying', quali), (8002, 'Pretend Grand Prix', race)):
+            db.session.add(SportsEvent(tsdb_id=tsdb_id, league_id=racing, name=name, start_at=start,
+                                       local_date=start.date()))
+        db.session.commit()
+        self.espn.answers[(RACING, '2099')] = [race_weekend(500, 'Pretend Grand Prix', [
+            ('Qual', espn_when(quali), ('STATUS_SCHEDULED', 'pre', False)),
+            ('Race', espn_when(race), ('STATUS_SCHEDULED', 'pre', False))])]
+        self.espn_turns()
+        self.assertEqual(self.game(500, 'qualifying').tsdb_event_id, 8001)
+        self.assertEqual(self.game(500, 'race').tsdb_event_id, 8002)
+        self.assertEqual(self.game(500, 'race').tie_kind, SOURCE_TIE_SESSION)
+
+
+class PageTests(EspnCase):
+    def test_the_league_page_shows_espn_its_switch_and_its_calls(self):
+        league_id = self.follow()
+        self.tsdb_event(7001, 101, 'Los Angeles Kings', 102, 'Winnipeg Jets', datetime(2099, 3, 3), league_id)
+        self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z'),
+                                 matchup(2, SHARKS, CLIPPERS, '2099-03-03T03:00Z')])
+        self.espn_turns()
+        page = self.page(f'/sports/{league_id}')
+        self.assertIn('data-act="espn"', page)
+        self.assertIn('id="sp-espn-updates"', page)
+        self.assertIn('The games on Mon Mar 2', page)
+        self.assertIn("ESPN lists 2 games from today on, 1 tied to TheSportsDB's and 1 that TheSportsDB has not sent.", page)
+        self.assertIn('>ESPN</a>.', page)
+
+    def test_a_league_espn_does_not_have_says_so_and_has_no_switch(self):
+        with patch.object(sports_espn, 'LEAGUES', {}):
+            league_id = self.follow()
+            page = self.page(f'/sports/{league_id}')
+        self.assertIn('Not asked for this league', page)
+        self.assertNotIn('data-act="espn"', page)
+        self.assertNotIn('>ESPN</a>.', page)
+
+    def test_off_for_every_league_shows_the_switch_disabled(self):
+        league_id = self.follow()
+        self.t.sandbox_config({'sports_data': {'espn_enabled': False}, 'sync': {'epg_days_ahead': 3}})
+        page = self.page(f'/sports/{league_id}')
+        self.assertIn('Off for every league, in Settings.', page)
+        self.assertRegex(page, r'data-act="espn"[^>]*disabled')
+
+    def test_settings_has_both_espn_fields(self):
+        page = self.client.get('/settings').get_data(as_text=True)
+        self.assertIn('sports_data.espn_enabled', page)
+        self.assertIn('sports_data.espn_call_spacing_seconds', page)
+
+
+if __name__ == '__main__':
+    unittest.main()

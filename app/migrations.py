@@ -6234,6 +6234,102 @@ def _m185_channel_list_copies(conn, cur):
     conn.commit()
 
 
+def _m189_sports_sources(conn, cur):
+    """An outside source's copy of a followed league's games beside TheSportsDB's (ESPN first,
+    DESIGN-sports-data.md 19, dev/changelog/2066): its games, its teams, its own queue and its own
+    pace, and the league's switch for it. New tables and a column with a default, nothing
+    backfilled, so every statement is guarded and the step re-runs from the top."""
+    cur.executescript("""
+        CREATE TABLE IF NOT EXISTS sports_source_games (
+            id INTEGER NOT NULL,
+            source VARCHAR(16) NOT NULL,
+            source_id VARCHAR(32) NOT NULL,
+            league_id INTEGER NOT NULL,
+            session VARCHAR(32) DEFAULT '' NOT NULL,
+            start_at DATETIME NOT NULL,
+            name VARCHAR(255) NOT NULL,
+            home_team_id VARCHAR(32),
+            away_team_id VARCHAR(32),
+            home_name VARCHAR(255),
+            away_name VARCHAR(255),
+            venue VARCHAR(255),
+            city VARCHAR(255),
+            state VARCHAR(16) NOT NULL,
+            state_seen_at DATETIME NOT NULL,
+            raw_status VARCHAR(64),
+            networks TEXT DEFAULT '[]' NOT NULL,
+            season_kind VARCHAR(16),
+            first_seen DATETIME NOT NULL,
+            last_seen DATETIME NOT NULL,
+            listed_by VARCHAR(64),
+            missing_since DATETIME,
+            tsdb_event_id INTEGER,
+            tie_kind VARCHAR(16),
+            tie_reason TEXT,
+            PRIMARY KEY (id),
+            CONSTRAINT uq_sports_source_games_id UNIQUE (source, source_id, session),
+            FOREIGN KEY(league_id) REFERENCES sports_leagues (id)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS ix_sports_source_games_tie ON sports_source_games
+            (source, tsdb_event_id) WHERE tsdb_event_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS ix_sports_source_games_league_start ON sports_source_games
+            (league_id, start_at);
+        CREATE TABLE IF NOT EXISTS sports_source_teams (
+            id INTEGER NOT NULL,
+            source VARCHAR(16) NOT NULL,
+            league_id INTEGER NOT NULL,
+            source_team_id VARCHAR(32) NOT NULL,
+            names TEXT DEFAULT '[]' NOT NULL,
+            tsdb_team_id INTEGER,
+            learned_from TEXT,
+            PRIMARY KEY (id),
+            CONSTRAINT uq_sports_source_teams_id UNIQUE (source, league_id, source_team_id),
+            FOREIGN KEY(league_id) REFERENCES sports_leagues (id)
+        );
+        CREATE TABLE IF NOT EXISTS sports_source_fetches (
+            id INTEGER NOT NULL,
+            source VARCHAR(16) NOT NULL,
+            target VARCHAR(64) NOT NULL,
+            kind VARCHAR(16) NOT NULL,
+            league_id INTEGER NOT NULL,
+            next_due_at DATETIME,
+            last_at DATETIME,
+            outcome VARCHAR(16),
+            reason TEXT,
+            row_count INTEGER,
+            dropped_count INTEGER DEFAULT 0 NOT NULL,
+            failing_since DATETIME,
+            PRIMARY KEY (id),
+            UNIQUE (target),
+            FOREIGN KEY(league_id) REFERENCES sports_leagues (id)
+        );
+        CREATE INDEX IF NOT EXISTS ix_sports_source_fetches_next_due_at ON sports_source_fetches (next_due_at);
+        CREATE INDEX IF NOT EXISTS ix_sports_source_fetches_league_id ON sports_source_fetches (league_id);
+        CREATE TABLE IF NOT EXISTS sports_source_state (
+            id INTEGER NOT NULL,
+            source VARCHAR(16) NOT NULL,
+            next_call_at DATETIME,
+            last_call_at DATETIME,
+            backoff_seconds INTEGER DEFAULT 0 NOT NULL,
+            clean_calls INTEGER DEFAULT 0 NOT NULL,
+            refusals INTEGER DEFAULT 0 NOT NULL,
+            paused_until DATETIME,
+            pause_seconds INTEGER DEFAULT 0 NOT NULL,
+            refused_since DATETIME,
+            refused_reason TEXT,
+            changed_at DATETIME,
+            changed_note TEXT,
+            planned_at DATETIME,
+            PRIMARY KEY (id),
+            UNIQUE (source)
+        );
+    """)
+    if (cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sports_leagues'").fetchone()
+            and not _has_column(cur, 'sports_leagues', 'espn_enabled')):
+        cur.execute('ALTER TABLE sports_leagues ADD COLUMN espn_enabled BOOLEAN NOT NULL DEFAULT 1')
+    conn.commit()
+
+
 def _m188_standing_index_lineups(conn, cur):
     """channels: ix_channels_standing also holds lineup_place, stream_carried and
     provider_channel_id, the columns the standing breakdown reads once an owner has a
@@ -6717,6 +6813,8 @@ SCHEMA_MIGRATIONS = [
           'curated list becomes a lineup', _m187_list_accounts),
     (188, 'channels: ix_channels_standing holds the lineup columns, so it covers the standing '
           'breakdown again once a lineup exists', _m188_standing_index_lineups),
+    (189, 'sports_source_games, _teams, _fetches, _state + sports_leagues.espn_enabled: ESPN\'s '
+          'copy of a followed league\'s games beside TheSportsDB\'s', _m189_sports_sources),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

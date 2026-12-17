@@ -1040,6 +1040,11 @@ _DEFAULTS = {
         # and the badges of the teams playing next on the output feed's sports channels
         # (dev/changelog/1532). Off, nothing is downloaded and none already downloaded is used.
         'download_images': True,
+        # ESPN as a second source beside TheSportsDB (app/sports_espn.py, dev/changelog/2066). Off,
+        # ESPN is never called and nothing it said is used or shown. Each league has its own switch too.
+        'espn_enabled': True,
+        # Seconds between calls to ESPN, plus or minus one. ESPN gives no limit; this is courtesy.
+        'espn_call_spacing_seconds': 3,
         # Which time a game goes by when TheSportsDB and the guide disagree: the default for every
         # league, and each league's own answers under `leagues` keyed by TheSportsDB's league id.
         # One reader and writer, app/sports_times.py (dev/changelog/1630).

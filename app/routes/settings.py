@@ -449,6 +449,7 @@ def api_settings_field():
         'sports_data.call_jitter_seconds': (0, None),
         'sports_data.horizon_days': (1, 90),
         'sports_data.history_keep_days': (1, None),
+        'sports_data.espn_call_spacing_seconds': (1, 3600),
     }
     if path in _numeric_clamps:
         lo, hi = _numeric_clamps[path]

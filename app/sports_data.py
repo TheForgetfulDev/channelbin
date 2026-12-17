@@ -440,6 +440,8 @@ def _enqueue_league(league: SportsLeague, now: datetime):
     resumes from these rows rather than guessing from what is stored (data-model rule)."""
     _ensure_fetch(f'league:{league.tsdb_id}', SPORTS_KIND_LEAGUE, league.id, now)
     _ensure_fetch(f'next:{league.tsdb_id}', SPORTS_KIND_NEXT, league.id, now)
+    from .sports_espn import enqueue_league
+    enqueue_league(league, now)
     state = _state()
     if state.next_call_at is None or state.next_call_at < now:
         state.next_call_at = now
@@ -1016,6 +1018,17 @@ def tick(now: datetime = None) -> str:
         cfg = load_config()
         settings = _settings(cfg)
         _prune_if_due(cfg, settings, now)
+        # ESPN's turn first, at its own pace from its own queue, so TheSportsDB's 8 seconds never hold
+        # it up and a refused ESPN never slows TheSportsDB (DESIGN-sports-data.md 19.5).
+        from .sports_espn import tick as espn_tick
+        try:
+            espn = espn_tick(now, cfg)
+        except Exception:  # ESPN's side must never stop TheSportsDB's turn
+            db.session.rollback()
+            log.exception('ESPN: the worker\'s ESPN turn failed')
+            espn = None
+        if espn is not None:
+            return espn
         state = db.session.get(SportsState, 1)
         if state is not None:
             if state.next_call_at and state.next_call_at > now:
@@ -1037,7 +1050,7 @@ def tick(now: datetime = None) -> str:
             image = fetch_next(cfg, settings, now, recordings_only=due is not None)
             if image or due is None:
                 return image or 'idle'
-        fetch_id, target, kind, league_tsdb_id = due.id, due.target, due.kind, due.tsdb_id
+        fetch_id, target, kind, league_tsdb_id, league_id = due.id, due.target, due.kind, due.tsdb_id, due.league_id
         answer = _call_for(kind, target, league_tsdb_id)
         log.info('TheSportsDB %s: %s%s', target, answer.outcome, f' ({answer.reason})' if answer.reason else '')
         try:
@@ -1050,6 +1063,10 @@ def tick(now: datetime = None) -> str:
             _record_unstorable(fetch_id, answer, type(exc).__name__, settings, now)
             return SPORTS_FETCH_REFUSED
         if kind in (SPORTS_KIND_ROUND, SPORTS_KIND_NEXT, *ONE_GAME_KINDS) and answer.rows:
+            # New or moved games may tie to ESPN's copy (DESIGN-sports-data.md 19.3). Its own unit,
+            # after the schedule's, so nothing ESPN's side does can undo the answer just stored.
+            from .sports_espn import tie_after_tsdb
+            tie_after_tsdb(league_id, now)
             # New games take their place on a league's numbered feed channels once they are
             # stored (app/sports_feed.py). Its own unit, after the schedule's, so nothing it does
             # can undo the answer just stored.
@@ -1067,10 +1084,16 @@ def tick(now: datetime = None) -> str:
 
 
 def next_call_at():
-    """The worker's stored earliest next call, naive UTC, or None. The job wakes itself then rather
-    than at its next interval tick (app/scheduler.py::_sports_worker_job)."""
+    """The worker's stored earliest next call, naive UTC, or None: TheSportsDB's, or ESPN's when it is
+    sooner. The job wakes itself then rather than at its next interval tick
+    (app/scheduler.py::_sports_worker_job)."""
+    from . import sports_espn
     state = db.session.get(SportsState, 1)
     when = state.next_call_at if state is not None else None
+    if sports_espn.settings(load_config())['enabled']:
+        espn = sports_espn.next_call_at(datetime.utcnow())
+        if espn is not None and (when is None or espn < when):
+            when = espn
     db.session.rollback()
     return when
 
@@ -1160,6 +1183,9 @@ def _prune(settings: dict, now: datetime):
     SportsFetch.query.filter(SportsFetch.kind.in_((SPORTS_KIND_ROUND, *ONE_GAME_KINDS)),
                              SportsFetch.next_due_at.is_(None),
                              SportsFetch.last_at < cutoff).delete(synchronize_session=False)
+    # ESPN's copy after the events it may be tied to, so a tie to a pruned game is cleared (19.2).
+    from .sports_espn import prune as prune_espn
+    prune_espn(now, keep)
     state.last_pruned_at = now
     db.session.commit()
 
@@ -1393,6 +1419,8 @@ def stop_following(league_id: int) -> bool:
     db.session.flush()
     if SportsFollow.query.filter_by(league_id=league_id).first() is None:
         SportsFetch.query.filter_by(league_id=league_id).delete(synchronize_session=False)
+        from .sports_espn import drop_queue
+        drop_queue(league_id)
     db.session.commit()
     return True
 
@@ -1400,9 +1428,11 @@ def stop_following(league_id: int) -> bool:
 def _drop_queue_if_unfollowed(league_ids):
     """Delete the queue rows of each league nothing follows any more, which stops its calls (design 3).
     Inside the caller's commit unit, after its follow rows were changed and flushed."""
+    from .sports_espn import drop_queue
     for league_id in league_ids:
         if SportsFollow.query.filter_by(league_id=league_id).first() is None:
             SportsFetch.query.filter_by(league_id=league_id).delete(synchronize_session=False)
+            drop_queue(league_id)
 
 
 def set_rule_follow(rule_id: int, league_id, team_tsdb_id, now: datetime) -> bool:
@@ -1461,6 +1491,8 @@ def delete_league(league_id: int) -> bool:
                           'something else first.')
     SportsFollow.query.filter_by(league_id=league_id).delete(synchronize_session=False)
     SportsFetch.query.filter_by(league_id=league_id).delete(synchronize_session=False)
+    from .sports_espn import forget_league as forget_espn
+    forget_espn(league_id)
     SportsLeagueCategory.query.filter_by(league_id=league_id).delete(synchronize_session=False)
     from .sports_feed import delete_for_league
     delete_for_league(league_id)
@@ -1489,10 +1521,11 @@ def worker_needed() -> bool:
     """Something is queued, or stored events still have retention to run: pruning is the worker's,
     and "they stay until retention prunes them" (design 3) has to stay true after the last follow. An
     unfinished recording's artwork still to download is work too (app/sports_images.py)."""
+    from .sports_espn import worker_needed as espn_needed
     from .sports_images import needed
     return (db.session.query(SportsFetch.id).first() is not None
             or db.session.query(SportsEvent.id).first() is not None
-            or needed())
+            or espn_needed() or needed())
 
 
 # ---------------------------------------------------------------------------

@@ -655,12 +655,17 @@ class SportsDefaultRebuildTests(unittest.TestCase):
     def _fresh_tables(self, build):
         return {table: sql for table, (sql, _idx) in build.items()}
 
-    #: Step 124 (dev/changelog/1517) and step 128 (dev/changelog/1580).
+    #: Step 124 (dev/changelog/1517), step 128 (dev/changelog/1580) and step 189 (dev/changelog/2066).
     ADDED_AFTER_118 = frozenset({
         ('sports_feed_channels', 'team_tsdb_id', '0'), ('sports_feed_channels', 'number', '0'),
         ('sports_feed_channels', 'enabled', '0'), ('sports_leagues', 'feed_league_channels', '0'),
         ('sports_teams', 'own_names', "'[]'"),
         ('sports_up_next_channels', 'enabled', '0'),
+        ('sports_leagues', 'espn_enabled', '1'), ('sports_source_games', 'session', "''"),
+        ('sports_source_games', 'networks', "'[]'"), ('sports_source_teams', 'names', "'[]'"),
+        ('sports_source_fetches', 'dropped_count', '0'), ('sports_source_state', 'backoff_seconds', '0'),
+        ('sports_source_state', 'clean_calls', '0'), ('sports_source_state', 'refusals', '0'),
+        ('sports_source_state', 'pause_seconds', '0'),
     })
 
     def test_the_list_is_what_the_models_declare(self):
