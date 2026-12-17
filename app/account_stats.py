@@ -48,8 +48,11 @@ What each source contributes:
 source (`_Increment.credit()`), a function of the stored row alone so a rebuild gives the same answer:
 a row that says who carried it is the carrier's (`carrier_account_id`, the home account of
 the login its seat was on); one with no carrier and a `counted_on_lineup_id` was counted on a
-curated list that has since become a lineup and is no account's; one with neither is its
-channel row's account's, which is every row from before the carrier was stored. Nothing
+curated list that has since become a lineup and is that lineup's; one with neither is its
+channel row's account's, which is every row from before the carrier was stored. Whatever
+names an account that became a lineup (LineupConversion) is the lineup's too. A lineup's days
+sit in `account_stat_days` beside the accounts', with `lineup_id` set and no account
+(`give_days_to_lineup()`), and no account's number includes them. Nothing
 splits those earlier rows between logins: which login carried them was never stored.
 `AccountStatState.carrier_since` records the day the first carried row was folded, for the
 usage section's notice. A row that names its login also adds to `account_stat_login_days`,
@@ -75,7 +78,7 @@ from .channel_groups import DEFAULT_FAILING_STREAK_THRESHOLD, guide_scope_channe
 from .channel_search import effective_health, health_band_expr
 from .database import (Account, AccountStatDay, AccountStatLoginDay, AccountStatState, Channel,
                        ChannelEvent, ChannelGroup, ChannelGroupMember, ChannelTest, EPGEntry,
-                       OutputFeedPlay, OutputFeedPlayStretch, Recording, RecordingSegment,
+                       LineupConversion, ProviderLineup, OutputFeedPlay, OutputFeedPlayStretch, Recording, RecordingSegment,
                        REC_ENDED_STATUSES,
                        FEED_PLAY_ENDED,
                        CHANNEL_FAILOVER_HEALTH_OBSERVATION,
@@ -175,32 +178,36 @@ def _local_day(dt, tz):
 
 
 class _Increment:
-    """What one fold pass adds: `days` per (account, local day), `logins` per (account,
-    login, local day), the newest name each login was folded under, and the earliest local
-    day a row that says who carried it started on."""
+    """What one fold pass adds: `days` per (account, local day), `lineup_days` per (lineup,
+    local day), `logins` per (account, login, local day), the newest name each login was
+    folded under, and the earliest local day a row that says who carried it started on.
+    `became` is {account id: the lineup it became} (became_lineups())."""
 
-    def __init__(self):
+    def __init__(self, became=None):
+        self.became = became or {}
         self.days = defaultdict(lambda: defaultdict(float))
+        self.lineup_days = defaultdict(lambda: defaultdict(float))
         self.logins = defaultdict(lambda: defaultdict(float))
         self.login_names = {}
         self.carried_from = None
 
     def credit(self, day, channel_account_id, carrier_account_id, login_id, lineup_id=None,
                login_name=None):
-        """The counters to add a row to, account's first, or () for a row that is no
-        account's. The one place "whose is this row" is decided, naming each case."""
+        """The counters to add a row to, its account's or lineup's first, or () for a row that
+        is nobody's. The one place "whose is this row" is decided, naming each case."""
         if carrier_account_id is not None:
             account_id = carrier_account_id
             if self.carried_from is None or day < self.carried_from:
                 self.carried_from = day
         elif lineup_id is not None:
-            # Counted on a curated list before carriers were stored; the list is a lineup
-            # now and its days were re-keyed to it, so this row is no account's.
-            return ()
+            # Counted on a curated list before carriers were stored; the list is a lineup now.
+            return [self.lineup_days[(lineup_id, day)]]
         elif channel_account_id is not None:
             account_id = channel_account_id
         else:
             return ()
+        if account_id in self.became:
+            return [self.lineup_days[(self.became[account_id], day)]]
         counters = [self.days[(account_id, day)]]
         if carrier_account_id is not None and login_id is not None:
             counters.append(self.logins[(account_id, login_id, day)])
@@ -231,7 +238,9 @@ def _fold_segments(state, tz, inc, limit):
     # ids only grow and every lower id has already been passed, so "the minimum id among
     # joined segments" is final by the time any segment is folded.
     rec_ids = {r.recording_id for r in rows}
-    counted_on = func.coalesce(RecordingSegment.carrier_account_id, Channel.account_id)
+    # A lineup's id negated, so it can equal no account's.
+    counted_on = func.coalesce(RecordingSegment.carrier_account_id,
+                               -RecordingSegment.counted_on_lineup_id, Channel.account_id)
     firsts = {sid for (sid,) in (
         db.session.query(func.min(RecordingSegment.id))
         .outerjoin(Channel, Channel.id == RecordingSegment.channel_id)
@@ -306,14 +315,15 @@ def _fold_events(state, tz, inc, limit):
     if ceiling <= wm:
         return wm, False
     rows = (db.session.query(ChannelEvent.id, Channel.account_id, ChannelEvent.timestamp,
-                             ChannelEvent.carrier_account_id, ChannelEvent.login_id)
+                             ChannelEvent.carrier_account_id, ChannelEvent.login_id,
+                             ChannelEvent.counted_on_lineup_id)
             .outerjoin(Channel, Channel.id == ChannelEvent.channel_id)
             .filter(ChannelEvent.id > wm, ChannelEvent.id <= ceiling,
                     ChannelEvent.event_type.in_(FAILOVER_EVENT_TYPES))
             .order_by(ChannelEvent.id).limit(limit).all())
     for r in rows:
         for day in inc.credit(_local_day(r.timestamp, tz), r.account_id, r.carrier_account_id,
-                              r.login_id):
+                              r.login_id, r.counted_on_lineup_id):
             day['failovers_away'] += 1
     if len(rows) == limit:
         return rows[-1].id, True
@@ -371,7 +381,8 @@ def _fold_plays(state, tz, inc, limit):
             continue
         for account_id, secs in parts:
             if secs > 0:
-                inc.days[(account_id, day)]['output_seconds'] += secs
+                for counters in inc.credit(day, account_id, None, None):
+                    counters['output_seconds'] += secs
     if len(rows) == limit:
         return rows[-1].id, True
     return ceiling, False
@@ -390,6 +401,18 @@ _INSERT_DAY = sqlite_insert(AccountStatDay.__table__).from_select(
 _UPSERT = _INSERT_DAY.on_conflict_do_update(
     index_elements=['account_id', 'day'],
     set_={c: AccountStatDay.__table__.c[c] + _INSERT_DAY.excluded[c] for c in _LEDGER_COLUMNS})
+
+
+_LINEUP_DAY_COLUMNS = ('lineup_id', 'day') + _LEDGER_COLUMNS
+# The same for a lineup's days, which go with the lineup.
+_INSERT_LINEUP_DAY = sqlite_insert(AccountStatDay.__table__).from_select(
+    _LINEUP_DAY_COLUMNS,
+    select(*(bindparam(c, type_=AccountStatDay.__table__.c[c].type) for c in _LINEUP_DAY_COLUMNS))
+    .where(exists().where(ProviderLineup.__table__.c.id == bindparam('lineup_id'))))
+_LINEUP_UPSERT = _INSERT_LINEUP_DAY.on_conflict_do_update(
+    index_elements=['lineup_id', 'day'],
+    set_={c: AccountStatDay.__table__.c[c] + _INSERT_LINEUP_DAY.excluded[c]
+          for c in _LEDGER_COLUMNS})
 
 
 _LOGIN_DAY_COLUMNS = ('account_id', 'login_id', 'day', 'login_name') + _LEDGER_COLUMNS
@@ -428,7 +451,7 @@ def _fold_chunk(tz, tz_name, limit):
         created = state is None
         if created:
             state = _new_state(tz_name)
-        inc = _Increment()
+        inc = _Increment(became_lineups())
         seg_wm, seg_more = _fold_segments(state, tz, inc, limit)
         test_wm, test_more = _fold_tests(state, tz, inc, limit)
         event_wm, event_more = _fold_events(state, tz, inc, limit)
@@ -450,6 +473,10 @@ def _fold_chunk(tz, tz_name, limit):
             db.session.execute(_UPSERT, [
                 {'account_id': account_id, 'day': day, **_ledger_values(counts)}
                 for (account_id, day), counts in inc.days.items()])
+        if inc.lineup_days:
+            db.session.execute(_LINEUP_UPSERT, [
+                {'lineup_id': lineup_id, 'day': day, **_ledger_values(counts)}
+                for (lineup_id, day), counts in inc.lineup_days.items()])
         if inc.logins:
             db.session.execute(_LOGIN_UPSERT, [
                 {'account_id': account_id, 'login_id': login_id, 'day': day,
@@ -474,6 +501,76 @@ def _fold_chunk(tz, tz_name, limit):
         return passed, more
 
     return _fold_and_commit()
+
+
+def became_lineups():
+    """{account id: lineup id} for every account whose usage is a lineup's now: its
+    conversion has passed the step that moved its days. One query."""
+    from .database import LINEUP_CONVERSION_OFF, LINEUP_CONVERSION_USAGE, LINEUP_CONVERSION_WAITING
+    return dict(db.session.query(LineupConversion.account_id, LineupConversion.lineup_id).filter(
+        LineupConversion.lineup_id.isnot(None),
+        LineupConversion.phase.notin_((LINEUP_CONVERSION_WAITING, LINEUP_CONVERSION_USAGE,
+                                       LINEUP_CONVERSION_OFF))).all())
+
+
+def give_days_to_lineup(account_id, lineup_id):
+    """A curated-list account is becoming `lineup_id`: its days become the lineup's, and
+    every source row counted on it that names no carrier is marked, so a rebuild gives the
+    same answer once the account's channel rows are gone. No number changes; this and the
+    fold are the only writers of the ledger. The caller has folded everything that can be
+    (`refresh_ledger()`), owns the commit, and stamps the conversion's phase in it, which is
+    what `became_lineups()` reads. Re-runnable: what it moved no longer names the account.
+    Returns {ledger column: what moved} summed over the days.
+
+    The account's own per-login days go with the account: a lineup has no login."""
+    totals = dict(zip(_LEDGER_COLUMNS, db.session.query(
+        *[func.coalesce(func.sum(getattr(AccountStatDay, c)), 0) for c in _LEDGER_COLUMNS])
+        .filter(AccountStatDay.account_id == account_id).one()))
+    options = {'synchronize_session': False}
+    rows = select(Channel.id).where(Channel.account_id == account_id)
+    for model in (RecordingSegment, ChannelTest, ChannelEvent):
+        stamp = (db.update(model)
+                 .where(model.channel_id.in_(rows), model.carrier_account_id.is_(None),
+                        model.counted_on_lineup_id.is_(None))
+                 .values(counted_on_lineup_id=lineup_id))
+        if model is ChannelEvent:
+            stamp = stamp.where(model.event_type.in_(FAILOVER_EVENT_TYPES))
+        db.session.execute(stamp, execution_options=options)
+    db.session.execute(
+        db.update(OutputFeedPlayStretch)
+        .where(OutputFeedPlayStretch.account_id == account_id,
+               OutputFeedPlayStretch.carrier_account_id.is_(None),
+               OutputFeedPlayStretch.counted_on_lineup_id.is_(None))
+        .values(counted_on_lineup_id=lineup_id), execution_options=options)
+    db.session.execute(
+        db.update(AccountStatDay).where(AccountStatDay.account_id == account_id)
+        .values(account_id=None, lineup_id=lineup_id), execution_options=options)
+    return totals
+
+
+def lineup_totals(lineup_ids):
+    """{lineup id: {ledger column: all-time sum, 'pass_rate', 'first', 'last'}} for the
+    lineups that hold days from when they were accounts, in one query."""
+    ids = list(lineup_ids)
+    if not ids:
+        return {}
+    out = {}
+    for row in (db.session.query(AccountStatDay.lineup_id, func.min(AccountStatDay.day),
+                                 func.max(AccountStatDay.day),
+                                 *[func.sum(getattr(AccountStatDay, c)) for c in _LEDGER_COLUMNS])
+                .filter(AccountStatDay.lineup_id.in_(ids)).group_by(AccountStatDay.lineup_id)):
+        totals = _with_pass_rate({c: v or 0 for c, v in zip(_LEDGER_COLUMNS, row[3:])})
+        totals.update(first=date.fromisoformat(row[1]), last=date.fromisoformat(row[2]))
+        out[row[0]] = totals
+    return out
+
+
+def forget_lineups(lineup_ids):
+    """Lineups are being deleted: the days they hold go too. No commit."""
+    ids = list(lineup_ids)
+    if ids:
+        db.session.execute(db.delete(AccountStatDay).where(AccountStatDay.lineup_id.in_(ids)),
+                           execution_options={'synchronize_session': False})
 
 
 def _reset_for_rebuild(tz_name, reason):

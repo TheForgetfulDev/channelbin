@@ -862,6 +862,12 @@ function csrfToken() {
 // follows it to the end and resolves to the answer the request would have given, or throws its
 // error, so no caller needs a second path. While it runs a toast says what it is doing and how
 // far it has got; `opts.onJob(job)` hears each poll, for a caller showing progress of its own.
+//
+// A change that would make an account a curated list is not made until the person says the
+// account may become a lineup: the server answers 409 with `becomes_lineup`
+// (app/lineup_conversion.py::ask_first()), this asks, and sends the request again with the
+// account's id in `become_lineup`. Cancel throws an Error with `cancelled` set, so a caller
+// puts its control back as it does for any refusal: nothing was changed.
 async function jsonFetch(url, opts = {}) {
   const { onJob } = opts;
   opts = { ...opts };
@@ -881,6 +887,19 @@ async function jsonFetch(url, opts = {}) {
     const err = new Error((data && data.error) || res.statusText);
     err.status = res.status;   // callers needing the raw body (e.g. conflict lists) read err.data
     err.data = data;
+    const asked = res.status === 409 && data && data.becomes_lineup;
+    if (asked) {
+      const ok = await confirmModal({
+        title: asked.title, message: asked.text, consequence: asked.detail,
+        confirmLabel: 'Turn into a lineup',
+      });
+      if (ok) {
+        const body = JSON.parse(opts.body || '{}');
+        body.become_lineup = [...(body.become_lineup || []), asked.account_id];
+        return jsonFetch(url, { ...opts, onJob, body: JSON.stringify(body) });
+      }
+      err.cancelled = true;
+    }
     throw err;
   }
   if (res.status === 202 && data && data.running && data.job) return _followLongJob(data.job, onJob);

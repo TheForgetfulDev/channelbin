@@ -422,6 +422,12 @@ def queue_rescores_for_deleted(channel_ids=None, account_id=None) -> int:
     return _queue(owed - going)
 
 
+def queue_rescores(channel_ids) -> int:
+    """Queue a score replay for these rows, whose own history just gained another row's
+    (health_recompute.rehome_rows()). Does not commit. Returns how many were queued."""
+    return _queue(set(channel_ids))
+
+
 def _queue(owed) -> int:
     """Write a HealthRescorePending row for each of `owed` that is a live channel and not
     already queued, and mark the request (if there is one) as owing a settle."""

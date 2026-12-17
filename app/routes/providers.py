@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from flask import (Blueprint, abort, current_app, flash, jsonify, redirect, render_template,
                    request, url_for)
 
-from .. import admission, db
+from .. import admission, db, lineup_conversion
 from ..long_jobs import long_job
 from ..account_links import (configured_seats, create_provider_full, delete_provider_full,
                              hosts_for_accounts, login_hosts_for_logins, logins_for_accounts,
@@ -221,6 +221,15 @@ def create_provider_api():
     busy = _busy_accounts(ids)
     if busy:
         return busy
+    halfway = lineup_conversion.locked(ids)
+    if halfway:
+        return jsonify({'error': halfway}), 409
+    for aid in ids:
+        asked = lineup_conversion.ask_first(data, aid, with_accounts=ids,
+                                            provider_name=str(data.get('name') or '').strip()
+                                            or 'the new provider')
+        if asked:
+            return jsonify(asked), 409
     try:
         provider, dropped, changes = create_provider_full(str(data.get('name') or ''), ids)
     except ValueError as exc:
@@ -233,6 +242,8 @@ def create_provider_api():
         epg = _epg_join_sentence(provider.name, change)
         if epg:
             message += f' {_names([account_id])}:{epg}'
+    for account_id in ids:
+        message += lineup_conversion.after_yes(data, account_id)
     return jsonify({'success': True, 'provider_id': provider.id, 'message': message})
 
 
@@ -275,6 +286,9 @@ def delete_provider_api(provider_id):
         return jsonify({'error': 'Provider not found.'}), 404
     owns = db.session.query(EpgSource.id).filter(
         EpgSource.owner_provider_id == provider_id).first() is not None
+    halfway = lineup_conversion.locked(provider_ids=[provider_id])
+    if halfway:
+        return jsonify({'error': halfway}), 409
     keep = data.get('keep_sources')
     if owns and not isinstance(keep, bool):
         return jsonify({'error': 'Say whether to keep its EPG sources (keep_sources).'}), 400
@@ -383,6 +397,16 @@ def add_provider_account_api(provider_id):
     busy = _busy_accounts([account_id])
     if busy:
         return busy
+    halfway = lineup_conversion.locked([account_id])
+    if halfway:
+        return jsonify({'error': halfway}), 409
+    from ..epg_sources import provider_account_ids
+    asking = lineup_conversion.joining(account_id, provider_account_ids(provider_id))
+    for aid, with_accounts in asking:
+        asked = lineup_conversion.ask_first(data, aid, with_accounts=with_accounts,
+                                            provider_id=provider_id, provider_name=name)
+        if asked:
+            return jsonify(asked), 409
     try:
         dropped, change = move_account_provider(account_id, provider_id)
     except LookupError as exc:
@@ -391,7 +415,9 @@ def add_provider_account_api(provider_id):
     return jsonify({'success': True,
                     'message': (f'{account_name} is on {name} now.'
                                 + _dropped_sentence(account_name, dropped)
-                                + _epg_join_sentence(name, change))})
+                                + _epg_join_sentence(name, change)
+                                + ''.join(lineup_conversion.after_yes(data, aid)
+                                          for aid, _with in asking))})
 
 
 @providers_bp.route('/api/providers/<int:provider_id>/accounts/<int:account_id>', methods=['DELETE'])
@@ -407,6 +433,9 @@ def remove_provider_account_api(provider_id, account_id):
     busy = refreshing_source_names([account_id])
     if busy:
         return jsonify({'error': refresh_busy_message(busy)}), 409
+    halfway = lineup_conversion.locked([account_id])
+    if halfway:
+        return jsonify({'error': halfway}), 409
     dropped, change = move_account_provider(account_id, None)
     removed = change.removed if change is not None else None
     epg = (f' It stopped using {provider_name}\'s EPG sources: {_removal_clause(removed)}'
@@ -424,6 +453,9 @@ def share_login_api(login_id):
         account_id = int(data.get('account_id'))
     except (TypeError, ValueError):
         return jsonify({'error': 'account_id is required.'}), 400
+    asked = lineup_conversion.ask_first(data, account_id, login_shared=login_id)
+    if asked:
+        return jsonify(asked), 409
     try:
         login, replaced = share_login(login_id, account_id)
     except LookupError as exc:
@@ -438,6 +470,7 @@ def share_login_api(login_id):
     if replaced is not None:
         message += (f' {target} listed the same username and password from its own '
                     f'playlist; the shared login took that row\'s place.')
+    message += lineup_conversion.after_yes(data, account_id)
     return jsonify({'success': True, 'message': message})
 
 
@@ -968,6 +1001,9 @@ def delete_provider_lineup_api(lineup_id):
     _lineup, err = _lineup_or_404(lineup_id)
     if err:
         return err
+    halfway = lineup_conversion.locked(lineup_ids=[lineup_id])
+    if halfway:
+        return jsonify({'error': halfway}), 409
 
     @retry_on_locked()
     def _delete_and_commit():

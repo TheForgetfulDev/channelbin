@@ -25,6 +25,8 @@
 <span class="badge b-neutral tip-plain" data-tip="Not fetched yet.&#10;Its first refresh is not running: it may be waiting behind an account sync or a health check run, or ChannelBin restarted first. Refresh now fetches it.">Not fetched yet</span>
 {%- elif r.state == LINEUP_STATE.REFRESHING -%}
 <span class="badge b-running"><span class="pulse"></span>Refreshing</span>
+{%- elif r.state == LINEUP_STATE.SETUP -%}
+<span class="badge b-running tip-plain" data-tip="Being set up.&#10;An account is being turned into this lineup. It can be refreshed or deleted once that is done."><span class="pulse"></span>Being set up</span>
 {%- elif r.state == LINEUP_STATE.FAILED -%}
 <span class="badge b-fail tip-plain" data-tip="Refresh failed.&#10;{{ r.last_error or 'The last refresh failed.' }} The channels from the refresh before it are still in use.">Refresh failed</span>
 {%- elif r.state == LINEUP_STATE.REFUSED -%}
@@ -60,7 +62,7 @@
 
 {% macro lineup_row(card, r, sheet) -%}
 {%- set href = url_for('providers.lineup_page', lineup_id=r.id) -%}
-<div class="band-row lu-row{{ ' of-off' if r.state == LINEUP_STATE.OFF else '' }}" data-href="{{ href }}" data-lineup-id="{{ r.id }}" data-name="{{ r.name }}" data-enabled="{{ 1 if r.enabled else 0 }}" data-channels="{{ r.channels }}" data-set-by-hand="{{ r.set_by_hand }}" data-guide="{{ r.guide or '' }}"{{ ' data-lu-busy' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING) else '' }}>
+<div class="band-row lu-row{{ ' of-off' if r.state == LINEUP_STATE.OFF else '' }}" data-href="{{ href }}" data-lineup-id="{{ r.id }}" data-name="{{ r.name }}" data-enabled="{{ 1 if r.enabled else 0 }}" data-channels="{{ r.channels }}" data-set-by-hand="{{ r.set_by_hand }}" data-guide="{{ r.guide or '' }}"{{ ' data-lu-busy' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING, LINEUP_STATE.SETUP) else '' }}>
   <div class="row-lead"><span class="lu-num">{{ r.place }}</span></div>
   <div class="row-main">
     <div class="row-name">{{ r.name }}</div>
@@ -69,6 +71,7 @@
       {%- if r.state == LINEUP_STATE.NEW %} · <span>fetching it for the first time</span>
       {%- elif r.state == LINEUP_STATE.WAITING %} · <span>waiting for its first refresh</span>
       {%- elif r.state == LINEUP_STATE.REFRESHING %} · <span>refreshing now</span>
+      {%- elif r.state == LINEUP_STATE.SETUP %} · <span>an account is being turned into it</span>
       {%- elif r.state in (LINEUP_STATE.OK, LINEUP_STATE.OFF) and r.refreshed_at %} · <span>refreshed {{ r.refreshed_at | time_ago }}</span>{% endif -%}
       {%- if r.guide %} · <span>guide from {{ r.guide }}</span>{% else %} · <span class="text-faint">no guide of its own</span>{% endif -%}
     </div>
@@ -96,12 +99,12 @@
     <span class="row-menu menu-wrap"><button type="button" class="btn btn-sm btn-icon" data-menu{{ ' data-sheet' if sheet else '' }} aria-label="Actions for {{ r.name }}">{{ icon('more') }}</button>
       <div class="menu pop-left">
         <a class="menu-item" href="{{ href }}">Open</a>
-        <button class="menu-item" data-act="lu-refresh"{{ ' disabled' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING) else '' }}>Refresh now</button>
+        <button class="menu-item" data-act="lu-refresh"{{ ' disabled' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING, LINEUP_STATE.SETUP) else '' }}>Refresh now</button>
         <button class="menu-item" data-act="lu-edit">Edit&hellip;</button>
         <button class="menu-item pc-only" data-act="lu-move" data-direction="up" data-order-id="{{ r.order_id }}"{{ ' disabled' if r.first else '' }}>Move up</button>
         <button class="menu-item pc-only" data-act="lu-move" data-direction="down" data-order-id="{{ r.order_id }}"{{ ' disabled' if r.last else '' }}>Move down</button>
         <div class="sep"></div>
-        <button class="menu-item danger" data-act="lu-delete">Delete lineup</button>
+        <button class="menu-item danger" data-act="lu-delete"{{ ' disabled' if r.state == LINEUP_STATE.SETUP else '' }}>Delete lineup</button>
       </div></span>
   </div>
 </div>
@@ -173,18 +176,18 @@ data-lu-owner="{{ card.key }}" data-lu-api="{{ card.api }}" data-lu-kind="{{ car
       <p>ChannelBin uses it only for names, logos and categories. A channel always plays through your own accounts, never through the host or login in the lineup.</p>
       <p>The Channels tab lists its categories in the lineup's order. Open one to see its channels, and to set a channel to always show or always hide whatever your hide rules say.</p>
     {%- endcall %}
-    <button type="button" class="btn btn-primary" data-act="lu-refresh"{{ ' disabled' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING) else '' }}>{{ icon('refresh') }} Refresh now</button>
+    <button type="button" class="btn btn-primary" data-act="lu-refresh"{{ ' disabled' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING, LINEUP_STATE.SETUP) else '' }}>{{ icon('refresh') }} Refresh now</button>
     <span class="menu-wrap"><button type="button" class="btn btn-icon" data-menu aria-label="More for {{ lineup.name }}">{{ icon('more') }}</button>
       <div class="menu pop-left">
         <button class="menu-item" data-act="lu-use-toggle" data-to="{{ 0 if r.enabled else 1 }}">{{ 'Turn off' if r.enabled else 'Turn on' }}</button>
         <button class="menu-item" data-act="lu-edit">Edit&hellip;</button>
         <div class="sep"></div>
-        <button class="menu-item danger" data-act="lu-delete">Delete lineup</button>
+        <button class="menu-item danger" data-act="lu-delete"{{ ' disabled' if r.state == LINEUP_STATE.SETUP else '' }}>Delete lineup</button>
       </div></span>
 {%- endcall %}
 {%- endmacro %}
 
-{% macro banners(lineup, r, card) -%}
+{% macro banners(lineup, r, card, setup_words=none) -%}
 <div id="lu-banners">
 {%- if r.state == LINEUP_STATE.FAILED %}
 <div class="notice-banner notice-banner-bad"><div class="notice-banner-body">
@@ -200,6 +203,10 @@ data-lu-owner="{{ card.key }}" data-lu-api="{{ card.api }}" data-lu-kind="{{ car
 <div class="notice-banner notice-banner-info"><div class="notice-banner-body">
   <div class="notice-banner-title">Refreshing now</div>
   <div class="notice-banner-sub">Its counts and names update when it is in.</div></div></div>
+{%- elif r.state == LINEUP_STATE.SETUP %}
+<div class="notice-banner notice-banner-info"><div class="notice-banner-body">
+  <div class="notice-banner-title">Being set up</div>
+  <div class="notice-banner-sub">{{ setup_words or 'An account is being turned into this lineup.' }} It can be refreshed or deleted once that is done.</div></div></div>
 {%- elif r.state == LINEUP_STATE.NEW %}
 <div class="notice-banner notice-banner-info"><div class="notice-banner-body">
   <div class="notice-banner-title">Fetching it for the first time</div>
@@ -239,6 +246,6 @@ data-lu-owner="{{ card.key }}" data-lu-api="{{ card.api }}" data-lu-kind="{{ car
 {%- endmacro %}
 
 {#- What the page's script needs about the lineup itself. #}
-{% macro lineup_attrs(lineup, r, card, guides, last_one_outside, set_by_hand, others, hours, masked_url) -%}
-data-lineup-id="{{ lineup.id }}"{{ ' data-lu-busy' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING) else '' }} data-lu-entry-states="{{ {'CARRIED': LINEUP_ENTRY.CARRIED, 'UNCARRIED': LINEUP_ENTRY.UNCARRIED, 'NO_ID': LINEUP_ENTRY.NO_ID, 'UNPLACED': LINEUP_ENTRY.UNPLACED} | tojson | forceescape }}" data-name="{{ lineup.name }}" data-enabled="{{ 1 if r.enabled else 0 }}" data-channels="{{ r.channels }}" data-set-by-hand="{{ set_by_hand }}" data-guide="{{ r.guide or '' }}" data-lu-page="{{ {'interval': r.interval, 'guide_id': lineup.epg_source_id, 'guides': guides, 'hours': hours, 'last_one_outside': last_one_outside, 'set_by_hand': set_by_hand, 'others': others | map(attribute='name') | list, 'guide_name': r.guide, 'url': masked_url} | tojson | forceescape }}"
+{% macro lineup_attrs(lineup, r, card, guides, last_one_outside, set_by_hand, others, hours, masked_url, was_account=false) -%}
+data-lineup-id="{{ lineup.id }}"{{ ' data-lu-busy' if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.REFRESHING, LINEUP_STATE.SETUP) else '' }} data-lu-entry-states="{{ {'CARRIED': LINEUP_ENTRY.CARRIED, 'UNCARRIED': LINEUP_ENTRY.UNCARRIED, 'NO_ID': LINEUP_ENTRY.NO_ID, 'UNPLACED': LINEUP_ENTRY.UNPLACED} | tojson | forceescape }}" data-name="{{ lineup.name }}" data-enabled="{{ 1 if r.enabled else 0 }}" data-channels="{{ r.channels }}" data-set-by-hand="{{ set_by_hand }}" data-guide="{{ r.guide or '' }}" data-lu-page="{{ {'interval': r.interval, 'guide_id': lineup.epg_source_id, 'guides': guides, 'hours': hours, 'last_one_outside': last_one_outside, 'set_by_hand': set_by_hand, 'others': others | map(attribute='name') | list, 'guide_name': r.guide, 'url': masked_url, 'was_account': was_account} | tojson | forceescape }}"
 {%- endmacro %}

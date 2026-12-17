@@ -317,6 +317,10 @@ def create_app(config_overrides=None, start_scheduler=True):
         # Migration 143's: the per-account rule counts are refresh_rule_stats(), ORM code
         # (dev/changelog/1678).
         channel_hiding.backfill_rule_account_counts()
+        # Migration 187's: which accounts are really curated lists, asked once. Each becomes a
+        # lineup in the background (app/lineup_conversion.py), never during the upgrade.
+        from . import lineup_conversion
+        lineup_conversion.find_at_upgrade()
         # Migration 159's: today's order is the output's catalog, ORM code; then anything the
         # last process added without recording it gets its place (dev/changelog/1797).
         from . import output_arrangement

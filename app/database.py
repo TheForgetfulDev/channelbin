@@ -2591,6 +2591,53 @@ class ProviderLineup(db.Model):
                                   onupdate=datetime.utcnow)
 
 
+#: LineupConversion.phase: what the conversion does NEXT, in order. A phase is written in the
+#: same commit as the work of the one before it, so it is the record of what is left to do and
+#: nothing infers it from what the database looks like.
+LINEUP_CONVERSION_WAITING  = 'waiting'    # registered; nothing has changed yet
+LINEUP_CONVERSION_USAGE    = 'usage'      # the lineup and its entries are made
+LINEUP_CONVERSION_GUIDE    = 'guide'      # its past usage is the lineup's
+LINEUP_CONVERSION_DELETE   = 'delete'     # its guide is the provider's
+LINEUP_CONVERSION_REPORT   = 'report'     # the account and its rows are gone
+LINEUP_CONVERSION_DONE     = 'done'
+LINEUP_CONVERSION_OFF      = 'called_off'  # it stopped being a list before anything changed
+#: In the order they run.
+LINEUP_CONVERSION_PHASES = (LINEUP_CONVERSION_WAITING, LINEUP_CONVERSION_USAGE,
+                            LINEUP_CONVERSION_GUIDE, LINEUP_CONVERSION_DELETE,
+                            LINEUP_CONVERSION_REPORT)
+LINEUP_CONVERSION_ENDED = (LINEUP_CONVERSION_DONE, LINEUP_CONVERSION_OFF)
+
+LINEUP_CONVERSION_BY_UPGRADE = 'upgrade'
+LINEUP_CONVERSION_BY_PERSON  = 'person'
+
+
+class LineupConversion(db.Model):
+    """An account that is really a curated list becoming a lineup (DESIGN-provider-lineups.md
+    9, dev/changelog/2053): the obligation, the phase reached and the report. Written only by
+    app/lineup_conversion.py. The row outlives the account it names, and goes with the lineup.
+
+    `account_id` has no foreign key and is unique: an account id is never issued twice, so a
+    finished row goes on saying which lineup that account became, which is what lets the usage
+    ledger be rebuilt and give the same answer."""
+    __tablename__ = 'lineup_conversions'
+    __table_args__ = ({'sqlite_autoincrement': True},)
+
+    id           = db.Column(db.Integer, primary_key=True)
+    account_id   = db.Column(db.Integer, nullable=False, unique=True)
+    account_name = db.Column(db.String(255), nullable=False)
+    provider_id  = db.Column(db.Integer, nullable=False)
+    lineup_id    = db.Column(db.Integer, index=True)    # NULL until the lineup is made
+    started_by   = db.Column(db.String(16), nullable=False)   # LINEUP_CONVERSION_BY_*
+    phase        = db.Column(db.String(16), nullable=False)   # LINEUP_CONVERSION_*
+    waiting_on   = db.Column(db.Text)    # what it is waiting for right now, in words
+    last_error   = db.Column(db.Text)    # why the last attempt stopped
+    # JSON: {'before': what the report compares with, 'lines': [{'text', 'names'}, ...]}
+    report       = db.Column(db.Text)
+    created_at   = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    started_at   = db.Column(db.DateTime)
+    finished_at  = db.Column(db.DateTime)
+
+
 class ProviderLineupEntry(db.Model):
     """One line of a lineup's file (DESIGN-provider-lineups.md 3.3). Written by the
     lineup's refresh and the placement and by nothing else; the one answer a person gives
@@ -3659,6 +3706,9 @@ class ChannelEvent(db.Model):
     # other event and on a failover from before the stamp.
     carrier_account_id = db.Column(db.Integer)
     login_id           = db.Column(db.Integer)
+    # As on recording_segments: a failover with no carrier that was counted on a curated-list
+    # account, which has since become this lineup (app/lineup_conversion.py).
+    counted_on_lineup_id = db.Column(db.Integer)
 
     # AUTOINCREMENT for the same reason as ChannelTest: event-sourced health-score
     # exclusions name an event by id (dev/changelog/1129, migration 78).
@@ -5793,7 +5843,11 @@ class AccountStatDay(db.Model):
     __tablename__ = 'account_stat_days'
 
     id              = db.Column(db.Integer, primary_key=True)
-    account_id      = db.Column(db.Integer, db.ForeignKey('accounts.id'), nullable=False)
+    # Exactly one owner: an account, or the lineup a curated-list account became
+    # (app/lineup_conversion.py), whose days from before carriers were stored can be split
+    # between no subscriptions. account_stats is the only writer of either.
+    account_id      = db.Column(db.Integer, db.ForeignKey('accounts.id'))
+    lineup_id       = db.Column(db.Integer)
     # YYYY-MM-DD in the display timezone recorded on AccountStatState.tz_name, so a window
     # is a string comparison with no timezone math at read time.
     day             = db.Column(db.String(10), nullable=False)
@@ -5816,6 +5870,9 @@ class AccountStatDay(db.Model):
     __table_args__ = (
         # Leads with account_id, so it also serves every "these accounts, since that day" read.
         db.UniqueConstraint('account_id', 'day', name='uq_account_stat_day'),
+        db.UniqueConstraint('lineup_id', 'day', name='uq_account_stat_lineup_day'),
+        db.CheckConstraint('(account_id IS NULL) != (lineup_id IS NULL)',
+                           name='ck_account_stat_days_one_owner'),
     )
 
 

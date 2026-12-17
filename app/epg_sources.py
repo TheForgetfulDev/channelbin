@@ -2972,9 +2972,13 @@ class ProviderMove(NamedTuple):
 
 
 def move_source_to_provider(source_id: int, provider_id: int, interval: int | None,
-                            case_sensitive: bool) -> ProviderMove:
-    """An account's url source becomes its provider's (§15.4, "Move to Strong"): ownership
-    changes, the list gains it at the end and every account on the provider reads it.
+                            case_sensitive: bool, ahead_of_own: bool = False) -> ProviderMove:
+    """An account's url source becomes its provider's (§15.4, "Move to provider"): ownership
+    changes, the list gains it at the end and every account on the provider reads it. With
+    `ahead_of_own` it goes directly above the slot for each account's own guide instead: a
+    curated list's guide was read first for the list's channels, and behind the slot every
+    channel the provider's own guide also covers would switch to that one
+    (dev/changelog/2053).
     Nothing is fetched: the other accounts get what the database already holds for it. A
     source that refreshed with its account's sync takes `interval` (§15.2). The caller has
     checked the source is a url source owned by an account on this provider, and not that
@@ -2989,6 +2993,14 @@ def move_source_to_provider(source_id: int, provider_id: int, interval: int | No
             src.refresh_interval_hours = interval
         db.session.flush()
         _list_append(provider_id, source_id)
+        if ahead_of_own:
+            entries = provider_list(provider_id)
+            mine = next(e for e in entries if e.source_id == source_id)
+            entries.remove(mine)
+            at = next((i for i, e in enumerate(entries) if e.entry == PROVIDER_ORDER_OWN_GUIDE),
+                      len(entries))
+            entries.insert(at, mine)
+            _renumber_list(entries)
         added = _give_to_provider_accounts(provider_id, source_id)
         db.session.commit()
         return added
@@ -6244,11 +6256,18 @@ def provider_channels_changed(merges: dict, removed) -> None:
             g.guide_resolve_queued = True
     forget_provider_channels((removed - set(merges)) & touched)
     # A channel nobody carries any more but something still points at: no account reads a
-    # source for it, so its listings would only go stale.
+    # source for it, so its listings would only go stale. One a lineup names keeps the guide
+    # it has from the lineup's own source, which goes on refreshing it (load_units(),
+    # lineup_only_pc_ids()).
+    from .database import ProviderLineup
+    lineup_guided = (select(ProviderLineup.id).where(
+        ProviderLineup.id == ProviderChannel.named_by_lineup_id, ProviderLineup.enabled,
+        ProviderLineup.epg_source_id == ProviderChannel.epg_source_id)
+        .correlate(ProviderChannel).exists())
     carried = select(Channel.id).where(
         Channel.provider_channel_id == ProviderChannel.id).correlate(ProviderChannel).exists()
     orphaned = [pid for (pid,) in db.session.query(ProviderChannel.id).filter(
-        ProviderChannel.epg_source_id.isnot(None), ~carried)]
+        ProviderChannel.epg_source_id.isnot(None), ~carried, ~lineup_guided)]
     if orphaned:
         forget_provider_channels(orphaned, keep_answers=True)
     if folded or orphaned:

@@ -186,7 +186,8 @@ class RecomputeStatementShapeTests(_Base):
         with IOCounter(all_engines()) as c:
             _recompute_duplicate_stream_urls()
         joined = ' | '.join(' '.join(s.split()) for s in c.statements)
-        self.assertNotIn('channels.name', joined)
+        # Not provider_channels.named_by_lineup_id, which holds the same letters.
+        self.assertNotRegex(joined, r'\bchannels\.name\b')
         self.assertNotIn('recording_profiles', joined)
 
     def test_recompute_is_one_statement_regardless_of_how_many_rows_flip(self):

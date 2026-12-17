@@ -16,7 +16,7 @@ from ..accounts import (NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_M
                         report_source_removed, resolve_source_alerts,
                         start_source_refresh, sync_signature, update_source_expiry_alerts,
                         update_source_stale_alert)
-from .. import account_expiry, account_stats_view
+from .. import account_expiry, account_stats_view, lineup_conversion
 from ..fmt_utils import iso_or_none, join_labels, plural
 from ..account_links import (add_host, add_login, add_login_host, configured_seats,
                              copy_account_hosts_to_login, delete_hosts_for_account,
@@ -34,8 +34,8 @@ from ..channel_groups import (clear_guide_listings_pins_on, drop_members_without
 from ..channel_search import GROUP_ANY, OTHER_NEW, OTHER_REMOVED
 from ..config import load_config, config_default
 from ..alerts import mark_cleared
-from ..database import (Account, AccountBlock, Alert, AccountLogin, AccountStatDay,
-                        AccountStatLoginDay, Channel, Login, Provider,
+from ..database import (Account, AccountBlock, AccountHost, Alert, AccountLogin, AccountStatDay,
+                        AccountStatLoginDay, Channel, LineupConversion, Login, Provider,
                         AccountSyncLog, ChannelGroupMember, ChannelTest, EpgSource,
                         EpgSourceSubscription,
                         EPG_FINDING_ADDS_NOTHING, EPG_FINDING_BETTER_SOURCE, EPG_FINDING_NAME_MATCHES,
@@ -258,6 +258,8 @@ def accounts_list():
         conn_limits=account_limits(account_ids, cfg),
         providers=providers_section(accounts),
         expiry=account_expiry.account_notices(account_ids, now, tz),
+        becoming_lineup={aid: lineup_conversion.words(conv)
+                         for aid, conv in lineup_conversion.open_account_ids().items()},
         host_summaries=host_checks.account_summaries(account_ids),
         login_hosts_not_answering=host_checks.not_answering_logins(account_ids),
         host_progress=host_checks.progress_view(),
@@ -787,8 +789,11 @@ def account_detail(account_id):
     # rows themselves cannot disagree about which one is off (dev/changelog/1671).
     playlist_host = next((h for h in hosts if h['from_playlist']), None)
     playlist_login = next((lg for lg in payload['logins'] if lg['from_playlist']), None)
+    conversion = lineup_conversion.open_for(account.id)
     return render_template(
         'account_detail.html',
+        becoming_lineup=lineup_conversion.words(conversion) if conversion is not None else None,
+        could_be_lineup=conversion is None and lineup_conversion.offered(account) is not None,
         account=account,
         next_sync_at=next_sync[account.id],
         sync_prompt=_sync_prompts([account], next_sync, cfg)[account.id],
@@ -998,6 +1003,9 @@ def _start_sync(account, *, force=False, force_epg_resync=False, restart_schedul
 
     if account.status == ACCOUNT_STATUS_SYNCING:
         return False, f'"{account.name}" is already syncing.', []
+    conversion = lineup_conversion.open_for(account.id)
+    if conversion is not None:
+        return False, f'Sync not started. {lineup_conversion.words(conversion)}', []
 
     if not force:
         conflicts = sync_conflicts(account.id)
@@ -1060,7 +1068,7 @@ def _sync_still_running_message(account_id):
             'delete again in a minute.')
 
 
-def _delete_account_and_jobs(account_id):
+def _delete_account_and_jobs(account_id, handing_on=None):
     """Delete an account and everything the create path scheduled for it.
 
     Returns (deleted, name_or_reason): the account name on success (None when the row was
@@ -1073,7 +1081,12 @@ def _delete_account_and_jobs(account_id):
     row out from under it leaves orphan channels behind (SQLite foreign keys are off, so
     nothing at the database level rejects them). The stop happens ahead of the job removal
     so the refusal path leaves no trace: removing the jobs and then refusing would silently
-    disable the account's scheduled sync."""
+    disable the account's scheduled sync.
+
+    `handing_on` (lineup_conversion.RowsHandedOn) is a curated-list account becoming a
+    lineup: its rows' history goes to the rows that stay before anything is torn down, a
+    group's channel only it had stays in its group, and the conversion's next step is stamped
+    in the delete's own commit. Everything else goes exactly as for any account."""
     from ..accounts import stop_sync_and_wait
     from ..scheduler import get_scheduler, remove_job_if_exists, sync_retry_job_id
 
@@ -1168,6 +1181,12 @@ def _delete_account_and_jobs(account_id):
         if account is None:
             return None
         name = account.name
+        if handing_on is not None:
+            handing_on.before(account, channel_ids)
+        else:
+            # A conversion that has not begun has nothing left to convert.
+            LineupConversion.query.filter_by(account_id=account_id, lineup_id=None).delete(
+                synchronize_session=False)
         # Not in the ORM cascade: the ledger has no relationship on Account. Account ids are
         # never re-issued (migration 107), so a row left behind would credit nobody - it would
         # sit in the table for good. The fold refuses a gone account in the statement that
@@ -1223,10 +1242,13 @@ def _delete_account_and_jobs(account_id):
         db.session.flush()
         # A member whose channel no account carries any more goes with the rows; one another
         # account still carries stays. Its "not through this account" answers go too.
-        drop_members_without_carrier(
-            member_streams, f'its last account, "{account.name}", was deleted')
+        if handing_on is None:
+            drop_members_without_carrier(
+                member_streams, f'its last account, "{account.name}", was deleted')
         forget_account(account_id)
         duplicate_streams.recompute(cfg)
+        if handing_on is not None:
+            handing_on.after()
         db.session.commit()
         return name
 
@@ -1507,6 +1529,9 @@ def delete_account_api(account_id):
     account, err = _json_account(account_id)
     if err:
         return err
+    halfway = lineup_conversion.locked([account_id])
+    if halfway:
+        return jsonify({'error': halfway}), 409
     deleted, name = _delete_account_and_jobs(account_id)
     # 409, not 400: a sync that hasn't stopped yet is a state clash the caller can resolve
     # by retrying, not a malformed request.
@@ -1669,6 +1694,12 @@ def host_enabled_api(account_id, host_id):
     enabled = _switch_value(request.get_json(silent=True) or {})
     if enabled is None:
         return jsonify({'error': 'Send "enabled" as true or false.'}), 400
+    data = request.get_json(silent=True) or {}
+    row = db.session.get(AccountHost, host_id)
+    if row is not None and row.account_id == account_id and row.from_playlist and not enabled:
+        asked = lineup_conversion.ask_first(data, account_id, playlist_host_off=True)
+        if asked:
+            return jsonify(asked), 409
     try:
         out = set_host_enabled(account_id, host_id, enabled)
     except LookupError as exc:
@@ -1682,6 +1713,7 @@ def host_enabled_api(account_id, host_id):
         message += f' {account.name} now uses {out["active"]}.'
     elif not enabled and out['active'] == out['host']:
         message += f' No other host on {account.name} is turned on, so nothing on it can stream.'
+    message += lineup_conversion.after_yes(data, account_id)
     return jsonify({'success': True, 'message': message, **out})
 
 
@@ -1957,6 +1989,10 @@ def remove_login_api(account_id, login_id):
     account, err = _json_account(account_id)
     if err:
         return err
+    data = request.get_json(silent=True) or {}
+    asked = lineup_conversion.ask_first(data, account_id, login_gone=login_id)
+    if asked:
+        return jsonify(asked), 409
     try:
         name = remove_login(account_id, login_id)
     except LookupError as exc:
@@ -1964,7 +2000,8 @@ def remove_login_api(account_id, login_id):
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 409
     return jsonify({'success': True,
-                    'message': f'Login "{name}" removed from {account.name}\'s list.'})
+                    'message': f'Login "{name}" removed from {account.name}\'s list.'
+                               + lineup_conversion.after_yes(data, account_id)})
 
 
 @accounts_bp.route('/api/accounts/<int:account_id>/logins/<int:login_id>/enabled', methods=['POST'])
@@ -1977,6 +2014,11 @@ def login_enabled_api(account_id, login_id):
     enabled = _switch_value(request.get_json(silent=True) or {})
     if enabled is None:
         return jsonify({'error': 'Send "enabled" as true or false.'}), 400
+    data = request.get_json(silent=True) or {}
+    asked = lineup_conversion.ask_first(
+        data, account_id, **{'login_on' if enabled else 'login_off': login_id})
+    if asked:
+        return jsonify(asked), 409
     try:
         out = set_login_enabled(account_id, login_id, enabled)
     except LookupError as exc:
@@ -1986,7 +2028,31 @@ def login_enabled_api(account_id, login_id):
     else:
         message = (f'Login "{out["login"]}" turned off for {account.name}. Streams already '
                    f'running keep going; new ones won\'t use it.')
+    message += lineup_conversion.after_yes(data, account_id)
     return jsonify({'success': True, 'message': message, **out})
+
+
+@accounts_bp.route('/api/accounts/<int:account_id>/become-lineup', methods=['POST'])
+def become_lineup_api(account_id):
+    """Turn an account a sync made into a curated list into a lineup: the button on the
+    notice its page shows, once the person has read what that does. Body: `become_lineup`:
+    [its id]; without it the answer is the question, as for a change that would do the same."""
+    account, err = _json_account(account_id)
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    if lineup_conversion.open_for(account_id) is not None:
+        return jsonify({'error': f'{account.name} is being turned into a lineup already.'}), 409
+    asked = lineup_conversion.offered(account)
+    if asked is None:
+        return jsonify({'error': f'{account.name} is not a curated list, so there is nothing to '
+                                 'turn into a lineup.'}), 409
+    if account_id not in (data.get('become_lineup') or []):
+        return jsonify({'error': 'Nothing was changed.', 'becomes_lineup': asked}), 409
+    try:
+        return jsonify({'success': True, 'message': lineup_conversion.start(account_id)})
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 409
 
 
 def _held_login(account_id, login_id):

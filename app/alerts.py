@@ -267,6 +267,13 @@ ALERT_TYPES = {
     # (provider_lineups._update_alert(), dev/changelog/2046).
     'PROVIDER_LINEUP_REFRESH_FAILED': {
         'label': 'Lineup Not Refreshed', 'severity': 'WARN', 'self_clearing': True},
+    # An account that was really a curated list became a lineup (app/lineup_conversion.py,
+    # dev/changelog/2053); the report it links to is on the lineup's page. And one that
+    # stopped partway, which clears when a later try finishes it.
+    'ACCOUNT_BECAME_LINEUP': {'label': 'Account Became a Lineup', 'severity': 'INFO'},
+    'LINEUP_CONVERSION_STOPPED': {
+        'label': 'Turning an Account Into a Lineup Stopped', 'severity': 'WARN',
+        'self_clearing': True},
     # The expiration date the user gave a source (EpgSource.expires_on) is near, or has come.
     # Both clear when the date is moved later or taken off, the source is turned off or
     # deleted; the heads-up also clears when the expired one takes its place

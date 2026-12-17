@@ -203,11 +203,13 @@
       : 'their accounts';
     const hand = lu.setByHand
       ? ` The ${counted(lu.setByHand, 'channel')} you set to always show or always hide in it go back to following your hide rules.` : '';
+    const was = page && JSON.parse(page.dataset.luPage || '{}').was_account
+      ? ' The usage counted while it was an account, and the report of what moved, are deleted with it.' : '';
     const guide = lu.guide ? ` Its guide, ${lu.guide}, stays in ${owner.name}'s EPG sources.` : '';
     confirmModal({
       title: `Delete ${lu.name}`,
       message: `Delete the lineup ${lu.name}?`,
-      consequence: `Its channels take their names and categories from ${names}.${lastOneWords(owner, lu)}${hand}${guide} Your recordings, groups and rules keep their channels.`,
+      consequence: `Its channels take their names and categories from ${names}.${lastOneWords(owner, lu)}${hand}${guide}${was} Your recordings, groups and rules keep their channels.`,
       confirmLabel: 'Delete lineup',
       danger: true,
     }).then((ok) => {
