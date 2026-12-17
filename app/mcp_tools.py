@@ -81,14 +81,17 @@ def tools_for(scope: str) -> list:
 
 
 def scrubber() -> Callable:
-    """A function masking every account-owned URL (secret in full) and any other URL's
+    """A function masking every account-owned and lineup URL (secret in full) and any other URL's
     credentials in a piece of text. Built once per call of a tool, with one query, so a tool
     scrubbing many rows does no per-row I/O."""
-    from .database import Account
+    from .database import Account, ProviderLineup
     urls = []
     for m3u_url, epg_url, base_url in Account.query.with_entities(
             Account.m3u_url, Account.epg_url, Account.base_url).all():
         urls.extend((m3u_url, epg_url, base_url))
+    # A lineup's address is secret in full too, and an account that became a lineup has its
+    # playlist's address only there (dev/changelog/2061).
+    urls.extend(url for (url,) in ProviderLineup.query.with_entities(ProviderLineup.url))
 
     def scrub(text):
         return mask_account_urls_in_text(text, *urls)

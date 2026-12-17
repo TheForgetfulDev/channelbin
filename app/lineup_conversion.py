@@ -50,6 +50,7 @@ from .database import (Account, AccountHost, AccountLogin, Channel, ChannelAvoid
                        REC_STATUS_SCHEDULED)
 from .db_utils import chunked, retry_on_locked
 from .fmt_utils import counted, join_labels, plural
+from .url_utils import mask_account_urls_in_text
 
 log = logging.getLogger(__name__)
 
@@ -463,13 +464,28 @@ def _run_one(app, conversion_id: int) -> bool:
             _standing_alert(conversion_id, None)
             return True
         log.exception('Turning account conversion #%d into a lineup stopped', conversion_id)
-        detail = f'{type(exc).__name__}: {str(exc)[:300]}'
+        detail = _masked_error(conv, exc)
         _note(conversion_id, waiting_on=None, last_error=detail)
         _retry_at[conversion_id] = datetime.utcnow() + RETRY_AFTER_ERROR
         _standing_alert(conversion_id, detail)
         return False
     finally:
         admission.release(ticket)
+
+
+def _masked_error(conv: Optional[LineupConversion], exc: Exception) -> str:
+    """Why a run stopped, for the page and the alert, with the account's and the lineup's
+    addresses masked: a database error prints the values it wrote, a lineup's address among
+    them, and both go wherever the alert is pushed (dev/changelog/2061)."""
+    urls = []
+    if conv is not None:
+        account = db.session.get(Account, conv.account_id)
+        if account is not None:
+            urls.extend((account.m3u_url, account.epg_url, account.base_url))
+        lineup = db.session.get(ProviderLineup, conv.lineup_id) if conv.lineup_id else None
+        if lineup is not None:
+            urls.append(lineup.url)
+    return mask_account_urls_in_text(f'{type(exc).__name__}: {exc}', *urls)[:340]
 
 
 def _note(conversion_id: int, **values) -> None:
