@@ -344,7 +344,7 @@ class RowSecondLineTests(_StatsCase):
         cur = account_stats.current_stats([a.id], load_config())[a.id]
         html = self.get()
         row = html[html.index('data-acct="%d"' % a.id):html.index('id="acct-no-results"')]
-        note = row[row.index('class="row-note"'):row.index('class="row-check')]
+        note = row[row.index('class="row-note'):row.index('class="row-check')]
         self.assertIn(f'>{cur["in_group"]} in your groups</span>', note)
         self.assertEqual(cur['tested'], 2)
         # Two tested channels: one Great, one Poor, each drawn and named in the band bar.
@@ -360,7 +360,7 @@ class RowSecondLineTests(_StatsCase):
         db.session.commit()
         html = self.get()
         live = html[html.index('id="acct-live"'):html.index('id="acct-no-results"')]
-        note = live[live.index('class="row-note"'):live.index('class="row-check')]
+        note = live[live.index('class="row-note'):live.index('class="row-check')]
         tips = re.findall(r'class="[^"]*tip-plain[^"]*" data-tip="([^"]+)"', note)
         self.assertEqual(len(tips), 4, 'the band bar, avg, failing and in your groups')
         self.assertTrue(all(t.strip() for t in tips))

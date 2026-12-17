@@ -5048,8 +5048,15 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .ac-row .row-name-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-name-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; font-weight: 400; }
 .ac-row .row-note .stackbar.sm { width: 90px; }
-.ac-row .row-note > span:not(.stackbar) + span::before, .h-acct .row-note > span:not(.stackbar) + span::before { content: "\00B7"; margin-right: 8px; color: var(--text-faint); }
-.ac-row .row-note, .h-acct .row-note { gap: 4px 8px; align-items: center; }
+/* An account row's facts (dev/changelog/2073): each wraps whole, a dot between two on one
+   line. Every fact carries its dot in the room before it; the inner box starts that room
+   left of the outer one, which clips it, so the first fact of each line shows none. */
+.ac-facts { white-space: normal; overflow: hidden; }
+.ac-facts-in { display: flex; flex-wrap: wrap; align-items: center; row-gap: 2px; margin-left: -16px; }
+.ac-facts-in > span { position: relative; padding-left: 16px; white-space: normal; }
+.ac-facts-in > span::before { content: "\00B7"; position: absolute; left: 5px; color: var(--text-faint); }
+.ac-facts-in > .stackbar { margin-left: 16px; padding-left: 0; }
+.ac-facts-in > .stackbar::before { content: none; }
 #acct-live > .ac-note { margin: 0 18px 12px; display: flex; align-items: center; gap: 12px; }
 #acct-live > .ac-note > div { flex: 1; min-width: 0; }
 .band-row.prov-epg-row > .row-lead { display: grid; place-items: center; }
