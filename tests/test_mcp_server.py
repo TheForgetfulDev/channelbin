@@ -357,6 +357,23 @@ class ProtocolTests(_McpApp):
 
 
 class AlertsToolTests(_McpApp):
+    def test_a_lineup_address_is_masked_like_an_accounts(self):
+        """dev/docs/BUGS.md 2026-12-17 @ 06:42:46 AM - the scrubber knew only Account
+        addresses, and an account that became a lineup keeps its playlist's address only on
+        the lineup (dev/changelog/2061)."""
+        from app.database import Provider, ProviderLineup
+        provider = Provider(name='Northwind')
+        db.session.add(provider)
+        db.session.flush()
+        url = 'https://lists.example/nw/opaque-path-token-8812'
+        db.session.add(ProviderLineup(name='nw', owner_provider_id=provider.id, url=url))
+        db.session.add(Alert(alert_type='SYNC_FAILED', severity='WARN', title='Sync failed',
+                             body=f'could not read {url} (timed out)'))
+        db.session.commit()
+        body = self.call('alerts')['structuredContent']['alerts'][0]['body']
+        self.assertNotIn('opaque-path-token-8812', body)
+        self.assertIn('lists.example', body)
+
     def test_matches_api_alerts(self):
         self.seed_alerts()
         api = self.client.get('/api/alerts').get_json()

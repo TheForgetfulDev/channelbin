@@ -454,6 +454,23 @@ class PhaseTests(_Case):
                                                dismissed_at=None).count(), 1)
         return conv.phase
 
+    def test_why_it_stopped_names_no_address(self):
+        """dev/docs/BUGS.md 2026-12-17 @ 06:42:46 AM - a stopped run stored and alerted the
+        exception's text as it was, and a database error prints the values it wrote, the
+        lineup's address among them (dev/changelog/2061)."""
+        lc.start(self.curated.id)
+
+        def dying(*args, **kw):
+            raise RuntimeError(f'INSERT failed for {self.curated.m3u_url}')
+        with mock.patch.object(pl, 'place', dying):
+            self.run_it()
+        lc._retry_at.clear()
+        conv = self.conv()
+        alert = Alert.query.filter_by(alert_type='LINEUP_CONVERSION_STOPPED').one()
+        for text in (conv.last_error, alert.body):
+            self.assertIn('INSERT failed for', text)
+            self.assertNotIn('nw/secret', text)
+
     def test_every_step_is_taken_up_where_it_stopped(self):
         """Each step in turn dies late in its own work: the run after it resumes there, says
         so, and ends with what an unbroken run leaves and reports."""

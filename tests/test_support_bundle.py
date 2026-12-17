@@ -33,6 +33,7 @@ No BUGS.md entry - feature work, no pre-existing defect fixed.
 """
 import json
 import os
+import re
 import sys
 import unittest
 import zipfile
@@ -1099,6 +1100,241 @@ class OutputLoginAndAddressSweepTests(_BundleTestCase):
         since then puts the old leaf back until the next start, and it is still a login."""
         config = json.loads(_unzip(self._bundle()).read('config.yaml'))
         self.assertEqual(config['integrations']['output_feed']['username'], '<former login 3>')
+
+
+class ProviderLoginHostAndNameSweepTests(_BundleTestCase):
+    """dev/docs/BUGS.md 2026-12-17 @ 06:42:46 AM - a bundle built from prod's data shipped real
+    provider usernames (a login listed from a playlist is named by its username), provider hosts
+    written without a scheme, and, with names hidden, the names of providers, lineups and an
+    account that had become a lineup. The sanitizer knew only the accounts that still existed
+    and the IPTV output's logins (dev/changelog/2061)."""
+
+    PLAYLIST_USER = 'u7k3p9z2q'      # a login from a playlist: its name is its username
+    DEV_NAME = 'k7q2m9x4w1'          # the dev copy's shape: name kept, username rewritten
+    LABELED_USER = 'mainuser42'      # a login a person added and labeled "main"
+    ACCOUNT_USER = 'acct9user'
+    NUMERIC_USER = '738201554'
+    FORMER_USER = 'oldname77x'       # only an alert about the playlist's login still names it
+    STAMPED_USER = 'stamped55x'      # only a recording segment's carrier stamp names it
+    HOST = 'line.zephyr-cdn.example'
+    NEW_HOST = 'fresh.zephyr-cdn.example'   # only the playlist alert names it
+    REQUEST_HOST = 'api.zephyr-panel.example'  # only a requests error names it
+    SEGMENT_HOST = 'seg.zephyr-cdn.example'
+    GONE_SOURCE_HOST = 'guide.deleted-source.example'   # a deleted source named by its host
+    STREAM_HOST = 'stream-only.zephyr.example'  # only a channel's stream address holds it
+    PROVIDER, LINEUP, GUIDE = 'Bright', 'Moonbeam Lineup', 'Glimmer Guide'
+    CONVERTED = 'gone-curated-list'
+    SQL_PASSWORD = 'sqlpw-31337'
+
+    def _bundle(self, include_names=False):
+        from app.database import (AccountHost, EpgSource, LineupConversion, Login, Provider,
+                                  ProviderLineup)
+        provider = Provider(name=self.PROVIDER)
+        db.session.add(provider)
+        db.session.flush()
+        acct = seed.make_account(name='Zephyr Nine', username=self.ACCOUNT_USER,
+                                 password='acctpass-1')
+        db.session.add_all([
+            Login(name=self.PLAYLIST_USER, username=self.PLAYLIST_USER, password='lpw-1',
+                  playlist_account_id=acct.id),
+            Login(name=self.DEV_NAME, username='dev4', password='lpw-2',
+                  playlist_account_id=acct.id + 1000),
+            Login(name='main', username=self.LABELED_USER, password='lpw-3', max_connections=1),
+            Login(name=self.NUMERIC_USER, username=self.NUMERIC_USER, password='lpw-4'),
+            AccountHost(account_id=acct.id, host=self.HOST + ':80'),
+            ProviderLineup(name=self.LINEUP, owner_provider_id=provider.id,
+                           url='http://lineups.example/tok123/list.m3u'),
+            LineupConversion(account_id=acct.id + 50, account_name=self.CONVERTED,
+                             provider_id=provider.id, started_by='upgrade', phase='done'),
+            EpgSource(kind='url', name=self.GUIDE, owner_provider_id=provider.id,
+                      url='https://guide.glimmer.example/x.xml'),
+        ])
+        ch = seed.make_channel(acct)
+        ch.stream_url = f'http://{self.STREAM_HOST}:8080/live/a/b/1.ts'
+        seed.make_channel(acct, stream_id=2).stream_url = 'http://no-path.zephyr.example?x=1'
+        rec = seed.make_recording(channel_id=ch.id)
+        seed.make_segment(rec, ch, datetime(2026, 12, 1), datetime(2026, 12, 1, 1),
+                          login_name=self.STAMPED_USER, host=self.SEGMENT_HOST)
+        for title, body in (
+            ('Zephyr Nine: The playlist\'s login changed from '
+             f'{self.FORMER_USER} to {self.PLAYLIST_USER}.', 'It\'s turned on.'),
+            (f'Zephyr Nine: The playlist\'s host changed from {self.HOST} to '
+             f'{self.NEW_HOST}:80.', 'It stays turned off.'),
+            ('Sync failed', f"HTTPSConnectionPool(host='{self.REQUEST_HOST}', port=443): Read "
+                            'timed out.'),
+            ('Login "main" was refused', f'login "main" ({self.LABELED_USER}) was refused'),
+            (f'"{self.CONVERTED}" is a lineup now',
+             f'It no longer shares the logins {self.DEV_NAME}, which stay with '
+             f'{self.PROVIDER}\'s accounts. A bright signal is still a Brightbox.'),
+            (f'Lineup "{self.LINEUP}" was not refreshed', f'EPG source "{self.GUIDE}" too.'),
+            (f'EPG source "{self.GONE_SOURCE_HOST}": 3 channel(s) lost their guide', None),
+            (f'viewer {self.NUMERIC_USER} played', 'Bright:'),
+            (f'Read timed out from {self.STREAM_HOST} and no-path.zephyr.example', None),
+            ('Log error', '(sqlite3.IntegrityError) UNIQUE constraint failed\n[SQL: INSERT '
+                          'INTO logins (name, username, password) VALUES (?, ?, ?)]\n'
+                          f"[parameters: ('spare', 'someone', '{self.SQL_PASSWORD}')]\n"
+                          '(Background on this error at: https://sqlalche.me/e/20/gkpj)'),
+        ):
+            db.session.add(Alert(alert_type='LOG_ERROR', severity='WARN', title=title,
+                                 body=body))
+        db.session.commit()
+        with open(self.log_path, 'w') as fh:
+            fh.write(f'2026-12-01 10:00:00 INFO [app.account_links] Account 1: host {self.HOST} '
+                     f'added to its list; login "{self.PLAYLIST_USER}" seated\n')
+        return sb.build_support_bundle(include_names=include_names)
+
+    def _clear(self):
+        self.tearDown()
+        self.setUp()
+
+    def test_usernames_hosts_and_sql_values_never_ship_in_either_mode(self):
+        for include_names in (False, True):
+            with self.subTest(include_names=include_names):
+                content = _all_decompressed_content(self._bundle(include_names)).decode()
+                self._clear()
+                for leaked in (self.PLAYLIST_USER, self.DEV_NAME, self.LABELED_USER,
+                               self.ACCOUNT_USER, self.NUMERIC_USER, self.FORMER_USER,
+                               self.STAMPED_USER, self.HOST, self.NEW_HOST, self.REQUEST_HOST,
+                               self.SEGMENT_HOST, self.GONE_SOURCE_HOST, self.STREAM_HOST,
+                               'no-path.zephyr.example', self.SQL_PASSWORD):
+                    self.assertNotIn(leaked.lower(), content.lower(), leaked)
+
+    def test_provider_lineup_guide_and_converted_names_ship_only_when_asked(self):
+        hidden = _all_decompressed_content(self._bundle()).decode()
+        self._clear()
+        shown = _all_decompressed_content(self._bundle(include_names=True)).decode()
+        for name in (self.LINEUP, self.GUIDE, self.CONVERTED, f'{self.PROVIDER}\'s'):
+            self.assertNotIn(name, hidden, name)
+            self.assertIn(name, shown, name)
+
+    def test_the_text_still_reads(self):
+        alerts = json.loads(_unzip(self._bundle()).read('alerts.json'))
+        text = '\n'.join(f'{a["title"]} | {a["body"]}' for a in alerts)
+        self.assertRegex(text, r'login changed from <former provider login \d+> to '
+                               r'<provider login \d+>\.')
+        self.assertRegex(text, r'host changed from <host (\d+)> to <host \d+>:80\.')
+        self.assertIn("HTTPSConnectionPool(host='<host ", text)
+        # A login's label is not a username; the username beside it is.
+        self.assertRegex(text, r'login "main" \(<provider login \d+>\) was refused')
+        # A provider's name goes as the whole word with its own capitals, nothing more.
+        self.assertRegex(text, r"with provider \d+'s accounts\. A bright signal is still a "
+                               r'Brightbox\.')
+        self.assertRegex(text, r'"lineup \d+" was not refreshed \| EPG source "guide source \d+"')
+        self.assertRegex(text, r'"account \d+" is a lineup now')
+        self.assertRegex(text, r'viewer <provider login \d+> played')
+        self.assertIn('[SQL: INSERT INTO logins (name, username, password) VALUES (?, ?, ?)]\n'
+                      f'{sb.SQL_PARAMETERS_WITHHELD}\n(Background', text)
+    def test_a_log_line_reads_with_its_host_and_login_taken_out(self):
+        tail = _unzip(self._bundle()).read('dvr.log').decode()
+        self.assertRegex(tail, r'host <host \d+> added to its list; login "<provider login \d+>"')
+
+    def test_the_same_host_is_one_pseudonym_throughout(self):
+        zf = _unzip(self._bundle())
+        titles = ' '.join(a['title'] for a in json.loads(zf.read('alerts.json')))
+        in_alert = re.search(r'host changed from (<host \d+>)', titles).group(1)
+        in_log = re.search(r'host (<host \d+>) added', zf.read('dvr.log').decode()).group(1)
+        self.assertEqual(in_alert, in_log)
+        segments = json.loads(zf.read('recording_segments.json'))
+        self.assertRegex(segments[0]['host'], r'^<host \d+>$')
+        self.assertNotEqual(segments[0]['host'], in_alert)
+
+    def test_an_all_digit_username_leaves_numbers_in_the_json_alone(self):
+        from app.database import Login
+        acct = seed.make_account(name='Numbers')
+        ch = seed.make_channel(acct)
+        rec = seed.make_recording(channel_id=ch.id)
+        seg = seed.make_segment(rec, ch, datetime(2026, 12, 1), datetime(2026, 12, 1, 1))
+        seg.bytes_recorded = int(self.NUMERIC_USER)
+        db.session.add(Login(name=self.NUMERIC_USER, username=self.NUMERIC_USER, password='x'))
+        db.session.add(Alert(alert_type='LOG_ERROR', severity='WARN',
+                             title=f'viewer {self.NUMERIC_USER} played'))
+        db.session.commit()
+        zf = _unzip(sb.build_support_bundle())
+        segments = json.loads(zf.read('recording_segments.json'))
+        self.assertEqual(segments[0]['bytes_recorded'], int(self.NUMERIC_USER))
+        alerts = json.loads(zf.read('alerts.json'))
+        self.assertRegex(alerts[0]['title'], r'^viewer <provider login \d+> played$')
+
+    def test_meta_says_what_was_swept(self):
+        redactions = json.loads(_unzip(self._bundle()).read('meta.json'))['redactions']
+        self.assertGreaterEqual(redactions['provider_login_usernames_swept'], 6)
+        self.assertEqual(redactions['provider_login_usernames_swept_only_inside_values'], 1)
+        self.assertGreaterEqual(redactions['provider_hosts_masked'], 4)
+        self.assertEqual(redactions['sql_parameter_lists_withheld'], 1)
+        self.assertGreaterEqual(redactions['other_name_occurrences_swept_from_free_text'], 5)
+        self.assertIn('whole word', redactions['other_names_note'])
+
+    def test_unreadable_provider_logins_abort_the_export_rather_than_leaking(self):
+        with patch.object(sb, '_provider_hosts', side_effect=RuntimeError('hosts boom')):
+            with self.assertRaises(RuntimeError) as ctx:
+                sb.build_support_bundle()
+        self.assertIn('could not be removed', str(ctx.exception))
+
+
+class SanitizerEdgeTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-17 @ 06:42:46 AM - the shapes a first version of the provider
+    sweeps got wrong: a SQL error stored cut short, a pseudonym matched by a later sweep, a
+    username inside a host, a word after "host" taken for one, a name that is a JSON word, and
+    a character whose case folds differently (dev/changelog/2061)."""
+
+    def sanitizer(self, **kw):
+        return sb._Sanitizer([], **kw)
+
+    def test_sql_values_go_whether_or_not_the_list_was_closed(self):
+        s = self.sanitizer()
+        for text in (
+                "boom\n[parameters: ('user1', 'secretpw', 'trunc",
+                "boom [parameters: ('user1','secretpw')] (Background on this error at: x)",
+                "boom\n[parameters: ('a]\\nb', 'secretpw')]\n(Background on this error)"):
+            with self.subTest(text=text):
+                self.assertNotIn('secretpw', s.text(text))
+                self.assertIn(sb.SQL_PARAMETERS_WITHHELD, s.text(text))
+        # The serialized pass stops at the end of the JSON string, so the file still parses.
+        blob = json.dumps({'a': "x\n[parameters: ('secretpw')]", 'b': 'kept'})
+        out = s.text(blob, serialized=True)
+        self.assertEqual(json.loads(out)['b'], 'kept')
+        self.assertNotIn('secretpw', out)
+
+    def test_no_sweep_matches_inside_another_sweeps_pseudonym(self):
+        s = self.sanitizer(provider_logins=[('host', '<provider login 1>'),
+                                            ('login', '<provider login 2>')],
+                           hosts=['cdn.zephyr.example'], logins=[('provider', '<login 1>')],
+                           names=[('Line', 'account 7', False),
+                                  ('Moon', 'lineup 2', True)])
+        out = s.text('cdn.zephyr.example went down; Moon and Line were on it')
+        self.assertEqual(out, '<host 1> went down; lineup 2 and account 7 were on it')
+        self.assertEqual(s.text(out, serialized=True), out)
+
+    def test_a_username_inside_a_host_leaves_the_host_whole(self):
+        s = self.sanitizer(provider_logins=[('john123', '<provider login 1>')],
+                           hosts=['john123.example.com'])
+        self.assertEqual(s.text('from john123.example.com as john123'),
+                         'from <host 1> as <provider login 1>')
+
+    def test_a_word_after_host_is_not_a_host(self):
+        hosts = set()
+        for pattern in sb._HOST_IN_LINE_RES:
+            hosts.update(m.group(1) for m in pattern.finditer(
+                'hosts e.g. these; host config.yaml; hosts 2.5; host a.example.tv added'))
+        swept = {h for h in map(sb._sweepable_host, hosts) if h}
+        self.assertEqual(swept, {'a.example.tv'})
+        self.assertIsNone(sb._sweepable_host('2.5'))
+        self.assertIsNone(sb._sweepable_host('e.g'))
+
+    def test_a_name_that_is_a_json_word_a_number_or_two_letters_is_not_swept(self):
+        s = self.sanitizer(names=[('null', 'lineup 1', True), ('TV', 'provider 2', True),
+                                  ('2024', 'account 3', False), ('true', 'lineup 4', True)])
+        self.assertEqual(s.text('TV in 2024 is null or true'), 'TV in 2024 is null or true')
+        self.assertEqual(s.names_not_swept, 4)
+
+    def test_a_character_that_folds_differently_does_not_stop_the_bundle(self):
+        s = self.sanitizer(provider_logins=[('best', '<provider login 1>')])
+        out = s.text('the be\u017ft and best')
+        self.assertNotIn('best', out)
+
+    def test_text_already_holding_the_marker_characters_comes_back_as_it_was(self):
+        text = 'odd \ue000\ue100\ue001 text'
+        self.assertEqual(self.sanitizer().text(text), text)
 
 
 class PartialFailureTests(_BundleTestCase):

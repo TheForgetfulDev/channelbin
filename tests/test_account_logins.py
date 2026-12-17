@@ -278,6 +278,25 @@ class RefusalTests(_Case):
                         'with no other seat free the refused login is tried again')
         self.assertEqual(self._pool(main), [('recording', 12)])
 
+    def test_the_username_is_in_no_log_line_or_alert(self):
+        """dev/docs/BUGS.md 2026-12-17 @ 06:42:46 AM - adding, editing and a refusal of a
+        login logged its provider username, and the refusal alert, pushed off the box, named
+        it in its body (dev/changelog/2061)."""
+        secret_user = 'u-quill-7781'
+        with self.assertLogs('app.account_links', level='INFO') as logs:
+            main = links.add_login(self.acc_id, 'main', secret_user, 'pw1', 1).id
+            links.update_login(self.acc_id, main, 'main', secret_user, None, 2)
+            rec = seed.make_recording(status=REC_STATUS_IN_PROGRESS, channel_id=self.ch_id)
+            db.session.commit()
+            connlim.try_acquire(self.acc_id, 'recording', rec.id)
+            links.note_refusal_for_holder('recording', rec.id, trigger=f'Recording {rec.id}',
+                                          stderr_tail=UNAUTHORIZED_TAIL, recording_id=rec.id)
+        self.assertNotIn(secret_user, '\n'.join(logs.output))
+        self.assertIn('login', '\n'.join(logs.output))
+        alert = Alert.query.filter_by(alert_type=ACCOUNT_LOGIN_REFUSED).one()
+        self.assertNotIn(secret_user, f'{alert.title} {alert.body}')
+        self.assertIn('"main"', alert.body)
+
     def test_a_refusal_past_the_cooldown_no_longer_skips(self):
         main, spare = self._list(('main', 'main', 'pw1', 1), ('spare', 'spare', 'pw2', 1))
         self._stamp_refused(main, minutes_ago=31)

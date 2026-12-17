@@ -2121,8 +2121,8 @@ def add_login(account_id: int, name: str, username: str, password: str, max_conn
         return row
 
     row = _add_and_commit()
-    log.info('Account %d: login "%s" (%s, %d seats) added to its list', account_id, row.name,
-             row.username, row.max_connections)
+    log.info('Account %d: login %d "%s" (%d seats) added to its list', account_id, row.id,
+             row.name, row.max_connections)
     from . import connection_limits as connlim
     connlim.fold_account_pool(account_id)
     return row
@@ -2174,7 +2174,7 @@ def update_login(account_id: int, login_id: int, name: str, username: str,
         return row
 
     row = _update_and_commit()
-    log.info('Account %d: login "%s" (%s, %d seats) edited', account_id, row.name, row.username,
+    log.info('Account %d: login %d "%s" (%d seats) edited', account_id, row.id, row.name,
              row.max_connections)
     return row
 
@@ -2380,8 +2380,8 @@ def note_refusal(login_id: int, trigger: str, stderr_tail: str,
     row, fresh = _stamp_and_commit()
     if row is None:
         return False
-    log.warning('Login "%s" (%s): %s - the server refused the credentials (%s)', row.name,
-                row.username, trigger, row.last_refused_detail)
+    log.warning('Login %d "%s": %s - the server refused the credentials (%s)', row.id,
+                row.name, trigger, row.last_refused_detail)
     if recording_id is not None:
         _log_recording_refusal(recording_id, row, trigger)
     if not fresh:
@@ -2391,7 +2391,7 @@ def note_refusal(login_id: int, trigger: str, stderr_tail: str,
         ACCOUNT_LOGIN_REFUSED,
         title=f'Login "{row.name}" was refused by the server',
         body=(f'{trigger} failed because the server refused the credentials of login '
-              f'"{row.name}" ({row.username}): {row.last_refused_detail}. For the next '
+              f'"{row.name}": {row.last_refused_detail}. For the next '
               f'{int(cooldown.total_seconds() // 60)} minutes a capture on the account takes '
               f'a seat on another login when one is free; with no other login it tries this '
               f'one again, since a refusal is sometimes a panel hiccup. The login stays on '

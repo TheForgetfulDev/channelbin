@@ -30,6 +30,9 @@ states which mode produced the bundle and what the residual limits are. The OS u
 in a home-directory path is swept in both modes (dev/changelog/1397), and so are the IPTV
 output's login usernames and every internet (non-private) address (dev/changelog/1770): a
 friend's login and home address never help a diagnosis, and a bundle may be posted publicly.
+So are every provider username, every host a provider is known by when it appears without a
+scheme, and the values under a failed SQL statement; and in the names-hidden mode the names
+of providers, lineups, guide sources and accounts that became lineups (dev/changelog/2061).
 
 How much a table ships is decided by what its size tracks (dev/changelog/841). A table
 that grows with the user's own activity ships whole - every row of it is something that
@@ -60,6 +63,7 @@ import zipfile
 from collections import Counter
 from datetime import datetime
 from io import BytesIO
+from urllib.parse import urlsplit
 
 from . import db
 from .config import mask_config
@@ -298,6 +302,219 @@ def _login_pseudonyms(cfg, log_text=''):
     return pairs
 
 
+# A provider username a line ChannelBin wrote still names after the database stopped holding
+# it: the playlist's previous login in account_links.playlist_change_line()'s wording. Read so
+# the old username is swept like a current one (dev/changelog/2061).
+_FORMER_PROVIDER_LOGIN_RES = (
+    re.compile(r"login changed from (\S+?) to (\S+?)\.(?:\s|$)"),
+    re.compile(r"The playlist's login (\S+) has a new password"),
+)
+
+# Where a line names a host without a scheme: a requests error's `host='...'`, the wording
+# of account_links' own lines about an account's or a login's hosts, and a guide source named
+# after its host, which outlives the source in its alerts. Each is a fixed shape of a line
+# ChannelBin writes, so a word that merely follows "host" ("hosts e.g.") is never one.
+_HOST_TOKEN = r"((?:[A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*)"
+_HOST_IN_LINE_RES = (
+    re.compile(r"host='([^'\s]+)'"),
+    re.compile(r"\bhost changed from " + _HOST_TOKEN),
+    re.compile(r"\bhost changed from \S+ to " + _HOST_TOKEN),
+    re.compile(r"\bhost " + _HOST_TOKEN + r"(?::\d+)? (?:added|removed|made active|turned)"),
+    re.compile(_HOST_TOKEN + r"(?::\d+)? stopped resolving"),
+    re.compile(r"\bnow using " + _HOST_TOKEN),
+    re.compile(r'EPG source "' + _HOST_TOKEN + '"'),
+)
+
+# The values of a failed SQL statement, as SQLAlchemy prints them under its error. A row's
+# values are where a password, a username or a token sits when the statement wrote one, and
+# nothing else in the bundle can tell which value is which (dev/changelog/2061).
+# Everything to the end of the line goes, closing bracket or not: an error stored cut short
+# ends inside the list, and a value may hold a bracket. In serialized JSON the line is one
+# string, which ends at its closing quote or an escaped newline.
+SQL_PARAMETERS_WITHHELD = '[parameters: withheld from the support bundle]'
+_SQL_PARAMETERS_RE = re.compile(r'\[parameters: (?!withheld from the support bundle\])'
+                                r'[^\r\n]*')
+_SQL_PARAMETERS_SERIALIZED_RE = re.compile(
+    r'\[parameters: (?!withheld from the support bundle\])(?:[^"\\\r\n]|\\(?!n).)*')
+
+# What one call of _Sanitizer.text() put in, held out of the text until its last step so no
+# later sweep matches inside a pseudonym ('<host 1>' holding a username 'host'): a private-use
+# character pair around an index written in private-use characters, none of them a word
+# character, so a name next to one still has its boundary.
+_HOLD_OPEN, _HOLD_CLOSE, _HOLD_BASE, _HOLD_RADIX = '\ue000', '\ue001', 0xE100, 0x700
+_HELD_RE = re.compile('\ue000([\ue100-\ue7ff]+)\ue001')
+
+# A name that is a JSON word or a number, or under three characters, would rewrite ordinary
+# text and numbers, so it is never swept by the whole-word name sweep.
+_PLAIN_WORDS = frozenset({'null', 'true', 'false'})
+
+
+def usernames_named_in(text) -> set:
+    """The provider usernames a line about a playlist's login names in `text`, the reader
+    dev/tools/devbox.py shares to scrub prod's from its copy."""
+    out = set()
+    for pattern in _FORMER_PROVIDER_LOGIN_RES:
+        for m in pattern.finditer(text or ''):
+            out.update(m.groups())
+    return out
+
+
+def _hostname(url):
+    """The host of `url` lowercased, None when it has none."""
+    if not url or '://' not in url:
+        return None
+    try:
+        return (urlsplit(url).hostname or '').lower() or None
+    except ValueError:
+        return None
+
+
+def _sweepable_host(host):
+    """A host worth sweeping by name: it has a dot (a single-label name is an ordinary word,
+    and identifies nobody) and is not an address, which the address sweep decides on."""
+    host = (host or '').strip().lower()
+    if host.count(':') == 1:
+        host = host.split(':')[0]   # a stored host may carry its port
+    host = host.rstrip('.')
+    tld = host.rsplit('.', 1)[-1]
+    # A real host ends in a name of letters ("2.5" and "e.g" do not).
+    if '.' not in host or host == 'localhost' or len(tld) < 2 or not (
+            tld.isalpha() or tld.startswith('xn--')):
+        return None
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        return host
+
+
+def _provider_hosts(context_text):
+    """Every provider host this install knows of, plus every host one of `context_text`'s lines
+    names: the hosts an account or a login lists, the hosts in an account's, a lineup's, a
+    guide source's, a channel's and a recording's address, and the host each segment, check
+    and play was carried on. A bare host in an alert or a log line is the provider's identity
+    as much as a URL is, and the URL redaction never sees one (dev/changelog/2061)."""
+    from sqlalchemy import case, func
+    from .database import (AccountHost, EpgSource, LoginHost, OutputFeedPlayStretch,
+                           ProviderLineup)
+    hosts = set()
+    for model in (AccountHost, LoginHost, RecordingSegment, ChannelTest, OutputFeedPlayStretch):
+        hosts.update(h for (h,) in db.session.query(model.host).filter(
+            model.host.isnot(None)).distinct())
+    urls = []
+    for base, m3u, epg, origin, stream_host in Account.query.with_entities(
+            Account.base_url, Account.m3u_url, Account.epg_url, Account.provider_stream_origin,
+            Account.stream_host).all():
+        urls.extend((base, m3u, epg, origin))
+        hosts.add(stream_host)
+    urls.extend(u for (u,) in db.session.query(ProviderLineup.url))
+    urls.extend(u for (u,) in db.session.query(EpgSource.url).filter(EpgSource.url.isnot(None)))
+    urls.extend(u for (u,) in db.session.query(Recording.url).filter(Recording.url.isnot(None)))
+    hosts.update(_hostname(u) for u in urls)
+    # Six figures of rows on a real install and a handful of origins, so SQLite cuts each
+    # address down to its origin and hands back the distinct ones (0.1 s on 300k rows, where
+    # reading every address here took 0.85 s, which the MCP log tool paid per call).
+    url = Channel.stream_url
+    after = func.substr(url, func.instr(url, '://') + 3)
+    slash = func.instr(after, '/')
+    origin = case((slash > 0, func.substr(url, 1, func.instr(url, '://') + 1 + slash)),
+                  else_=url)
+    hosts.update(_hostname(o) for (o,) in db.session.query(origin).distinct())
+    for pattern in _HOST_IN_LINE_RES:
+        hosts.update(m.group(1) for m in pattern.finditer(context_text or ''))
+    return sorted({h for h in map(_sweepable_host, hosts) if h})
+
+
+def _provider_login_pseudonyms(context_text):
+    """(name, pseudonym) for every provider username a bundle may name. A login's username,
+    and its name when that is a username too (a login listed from a playlist is named by its
+    username, `Login.name`), become `<provider login N>`; an account's own username that no
+    login has, `<account N username>`; a username a carrier stamp or one of `context_text`'s
+    lines still names, `<former provider login N>`. A name a person gave a login ("main") is a
+    label, not a credential, and is never swept."""
+    from .database import AccountStatLoginDay, Login, OutputFeedPlayStretch
+    pairs, known, labels = [], set(), set()
+    for row in Login.query.order_by(Login.id).all():
+        pseudo = f'<provider login {row.id}>'
+        names = [row.username]
+        if row.playlist_account_id is not None or row.name == row.username:
+            names.append(row.name)
+        else:
+            labels.add(row.name)
+        for name in names:
+            if name and name not in known:
+                pairs.append((name, pseudo))
+                known.add(name)
+    for acct_id, username in Account.query.with_entities(Account.id, Account.username).all():
+        if username and username not in known:
+            pairs.append((username, f'<account {acct_id} username>'))
+            known.add(username)
+    former = set()
+    for model in (RecordingSegment, ChannelTest, OutputFeedPlayStretch, AccountStatLoginDay):
+        former.update(n for (n,) in db.session.query(model.login_name).filter(
+            model.login_name.isnot(None)).distinct())
+    former |= usernames_named_in(context_text)
+    former = {n.strip() for n in former if n and n.strip()} - known - labels
+    pairs.extend((name, f'<former provider login {n}>')
+                 for n, name in enumerate(sorted(former), start=1))
+    return pairs
+
+
+def _install_name_pairs():
+    """(name, pseudonym, whole_word) for the names besides the accounts' that a person or a
+    provider wrote and the names-hidden mode takes out of free text: a converted account's old
+    name (an account name, swept as one), and every provider's, lineup's and guide source's.
+    A provider's name is routinely the brand itself ("Strong"), and an ordinary word as often,
+    so those are swept only as the whole word with its own capitals (dev/changelog/2061)."""
+    from .database import EpgSource, LineupConversion, Provider, ProviderLineup
+    out = [(name, f'account {acct_id}', False) for acct_id, name in
+           db.session.query(LineupConversion.account_id, LineupConversion.account_name)]
+    out += [(name, f'provider {pid}', True) for pid, name in
+            db.session.query(Provider.id, Provider.name)]
+    out += [(name, f'lineup {lid}', True) for lid, name in
+            db.session.query(ProviderLineup.id, ProviderLineup.name)]
+    out += [(name, f'guide source {sid}', True) for sid, name in
+            db.session.query(EpgSource.id, EpgSource.name)]
+    return out
+
+
+def _any_in(needles, text):
+    return any(needle in text for needle in needles)
+
+
+def _hold_index(n):
+    out = ''
+    while True:
+        n, digit = divmod(n, _HOLD_RADIX)
+        out = chr(_HOLD_BASE + digit) + out
+        if not n:
+            return out
+
+
+def _held_index(chars):
+    n = 0
+    for ch in chars:
+        n = n * _HOLD_RADIX + (ord(ch) - _HOLD_BASE)
+    return n
+
+
+def _alternation(names, flags=0, word=True):
+    """One pattern matching any of `names`, longest first so a name that is a prefix of
+    another never wins over it. Whole word, where a name's own first and last characters
+    allow a word boundary. One pattern rather than one per name: every string in the bundle
+    passes through it, tens of megabytes of them."""
+    parts = []
+    for name in sorted(set(names), key=lambda n: (-len(n), n)):
+        part = re.escape(name)
+        if word:
+            if name[0].isalnum() or name[0] == '_':
+                part = r'(?<!\w)' + part
+            if name[-1].isalnum() or name[-1] == '_':
+                part += r'(?!\w)'
+        parts.append(part)
+    return re.compile('|'.join(parts), flags) if parts else None
+
+
 class _Sanitizer:
     """The one text transform every string in the bundle passes through: URL redaction,
     plus - unless the user opted into real names - substitution of every account name
@@ -324,17 +541,79 @@ class _Sanitizer:
     MIN_SWEEPABLE_LEN = 4
     MIN_LOGIN_SWEEPABLE_LEN = 3
 
-    def __init__(self, accounts, include_names=False, logins=()):
+    def __init__(self, accounts, include_names=False, logins=(), provider_logins=(), hosts=(),
+                 names=()):
         """`logins` is (username, pseudonym) pairs from _login_pseudonyms(): swept in both
         modes, since the names opt-in is for the provider's identity and a login's username is
-        a person's."""
+        a person's. `provider_logins` (_provider_login_pseudonyms()) and `hosts`
+        (_provider_hosts()) are swept in both modes too: a provider username is half a
+        credential and a host is what the URL redaction removes in both. `names`
+        (_install_name_pairs()) only when names are hidden, as the account names are."""
         self.include_names = include_names
         self.swept = 0
         self.skipped_short = 0
         self.home_dirs_swept = 0
         self.logins_swept = 0
         self.logins_context_only = 0
+        self.provider_logins_swept = 0
+        self.provider_logins_in_strings_only = 0
+        self.provider_logins_not_swept = 0
+        self.sql_parameters_withheld = 0
+        self.names_swept = 0
+        self.names_not_swept = 0
+        self._held = []
         self._addresses = {}
+        self._hosts = {}
+        self._host_re = _alternation(hosts, re.IGNORECASE)
+        # Leading '.' and '-' stay outside: a known host inside a longer one is a different host.
+        if self._host_re is not None:
+            self._host_re = re.compile(r'(?<![\w.-])(?:' + self._host_re.pattern + r')'
+                                       r'(?![\w-]|\.[\w-])', re.IGNORECASE)
+        # Provider usernames: three characters or more, as a whole word. One made only of
+        # digits (common with providers) is swept inside a value but never across serialized
+        # JSON, where it would rewrite an equal number; one shorter than that is too likely to
+        # be an ordinary word or number, and is counted.
+        self._provider_login_names = {}
+        words, digits = [], []
+        for name, pseudo in provider_logins:
+            name = (name or '').strip()
+            if not name or name.casefold() in self._provider_login_names:
+                continue
+            self._provider_login_names[name.casefold()] = pseudo
+            if name.isdecimal() and len(name) >= 6:
+                digits.append(name)
+                self.provider_logins_in_strings_only += 1
+            elif len(name) < self.MIN_LOGIN_SWEEPABLE_LEN or name.isdecimal():
+                self.provider_logins_not_swept += 1
+            else:
+                words.append(name)
+        self._provider_login_re = _alternation(words, re.IGNORECASE)
+        self._provider_login_digits_re = _alternation(digits)
+        # A substring test before each pattern: the bundle hands this hundreds of thousands
+        # of values, almost none naming anything, and a test is far cheaper than a search.
+        self._login_needles = tuple({n.casefold() for n in words})
+        self._digit_needles = tuple(set(digits))
+        self._host_needles = tuple({h.casefold() for h in hosts})
+        self._whole_names, self._part_names = {}, {}
+        whole, part = [], []
+        for name, pseudo, whole_word in names:
+            name = (name or '').strip()
+            if not name:
+                continue
+            if name.isdecimal() or name.lower() in _PLAIN_WORDS:
+                self.names_not_swept += 1
+            elif whole_word and len(name) >= self.MIN_LOGIN_SWEEPABLE_LEN:
+                self._whole_names.setdefault(name, pseudo)
+                whole.append(name)
+            elif not whole_word and len(name) >= self.MIN_SWEEPABLE_LEN:
+                self._part_names.setdefault(name.casefold(), pseudo)
+                part.append(name)
+            else:
+                self.names_not_swept += 1
+        self._whole_name_re = _alternation(whole)
+        self._part_name_re = _alternation(part, re.IGNORECASE, word=False)
+        self._whole_needles = tuple(set(whole))
+        self._part_needles = tuple({n.casefold() for n in part})
         self._login_names = {}
         login_pairs = []
         for username, pseudo in logins:
@@ -372,12 +651,24 @@ class _Sanitizer:
         self._pairs = [(re.compile(re.escape(name), re.IGNORECASE), pseudo)
                        for name, pseudo in sorted(pairs, key=lambda p: -len(p[0]))]
 
+    def _hold(self, pseudo):
+        """`pseudo`, held out of the text until text() ends (_HELD_RE)."""
+        self._held.append(pseudo)
+        return _HOLD_OPEN + _hold_index(len(self._held) - 1) + _HOLD_CLOSE
+
+    def _release(self, text):
+        def put_back(match):
+            i = _held_index(match.group(1))
+            # Text that already held such characters is left as it came.
+            return self._held[i] if i < len(self._held) else match.group(0)
+        return _HELD_RE.sub(put_back, text)
+
     def _login_in_line(self, match):
         pseudo = self._login_names.get(match.group(2))
         if pseudo is None:
             return match.group(0)
         self.logins_swept += 1
-        return match.group(1) + pseudo + match.group(3)
+        return match.group(1) + self._hold(pseudo) + match.group(3)
 
     def _address(self, match):
         """An internet address becomes '<address N>', the same N for the same address
@@ -405,43 +696,98 @@ class _Sanitizer:
         key = str(ip)
         if key not in self._addresses:
             self._addresses[key] = f'<address {len(self._addresses) + 1}>'
-        return self._addresses[key] + text[len(bare):]
+        return self._hold(self._addresses[key]) + text[len(bare):]
 
     @property
     def addresses_masked(self):
         """How many different internet addresses were masked."""
         return len(self._addresses)
 
+    def _host(self, match):
+        """A known host becomes '<host N>', the same N for the same host throughout."""
+        key = match.group(0).casefold()
+        if key not in self._hosts:
+            self._hosts[key] = f'<host {len(self._hosts) + 1}>'
+        return self._hold(self._hosts[key])
+
+    @property
+    def hosts_masked(self):
+        """How many different provider hosts were masked."""
+        return len(self._hosts)
+
+    # A pattern compiled IGNORECASE can match text whose casefold() differs from the name's
+    # in a rare character, so a lookup that misses still replaces, with the kind of pseudonym.
+    def _provider_login(self, match):
+        self.provider_logins_swept += 1
+        return self._hold(self._provider_login_names.get(
+            match.group(0).casefold(), '<provider login>'))
+
+    def _whole_name(self, match):
+        self.names_swept += 1
+        return self._hold(self._whole_names[match.group(0)])
+
+    def _part_name(self, match):
+        self.names_swept += 1
+        return self._hold(self._part_names.get(match.group(0).casefold(), 'an account'))
+
+    def _sql_parameters(self, _match):
+        self.sql_parameters_withheld += 1
+        return self._hold(SQL_PARAMETERS_WITHHELD)
+
     def account_name(self, acct):
         return acct.name if self.include_names else self._pseudonyms.get(
             acct.id, f'account {acct.id}')
 
-    def text(self, value):
-        """Redact URLs, sweep home-directory usernames, mask internet addresses, sweep the
-        IPTV output's login usernames, then sweep account names. Safe to run twice: every
-        step is idempotent, so the belt-and-braces pass over serialized output is a no-op.
+    def text(self, value, serialized=False):
+        """Redact URLs and SQL statement values, sweep home-directory usernames, mask
+        internet addresses, sweep the providers' hosts and the IPTV output's and the
+        providers' login usernames, then sweep account and other names. What each sweep puts
+        in is held out of the text until the end, so no later sweep matches inside it.
 
-        Every sweep but the account names' runs in both modes. The names opt-in is for the
-        provider's identity, which can matter to a diagnosis; the OS username, a friend's
-        login and a player's home address never do."""
+        `serialized` is the belt-and-braces pass over a file's serialized JSON, whose every
+        string the per-value pass has already swept: it runs only the sweeps that cannot
+        match a pseudonym or a JSON word (URLs, SQL values, home folders, addresses), since
+        a name or a username matched there could rewrite a pseudonym, a key or a number.
+
+        Every sweep but the names' runs in both modes. The names opt-in is for the provider's
+        identity, which can matter to a diagnosis; the OS username, a login, a provider's host
+        and a player's home address never do."""
         out = redact_urls_in_text(value)
         if not out:
             return out
-        out, count = _HOME_DIR_RE.subn(r'\1/' + HOME_USER_PSEUDONYM, out)
+        self._held = []
+        sql = _SQL_PARAMETERS_SERIALIZED_RE if serialized else _SQL_PARAMETERS_RE
+        out = sql.sub(self._sql_parameters, out)
+        out, count = _HOME_DIR_RE.subn(
+            lambda m: m.group(1) + '/' + self._hold(HOME_USER_PSEUDONYM), out)
         self.home_dirs_swept += count
         out = _IPV4_RE.sub(self._address, out)
         out = _IPV6_RE.sub(self._address, out)
+        if serialized:
+            return self._release(out)
+        low = out.casefold()
+        # First: a host can hold a username or a name, and would then not be found whole.
+        if self._host_re is not None and _any_in(self._host_needles, low):
+            out = self._host_re.sub(self._host, out)
         for pattern in _LOGIN_IN_LINE_RES:
             out = pattern.sub(self._login_in_line, out)
         for pattern, pseudo in self._login_pairs:
-            out, count = pattern.subn(lambda m, p=pseudo: p, out)
+            out, count = pattern.subn(lambda m, p=pseudo: self._hold(p), out)
             self.logins_swept += count
+        if self._provider_login_re is not None and _any_in(self._login_needles, low):
+            out = self._provider_login_re.sub(self._provider_login, out)
+        if self._provider_login_digits_re is not None and _any_in(self._digit_needles, out):
+            out = self._provider_login_digits_re.sub(self._provider_login, out)
         if self.include_names:
-            return out
+            return self._release(out)
+        if self._part_name_re is not None and _any_in(self._part_needles, low):
+            out = self._part_name_re.sub(self._part_name, out)
         for pattern, pseudo in self._pairs:
-            out, count = pattern.subn(lambda m, p=pseudo: p, out)
+            out, count = pattern.subn(lambda m, p=pseudo: self._hold(p), out)
             self.swept += count
-        return out
+        if self._whole_name_re is not None and _any_in(self._whole_needles, out):
+            out = self._whole_name_re.sub(self._whole_name, out)
+        return self._release(out)
 
 
 def _redact_deep(value, sanitizer):
@@ -843,6 +1189,33 @@ def _sweep_disclosure(sanitizer):
             'Every public internet address (an IPTV player\'s, a provider server\'s) is replaced '
             'with <address N>, the same N for the same address throughout the bundle, in both '
             'modes. Home-network, loopback and other non-public addresses are kept.'),
+        'provider_login_usernames_swept': sanitizer.provider_logins_swept,
+        'provider_login_usernames_swept_only_inside_values':
+            sanitizer.provider_logins_in_strings_only,
+        'provider_login_usernames_too_short_to_sweep': sanitizer.provider_logins_not_swept,
+        'provider_login_note': (
+            'Every IPTV provider username (each login\'s, each account\'s, a login\'s name when '
+            'it is its username, and one a recording, a check, a play or a line about a '
+            'playlist\'s login still names) is replaced as a whole word wherever it appears, in '
+            'both modes: <provider login N> by the login\'s id, <account N username>, <former '
+            'provider login N>. One made only of digits is replaced inside each value but never '
+            'across the serialized files; one shorter than '
+            f'{sanitizer.MIN_LOGIN_SWEEPABLE_LEN} characters, or of digits and shorter than 6, '
+            'would match ordinary words and numbers, so it is not replaced and is counted above. '
+            'A name someone gave a login ("main") is a label, not a username, and is kept.'),
+        'provider_hosts_masked': sanitizer.hosts_masked,
+        'provider_host_note': (
+            'Every host this install knows a provider by (an account\'s or a login\'s host list, '
+            'the hosts in its accounts\', lineups\', guide sources\', channels\' and recordings\' '
+            'addresses, the host each recording, check and play was carried on, and one a line '
+            'names after "host") is replaced with <host N> wherever it appears without its '
+            'address around it, the same N for the same host, in both modes. Every URL is '
+            'redacted whole besides.'),
+        'sql_parameter_lists_withheld': sanitizer.sql_parameters_withheld,
+        'sql_parameter_note': (
+            'The values printed under a failed database statement ("[parameters: ...]") are '
+            'withheld in both modes: a row\'s values can hold a password or a username, and '
+            'nothing here can tell which value is which. The statement itself is kept.'),
     }
 
 
@@ -870,13 +1243,24 @@ def _redaction_disclosure(sanitizer):
         ],
         'account_name_occurrences_swept_from_free_text': sanitizer.swept,
         'account_names_too_short_to_sweep_safely': sanitizer.skipped_short,
+        'other_name_occurrences_swept_from_free_text': sanitizer.names_swept,
+        'other_names_too_short_or_plain_to_sweep': sanitizer.names_not_swept,
+        'other_names_note': (
+            'Also swept out of free text: the old name of an account that became a lineup '
+            '(as "account N", the way account names are), and every provider\'s, lineup\'s '
+            'and guide source\'s name ("provider N", "lineup N", "guide source N"). Those '
+            'three are often ordinary words, so each is replaced only as the whole word '
+            'written with its own capitals. A name under 3 characters (4 for an account\'s), '
+            'made only of digits, or that is null, true or false is not swept and is '
+            'counted above.'),
         'known_limit': (
             'Channel and group names are pseudonymized in their own columns but are not '
             'swept out of free-text values elsewhere (alert bodies, recording names, '
             'event details). There are too many of them and most are ordinary words, so '
             'a substring sweep would corrupt the text it was meant to protect. A channel '
             'or group name the user typed into a recording title can therefore still '
-            'appear here.'),
+            'appear here. The name an account had before it was renamed, and the name of '
+            'an account deleted outright, are not kept anywhere, so neither is swept.'),
         **home,
     }
 
@@ -1059,11 +1443,10 @@ def log_records(want, keep=None, contains=None) -> dict:
     try:
         raw_lines, files = _read_log_lines(log_path, logging_cfg.get('backup_count') or 0)
     except OSError as exc:
-        out['problem'] = _Sanitizer(account_rows, include_names=True).text(
+        out['problem'] = _sanitizer_or_refuse(account_rows, True, cfg, '').text(
             f'could not read {log_path}: {exc}')
         return out
-    sanitizer = _Sanitizer(account_rows, include_names=True,
-                           logins=_logins_or_refuse(cfg, '\n'.join(raw_lines)))
+    sanitizer = _sanitizer_or_refuse(account_rows, True, cfg, '\n'.join(raw_lines))
     records = _parse_lines(raw_lines)
     needle = (contains or '').lower()
     matched = []
@@ -1114,6 +1497,30 @@ def _logins_or_refuse(cfg, log_tail):
             f'their usernames could not be removed from the bundle ({exc})') from exc
 
 
+def _sanitizer_or_refuse(account_rows, include_names, cfg, log_text):
+    """The sanitizer every surface here hands text through, or a RuntimeError: without the
+    logins, the hosts and the names it cannot take them out, so the caller must not build
+    anything (dev/changelog/2061). `log_text` is the dvr.log text the caller will hand it,
+    read for names and hosts the database no longer holds."""
+    logins = _logins_or_refuse(cfg, log_text)
+    try:
+        from .database import Alert
+        context = '\n'.join([log_text or ''] + [
+            f'{title}\n{body or ""}' for title, body in
+            db.session.query(Alert.title, Alert.body)])
+        provider_logins = _provider_login_pseudonyms(context)
+        hosts = _provider_hosts(context)
+        names = _install_name_pairs() if not include_names else ()
+    except Exception as exc:
+        log.error('Support bundle: cannot read the provider logins, hosts or names, refusing '
+                  'to build: %s', exc)
+        raise RuntimeError(
+            'Support bundle export failed: the provider logins, hosts or names could not be '
+            f'read, so they could not be removed from the bundle ({exc})') from exc
+    return _Sanitizer(account_rows, include_names=include_names, logins=logins,
+                      provider_logins=provider_logins, hosts=hosts, names=names)
+
+
 #: What support_summary() can return, in the order it returns them.
 SUMMARY_SECTIONS = ('about', 'readiness', 'settings', 'output_feed', 'log')
 SUMMARY_LOG_RECORDS_DEFAULT = 100
@@ -1144,8 +1551,7 @@ def support_summary(sections=SUMMARY_SECTIONS, log_records=SUMMARY_LOG_RECORDS_D
             log.error('Support summary: dvr.log failed: %s', exc)
             log_error = exc
     cfg = load_config()
-    sanitizer = _Sanitizer(account_rows, include_names=True,
-                           logins=_logins_or_refuse(cfg, log_tail))
+    sanitizer = _sanitizer_or_refuse(account_rows, True, cfg, log_tail)
 
     def readiness():
         from .readiness import evaluate
@@ -1228,8 +1634,7 @@ def build_support_bundle(include_names: bool = False) -> bytes:
     except Exception as exc:
         log.error('Support bundle: dvr.log failed: %s', exc)
         log_tail_error = exc
-    sanitizer = _Sanitizer(account_rows, include_names=include_names,
-                           logins=_logins_or_refuse(load_config(), log_tail))
+    sanitizer = _sanitizer_or_refuse(account_rows, include_names, load_config(), log_tail)
 
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
 
@@ -1250,16 +1655,16 @@ def build_support_bundle(include_names: bool = False) -> bytes:
             mechanism - _redact_deep has already covered every string, and re-running
             over its output is a no-op: redact_urls_in_text emits
             '<scheme>://[url redacted]' and '[' is outside the URL character class so
-            nothing it produced can match again, and the name sweep is a literal
-            substring replacement that cannot run past what it matched (which is
-            exactly why it is safe to repeat over serialized JSON where the URL regex
-            was not - dev/changelog/837). It can therefore only fire on a value the
-            deep walk missed, where over-redacting beats shipping the value.
+            nothing it produced can match again (dev/changelog/837). It runs only the
+            sweeps that cannot match a pseudonym, a key or a number (`serialized=True`):
+            a name or a username matched across serialized JSON could rewrite any of
+            them (dev/changelog/2061). It can therefore only fire on a value the deep
+            walk missed, where over-redacting beats shipping the value.
             """
             text = json.dumps(
                 _redact_deep(obj, sanitizer), indent=2,
                 default=lambda o: _redacted_default(o, sanitizer))
-            _put(filename, sanitizer.text(text))
+            _put(filename, sanitizer.text(text, serialized=True))
 
         try:
             _write_json('config.yaml', mask_config(load_config()))
