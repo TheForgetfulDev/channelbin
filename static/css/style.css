@@ -335,7 +335,9 @@ textarea.form-control { resize: vertical; }
 /* Nothing here (design/standard.md 4.27): an optional icon tile, a bold line saying there is
    nothing, a muted line saying why or what to do. Inside the card that would hold the list. */
 .empty-state { text-align: center; padding: 28px 18px; color: var(--text-muted); }
-.empty-state > .icon-tile { margin: 0 auto 10px; }
+/* A grid, not the block `.empty-state > span` makes every other span: as a block its icon sat on
+   a text line at the tile's top, 8px high (dev/changelog/2069). */
+.empty-state > .icon-tile { display: grid; margin: 0 auto 10px; }
 .empty-state > b, .empty-state > strong { display: block; color: var(--text); margin-bottom: 4px; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
 
@@ -1122,6 +1124,11 @@ html.wide { --page-max: none; }
 /* "is not" (dev/changelog/1207). The chip says its operator in words, the way the channel
    search's chips do, and an excluded value takes the bad tint there and here alike. */
 .fb-op { opacity: .65; font-weight: 600; }
+/* A chip on a list bar is inline-flex (.toolbar .chip), and a flex box drops the spaces between
+   its text and its spans, so "Account is Home" read "AccountisHome". The gap puts them
+   back; the remove glyph keeps its own margin (dev/changelog/2069). */
+.chip.active-filter { gap: .3em; }
+.chip.active-filter .chip-x { margin-left: 2px; }
 .chip.active-filter.neg { background: var(--bad-solid); border-color: var(--bad-solid); color: var(--on-solid); }
 .fb-val-row { display: flex; align-items: center; gap: 6px; padding-right: 4px; }
 .menu .fb-val-row button.menu-item.fb-val { flex: 1 1 auto; min-width: 0; }
