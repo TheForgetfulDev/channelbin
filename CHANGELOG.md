@@ -5,6 +5,91 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.61.0 - 2026-12-16
+
+One channel, however many of your IPTV subscriptions carry it. A stream that two or three of
+your accounts all carry is now one channel everywhere in ChannelBin: one row in search, one
+guide, one place in a channel group, the TV Guide and the IPTV output, with each account a way to
+reach it. On top of that, a provider can hold curated channel lists, called lineups, and the IPTV
+output says far more about every play. The new look is still being rolled out: pages that have
+not been rebuilt yet keep their old layout in the new colors, and more of them change in later
+releases.
+
+**Upgrading**
+
+- The first start after upgrading from an earlier version reorganizes your accounts, channels,
+  guides and history around channels that are shared between accounts, and turns any account
+  that is really a curated list into a lineup. On a large setup this can take several minutes or
+  more. The web page does not load until the first part is done, and ChannelBin can be slow for
+  a few minutes after that while the rest finishes in the background. Leave the container
+  running until it has finished.
+- Reload the channel list in each IPTV player afterwards (see the first item under Changed).
+
+**Added**
+
+- Lineups. A provider can hold curated channel lists that name, order and group the channels
+  its accounts carry. Each provider's card on the Accounts page has a Lineups section (an
+  account on no provider has a Lineups card on its page), each lineup has a page with Channels,
+  Activity and Settings tabs, and each of its categories has a channel table where one channel
+  can be set to always show or always hide. A channel a lineup names shows the lineup's name,
+  logo and category in search and in every picker.
+- An account that is really a curated list, a playlist that streams through your other
+  accounts' logins, is turned into a lineup of its provider by the upgrade, keeping its groups,
+  recordings, rules, guide, health history and usage, with a report on the lineup's Activity
+  tab. After that nothing is converted unasked: a change that would make an account a list asks
+  first.
+- A channel a lineup names that none of your accounts lists is a row in the Channels search and
+  has a page of its own, with its guide and its note. Nothing tries to play it: a recording
+  waits for it, and a health check or a preview skips it.
+- Every IPTV output play names, for each channel it was on, the channel and its account (both
+  linked), the provider login, the host it streamed from and what the guide showed, in Watching
+  now on Home and the IPTV Output page and in Recent plays.
+- A chip in the top bar, beside Recording now, counts the plays going through the IPTV output
+  and opens a list of them.
+- A channel's Activity Timeline lists every IPTV output play it served, and an account page's
+  Logins card names what holds each login's connections right now. (#77)
+- The Sports page has a Kept off tab listing every channel the stop-using dialog keeps off a game
+  or out of use, newest first, each with an Undo.
+- A finished play in Recent plays and on the Activity tab has a Stop using item for each channel
+  it was on, so a bad channel can be blocked without tuning back in to it.
+- Usage is counted on the account whose login actually carried the stream, the Accounts list
+  shows a total per provider, and an account's page has a table of what each login carried.
+- A channel's page lists every account that carries it, and shows a health score for the stream
+  itself beside each account's own.
+
+**Changed**
+
+- **Breaking:** A plain channel's id on the IPTV output changed once with this release, and
+  copies of one stream in a category a search fills are one channel now. Reload the channel list
+  in each IPTV player after upgrading; a favorite or a recording timer the player keeps for a
+  plain channel has to be set again. Channel groups, sports channels, Up next and
+  picture-in-picture channels keep their ids.
+- Search Channels shows one row per channel, however many accounts carry it, with the first
+  account and a count of the rest, and the names the other accounts give it. Show duplicates is
+  gone: there is no copy left to show or hide.
+- A channel's notes, default recording profile, pacing, health check switch, TV Guide row and
+  guide listings belong to the channel, not to one account's copy of it: set one from any
+  account's copy and every copy has it. The Programs search lists a showing once.
+- A channel group holds a channel once, and leaving out one account for a channel in a group is
+  a setting of its own. Deleting one account's copy no longer removes the channel from a group
+  while another account still carries it.
+- A recording picks the account it records from when it starts, and a deleted copy moves its
+  scheduled recordings to another account that carries the channel. The setting that kept
+  recordings off other accounts' copies is gone: they are always used.
+- The IPTV output offers a channel while any account that carries it may be played from, and
+  deleting one account's copy no longer ends the channel's number, place or switch. Switching
+  an account off for the IPTV output also stops plays that would stream on its logins.
+- A sports match belongs to the channel, so a game on a stream several accounts carry is
+  matched once.
+- A finished play's line on the Activity tab links every channel it moved between.
+
+**Fixed**
+
+- A play's failover that could not get a connection on a channel's account no longer counts that
+  channel as failed for the rest of the play, so it comes back to it once the account frees up.
+- Move to another channel in Watching now keeps the stop-using dialog's answer before it moves
+  the play, so a move that is refused or ends the play no longer loses it.
+
 ## 0.60.0 - 2026-12-13
 
 The first part of a new look for ChannelBin. The redesign is a work in progress: this release
